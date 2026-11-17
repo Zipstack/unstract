@@ -64,6 +64,115 @@ is convention.
     icon's `size` prop. Put icons in a `ui:flex`/`ui:inline-flex` parent
     that is not one of those tags, or size the parent's font.
 
+<<<<<<< HEAD
+=======
+## Feedback
+
+- One notification entry point: `notify()` or `toast.success/error/warning/info`
+  from `@v1/lib/notify`, which `services/` can reach too. The `Toaster` in
+  `components/ui/feedback/` implements it; mount it once inside the v1 root.
+  With no `Toaster` mounted, `notify()` only logs to the console (with the
+  request id); nothing is shown or queued. `lint:v1` rejects sonner,
+  react-hot-toast, react-toastify and notistack outside
+  `components/ui/feedback/`, and there allows radix-ui only as a static named
+  import that does not name `Toast` (Biome already rejects antd in v1).
+- Errors are announced assertively, everything else politely. Toasts stack
+  bottom-right (at most three), pause while hovered or focused, and F8 moves
+  focus to them; pass `persistent` to keep one until it is dismissed. At the
+  limit, timed toasts go before persistent ones; if all three are persistent
+  the oldest goes. Reusing an `id` replaces a toast with a fresh one (new
+  timer, announced again). A `requestId` is shown on the toast.
+- Loading is a skeleton (`Skeleton` + `SkeletonText`, `SkeletonBlock`,
+  `SkeletonAvatar`, `SkeletonTableRows`), never a spinner inside a card.
+  `Spinner` sits only in buttons and running text. Errors on a screen are an
+  `InlineAlert` above the content, with `onRetry`.
+
+## Charts
+
+- Line, area, bar, stacked bar and sparkline live in `components/ui/chart/`;
+  its README has the props, colour ramp, marker rule and text alternative.
+  Colours come from `--chart-1`…`--chart-5` and the semantic tokens only.
+
+## Code and data
+
+- Code, JSON, diffs, Markdown, copy controls and code editors come from
+  `components/ui/code/` (`CodeBlock`, `JsonView`, `DiffView`, `Markdown`,
+  `CopyButton`, `CodeEditor`, `InlineCode`); its README lists every prop.
+  Do not build another highlighter, JSON tree, diff or Markdown renderer.
+- Mono text (IDs, token counts) is `<InlineCode variant="plain">`; the font
+  comes only from the `font-mono` token. Syntax and diff colours are the
+  `code-*` and `diff-*` tokens.
+- `CodeEditor` uses Monaco from its default CDN, as v0 does. Never call
+  `loader.config()` in v1: the loader is shared with v0.
+
+## Text inputs
+
+- Text controls come from `components/ui/form/` (`Input`, `Textarea`,
+  `PromptTextarea`, `SearchField`, `SecretField`) inside a `Field`, which
+  ties the label, helper and error text to the control. A control the Field
+  cannot name with `<label for>` (a radiogroup) takes `labelId` from
+  `useFieldControl` as `aria-labelledby`. A trigger that is itself the frame
+  (a select) uses `fieldFrameVariants({ focus: "self" })`.
+- A Field holds one form control. Every control under it that reads the
+  Field's context takes the same id and description, and a control that does
+  not read it (a native `<select>`) is left unlabelled. Give a min/max pair a
+  Field each.
+- A control's own `invalid`, `disabled` and `readOnly` win over its Field's.
+- An overlay (Dialog, Popover, Menu) that can hold a `SearchField` must call
+  `event.preventDefault()` in `onEscapeKeyDown` when
+  `isEscapeClearTarget(event)` is true, so Escape clears the search before it
+  closes the overlay.
+
+## Version switch and route registry
+
+v0's router (`routes/Router.jsx`) wraps its routes in `VersionSwitch`, which
+renders v1 for a URL whose page is live in the registry (`app/registry/`) and
+v0 for everything else. v1 renders as its own tree (`app/V1App.tsx`), loaded
+only when a v1 page first renders.
+
+- **Declare** a page in `app/registry/entries.ts` (`PAGES`) with its v1 routes,
+  the v0 routes it replaces and the mapping both ways, and add its component
+  to `app/pages.ts`. Declared pages stay v0 for users.
+- **Register** it, in its go-live task only (D9), by adding its key to
+  `REGISTERED_PAGES`. Its v0 URLs then redirect to v1; reverting is that line.
+  v1 renders outside v0's `PersistentLogin` and `RequireAuth`, and its own
+  session and guards come with P0-T06: a page registered before that ships
+  with no session load, login redirect or org check.
+- `app/registry/validate.test.ts` fails CI on an invalid entry: overlapping
+  patterns across pages, a v1 route and a different v0 route of one page that
+  match the same URL (a page may keep its v0 URL), a route without a mapping
+  to the other version, a page without a component, or `toggle` on any page
+  but Human Review (UN11, D14) and its demo stand-in.
+- Human Review's old-version preference is per user, per browser, in
+  localStorage (`unstract.v1.oldVersion.<userId>`). `setOldVersion(on)` sets
+  it, and the switch then moves the user to the mapped screen without a
+  reload. `unstract.v1.lastUser` lets a reload apply it before the session
+  loads. Logout, and v0 finding the session ended, remove `lastUser`
+  (`lib/browserStorage.ts`); the per-user `oldVersion` entries are kept. It
+  can still name the previous user when neither has run, e.g. the session
+  expired and the next page load starts on a v1 URL; until the session
+  loads, that user's choice applies.
+- Until the v1 session lands (P0-T06), the switch learns the user only from
+  v0's session, which v0 loads in `PersistentLogin`, a v0 route. A page load
+  that starts on a v1 URL never loads it, so the switch has only
+  `unstract.v1.lastUser`. With none (a fresh browser, or an E2E context
+  signed in by API), `setOldVersion` returns false and changes nothing; with
+  another person's, a choice made there is saved as theirs. Both last until a
+  v0 page loads in that tab. E2E round trips seed `unstract.v1.lastUser` or
+  open a v0 page first.
+- `VITE_V1_DEV_ROUTES=true` (the E2E image, or `.env` locally) registers the
+  demo pages (`/:orgName/v1-demo`, `/:orgName/v1-demo-review`, and their v0
+  stand-ins `/:orgName/v0-demo…`). It also renders declared pages as v1 before
+  they go live: set `localStorage["unstract.v1.preview"] = '["UN05"]'`, then
+  reload (it is read when the app loads).
+- `VITE_DISTRIBUTION` (`oss` by default, `cloud` or `onprem`) selects
+  the build's distribution; entries whose `distributions` omit it are ignored.
+  An unknown value fails `vite build`. P0-T07's plugin manifest (UN-4286)
+  reads the same variable. The cloud and on-prem image builds do not set it
+  yet, so every image builds as `oss`: until P0-T07 wires them, an entry that
+  lists fewer than all three distributions is not filtered correctly there.
+
+>>>>>>> cf33fd75c ([FIX] Clear browser storage on logout (#2491))
 ## Folders and what each may import
 
 Every folder may import from itself. Test files (`*.test.ts(x)`,
