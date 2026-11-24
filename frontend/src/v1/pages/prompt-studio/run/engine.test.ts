@@ -302,17 +302,47 @@ describe("stale runs", () => {
   });
 
   it("expires a run first seen through a started event, from the server's start", async () => {
+    // The server started the run ten minutes before this tab heard of it.
+    const serverStart = Date.now();
+    await vi.advanceTimersByTimeAsync(600_000);
     channel.emit(
       RUN_STARTED_EVENT,
       startedEvent({
         run_id: "tab-2",
-        started_at: new Date(1_000).toISOString(),
+        started_at: new Date(serverStart).toISOString(),
       }),
     );
-    await vi.advanceTimersByTimeAsync(STALE_RUN_MS - 1);
+    // A client-seeded timer would still have ten minutes to go.
+    await vi.advanceTimersByTimeAsync(STALE_RUN_MS - 600_000 - 1);
     expect(entry()?.status).toBe("running");
     await vi.advanceTimersByTimeAsync(1);
     expect(entry()?.status).toBe("failed");
+  });
+
+  it("expires the runs of two tools in one tick: one warning, both tools refetched", async () => {
+    const lists = ["tool-1", "tool-2"].map((toolId) =>
+      promptOutputKeys.list({ toolId, singlePass: false }),
+    );
+    for (const list of lists) {
+      queryClient.setQueryData(list, [] as PromptOutput[]);
+    }
+    for (const [i, toolId] of ["tool-1", "tool-2"].entries()) {
+      channel.emit(
+        RUN_STARTED_EVENT,
+        startedEvent({
+          tool_id: toolId,
+          run_id: `tab-${i}`,
+          document_id: `doc-${i}`,
+          started_at: new Date(Date.now()).toISOString(),
+        }),
+      );
+    }
+    await vi.advanceTimersByTimeAsync(STALE_RUN_MS);
+    expect(notified.filter((n) => n.kind === "warning")).toHaveLength(1);
+    expect(toastIds).toEqual(["prompt-run-timeout"]);
+    for (const list of lists) {
+      expect(queryClient.getQueryState(list)?.isInvalidated).toBe(true);
+    }
   });
 
   it("expires a run whose result event settled nothing", async () => {
@@ -583,6 +613,28 @@ describe("single pass", () => {
     expect(notified.at(-1)?.title).toBe(
       "Single pass extraction completed successfully.",
     );
+  });
+
+  it("says single pass extraction failed when a failed event has no message", async () => {
+    engine.runSinglePass({ toolId: TOOL_ID, documentId: "doc-1" });
+    pending[0]?.resolve(accepted("run-1"));
+    await flush();
+    channel.emit(
+      RUN_RESULT_EVENT,
+      failedEvent({
+        operation: "single_pass_extraction",
+        run_id: "run-1",
+        error: null,
+        error_details: null,
+      }),
+    );
+    expect(store.getState().singlePass[key]?.failure?.message).toBe(
+      "Single pass extraction failed.",
+    );
+    expect(notified.at(-1)).toEqual({
+      kind: "error",
+      title: "Single pass extraction failed.",
+    });
   });
 
   it("drops the run when pending, and fails it when the request fails", async () => {

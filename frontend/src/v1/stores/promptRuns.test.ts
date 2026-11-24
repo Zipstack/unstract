@@ -245,6 +245,32 @@ describe("events", () => {
     ).toBe("completed");
   });
 
+  it("starts a different run on a slot whose earlier run settled", () => {
+    const run = request();
+    let [state] = takeNextRequests(enqueueRuns(EMPTY_RUN_STATE, [run]), 1000);
+    state = markRunFailed(state, signal({ runId: run.runId }), failure, 2000);
+    state = markRunStarted(state, signal({ runId: "run-b" }), 2400, 2500);
+    expect(entry(state)).toMatchObject({
+      status: "running",
+      runId: "run-b",
+      startedAt: 2400,
+      failure: null,
+    });
+    const store = createPromptRunStore();
+    const sp = (runId: string) => signal({ runId, singlePass: true });
+    store
+      .getState()
+      .dispatchSinglePass(
+        { toolId: "tool-1", documentId: "doc-1", runId: "sp-1" },
+        1,
+      );
+    store.getState().completed(sp("sp-1"), 2, 3);
+    store.getState().started(sp("sp-2"), null, 4);
+    expect(
+      store.getState().singlePass[singlePassKey("tool-1", "doc-1")],
+    ).toMatchObject({ status: "running", runId: "sp-2" });
+  });
+
   it("completes the matching run with the server's elapsed time", () => {
     const run = request();
     let [state] = takeNextRequests(enqueueRuns(EMPTY_RUN_STATE, [run]), 1000);
