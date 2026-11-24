@@ -45,9 +45,16 @@ const fresh = (toolId: string, saved: string | null): Shown => ({
  * a removal of the shown one, the first one left), unless a newer pick is on
  * screen; the mutation cache shows why.
  */
+/**
+ * Saves run one at a time, so one that never answers would hold back every
+ * later choice. The v1 client has no default timeout; this save gets its own.
+ */
+export const SELECT_SAVE_TIMEOUT_MS = 30_000;
+
 export function useDocumentSelection(
   toolId: string,
   savedId: string | null,
+  saveTimeoutMs: number = SELECT_SAVE_TIMEOUT_MS,
 ): DocumentSelection {
   const saved = savedId || null;
   const [state, setState] = useState(() => fresh(toolId, saved));
@@ -74,7 +81,10 @@ export function useDocumentSelection(
   }
   const queue = useRef<Promise<void>>(Promise.resolve());
   const { mutateAsync } = useMutation({
-    mutationFn: (params: DocumentRef) => selectToolDocument(params),
+    mutationFn: (params: DocumentRef) =>
+      selectToolDocument(params, {
+        signal: AbortSignal.timeout(saveTimeoutMs),
+      }),
   });
 
   const show = useCallback((documentId: string | null) => {

@@ -242,3 +242,25 @@ it("never goes back to a document removed while its save was open", async () => 
   await delay(10);
   expect(result.current.selectedId).toBe("c");
 });
+
+it("gives up on a save that never answers, so the next choice is saved", async () => {
+  const saved: unknown[] = [];
+  let hung = false;
+  mockApi(
+    http.patch(TOOL, async ({ request }) => {
+      const body = (await request.json()) as { output: string };
+      if (body.output === "b") {
+        hung = true;
+        await delay("infinite");
+      }
+      saved.push(body);
+      return HttpResponse.json({});
+    }),
+  );
+  const { result } = renderHookV1(() => useDocumentSelection(TOOL_ID, "a", 50));
+  act(() => result.current.select("b"));
+  await waitFor(() => expect(hung).toBe(true));
+  act(() => result.current.select("c"));
+  await waitFor(() => expect(saved).toEqual([{ output: "c" }]));
+  expect(result.current.selectedId).toBe("c");
+});
