@@ -966,3 +966,37 @@ class TestSentinelTlsPlanesDifferCorrectly:
             assert derived["CONNECTION_POOL_KWARGS"]["ssl_check_hostname"] == expected, (
                 raw
             )
+
+
+class TestCacheSocketTimeouts:
+    """UN-4706: every cache mode bounds connect and command time.
+
+    Without the timeouts redis-py waits on the OS, so a Redis node that vanished
+    without a RST stalls each request instead of failing it. Asserted in every
+    branch, and through django-redis itself, because a key it does not read (a
+    misspelling, or a 0, which it ignores) would leave these OPTIONS looking
+    right while the connections stay unbounded.
+    """
+
+    _MODES = {
+        "discrete": {"REDIS_HOST": "unstract-redis", "REDIS_PORT": "6379"},
+        "url": {"REDIS_URL": "redis://unstract-redis:6379/0"},
+        "sentinel": {"REDIS_SENTINEL_MODE": "true", "REDIS_HOST": "sent"},
+    }
+
+    @pytest.mark.parametrize("mode", sorted(_MODES))
+    def test_every_mode_sets_both_timeouts(self, mode):
+        options = _derive(**self._MODES[mode])["CACHES"]["default"]["OPTIONS"]
+        assert options["SOCKET_CONNECT_TIMEOUT"] == 5
+        assert options["SOCKET_TIMEOUT"] == 5
+
+    @pytest.mark.parametrize("mode", sorted(_MODES))
+    def test_django_redis_passes_them_to_redis_py(self, mode):
+        from django_redis.pool import ConnectionFactory
+
+        options = dict(_derive(**self._MODES[mode])["CACHES"]["default"]["OPTIONS"])
+        params = ConnectionFactory(options).make_connection_params(
+            "redis://unstract-redis:6379/0"
+        )
+        assert params["socket_connect_timeout"] == 5
+        assert params["socket_timeout"] == 5

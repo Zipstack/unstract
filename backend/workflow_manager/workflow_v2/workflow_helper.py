@@ -21,7 +21,7 @@ from rest_framework import serializers
 from tool_instance_v2.constants import ToolInstanceKey
 from tool_instance_v2.models import ToolInstance
 from tool_instance_v2.tool_instance_helper import ToolInstanceHelper
-from utils.cache_service import CacheService
+from utils.cache_service import CACHE_UNAVAILABLE_ERRORS, CacheService
 from utils.constants import Account, CeleryQueue, FileProcessingQueue
 from utils.local_context import StateStore
 from utils.user_context import UserContext
@@ -469,9 +469,21 @@ class WorkflowHelper:
     def _get_execution_status(
         cls, workflow_id: str, execution_id: str
     ) -> ExecutionStatus:
-        execution_cache = ExecutionCacheUtils.get_execution(
-            workflow_id=workflow_id, execution_id=execution_id
-        )
+        # The cache only spares the DB a read per poll, so a Redis outage reads
+        # the row instead of failing a sync wait the workflow may still finish
+        # (UN-4706).
+        try:
+            execution_cache = ExecutionCacheUtils.get_execution(
+                workflow_id=workflow_id, execution_id=execution_id
+            )
+        except CACHE_UNAVAILABLE_ERRORS:
+            logger.warning(
+                "Execution cache unavailable; reading the status of execution %s "
+                "from the DB",
+                execution_id,
+                exc_info=True,
+            )
+            execution_cache = None
         if not execution_cache:
             execution_model: WorkflowExecution = WorkflowExecution.objects.get(
                 id=execution_id
@@ -484,9 +496,16 @@ class WorkflowHelper:
                 completed_files=execution_model.completed_files,
                 failed_files=execution_model.failed_files,
             )
-            ExecutionCacheUtils.create_execution(
-                execution=execution_cache,
-            )
+            try:
+                ExecutionCacheUtils.create_execution(
+                    execution=execution_cache,
+                )
+            except CACHE_UNAVAILABLE_ERRORS:
+                logger.warning(
+                    "Execution cache unavailable; not repopulated for execution %s",
+                    execution_id,
+                    exc_info=True,
+                )
         return execution_cache.status
 
     @staticmethod
