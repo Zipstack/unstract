@@ -641,7 +641,11 @@ class WorkflowExecution(BaseModel):
         restart into a 500 on API deployments (UN-4706).
 
         On failure the stale entry is dropped if Redis lets us, so the poll reads
-        the row instead of a status this save could not update.
+        the row instead of a status this save could not update. Accepted gap: if
+        the drop fails too and Redis comes back with persisted data, the poll can
+        read the old status until the sync wait times out. Before UN-4706 the save
+        raised and a caller's retry could repair the entry after recovery. The
+        status API reads the row, so the next status call is correct either way.
         """
         try:
             self._sync_execution_cache()

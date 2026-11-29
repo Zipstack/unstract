@@ -6,7 +6,6 @@ from typing import Any
 from django.conf import settings
 from django.core.cache import cache
 from django_redis import get_redis_connection
-from django_redis.exceptions import ConnectionInterrupted
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import RedisError
 from redis.exceptions import TimeoutError as RedisTimeoutError
@@ -17,13 +16,13 @@ redis_cache = get_redis_connection("default")
 
 logger = logging.getLogger(__name__)
 
-# What an unreachable or misbehaving Redis raises through CacheService. The
-# Django-cache methods (has_key, get, delete) wrap redis-py's errors in
-# ConnectionInterrupted; the raw-connection ones (hset, hgetall) raise redis-py's
-# own types, which derive from Exception rather than OSError. OSError covers a
-# socket error that escapes both. Not bare Exception: a TypeError or a bug in a
-# caller must still surface.
-CACHE_UNAVAILABLE_ERRORS = (RedisError, ConnectionInterrupted, OSError)
+# What an unreachable or misbehaving Redis raises through CacheService: redis-py's
+# own errors, from both paths. The raw connection (hset, hgetall) raises them
+# directly, and django-redis's omit_exception re-raises the cause of its
+# ConnectionInterrupted wrapper on the Django-cache path (has_key, delete), so
+# the wrapper only shows up as the inner exception in a traceback. Not bare
+# Exception: a TypeError or a bug in a caller must still surface.
+CACHE_UNAVAILABLE_ERRORS = (RedisError,)
 
 
 class CacheService:

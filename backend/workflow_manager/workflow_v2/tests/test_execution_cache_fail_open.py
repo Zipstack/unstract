@@ -6,17 +6,20 @@ miss. Nothing dedupes or bills off it. When the EU Redis master restarted, the
 ``has_key`` behind ``WorkflowExecution.save()`` raised ``ConnectionInterrupted``
 after the row was written, and the API deployment answered 500.
 
-The errors are raised at the Redis boundary inside ``utils.cache_service`` (the
-Django cache and the raw connection), not by stubbing ExecutionCacheUtils, so the
-exception types are the ones django-redis and redis-py actually raise. DB-free:
-the model's own write is patched out.
+The errors are raised where Redis is reached: django-redis's client, below the
+``RedisCache`` methods, so their real ``omit_exception`` unwrap runs and the
+caller sees what production sees (redis-py's error, not ``ConnectionInterrupted``),
+and the raw connection ``utils.cache_service`` holds. DB-free: the model's own
+write is patched out.
 """
 
 import logging
 import uuid
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from django_redis.client import DefaultClient
 from django_redis.exceptions import ConnectionInterrupted
 from redis.exceptions import ConnectionError as RedisConnectionError
 from utils.models.base_model import BaseModel
@@ -26,14 +29,16 @@ from workflow_manager.workflow_v2.models.execution import WorkflowExecution
 from workflow_manager.workflow_v2.models.workflow import Workflow
 from workflow_manager.workflow_v2.workflow_helper import WorkflowHelper
 
-_CACHE = "utils.cache_service.cache"
 _RAW = "utils.cache_service.redis_cache"
 
 
 def _refused() -> ConnectionInterrupted:
-    return ConnectionInterrupted(
-        connection=None, parent=RedisConnectionError("Connection refused")
-    )
+    """What DefaultClient raises on a refused connection: the wrapper, chained
+    from redis-py's error, as in the incident traceback.
+    """
+    error = ConnectionInterrupted(connection=None)
+    error.__cause__ = RedisConnectionError("Connection refused.")
+    return error
 
 
 @pytest.fixture
@@ -54,8 +59,12 @@ def row_write():
 
 @pytest.fixture
 def cache():
-    with patch(_CACHE) as django_cache, patch(_RAW) as raw:
-        yield django_cache, raw
+    with (
+        patch.object(DefaultClient, "has_key") as has_key,
+        patch.object(DefaultClient, "delete") as delete,
+        patch(_RAW) as raw,
+    ):
+        yield SimpleNamespace(has_key=has_key, delete=delete), raw
 
 
 def _key(execution: WorkflowExecution) -> str:
@@ -75,6 +84,9 @@ class TestSaveFailsOpen:
 
         row_write.assert_called_once()
         assert str(execution.id) in caplog.text
+        # RedisCache's omit_exception unwrapped it, as it does in production.
+        caught = [r.exc_info[1] for r in caplog.records if r.exc_info]
+        assert caught and all(type(e) is RedisConnectionError for e in caught), caught
 
     def test_redis_py_errors_from_the_write_fail_open_too(
         self, execution, row_write, cache
