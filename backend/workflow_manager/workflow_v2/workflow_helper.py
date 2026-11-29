@@ -472,11 +472,13 @@ class WorkflowHelper:
         # The cache only spares the DB a read per poll, so a Redis outage reads
         # the row instead of failing a sync wait the workflow may still finish
         # (UN-4706).
+        cache_reachable = True
         try:
             execution_cache = ExecutionCacheUtils.get_execution(
                 workflow_id=workflow_id, execution_id=execution_id
             )
         except CACHE_UNAVAILABLE_ERRORS:
+            cache_reachable = False
             logger.warning(
                 "Execution cache unavailable; reading the status of execution %s "
                 "from the DB",
@@ -496,16 +498,20 @@ class WorkflowHelper:
                 completed_files=execution_model.completed_files,
                 failed_files=execution_model.failed_files,
             )
-            try:
-                ExecutionCacheUtils.create_execution(
-                    execution=execution_cache,
-                )
-            except CACHE_UNAVAILABLE_ERRORS:
-                logger.warning(
-                    "Execution cache unavailable; not repopulated for execution %s",
-                    execution_id,
-                    exc_info=True,
-                )
+            # Not after a failed read: the write-back would fail too, and against
+            # an unresponsive node it costs another socket timeout per poll.
+            if cache_reachable:
+                try:
+                    ExecutionCacheUtils.create_execution(
+                        execution=execution_cache,
+                    )
+                except CACHE_UNAVAILABLE_ERRORS:
+                    logger.warning(
+                        "Execution cache unavailable; not repopulated for "
+                        "execution %s",
+                        execution_id,
+                        exc_info=True,
+                    )
         return execution_cache.status
 
     @staticmethod

@@ -155,7 +155,6 @@ class TestSyncWaitReadFailsOpen:
     def test_an_unreachable_cache_reads_the_row(self, row, cache):
         _, raw = cache
         raw.hgetall.side_effect = RedisConnectionError("Connection refused")
-        raw.hset.side_effect = RedisConnectionError("Connection refused")
 
         status = WorkflowHelper._get_execution_status(
             workflow_id=str(uuid.uuid4()), execution_id=str(uuid.uuid4())
@@ -163,6 +162,18 @@ class TestSyncWaitReadFailsOpen:
 
         assert status == ExecutionStatus.COMPLETED
         row.objects.get.assert_called_once()
+        # A second call to a dead node would add another socket timeout per poll.
+        raw.hset.assert_not_called()
+
+    def test_a_cache_miss_repopulates_from_the_row(self, row, cache):
+        _, raw = cache
+        raw.hgetall.return_value = {}
+
+        WorkflowHelper._get_execution_status(
+            workflow_id=str(uuid.uuid4()), execution_id=str(uuid.uuid4())
+        )
+
+        raw.hset.assert_called_once()
 
     def test_a_failed_repopulate_still_returns_the_row_status(self, row, cache):
         """The read can succeed (a miss) and the write-back still fail."""
