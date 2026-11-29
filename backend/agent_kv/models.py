@@ -198,6 +198,10 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
     # the caller cannot derive it. Written only when a push succeeded, so an
     # empty value means "nothing to read back", not "unknown".
     hitl_queue_class = models.CharField(max_length=64, blank=True, default="")
+    # The rules that decided whether this job was pushed. Stored because the
+    # decision is made at finalize, long after the request, and a reviewer
+    # asking "why did this one come to me?" has nothing else to read.
+    hitl_rules = models.JSONField(null=True, blank=True)
     webhook_url = models.URLField(max_length=1024, blank=True, default="")
 
     class Meta:

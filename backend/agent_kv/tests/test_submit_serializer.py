@@ -69,6 +69,10 @@ _JOB_LEVEL = {
     "tags",
     "custom_data",
     "webhook_url",
+    # Job-level, not per-extractor: the review push is a property of the job,
+    # not of one extractor's options.
+    "hitl_queue_name",
+    "hitl_rules",
 }
 
 
@@ -1070,3 +1074,52 @@ class TestCustomDataSubstitutionThroughTheSerializer:
         )
 
         assert s.is_valid(), _errs(s)
+
+
+# ---------------------------------------------------------------------------
+# hitl_rules
+# ---------------------------------------------------------------------------
+_RULES = {"conditions": [{"key": "*", "metric": "qa_status", "op": "eq", "value": "failed"}]}
+
+
+def test_hitl_rules_without_a_queue_is_refused(settings):
+    """The rules choose which jobs are pushed; the queue is where they go.
+
+    This is a cross-field check, and it lives in `SubmitSerializer.validate`
+    alongside the page-range check. It had to be MERGED into that method
+    rather than added as a second `validate`: Python keeps only the last
+    definition in a class, so a second one silently replaces the first and
+    whichever check lost would never run again.
+    """
+    settings.AGENT_KV_HITL_ENABLED = True
+    s = SubmitSerializer(data=_data(hitl_rules=_RULES))
+    assert not s.is_valid()
+    assert "hitl_queue_name" in str(_errs(s))
+
+
+def test_hitl_rules_with_a_queue_is_accepted(settings):
+    settings.AGENT_KV_HITL_ENABLED = True
+    s = SubmitSerializer(data=_data(hitl_rules=_RULES, hitl_queue_name="invoices"))
+    assert s.is_valid(), s.errors
+    assert s.validated_data["hitl_rules"] == _RULES
+
+
+def test_the_page_range_check_still_runs(settings):
+    """The other half of the merge: proves the original check survived."""
+    settings.AGENT_KV_HITL_ENABLED = True
+    s = SubmitSerializer(data=_data(page_start=9, page_end=2))
+    assert not s.is_valid()
+
+
+def test_a_malformed_rule_is_a_400_naming_the_problem(settings):
+    settings.AGENT_KV_HITL_ENABLED = True
+    bad = {"conditions": [{"metric": "snr", "op": "eq", "value": 1}]}
+    s = SubmitSerializer(data=_data(hitl_rules=bad, hitl_queue_name="invoices"))
+    assert not s.is_valid()
+    assert "snr" in str(_errs(s))
+
+
+def test_rules_are_refused_when_the_feature_is_off(settings):
+    settings.AGENT_KV_HITL_ENABLED = False
+    s = SubmitSerializer(data=_data(hitl_rules=_RULES, hitl_queue_name="invoices"))
+    assert not s.is_valid()

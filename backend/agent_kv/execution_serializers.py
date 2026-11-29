@@ -17,6 +17,8 @@ from agent_kv.constants import (
     TABLE_EXTRACTOR_NAME,
     V1_EXTRACTOR_NAME,
 )
+from agent_kv.hitl_rules import RuleError
+from agent_kv.hitl_rules import validate_rules as validate_hitl_rules
 from unstract.agent_kv_schema import SchemaError, compile_schema
 from unstract.core.mime_gate import (
     INCONCLUSIVE_MIME_TYPES,
@@ -694,6 +696,9 @@ class SubmitSerializer(serializers.Serializer):
     hitl_queue_name = serializers.CharField(
         required=False, allow_blank=False, default="", max_length=50
     )
+    # Decides WHETHER a completed job is pushed. Absent means push every
+    # completed job, which is the behaviour `hitl_queue_name` shipped with.
+    hitl_rules = serializers.JSONField(required=False, default=None, allow_null=True)
     webhook_url = serializers.URLField(
         required=False, allow_blank=True, default="", max_length=1024
     )
@@ -748,6 +753,26 @@ class SubmitSerializer(serializers.Serializer):
                 "underscores, and must be 1-50 characters"
             )
         return value
+
+    def validate_hitl_rules(self, value):
+        """Shape-check the rules here, so a bad one is a 400 on this request.
+
+        The vocabulary lives in `hitl_rules.py` and is shared with the review
+        app's translation, so a metric accepted here is one that side can
+        evaluate. Refused when the feature is off, for the same reason
+        `hitl_queue_name` is: accepted-and-ignored is the failure mode this
+        API already decided against.
+        """
+        if value is None:
+            return value
+        if not settings.AGENT_KV_HITL_ENABLED:
+            raise serializers.ValidationError(
+                "human review is not available on this deployment"
+            )
+        try:
+            return validate_hitl_rules(value)
+        except RuleError as e:
+            raise serializers.ValidationError(str(e)) from e
 
     def validate_webhook_url(self, value):
         """Refuse at submit what the sink will refuse at delivery.
@@ -872,6 +897,15 @@ class SubmitSerializer(serializers.Serializer):
         return validated
 
     def validate(self, data):
+        # Rules without a queue have nowhere to send what they select.
+        # Cross-field, because neither value is wrong on its own; ignoring
+        # the rules would give a caller who asked for selective review none,
+        # and a 202 that says nothing about it.
+        if data.get("hitl_rules") and not data.get("hitl_queue_name"):
+            raise serializers.ValidationError(
+                "hitl_rules needs hitl_queue_name: the rules choose which jobs "
+                "are pushed, and the queue is where they are pushed to"
+            )
         start, end = data.get("page_start", 1), data.get("page_end")
         if end is not None and end < start:
             raise serializers.ValidationError(

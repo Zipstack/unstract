@@ -623,6 +623,7 @@ class SubmitView(APIView):
             tags=v["tags"],
             custom_data=v["custom_data"],
             hitl_queue_name=v.get("hitl_queue_name", ""),
+            hitl_rules=v.get("hitl_rules"),
             webhook_url=v["webhook_url"],
             expires_at=timezone.now() + timedelta(days=settings.AGENT_KV_RESULT_TTL_DAYS),
         )
