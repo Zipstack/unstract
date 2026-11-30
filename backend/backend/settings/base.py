@@ -393,6 +393,13 @@ AGENT_KV_CALCULATIONS_ENABLED = (
 AGENT_KV_MAX_CUSTOM_DATA_BYTES = int(
     os.environ.get("AGENT_KV_MAX_CUSTOM_DATA_BYTES", 20_000)
 )
+# Byte cap on the submit `hitl_rules` object, for the same reason as the two
+# caps above: it is stored on the job row for the life of the job, and the
+# decision text derived from it is stored and echoed as well. Without a cap the
+# only ceiling is Django's request-body limit, which is 2.5 MB.
+AGENT_KV_MAX_HITL_RULES_BYTES = int(
+    os.environ.get("AGENT_KV_MAX_HITL_RULES_BYTES", 20_000)
+)
 # Gates `enable_highlight` / `enable_word_confidence`. Off ships the behaviour
 # unchanged: no highlight block in the result.
 #
@@ -412,6 +419,22 @@ AGENT_KV_HIGHLIGHT_ENABLED = (
 # accepting it and dropping the push, which is the failure mode `custom_data`
 # itself shipped with.
 AGENT_KV_HITL_ENABLED = os.environ.get("AGENT_KV_HITL_ENABLED", "false").lower() == "true"
+# Gates the `confidence` metric in `hitl_rules` conditions, separately from the
+# rest of the feature.
+#
+# The review app's rule engine compares confidence on a 0-100 scale, and the
+# `kv` extractor's own confidence is documented as 0-1. Nothing normalises
+# between them, and a scale mismatch does not fail -- it INVERTS every
+# confidence rule silently, so `confidence lt 80` would match every key instead
+# of the doubtful ones. The other metrics (`qa_status`, `challenge_status`,
+# `found`) are discrete and carry no such ambiguity, which is why this is its
+# own flag rather than part of `AGENT_KV_HITL_ENABLED`: they are usable now.
+#
+# Turn this on once the scale has been MEASURED against a real extraction, not
+# read off the docs.
+AGENT_KV_HITL_CONFIDENCE_RULES_ENABLED = (
+    os.environ.get("AGENT_KV_HITL_CONFIDENCE_RULES_ENABLED", "false").lower() == "true"
+)
 AGENT_KV_STRUCTURED_OUTPUT_ENABLED = (
     os.environ.get("AGENT_KV_STRUCTURED_OUTPUT_ENABLED", "false").lower() == "true"
 )

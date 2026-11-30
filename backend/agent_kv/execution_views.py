@@ -112,6 +112,11 @@ def _status_document(job) -> dict:
     # approved-results endpoint needs, and before that there is nothing to read.
     if job.hitl_queue_class:
         doc["hitl_queue_class"] = job.hitl_queue_class
+    # Only for a job that carried rules, so naming a queue alone gives the
+    # document it gave before rules existed. With `hitl_queue_class` it says
+    # why this job was pushed; without one, why it was not.
+    if job.hitl_push_decision:
+        doc["hitl_push_decision"] = job.hitl_push_decision
     if job.status == JobStatus.FAILED:
         doc["error"] = job.error
     return doc

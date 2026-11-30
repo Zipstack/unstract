@@ -229,6 +229,7 @@ The request is **extractor-scoped**: a per-extractor schema and its knobs live i
 | `tags` | no | Echoed through. |
 | `custom_data` | no | A JSON **object**, capped at `AGENT_KV_MAX_CUSTOM_DATA_BYTES` (20 KB). Echoed in the status document and in the terminal result (omitted entirely when you sent none), **and** substituted into instruction text as `{{custom_data.<path>}}` — see §3b. Arrays and scalars are a 400: a dotted path has no key to address on them. |
 | `hitl_queue_name` | no | Names a human-review queue; the completed extraction is pushed to it as well as being returned normally. `[A-Za-z0-9_-]`, 1–50 chars. 400 when `AGENT_KV_HITL_ENABLED` is off — refused rather than accepted and dropped. See §3c. |
+| `hitl_rules` | no | Decides **which** of the jobs that named a queue are actually pushed. Omitted = every completed job, which is what `hitl_queue_name` alone has always meant. Needs `hitl_queue_name` — rules alone are a 400. Capped at `AGENT_KV_MAX_HITL_RULES_BYTES` (20 KB). See §3d. |
 | `webhook_url` | no | Terminal-state POST `{job_id, status}` only — no result payload. **https, public host**; anything the delivery guard would refuse is a 400 at submit (§8). |
 
 **Each `extractors` entry:**
@@ -460,6 +461,58 @@ purges a result after `AGENT_KV_RESULT_TTL_DAYS` (7 days by default); the review
 copy lives for the HITL rules' *Unfinalized Records Lifetime*, 90 days unless
 the organization has configured otherwise. So `GET /{job_id}/result` can 404
 long before the review expires.
+
+### 3d. `hitl_rules` — review only the jobs worth reviewing
+
+`hitl_queue_name` on its own pushes **every** completed job. `hitl_rules` on the
+same request decides which ones:
+
+```json
+{
+  "match": "any",
+  "percentage": 10,
+  "conditions": [
+    {"key": "invoice_total", "metric": "qa_status", "op": "eq", "value": "failed"},
+    {"key": "*", "metric": "found", "op": "eq", "value": false}
+  ]
+}
+```
+
+| Field | Notes |
+|---|---|
+| `conditions` | A list over the per-key audit entries the `kv` extractor returns. Each is `{key, metric, op, value}`. `key` defaults to `"*"`, meaning **any key in the result** — the common case, and the one piece of vocabulary that is not the rule engine's. `table` returns no per-key entries, so a condition simply finds nothing to match there. |
+| `metric` | `qa_status`, `challenge_status` (strings, `eq`/`ne`), `found` (boolean, `eq`/`ne`), `confidence` (number, `lt`/`lte`/`gt`/`gte`/`eq`/`ne`). **`confidence` is gated on its own flag** — see below. |
+| `percentage` | `0`–`100`. A **per-job** decision, not a batch allocation: a hash of the job id, so it is deterministic for a given job and converges on the share over many jobs. Over five jobs it says nothing. `0` and `100` are exact. |
+| `rule_json` | A raw query-builder tree, handed to the platform's own rule engine verbatim. The escape hatch for anything the simple form cannot say, with exactly the semantics the HITL rules screen has. |
+| `match` | `any` (default) or `all`, across whichever of the three you sent. |
+
+At least one of `conditions`, `percentage` or `rule_json` is required — a rules
+object that says nothing is a 400 rather than a guess, because it could equally
+mean "review everything" or "review nothing". **Every metric and operator is
+validated on the submit request**, so a typo is a 400 naming it rather than a
+rule that silently never matches.
+
+**`confidence` is refused until `AGENT_KV_HITL_CONFIDENCE_RULES_ENABLED` is on**,
+separately from the rest of the feature. The rule engine compares confidence on
+a 0–100 scale and the extractor's own confidence is documented as 0–1, with
+nothing normalizing between them — and a scale mismatch does not fail, it
+*inverts* the rule. The discrete metrics carry no such ambiguity, which is why
+they are usable while this one waits.
+
+**What you get back.** `hitl_push_decision` is echoed on the status document and
+the terminal result for a job that carried rules, in the evaluator's own words
+(`matched: invoice_total.qa_status eq 'failed'`). Read it with
+`hitl_queue_class`:
+
+| `hitl_push_decision` | `hitl_queue_class` | What happened |
+|---|---|---|
+| present | present | Pushed. Read the review back with both coordinates. |
+| present | absent | **Your rules declined this job.** The decision says which rule and why. |
+| absent | absent | No rules were sent, or the push itself failed — the latter is in the server logs. |
+
+A failure *inside* the evaluation pushes the job rather than dropping it, and
+says so in the decision: a reviewer seeing a document they did not need to see
+costs a click, and a document that needed review and never arrived is gone.
 ### Response
 
 `202` (async, the default):
@@ -626,6 +679,10 @@ It lives on the job row rather than in the stored result blob, so it survives a
 statement that this job has nothing to do with review, and when present it is
 what the approved-results endpoint is keyed on. It lives on the job row too, so
 it survives the same purge.
+
+`hitl_push_decision` appears **only** for a job that carried `hitl_rules`, and
+is how you tell a job your own rules declined from one whose push failed — see
+the table in §3d.
 
 `status` is lowercased (`pending`, `dispatched`, `running`, `completed`, `failed`,
 `cancelled`); `error` is included (only) when `status == "failed"`. `adapters`,
@@ -2030,6 +2087,8 @@ with the default shown:
 | `AGENT_KV_MAX_CUSTOM_DATA_BYTES` | `20000` | Byte cap on the submit `custom_data` object. It is stored on the job row, echoed in every status and result response for a job that sent it, and substituted into billed prompt text, so it is capped for three separate reasons. The cap is re-checked on the RESOLVED text, because substitution can expand a within-cap template by the whole allowance per placeholder. |
 | `AGENT_KV_HIGHLIGHT_ENABLED` | `false` | Gates `enable_highlight` on both extractors and `enable_word_confidence` on `kv`, which is the only extractor that accepts it (`table` refuses the field outright — see §3); a submit asking for a gated option while off is a 400. Off ships the previous behaviour exactly: no highlight block in the result. Neither extractor pays an OCR or LLM call for these options in either state — both already request the OCR line metadata — so the gate exists to hold the result shape stable, not to hold spend down. |
 | `AGENT_KV_HITL_ENABLED` | `false` | Gates `hitl_queue_name`. Off refuses the field at submit rather than accepting it and never pushing. |
+| `AGENT_KV_HITL_CONFIDENCE_RULES_ENABLED` | `false` | Gates the `confidence` metric in `hitl_rules` conditions, separately from the rest of the feature. The rule engine compares confidence on 0–100 and the extractor documents 0–1, with nothing normalizing between them, so a mismatch **inverts** a rule rather than breaking it. Turn on once the scale has been measured against a real extraction. The discrete metrics (`qa_status`, `challenge_status`, `found`) are unaffected. |
+| `AGENT_KV_MAX_HITL_RULES_BYTES` | `20000` | Byte cap on the submit `hitl_rules` object. Stored on the job row for the life of the job, and the decision text derived from it is stored and echoed too. |
 | `AGENT_KV_MAX_SCHEMA_BYTES` | `262144` | Byte cap on the raw `keys` JSON document (256 KiB). |
 | `AGENT_KV_RESULT_TTL_DAYS` | `7` | Result retention window (and a cancelled job's input, which rides the same TTL — a completed/failed job's input is deleted immediately at finalize instead), stamped at submit time (see [§6](#9-retention-and-ttl)). |
 | `AGENT_KV_MAX_TIMEOUT_SECONDS` | `300` | Upper bound on the submit `timeout` (synchronous-wait) field. |

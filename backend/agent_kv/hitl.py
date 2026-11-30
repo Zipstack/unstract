@@ -22,6 +22,13 @@ considered and rejected:
   what they meant before; `hitl_queue_name` is echoed so a caller can find the
   review copy.
 
+**What is pushed, and what decides.** Naming a queue is the opt-in; the
+optional `hitl_rules` on the same request decide WHICH of those jobs actually
+go. The evaluation itself belongs to the review app (`agentic_extract_rules`),
+because one of its three forms is a query-builder tree only that engine can
+read -- this module asks and records the answer. No rules means every completed
+job is pushed, which is what `hitl_queue_name` alone has always meant.
+
 **Failing to push does NOT fail the job.** The extraction is done, stored and
 billed by the time this runs. Losing a review copy is bad and is logged at
 ERROR with the queue name so it can be requeued by hand; turning it into a job
@@ -74,6 +81,72 @@ def _document_name(job) -> str:
     return f"{job.id}{ext}"
 
 
+#: `AgentKVJob.hitl_push_decision`'s column width. The reason text is built
+#: from the caller's own rule values, so it is truncated rather than trusted --
+#: a `DataError` here would raise from inside the guarded UPDATE below, which is
+#: the one place in this module that must never raise.
+_DECISION_MAX = 512
+
+
+def _record(job, **fields) -> None:
+    """Write the push outcome to the job row. NOTHING here may escape.
+
+    A narrow UPDATE rather than `job.save()`: the finalize path has already
+    written this row through `mark_terminal` and holds a stale in-memory copy,
+    so a full save would write every other field back from it.
+
+    Guarded, because the caller queues the terminal webhook and drops the
+    staged input only after this returns (`internal_views.FinalizeView.post`),
+    and a retried finalize reports `finalized: False`. An exception raised here
+    would lose the customer's webhook permanently rather than merely losing a
+    read-back coordinate.
+    """
+    fields = {k: v for k, v in fields.items() if v}
+    if not fields:
+        return
+    try:
+        AgentKVJob.objects.filter(id=job.id).update(**fields)
+        for name, value in fields.items():
+            setattr(job, name, value)
+    except Exception:
+        logger.exception(
+            "agentic-extract: job %s could not record %s; the push outcome "
+            "itself stands and is in the log above",
+            job.id,
+            sorted(fields),
+        )
+
+
+def _rules_decision(plugin, job, result: dict | None) -> tuple[bool, str]:
+    """Whether `job`'s rules select it for review, and why.
+
+    **Fails OPEN.** An unexpected failure in the gate pushes the job: a
+    reviewer seeing a document they did not need to see is recoverable, and a
+    document that needed review and never arrived is not. (A malformed
+    `rule_json` is different -- that is the caller's own input and the
+    evaluator answers for it there, per its documented semantics.)
+    """
+    try:
+        # Read INSIDE the guard, along with the call. Everything else in this
+        # module that reads off the job is inside one, deliberately -- the row
+        # was loaded by the finalize request and a surprise from it must not
+        # escape past the terminal webhook.
+        rules = job.hitl_rules
+        if not rules:
+            return True, ""
+        selected, reason = plugin.should_push_record(
+            rules=rules, result=result or {}, source_id=str(job.id)
+        )
+    except Exception:
+        logger.exception(
+            "agentic-extract: job %s carried review rules that could not be "
+            "evaluated; pushing it rather than dropping the review copy",
+            job.id,
+        )
+        return True, "rules could not be evaluated; pushed anyway"
+    return bool(selected), str(reason or "")[:_DECISION_MAX]
+
+
 def push_completed_job(job, result: dict | None) -> bool:
     """Push ``job``'s extraction to the queue it named. Returns whether it went.
 
@@ -115,6 +188,20 @@ def push_completed_job(job, result: dict | None) -> bool:
             )
         return False
 
+    selected, decision = _rules_decision(plugin, job, result)
+    if not selected:
+        # INFO, not WARNING: a rule declining a job is the feature working.
+        # The reason is stored as well, because the log line is gone by the
+        # time a caller asks why their document was not reviewed.
+        logger.info(
+            "agentic-extract: job %s was not pushed to review queue %r -- %s",
+            job.id,
+            queue,
+            decision,
+        )
+        _record(job, hitl_push_decision=decision)
+        return False
+
     try:
         pushed = plugin.enqueue_api_record(
             organization_id=job.organization.organization_id,
@@ -153,28 +240,19 @@ def push_completed_job(job, result: dict | None) -> bool:
         )
         return False
 
-    # A narrow UPDATE rather than `job.save()`: the finalize path has already
-    # written this row through `mark_terminal` and holds a stale in-memory copy,
-    # so a full save would write every other field back from it.
-    #
-    # Guarded separately because NOTHING here may escape. The caller queues the
-    # terminal webhook and drops the staged input only after this returns
-    # (`internal_views.FinalizeView.post`), and a retried finalize reports
-    # `finalized: False`, so an exception raised here loses the customer's
-    # webhook permanently rather than merely losing the read-back coordinate.
-    queue_class = (pushed or {}).get("queue_class") or ""
-    if queue_class:
-        try:
-            AgentKVJob.objects.filter(id=job.id).update(hitl_queue_class=queue_class)
-            job.hitl_queue_class = queue_class
-        except Exception:
-            logger.exception(
-                "agentic-extract: job %s was pushed to review queue %r but its "
-                "queue class could not be recorded; the review copy exists and "
-                "the caller must look it up by queue name",
-                job.id,
-                queue,
-            )
+    # One UPDATE for both: the queue class is the coordinate a caller reads the
+    # review back by, and the decision is why this job has one at all. Written
+    # together because they are learned together and the row is already written.
+    _record(
+        job,
+        hitl_queue_class=(pushed or {}).get("queue_class") or "",
+        hitl_push_decision=decision,
+    )
 
-    logger.info("agentic-extract: job %s pushed to review queue %r", job.id, queue)
+    logger.info(
+        "agentic-extract: job %s pushed to review queue %r%s",
+        job.id,
+        queue,
+        f" -- {decision}" if decision else "",
+    )
     return True

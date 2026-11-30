@@ -202,6 +202,17 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
     # decision is made at finalize, long after the request, and a reviewer
     # asking "why did this one come to me?" has nothing else to read.
     hitl_rules = models.JSONField(null=True, blank=True)
+    # What those rules decided, in the words the evaluator used, e.g.
+    # `matched: invoice_total.qa_status eq 'failed'`.
+    #
+    # Written only for a job that CARRIED rules, so a caller who named a queue
+    # and no rules sees the response they saw before rules existed. Three
+    # states a caller can tell apart: a decision plus `hitl_queue_class` means
+    # pushed; a decision alone means the rules declined it; neither means the
+    # push itself failed, which is in the logs and nowhere else.
+    #
+    # Bounded because its text is built from the caller's own rule values.
+    hitl_push_decision = models.CharField(max_length=512, blank=True, default="")
     webhook_url = models.URLField(max_length=1024, blank=True, default="")
 
     class Meta:

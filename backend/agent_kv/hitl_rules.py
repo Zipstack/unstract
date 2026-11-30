@@ -17,6 +17,10 @@ anything the simple form cannot express.
 a 400 on the request that contained it, the same rule the per-extractor
 `options` already follow. The alternative is a rule that silently never matches,
 discovered only when a reviewer notices an empty queue days later.
+
+**`confidence` is gated separately** -- see `allow_confidence` below. It is the
+one metric whose SCALE is unsettled between the two sides, and a scale mismatch
+inverts a rule rather than breaking it.
 """
 
 from __future__ import annotations
@@ -26,6 +30,11 @@ from __future__ import annotations
 #: field -- and which is the common case here ("any key with low confidence").
 WILDCARD_KEY = "*"
 
+#: The one metric that is gated on its own flag, because the review engine
+#: compares confidence on 0-100 while the extractor documents 0-1 and nothing
+#: normalises between them. A mismatch inverts a rule instead of failing it.
+CONFIDENCE_METRIC = "confidence"
+
 #: Numeric comparisons, for `confidence`.
 _NUMERIC_OPS = frozenset({"lt", "lte", "gt", "gte", "eq", "ne"})
 #: Equality only, for the discrete metrics.
@@ -33,7 +42,7 @@ _DISCRETE_OPS = frozenset({"eq", "ne"})
 
 #: metric -> (allowed operators, value check, description of a legal value)
 METRICS: dict[str, tuple[frozenset[str], object, str]] = {
-    "confidence": (_NUMERIC_OPS, (int, float), "a number"),
+    CONFIDENCE_METRIC: (_NUMERIC_OPS, (int, float), "a number"),
     "qa_status": (_DISCRETE_OPS, str, "a string"),
     "challenge_status": (_DISCRETE_OPS, str, "a string"),
     "found": (_DISCRETE_OPS, bool, "true or false"),
@@ -46,11 +55,16 @@ class RuleError(ValueError):
     """A rule the caller must fix. Carries a message meant for them."""
 
 
-def validate_rules(value):
+def validate_rules(value, *, allow_confidence: bool):
     """Check a `hitl_rules` object, returning it unchanged.
 
     Raises `RuleError` with a message naming the offending part. Pure, so the
     serializer stays thin and these rules are testable without DRF.
+
+    `allow_confidence` is **keyword-only and has no default**, deliberately. It
+    carries the deployment's answer to "has the confidence scale been measured
+    yet?", and a default would let a call site answer that question by
+    forgetting to -- in whichever direction the default happened to pick.
     """
     if value is None:
         return value
@@ -79,7 +93,7 @@ def validate_rules(value):
         if not isinstance(conditions, list):
             raise RuleError("hitl_rules.conditions must be a list")
         for index, condition in enumerate(conditions):
-            _validate_condition(condition, index)
+            _validate_condition(condition, index, allow_confidence=allow_confidence)
 
     # Passed straight to the review app's own evaluator, so its shape is that
     # engine's to define, not this one's. Checked only for being an object --
@@ -101,7 +115,7 @@ def validate_rules(value):
     return value
 
 
-def _validate_condition(condition, index: int) -> None:
+def _validate_condition(condition, index: int, *, allow_confidence: bool) -> None:
     where = f"hitl_rules.conditions[{index}]"
     if not isinstance(condition, dict):
         raise RuleError(f"{where} must be an object")
@@ -118,6 +132,15 @@ def _validate_condition(condition, index: int) -> None:
     metric = condition["metric"]
     if metric not in METRICS:
         raise RuleError(f"{where}.metric {metric!r} is not one of {sorted(METRICS)}")
+    # Refused rather than accepted-and-never-matched, the same choice this
+    # module makes for an unknown metric. The deployment reason is not the
+    # caller's to fix, so the message points at what they CAN use instead.
+    if metric == CONFIDENCE_METRIC and not allow_confidence:
+        raise RuleError(
+            f"{where}.metric {CONFIDENCE_METRIC!r} is not available on this "
+            f"deployment; the discrete metrics are "
+            f"{sorted(set(METRICS) - {CONFIDENCE_METRIC})}"
+        )
     operators, value_types, value_description = METRICS[metric]
 
     if condition["op"] not in operators:
@@ -130,7 +153,7 @@ def _validate_condition(condition, index: int) -> None:
     # `found` takes a bool, and bool is a subclass of int -- so the numeric
     # metrics have to refuse it explicitly or `found: true` would pass as a
     # confidence of 1.
-    if metric == "confidence" and isinstance(value, bool):
+    if metric == CONFIDENCE_METRIC and isinstance(value, bool):
         raise RuleError(f"{where}.value must be {value_description}")
     if not isinstance(value, value_types):
         raise RuleError(f"{where}.value must be {value_description}")

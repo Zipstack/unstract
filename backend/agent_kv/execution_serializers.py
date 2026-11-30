@@ -762,6 +762,10 @@ class SubmitSerializer(serializers.Serializer):
         evaluate. Refused when the feature is off, for the same reason
         `hitl_queue_name` is: accepted-and-ignored is the failure mode this
         API already decided against.
+
+        `confidence` carries its own flag, because its scale is the one thing
+        the two sides have not agreed on -- see
+        `AGENT_KV_HITL_CONFIDENCE_RULES_ENABLED`.
         """
         if value is None:
             return value
@@ -769,8 +773,17 @@ class SubmitSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 "human review is not available on this deployment"
             )
+        size = len(json.dumps(value).encode("utf-8"))
+        if size > settings.AGENT_KV_MAX_HITL_RULES_BYTES:
+            raise serializers.ValidationError(
+                f"hitl_rules is {size} bytes, over the "
+                f"{settings.AGENT_KV_MAX_HITL_RULES_BYTES}-byte limit"
+            )
         try:
-            return validate_hitl_rules(value)
+            return validate_hitl_rules(
+                value,
+                allow_confidence=settings.AGENT_KV_HITL_CONFIDENCE_RULES_ENABLED,
+            )
         except RuleError as e:
             raise serializers.ValidationError(str(e)) from e
 

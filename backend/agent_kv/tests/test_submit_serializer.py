@@ -1079,7 +1079,9 @@ class TestCustomDataSubstitutionThroughTheSerializer:
 # ---------------------------------------------------------------------------
 # hitl_rules
 # ---------------------------------------------------------------------------
-_RULES = {"conditions": [{"key": "*", "metric": "qa_status", "op": "eq", "value": "failed"}]}
+_RULES = {
+    "conditions": [{"key": "*", "metric": "qa_status", "op": "eq", "value": "failed"}]
+}
 
 
 def test_hitl_rules_without_a_queue_is_refused(settings):
@@ -1123,3 +1125,72 @@ def test_rules_are_refused_when_the_feature_is_off(settings):
     settings.AGENT_KV_HITL_ENABLED = False
     s = SubmitSerializer(data=_data(hitl_rules=_RULES, hitl_queue_name="invoices"))
     assert not s.is_valid()
+
+
+_CONFIDENCE_RULES = {
+    "conditions": [{"key": "*", "metric": "confidence", "op": "lt", "value": 80}]
+}
+
+
+def test_a_confidence_rule_is_refused_while_its_own_flag_is_off(settings):
+    """The scale is unsettled, and a mismatch INVERTS the rule silently.
+
+    The review engine compares confidence on 0-100; the extractor documents
+    0-1. So the metric is refused at submit until a deployment says the scale
+    has been measured -- the same choice this validator makes for a metric it
+    has never heard of, and for the same reason.
+    """
+    settings.AGENT_KV_HITL_ENABLED = True
+    settings.AGENT_KV_HITL_CONFIDENCE_RULES_ENABLED = False
+    s = SubmitSerializer(
+        data=_data(hitl_rules=_CONFIDENCE_RULES, hitl_queue_name="invoices")
+    )
+    assert not s.is_valid()
+    assert "not available on this deployment" in str(_errs(s))
+
+
+def test_a_confidence_rule_is_accepted_once_its_flag_is_on(settings):
+    settings.AGENT_KV_HITL_ENABLED = True
+    settings.AGENT_KV_HITL_CONFIDENCE_RULES_ENABLED = True
+    s = SubmitSerializer(
+        data=_data(hitl_rules=_CONFIDENCE_RULES, hitl_queue_name="invoices")
+    )
+    assert s.is_valid(), _errs(s)
+
+
+def test_the_confidence_flag_does_not_gate_the_rest_of_the_feature(settings):
+    """`qa_status` and friends are discrete and usable today.
+
+    Two flags rather than one precisely so that the unmeasured metric does not
+    hold the measured ones back.
+    """
+    settings.AGENT_KV_HITL_ENABLED = True
+    settings.AGENT_KV_HITL_CONFIDENCE_RULES_ENABLED = False
+    s = SubmitSerializer(data=_data(hitl_rules=_RULES, hitl_queue_name="invoices"))
+    assert s.is_valid(), _errs(s)
+
+
+def test_rules_are_capped_by_bytes(settings):
+    """Stored on the job row for its life, and echoed as decision text.
+
+    Uncapped, the only ceiling is Django's 2.5 MB request-body limit. Same
+    reason `custom_data` and `calculations` are capped.
+    """
+    settings.AGENT_KV_HITL_ENABLED = True
+    settings.AGENT_KV_MAX_HITL_RULES_BYTES = 200
+    huge = {
+        "conditions": [
+            {"key": f"k{n}", "metric": "qa_status", "op": "eq", "value": "failed"}
+            for n in range(50)
+        ]
+    }
+    s = SubmitSerializer(data=_data(hitl_rules=huge, hitl_queue_name="invoices"))
+    assert not s.is_valid()
+    assert "over the" in str(_errs(s))
+
+
+def test_a_rules_object_within_the_cap_is_accepted(settings):
+    settings.AGENT_KV_HITL_ENABLED = True
+    settings.AGENT_KV_MAX_HITL_RULES_BYTES = 20_000
+    s = SubmitSerializer(data=_data(hitl_rules=_RULES, hitl_queue_name="invoices"))
+    assert s.is_valid(), _errs(s)
