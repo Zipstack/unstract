@@ -1414,9 +1414,14 @@ def test_values_postgres_cannot_store_are_a_400_not_a_500(settings, raw, expecte
     [
         ('{"a": 1e400}', "Infinity or NaN"),
         ('{"a": "\\ud800"}', "unpaired surrogates"),
-        ('{"a": "x\\\\u0000y"}', "must not contain NUL"),
+        # ONE backslash in the JSON text, so this decodes to a real NUL. Two
+        # of them spells the escape instead, which is storable and has its
+        # own test below -- the version of this case that carried two was
+        # asserting the false positive it was written to catch.
+        ('{"a": "x\\u0000y"}', "must not contain NUL"),
+        ('{"a\\u0000b": 1}', "must not contain NUL"),
     ],
-    ids=["inf", "surrogate", "nul"],
+    ids=["inf", "surrogate", "nul", "nul-in-key"],
 )
 def test_custom_data_gets_the_same_jsonb_guards_as_hitl_rules(raw, expected):
     """`custom_data` is the sibling field with the identical exposure.
@@ -1434,6 +1439,30 @@ def test_custom_data_gets_the_same_jsonb_guards_as_hitl_rules(raw, expected):
     with pytest.raises(serializers.ValidationError) as caught:
         SubmitSerializer().validate_custom_data(parsed)
     assert expected in str(caught.value)
+
+
+def test_text_that_only_SPELLS_an_escape_is_storable():
+    r"""`\u0000` written out is six ordinary characters, and stores fine.
+
+    This is the value the substring check this replaced refused, with a 400
+    saying "must not contain NUL" about a string containing no NUL.
+    `json.dumps` escapes the backslash, so the encoded text carries the same
+    six characters a stored NUL does and cannot tell them apart; the decoded
+    value can.
+
+    Through the multipart decode, because that is the only branch exposed --
+    and because writing the value as a literal is what made the sibling case
+    wrong.
+    """
+    field = DepthGuardedJSONField()
+    field.bind("custom_data", SubmitSerializer())
+    source = QueryDict(mutable=True)
+    source["custom_data"] = '{"note": "x\\\\u0000y"}'
+    parsed = field.to_internal_value(field.get_value(source))
+    assert parsed == {"note": "x\\u0000y"}
+    assert "\x00" not in parsed["note"]
+
+    assert SubmitSerializer().validate_custom_data(parsed) == parsed
 
 
 @pytest.mark.parametrize("name", ["hitl_rules", "custom_data"])

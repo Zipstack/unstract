@@ -277,6 +277,27 @@ class DepthGuardedJSONField(serializers.JSONField):
             ) from None
 
 
+def _contains_nul(value) -> bool:
+    """Whether any string in `value` -- key or scalar -- holds a real NUL.
+
+    Iterative because the depth is the caller's: the value is bounded only by
+    what `json.loads` accepted, which is deeper than a Python recursion over
+    it could follow.
+    """
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            if "\x00" in item:
+                return True
+        elif isinstance(item, dict):
+            pending.extend(item.keys())
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+    return False
+
+
 def reject_unstorable_json(value, field_name: str) -> str:
     """Refuse what `json.loads` accepts and the `jsonb` column cannot store.
 
@@ -284,10 +305,15 @@ def reject_unstorable_json(value, field_name: str) -> str:
     encoding twice.
 
     All three would otherwise reach `job.save()` and fail there -- a 500,
-    after the request has taken a concurrency slot and staged its input. They
-    are checked on the ENCODED object rather than per key, because the
-    documents this guards are passed through unwalked and no per-key check
-    can see inside them.
+    after the request has taken a concurrency slot and staged its input.
+
+    Infinity and the surrogates are checked on the ENCODED form: both are
+    properties of encoding the document as a whole, and the documents this
+    guards are passed through unwalked, so no per-key check can see inside
+    them. NUL is checked on the DECODED value instead -- `json.dumps` escapes
+    a real NUL and a literal backslash alike, so the encoded text cannot tell
+    a stored NUL from the six characters a caller wrote, and the substring
+    check this replaced refused a string carrying no NUL at all.
 
     Only the multipart path is exposed, which is what makes this a real
     hazard rather than a theoretical one: DRF's own `json` wrapper sets
@@ -316,7 +342,7 @@ def reject_unstorable_json(value, field_name: str) -> str:
         raise serializers.ValidationError(
             f"{field_name} must not contain unpaired surrogates"
         ) from e
-    if "\\u0000" in encoded:
+    if _contains_nul(value):
         raise serializers.ValidationError(f"{field_name} must not contain NUL")
     return encoded
 
