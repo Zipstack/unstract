@@ -160,8 +160,10 @@ def _session_rooms(session_id: str) -> list[str]:
 
     Deliberately not the session key itself. Whatever emits to that room names
     its event after it (`logs:<session key>`), so joining it would hand the
-    HttpOnly cookie's value to the page's JS. Tabs opened before the change, and
-    executions started before it, therefore get no live logs until a reload.
+    HttpOnly cookie's value to the page's JS. So tabs opened before the change
+    get no live logs until a reload, and executions started before it, or by a
+    pod still on the earlier code, stream none at all; their stored logs are
+    unaffected.
     """
     return log_channel_ids(session_id)
 
