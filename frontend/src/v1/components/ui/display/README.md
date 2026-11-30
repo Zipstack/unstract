@@ -12,6 +12,7 @@ import {
   Chip,
   KeyValueList,
   RunHistoryBar,
+  runStatusName,
   runStatusTone,
   ScrollArea,
   Separator,
@@ -80,12 +81,22 @@ shows every variant.
 
 Only the last five runs show (`RUN_HISTORY_MAX`), oldest on the left; fewer
 show as they are, and none shows "No runs yet". Each pill is a button whose
-text is the backend status (or `label`) and whose name adds the time:
-"Success, run at 28 Nov 09:12". `at` is shown as given, so format it first.
+text is the status name (or `label`), shown uppercase, and whose name adds
+the time: "Done, run at 28 Nov 09:12". `at` is shown as given, so format it
+first.
 
-`runStatusTone(status)` maps a backend status, ignoring case, to a tone:
-`SUCCESS` done, `ERROR` failed, `PARTIAL`, `EXECUTING` and `PENDING`
-waiting, `STOPPED` and anything unknown not started.
+`runStatusName(status)` and `runStatusTone(status)` map a backend status,
+ignoring case:
+
+| Status | Name | Tone |
+| --- | --- | --- |
+| `SUCCESS` | Done | done |
+| `ERROR` | Failed | failed |
+| `PARTIAL` | Partial | waiting |
+| `EXECUTING` | Running | waiting |
+| `PENDING` | Queued | waiting |
+| `STOPPED` | Stopped | not-started |
+| anything else | sentence-cased | not-started |
 
 ### `Avatar`
 

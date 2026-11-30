@@ -7,6 +7,7 @@ import { Badge } from "./Badge";
 import {
   RunHistoryBar,
   type RunHistoryRun,
+  runStatusName,
   runStatusTone,
 } from "./RunHistoryBar";
 import { StatusChip } from "./StatusChip";
@@ -28,6 +29,22 @@ describe("runStatusTone", () => {
   });
 });
 
+describe("runStatusName", () => {
+  it.each([
+    ["SUCCESS", "Done"],
+    ["ERROR", "Failed"],
+    ["PARTIAL", "Partial"],
+    ["EXECUTING", "Running"],
+    ["PENDING", "Queued"],
+    ["STOPPED", "Stopped"],
+    ["success", "Done"],
+    ["QUEUED_FOR_RETRY", "Queued_for_retry"],
+    ["custom", "Custom"],
+  ])("names %s %s", (status, name) => {
+    expect(runStatusName(status)).toBe(name);
+  });
+});
+
 const run = (id: string, status: string, at?: string): RunHistoryRun => ({
   id,
   status,
@@ -44,30 +61,30 @@ describe("RunHistoryBar", () => {
       .getAllByRole("button")
       .map((b) => b.getAttribute("aria-label"));
     expect(names).toEqual([
-      "Success, run at run c",
-      "Success, run at run d",
-      "Success, run at run e",
-      "Success, run at run f",
-      "Success, run at run g",
+      "Done, run at run c",
+      "Done, run at run d",
+      "Done, run at run e",
+      "Done, run at run f",
+      "Done, run at run g",
     ]);
   });
 
   it("renders only the runs that exist, with the status as text", () => {
     renderV1(<RunHistoryBar runs={[run("a", "ERROR"), run("b", "partial")]} />);
     const pills = screen.getAllByRole("button");
-    expect(pills.map((p) => p.textContent)).toEqual(["ERROR", "partial"]);
-    expect(pills[0]?.getAttribute("aria-label")).toBe("Error");
+    expect(pills.map((p) => p.textContent)).toEqual(["Failed", "Partial"]);
+    expect(pills[0]?.getAttribute("aria-label")).toBe("Failed");
     expect(screen.getByRole("list", { name: "Recent runs" })).toBeTruthy();
   });
 
   it("uses label as the pill text", () => {
     renderV1(
       <RunHistoryBar
-        runs={[{ id: "a", status: "ERROR", label: "Failed", at: "1 Dec" }]}
+        runs={[{ id: "a", status: "ERROR", label: "Crashed", at: "1 Dec" }]}
       />,
     );
-    const pill = screen.getByRole("button", { name: "Failed, run at 1 Dec" });
-    expect(pill.textContent).toBe("Failed");
+    const pill = screen.getByRole("button", { name: "Crashed, run at 1 Dec" });
+    expect(pill.textContent).toBe("Crashed");
   });
 
   it("calls onSelect with the run on click, Enter and Space", async () => {
@@ -77,12 +94,12 @@ describe("RunHistoryBar", () => {
       <RunHistoryBar runs={runs} onSelect={onSelect} />,
     );
     await user.click(
-      screen.getByRole("button", { name: "Success, run at 28 Nov 09:12" }),
+      screen.getByRole("button", { name: "Done, run at 28 Nov 09:12" }),
     );
     expect(onSelect).toHaveBeenLastCalledWith(runs[0]);
     // The click left focus on the first pill.
     await user.tab();
-    expect(screen.getByRole("button", { name: "Error" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Failed" })).toHaveFocus();
     await user.keyboard("{Enter}");
     expect(onSelect).toHaveBeenLastCalledWith(runs[1]);
     await user.keyboard(" ");

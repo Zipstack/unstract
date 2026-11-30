@@ -41,6 +41,7 @@ export {
   RunHistoryBar,
   type RunHistoryBarProps,
   type RunHistoryRun,
+  runStatusName,
   runStatusTone,
 } from "./RunHistoryBar";
 export { ScrollArea, type ScrollAreaProps } from "./ScrollArea";
