@@ -43,8 +43,10 @@ export function Avatar({
       data-slot="avatar"
       role="img"
       aria-label={name}
+      // `input`, not `muted`: in Unstract `muted` equals the page background.
+      // muted-foreground on `input` falls short of 4.5:1, so text is foreground.
       className={cn(
-        "ui:inline-flex ui:shrink-0 ui:items-center ui:justify-center ui:overflow-hidden ui:bg-muted ui:align-middle ui:text-muted-foreground ui:select-none",
+        "ui:inline-flex ui:shrink-0 ui:items-center ui:justify-center ui:overflow-hidden ui:bg-input ui:align-middle ui:text-foreground ui:select-none",
         SIZE_CLASS[size],
         shape === "round" ? "ui:rounded-full" : "ui:rounded-sm",
         className,

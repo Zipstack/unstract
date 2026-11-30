@@ -6,7 +6,9 @@ export const BADGE_VARIANTS = ["neutral", "count", "outline"] as const;
 export type BadgeVariant = (typeof BADGE_VARIANTS)[number];
 
 const VARIANT_CLASS: Record<BadgeVariant, string> = {
-  neutral: "ui:bg-muted ui:text-muted-foreground",
+  // `input` rather than `muted`, which equals the Unstract page background;
+  // muted-foreground on `input` falls short of 4.5:1, so the text is foreground.
+  neutral: "ui:bg-input ui:text-foreground",
   count: "ui:bg-primary-muted ui:text-primary",
   outline: "ui:border ui:border-border ui:text-muted-foreground",
 };

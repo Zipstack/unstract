@@ -8,6 +8,18 @@ export type AvatarGroupPerson = Readonly<{
   src?: string;
 }>;
 
+/*
+ * Overlap and cut-out ring per size, kept small enough that the next avatar
+ * and its ring stop short of the centred initials.
+ */
+const STACK_CLASS: Record<
+  AvatarSize,
+  Readonly<{ group: string; ring: string }>
+> = {
+  sm: { group: "ui:-space-x-0.5", ring: "ui:ring-1 ui:ring-background" },
+  md: { group: "ui:-space-x-1", ring: "ui:ring-2 ui:ring-background" },
+};
+
 const OVERFLOW_SIZE_CLASS: Record<AvatarSize, string> = {
   sm: "ui:size-6 ui:text-overline",
   md: "ui:size-8 ui:text-caption ui:font-semibold",
@@ -36,7 +48,7 @@ export function AvatarGroup({
   const shown = people.slice(0, max);
   const more = people.length - shown.length;
   // The ring cuts each avatar out of the one beneath it.
-  const ring = "ui:ring-2 ui:ring-background";
+  const { group, ring } = STACK_CLASS[size];
   return (
     // biome-ignore lint/a11y/useSemanticElements: a fieldset is for form controls; this groups images.
     <div
@@ -46,7 +58,7 @@ export function AvatarGroup({
         ariaLabel ??
         `${people.length} ${people.length === 1 ? "person" : "people"}`
       }
-      className={cn("ui:flex ui:items-center ui:-space-x-2", className)}
+      className={cn("ui:flex ui:items-center", group, className)}
     >
       {shown.map((person) => (
         <Avatar
@@ -64,7 +76,7 @@ export function AvatarGroup({
           role="img"
           aria-label={`${more} more`}
           className={cn(
-            "ui:inline-flex ui:shrink-0 ui:items-center ui:justify-center ui:bg-muted ui:text-muted-foreground ui:tabular-nums",
+            "ui:inline-flex ui:shrink-0 ui:items-center ui:justify-center ui:bg-input ui:text-foreground ui:tabular-nums",
             OVERFLOW_SIZE_CLASS[size],
             shape === "round" ? "ui:rounded-full" : "ui:rounded-sm",
             ring,

@@ -32,7 +32,7 @@ const RUNS: readonly RunHistoryRun[] = [
   { id: "r4", status: "EXECUTING", at: "29 Nov 14:22" },
   { id: "r5", status: "PENDING", at: "30 Nov 07:58" },
   { id: "r6", status: "STOPPED", at: "30 Nov 09:01" },
-  { id: "r7", status: "QUEUED", at: "30 Nov 09:30" },
+  { id: "r7", status: "ARCHIVED", at: "30 Nov 09:30" },
 ];
 
 const PEOPLE: readonly AvatarGroupPerson[] = [
