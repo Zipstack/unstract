@@ -23,6 +23,7 @@ from agent_kv.exceptions import (
 )
 from agent_kv.execution_serializers import _ADAPTERS_SERIALIZERS, SubmitSerializer
 from agent_kv.execution_views_result import result_payload
+from agent_kv.hitl_config import resolve as resolve_hitl
 from agent_kv.key_validator import AgentKVKeyValidator
 from agent_kv.models import AgentKVJob, JobStatus
 from agent_kv.rate_limiter import AgentKVConcurrencyLimiter, check_key_rate
@@ -615,6 +616,31 @@ class SubmitView(APIView):
             v["extractors"][0], agent_kv_key
         )
 
+        # The request is only the narrowest of three sources; the key's own
+        # review configuration and the organisation default stand behind it.
+        # Resolved HERE rather than at finalize so the row records what
+        # governed it, and an administrator changing configuration tomorrow
+        # does not retroactively change a job running today.
+        hitl = resolve_hitl(
+            agent_kv_key,
+            requested_queue_name=v.get("hitl_queue_name", ""),
+            requested_rules=v.get("hitl_rules"),
+        )
+        # Rules that can reach no queue are refused. This cannot live in the
+        # submit serializer any more: a queue may come from configuration the
+        # serializer cannot see, so a request carrying rules and no queue name
+        # is legitimate and only the resolver knows whether it resolves.
+        #
+        # Reachable only for rules the REQUEST carried -- `resolve` drops
+        # config-sourced rules that reach no queue and logs instead, because
+        # 400ing a caller for an administrator's misconfiguration was the
+        # worst defect the first review of this feature found.
+        if hitl.rules and not hitl.queue_name:
+            raise ValidationError(
+                "hitl_rules needs a review queue: name one as hitl_queue_name, "
+                "or set a default queue on this key's review configuration"
+            )
+
         job = AgentKVJob(
             api_key=agent_kv_key,
             organization_id=agent_kv_key.organization_id,
@@ -627,8 +653,9 @@ class SubmitView(APIView):
             pages_total=serializer.pages_total,
             tags=v["tags"],
             custom_data=v["custom_data"],
-            hitl_queue_name=v.get("hitl_queue_name", ""),
-            hitl_rules=v.get("hitl_rules"),
+            hitl_queue_name=hitl.queue_name,
+            hitl_rules=hitl.rules,
+            hitl_ttl_hours=hitl.ttl_hours,
             webhook_url=v["webhook_url"],
             expires_at=timezone.now() + timedelta(days=settings.AGENT_KV_RESULT_TTL_DAYS),
         )

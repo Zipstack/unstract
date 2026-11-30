@@ -1129,33 +1129,23 @@ _RULES = {
 }
 
 
-def test_hitl_rules_without_a_queue_is_refused(settings):
-    """The rules choose which jobs are pushed; the queue is where they go.
+def test_rules_without_a_queue_are_NO_LONGER_a_serializer_error(settings):
+    """The check moved to the view, because only the view can answer it.
 
-    A cross-field check, living in `SubmitSerializer.validate` alongside the
-    page-range one. It must stay MERGED into that method rather than added as
-    a second `validate`: Python keeps only the last definition in a class, so
-    a second one silently replaces the first and whichever check lost would
-    never run again.
+    A queue may come from the key's review configuration or the organisation
+    default, which this serializer cannot see -- so rules with no
+    `hitl_queue_name` on the request are now legitimate, and refusing them
+    here would reject a working arrangement.
+
+    `SubmitView.post` applies the check after `hitl_config.resolve` has
+    reconciled all three sources; `test_submit_view.py` covers both the
+    refusal and the inherited-queue case. This test exists so the move is
+    visible rather than looking like lost coverage.
     """
     settings.AGENT_KV_HITL_ENABLED = True
     settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
     s = SubmitSerializer(data=_kv_data(hitl_rules=_RULES))
-    assert not s.is_valid()
-    assert "hitl_queue_name" in str(_errs(s))
-
-
-def test_the_refusal_names_the_field_it_is_about(settings):
-    """`attr: null` leaves a form-mapping caller nothing to attach it to.
-
-    Every other 400 on this endpoint carries its field name; a bare string
-    renders under `drf_standardized_errors` as one error with `attr: null`.
-    """
-    settings.AGENT_KV_HITL_ENABLED = True
-    settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
-    s = SubmitSerializer(data=_kv_data(hitl_rules=_RULES))
-    assert not s.is_valid()
-    assert "hitl_rules" in s.errors
+    assert s.is_valid(), _errs(s)
 
 
 def test_hitl_rules_with_a_queue_is_accepted(settings):
@@ -1255,8 +1245,8 @@ def test_conditions_on_a_table_submit_are_refused(settings):
     assert not s.is_valid()
     assert "conditions are not supported" in str(_errs(s))
     # Keyed on the field, not raised as a bare string: `drf_standardized_errors`
-    # renders a bare one with `attr: null`, which is what
-    # `test_the_refusal_names_the_field_it_is_about` above exists for.
+    # renders a bare one with `attr: null`, leaving a form-mapping caller
+    # nothing to attach the message to.
     assert "hitl_rules" in s.errors
 
 

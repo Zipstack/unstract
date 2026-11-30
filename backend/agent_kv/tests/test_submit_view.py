@@ -17,6 +17,7 @@ from rest_framework.request import Request  # noqa: E402
 from rest_framework.test import APIRequestFactory  # noqa: E402
 
 from agent_kv import execution_views as ev  # noqa: E402
+from agent_kv.hitl_config import ResolvedHitl  # noqa: E402
 from agent_kv.models import AgentKVJob, AgentKVKey, JobStatus  # noqa: E402
 from agent_kv.tests._factories import kv_key  # noqa: E402
 
@@ -1285,7 +1286,17 @@ def test_hitl_rules_are_stamped_onto_the_job_row(
     m_limiter.check_and_acquire.return_value = True
     m_save.side_effect = _stamp_created_at
 
-    resp = ev.SubmitView.as_view()(_authed_post())
+    # The view now stamps what `hitl_config.resolve` returns, not what the
+    # serializer carried, and `resolve` returns everything empty while the
+    # feature flag is off. Stubbed rather than enabling the flag, because
+    # what this test is about is the STAMP -- that the three resolved values
+    # reach the row. `test_hitl_config_resolution.py` covers the resolving.
+    with mock.patch.object(
+        ev,
+        "resolve_hitl",
+        return_value=ResolvedHitl(queue_name="invoices", rules=rules, ttl_hours=None),
+    ):
+        resp = ev.SubmitView.as_view()(_authed_post())
 
     assert resp.status_code == 202
     saved = m_save.call_args.args[0]
