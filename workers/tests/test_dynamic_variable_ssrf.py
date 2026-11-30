@@ -11,6 +11,7 @@ break dynamic variables for everyone, and only the allow-path cases notice.
 
 from unittest.mock import patch
 
+import executor.executors.variable_replacement as vr
 import pytest
 import requests
 from executor.executors.exceptions import LegacyExecutorError
@@ -36,6 +37,9 @@ _FAKE_DNS = {
     "api.example.com": "93.184.216.34",
     "internal.example.com": "10.1.2.3",
     "internal.example.com.evil.example": "10.9.9.9",
+    "x.internal.example.com": "10.9.9.10",
+    "svc.local": "10.9.9.11",
+    "xn--bcher-kva.example": "10.9.9.12",
 }
 
 _POST = "executor.executors.variable_replacement.pyrequests.post"
@@ -51,6 +55,9 @@ def stub_dns(monkeypatch):
     monkeypatch.setattr("unstract.core.network.ssrf.socket.getaddrinfo", fake_getaddrinfo)
     monkeypatch.delenv(ALLOW_PRIVATE_ENV, raising=False)
     monkeypatch.delenv(ALLOWED_HOSTS_ENV, raising=False)
+    # The env parsers cache per raw value; clear so warnings are per test.
+    vr._parse_allow_private.cache_clear()
+    vr._parse_allowed_hosts.cache_clear()
 
 
 def _response(status=200, body="ok", headers=None):
@@ -180,7 +187,8 @@ def test_allowed_hosts_exempts_only_the_named_host(monkeypatch):
     [
         # urlparse reads internal.example.com here; urllib3 dials 10.0.0.5.
         r"http://10.0.0.5\@internal.example.com/",
-        "http://internal.example.com.evil.example/",  # suffix, not an exact match
+        "http://internal.example.com.evil.example/",  # starts with the name
+        "http://x.internal.example.com/",  # a subdomain is not the name
     ],
 )
 def test_allowed_host_cannot_front_for_another_host(monkeypatch, url):
@@ -189,3 +197,50 @@ def test_allowed_host_cannot_front_for_another_host(monkeypatch, url):
         with pytest.raises(LegacyExecutorError, match="not allowed"):
             _fetch(url)
     post.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("entry", "url"),
+    [
+        ("svc.local.", "http://svc.local/lookup"),  # trailing dot on the entry
+        ("svc.local", "http://svc.local./lookup"),  # trailing dot on the URL
+        ("Bücher.example", "http://bücher.example/lookup"),  # unicode, punycoded
+    ],
+)
+def test_allowed_hosts_entries_are_normalised_like_the_url_host(monkeypatch, entry, url):
+    monkeypatch.setenv(ALLOWED_HOSTS_ENV, entry)
+    with patch(_POST) as post:
+        post.return_value = _response(body="ok")
+        assert _fetch(url) == "ok"
+    post.assert_called_once()
+
+
+@pytest.mark.parametrize("entry", ["svc.local:8080", "svc.local/path"])
+def test_allowed_hosts_entry_with_port_or_path_is_ignored_and_logged(
+    monkeypatch, caplog, entry
+):
+    monkeypatch.setenv(ALLOWED_HOSTS_ENV, entry)
+    with patch(_POST) as post, caplog.at_level("WARNING"):
+        with pytest.raises(LegacyExecutorError, match="not allowed"):
+            _fetch("http://svc.local/lookup")
+    post.assert_not_called()
+    assert "not a bare host name" in caplog.text
+
+
+@pytest.mark.parametrize("value", ["on", "y", "enabled"])
+def test_unrecognised_allow_private_value_refuses_and_is_logged(
+    monkeypatch, caplog, value
+):
+    monkeypatch.setenv(ALLOW_PRIVATE_ENV, value)
+    with patch(_POST) as post, caplog.at_level("WARNING"):
+        with pytest.raises(LegacyExecutorError, match="not allowed"):
+            _fetch("http://10.0.0.5/lookup")
+    post.assert_not_called()
+    assert "is not recognised" in caplog.text
+
+
+def test_unresolvable_refusal_log_names_the_opt_out(caplog):
+    with patch(_POST), caplog.at_level("WARNING"):
+        with pytest.raises(LegacyExecutorError, match="could not be resolved"):
+            _fetch("http://nowhere.invalid/lookup")
+    assert ALLOWED_HOSTS_ENV in caplog.text

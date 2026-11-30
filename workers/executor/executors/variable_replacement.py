@@ -16,41 +16,85 @@ import requests as pyrequests
 from executor.executors.constants import VariableConstants, VariableType
 from executor.executors.exceptions import CustomDataError, LegacyExecutorError
 from requests.exceptions import RequestException
-from urllib3.exceptions import LocationParseError
-from urllib3.util import parse_url
-
 from unstract.core.network.ssrf import (
     is_retryable_refusal,
     safe_host,
     webhook_url_refusal,
 )
+from urllib3.exceptions import LocationParseError
+from urllib3.util import parse_url
 
 logger = logging.getLogger(__name__)
 
 # Opt-outs for installs that call their own internal services from prompts.
-# Both are read on every fetch, so a changed value needs no code reload.
 ALLOW_PRIVATE_ENV = "DYNAMIC_VARIABLE_URL_ALLOW_PRIVATE"
 ALLOWED_HOSTS_ENV = "DYNAMIC_VARIABLE_URL_ALLOWED_HOSTS"
 _TRUE_VALUES = ("1", "true", "yes")
+_FALSE_VALUES = ("", "0", "false", "no", "off")
 _ALLOWED_SCHEMES = ("http", "https")
+
+
+def _normalize_host(host: str) -> str:
+    """Lower-case, punycode, no brackets or trailing dot: how hosts compare."""
+    return host.strip().strip("[]").rstrip(".").lower()
+
+
+@lru_cache(maxsize=8)
+def _parse_allow_private(raw: str) -> bool:
+    value = raw.strip().lower()
+    if value not in _TRUE_VALUES and value not in _FALSE_VALUES:
+        logger.warning(
+            "%s=%r is not recognised, so private destinations stay refused. "
+            "Use one of %s.",
+            ALLOW_PRIVATE_ENV,
+            raw,
+            ", ".join(_TRUE_VALUES),
+        )
+    return value in _TRUE_VALUES
 
 
 def _allow_private() -> bool:
     """Whether internal destinations are allowed. Unset means refused."""
-    return os.environ.get(ALLOW_PRIVATE_ENV, "").strip().lower() in _TRUE_VALUES
+    return _parse_allow_private(os.environ.get(ALLOW_PRIVATE_ENV, ""))
+
+
+@lru_cache(maxsize=8)
+def _parse_allowed_hosts(raw: str) -> frozenset[str]:
+    hosts = set()
+    for entry in (e.strip() for e in raw.split(",")):
+        if not entry:
+            continue
+        # Parse each entry the way a URL's host is parsed, so a unicode name
+        # is punycoded on both sides. A port or path can never match a host.
+        try:
+            parsed = parse_url(f"http://{entry}")
+        except (ValueError, LocationParseError):
+            parsed = None
+        if parsed is None or not parsed.host or parsed.port or parsed.path:
+            logger.warning(
+                "%s entry %r is not a bare host name and is ignored.",
+                ALLOWED_HOSTS_ENV,
+                entry,
+            )
+            continue
+        hosts.add(_normalize_host(parsed.host))
+    return frozenset(hosts)
 
 
 def _allowed_hosts() -> frozenset[str]:
-    """Exact host names exempt from the destination check, lower-cased."""
-    raw = os.environ.get(ALLOWED_HOSTS_ENV, "")
-    return frozenset(h.strip().lower() for h in raw.split(",") if h.strip())
+    """Exact host names exempt from the destination check, normalised."""
+    return _parse_allowed_hosts(os.environ.get(ALLOWED_HOSTS_ENV, ""))
+
+
+def _opt_out_configured() -> bool:
+    return _allow_private() or bool(_allowed_hosts())
 
 
 def _opt_out_refusal(url: str) -> tuple[bool, str | None]:
     """Whether an operator opt-out covers ``url``, and if so any refusal.
 
-    An opt-out waives only the destination check; the scheme must still be
-    http(s). The allowlist is matched against the host urllib3 parses, which
+    A covered URL skips the shared guard entirely; only its scheme is still
+    checked, and must be http(s). The allowlist is matched against the host urllib3 parses, which
     is the one ``requests`` dials. Matching ``urlparse``'s host instead would
     let an allowlisted name front for another: with a backslash before an
     ``@``, ``urlparse`` reads the name after it while urllib3 dials the
@@ -58,7 +102,7 @@ def _opt_out_refusal(url: str) -> tuple[bool, str | None]:
     """
     try:
         scheme = urlparse(url).scheme
-        host = (parse_url(url).host or "").strip("[]").rstrip(".").lower()
+        host = _normalize_host(parse_url(url).host or "")
     except (ValueError, LocationParseError):
         return False, None
     if not (_allow_private() or host in _allowed_hosts()):
@@ -234,11 +278,19 @@ class VariableReplacementHelper:
         refusal = _dynamic_url_refusal(url)
         if refusal is not None:
             logger.warning(
-                "Dynamic variable URL refused (host=%s, reason=%s)",
+                "Dynamic variable URL refused (host=%s, reason=%s, opt_out=%s)",
                 safe_host(url),
                 refusal,
+                _opt_out_configured(),
             )
             if is_retryable_refusal(refusal):
+                logger.warning(
+                    "If workers reach the internet only through a proxy, they "
+                    "cannot resolve public names: list the hosts in %s, or set "
+                    "%s on single-tenant installs.",
+                    ALLOWED_HOSTS_ENV,
+                    ALLOW_PRIVATE_ENV,
+                )
                 # A resolver outage or a mistyped host, not a policy refusal.
                 raise LegacyExecutorError(
                     message=(
