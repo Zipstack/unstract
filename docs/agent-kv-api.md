@@ -228,8 +228,8 @@ The request is **extractor-scoped**: a per-extractor schema and its knobs live i
 | `timeout` | no | Omitted or `0` = pure async (immediate 202). `1–300`: the view polls the job row up to the deadline and returns the result inline if the job completes, else 202 with the job id. |
 | `tags` | no | Echoed through. |
 | `custom_data` | no | A JSON **object**, capped at `AGENT_KV_MAX_CUSTOM_DATA_BYTES` (20 KB). Echoed in the status document and in the terminal result (omitted entirely when you sent none), **and** substituted into instruction text as `{{custom_data.<path>}}` — see §3b. Arrays and scalars are a 400: a dotted path has no key to address on them. |
-| `hitl_queue_name` | no | Names a human-review queue; the completed extraction is pushed to it as well as being returned normally. `[A-Za-z0-9_-]`, 1–50 chars. 400 when `AGENT_KV_HITL_ENABLED` is off — refused rather than accepted and dropped. See §3c. |
-| `hitl_rules` | no | Decides **which** of the jobs that named a queue are actually pushed. Omitted = every completed job, which is what `hitl_queue_name` alone has always meant. Needs `hitl_queue_name` — rules alone are a 400. Capped at `AGENT_KV_MAX_HITL_RULES_BYTES` (20 KB). See §3d. |
+| `hitl_queue_name` | no | Names a human-review queue; the completed extraction is pushed to it as well as being returned normally. `[A-Za-z0-9_-]`, 1–50 chars. 400 when `AGENT_KV_HITL_ENABLED` is off — refused rather than accepted and dropped. May instead be configured on the key (§3d). See §3c. |
+| `hitl_rules` | no | Decides **which** of the jobs that named a queue are actually pushed. Omitted = every completed job, which is what `hitl_queue_name` alone has always meant. Needs a queue to reach, from this request or from the key's configuration; rules that reach none are a 400. Capped at `AGENT_KV_MAX_HITL_RULES_BYTES` (20 KB). See §3d. |
 | `webhook_url` | no | Terminal-state POST `{job_id, status}` only — no result payload. **https, public host**; anything the delivery guard would refuse is a 400 at submit (§8). |
 
 **Each `extractors` entry:**
@@ -481,9 +481,9 @@ same request decides which ones:
 | Field | Notes |
 |---|---|
 | `conditions` | A list over the per-key audit entries the `kv` extractor returns. Each is `{key, metric, op, value}`. `key` defaults to `"*"`, meaning **any key in the result** — the common case, and the one piece of vocabulary that is not the rule engine's. `table` returns no per-key entries, so a condition simply finds nothing to match there. |
-| `metric` | `qa_status`, `challenge_status` (strings, `eq`/`ne`), `found` (boolean, `eq`/`ne`), `confidence` (number, `lt`/`lte`/`gt`/`gte`/`eq`/`ne`). **`confidence` is gated on its own flag** — see below. |
+| `metric` | `qa_status`, `challenge_status` (strings, `eq`/`ne`), `found` (boolean, `eq`/`ne`), `confidence` (number on a 0–100 scale, `lt`/`lte`/`gt`/`gte`/`eq`/`ne`). |
 | `percentage` | `0`–`100`. A **per-job** decision, not a batch allocation: a hash of the job id, so it is deterministic for a given job and converges on the share over many jobs. Over five jobs it says nothing. `0` and `100` are exact. |
-| `rule_json` | A raw query-builder tree, handed to the platform's own rule engine verbatim. The escape hatch for anything the simple form cannot say, with exactly the semantics the HITL rules screen has. |
+| `rule_json` | A raw query-builder tree, handed to the platform's own rule engine verbatim — the whole HITL rules grammar: `filterByValue.<key>` and `jsonField.<key>` against the extracted values, `confidence.<key>` and `jsonConfidence.<key>` against the per-key scores, nested groups and negation. Use it for anything the simple form cannot say. |
 | `match` | `any` (default) or `all`, across whichever of the three you sent. |
 
 At least one of `conditions`, `percentage` or `rule_json` is required — a rules
@@ -492,12 +492,13 @@ mean "review everything" or "review nothing". **Every metric and operator is
 validated on the submit request**, so a typo is a 400 naming it rather than a
 rule that silently never matches.
 
-**`confidence` is refused until `AGENT_KV_HITL_CONFIDENCE_RULES_ENABLED` is on**,
-separately from the rest of the feature. The rule engine compares confidence on
-a 0–100 scale and the extractor's own confidence is documented as 0–1, with
-nothing normalizing between them — and a scale mismatch does not fail, it
-*inverts* the rule. The discrete metrics carry no such ambiguity, which is why
-they are usable while this one waits.
+**`confidence` is compared on a 0–100 scale.** A value your OCR reported as
+0–1 is scaled up before comparison, so `confidence lt 80` means the same thing
+whichever scale your adapter uses. One edge: a genuine 0–100 value of exactly
+`1.0` is read as 100%, because that is the only value the two scales disagree
+about. Read it with `confidence_lines` (§5a) — the score is the **highest**
+line confidence, so a value spanning twenty lines of which one was measured
+reports that one line's score.
 
 **What you get back.** `hitl_push_decision` is echoed on the status document and
 the terminal result for a job that carried rules, in the evaluator's own words
@@ -513,6 +514,36 @@ the terminal result for a job that carried rules, in the evaluator's own words
 A failure *inside* the evaluation pushes the job rather than dropping it, and
 says so in the decision: a reviewer seeing a document they did not need to see
 costs a click, and a document that needed review and never arrived is gone.
+
+#### Rules you do not send on every request
+
+`hitl_rules` and `hitl_queue_name` can also be configured **once, against the
+key**, so every job that key submits is governed without the request carrying
+anything. Admin-only, under the key-management API:
+
+| Endpoint | Scope |
+|---|---|
+| `GET`/`PUT`/`DELETE` `/keys/{id}/hitl-config/` | that key |
+| `GET`/`PUT`/`DELETE` `/hitl-config/` | the organization default, inherited by every key with no configuration of its own |
+
+The body is `{hitl_queue_name, hitl_rules, sync_with, ttl_hours}`, and
+`hitl_rules` is the **identical document** the submit request accepts — a rule
+built once can be pasted into a request unchanged.
+
+**Precedence is per field, narrowest first: the request, then the key, then the
+organization default.** So a key that sets only a queue name still inherits the
+organization's rules. The one thing never merged is the rules document itself:
+a narrower rule set replaces a wider one whole, because half of one and half of
+another is a rule nobody wrote.
+
+Everything is resolved **at submit** and recorded on the job, so the decision is
+reproducible from the job alone, and raising a TTL tomorrow does not change what
+jobs running today were accepted under.
+
+`ttl_hours` is the review record's lifetime, 1 to 8640 (one hour to one year);
+unset inherits the review app's own default of 90 days. `sync_with` is `Queue`
+and only `Queue` — approved results are read back from the review queue, because
+an API key has no destination connector for them to be written to.
 ### Response
 
 `202` (async, the default):
@@ -2087,7 +2118,6 @@ with the default shown:
 | `AGENT_KV_MAX_CUSTOM_DATA_BYTES` | `20000` | Byte cap on the submit `custom_data` object. It is stored on the job row, echoed in every status and result response for a job that sent it, and substituted into billed prompt text, so it is capped for three separate reasons. The cap is re-checked on the RESOLVED text, because substitution can expand a within-cap template by the whole allowance per placeholder. |
 | `AGENT_KV_HIGHLIGHT_ENABLED` | `false` | Gates `enable_highlight` on both extractors and `enable_word_confidence` on `kv`, which is the only extractor that accepts it (`table` refuses the field outright — see §3); a submit asking for a gated option while off is a 400. Off ships the previous behaviour exactly: no highlight block in the result. Neither extractor pays an OCR or LLM call for these options in either state — both already request the OCR line metadata — so the gate exists to hold the result shape stable, not to hold spend down. |
 | `AGENT_KV_HITL_ENABLED` | `false` | Gates `hitl_queue_name`. Off refuses the field at submit rather than accepting it and never pushing. |
-| `AGENT_KV_HITL_CONFIDENCE_RULES_ENABLED` | `false` | Gates the `confidence` metric in `hitl_rules` conditions, separately from the rest of the feature. The rule engine compares confidence on 0–100 and the extractor documents 0–1, with nothing normalizing between them, so a mismatch **inverts** a rule rather than breaking it. Turn on once the scale has been measured against a real extraction. The discrete metrics (`qa_status`, `challenge_status`, `found`) are unaffected. |
 | `AGENT_KV_MAX_HITL_RULES_BYTES` | `20000` | Byte cap on the submit `hitl_rules` object. Stored on the job row for the life of the job, and the decision text derived from it is stored and echoed too. |
 | `AGENT_KV_MAX_SCHEMA_BYTES` | `262144` | Byte cap on the raw `keys` JSON document (256 KiB). |
 | `AGENT_KV_RESULT_TTL_DAYS` | `7` | Result retention window (and a cancelled job's input, which rides the same TTL — a completed/failed job's input is deleted immediately at finalize instead), stamped at submit time (see [§6](#9-retention-and-ttl)). |

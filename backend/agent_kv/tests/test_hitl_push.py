@@ -7,6 +7,7 @@ OSS-deployment case where the app genuinely is not installed.
 
 import logging
 import os
+import uuid
 from unittest import mock
 
 import django
@@ -35,8 +36,12 @@ def _job(queue="high-value-invoices", **over):
     job.custom_data = {"vendor": "Acme"}
     job.tags = ["q4"]
     # Explicitly none, because a `MagicMock` attribute is TRUTHY: left to the
-    # mock, every job here would carry "rules" and be routed through the gate.
+    # mock, every job here would carry "rules" and be routed through the gate,
+    # a TTL that multiplies into another mock, and a key id that stringifies
+    # to `<MagicMock id=...>` on the pushed record.
     job.hitl_rules = None
+    job.hitl_ttl_hours = None
+    job.api_key_id = None
     for k, v in over.items():
         setattr(job, k, v)
     return job
@@ -196,6 +201,8 @@ class TestPushNeverFailsTheJob:
             extractor = "kv"
             custom_data = None
             tags = None
+            hitl_ttl_hours = None
+            api_key_id = None
 
             @property
             def organization(self):
@@ -504,6 +511,8 @@ class TestTheGateFailsOpen:
             extractor = "kv"
             custom_data = None
             tags = None
+            hitl_ttl_hours = None
+            api_key_id = None
 
             @property
             def hitl_rules(self):
@@ -527,3 +536,52 @@ class TestTheGateFailsOpen:
             assert hitl.push_completed_job(_job(hitl_rules=_RULES), {}) is True
 
         plugin.enqueue_api_record.assert_called_once()
+
+
+@pytest.mark.usefixtures("hitl_on")
+class TestWhatTheRecordCarries:
+    """Two things the review app cannot work out for itself."""
+
+    def test_a_configured_lifetime_reaches_the_review_app_in_seconds(self):
+        """Resolved from the key's configuration at submit, stamped on the row.
+
+        Passed as seconds because that is what the queue's TTL takes; the
+        configuration is in hours because that is what the review app's own
+        settings screen uses.
+        """
+        plugin = _plugin()
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            hitl.push_completed_job(_job(hitl_ttl_hours=48), {})
+
+        assert plugin.enqueue_api_record.call_args.kwargs["ttl_seconds"] == 48 * 3600
+
+    def test_no_configured_lifetime_leaves_the_review_apps_default_alone(self):
+        """None, not zero: zero would be a lifetime, and an expired one."""
+        plugin = _plugin()
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            hitl.push_completed_job(_job(), {})
+
+        assert plugin.enqueue_api_record.call_args.kwargs["ttl_seconds"] is None
+
+    def test_the_submitting_key_is_recorded_on_the_pushed_record(self):
+        """Every key in an organisation shares one reserved workflow.
+
+        So the queue class cannot tell two keys apart, and per-key review
+        rules make "which key sent this?" a question a reviewer will ask.
+        """
+        key_id = uuid.UUID("7c9e1a2b-3d4e-4f50-8a61-b2c3d4e5f607")
+        plugin = _plugin()
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            hitl.push_completed_job(_job(api_key_id=key_id), {})
+
+        metadata = plugin.enqueue_api_record.call_args.kwargs["metadata"]
+        assert metadata["agent_kv_key_id"] == str(key_id)
+
+    def test_a_job_whose_key_was_deleted_carries_no_key_id(self):
+        """`AgentKVJob.api_key` is SET_NULL, so this is a real row state."""
+        plugin = _plugin()
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            hitl.push_completed_job(_job(), {})
+
+        metadata = plugin.enqueue_api_record.call_args.kwargs["metadata"]
+        assert metadata["agent_kv_key_id"] == ""

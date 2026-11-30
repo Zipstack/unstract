@@ -1084,19 +1084,18 @@ _RULES = {
 }
 
 
-def test_hitl_rules_without_a_queue_is_refused(settings):
-    """The rules choose which jobs are pushed; the queue is where they go.
+def test_hitl_rules_without_a_queue_is_ACCEPTED_here(settings):
+    """The queue may come from the key's configuration, which this cannot see.
 
-    This is a cross-field check, and it lives in `SubmitSerializer.validate`
-    alongside the page-range check. It had to be MERGED into that method
-    rather than added as a second `validate`: Python keeps only the last
-    definition in a class, so a second one silently replaces the first and
-    whichever check lost would never run again.
+    This serializer validates the REQUEST. Once a key could carry a default
+    queue, "rules need a queue" stopped being answerable from the request
+    alone, so the check moved to the submit view where both halves are known
+    (`test_hitl_config_resolution.py`). Kept as a test rather than deleted
+    because re-adding it here would refuse a legal request.
     """
     settings.AGENT_KV_HITL_ENABLED = True
     s = SubmitSerializer(data=_data(hitl_rules=_RULES))
-    assert not s.is_valid()
-    assert "hitl_queue_name" in str(_errs(s))
+    assert s.is_valid(), _errs(s)
 
 
 def test_hitl_rules_with_a_queue_is_accepted(settings):
@@ -1107,7 +1106,7 @@ def test_hitl_rules_with_a_queue_is_accepted(settings):
 
 
 def test_the_page_range_check_still_runs(settings):
-    """The other half of the merge: proves the original check survived."""
+    """`validate` still has work to do after the hitl check moved out."""
     settings.AGENT_KV_HITL_ENABLED = True
     s = SubmitSerializer(data=_data(page_start=9, page_end=2))
     assert not s.is_valid()
@@ -1132,41 +1131,12 @@ _CONFIDENCE_RULES = {
 }
 
 
-def test_a_confidence_rule_is_refused_while_its_own_flag_is_off(settings):
-    """The scale is unsettled, and a mismatch INVERTS the rule silently.
-
-    The review engine compares confidence on 0-100; the extractor documents
-    0-1. So the metric is refused at submit until a deployment says the scale
-    has been measured -- the same choice this validator makes for a metric it
-    has never heard of, and for the same reason.
-    """
+def test_a_confidence_rule_is_accepted(settings):
+    """No separate gate: the engine scales a 0-1 confidence to 0-100 itself."""
     settings.AGENT_KV_HITL_ENABLED = True
-    settings.AGENT_KV_HITL_CONFIDENCE_RULES_ENABLED = False
     s = SubmitSerializer(
         data=_data(hitl_rules=_CONFIDENCE_RULES, hitl_queue_name="invoices")
     )
-    assert not s.is_valid()
-    assert "not available on this deployment" in str(_errs(s))
-
-
-def test_a_confidence_rule_is_accepted_once_its_flag_is_on(settings):
-    settings.AGENT_KV_HITL_ENABLED = True
-    settings.AGENT_KV_HITL_CONFIDENCE_RULES_ENABLED = True
-    s = SubmitSerializer(
-        data=_data(hitl_rules=_CONFIDENCE_RULES, hitl_queue_name="invoices")
-    )
-    assert s.is_valid(), _errs(s)
-
-
-def test_the_confidence_flag_does_not_gate_the_rest_of_the_feature(settings):
-    """`qa_status` and friends are discrete and usable today.
-
-    Two flags rather than one precisely so that the unmeasured metric does not
-    hold the measured ones back.
-    """
-    settings.AGENT_KV_HITL_ENABLED = True
-    settings.AGENT_KV_HITL_CONFIDENCE_RULES_ENABLED = False
-    s = SubmitSerializer(data=_data(hitl_rules=_RULES, hitl_queue_name="invoices"))
     assert s.is_valid(), _errs(s)
 
 

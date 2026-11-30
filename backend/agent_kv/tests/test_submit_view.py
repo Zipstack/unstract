@@ -17,6 +17,7 @@ from rest_framework.request import Request  # noqa: E402
 from rest_framework.test import APIRequestFactory  # noqa: E402
 
 from agent_kv import execution_views as ev  # noqa: E402
+from agent_kv.hitl_config import ResolvedHitl  # noqa: E402
 from agent_kv.models import AgentKVJob, AgentKVKey, JobStatus  # noqa: E402
 from agent_kv.tests._factories import kv_key  # noqa: E402
 
@@ -1254,3 +1255,59 @@ def test_the_other_agent_kv_routes_are_not_exempted():
         assert not getattr(
             match.func, "_non_atomic_requests", set()
         ), f"{name} is exempt from ATOMIC_REQUESTS but has no in-request wait"
+
+
+# ---------------------------------------------------------------------------
+# Rules that can reach no queue. This check used to live in
+# `SubmitSerializer.validate`, and moved here once a queue could come from the
+# key's configuration -- the serializer sees only the request, so there it
+# would refuse a request whose queue the key supplies.
+# ---------------------------------------------------------------------------
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@mock.patch.object(ev, "SubmitSerializer")
+@mock.patch.object(ev, "check_key_rate", return_value=True)
+@mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
+@mock.patch.object(AgentKVKey, "objects")
+def test_rules_that_reach_no_queue_are_refused_at_the_view(
+    m_keys, m_plugin, m_rate, m_serializer_cls, m_limiter
+):
+    m_keys.get.return_value = kv_key()
+    _mock_serializer(m_serializer_cls, hitl_rules={"percentage": 10})
+    with mock.patch.object(
+        ev, "resolve_hitl", return_value=ResolvedHitl("", {"percentage": 10}, None)
+    ):
+        resp = ev.SubmitView.as_view()(_authed_post())
+
+    assert resp.status_code == 400
+    assert "queue" in str(resp.data).lower()
+    # Refused BEFORE a concurrency slot is taken or anything is staged.
+    assert not m_limiter.check_and_acquire.called
+
+
+@mock.patch.object(ev, "dispatch_job")
+@mock.patch.object(AgentKVJob, "save", autospec=True)
+@mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@mock.patch.object(ev, "SubmitSerializer")
+@mock.patch.object(ev, "check_key_rate", return_value=True)
+@mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
+@mock.patch.object(AgentKVKey, "objects")
+def test_a_queue_from_the_keys_configuration_is_enough(
+    m_keys, m_plugin, m_rate, m_serializer_cls, m_limiter, m_stage, m_save, m_dispatch
+):
+    """The whole point of the move: rules with no queue in the REQUEST are fine."""
+    m_keys.get.return_value = kv_key()
+    _mock_serializer(m_serializer_cls, hitl_rules={"percentage": 10}, timeout=0)
+    m_limiter.check_and_acquire.return_value = True
+    m_save.side_effect = _stamp_created_at
+
+    resolved = ResolvedHitl("from-the-key", {"percentage": 10}, 48)
+    with mock.patch.object(ev, "resolve_hitl", return_value=resolved):
+        resp = ev.SubmitView.as_view()(_authed_post())
+
+    assert resp.status_code == 202
+    saved = m_save.call_args.args[0]
+    # Stamped onto the row, so the job records what governed it rather than
+    # the configuration being re-read days later at finalize.
+    assert saved.hitl_queue_name == "from-the-key"
+    assert saved.hitl_ttl_hours == 48

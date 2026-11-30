@@ -220,9 +220,19 @@ def push_completed_job(job, result: dict | None) -> bool:
             queue_type=HITL_QUEUE_TYPE_API,
             source_id=str(job.id),
             document_data=result or {},
+            # Resolved from the key's configuration at submit and stamped on
+            # the row, so the record expires on the terms the job was accepted
+            # under. None leaves the review app's own default in place rather
+            # than restating it on this side.
+            ttl_seconds=(job.hitl_ttl_hours * 3600) if job.hitl_ttl_hours else None,
             metadata={
                 "source": "agentic-extract",
                 "extractor": job.extractor,
+                # Which key submitted this. Every key in an organisation shares
+                # one reserved workflow, so the queue class cannot tell them
+                # apart -- and per-key review rules make "which key sent this?"
+                # a question a reviewer or an auditor will actually ask.
+                "agent_kv_key_id": str(job.api_key_id) if job.api_key_id else "",
                 # The caller's own data, so a reviewer sees the context the
                 # extraction was requested with.
                 "custom_data": job.custom_data or {},

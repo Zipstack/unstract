@@ -762,10 +762,6 @@ class SubmitSerializer(serializers.Serializer):
         evaluate. Refused when the feature is off, for the same reason
         `hitl_queue_name` is: accepted-and-ignored is the failure mode this
         API already decided against.
-
-        `confidence` carries its own flag, because its scale is the one thing
-        the two sides have not agreed on -- see
-        `AGENT_KV_HITL_CONFIDENCE_RULES_ENABLED`.
         """
         if value is None:
             return value
@@ -780,10 +776,7 @@ class SubmitSerializer(serializers.Serializer):
                 f"{settings.AGENT_KV_MAX_HITL_RULES_BYTES}-byte limit"
             )
         try:
-            return validate_hitl_rules(
-                value,
-                allow_confidence=settings.AGENT_KV_HITL_CONFIDENCE_RULES_ENABLED,
-            )
+            return validate_hitl_rules(value)
         except RuleError as e:
             raise serializers.ValidationError(str(e)) from e
 
@@ -914,11 +907,11 @@ class SubmitSerializer(serializers.Serializer):
         # Cross-field, because neither value is wrong on its own; ignoring
         # the rules would give a caller who asked for selective review none,
         # and a 202 that says nothing about it.
-        if data.get("hitl_rules") and not data.get("hitl_queue_name"):
-            raise serializers.ValidationError(
-                "hitl_rules needs hitl_queue_name: the rules choose which jobs "
-                "are pushed, and the queue is where they are pushed to"
-            )
+        # The "rules need a queue" check used to live here. It moved to the
+        # submit view once a queue could come from the key's configuration:
+        # this serializer sees only the request, so it would refuse a request
+        # whose queue the key supplies. Deleted rather than weakened, because a
+        # check that cannot see one of its two inputs is not a check.
         start, end = data.get("page_start", 1), data.get("page_end")
         if end is not None and end < start:
             raise serializers.ValidationError(
