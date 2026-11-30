@@ -78,6 +78,18 @@ def _allow_private() -> bool:
     return _parse_allow_private(os.environ.get(ALLOW_PRIVATE_ENV, ""))
 
 
+def _redact_entry(entry: str) -> str:
+    """An ignored allowlist entry as it may be logged: a scheme, anything
+    before an ``@``, and everything from the first ``/``, ``?`` or ``#`` are
+    dropped. An entry is ignored precisely when it is more than a host, and
+    that extra part is where a pasted password or token would sit.
+    """
+    host = entry.split("://", 1)[-1].rsplit("@", 1)[-1]
+    for sep in "/?#":
+        host = host.split(sep, 1)[0]
+    return host + " (redacted)" if host != entry else entry
+
+
 @lru_cache(maxsize=8)
 def _parse_allowed_hosts(raw: str) -> tuple[frozenset[str], tuple[str, ...]]:
     """The usable entries, and the entries that were ignored."""
@@ -92,9 +104,9 @@ def _parse_allowed_hosts(raw: str) -> tuple[frozenset[str], tuple[str, ...]]:
                 "%s entry %r is not a bare host name and is ignored: it "
                 "contains %% (no IPv6 zone ids or escapes).",
                 ALLOWED_HOSTS_ENV,
-                entry,
+                _redact_entry(entry),
             )
-            ignored.append(entry)
+            ignored.append(_redact_entry(entry))
             continue
         try:
             # A bare IPv6 address has no brackets, so it cannot parse as a URL.
@@ -124,9 +136,9 @@ def _parse_allowed_hosts(raw: str) -> tuple[frozenset[str], tuple[str, ...]]:
                 "%s entry %r is not a bare host name and is ignored. Matching "
                 "is exact: no wildcards, ports or paths.",
                 ALLOWED_HOSTS_ENV,
-                entry,
+                _redact_entry(entry),
             )
-            ignored.append(entry)
+            ignored.append(_redact_entry(entry))
             continue
         hosts.add(host)
     return frozenset(hosts), tuple(ignored)
@@ -138,17 +150,19 @@ def _allowed_hosts() -> frozenset[str]:
 
 
 def _opt_out_state() -> str:
-    """For the refusal log: ``none``, ``active``, or ``invalid`` when a setting
-    is present but nothing in it took effect, with any ignored allowlist
-    entries named (the warning naming them is logged only once per value). An
-    explicit false is off, not invalid. An unrecognised ALLOW_PRIVATE value is
-    always ``invalid``.
+    """For the refusal log: ``none``, ``active``, or ``invalid``.
+
+    ``invalid`` means an ALLOW_PRIVATE value is not recognised, or an
+    allowlist is set but none of its entries is usable. An explicit false is
+    off, not invalid. Whatever the state, any ignored allowlist entries are
+    named, redacted, because the warning naming them is logged only once per
+    value.
     """
-    allow_private = os.environ.get(ALLOW_PRIVATE_ENV, "").strip().lower()
-    if allow_private not in _TRUE_VALUES + _FALSE_VALUES:
-        return "invalid"
     ignored = _parse_allowed_hosts(os.environ.get(ALLOWED_HOSTS_ENV, ""))[1]
     note = f" (ignored: {', '.join(ignored)})" if ignored else ""
+    allow_private = os.environ.get(ALLOW_PRIVATE_ENV, "").strip().lower()
+    if allow_private not in _TRUE_VALUES + _FALSE_VALUES:
+        return "invalid" + note
     if _allow_private() or _allowed_hosts():
         return "active" + note
     return "invalid" + note if ignored else "none"
