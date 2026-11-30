@@ -14,6 +14,7 @@ import requests as pyrequests
 from executor.executors.constants import VariableConstants, VariableType
 from executor.executors.exceptions import CustomDataError, LegacyExecutorError
 from requests.exceptions import RequestException
+
 from unstract.core.network.ssrf import safe_host, webhook_url_refusal
 
 logger = logging.getLogger(__name__)
