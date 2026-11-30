@@ -79,19 +79,25 @@ def _allow_private() -> bool:
 
 
 @lru_cache(maxsize=8)
-def _parse_allowed_hosts(raw: str) -> tuple[frozenset[str], int]:
-    """The usable entries, and how many were ignored."""
+def _parse_allowed_hosts(raw: str) -> tuple[frozenset[str], tuple[str, ...]]:
+    """The usable entries, and the entries that were ignored."""
     hosts = set()
-    ignored = 0
+    ignored: list[str] = []
     for entry in (e.strip() for e in raw.split(",")):
         if not entry:
             continue
+        if "%" in entry:
+            # An IPv6 zone id, bracketed or not, or a %-escape: not supported.
+            logger.warning(
+                "%s entry %r is not a bare host name and is ignored: it "
+                "contains %% (no IPv6 zone ids or escapes).",
+                ALLOWED_HOSTS_ENV,
+                entry,
+            )
+            ignored.append(entry)
+            continue
         try:
             # A bare IPv6 address has no brackets, so it cannot parse as a URL.
-            # A zone id (``%eth0``) is not accepted: a URL can only carry it
-            # %-escaped, which the shared guard refuses anyway.
-            if "%" in entry:
-                raise ValueError(entry)
             ipaddress.ip_address(entry.strip("[]"))
             hosts.add(_normalize_host(entry))
             continue
@@ -120,10 +126,10 @@ def _parse_allowed_hosts(raw: str) -> tuple[frozenset[str], int]:
                 ALLOWED_HOSTS_ENV,
                 entry,
             )
-            ignored += 1
+            ignored.append(entry)
             continue
         hosts.add(host)
-    return frozenset(hosts), ignored
+    return frozenset(hosts), tuple(ignored)
 
 
 def _allowed_hosts() -> frozenset[str]:
@@ -132,18 +138,20 @@ def _allowed_hosts() -> frozenset[str]:
 
 
 def _opt_out_state() -> str:
-    """For the refusal log: ``none``, ``active`` (noting ignored allowlist
-    entries), or ``invalid`` when a setting is present but nothing in it took
-    effect. An explicit false is off, not invalid. An unrecognised
-    ALLOW_PRIVATE value is always ``invalid``.
+    """For the refusal log: ``none``, ``active``, or ``invalid`` when a setting
+    is present but nothing in it took effect, with any ignored allowlist
+    entries named (the warning naming them is logged only once per value). An
+    explicit false is off, not invalid. An unrecognised ALLOW_PRIVATE value is
+    always ``invalid``.
     """
     allow_private = os.environ.get(ALLOW_PRIVATE_ENV, "").strip().lower()
     if allow_private not in _TRUE_VALUES + _FALSE_VALUES:
         return "invalid"
     ignored = _parse_allowed_hosts(os.environ.get(ALLOWED_HOSTS_ENV, ""))[1]
+    note = f" (ignored: {', '.join(ignored)})" if ignored else ""
     if _allow_private() or _allowed_hosts():
-        return f"active (ignored={ignored})" if ignored else "active"
-    return "invalid" if ignored else "none"
+        return "active" + note
+    return "invalid" + note if ignored else "none"
 
 
 def _opt_out_covers(url: str) -> bool:
