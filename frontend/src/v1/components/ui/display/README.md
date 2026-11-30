@@ -8,9 +8,14 @@ import {
   Avatar,
   AvatarGroup,
   Badge,
+  Card,
   Chip,
+  KeyValueList,
   RunHistoryBar,
   runStatusTone,
+  ScrollArea,
+  Separator,
+  StatTile,
   StatusChip,
 } from "@v1/components/ui/display";
 ```
@@ -23,6 +28,14 @@ import {
 | `RunHistoryBar` | The last five runs as clickable status pills | 26 tall |
 | `Avatar` | A person or organisation, as a picture or initials | 24 (`sm`) or 32 (`md`) |
 | `AvatarGroup` | Several avatars, overlapped, with a "+N" overflow | as `Avatar` |
+| `Card` | A surface with a header, sections and a footer | |
+| `StatTile` | A label, a value, a delta with direction and a caption | |
+| `KeyValueList` | Label and value pairs | |
+| `Separator` | A rule between content | |
+| `ScrollArea` | A scrolling region | |
+
+The layout components' props are in their source; `layout.gallery.tsx`
+shows every variant.
 
 `Chip` is also exported from `@v1/components/ui/select`, where it started.
 

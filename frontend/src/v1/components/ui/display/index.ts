@@ -20,7 +20,22 @@ export {
   type BadgeProps,
   type BadgeVariant,
 } from "./Badge";
+export {
+  Card,
+  CardFooter,
+  type CardFooterProps,
+  CardHeader,
+  type CardHeaderProps,
+  type CardProps,
+  CardSection,
+  type CardSectionProps,
+} from "./Card";
 export { Chip, type ChipProps } from "./Chip";
+export {
+  type KeyValueItem,
+  KeyValueList,
+  type KeyValueListProps,
+} from "./KeyValueList";
 export {
   RUN_HISTORY_MAX,
   RunHistoryBar,
@@ -28,6 +43,9 @@ export {
   type RunHistoryRun,
   runStatusTone,
 } from "./RunHistoryBar";
+export { ScrollArea, type ScrollAreaProps } from "./ScrollArea";
+export { Separator, type SeparatorProps } from "./Separator";
+export { type StatDelta, StatTile, type StatTileProps } from "./StatTile";
 export {
   STATUS_TONES,
   StatusChip,
