@@ -436,7 +436,8 @@ one placeholder syntax across the platform.
 ### 3c. `hitl_queue_name` — push the result to a review queue
 
 Name a queue and the completed extraction is pushed to it for a human, **in
-addition to** being returned to you as usual. This mirrors the `hitl_queue_name`
+addition to** being returned to you as usual — unless `hitl_rules` on the same
+request say otherwise (§3d). This mirrors the `hitl_queue_name`
 field on API deployments: same field name, same shape, same behaviour.
 
 What does *not* change: the job still completes normally, `status` still goes
@@ -482,7 +483,7 @@ same request decides which ones:
 |---|---|
 | `conditions` | A list over the per-key audit entries the `kv` extractor returns. Each is `{key, metric, op, value}`. `key` defaults to `"*"`, meaning **any key in the result** — the common case, and the one piece of vocabulary that is not the rule engine's. `table` returns no per-key entries, so a condition simply finds nothing to match there. |
 | `metric` | `qa_status`, `challenge_status` (strings, `eq`/`ne`), `found` (boolean, `eq`/`ne`), `confidence` (number on a 0–100 scale, `lt`/`lte`/`gt`/`gte`/`eq`/`ne`). |
-| `percentage` | `0`–`100`. A **per-job** decision, not a batch allocation: a hash of the job id, so it is deterministic for a given job and converges on the share over many jobs. Over five jobs it says nothing. `0` and `100` are exact. |
+| `percentage` | A whole number `0`–`100` (`10.0` is a 400). A **per-job** decision, not a batch allocation: a hash of the job id, so it is deterministic for a given job and converges on the share over many jobs. Over five jobs it says nothing. `0` and `100` are exact. |
 | `rule_json` | A raw query-builder tree, handed to the platform's own rule engine verbatim — the whole HITL rules grammar: `filterByValue.<key>` and `jsonField.<key>` against the extracted values, `confidence.<key>` and `jsonConfidence.<key>` against the per-key scores, nested groups and negation. Use it for anything the simple form cannot say. |
 | `match` | `any` (default) or `all`, across whichever of the three you sent. |
 
@@ -492,13 +493,17 @@ mean "review everything" or "review nothing". **Every metric, operator and
 value in `conditions` is validated on the submit request**, so a typo there is
 a 400 naming it. `rule_json` is checked only for being an object and goes to
 the rule engine as-is, so a typo *inside it* is a rule that never matches
-rather than a 400.
+rather than a 400 — the engine answers for its own input by reporting a
+non-match rather than raising, so the fail-open below does not cover it.
 
 **`confidence` is compared on a 0–100 scale.** A value of 1.0 or less is read
 as a 0–1 score and scaled up before comparison, so `confidence lt 80` means the
 same thing whichever scale your adapter reports. The heuristic cannot tell a
-genuine 0–100 value below 1.0 from a 0–1 one, so on an adapter that reports
-0–100 keep thresholds above 1.
+genuine 0–100 value below 1.0 from a 0–1 one: on an adapter that reports
+0–100, a score of `0.9` is read as `90`. The threshold is never scaled, only
+clamped into 0–100, so no choice of threshold compensates — if your adapter
+can report sub-1 scores on a 0–100 scale, `confidence` rules cannot
+distinguish them from high ones.
 
 **How the score itself is computed is [§5a](#5a-highlight-and-confidence-data)**
 — read it there, and read it with `confidence_lines`. It is deliberately not
@@ -513,6 +518,7 @@ which fields are present** — it says which way the decision went:
 |---|---|
 | begins `matched: ` | The rules selected this job and it was pushed. `hitl_queue_class` is the read-back coordinate. |
 | begins `no match: ` | Your rules declined this job, and the text names the rule. |
+| `rules could not be evaluated; pushed anyway` | The gate itself failed and pushed the job rather than dropping it. `hitl_queue_class` may be absent. |
 | absent | No rules were sent — or the push failed, which is in the server logs. |
 
 Do **not** read an absent `hitl_queue_class` as "declined". A review app older

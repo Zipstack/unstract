@@ -58,9 +58,22 @@ _MISSING_LOGGED: set[str] = set()
 #: Same reasoning, one failure class along. A rules evaluator that raises
 #: usually raises for every job -- a bad tree, a shape it does not expect, a
 #: plugin missing the entry point -- and an unguarded `logger.exception` there
-#: is one Sentry event per finalize. Keyed on the exception type so a NEW
-#: fault still reports.
-_EVAL_FAILED_LOGGED: set[str] = set()
+#: is one Sentry event per finalize.
+#:
+#: Keyed on `(type, message)`, not on the type alone, because a type name is
+#: not a fault's identity: `AttributeError` from a plugin that predates
+#: `should_push_record` and `AttributeError` from one job's odd result shape
+#: are different faults, and suppressing the second behind the first hides it
+#: for the process's life. This follows `_WIRING_FAULTS_LOGGED` in
+#: `execution_serializers`, which keys on `(extractor, kind)` for the same
+#: reason -- NOT `_MISSING_LOGGED` above, which suppresses a deployment
+#: constant that cannot change without a redeploy.
+_EVAL_FAILED_LOGGED: set[tuple[str, str]] = set()
+
+#: A push that succeeded but returned no read-back coordinate. Supported, per
+#: the docs, so it is a deployment property rather than a per-job fault -- and
+#: therefore once per process, like the missing plugin, not once per job.
+_NO_CLASS_LOGGED: set[str] = set()
 
 
 def _review_plugin():
@@ -144,26 +157,29 @@ def _rules_decision(plugin, job, result: dict | None) -> tuple[bool, str]:
         selected, reason = plugin.should_push_record(
             rules=rules, result=result or {}, source_id=str(job.id)
         )
+        # Inside the guard with the rest: `bool()` and `str()` are not total
+        # -- a return value whose `__bool__` or `__str__` raises would escape
+        # past the terminal webhook, which is the one thing this function
+        # exists to prevent.
+        return bool(selected), str(reason or "")[:_DECISION_MAX]
     except Exception as exc:
-        seen = type(exc).__name__
+        seen = (type(exc).__name__, str(exc)[:120])
         if seen not in _EVAL_FAILED_LOGGED:
             _EVAL_FAILED_LOGGED.add(seen)
             logger.exception(
                 "agentic-extract: job %s carried review rules that could not "
                 "be evaluated; pushing it rather than dropping the review "
-                "copy. Further %s failures are logged at WARNING.",
+                "copy. Further identical failures are logged at WARNING.",
                 job.id,
-                seen,
             )
         else:
             logger.warning(
                 "agentic-extract: job %s rules evaluation failed again (%s); "
                 "pushed anyway",
                 job.id,
-                seen,
+                exc,
             )
         return True, "rules could not be evaluated; pushed anyway"
-    return bool(selected), str(reason or "")[:_DECISION_MAX]
 
 
 def push_completed_job(job, result: dict | None) -> bool:
@@ -218,7 +234,10 @@ def push_completed_job(job, result: dict | None) -> bool:
             queue,
             decision,
         )
-        _record(job, hitl_push_decision=decision)
+        # `decision or ...`: an empty reason would be dropped by `_record`'s
+        # falsy filter, leaving the row with neither field -- which the API
+        # documents as "no rules were sent", the one thing it does not mean.
+        _record(job, hitl_push_decision=decision or "no match")
         return False
 
     try:
@@ -271,10 +290,15 @@ def push_completed_job(job, result: dict | None) -> bool:
     # THIS frame, outside `_record`'s guard, so a truthy non-dict return would
     # raise past the one place in this module that must not raise.
     returned = pushed if isinstance(pushed, dict) else {}
-    if not returned.get("queue_class"):
+    if not returned.get("queue_class") and queue not in _NO_CLASS_LOGGED:
         # The push succeeded and the caller has no coordinate to read it back
         # by. Neither this nor the previous revision logged it, and it is the
         # one outcome a reader cannot tell from the stored fields alone.
+        #
+        # Once per process per queue: a review app that returns no class
+        # returns none for every job, so an unguarded line here is one Sentry
+        # event per finalize -- the fault `_MISSING_LOGGED` exists for.
+        _NO_CLASS_LOGGED.add(queue)
         logger.error(
             "agentic-extract: job %s was pushed to review queue %r but the "
             "review app returned no queue class; the review copy exists and "

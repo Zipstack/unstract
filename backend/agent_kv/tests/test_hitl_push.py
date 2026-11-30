@@ -84,9 +84,11 @@ def _reset_once_per_process_log():
     # this, whichever test ran first would be the only one that sees it.
     hitl._MISSING_LOGGED.clear()
     hitl._EVAL_FAILED_LOGGED.clear()
+    hitl._NO_CLASS_LOGGED.clear()
     yield
     hitl._MISSING_LOGGED.clear()
     hitl._EVAL_FAILED_LOGGED.clear()
+    hitl._NO_CLASS_LOGGED.clear()
 
 
 @pytest.mark.usefixtures("hitl_on")
@@ -369,7 +371,12 @@ class TestRulesDecideWhetherThePushHappens:
     def test_the_job_and_its_result_are_what_is_judged(self):
         plugin = _gated(_plugin(), selected=True, reason="matched")
         job = _job(hitl_rules=_RULES)
-        result = {"output": {"extractors": {}}}
+        # ONE extractor's engine blob, which is what finalize carries -- not
+        # the namespaced `{"extractors": {...}}` the result endpoint serves.
+        # The cloud counterpart read the namespaced shape once and declined
+        # every job; leaving it here would make this file the repo's record
+        # of the wrong shape.
+        result = {"success": True, "keys": [{"key_path": "invoice_total"}]}
         with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
             hitl.push_completed_job(job, result)
 
@@ -396,10 +403,9 @@ class TestRulesDecideWhetherThePushHappens:
 class TestTheDecisionIsRecorded:
     """Why this job was pushed, or was not, outlives the log line.
 
-    A caller asking "why was my document not reviewed?" has three states to
-    tell apart, and only this field distinguishes the middle one: a decision
-    plus a class means pushed, a decision alone means the rules declined it,
-    and neither means the push itself failed.
+    A caller asking "why was my document not reviewed?" reads the decision
+    TEXT, not which fields are present -- a push whose review app returns no
+    queue class also stores a decision alone. See `docs/agent-kv-api.md` §3d.
     """
 
     def test_a_decline_records_the_reason_and_no_class(self, _rows):
@@ -412,6 +418,19 @@ class TestTheDecisionIsRecorded:
             hitl_push_decision="no match: *.found eq False"
         )
         assert job.hitl_push_decision == "no match: *.found eq False"
+
+    def test_a_decline_with_no_reason_still_records_something(self, _rows):
+        """`_record` drops falsy fields, so an empty reason would write NOTHING.
+
+        The row would then carry neither field, which the API documents as
+        "no rules were sent" -- the one thing it does not mean.
+        """
+        plugin = _gated(_plugin(), selected=False, reason="")
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            hitl.push_completed_job(_job(hitl_rules=_RULES), {})
+
+        written = _rows.objects.filter.return_value.update.call_args.kwargs
+        assert written["hitl_push_decision"]
 
     def test_a_push_records_the_reason_WITH_the_class(self, _rows):
         plugin = _gated(_plugin(), selected=True, reason="matched: a.found eq False")
@@ -585,15 +604,22 @@ class TestAPushWithNoReadBackCoordinate:
     outcome was silent on both sides.
     """
 
-    def test_it_is_logged_at_ERROR_so_an_operator_can_see_it(self, caplog):
+    def test_it_is_logged_at_ERROR_ONCE_PER_PROCESS(self, caplog):
+        """Once, not once per job.
+
+        A review app that returns no class returns none for every job, so an
+        unguarded line here is one Sentry event per finalize -- the fault
+        `_MISSING_LOGGED` beside it exists for. Three pushes, one line.
+        """
         plugin = _plugin(returns={"queue_name": "review_queue_org_abc123_x:q"})
         with (
             caplog.at_level(logging.ERROR, logger=hitl.logger.name),
             mock.patch.object(hitl, "_review_plugin", return_value=plugin),
         ):
-            assert hitl.push_completed_job(_job(), {}) is True
+            for _ in range(3):
+                assert hitl.push_completed_job(_job(), {}) is True
 
-        assert "returned no queue class" in caplog.text
+        assert caplog.text.count("returned no queue class") == 1
 
     def test_a_normal_push_logs_no_such_error(self, caplog):
         with (
@@ -632,8 +658,47 @@ class TestARepeatingEvaluatorFailureIsNotAnEventPerJob:
         assert logging.WARNING in levels
 
     def test_a_DIFFERENT_fault_still_reports_at_ERROR(self, caplog):
-        """Keyed on the exception type, so a new fault is not swallowed."""
+        """A new fault must not hide behind an earlier one."""
         self._push_failing(caplog, RuntimeError("engine down"))
         self._push_failing(caplog, ValueError("something else entirely"))
 
         assert len([r for r in caplog.records if r.levelno == logging.ERROR]) == 2
+
+    def test_a_SAME_TYPE_different_fault_still_reports_at_ERROR(self, caplog):
+        """The property keying on a type name alone does NOT have.
+
+        `AttributeError` from a plugin predating the gate and `AttributeError`
+        from one job's odd result shape are different faults. Suppressing the
+        second behind the first hides it for the process's life, and the
+        earlier version of this test could not tell: it used two different
+        TYPES, which type-name keying already distinguishes.
+        """
+        self._push_failing(caplog, AttributeError("no attribute 'should_push_record'"))
+        self._push_failing(caplog, AttributeError("'NoneType' has no attribute 'get'"))
+
+        assert len([r for r in caplog.records if r.levelno == logging.ERROR]) == 2
+
+    def test_the_suppressed_line_still_carries_the_exception(self, caplog):
+        """A repeat with no message and no traceback is not diagnosable."""
+        self._push_failing(caplog, RuntimeError("engine down"))
+        self._push_failing(caplog, RuntimeError("engine down"))
+
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert warnings and "engine down" in warnings[-1].getMessage()
+
+
+@pytest.mark.usefixtures("hitl_on")
+class TestAStrangeReturnFromTheReviewApp:
+    """The argument is built in `push_completed_job`'s frame, not `_record`'s.
+
+    So a truthy non-dict return would raise OUTSIDE every guard, past the
+    terminal webhook the caller queues after this returns. The guard is one
+    `isinstance`; reverting it to the previous `(pushed or {}).get(...)` is
+    the plausible future simplification, and nothing caught that.
+    """
+
+    @pytest.mark.parametrize("weird", [["queue_class"], "queue_class", 1, True])
+    def test_a_truthy_non_dict_return_does_not_escape(self, weird):
+        plugin = _plugin(returns=weird)
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            assert hitl.push_completed_job(_job(), {}) is True

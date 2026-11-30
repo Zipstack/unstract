@@ -111,6 +111,20 @@ def _data(**over):
     return d
 
 
+#: `_data()` builds a `table` extractor. Conditions address the per-key audit
+#: entries only `kv` returns, so a conditions test must submit `kv` or it is
+#: testing the refusal rather than the rule.
+_KV_SCHEMA = {"keys": {"invoice_total": {"description": "the total"}}}
+
+
+def _kv_data(**over):
+    d = _data(**over)
+    d["extractors"] = json.dumps(
+        [{"name": "kv", "keys": _KV_SCHEMA, "adapters": TABLE_ADAPTERS, "options": {}}]
+    )
+    return d
+
+
 def _errs(s):
     """All validation errors as one string.
 
@@ -1094,7 +1108,8 @@ def test_hitl_rules_without_a_queue_is_refused(settings):
     never run again.
     """
     settings.AGENT_KV_HITL_ENABLED = True
-    s = SubmitSerializer(data=_data(hitl_rules=_RULES))
+    settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
+    s = SubmitSerializer(data=_kv_data(hitl_rules=_RULES))
     assert not s.is_valid()
     assert "hitl_queue_name" in str(_errs(s))
 
@@ -1106,14 +1121,16 @@ def test_the_refusal_names_the_field_it_is_about(settings):
     renders under `drf_standardized_errors` as one error with `attr: null`.
     """
     settings.AGENT_KV_HITL_ENABLED = True
-    s = SubmitSerializer(data=_data(hitl_rules=_RULES))
+    settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
+    s = SubmitSerializer(data=_kv_data(hitl_rules=_RULES))
     assert not s.is_valid()
     assert "hitl_rules" in s.errors
 
 
 def test_hitl_rules_with_a_queue_is_accepted(settings):
     settings.AGENT_KV_HITL_ENABLED = True
-    s = SubmitSerializer(data=_data(hitl_rules=_RULES, hitl_queue_name="invoices"))
+    settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
+    s = SubmitSerializer(data=_kv_data(hitl_rules=_RULES, hitl_queue_name="invoices"))
     assert s.is_valid(), s.errors
     assert s.validated_data["hitl_rules"] == _RULES
 
@@ -1121,22 +1138,32 @@ def test_hitl_rules_with_a_queue_is_accepted(settings):
 def test_the_page_range_check_still_runs(settings):
     """The other half of the merge: proves the original check survived."""
     settings.AGENT_KV_HITL_ENABLED = True
+    settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
     s = SubmitSerializer(data=_data(page_start=9, page_end=2))
     assert not s.is_valid()
 
 
 def test_a_malformed_rule_is_a_400_naming_the_problem(settings):
     settings.AGENT_KV_HITL_ENABLED = True
+    settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
     bad = {"conditions": [{"metric": "snr", "op": "eq", "value": 1}]}
-    s = SubmitSerializer(data=_data(hitl_rules=bad, hitl_queue_name="invoices"))
+    s = SubmitSerializer(data=_kv_data(hitl_rules=bad, hitl_queue_name="invoices"))
     assert not s.is_valid()
     assert "snr" in str(_errs(s))
 
 
 def test_rules_are_refused_when_the_feature_is_off(settings):
+    """Asserting only `not is_valid()` here proves nothing.
+
+    The payload also carries `hitl_queue_name`, which `validate_hitl_queue_name`
+    refuses on its own while the flag is off -- so deleting the gate from
+    `validate_hitl_rules` left the suite green. The field assertion is what
+    makes this test about the gate it names.
+    """
     settings.AGENT_KV_HITL_ENABLED = False
-    s = SubmitSerializer(data=_data(hitl_rules=_RULES, hitl_queue_name="invoices"))
+    s = SubmitSerializer(data=_kv_data(hitl_rules=_RULES, hitl_queue_name="invoices"))
     assert not s.is_valid()
+    assert "hitl_rules" in s.errors
 
 
 _CONFIDENCE_RULES = {
@@ -1147,8 +1174,9 @@ _CONFIDENCE_RULES = {
 def test_a_confidence_rule_is_accepted(settings):
     """No separate gate: the engine scales a 0-1 confidence to 0-100 itself."""
     settings.AGENT_KV_HITL_ENABLED = True
+    settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
     s = SubmitSerializer(
-        data=_data(hitl_rules=_CONFIDENCE_RULES, hitl_queue_name="invoices")
+        data=_kv_data(hitl_rules=_CONFIDENCE_RULES, hitl_queue_name="invoices")
     )
     assert s.is_valid(), _errs(s)
 
@@ -1160,6 +1188,7 @@ def test_rules_are_capped_by_bytes(settings):
     reason `custom_data` and `calculations` are capped.
     """
     settings.AGENT_KV_HITL_ENABLED = True
+    settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
     settings.AGENT_KV_MAX_HITL_RULES_BYTES = 200
     huge = {
         "conditions": [
@@ -1167,13 +1196,40 @@ def test_rules_are_capped_by_bytes(settings):
             for n in range(50)
         ]
     }
-    s = SubmitSerializer(data=_data(hitl_rules=huge, hitl_queue_name="invoices"))
+    s = SubmitSerializer(data=_kv_data(hitl_rules=huge, hitl_queue_name="invoices"))
     assert not s.is_valid()
     assert "over the" in str(_errs(s))
 
 
 def test_a_rules_object_within_the_cap_is_accepted(settings):
     settings.AGENT_KV_HITL_ENABLED = True
+    settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
     settings.AGENT_KV_MAX_HITL_RULES_BYTES = 20_000
-    s = SubmitSerializer(data=_data(hitl_rules=_RULES, hitl_queue_name="invoices"))
+    s = SubmitSerializer(data=_kv_data(hitl_rules=_RULES, hitl_queue_name="invoices"))
+    assert s.is_valid(), _errs(s)
+
+
+def test_conditions_on_a_table_submit_are_refused(settings):
+    """`table` returns no per-key entries, so a condition can never match.
+
+    Accepted, such a job is billed and never reviewed, for the life of the
+    integration. The repo's settled answer for a kv-only field named on a
+    `table` submit is a 400 -- `enable_word_confidence` already gets it.
+    """
+    settings.AGENT_KV_HITL_ENABLED = True
+    settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
+    s = SubmitSerializer(
+        data=_data(hitl_rules=_RULES, hitl_queue_name="invoices")
+    )
+    assert not s.is_valid()
+    assert "conditions are not supported" in str(_errs(s))
+
+
+def test_percentage_and_rule_json_stay_allowed_on_table(settings):
+    """Only `conditions` are kv-only; the other two forms are not."""
+    settings.AGENT_KV_HITL_ENABLED = True
+    settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
+    s = SubmitSerializer(
+        data=_data(hitl_rules={"percentage": 10}, hitl_queue_name="invoices")
+    )
     assert s.is_valid(), _errs(s)

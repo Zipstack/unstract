@@ -57,6 +57,22 @@ class TestWhatIsRefused:
         with pytest.raises(RuleError, match="at least one of"):
             validate_rules({"match": "any"})
 
+    @pytest.mark.parametrize("empty", [{"rule_json": {}}, {"conditions": []}])
+    def test_a_rules_object_whose_only_field_is_EMPTY_says_nothing_either(
+        self, empty
+    ):
+        """`{}` is not `None`, so an identity test let `rule_json: {}` through.
+
+        The three branches have to agree on falsiness, except `percentage`,
+        where `0` is documented as exact and must stay an identity test.
+        """
+        with pytest.raises(RuleError, match="at least one of"):
+            validate_rules(empty)
+
+    def test_percentage_zero_is_still_a_complete_rule_set(self):
+        """The one branch that must NOT test falsiness."""
+        assert validate_rules({"percentage": 0})
+
     def test_an_unknown_metric_names_itself(self):
         with pytest.raises(RuleError, match="snr"):
             validate_rules(_conds(metric="snr"))
@@ -150,3 +166,64 @@ class TestValueDomains:
         """So a metric added later inherits the question rather than the gap."""
         for metric, (_ops, _types, domain, _desc) in METRICS.items():
             assert callable(domain), metric
+
+
+class TestTheAcceptedVocabularyIsPinnedToLITERALS:
+    """`test_every_documented_metric_is_usable` reads `METRICS` and loops it.
+
+    That asserts a property of whatever the table happens to say, not of what
+    the docs promise -- the same self-referential shape as asserting
+    `len(x) == _DECISION_MAX`. Narrowing `_NUMERIC_OPS`, `_DISCRETE_OPS` or
+    `MATCH_MODES` left the suite green. These pin literals instead.
+    """
+
+    @pytest.mark.parametrize(
+        "metric,op",
+        [
+            ("confidence", "lt"),
+            ("confidence", "lte"),
+            ("confidence", "gt"),
+            ("confidence", "gte"),
+            ("confidence", "eq"),
+            ("confidence", "ne"),
+            ("qa_status", "eq"),
+            ("qa_status", "ne"),
+            ("challenge_status", "eq"),
+            ("challenge_status", "ne"),
+            ("found", "eq"),
+            ("found", "ne"),
+        ],
+    )
+    def test_every_operator_the_docs_list_is_accepted(self, metric, op):
+        value = {"confidence": 50, "found": True}.get(metric, "passed")
+        assert validate_rules(_conds(metric=metric, op=op, value=value))
+
+    @pytest.mark.parametrize("mode", ["any", "all"])
+    def test_both_documented_match_modes_are_accepted(self, mode):
+        assert validate_rules({"match": mode, "percentage": 10})
+
+    def test_a_condition_with_no_key_defaults_to_the_wildcard(self):
+        """`docs` calls the keyless form the common case, and two fixtures use it."""
+        assert validate_rules(
+            {"conditions": [{"metric": "found", "op": "eq", "value": False}]}
+        )
+
+
+class TestTheConditionKeyIsBounded:
+    """The one piece of caller free text that reaches a stored, echoed field.
+
+    Everything else in a condition is closed: the metric and operator against
+    sets, the value against its metric's domain. `hitl_queue_name` beside it
+    is regex-bounded for the same reason.
+    """
+
+    def test_a_key_with_a_line_break_is_refused(self):
+        with pytest.raises(RuleError, match="no line breaks"):
+            validate_rules(_conds(key="invoice\ntotal"))
+
+    def test_an_over_long_key_is_refused(self):
+        with pytest.raises(RuleError, match="at most"):
+            validate_rules(_conds(key="k" * 300))
+
+    def test_an_ordinary_key_path_is_fine(self):
+        assert validate_rules(_conds(key="customer.address.city"))

@@ -1,14 +1,12 @@
 """What a caller can see about the rules' decision.
 
-Three states have to be distinguishable from the outside, because a caller who
-submitted rules and got no review has to know which one they are in:
+A caller who submitted rules and got no review has to know why. The decision
+TEXT is what tells them -- `matched: ...` or `no match: ...` -- and NOT which
+fields are present, because a push whose review app returns no queue class
+also stores a decision alone. See `docs/agent-kv-api.md` §3d.
 
-* pushed -- a decision AND `hitl_queue_class`
-* declined by their own rules -- a decision alone
-* the push itself failed -- neither; that one is in the logs and nowhere else
-
-Without the decision the first two are identical to the third, and "my document
-was not reviewed" has no answer that does not involve reading server logs.
+Without the decision at all, "my document was not reviewed" has no answer that
+does not involve reading server logs.
 """
 
 import os

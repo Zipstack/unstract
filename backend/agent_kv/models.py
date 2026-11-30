@@ -206,10 +206,10 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
     # `matched: invoice_total.qa_status eq 'failed'`.
     #
     # Written only for a job that CARRIED rules, so a caller who named a queue
-    # and no rules sees the response they saw before rules existed. Three
-    # states a caller can tell apart: a decision plus `hitl_queue_class` means
-    # pushed; a decision alone means the rules declined it; neither means the
-    # push itself failed, which is in the logs and nowhere else.
+    # and no rules sees the response they saw before rules existed. How to
+    # read it is `docs/agent-kv-api.md` §3d -- the decision TEXT says which
+    # way it went, and field presence does not: a review app that returns no
+    # queue class pushes successfully and stores a decision alone.
     #
     # Bounded because its text is built from the caller's own rule values.
     hitl_push_decision = models.CharField(max_length=512, blank=True, default="")

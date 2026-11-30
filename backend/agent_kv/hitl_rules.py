@@ -30,6 +30,11 @@ from __future__ import annotations
 #: field -- and which is the common case here ("any key with low confidence").
 WILDCARD_KEY = "*"
 
+#: A key path's ceiling. Generous for a real extraction schema and far below
+#: the rules document's own byte cap, which on its own would admit a single
+#: ~19 KB key name.
+_KEY_MAX = 256
+
 #: Named because two checks below single it out: it is the only numeric
 #: metric, and the only one whose value a bool must not satisfy.
 CONFIDENCE_METRIC = "confidence"
@@ -130,7 +135,7 @@ def validate_rules(value):
     # A rule object that says nothing is refused rather than guessed at: it
     # could equally mean "review everything" or "review nothing", and the
     # caller gets to say which by omitting the field or naming a condition.
-    if not conditions and percentage is None and rule_json is None:
+    if not conditions and percentage is None and not rule_json:
         raise RuleError(
             "hitl_rules must carry at least one of conditions, percentage "
             "or rule_json; "
@@ -180,3 +185,11 @@ def _validate_condition(condition, index: int) -> None:
     key = condition.get("key", WILDCARD_KEY)
     if not isinstance(key, str) or not key:
         raise RuleError(f"{where}.key must be a non-empty string, or {WILDCARD_KEY!r}")
+    # Bounded for the same reason `hitl_queue_name` is: this is the one piece
+    # of caller free text that reaches the stored decision and the log line
+    # built from it, and an unbounded one carries newlines into both.
+    if len(key) > _KEY_MAX or any(c in key for c in "\r\n\t"):
+        raise RuleError(
+            f"{where}.key must be at most {_KEY_MAX} characters and carry no "
+            f"line breaks"
+        )

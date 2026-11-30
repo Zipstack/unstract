@@ -113,8 +113,8 @@ def _status_document(job) -> dict:
     if job.hitl_queue_class:
         doc["hitl_queue_class"] = job.hitl_queue_class
     # Only for a job that carried rules, so naming a queue alone gives the
-    # document it gave before rules existed. With `hitl_queue_class` it says
-    # why this job was pushed; without one, why it was not.
+    # document it gave before rules existed. Its text says which way the
+    # decision went -- see `docs/agent-kv-api.md` §3d.
     if job.hitl_push_decision:
         doc["hitl_push_decision"] = job.hitl_push_decision
     if job.status == JobStatus.FAILED:

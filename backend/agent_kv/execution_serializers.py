@@ -769,6 +769,11 @@ class SubmitSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 "human review is not available on this deployment"
             )
+        # No `except RecursionError` here, unlike `validate_extractors`: that
+        # one wraps `json.loads`, which recurses on nesting depth. This only
+        # ENCODES an already-parsed object, and CPython's C encoder is
+        # iterative -- measured, 5000-deep lists and dicts both dump without
+        # recursing. A guard here would be unreachable.
         size = len(json.dumps(value).encode("utf-8"))
         if size > settings.AGENT_KV_MAX_HITL_RULES_BYTES:
             raise serializers.ValidationError(
@@ -903,21 +908,15 @@ class SubmitSerializer(serializers.Serializer):
         return validated
 
     def validate(self, data):
-        # Rules without a queue have nowhere to send what they select.
-        # Cross-field, because neither value is wrong on its own; ignoring
-        # the rules would give a caller who asked for selective review none,
-        # and a 202 that says nothing about it.
-        # Rules with no queue to reach are refused: the rules choose which
-        # jobs are pushed and the queue is where they go, and neither is
-        # meaningful alone.
-        #
-        # This must stay MERGED into this method rather than added as a second
-        # `validate`. Python keeps only the last definition in a class, so a
-        # second one silently replaces the first and whichever check lost would
-        # never run again -- which is exactly what the first version of this
-        # did. `ruff` F811 catches it in either direction and is the guard; a
+        # Both rule checks below stay MERGED into this method rather than
+        # being added as a second `validate`: Python keeps only the last
+        # definition in a class, so a second one silently replaces the first.
+        # `ruff` F811 catches that in either direction and is the guard; a
         # test cannot be, since whichever check loses simply disappears.
-        if data.get("hitl_rules") and not data.get("hitl_queue_name"):
+        rules = data.get("hitl_rules")
+        # Rules with no queue have nowhere to send what they select. Neither
+        # value is wrong on its own, so it is a cross-field check.
+        if rules and not data.get("hitl_queue_name"):
             raise serializers.ValidationError(
                 {
                     "hitl_rules": (
@@ -927,6 +926,24 @@ class SubmitSerializer(serializers.Serializer):
                     )
                 }
             )
+        # `conditions` address the per-key audit entries, which only `kv`
+        # returns -- so on a `table` job every condition finds nothing and the
+        # job is never pushed, forever. Refused rather than silently ignored,
+        # the same answer `enable_word_confidence` already gets for being
+        # kv-only. `percentage` and `rule_json` are extractor-independent and
+        # stay allowed.
+        if rules and rules.get("conditions"):
+            named = {e.get("name") for e in data.get("extractors") or []}
+            if TABLE_EXTRACTOR_NAME in named and V1_EXTRACTOR_NAME not in named:
+                raise serializers.ValidationError(
+                    {
+                        "hitl_rules": (
+                            f"conditions are not supported on "
+                            f"'{TABLE_EXTRACTOR_NAME}': it returns no per-key "
+                            f"entries, so every condition would find nothing"
+                        )
+                    }
+                )
         start, end = data.get("page_start", 1), data.get("page_end")
         if end is not None and end < start:
             raise serializers.ValidationError(
