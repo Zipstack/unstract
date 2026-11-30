@@ -16,13 +16,14 @@ import requests as pyrequests
 from executor.executors.constants import VariableConstants, VariableType
 from executor.executors.exceptions import CustomDataError, LegacyExecutorError
 from requests.exceptions import RequestException
+from urllib3.exceptions import LocationParseError
+from urllib3.util import parse_url
+
 from unstract.core.network.ssrf import (
     is_retryable_refusal,
     safe_host,
     webhook_url_refusal,
 )
-from urllib3.exceptions import LocationParseError
-from urllib3.util import parse_url
 
 logger = logging.getLogger(__name__)
 
