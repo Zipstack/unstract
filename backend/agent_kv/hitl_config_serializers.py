@@ -12,7 +12,10 @@ from django.conf import settings
 from rest_framework import serializers
 
 from agent_kv.constants import HITL_QUEUE_NAME_RE
-from agent_kv.execution_serializers import reject_unstorable_json
+from agent_kv.execution_serializers import (
+    DepthGuardedJSONField,
+    reject_unstorable_json,
+)
 from agent_kv.hitl_rules import RuleError
 from agent_kv.hitl_rules import validate_rules as validate_hitl_rules
 from agent_kv.models import AgentKVHitlConfig
@@ -29,6 +32,15 @@ _TTL_MAX_HOURS = 8640
 
 class AgentKVHitlConfigSerializer(serializers.ModelSerializer):
     """The configuration for one key, or for the organisation default."""
+
+    # Declared, not left to `ModelSerializer`'s plain `JSONField`, for the
+    # reason the field's own docstring gives: DRF decodes the value before any
+    # validator runs, and on a multipart request `json.loads` raises
+    # `RecursionError`, which is a `RuntimeError` and escapes the
+    # `(TypeError, ValueError)` it catches. That is a 500 ahead of the feature
+    # flag, the byte cap and the rule checks alike. This endpoint takes
+    # multipart because nothing stops it: DRF's default parsers include it.
+    hitl_rules = DepthGuardedJSONField(required=False, allow_null=True)
 
     class Meta:
         model = AgentKVHitlConfig
@@ -54,6 +66,24 @@ class AgentKVHitlConfigSerializer(serializers.ModelSerializer):
         if not settings.AGENT_KV_HITL_ENABLED:
             raise serializers.ValidationError(
                 "human review is not available on this deployment"
+            )
+        # The flag says the feature is wanted; it does not say this build can
+        # evaluate rules. The review app merges from another repository, so a
+        # build can carry the push entry point without the gate -- and
+        # `_rules_decision` fails OPEN, pushing every rules-carrying job and
+        # ignoring the rules. A standing `{"percentage": 1}` would then push
+        # 100%, which is the opposite of what the administrator configured.
+        #
+        # The submit serializer refuses request-carried rules for exactly
+        # this. Configured rules reach the same evaluator by the same route,
+        # so refusing them here too is what makes that guard mean anything --
+        # without it the check was reachable round one way and not the other.
+        # Imported here, like every other reach into the review app.
+        from agent_kv.hitl import rules_gate_available
+
+        if not rules_gate_available():
+            raise serializers.ValidationError(
+                "human review rules are not available on this deployment"
             )
         # The same guards the submit path applies, and for the same reason:
         # this writes to a `jsonb` column too, so Infinity, an unpaired

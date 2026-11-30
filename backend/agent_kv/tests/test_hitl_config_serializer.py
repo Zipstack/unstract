@@ -45,6 +45,19 @@ def _hitl_on(settings):
     settings.AGENT_KV_HITL_ENABLED = True
 
 
+@pytest.fixture(autouse=True)
+def _review_app_present():
+    """These tests describe a deployment that can evaluate review rules.
+
+    The review app is not installed in this repo's test environment at all,
+    so without this the availability probe would refuse every `hitl_rules`
+    write below -- instead of the thing each test is about.
+    `TestRulesTheBuildCannotApply` patches it the other way.
+    """
+    with mock.patch("agent_kv.hitl.rules_gate_available", return_value=True):
+        yield
+
+
 def _patch_org_default(inherited):
     """Patch only `objects`, never the model class.
 
@@ -194,6 +207,64 @@ class TestTheRulesDocumentItself:
         )
         assert not s.is_valid()
         assert "hitl_rules" in s.errors
+
+
+class TestRulesTheBuildCannotApply:
+    """The gate the submit path has, applied to the standing configuration.
+
+    `_rules_decision` fails OPEN: with no evaluator it pushes every job and
+    ignores the rules. A configured `{"percentage": 1}` would then push 100%
+    of them -- the opposite of what was asked, with a log line to say so.
+    """
+
+    def test_rules_are_refused_when_the_evaluator_is_absent(self, no_org_default):
+        with mock.patch("agent_kv.hitl.rules_gate_available", return_value=False):
+            s = _ser(
+                {
+                    "sync_with": "Queue",
+                    "hitl_queue_name": "invoices",
+                    "hitl_rules": {"percentage": 1},
+                },
+                scope_key=_Key(),
+            )
+            assert not s.is_valid()
+            assert "not available" in str(s.errors["hitl_rules"])
+
+    def test_a_queue_with_no_rules_is_still_accepted(self, no_org_default):
+        """Only the rules need the evaluator; the queue alone predates it."""
+        with mock.patch("agent_kv.hitl.rules_gate_available", return_value=False):
+            s = _ser(
+                {"sync_with": "Queue", "hitl_queue_name": "invoices"},
+                scope_key=_Key(),
+            )
+            assert s.is_valid(), s.errors
+
+
+def test_hitl_rules_is_depth_guarded_on_THIS_serializer_too():
+    """The field DRF decodes, so a validator cannot guard it.
+
+    A multipart `PUT` tags the part as a JSON string and `to_internal_value`
+    runs `json.loads`, catching only `(TypeError, ValueError)`;
+    `RecursionError` is a `RuntimeError` and escapes, ahead of the flag, the
+    byte cap and the rule checks alike. `ModelSerializer` would have built a
+    plain `JSONField` here, which is how this endpoint had the 500 the submit
+    endpoint had already been fixed for.
+    """
+    from django.http import QueryDict
+    from rest_framework import serializers as drf
+
+    from agent_kv.execution_serializers import DepthGuardedJSONField
+
+    field = AgentKVHitlConfigSerializer().fields["hitl_rules"]
+    assert isinstance(field, DepthGuardedJSONField)
+
+    source = QueryDict(mutable=True)
+    source["hitl_rules"] = "[" * 9998
+    value = field.get_value(source)
+    assert getattr(value, "is_json_string", False)
+    with pytest.raises(drf.ValidationError) as caught:
+        field.to_internal_value(value)
+    assert "nested too deeply" in str(caught.value)
 
 
 class TestTheInheritanceLookupIsItselfScoped:

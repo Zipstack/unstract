@@ -675,6 +675,14 @@ applied: it is logged, and the submit still succeeds, because an
 administrator's misconfiguration must not make the API look broken to a
 caller who cannot see it.
 
+**Rules are refused where the deployment cannot evaluate them.** A deployment
+can have human review without the rules evaluator, and the push then ignores
+the rules and sends every completed job -- so a configured `percentage` of 1
+would push 100% of them. Both these endpoints and the submit request refuse
+`hitl_rules` there, rather than accept a sampling rule that will not sample.
+A queue name alone is still accepted: it predates the rules and means "push
+every completed job" by design.
+
 **Resolved at submit and stamped on the job**, so the decision is
 reproducible from the row days later and an administrator changing
 configuration tomorrow has not retroactively changed a job running today.

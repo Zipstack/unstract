@@ -13,6 +13,7 @@ screen that has to treat 404 as a success case will eventually treat a real
 
 import logging
 
+from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.utils import timezone
 from rest_framework import status
@@ -85,15 +86,38 @@ class AgentKVHitlConfigView(APIView):
 
     def put(self, request, pk=None):
         key = self._scope(pk)
-        row = self._row(key)
-        # `scope_key` is what lets `validate()` see the organisation default
-        # standing behind a key's row, so a row carrying only rules is
-        # accepted when the default supplies a queue. Without it that whole
-        # path is dead and every rules-only key row is a 400 -- which is the
-        # arrangement this feature advertises as its main one.
-        #
-        # `None` for the organisation default itself, which has nothing above
-        # it to inherit from.
+        try:
+            # A SAVEPOINT, not a bare `try`. Under `DJANGO_ATOMIC_REQUESTS`
+            # the view already runs inside a transaction and a failed
+            # statement poisons it, so the re-read below would raise
+            # `TransactionManagementError` rather than answer.
+            with transaction.atomic():
+                return self._write(request, key, self._row(key))
+        except IntegrityError:
+            # Two first-time writes to one scope: both read no row, both
+            # INSERT, and the unique constraints exist so that exactly one
+            # survives. The loser was saving valid settings -- a 500 is the
+            # wrong answer to a double-click. Re-read and write again, now as
+            # an UPDATE of the row the winner created.
+            row = self._row(key)
+            if row is None:
+                # Not the race, then: some other constraint. Swallowing it
+                # would report success for a write that did not happen.
+                raise
+            return self._write(request, key, row)
+
+    def _write(self, request, key, row):
+        """Validate and save one scope, creating the row or updating it.
+
+        `scope_key` is what lets `validate()` see the organisation default
+        standing behind a key's row, so a row carrying only rules is accepted
+        when the default supplies a queue. Without it that whole path is dead
+        and every rules-only key row is a 400 -- which is the arrangement this
+        feature advertises as its main one.
+
+        `None` for the organisation default itself, which has nothing above it
+        to inherit from.
+        """
         serializer = AgentKVHitlConfigSerializer(
             row, data=request.data, context={"scope_key": key}
         )

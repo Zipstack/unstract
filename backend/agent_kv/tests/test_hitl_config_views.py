@@ -5,6 +5,7 @@ contract (what an absent row returns, what a write is scoped to), not Django's
 ability to save a model.
 """
 
+import contextlib
 import os
 from unittest import mock
 
@@ -23,6 +24,7 @@ from rest_framework.test import APIRequestFactory  # noqa: E402
 
 from agent_kv import hitl_config_views as views  # noqa: E402
 from agent_kv.models import AgentKVKey, JobStatus  # noqa: E402
+from django.db import IntegrityError  # noqa: E402
 from rest_framework.exceptions import NotFound  # noqa: E402
 
 KEY_ID = "11111111-2222-3333-4444-555555555555"
@@ -47,6 +49,23 @@ def rows():
 def keys():
     with mock.patch.object(views, "AgentKVKey") as model:
         yield model
+
+
+@pytest.fixture(autouse=True)
+def savepoint():
+    """`transaction.atomic` stubbed, because these tests have no database.
+
+    The PUT takes a savepoint so that it can catch the `IntegrityError` a
+    competing first insert raises. It is load-bearing rather than decorative:
+    under `DJANGO_ATOMIC_REQUESTS` the view already runs inside a transaction
+    and a failed statement poisons it, so without one the re-read would raise
+    `TransactionManagementError` instead of answering. A stub cannot show
+    that it works; it lets `test_the_write_is_wrapped_in_a_savepoint` assert
+    that one is taken.
+    """
+    with mock.patch.object(views.transaction, "atomic") as atomic:
+        atomic.side_effect = lambda *a, **kw: contextlib.nullcontext()
+        yield atomic
 
 
 def _request(method="get", data=None):
@@ -344,6 +363,68 @@ class TestReadingAConfigurationThatExists:
         assert resp.data["hitl_queue_name"] == "invoices"
         assert resp.data["hitl_rules"] == {"percentage": 10}
         assert resp.data["ttl_hours"] == 48
+
+
+class TestTwoAdministratorsSavingAtOnce:
+    """Both first writes read no row, so both INSERT; one of them loses.
+
+    The two unique constraints exist so that exactly one row per scope can
+    exist, which means the loser's INSERT raises `IntegrityError`. It was
+    saving valid settings -- a 500 is the wrong answer to a double-click or
+    to two open tabs.
+
+    The serializer class is mocked, as `test_a_write_is_scoped_...` does:
+    what is under test is the view's recovery, not validation.
+    """
+
+    def _put(self):
+        return _request("put", {"hitl_queue_name": "invoices"})
+
+    def test_a_competing_insert_is_rewritten_as_an_update(self, org, rows, keys):
+        existing = mock.Mock()
+        rows.objects.filter.return_value.first.side_effect = [None, existing]
+
+        with mock.patch.object(views, "AgentKVHitlConfigSerializer") as ser:
+            ser.return_value.is_valid.return_value = True
+            ser.return_value.save.side_effect = [IntegrityError("duplicate key"), None]
+            resp = views.AgentKVHitlConfigView().put(self._put(), pk=KEY_ID)
+
+        assert resp.status_code == 200
+        assert ser.return_value.save.call_count == 2
+        # The first attempt believed it was creating the row; the retry knows
+        # it is updating the winner's, so it must not restamp `created_by`.
+        first, second = ser.return_value.save.call_args_list
+        assert "created_by" in first.kwargs
+        assert "created_by" not in second.kwargs
+        # And the retry serialises the row it found, rather than `None` again.
+        assert ser.call_args_list[1].args[0] is existing
+
+    def test_the_write_is_wrapped_in_a_savepoint(self, org, rows, keys, savepoint):
+        with mock.patch.object(views, "AgentKVHitlConfigSerializer") as ser:
+            ser.return_value.is_valid.return_value = True
+            views.AgentKVHitlConfigView().put(self._put(), pk=KEY_ID)
+        assert savepoint.called
+
+    def test_an_integrity_error_that_is_NOT_the_race_is_not_swallowed(
+        self, org, rows, keys
+    ):
+        """Still no row on the re-read, so something else refused the write.
+
+        Answering 200 here would report success for a write that did not
+        happen.
+        """
+        rows.objects.filter.return_value.first.side_effect = [None, None]
+
+        with mock.patch.object(views, "AgentKVHitlConfigSerializer") as ser:
+            ser.return_value.is_valid.return_value = True
+            ser.return_value.save.side_effect = IntegrityError("some other constraint")
+            with pytest.raises(IntegrityError):
+                views.AgentKVHitlConfigView().put(self._put(), pk=KEY_ID)
+
+        # Not retried, which `pytest.raises` alone does not establish: a
+        # second attempt would raise the same error and look identical from
+        # outside.
+        assert ser.return_value.save.call_count == 1
 
 
 class TestAnUnknownKey:
