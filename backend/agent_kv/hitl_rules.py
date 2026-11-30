@@ -106,7 +106,12 @@ def validate_rules(value):
         raise RuleError(f"unknown hitl_rules fields: {sorted(unknown)}")
 
     match = value.get("match", "any")
-    if match not in MATCH_MODES:
+    # `isinstance` BEFORE the membership test, here and for `metric` and `op`
+    # below. `x not in <set-or-dict>` hashes `x`, so a list or an object from
+    # the caller's JSON raises `TypeError: unhashable type` -- and the
+    # serializer catches only `RuleError`, so that was a 500 rather than a
+    # 400 naming the field.
+    if not isinstance(match, str) or match not in MATCH_MODES:
         raise RuleError(f"hitl_rules.match must be one of {sorted(MATCH_MODES)}")
 
     percentage = value.get("percentage")
@@ -159,13 +164,14 @@ def _validate_condition(condition, index: int) -> None:
         raise RuleError(f"{where} is missing {missing}")
 
     metric = condition["metric"]
-    if metric not in METRICS:
+    if not isinstance(metric, str) or metric not in METRICS:
         raise RuleError(f"{where}.metric {metric!r} is not one of {sorted(METRICS)}")
     operators, value_types, in_domain, value_description = METRICS[metric]
 
-    if condition["op"] not in operators:
+    op = condition["op"]
+    if not isinstance(op, str) or op not in operators:
         raise RuleError(
-            f"{where}.op {condition['op']!r} is not valid for metric {metric!r}; "
+            f"{where}.op {op!r} is not valid for metric {metric!r}; "
             f"use one of {sorted(operators)}"
         )
 

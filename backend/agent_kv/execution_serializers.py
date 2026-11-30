@@ -827,13 +827,34 @@ class SubmitSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 "human review rules are not available on this deployment"
             )
-        encoded = json.dumps(value)
-        # A NUL anywhere in the document -- a condition key, a value, or
-        # anywhere inside `rule_json` -- cannot be stored in the `jsonb`
-        # column this ends up in, so it would fail at `job.save()` after the
-        # concurrency slot was taken. Checked on the ENCODED object rather
-        # than per key, because `rule_json` is passed through unwalked and a
-        # per-key check cannot see into it.
+        # Three things `json.loads` accepts and the `jsonb` column cannot
+        # store. All of them would otherwise fail at `job.save()` -- a 500,
+        # after the concurrency slot has been taken and the input staged --
+        # so they are refused here as field errors instead.
+        #
+        # Checked on the ENCODED object rather than per key, because
+        # `rule_json` is passed through unwalked and no per-key check can see
+        # inside it.
+        try:
+            # `allow_nan=False` rejects Infinity and NaN. JSON has no literal
+            # for either, but `json.loads` produces them from overflow:
+            # `1e400` parses to `inf`, and the default `allow_nan` would then
+            # re-emit it as the non-standard `Infinity`.
+            encoded = json.dumps(value, allow_nan=False)
+        except ValueError as e:
+            raise serializers.ValidationError(
+                "hitl_rules must not contain Infinity or NaN"
+            ) from e
+        # A lone surrogate survives `json.loads`, and the default
+        # `ensure_ascii` re-escapes it, so it survives the dump above too --
+        # it fails only when the value itself is encoded on the way to the
+        # column. Re-dumping without the escaping is what surfaces it.
+        try:
+            json.dumps(value, ensure_ascii=False).encode("utf-8")
+        except UnicodeEncodeError as e:
+            raise serializers.ValidationError(
+                "hitl_rules must not contain unpaired surrogates"
+            ) from e
         if "\\u0000" in encoded:
             raise serializers.ValidationError("hitl_rules must not contain NUL")
         size = len(encoded.encode("utf-8"))

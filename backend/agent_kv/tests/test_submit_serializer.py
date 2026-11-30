@@ -1359,3 +1359,47 @@ def test_rules_are_refused_when_the_evaluator_is_absent(settings):
         )
         assert not s.is_valid()
         assert "not available" in str(s.errors["hitl_rules"])
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ('{"percentage": 1e400}', "Infinity or NaN"),
+        ('{"percentage": -1e400}', "Infinity or NaN"),
+        ('{"rule_json": {"v": 1e400}}', "Infinity or NaN"),
+        ('{"conditions": [{"key": "\\ud800", "metric": "found", "op": "eq", "value": true}]}',
+         "unpaired surrogates"),
+        ('{"rule_json": {"v": "\\ud800"}}', "unpaired surrogates"),
+    ],
+    ids=["inf", "-inf", "inf-in-rule-json", "surrogate-in-key", "surrogate-in-rule-json"],
+)
+def test_values_postgres_cannot_store_are_a_400_not_a_500(settings, raw, expected):
+    """`json.loads` accepts all of these; the `jsonb` column stores none.
+
+    Left to `job.save()` each is a 500, after the concurrency slot has been
+    taken and the input staged.
+
+    **Only the multipart path is exposed, which is why the value is produced
+    through the field's decode rather than written as a literal.** DRF's own
+    `json` wrapper sets `parse_constant` to reject the `Infinity`/`NaN`
+    *literals* on the way in, and disallows them on the way out -- so the
+    plain-dict branch (`json.dumps`) refuses them with a generic "Value must
+    be valid JSON" before any validator runs. `1e400` is not a literal
+    though: it is a number token that overflows to `inf` inside `json.loads`,
+    so it slips through on the `is_json_string` branch, which is the branch a
+    multipart submit takes. The surrogate does the same.
+    """
+    settings.AGENT_KV_HITL_ENABLED = True
+
+    field = DepthGuardedJSONField()
+    field.bind("hitl_rules", SubmitSerializer())
+    source = QueryDict(mutable=True)
+    source["hitl_rules"] = raw
+    parsed = field.to_internal_value(field.get_value(source))
+
+    # The field validator, not the whole serializer: that is where the guard
+    # is, and a full submit would have to come through `_data()`'s plain dict
+    # and so take the branch DRF already refuses.
+    with pytest.raises(serializers.ValidationError) as caught:
+        SubmitSerializer().validate_hitl_rules(parsed)
+    assert expected in str(caught.value)

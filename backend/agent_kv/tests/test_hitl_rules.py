@@ -69,6 +69,27 @@ class TestWhatIsRefused:
         with pytest.raises(RuleError, match="must carry a non-empty"):
             validate_rules(empty)
 
+    @pytest.mark.parametrize(
+        "doc",
+        [
+            {"match": ["any"], "percentage": 10},
+            {"match": {"mode": "any"}, "percentage": 10},
+            {"conditions": [{"metric": ["confidence"], "op": "lt", "value": 80}]},
+            {"conditions": [{"metric": "confidence", "op": ["lt"], "value": 80}]},
+            {"conditions": [{"metric": {}, "op": "lt", "value": 80}]},
+        ],
+        ids=["match-list", "match-dict", "metric-list", "op-list", "metric-dict"],
+    )
+    def test_an_UNHASHABLE_vocabulary_value_is_a_RuleError_not_a_TypeError(self, doc):
+        """`x not in <set>` hashes `x`, and the caller chooses `x`'s type.
+
+        A list or object where a vocabulary string belongs raised
+        `TypeError: unhashable type`, which the serializer does not catch --
+        so it was a 500 instead of a 400 naming the field.
+        """
+        with pytest.raises(RuleError):
+            validate_rules(doc)
+
     @pytest.mark.parametrize("bad", [[], "tree", 3, True], ids=["list", "str", "int", "bool"])
     def test_a_rule_json_that_is_not_an_object_is_refused(self, bad):
         """The one shape check on the passed-through field had no negative case.
