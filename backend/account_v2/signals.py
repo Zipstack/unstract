@@ -35,12 +35,15 @@ def forget_session_on_sign_out(
 ) -> None:
     if request is None or not hasattr(request, "session"):
         return
+    session_key = request.session.session_key
     try:
         with transaction.atomic():
-            SessionTracker.forget(request.session.session_key)
+            SessionTracker.forget(session_key)
     except Exception:
         logger.warning(
             "Failed to forget signed-out session of user %s",
             getattr(user, "pk", None),
             exc_info=True,
         )
+    if session_key:
+        SessionTracker.disconnect_sockets_on_commit(session_key)

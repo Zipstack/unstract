@@ -582,6 +582,29 @@ class SessionEndpointsTest(APITestCase):
 
         self.assertFalse(SessionRecord.objects.filter(session_key=key).exists())
 
+    def test_logout_disconnects_only_that_sessions_sockets(self) -> None:
+        laptop = self._sign_in(self.user)
+        self._sign_in(self.user)
+        key = self._key(laptop)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            laptop.logout()
+
+        self.disconnected_sessions.assert_called_once_with(key)
+        # The per-user room is shared with the sessions that remain.
+        self.closed_rooms.assert_not_called()
+
+    def test_logout_socket_cleanup_waits_for_the_commit(self) -> None:
+        laptop = self._sign_in(self.user)
+
+        with self.captureOnCommitCallbacks(execute=False) as callbacks:
+            laptop.logout()
+            self.disconnected_sessions.assert_not_called()
+
+        for callback in callbacks:
+            callback()
+        self.disconnected_sessions.assert_called_once()
+
     def test_activity_is_refreshed_at_most_once_a_minute(self) -> None:
         laptop = self._sign_in(self.user)
         key = self._key(laptop)

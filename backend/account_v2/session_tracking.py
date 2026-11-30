@@ -451,6 +451,16 @@ class SessionTracker:
         _close_refresh_window(session_key)
         cls.forget(session_key)
 
+    @staticmethod
+    def disconnect_sockets_on_commit(session_key: str) -> None:
+        """Disconnect a signed-out session's sockets once the sign-out commits.
+
+        Sockets are authenticated only when they connect, so without this a
+        signed-out session's socket stays in its user's room. After the commit
+        for the reason `_after_end_on_commit` gives.
+        """
+        transaction.on_commit(partial(_disconnect_session_sockets, session_key))
+
     @classmethod
     def _after_end_on_commit(cls, request: HttpRequest, session_key: str) -> None:
         # Socket cleanup must follow the commit: before it, a reconnecting socket
