@@ -285,11 +285,11 @@ def test_policy_refusal_log_has_no_proxy_hint(caplog):
     ("env", "value", "state"),
     [
         (ALLOWED_HOSTS_ENV, "other.svc", "active"),
-        (ALLOWED_HOSTS_ENV, "*.svc", "invalid (ignored: *.svc)"),
+        (ALLOWED_HOSTS_ENV, "*.svc", "invalid (ignored: entry 1)"),
         (ALLOW_PRIVATE_ENV, "enabled", "invalid"),
         (ALLOW_PRIVATE_ENV, "false", "none"),
         (ALLOW_PRIVATE_ENV, "off", "none"),
-        (ALLOWED_HOSTS_ENV, "other.svc,*.svc", "active (ignored: *.svc)"),
+        (ALLOWED_HOSTS_ENV, "other.svc,*.svc", "active (ignored: entry 2)"),
     ],
 )
 def test_refusal_log_says_whether_an_opt_out_is_set_and_valid(
@@ -371,7 +371,7 @@ def test_allow_private_active_is_not_reported_invalid_by_a_bad_entry(monkeypatch
     with patch(_POST), caplog.at_level("WARNING"):
         with pytest.raises(LegacyExecutorError, match="not allowed"):
             _fetch("ftp://10.0.0.5/")
-    assert "opt_out=active (ignored: *.svc)" in caplog.text
+    assert "opt_out=active (ignored: entry 1)" in caplog.text
 
 
 def test_unrecognised_allow_private_still_names_ignored_entries(monkeypatch, caplog):
@@ -380,25 +380,30 @@ def test_unrecognised_allow_private_still_names_ignored_entries(monkeypatch, cap
     with patch(_POST), caplog.at_level("WARNING"):
         with pytest.raises(LegacyExecutorError, match="not allowed"):
             _fetch("http://10.0.0.5/lookup")
-    assert "opt_out=invalid (ignored: *.svc))" in caplog.text
+    assert "opt_out=invalid (ignored: entry 1))" in caplog.text
 
 
 @pytest.mark.parametrize(
-    ("entry", "logged"),
+    "entry",
     [
-        ("user:s3cret@svc.local", "svc.local (redacted)"),
-        ("user:p%40ss@svc.local", "svc.local (redacted)"),
-        ("https://svc.local/x?key=s3cret", "svc.local (redacted)"),
-        ("svc.local#s3cret", "svc.local (redacted)"),
+        "user:s3cret@svc.local",
+        "user:p%40s3cret@svc.local",
+        "https://svc.local/x?key=s3cret",
+        "svc.local#s3cret",
+        "svc.local:s3cret",
+        "admin:s3cret",
+        "svc.local;key=s3cret",
+        "Bearer s3cret",
+        "user:s3cret@",
     ],
 )
-def test_ignored_entries_are_logged_without_credentials_or_query(
-    monkeypatch, caplog, entry, logged
-):
-    monkeypatch.setenv(ALLOWED_HOSTS_ENV, entry)
+def test_ignored_entries_are_logged_by_position_never_by_text(monkeypatch, caplog, entry):
+    # An ignored entry can hold a pasted secret in any shape, so its text is
+    # never logged, in the one-off warning or on the refusal line.
+    monkeypatch.setenv(ALLOWED_HOSTS_ENV, f"other.svc,{entry},,x.svc")
     with patch(_POST), caplog.at_level("WARNING"):
         with pytest.raises(LegacyExecutorError, match="not allowed"):
             _fetch("http://10.0.0.5/lookup")
-    assert f"opt_out=invalid (ignored: {logged}))" in caplog.text
+    assert "entry 2 is not a bare host name" in caplog.text
+    assert "opt_out=active (ignored: entry 2))" in caplog.text
     assert "s3cret" not in caplog.text
-    assert "p%40ss" not in caplog.text
