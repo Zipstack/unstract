@@ -39,6 +39,7 @@ _FAKE_DNS = {
     "internal.example.com.evil.example": "10.9.9.9",
     "x.internal.example.com": "10.9.9.10",
     "svc.local": "10.9.9.11",
+    "x.local": "10.9.9.13",
     "xn--bcher-kva.example": "10.9.9.12",
 }
 
@@ -146,7 +147,7 @@ def test_replace_dynamic_variable_refuses_before_posting():
 # --- operator opt-outs -----------------------------------------------------
 
 
-@pytest.mark.parametrize("value", ["true", "1", "YES"])
+@pytest.mark.parametrize("value", ["true", "1", "YES", "on"])
 def test_allow_private_lets_internal_urls_through(monkeypatch, value):
     monkeypatch.setenv(ALLOW_PRIVATE_ENV, value)
     with patch(_POST) as post:
@@ -215,19 +216,34 @@ def test_allowed_hosts_entries_are_normalised_like_the_url_host(monkeypatch, ent
     post.assert_called_once()
 
 
-@pytest.mark.parametrize("entry", ["svc.local:8080", "svc.local/path"])
-def test_allowed_hosts_entry_with_port_or_path_is_ignored_and_logged(
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "svc.local:8080",
+        "svc.local:0",
+        "svc.local/path",
+        "svc.local?x=1",
+        "svc.local#f",
+        "user@svc.local",
+        "*.local",
+        ".local",
+        "[bad",
+    ],
+)
+def test_allowed_hosts_entry_that_is_not_a_bare_host_is_ignored_and_logged(
     monkeypatch, caplog, entry
 ):
     monkeypatch.setenv(ALLOWED_HOSTS_ENV, entry)
     with patch(_POST) as post, caplog.at_level("WARNING"):
         with pytest.raises(LegacyExecutorError, match="not allowed"):
             _fetch("http://svc.local/lookup")
+        with pytest.raises(LegacyExecutorError, match="not allowed"):
+            _fetch("http://x.local/lookup")
     post.assert_not_called()
     assert "not a bare host name" in caplog.text
 
 
-@pytest.mark.parametrize("value", ["on", "y", "enabled"])
+@pytest.mark.parametrize("value", ["y", "enabled"])
 def test_unrecognised_allow_private_value_refuses_and_is_logged(
     monkeypatch, caplog, value
 ):
@@ -244,3 +260,56 @@ def test_unresolvable_refusal_log_names_the_opt_out(caplog):
         with pytest.raises(LegacyExecutorError, match="could not be resolved"):
             _fetch("http://nowhere.invalid/lookup")
     assert ALLOWED_HOSTS_ENV in caplog.text
+
+
+def test_policy_refusal_log_has_no_proxy_hint(caplog):
+    with patch(_POST), caplog.at_level("WARNING"):
+        with pytest.raises(LegacyExecutorError, match="not allowed"):
+            _fetch("http://10.0.0.5/lookup")
+    assert ALLOWED_HOSTS_ENV not in caplog.text
+    assert "opt_out=none" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("env", "value", "state"),
+    [
+        (ALLOWED_HOSTS_ENV, "other.svc", "active"),
+        (ALLOWED_HOSTS_ENV, "*.svc", "invalid"),
+        (ALLOW_PRIVATE_ENV, "enabled", "invalid"),
+    ],
+)
+def test_refusal_log_says_whether_an_opt_out_is_set_and_valid(
+    monkeypatch, caplog, env, value, state
+):
+    monkeypatch.setenv(env, value)
+    with patch(_POST), caplog.at_level("WARNING"):
+        with pytest.raises(LegacyExecutorError, match="not allowed"):
+            _fetch("http://10.0.0.5/lookup")
+    assert f"opt_out={state}" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://user:pw@internal.example.com/",  # credentials in the URL
+        # urllib3 dials internal.example.com but urlparse reads 10.0.0.5.
+        r"http://internal.example.com\@10.0.0.5/",
+    ],
+)
+def test_allowed_host_still_gets_the_syntactic_checks(monkeypatch, url):
+    monkeypatch.setenv(ALLOWED_HOSTS_ENV, "internal.example.com")
+    with patch(_POST) as post:
+        with pytest.raises(LegacyExecutorError, match="not allowed"):
+            _fetch(url)
+    post.assert_not_called()
+
+
+def test_allow_private_still_gets_the_syntactic_checks(monkeypatch):
+    monkeypatch.setenv(ALLOW_PRIVATE_ENV, "true")
+    with patch(_POST) as post:
+        with pytest.raises(LegacyExecutorError, match="not allowed"):
+            _fetch("http://user:pw@10.0.0.5/")
+        post.return_value = _response(body="ok")
+        # A private name is allowed too, with no lookup needed.
+        assert _fetch("http://internal.example.com/lookup") == "ok"
+    post.assert_called_once()

@@ -4,22 +4,22 @@ Ported from prompt-service variable_replacement service + helper.
 Flask dependencies (app.logger, publish_log) replaced with standard logging.
 """
 
+import ipaddress
 import json
 import logging
 import os
 import re
 from functools import lru_cache
 from typing import Any
-from urllib.parse import urlparse
 
 import requests as pyrequests
 from executor.executors.constants import VariableConstants, VariableType
 from executor.executors.exceptions import CustomDataError, LegacyExecutorError
 from requests.exceptions import RequestException
-from urllib3.exceptions import LocationParseError
 from urllib3.util import parse_url
 
 from unstract.core.network.ssrf import (
+    REFUSED_INTERNAL_LITERAL,
     is_retryable_refusal,
     safe_host,
     webhook_url_refusal,
@@ -30,14 +30,29 @@ logger = logging.getLogger(__name__)
 # Opt-outs for installs that call their own internal services from prompts.
 ALLOW_PRIVATE_ENV = "DYNAMIC_VARIABLE_URL_ALLOW_PRIVATE"
 ALLOWED_HOSTS_ENV = "DYNAMIC_VARIABLE_URL_ALLOWED_HOSTS"
-_TRUE_VALUES = ("1", "true", "yes")
+_TRUE_VALUES = ("1", "true", "yes", "on")
 _FALSE_VALUES = ("", "0", "false", "no", "off")
 _ALLOWED_SCHEMES = ("http", "https")
+_HOST_NAME = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)*")
 
 
 def _normalize_host(host: str) -> str:
-    """Lower-case, punycode, no brackets or trailing dot: how hosts compare."""
-    return host.strip().strip("[]").rstrip(".").lower()
+    """No brackets or trailing dot, lower-cased: how hosts compare.
+
+    Takes a host urllib3 has already parsed, which punycodes a unicode name.
+    """
+    return host.strip("[]").rstrip(".").lower()
+
+
+def _is_exact_host(host: str) -> bool:
+    """A plain DNS name or an IP address: nothing that could act as a pattern."""
+    if _HOST_NAME.fullmatch(host):
+        return True
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
 
 
 @lru_cache(maxsize=8)
@@ -66,63 +81,83 @@ def _parse_allowed_hosts(raw: str) -> frozenset[str]:
         if not entry:
             continue
         # Parse each entry the way a URL's host is parsed, so a unicode name
-        # is punycoded on both sides. A port or path can never match a host.
+        # is punycoded on both sides. Matching is exact: anything beyond a
+        # bare host (a port, path, user, wildcard) could never match one.
         try:
-            parsed = parse_url(f"http://{entry}")
-        except (ValueError, LocationParseError):
+            parsed = parse_url(f"https://{entry}")
+        except ValueError:
             parsed = None
-        if parsed is None or not parsed.host or parsed.port or parsed.path:
+        host = _normalize_host(parsed.host or "") if parsed else ""
+        if (
+            not host
+            or parsed.port is not None
+            or parsed.path
+            or parsed.query is not None
+            or parsed.fragment is not None
+            or parsed.auth is not None
+            or not _is_exact_host(host)
+        ):
             logger.warning(
-                "%s entry %r is not a bare host name and is ignored.",
+                "%s entry %r is not a bare host name and is ignored. Matching "
+                "is exact: no wildcards, ports or paths.",
                 ALLOWED_HOSTS_ENV,
                 entry,
             )
             continue
-        hosts.add(_normalize_host(parsed.host))
+        hosts.add(host)
     return frozenset(hosts)
 
 
 def _allowed_hosts() -> frozenset[str]:
-    """Exact host names exempt from the destination check, normalised."""
+    """Exact host names exempt from the address check, normalised."""
     return _parse_allowed_hosts(os.environ.get(ALLOWED_HOSTS_ENV, ""))
 
 
-def _opt_out_configured() -> bool:
-    return _allow_private() or bool(_allowed_hosts())
+def _opt_out_state() -> str:
+    """For the refusal log: whether an opt-out is set, and whether it parsed."""
+    raw = (
+        os.environ.get(ALLOW_PRIVATE_ENV, "").strip()
+        or os.environ.get(ALLOWED_HOSTS_ENV, "").strip()
+    )
+    if not raw:
+        return "none"
+    if _allow_private() or _allowed_hosts():
+        return "active"
+    return "invalid"
 
 
-def _opt_out_refusal(url: str) -> tuple[bool, str | None]:
-    """Whether an operator opt-out covers ``url``, and if so any refusal.
+def _opt_out_covers(url: str) -> bool:
+    """Whether an operator opt-out waives the address check for ``url``.
 
-    A covered URL skips the shared guard entirely; only its scheme is still
-    checked, and must be http(s). The allowlist is matched against the host urllib3 parses, which
-    is the one ``requests`` dials. Matching ``urlparse``'s host instead would
-    let an allowlisted name front for another: with a backslash before an
-    ``@``, ``urlparse`` reads the name after it while urllib3 dials the
-    address in front of it.
+    The allowlist is matched against the host urllib3 parses, which is the one
+    ``requests`` dials. Matching ``urlparse``'s host instead would let an
+    allowlisted name front for another: with a backslash before an ``@``,
+    ``urlparse`` reads the name after it while urllib3 dials the address in
+    front of it.
     """
+    if _allow_private():
+        return True
     try:
-        scheme = urlparse(url).scheme
         host = _normalize_host(parse_url(url).host or "")
-    except (ValueError, LocationParseError):
-        return False, None
-    if not (_allow_private() or host in _allowed_hosts()):
-        return False, None
-    if scheme not in _ALLOWED_SCHEMES:
-        return True, "scheme-not-allowed"
-    return True, None
+    except ValueError:
+        return False
+    return host in _allowed_hosts()
 
 
 def _dynamic_url_refusal(url: str) -> str | None:
     """Why ``url`` may not be fetched, or None if it may.
 
-    The shared guard decides, unless the operator opted out: for every host
-    with ALLOW_PRIVATE, or for the exact names in ALLOWED_HOSTS.
+    The shared guard decides. An opt-out (ALLOW_PRIVATE for every host, or
+    the exact names in ALLOWED_HOSTS) waives only its address check: the URL
+    still gets every syntactic check (scheme, credentials, parser
+    disagreement) with no DNS lookup, and an internal literal is let through.
     """
-    covered, refusal = _opt_out_refusal(url)
-    if covered:
-        return refusal
-    return webhook_url_refusal(url, allowed_schemes=_ALLOWED_SCHEMES)
+    if not _opt_out_covers(url):
+        return webhook_url_refusal(url, allowed_schemes=_ALLOWED_SCHEMES)
+    refusal = webhook_url_refusal(url, allowed_schemes=_ALLOWED_SCHEMES, resolve=False)
+    # resolve=False reports an internal literal as its last check, after every
+    # syntactic one, so waiving it waives nothing else.
+    return None if refusal == REFUSED_INTERNAL_LITERAL else refusal
 
 
 # ---------------------------------------------------------------------------
@@ -282,7 +317,7 @@ class VariableReplacementHelper:
                 "Dynamic variable URL refused (host=%s, reason=%s, opt_out=%s)",
                 safe_host(url),
                 refusal,
-                _opt_out_configured(),
+                _opt_out_state(),
             )
             if is_retryable_refusal(refusal):
                 logger.warning(
