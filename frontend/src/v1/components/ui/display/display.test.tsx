@@ -1,0 +1,153 @@
+import { screen } from "@testing-library/react";
+import { renderV1 } from "@v1/test";
+import { describe, expect, it, vi } from "vitest";
+import { Avatar, initials } from "./Avatar";
+import { AvatarGroup } from "./AvatarGroup";
+import { Badge } from "./Badge";
+import {
+  RunHistoryBar,
+  type RunHistoryRun,
+  runStatusTone,
+} from "./RunHistoryBar";
+import { StatusChip } from "./StatusChip";
+
+describe("runStatusTone", () => {
+  it.each([
+    ["SUCCESS", "done"],
+    ["ERROR", "failed"],
+    ["PARTIAL", "waiting"],
+    ["EXECUTING", "waiting"],
+    ["PENDING", "waiting"],
+    ["STOPPED", "not-started"],
+    ["success", "done"],
+    ["Error", "failed"],
+    ["QUEUED", "not-started"],
+    ["", "not-started"],
+  ])("maps %s to %s", (status, tone) => {
+    expect(runStatusTone(status)).toBe(tone);
+  });
+});
+
+const run = (id: string, status: string, at?: string): RunHistoryRun => ({
+  id,
+  status,
+  at,
+});
+
+describe("RunHistoryBar", () => {
+  it("shows the last five runs, oldest on the left", () => {
+    const runs = ["a", "b", "c", "d", "e", "f", "g"].map((id) =>
+      run(id, "SUCCESS", `run ${id}`),
+    );
+    renderV1(<RunHistoryBar runs={runs} />);
+    const names = screen
+      .getAllByRole("button")
+      .map((b) => b.getAttribute("aria-label"));
+    expect(names).toEqual([
+      "Success, run at run c",
+      "Success, run at run d",
+      "Success, run at run e",
+      "Success, run at run f",
+      "Success, run at run g",
+    ]);
+  });
+
+  it("renders only the runs that exist, with the status as text", () => {
+    renderV1(<RunHistoryBar runs={[run("a", "ERROR"), run("b", "partial")]} />);
+    const pills = screen.getAllByRole("button");
+    expect(pills.map((p) => p.textContent)).toEqual(["ERROR", "partial"]);
+    expect(pills[0]?.getAttribute("aria-label")).toBe("Error");
+    expect(screen.getByRole("list", { name: "Recent runs" })).toBeTruthy();
+  });
+
+  it("uses label as the pill text", () => {
+    renderV1(
+      <RunHistoryBar
+        runs={[{ id: "a", status: "ERROR", label: "Failed", at: "1 Dec" }]}
+      />,
+    );
+    const pill = screen.getByRole("button", { name: "Failed, run at 1 Dec" });
+    expect(pill.textContent).toBe("Failed");
+  });
+
+  it("calls onSelect with the run on click, Enter and Space", async () => {
+    const onSelect = vi.fn();
+    const runs = [run("a", "SUCCESS", "28 Nov 09:12"), run("b", "ERROR")];
+    const { user } = renderV1(
+      <RunHistoryBar runs={runs} onSelect={onSelect} />,
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Success, run at 28 Nov 09:12" }),
+    );
+    expect(onSelect).toHaveBeenLastCalledWith(runs[0]);
+    // The click left focus on the first pill.
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Error" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(onSelect).toHaveBeenLastCalledWith(runs[1]);
+    await user.keyboard(" ");
+    expect(onSelect).toHaveBeenCalledTimes(3);
+  });
+
+  it("says there are no runs when empty", () => {
+    renderV1(<RunHistoryBar runs={[]} />);
+    expect(screen.getByText("No runs yet")).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+});
+
+describe("StatusChip", () => {
+  it("reads as its label, with the dot hidden", () => {
+    renderV1(<StatusChip tone="failed">Failed</StatusChip>);
+    const chip = document.querySelector('[data-slot="status-chip"]');
+    expect(chip?.textContent).toBe("Failed");
+    expect(chip?.getAttribute("data-tone")).toBe("failed");
+    const dot = chip?.querySelector('[data-slot="status-dot"]');
+    expect(dot?.getAttribute("aria-hidden")).toBe("true");
+  });
+});
+
+describe("Badge", () => {
+  it("renders its content in the chosen variant", () => {
+    renderV1(<Badge variant="count">12</Badge>);
+    const badge = screen.getByText("12");
+    expect(badge.getAttribute("data-variant")).toBe("count");
+  });
+});
+
+describe("Avatar", () => {
+  it.each([
+    ["Ada Lovelace", "AL"],
+    ["ada", "A"],
+    ["  Grace  Brewster Hopper ", "GH"],
+    ["", ""],
+  ])("initials of %j are %j", (name, expected) => {
+    expect(initials(name)).toBe(expected);
+  });
+
+  it("is one image named after the person, showing initials", () => {
+    renderV1(<Avatar name="Ada Lovelace" />);
+    const avatar = screen.getByRole("img", { name: "Ada Lovelace" });
+    expect(avatar.textContent).toBe("AL");
+  });
+});
+
+describe("AvatarGroup", () => {
+  const people = ["Ann Lee", "Bo Chan", "Cy Dee", "Di Eve", "Ed Fox"].map(
+    (name, i) => ({ id: String(i), name }),
+  );
+
+  it("shows max avatars and names the rest as a count", () => {
+    renderV1(<AvatarGroup people={people} max={3} />);
+    const group = screen.getByRole("group", { name: "5 people" });
+    expect(group.querySelectorAll('[data-slot="avatar"]')).toHaveLength(3);
+    const more = screen.getByRole("img", { name: "2 more" });
+    expect(more.textContent).toBe("+2");
+  });
+
+  it("has no overflow when everyone fits", () => {
+    renderV1(<AvatarGroup people={people.slice(0, 1)} />);
+    expect(screen.getByRole("group", { name: "1 person" })).toBeTruthy();
+    expect(screen.queryByText(/^\+/)).toBeNull();
+  });
+});

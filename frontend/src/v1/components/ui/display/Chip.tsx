@@ -1,7 +1,7 @@
+import { HIT_AREA_24 } from "@v1/components/ui/select/trigger";
 import { cn } from "@v1/lib/cn";
 import { ACTION_ICONS } from "@v1/lib/icons";
 import type { JSX } from "react";
-import { HIT_AREA_24 } from "./trigger";
 
 const RemoveIcon = ACTION_ICONS.close;
 
