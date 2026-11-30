@@ -71,6 +71,16 @@ def _rows():
         yield rows
 
 
+_STAGED_PDF = b"%PDF-1.4\n"
+
+
+@pytest.fixture(autouse=True)
+def _staged_input():
+    """The staged upload, which finalize deletes right after the push."""
+    with mock.patch.object(hitl, "read_input", return_value=_STAGED_PDF) as read:
+        yield read
+
+
 @pytest.fixture(autouse=True)
 def _reset_once_per_process_log():
     # The missing-plugin message is deliberately once per process; without
@@ -120,6 +130,43 @@ class TestPushHappens:
         with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
             assert hitl.push_completed_job(_job(), {}) is True
         assert plugin.enqueue_api_record.call_args.kwargs["document_data"] == {}
+
+
+@pytest.mark.usefixtures("hitl_on")
+class TestTheDocumentGoesWithTheRecord:
+    """Without it the reviewer's preview is empty, which is what QA saw."""
+
+    def test_the_staged_input_is_sent_base64_encoded(self, _staged_input):
+        plugin = _plugin()
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            hitl.push_completed_job(_job(), {})
+
+        _staged_input.assert_called_once_with(
+            "unstract/agent_kv/org_abc123/11111111/input.pdf"
+        )
+        assert plugin.enqueue_api_record.call_args.kwargs["file_content"] == (
+            "JVBERi0xLjQK"
+        )
+
+    def test_an_unreadable_input_still_pushes_the_record(self, _staged_input, caplog):
+        _staged_input.side_effect = OSError("object store unavailable")
+        plugin = _plugin()
+        with (
+            mock.patch.object(hitl, "_review_plugin", return_value=plugin),
+            caplog.at_level(logging.WARNING, logger="agent_kv.hitl"),
+        ):
+            assert hitl.push_completed_job(_job(), {}) is True
+
+        assert plugin.enqueue_api_record.call_args.kwargs["file_content"] is None
+        assert "without the document" in caplog.text
+
+    def test_a_job_with_no_staged_input_sends_none(self, _staged_input):
+        plugin = _plugin()
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            hitl.push_completed_job(_job(input_ref=""), {})
+
+        _staged_input.assert_not_called()
+        assert plugin.enqueue_api_record.call_args.kwargs["file_content"] is None
 
 
 @pytest.mark.usefixtures("hitl_on")

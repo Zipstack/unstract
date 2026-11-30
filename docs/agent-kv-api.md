@@ -451,6 +451,13 @@ payload as `{class}`, and the `hitl_queue_name` as the query parameter.
 `hitl_queue_class` appears only once the push has landed, which is also exactly
 when there is something to read.
 
+The review record carries the document itself, for the reviewer's preview,
+and for the `kv` extractor the extracted values only: `normalized_record`,
+with each key's `highlight` attached so a reviewer can click a value to find it
+on the page. Highlights appear only for jobs submitted with
+`enable_highlight=true`. The approved results you read back have the same
+`normalized_record` shape, carrying the reviewer's edits.
+
 `hitl_queue_class` is an opaque identifier — do not construct, parse or cache it
 across organizations. It is stable for a given organization, so caching it per
 organization is fine.
@@ -459,7 +466,8 @@ Two retention clocks apply to the same extraction, and they differ. This API
 purges a result after `AGENT_KV_RESULT_TTL_DAYS` (7 days by default); the review
 copy lives for the HITL rules' *Unfinalized Records Lifetime*, 90 days unless
 the organization has configured otherwise. So `GET /{job_id}/result` can 404
-long before the review expires.
+long before the review expires. The document copy sent for the preview lives
+and is deleted with the review record, not with this API's staged input.
 ### Response
 
 `202` (async, the default):

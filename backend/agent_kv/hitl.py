@@ -31,6 +31,7 @@ caller would get `success: false` for a result that exists.
 
 from __future__ import annotations
 
+import base64
 import logging
 import os
 
@@ -38,6 +39,7 @@ from django.conf import settings
 
 from agent_kv.constants import HITL_QUEUE_TYPE_API
 from agent_kv.models import AgentKVJob
+from agent_kv.storage import read_input
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +74,27 @@ def _document_name(job) -> str:
     """
     ext = os.path.splitext(job.input_ref or "")[1]
     return f"{job.id}{ext}"
+
+
+def _document_content(job) -> str | None:
+    """The staged document, base64-encoded, for the reviewer's preview.
+
+    Read here because finalize deletes the staged input right after the push
+    returns. ``None`` when it cannot be read: a record with no preview can
+    still be reviewed, so a missing document must not cost the push.
+    """
+    if not job.input_ref:
+        return None
+    try:
+        return base64.b64encode(read_input(job.input_ref)).decode("ascii")
+    except Exception:
+        logger.warning(
+            "agentic-extract: could not read the staged input of job %s; its "
+            "review record will open without the document",
+            job.id,
+            exc_info=True,
+        )
+        return None
 
 
 def push_completed_job(job, result: dict | None) -> bool:
@@ -133,6 +156,7 @@ def push_completed_job(job, result: dict | None) -> bool:
             queue_type=HITL_QUEUE_TYPE_API,
             source_id=str(job.id),
             document_data=result or {},
+            file_content=_document_content(job),
             metadata={
                 "source": "agentic-extract",
                 "extractor": job.extractor,
