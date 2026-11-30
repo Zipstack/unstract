@@ -1,6 +1,6 @@
 from django.urls import path
 
-from agent_kv.hitl_config_views import AgentKVHitlConfigView
+from agent_kv.hitl_config_views import AgentKVHitlConfigView, AgentKVHitlFieldsView
 from agent_kv.views import AgentKVKeyViewSet
 
 urlpatterns = [
@@ -27,6 +27,11 @@ urlpatterns = [
         "keys/<uuid:pk>/hitl-config/",
         AgentKVHitlConfigView.as_view(),
         name="agent_kv_hitl_config_key",
+    ),
+    path(
+        "keys/<uuid:pk>/hitl-fields/",
+        AgentKVHitlFieldsView.as_view(),
+        name="agent_kv_hitl_fields",
     ),
     path(
         "keys/<uuid:pk>/rotate/",

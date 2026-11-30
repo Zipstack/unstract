@@ -11,6 +11,8 @@ screen that has to treat 404 as a success case will eventually treat a real
 404 as one too.
 """
 
+import logging
+
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -18,8 +20,11 @@ from rest_framework.views import APIView
 from utils.user_context import UserContext
 
 from agent_kv.hitl_config_serializers import AgentKVHitlConfigSerializer
-from agent_kv.models import AgentKVHitlConfig, AgentKVKey
+from agent_kv.models import AgentKVHitlConfig, AgentKVJob, AgentKVKey, JobStatus
 from agent_kv.permissions import IsOrganizationAdmin
+from agent_kv.storage import read_result
+
+logger = logging.getLogger(__name__)
 
 
 class AgentKVHitlConfigView(APIView):
@@ -88,3 +93,62 @@ class AgentKVHitlConfigView(APIView):
         if row is not None:
             row.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class AgentKVHitlFieldsView(APIView):
+    """Key names a rule can address, taken from what this key last extracted.
+
+    **Why this exists.** The review app's rules screen fills its field list
+    from the workflow's Prompt Studio tool, and an Agent-KV key has no tool --
+    its key schema arrives on each request and is not stored. That is why the
+    field dropdown on the existing API rules screen is empty, and a rule you
+    cannot name a field in is a rule you cannot write.
+
+    The key's own most recent completed extraction is the closest thing to a
+    schema it has. It is a suggestion, not a constraint: the screen also takes
+    a typed field name, because a key that has never run has nothing here and
+    because a later job may extract keys this one did not.
+    """
+
+    permission_classes = [IsAuthenticated, IsOrganizationAdmin]
+
+    def get(self, request, pk=None):
+        organization = UserContext.get_organization()
+        # Scoped to the organisation for the same reason the config views are:
+        # a bare id lookup would let one organisation's administrator read
+        # another's extracted key names.
+        job = (
+            AgentKVJob.objects.filter(
+                api_key__id=pk,
+                organization=organization,
+                status=JobStatus.COMPLETED,
+            )
+            .exclude(result_ref="")
+            .order_by("-completed_at")
+            .first()
+        )
+        if job is None:
+            return Response({"fields": [], "source": None})
+        try:
+            result = read_result(job.result_ref)
+        except Exception:
+            # A purged or unreadable result is the normal end state for an old
+            # job, not an error worth failing the screen over -- the field list
+            # is a convenience and the screen still takes typed names.
+            logger.info(
+                "agent-kv: no readable result for job %s; no field suggestions",
+                job.id,
+            )
+            return Response({"fields": [], "source": None})
+
+        entries = (result or {}).get("keys")
+        fields = sorted(
+            {
+                entry["key_path"]
+                for entry in entries
+                if isinstance(entry, dict) and entry.get("key_path")
+            }
+            if isinstance(entries, list)
+            else set()
+        )
+        return Response({"fields": fields, "source": str(job.id)})
