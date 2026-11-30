@@ -209,6 +209,10 @@ def test_allowed_host_cannot_front_for_another_host(monkeypatch, url):
         ("my_service", "http://my_service/lookup"),  # compose service names
         ("[fd00::1]", "http://[fd00::1]/lookup"),
         ("fd00::2", "http://[fd00::2]/lookup"),
+        # IPs compare in canonical form, however either side spells them.
+        ("fd00:0::3", "http://[fd00:0::3]/lookup"),
+        ("fd00::4", "http://[FD00:0:0::4]/lookup"),
+        ("[fd00:0:0:0:0:0:0:5]", "http://[fd00::5]/lookup"),
     ],
 )
 def test_allowed_hosts_entries_are_normalised_like_the_url_host(monkeypatch, entry, url):
@@ -281,6 +285,7 @@ def test_policy_refusal_log_has_no_proxy_hint(caplog):
         (ALLOW_PRIVATE_ENV, "enabled", "invalid"),
         (ALLOW_PRIVATE_ENV, "false", "none"),
         (ALLOW_PRIVATE_ENV, "off", "none"),
+        (ALLOWED_HOSTS_ENV, "other.svc,*.svc", "invalid"),  # one entry ignored
     ],
 )
 def test_refusal_log_says_whether_an_opt_out_is_set_and_valid(
@@ -339,3 +344,17 @@ def test_allowed_host_needs_no_dns_lookup(monkeypatch):
         post.return_value = _response(body="ok")
         assert _fetch("https://partner.example.net/lookup") == "ok"
     post.assert_called_once()
+
+
+def test_refusal_under_an_opt_out_does_not_mention_the_address(monkeypatch):
+    monkeypatch.setenv(ALLOWED_HOSTS_ENV, "internal.example.com")
+    with patch(_POST), pytest.raises(LegacyExecutorError) as exc:
+        _fetch("http://user:pw@internal.example.com/")
+    assert "without credentials" in exc.value.message
+    assert "public address" not in exc.value.message
+
+
+def test_refusal_without_an_opt_out_mentions_the_address():
+    with patch(_POST), pytest.raises(LegacyExecutorError) as exc:
+        _fetch("http://10.0.0.5/")
+    assert "public address" in exc.value.message

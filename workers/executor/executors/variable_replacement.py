@@ -37,11 +37,16 @@ _HOST_NAME = re.compile(r"[a-z0-9_-]+(\.[a-z0-9_-]+)*")
 
 
 def _normalize_host(host: str) -> str:
-    """No brackets or trailing dot, lower-cased: how hosts compare.
+    """No brackets or trailing dot, lower-cased, IPs in canonical form.
 
     Takes a host urllib3 has already parsed, which punycodes a unicode name.
+    Both sides of the allowlist match go through here, so they compare alike.
     """
-    return host.strip("[]").rstrip(".").lower()
+    host = host.strip("[]").rstrip(".").lower()
+    try:
+        return str(ipaddress.ip_address(host))
+    except ValueError:
+        return host
 
 
 def _is_exact_host(host: str) -> bool:
@@ -75,14 +80,17 @@ def _allow_private() -> bool:
 
 
 @lru_cache(maxsize=8)
-def _parse_allowed_hosts(raw: str) -> frozenset[str]:
+def _parse_allowed_hosts(raw: str) -> tuple[frozenset[str], int]:
+    """The usable entries, and how many were ignored."""
     hosts = set()
+    ignored = 0
     for entry in (e.strip() for e in raw.split(",")):
         if not entry:
             continue
         try:
             # A bare IPv6 address has no brackets, so it cannot parse as a URL.
-            hosts.add(str(ipaddress.ip_address(entry.strip("[]"))))
+            ipaddress.ip_address(entry.strip("[]"))
+            hosts.add(_normalize_host(entry))
             continue
         except ValueError:
             pass
@@ -109,26 +117,26 @@ def _parse_allowed_hosts(raw: str) -> frozenset[str]:
                 ALLOWED_HOSTS_ENV,
                 entry,
             )
+            ignored += 1
             continue
         hosts.add(host)
-    return frozenset(hosts)
+    return frozenset(hosts), ignored
 
 
 def _allowed_hosts() -> frozenset[str]:
     """Exact host names exempt from the address check, normalised."""
-    return _parse_allowed_hosts(os.environ.get(ALLOWED_HOSTS_ENV, ""))
+    return _parse_allowed_hosts(os.environ.get(ALLOWED_HOSTS_ENV, ""))[0]
 
 
 def _opt_out_state() -> str:
     """For the refusal log: ``none``, ``active``, or ``invalid`` if either
-    setting holds a value that was not understood (an explicit false is off,
-    not invalid).
+    setting holds a value that was not understood, including any one ignored
+    allowlist entry (an explicit false is off, not invalid).
     """
     allow_private = os.environ.get(ALLOW_PRIVATE_ENV, "").strip().lower()
-    allowed_hosts = os.environ.get(ALLOWED_HOSTS_ENV, "").strip()
     if allow_private not in _TRUE_VALUES + _FALSE_VALUES:
         return "invalid"
-    if allowed_hosts and not _allowed_hosts():
+    if _parse_allowed_hosts(os.environ.get(ALLOWED_HOSTS_ENV, ""))[1]:
         return "invalid"
     if _allow_private() or _allowed_hosts():
         return "active"
@@ -142,7 +150,8 @@ def _opt_out_covers(url: str) -> bool:
     ``requests`` dials. Matching ``urlparse``'s host instead would let an
     allowlisted name front for another: with a backslash before an ``@``,
     ``urlparse`` reads the name after it while urllib3 dials the address in
-    front of it.
+    front of it. (``requests`` also decodes a %-escape in the host, but no
+    allowlist entry can contain ``%``, so such a host never matches.)
     """
     if _allow_private():
         return True
@@ -344,10 +353,12 @@ class VariableReplacementHelper:
                     ),
                     code=502,
                 )
+            # Under an opt-out only the URL's form can be refused, not its address.
+            where = "" if _opt_out_covers(url) else ", to a public address"
             raise LegacyExecutorError(
                 message=(
                     "Dynamic variable URL is not allowed. It must be a plain "
-                    "http(s) URL, without credentials, to a public address."
+                    f"http(s) URL, without credentials{where}."
                 ),
                 code=400,
             )
