@@ -259,7 +259,8 @@ class ConnectTests(CoOwnerOrgTestMixin, TestCase):
             rooms = _session_rooms(key)
             current = log_channel_id(key)
         self.assertEqual(rooms[0], current)
-        self.assertEqual(len(rooms), 3)
+        self.assertEqual(len(rooms), 2)
+        self.assertNotIn(key, rooms)
         enter.assert_has_calls(
             [
                 *(call("sid-1", room) for room in rooms),

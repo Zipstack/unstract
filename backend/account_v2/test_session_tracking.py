@@ -1304,6 +1304,31 @@ class SignOutTest(TransactionTestCase):
 
         self.assertEqual(row_existed, [False])
 
+    def test_sockets_are_disconnected_even_when_forgetting_the_record_fails(
+        self,
+    ) -> None:
+        user = User.objects.create_user(
+            username="gail@example.com",
+            email="gail@example.com",
+            password=secrets.token_urlsafe(),
+        )
+        client = APIClient()
+        client.force_login(user)
+        key = client.cookies[settings.SESSION_COOKIE_NAME].value
+        request = HttpRequest()
+        request.session = import_module(settings.SESSION_ENGINE).SessionStore(
+            session_key=key
+        )
+        request.user = user
+
+        with (
+            patch.object(SessionTracker, "forget", side_effect=RuntimeError("db")),
+            patch("account_v2.session_tracking._disconnect_session_sockets") as gone,
+        ):
+            sign_out(request)
+
+        gone.assert_called_once_with(key)
+
     def test_the_refresh_window_closes_after_the_session_is_gone(self) -> None:
         # A request that loaded the session between the flush and the commit
         # re-caches it; only a closed window sends that copy to the row check.

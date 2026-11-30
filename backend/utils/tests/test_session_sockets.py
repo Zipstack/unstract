@@ -148,15 +148,14 @@ class SessionSocketsTest(_SocketsTestBase):
         self.enter_room.assert_not_called()
         self.disconnect.assert_called_once_with("sid-1")
 
-    def test_a_socket_joins_its_session_channel_then_the_legacy_room(self) -> None:
-        # TODO(UN-4677): the legacy room goes with the legacy tracking key. Until
-        # then, executions started before the deploy and pods on the earlier
-        # code emit to it; room names never leave the server.
+    def test_a_socket_joins_its_session_channel_not_the_session_key(self) -> None:
+        # An emit to a room named by the session key is named `logs:<key>`, so
+        # joining it would deliver the HttpOnly cookie's value to the page.
         with self.settings(SECRET_KEY_FALLBACKS=[]):
             self._connect("sid-1")
 
         rooms = [c.args[1] for c in self.enter_room.call_args_list]
-        self.assertEqual(rooms, [CHANNEL, SESSION])
+        self.assertEqual(rooms, [CHANNEL])
 
     def test_the_session_key_names_no_tracking_key_or_value(self) -> None:
         self._connect("sid-1")

@@ -36,13 +36,22 @@ def forget_session_on_sign_out(
     if request is None or not hasattr(request, "session"):
         return
     session_key = request.session.session_key
+    if session_key:
+        # Registered apart from the bookkeeping below, so a failure to forget
+        # the record never leaves the session's sockets connected. Runs after
+        # the flush only inside a transaction: sign out through
+        # `session_tracking.sign_out`, which provides one.
+        try:
+            SessionTracker.after_sign_out_on_commit(session_key)
+        except Exception:
+            logger.warning(
+                "Failed to schedule socket cleanup for a signed-out session of user %s",
+                getattr(user, "pk", None),
+                exc_info=True,
+            )
     try:
         with transaction.atomic():
             SessionTracker.forget(session_key)
-        if session_key:
-            # Runs after the flush only inside a transaction: sign out through
-            # `session_tracking.sign_out`, which provides one.
-            SessionTracker.after_sign_out_on_commit(session_key)
     except Exception:
         logger.warning(
             "Failed to forget signed-out session of user %s",

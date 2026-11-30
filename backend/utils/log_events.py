@@ -158,12 +158,12 @@ def _session_rooms(session_id: str) -> list[str]:
     The current channel, then one per fallback secret: a pod not yet restarted
     after a secret rotation emits to the channel its own secret derives.
 
-    TODO(UN-4677): drop the legacy room, the session key itself, one release
-    after the change, with the legacy tracking key. Until then, executions
-    started before the deploy, and pods still running the earlier code, emit to
-    it. Room names never leave the server, so joining it exposes nothing.
+    Deliberately not the session key itself. Whatever emits to that room names
+    its event after it (`logs:<session key>`), so joining it would hand the
+    HttpOnly cookie's value to the page's JS. Tabs opened before the change, and
+    executions started before it, therefore get no live logs until a reload.
     """
-    return [*log_channel_ids(session_id), session_id]
+    return log_channel_ids(session_id)
 
 
 def _track_session_socket(sid: str, channel_id: str) -> bool:
@@ -252,8 +252,7 @@ def _get_user_session_id_from_cookies(sid: str, environ: Any) -> str | None:
         logger.warning(f"No session ID found in cookies for SID {sid}")
         return None
     # Django session keys are 32 lowercase letters and digits. Anything else,
-    # such as "user:5", could name another room, so it is refused before any
-    # session lookup.
+    # such as "user:5", is refused before any session lookup.
     if not _SESSION_KEY_RE.fullmatch(session_id.value):
         logger.warning(f"Malformed session ID in cookies for SID {sid}")
         return None
