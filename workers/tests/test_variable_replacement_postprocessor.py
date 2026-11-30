@@ -136,7 +136,7 @@ class TestVariableReplacementHelper:
     def test_dynamic_variable_success(self, mock_post, _refusal):
         """Mock HTTP POST, verify URL extraction and replacement."""
         mock_resp = MagicMock()
-        mock_resp.is_redirect = False
+        mock_resp.status_code = 200
         mock_resp.headers = {"content-type": "application/json"}
         mock_resp.json.return_value = {"result": "ok"}
         mock_resp.raise_for_status = MagicMock()

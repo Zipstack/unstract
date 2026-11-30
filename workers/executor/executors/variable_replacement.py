@@ -6,18 +6,57 @@ Flask dependencies (app.logger, publish_log) replaced with standard logging.
 
 import json
 import logging
+import os
 import re
 from functools import lru_cache
 from typing import Any
+from urllib.parse import urlparse
 
 import requests as pyrequests
 from executor.executors.constants import VariableConstants, VariableType
 from executor.executors.exceptions import CustomDataError, LegacyExecutorError
 from requests.exceptions import RequestException
 
-from unstract.core.network.ssrf import safe_host, webhook_url_refusal
+from unstract.core.network.ssrf import (
+    is_retryable_refusal,
+    safe_host,
+    webhook_url_refusal,
+)
 
 logger = logging.getLogger(__name__)
+
+# Opt-outs for installs that call their own internal services from prompts.
+# Both are read on every fetch, so a changed value needs no code reload.
+ALLOW_PRIVATE_ENV = "DYNAMIC_VARIABLE_URL_ALLOW_PRIVATE"
+ALLOWED_HOSTS_ENV = "DYNAMIC_VARIABLE_URL_ALLOWED_HOSTS"
+_TRUE_VALUES = ("1", "true", "yes")
+_ALLOWED_SCHEMES = ("http", "https")
+
+
+def _allow_private() -> bool:
+    """Whether internal destinations are allowed. Unset means refused."""
+    return os.environ.get(ALLOW_PRIVATE_ENV, "").strip().lower() in _TRUE_VALUES
+
+
+def _allowed_hosts() -> frozenset[str]:
+    """Exact host names exempt from the destination check, lower-cased."""
+    raw = os.environ.get(ALLOWED_HOSTS_ENV, "")
+    return frozenset(h.strip().lower() for h in raw.split(",") if h.strip())
+
+
+def _dynamic_url_refusal(url: str) -> str | None:
+    """Why ``url`` may not be fetched, or None if it may.
+
+    The shared guard decides, unless the operator opted out: for every host
+    with ALLOW_PRIVATE, or for the exact names in ALLOWED_HOSTS. An opt-out
+    waives only the destination check; the scheme must still be http(s).
+    """
+    host = safe_host(url).lower()
+    if _allow_private() or host in _allowed_hosts():
+        if urlparse(url).scheme not in _ALLOWED_SCHEMES:
+            return "scheme-not-allowed"
+        return None
+    return webhook_url_refusal(url, allowed_schemes=_ALLOWED_SCHEMES)
 
 
 # ---------------------------------------------------------------------------
@@ -168,15 +207,25 @@ class VariableReplacementHelper:
         requests.post since we don't need Flask error classes.
         """
         # The URL comes from a prompt, which any project member can edit, so
-        # refuse internal destinations before dialling. The message is fixed:
-        # it reaches the user, and must not say what the address resolved to.
-        refusal = webhook_url_refusal(url)
+        # refuse internal and unresolvable destinations before dialling. The
+        # messages are fixed: they reach the user, and must not say what the
+        # address resolved to.
+        refusal = _dynamic_url_refusal(url)
         if refusal is not None:
             logger.warning(
                 "Dynamic variable URL refused (host=%s, reason=%s)",
                 safe_host(url),
                 refusal,
             )
+            if is_retryable_refusal(refusal):
+                # A resolver outage or a mistyped host, not a policy refusal.
+                raise LegacyExecutorError(
+                    message=(
+                        "Dynamic variable URL host could not be resolved. "
+                        "Check the address and try again."
+                    ),
+                    code=502,
+                )
             raise LegacyExecutorError(
                 message=(
                     "Dynamic variable URL is not allowed. It must be a public "
@@ -192,15 +241,21 @@ class VariableReplacementHelper:
                 url, data=data, headers=headers, timeout=30, allow_redirects=False
             )
             response.raise_for_status()
-            if response.is_redirect:
-                # raise_for_status passes a 3xx; without this the redirect
-                # page itself would be substituted into the prompt.
+            if 300 <= response.status_code < 400:
+                # raise_for_status passes any 3xx, and is_redirect misses one
+                # without a Location header; without this the 3xx body would
+                # be substituted into the prompt.
+                logger.warning(
+                    "Dynamic variable URL returned %s, not followed (host=%s)",
+                    response.status_code,
+                    safe_host(url),
+                )
                 raise LegacyExecutorError(
                     message=(
                         "Dynamic variable URL returned a redirect, which is not "
                         "followed. Use the final URL instead."
                     ),
-                    code=400,
+                    code=502,
                 )
             if response.headers.get("content-type") == "application/json":
                 return response.json()
