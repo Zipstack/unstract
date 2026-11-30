@@ -273,8 +273,52 @@ class DepthGuardedJSONField(serializers.JSONField):
             # reason -- the payload is malformed for this endpoint and the
             # caller can act on the message.
             raise serializers.ValidationError(
-                "hitl_rules is nested too deeply to parse"
+                f"{self.field_name} is nested too deeply to parse"
             ) from None
+
+
+def reject_unstorable_json(value, field_name: str) -> str:
+    """Refuse what `json.loads` accepts and the `jsonb` column cannot store.
+
+    Returns the encoded form, so a caller can take its byte length without
+    encoding twice.
+
+    All three would otherwise reach `job.save()` and fail there -- a 500,
+    after the request has taken a concurrency slot and staged its input. They
+    are checked on the ENCODED object rather than per key, because the
+    documents this guards are passed through unwalked and no per-key check
+    can see inside them.
+
+    Only the multipart path is exposed, which is what makes this a real
+    hazard rather than a theoretical one: DRF's own `json` wrapper sets
+    `parse_constant` to refuse the `Infinity`/`NaN` *literals* and disallows
+    them on the way out, so the plain-dict branch (`json.dumps`) already
+    refuses them. `1e400` is not a literal, though -- it is a number token
+    that overflows to `inf` inside `json.loads`, so it slips through on the
+    `is_json_string` branch, which is the branch a file upload takes.
+    """
+    try:
+        # `allow_nan=False` rejects Infinity and NaN. JSON has no literal for
+        # either, but `json.loads` produces them from overflow, and the
+        # default `allow_nan` would then re-emit the non-standard `Infinity`.
+        encoded = json.dumps(value, allow_nan=False)
+    except ValueError as e:
+        raise serializers.ValidationError(
+            f"{field_name} must not contain Infinity or NaN"
+        ) from e
+    # A lone surrogate survives `json.loads`, and the default `ensure_ascii`
+    # re-escapes it, so it survives the dump above too -- it fails only when
+    # the value itself is encoded on the way to the column. Re-dumping
+    # without the escaping is what surfaces it.
+    try:
+        json.dumps(value, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError as e:
+        raise serializers.ValidationError(
+            f"{field_name} must not contain unpaired surrogates"
+        ) from e
+    if "\\u0000" in encoded:
+        raise serializers.ValidationError(f"{field_name} must not contain NUL")
+    return encoded
 
 
 class KVOptionsSerializer(serializers.Serializer):
@@ -736,7 +780,7 @@ class SubmitSerializer(serializers.Serializer):
         default=list,
         max_length=20,
     )
-    custom_data = serializers.JSONField(required=False, default=None, allow_null=True)
+    custom_data = DepthGuardedJSONField(required=False, default=None, allow_null=True)
     # Mirrors the documented `hitl_queue_name` on API deployments, same name and
     # same type, so a caller who knows that feature knows this one. Naming a
     # queue is the whole opt-in: absent means no review push.
@@ -764,6 +808,11 @@ class SubmitSerializer(serializers.Serializer):
         is a dotted-path lookup, so a non-object has no addressable key and
         every placeholder referencing it would fail at submit anyway -- a
         clear 400 on the container beats a confusing one on each key.
+
+        `reject_unstorable_json` covers the three values that reach the
+        `jsonb` column and fail there. This field has a second reason to want
+        it: the value is substituted into prompt text, so an unpaired
+        surrogate would also break the request to the model.
         """
         if value is None:
             return value
@@ -772,7 +821,7 @@ class SubmitSerializer(serializers.Serializer):
                 "custom_data must be a JSON object (not an array or a scalar): "
                 "`{{custom_data.<key>}}` addresses it by key"
             )
-        size = len(json.dumps(value).encode("utf-8"))
+        size = len(reject_unstorable_json(value, "custom_data").encode("utf-8"))
         if size > settings.AGENT_KV_MAX_CUSTOM_DATA_BYTES:
             raise serializers.ValidationError(
                 f"custom_data is {size} bytes, over the "
@@ -827,37 +876,7 @@ class SubmitSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 "human review rules are not available on this deployment"
             )
-        # Three things `json.loads` accepts and the `jsonb` column cannot
-        # store. All of them would otherwise fail at `job.save()` -- a 500,
-        # after the concurrency slot has been taken and the input staged --
-        # so they are refused here as field errors instead.
-        #
-        # Checked on the ENCODED object rather than per key, because
-        # `rule_json` is passed through unwalked and no per-key check can see
-        # inside it.
-        try:
-            # `allow_nan=False` rejects Infinity and NaN. JSON has no literal
-            # for either, but `json.loads` produces them from overflow:
-            # `1e400` parses to `inf`, and the default `allow_nan` would then
-            # re-emit it as the non-standard `Infinity`.
-            encoded = json.dumps(value, allow_nan=False)
-        except ValueError as e:
-            raise serializers.ValidationError(
-                "hitl_rules must not contain Infinity or NaN"
-            ) from e
-        # A lone surrogate survives `json.loads`, and the default
-        # `ensure_ascii` re-escapes it, so it survives the dump above too --
-        # it fails only when the value itself is encoded on the way to the
-        # column. Re-dumping without the escaping is what surfaces it.
-        try:
-            json.dumps(value, ensure_ascii=False).encode("utf-8")
-        except UnicodeEncodeError as e:
-            raise serializers.ValidationError(
-                "hitl_rules must not contain unpaired surrogates"
-            ) from e
-        if "\\u0000" in encoded:
-            raise serializers.ValidationError("hitl_rules must not contain NUL")
-        size = len(encoded.encode("utf-8"))
+        size = len(reject_unstorable_json(value, "hitl_rules").encode("utf-8"))
         if size > settings.AGENT_KV_MAX_HITL_RULES_BYTES:
             raise serializers.ValidationError(
                 f"hitl_rules is {size} bytes, over the "

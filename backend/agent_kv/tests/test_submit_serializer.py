@@ -1318,6 +1318,10 @@ def test_a_deeply_nested_hitl_rules_is_a_400_not_a_500(settings):
     # upload a full submit needs, and the hazard is entirely inside the
     # field's own decode. `get_value` against a `QueryDict` is what tags the
     # part as a JSON string, which is the branch that calls `json.loads`.
+    #
+    # Constructed here rather than taken off the serializer, so this pins the
+    # CLASS. That the serializer declares it is pinned separately, by
+    # `test_the_DECLARED_json_fields_are_depth_guarded`.
     field = DepthGuardedJSONField()
     field.bind("hitl_rules", SubmitSerializer())
     source = QueryDict(mutable=True)
@@ -1403,3 +1407,53 @@ def test_values_postgres_cannot_store_are_a_400_not_a_500(settings, raw, expecte
     with pytest.raises(serializers.ValidationError) as caught:
         SubmitSerializer().validate_hitl_rules(parsed)
     assert expected in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ('{"a": 1e400}', "Infinity or NaN"),
+        ('{"a": "\\ud800"}', "unpaired surrogates"),
+        ('{"a": "x\\\\u0000y"}', "must not contain NUL"),
+    ],
+    ids=["inf", "surrogate", "nul"],
+)
+def test_custom_data_gets_the_same_jsonb_guards_as_hitl_rules(raw, expected):
+    """`custom_data` is the sibling field with the identical exposure.
+
+    Same endpoint, same `jsonb` destination, same multipart decode. It also
+    has a second reason to want the surrogate check: the value is substituted
+    into prompt text, so one would break the request to the model too.
+    """
+    field = DepthGuardedJSONField()
+    field.bind("custom_data", SubmitSerializer())
+    source = QueryDict(mutable=True)
+    source["custom_data"] = raw
+    parsed = field.to_internal_value(field.get_value(source))
+
+    with pytest.raises(serializers.ValidationError) as caught:
+        SubmitSerializer().validate_custom_data(parsed)
+    assert expected in str(caught.value)
+
+
+@pytest.mark.parametrize("name", ["hitl_rules", "custom_data"])
+def test_the_DECLARED_json_fields_are_depth_guarded(name):
+    """Taken off the serializer, not constructed here.
+
+    A test that builds its own `DepthGuardedJSONField` proves the class
+    works and says nothing about which fields use it -- reverting either
+    declaration to a bare `serializers.JSONField` survived exactly that
+    test. This drives the field the serializer actually declares, so the
+    declaration is what is pinned.
+
+    It also covers the message naming the field it fired on rather than a
+    hardcoded one.
+    """
+    depth = 9998
+    field = SubmitSerializer().fields[name]
+    source = QueryDict(mutable=True)
+    source[name] = "[" * depth + "]" * depth
+
+    with pytest.raises(serializers.ValidationError) as caught:
+        field.to_internal_value(field.get_value(source))
+    assert f"{name} is nested too deeply" in str(caught.value)
