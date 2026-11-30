@@ -7,3 +7,10 @@
 -e file:/unstract/core
 -e file:/unstract/sdk1[aws]
 -e file:/unstract/flags
+
+# Cap httpx for pip's sake. Every weaviate-client release (via sdk1's
+# llama-index-vector-stores-weaviate) requires httpx<0.29, but nothing else
+# caps it, so pip pins the newest httpx first and then backtracks into
+# ancient greenlet sdists that no longer build. Drop this once weaviate-client
+# allows httpx 0.29.
+httpx<0.29
