@@ -36,11 +36,10 @@ def _job(queue="high-value-invoices", **over):
     job.custom_data = {"vendor": "Acme"}
     job.tags = ["q4"]
     # Explicitly none, because a `MagicMock` attribute is TRUTHY: left to the
-    # mock, every job here would carry "rules" and be routed through the gate,
-    # a TTL that multiplies into another mock, and a key id that stringifies
-    # to `<MagicMock id=...>` on the pushed record.
+    # mock, every job here would carry "rules" and be routed through the
+    # gate, and a key id that stringifies to `<MagicMock id=...>` on the
+    # pushed record.
     job.hitl_rules = None
-    job.hitl_ttl_hours = None
     job.api_key_id = None
     for k, v in over.items():
         setattr(job, k, v)
@@ -84,8 +83,10 @@ def _reset_once_per_process_log():
     # The missing-plugin message is deliberately once per process; without
     # this, whichever test ran first would be the only one that sees it.
     hitl._MISSING_LOGGED.clear()
+    hitl._EVAL_FAILED_LOGGED.clear()
     yield
     hitl._MISSING_LOGGED.clear()
+    hitl._EVAL_FAILED_LOGGED.clear()
 
 
 @pytest.mark.usefixtures("hitl_on")
@@ -201,7 +202,6 @@ class TestPushNeverFailsTheJob:
             extractor = "kv"
             custom_data = None
             tags = None
-            hitl_ttl_hours = None
             api_key_id = None
 
             @property
@@ -432,12 +432,21 @@ class TestTheDecisionIsRecorded:
             hitl_queue_class=_RESERVED_CLASS
         )
 
-    def test_the_reason_is_truncated_to_the_column(self, _rows):
-        """Its text is built from the caller's own rule values.
+    def test_the_truncation_tracks_the_column_not_a_constant(self):
+        """Asserting `len == _DECISION_MAX` is true for ANY value of it.
 
-        An over-long reason would raise `DataError` from inside the guarded
-        UPDATE -- the one place in this module that must never raise.
+        Raise the constant above `max_length` and the old assertion stayed
+        green while production hit the `DataError` the truncation exists to
+        avoid -- and because both columns are written in one `_record` call,
+        that swallowed error loses `hitl_queue_class` too.
         """
+        from agent_kv.models import AgentKVJob
+
+        column = AgentKVJob._meta.get_field("hitl_push_decision").max_length
+        assert hitl._DECISION_MAX == column
+
+    def test_the_reason_is_truncated_to_the_column(self, _rows):
+        """Its text is built from the caller's own rule values."""
         plugin = _gated(_plugin(), selected=False, reason="k" * 5000)
         with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
             hitl.push_completed_job(_job(hitl_rules=_RULES), {})
@@ -511,7 +520,6 @@ class TestTheGateFailsOpen:
             extractor = "kv"
             custom_data = None
             tags = None
-            hitl_ttl_hours = None
             api_key_id = None
 
             @property
@@ -542,27 +550,6 @@ class TestTheGateFailsOpen:
 class TestWhatTheRecordCarries:
     """Two things the review app cannot work out for itself."""
 
-    def test_a_configured_lifetime_reaches_the_review_app_in_seconds(self):
-        """Resolved from the key's configuration at submit, stamped on the row.
-
-        Passed as seconds because that is what the queue's TTL takes; the
-        configuration is in hours because that is what the review app's own
-        settings screen uses.
-        """
-        plugin = _plugin()
-        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
-            hitl.push_completed_job(_job(hitl_ttl_hours=48), {})
-
-        assert plugin.enqueue_api_record.call_args.kwargs["ttl_seconds"] == 48 * 3600
-
-    def test_no_configured_lifetime_leaves_the_review_apps_default_alone(self):
-        """None, not zero: zero would be a lifetime, and an expired one."""
-        plugin = _plugin()
-        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
-            hitl.push_completed_job(_job(), {})
-
-        assert plugin.enqueue_api_record.call_args.kwargs["ttl_seconds"] is None
-
     def test_the_submitting_key_is_recorded_on_the_pushed_record(self):
         """Every key in an organisation shares one reserved workflow.
 
@@ -585,3 +572,68 @@ class TestWhatTheRecordCarries:
 
         metadata = plugin.enqueue_api_record.call_args.kwargs["metadata"]
         assert metadata["agent_kv_key_id"] == ""
+
+
+@pytest.mark.usefixtures("hitl_on")
+class TestAPushWithNoReadBackCoordinate:
+    """A successful push the caller cannot address, and could not detect.
+
+    The review app may return a record without a `queue_class`. The push
+    succeeded, so the job is in a reviewer's queue -- but the caller gets no
+    coordinate, and before this there was no log line either: the previous
+    revision's `if queue_class:` guard skipped the whole block, so this
+    outcome was silent on both sides.
+    """
+
+    def test_it_is_logged_at_ERROR_so_an_operator_can_see_it(self, caplog):
+        plugin = _plugin(returns={"queue_name": "review_queue_org_abc123_x:q"})
+        with (
+            caplog.at_level(logging.ERROR, logger=hitl.logger.name),
+            mock.patch.object(hitl, "_review_plugin", return_value=plugin),
+        ):
+            assert hitl.push_completed_job(_job(), {}) is True
+
+        assert "returned no queue class" in caplog.text
+
+    def test_a_normal_push_logs_no_such_error(self, caplog):
+        with (
+            caplog.at_level(logging.ERROR, logger=hitl.logger.name),
+            mock.patch.object(hitl, "_review_plugin", return_value=_plugin()),
+        ):
+            hitl.push_completed_job(_job(), {})
+
+        assert "returned no queue class" not in caplog.text
+
+
+@pytest.mark.usefixtures("hitl_on")
+class TestARepeatingEvaluatorFailureIsNotAnEventPerJob:
+    """A broken evaluator breaks for every job, not one.
+
+    `_MISSING_LOGGED` two functions away exists for exactly this: an
+    unguarded `logger.exception` on a per-finalize path is one Sentry event
+    per request.
+    """
+
+    def _push_failing(self, caplog, exc):
+        plugin = _plugin()
+        plugin.should_push_record.side_effect = exc
+        with (
+            caplog.at_level(logging.WARNING, logger=hitl.logger.name),
+            mock.patch.object(hitl, "_review_plugin", return_value=plugin),
+        ):
+            hitl.push_completed_job(_job(hitl_rules=_RULES), {})
+
+    def test_the_first_failure_is_an_ERROR_and_the_second_is_not(self, caplog):
+        self._push_failing(caplog, RuntimeError("engine down"))
+        self._push_failing(caplog, RuntimeError("engine down"))
+
+        levels = [r.levelno for r in caplog.records]
+        assert levels.count(logging.ERROR) == 1
+        assert logging.WARNING in levels
+
+    def test_a_DIFFERENT_fault_still_reports_at_ERROR(self, caplog):
+        """Keyed on the exception type, so a new fault is not swallowed."""
+        self._push_failing(caplog, RuntimeError("engine down"))
+        self._push_failing(caplog, ValueError("something else entirely"))
+
+        assert len([r for r in caplog.records if r.levelno == logging.ERROR]) == 2

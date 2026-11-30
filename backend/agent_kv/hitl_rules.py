@@ -39,12 +39,42 @@ _NUMERIC_OPS = frozenset({"lt", "lte", "gt", "gte", "eq", "ne"})
 #: Equality only, for the discrete metrics.
 _DISCRETE_OPS = frozenset({"eq", "ne"})
 
-#: metric -> (allowed operators, value check, description of a legal value)
-METRICS: dict[str, tuple[frozenset[str], object, str]] = {
-    CONFIDENCE_METRIC: (_NUMERIC_OPS, (int, float), "a number"),
-    "qa_status": (_DISCRETE_OPS, str, "a string"),
-    "challenge_status": (_DISCRETE_OPS, str, "a string"),
-    "found": (_DISCRETE_OPS, bool, "true or false"),
+#: The closed vocabulary both status metrics take. Checking the TYPE alone let
+#: `"fail"` through -- a legal string, and a rule that can never match, which
+#: is the exact outcome submit-time validation exists to prevent. The docs
+#: have carried `"pass"`/`"fail"` in an earlier revision, so this is the typo
+#: that actually happens.
+_STATUSES = frozenset({"unchecked", "passed", "failed"})
+
+
+def _in_statuses(value) -> bool:
+    return value in _STATUSES
+
+
+def _is_percent(value) -> bool:
+    return 0 <= value <= 100
+
+
+#: metric -> (allowed operators, value type, domain check, legal-value wording)
+#:
+#: The domain check is the half the type check cannot do. Every metric with a
+#: domain carries one, so a metric added later inherits the question rather
+#: than the gap.
+METRICS: dict[str, tuple[frozenset[str], object, object, str]] = {
+    CONFIDENCE_METRIC: (
+        _NUMERIC_OPS,
+        (int, float),
+        _is_percent,
+        "a number between 0 and 100",
+    ),
+    "qa_status": (_DISCRETE_OPS, str, _in_statuses, f"one of {sorted(_STATUSES)}"),
+    "challenge_status": (
+        _DISCRETE_OPS,
+        str,
+        _in_statuses,
+        f"one of {sorted(_STATUSES)}",
+    ),
+    "found": (_DISCRETE_OPS, bool, lambda _v: True, "true or false"),
 }
 
 MATCH_MODES = frozenset({"any", "all"})
@@ -126,7 +156,7 @@ def _validate_condition(condition, index: int) -> None:
     metric = condition["metric"]
     if metric not in METRICS:
         raise RuleError(f"{where}.metric {metric!r} is not one of {sorted(METRICS)}")
-    operators, value_types, value_description = METRICS[metric]
+    operators, value_types, in_domain, value_description = METRICS[metric]
 
     if condition["op"] not in operators:
         raise RuleError(
@@ -141,6 +171,10 @@ def _validate_condition(condition, index: int) -> None:
     if metric == CONFIDENCE_METRIC and isinstance(value, bool):
         raise RuleError(f"{where}.value must be {value_description}")
     if not isinstance(value, value_types):
+        raise RuleError(f"{where}.value must be {value_description}")
+    # The type was right and the value still need not be. A rule outside the
+    # metric's domain is accepted by every type check and matches nothing.
+    if not in_domain(value):
         raise RuleError(f"{where}.value must be {value_description}")
 
     key = condition.get("key", WILDCARD_KEY)

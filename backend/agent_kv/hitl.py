@@ -55,6 +55,13 @@ logger = logging.getLogger(__name__)
 #: `execution_serializers.py` were added for.
 _MISSING_LOGGED: set[str] = set()
 
+#: Same reasoning, one failure class along. A rules evaluator that raises
+#: usually raises for every job -- a bad tree, a shape it does not expect, a
+#: plugin missing the entry point -- and an unguarded `logger.exception` there
+#: is one Sentry event per finalize. Keyed on the exception type so a NEW
+#: fault still reports.
+_EVAL_FAILED_LOGGED: set[str] = set()
+
 
 def _review_plugin():
     """The review app's push entry point, or ``None`` where it is not deployed.
@@ -82,9 +89,9 @@ def _document_name(job) -> str:
 
 
 #: `AgentKVJob.hitl_push_decision`'s column width. The reason text is built
-#: from the caller's own rule values, so it is truncated rather than trusted --
-#: a `DataError` here would raise from inside the guarded UPDATE below, which is
-#: the one place in this module that must never raise.
+#: from the caller's own rule values, so it is truncated rather than trusted.
+#: Asserted against the column itself in the tests, because a constant that
+#: drifts above `max_length` reintroduces the `DataError` silently.
 _DECISION_MAX = 512
 
 
@@ -111,7 +118,7 @@ def _record(job, **fields) -> None:
     except Exception:
         logger.exception(
             "agentic-extract: job %s could not record %s; the push outcome "
-            "itself stands and is in the log above",
+            "itself stands",
             job.id,
             sorted(fields),
         )
@@ -127,22 +134,34 @@ def _rules_decision(plugin, job, result: dict | None) -> tuple[bool, str]:
     evaluator answers for it there, per its documented semantics.)
     """
     try:
-        # Read INSIDE the guard, along with the call. Everything else in this
-        # module that reads off the job is inside one, deliberately -- the row
-        # was loaded by the finalize request and a surprise from it must not
-        # escape past the terminal webhook.
+        # Read INSIDE the guard, along with the call: the row was loaded by
+        # the finalize request, and a surprise from a deferred or broken
+        # attribute must not escape past the terminal webhook the caller
+        # queues after this returns.
         rules = job.hitl_rules
         if not rules:
             return True, ""
         selected, reason = plugin.should_push_record(
             rules=rules, result=result or {}, source_id=str(job.id)
         )
-    except Exception:
-        logger.exception(
-            "agentic-extract: job %s carried review rules that could not be "
-            "evaluated; pushing it rather than dropping the review copy",
-            job.id,
-        )
+    except Exception as exc:
+        seen = type(exc).__name__
+        if seen not in _EVAL_FAILED_LOGGED:
+            _EVAL_FAILED_LOGGED.add(seen)
+            logger.exception(
+                "agentic-extract: job %s carried review rules that could not "
+                "be evaluated; pushing it rather than dropping the review "
+                "copy. Further %s failures are logged at WARNING.",
+                job.id,
+                seen,
+            )
+        else:
+            logger.warning(
+                "agentic-extract: job %s rules evaluation failed again (%s); "
+                "pushed anyway",
+                job.id,
+                seen,
+            )
         return True, "rules could not be evaluated; pushed anyway"
     return bool(selected), str(reason or "")[:_DECISION_MAX]
 
@@ -220,11 +239,6 @@ def push_completed_job(job, result: dict | None) -> bool:
             queue_type=HITL_QUEUE_TYPE_API,
             source_id=str(job.id),
             document_data=result or {},
-            # Resolved from the key's configuration at submit and stamped on
-            # the row, so the record expires on the terms the job was accepted
-            # under. None leaves the review app's own default in place rather
-            # than restating it on this side.
-            ttl_seconds=(job.hitl_ttl_hours * 3600) if job.hitl_ttl_hours else None,
             metadata={
                 "source": "agentic-extract",
                 "extractor": job.extractor,
@@ -253,9 +267,24 @@ def push_completed_job(job, result: dict | None) -> bool:
     # One UPDATE for both: the queue class is the coordinate a caller reads the
     # review back by, and the decision is why this job has one at all. Written
     # together because they are learned together and the row is already written.
+    # `isinstance` rather than `pushed or {}`: the argument is evaluated in
+    # THIS frame, outside `_record`'s guard, so a truthy non-dict return would
+    # raise past the one place in this module that must not raise.
+    returned = pushed if isinstance(pushed, dict) else {}
+    if not returned.get("queue_class"):
+        # The push succeeded and the caller has no coordinate to read it back
+        # by. Neither this nor the previous revision logged it, and it is the
+        # one outcome a reader cannot tell from the stored fields alone.
+        logger.error(
+            "agentic-extract: job %s was pushed to review queue %r but the "
+            "review app returned no queue class; the review copy exists and "
+            "must be read back by queue name",
+            job.id,
+            queue,
+        )
     _record(
         job,
-        hitl_queue_class=(pushed or {}).get("queue_class") or "",
+        hitl_queue_class=returned.get("queue_class") or "",
         hitl_push_decision=decision,
     )
 

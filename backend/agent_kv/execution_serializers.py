@@ -907,11 +907,26 @@ class SubmitSerializer(serializers.Serializer):
         # Cross-field, because neither value is wrong on its own; ignoring
         # the rules would give a caller who asked for selective review none,
         # and a 202 that says nothing about it.
-        # The "rules need a queue" check used to live here. It moved to the
-        # submit view once a queue could come from the key's configuration:
-        # this serializer sees only the request, so it would refuse a request
-        # whose queue the key supplies. Deleted rather than weakened, because a
-        # check that cannot see one of its two inputs is not a check.
+        # Rules with no queue to reach are refused: the rules choose which
+        # jobs are pushed and the queue is where they go, and neither is
+        # meaningful alone.
+        #
+        # This must stay MERGED into this method rather than added as a second
+        # `validate`. Python keeps only the last definition in a class, so a
+        # second one silently replaces the first and whichever check lost would
+        # never run again -- which is exactly what the first version of this
+        # did. `ruff` F811 catches it in either direction and is the guard; a
+        # test cannot be, since whichever check loses simply disappears.
+        if data.get("hitl_rules") and not data.get("hitl_queue_name"):
+            raise serializers.ValidationError(
+                {
+                    "hitl_rules": (
+                        "hitl_rules needs hitl_queue_name: the rules choose "
+                        "which jobs are pushed, and the queue is where they "
+                        "are pushed to"
+                    )
+                }
+            )
         start, end = data.get("page_start", 1), data.get("page_end")
         if end is not None and end < start:
             raise serializers.ValidationError(

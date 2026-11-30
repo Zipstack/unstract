@@ -59,7 +59,6 @@ function ApiKeyManager({
   resourcePath,
   extraColumns = [],
   renderCreateFields,
-  renderRowActions,
   renderEditFields,
   getEditInitialValues = () => ({}),
   transformCreatePayload = identity,
@@ -344,7 +343,6 @@ function ApiKeyManager({
               <Button size="small" danger icon={<Trash2 />} />
             </Tooltip>
           </ConfirmModal>
-          {renderRowActions?.(record)}
         </div>
       ),
     },
@@ -470,14 +468,6 @@ ApiKeyManager.propTypes = {
   resourcePath: PropTypes.string.isRequired,
   extraColumns: PropTypes.array,
   renderCreateFields: PropTypes.func,
-  // Extra per-row controls, appended after rotate/edit/delete. A render prop
-  // rather than a list of descriptors, matching `renderCreateFields` above:
-  // the three built-in actions each need their own confirm or modal wiring,
-  // so a declarative shape would have to grow to express them anyway.
-  //
-  // Undefined on every screen but Agent-KV, so the actions cell is
-  // byte-identical for platform and deployment keys.
-  renderRowActions: PropTypes.func,
   renderEditFields: PropTypes.func,
   getEditInitialValues: PropTypes.func,
   transformCreatePayload: PropTypes.func,

@@ -45,8 +45,8 @@ class TestWhatIsAccepted:
         Guards the table and the checks drifting apart -- adding a metric
         without an operator set would otherwise pass review and fail at submit.
         """
-        operators, _types, _desc = METRICS[metric]
-        value = {"confidence": 1, "found": True}.get(metric, "passed")
+        operators, _types, _domain, _desc = METRICS[metric]
+        value = {"confidence": 50, "found": True}.get(metric, "passed")
         for op in operators:
             assert validate_rules(_conds(metric=metric, op=op, value=value))
 
@@ -111,3 +111,42 @@ class TestWhatIsRefused:
     def test_a_condition_missing_its_parts(self):
         with pytest.raises(RuleError, match="is missing"):
             validate_rules({"conditions": [{"key": "*"}]})
+
+
+class TestValueDomains:
+    """A legal TYPE is not a legal value, and the gap is a rule that never fires.
+
+    This module refuses an unknown metric or operator precisely so a typo is a
+    400 rather than an empty queue days later. The value is the third thing a
+    caller can get wrong, and checking only `isinstance` left it open.
+    """
+
+    @pytest.mark.parametrize("metric", ["qa_status", "challenge_status"])
+    @pytest.mark.parametrize("bad", ["fail", "pass", "PASSED", ""])
+    def test_a_status_outside_the_vocabulary_is_refused(self, metric, bad):
+        """`"fail"` is the typo that actually happens -- the docs once said it."""
+        with pytest.raises(RuleError, match="must be one of"):
+            validate_rules(_conds(metric=metric, op="eq", value=bad))
+
+    @pytest.mark.parametrize("good", ["unchecked", "passed", "failed"])
+    def test_every_documented_status_is_accepted(self, good):
+        assert validate_rules(_conds(metric="qa_status", op="eq", value=good))
+
+    @pytest.mark.parametrize("bad", [-1, 101, 150, 1000])
+    def test_a_confidence_outside_0_to_100_is_refused(self, bad):
+        with pytest.raises(RuleError, match="between 0 and 100"):
+            validate_rules(_conds(metric="confidence", op="lt", value=bad))
+
+    @pytest.mark.parametrize("good", [0, 0.5, 80, 100])
+    def test_the_boundaries_of_confidence_are_accepted(self, good):
+        """0.5 is legal: it is ambiguous between the scales, not out of range."""
+        assert validate_rules(_conds(metric="confidence", op="lt", value=good))
+
+    def test_found_takes_either_boolean(self):
+        for value in (True, False):
+            assert validate_rules(_conds(metric="found", op="eq", value=value))
+
+    def test_every_metric_in_the_table_carries_a_domain_check(self):
+        """So a metric added later inherits the question rather than the gap."""
+        for metric, (_ops, _types, domain, _desc) in METRICS.items():
+            assert callable(domain), metric

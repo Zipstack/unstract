@@ -1084,18 +1084,31 @@ _RULES = {
 }
 
 
-def test_hitl_rules_without_a_queue_is_ACCEPTED_here(settings):
-    """The queue may come from the key's configuration, which this cannot see.
+def test_hitl_rules_without_a_queue_is_refused(settings):
+    """The rules choose which jobs are pushed; the queue is where they go.
 
-    This serializer validates the REQUEST. Once a key could carry a default
-    queue, "rules need a queue" stopped being answerable from the request
-    alone, so the check moved to the submit view where both halves are known
-    (`test_hitl_config_resolution.py`). Kept as a test rather than deleted
-    because re-adding it here would refuse a legal request.
+    A cross-field check, living in `SubmitSerializer.validate` alongside the
+    page-range one. It must stay MERGED into that method rather than added as
+    a second `validate`: Python keeps only the last definition in a class, so
+    a second one silently replaces the first and whichever check lost would
+    never run again.
     """
     settings.AGENT_KV_HITL_ENABLED = True
     s = SubmitSerializer(data=_data(hitl_rules=_RULES))
-    assert s.is_valid(), _errs(s)
+    assert not s.is_valid()
+    assert "hitl_queue_name" in str(_errs(s))
+
+
+def test_the_refusal_names_the_field_it_is_about(settings):
+    """`attr: null` leaves a form-mapping caller nothing to attach it to.
+
+    Every other 400 on this endpoint carries its field name; a bare string
+    renders under `drf_standardized_errors` as one error with `attr: null`.
+    """
+    settings.AGENT_KV_HITL_ENABLED = True
+    s = SubmitSerializer(data=_data(hitl_rules=_RULES))
+    assert not s.is_valid()
+    assert "hitl_rules" in s.errors
 
 
 def test_hitl_rules_with_a_queue_is_accepted(settings):
@@ -1106,7 +1119,7 @@ def test_hitl_rules_with_a_queue_is_accepted(settings):
 
 
 def test_the_page_range_check_still_runs(settings):
-    """`validate` still has work to do after the hitl check moved out."""
+    """The other half of the merge: proves the original check survived."""
     settings.AGENT_KV_HITL_ENABLED = True
     s = SubmitSerializer(data=_data(page_start=9, page_end=2))
     assert not s.is_valid()
