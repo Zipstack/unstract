@@ -7,7 +7,7 @@ turn `RuleError` into a 400, which is covered in the submit tests.
 
 import pytest
 
-from agent_kv.hitl_rules import METRICS, RuleError, validate_rules
+from agent_kv.hitl_rules import _KEY_MAX, METRICS, RuleError, validate_rules
 
 
 def _conds(**over):
@@ -54,7 +54,7 @@ class TestWhatIsAccepted:
 class TestWhatIsRefused:
     def test_a_rules_object_that_says_nothing(self):
         """Neither "review everything" nor "review nothing" is a safe guess."""
-        with pytest.raises(RuleError, match="at least one of"):
+        with pytest.raises(RuleError, match="must carry a non-empty"):
             validate_rules({"match": "any"})
 
     @pytest.mark.parametrize("empty", [{"rule_json": {}}, {"conditions": []}])
@@ -66,8 +66,18 @@ class TestWhatIsRefused:
         The three branches have to agree on falsiness, except `percentage`,
         where `0` is documented as exact and must stay an identity test.
         """
-        with pytest.raises(RuleError, match="at least one of"):
+        with pytest.raises(RuleError, match="must carry a non-empty"):
             validate_rules(empty)
+
+    @pytest.mark.parametrize("bad", [[], "tree", 3, True], ids=["list", "str", "int", "bool"])
+    def test_a_rule_json_that_is_not_an_object_is_refused(self, bad):
+        """The one shape check on the passed-through field had no negative case.
+
+        Deleting the refusal entirely survived the whole suite: every test
+        sent `rule_json` as a dict, so nothing exercised the branch.
+        """
+        with pytest.raises(RuleError, match="rule_json must be an object"):
+            validate_rules({"rule_json": bad})
 
     def test_percentage_zero_is_still_a_complete_rule_set(self):
         """The one branch that must NOT test falsiness."""
@@ -217,13 +227,28 @@ class TestTheConditionKeyIsBounded:
     is regex-bounded for the same reason.
     """
 
-    def test_a_key_with_a_line_break_is_refused(self):
-        with pytest.raises(RuleError, match="no line breaks"):
-            validate_rules(_conds(key="invoice\ntotal"))
+    @pytest.mark.parametrize(
+        "bad",
+        ["invoice\ntotal", "invoice\rtotal", "invoice\ttotal", "invoice\u0000total"],
+        ids=["newline", "carriage-return", "tab", "nul"],
+    )
+    def test_a_key_with_a_control_character_is_refused(self, bad):
+        """Each character named separately.
+
+        Narrowing the check to `\\n` alone survived the whole suite, because
+        only that one was exercised -- and `\\r` is the one that forges a log
+        line, while NUL cannot be stored in the column at all.
+        """
+        with pytest.raises(RuleError, match="no control characters"):
+            validate_rules(_conds(key=bad))
 
     def test_an_over_long_key_is_refused(self):
         with pytest.raises(RuleError, match="at most"):
             validate_rules(_conds(key="k" * 300))
+
+    def test_a_key_of_exactly_the_maximum_is_fine(self):
+        """The boundary itself: `>` loosened to `>=` survived without this."""
+        assert validate_rules(_conds(key="k" * _KEY_MAX))
 
     def test_an_ordinary_key_path_is_fine(self):
         assert validate_rules(_conds(key="customer.address.city"))

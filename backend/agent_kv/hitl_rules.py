@@ -137,8 +137,8 @@ def validate_rules(value):
     # caller gets to say which by omitting the field or naming a condition.
     if not conditions and percentage is None and not rule_json:
         raise RuleError(
-            "hitl_rules must carry at least one of conditions, percentage "
-            "or rule_json; "
+            "hitl_rules must carry a non-empty conditions, percentage or "
+            "rule_json; "
             "omit hitl_rules entirely to push every completed job"
         )
     return value
@@ -188,8 +188,11 @@ def _validate_condition(condition, index: int) -> None:
     # Bounded for the same reason `hitl_queue_name` is: this is the one piece
     # of caller free text that reaches the stored decision and the log line
     # built from it, and an unbounded one carries newlines into both.
-    if len(key) > _KEY_MAX or any(c in key for c in "\r\n\t"):
+    # Every control character, not just the three whitespace ones: NUL is the
+    # one that matters, because the column this is stored in cannot represent
+    # it, and the rest have no business in a schema key name either.
+    if len(key) > _KEY_MAX or any(c < " " for c in key):
         raise RuleError(
             f"{where}.key must be at most {_KEY_MAX} characters and carry no "
-            f"line breaks"
+            f"control characters"
         )

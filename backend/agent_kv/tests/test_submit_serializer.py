@@ -36,11 +36,13 @@ from django.core.files.uploadedfile import (  # noqa: E402
     SimpleUploadedFile,
     TemporaryUploadedFile,
 )
+from django.http import QueryDict  # noqa: E402
 from django.test import override_settings  # noqa: E402
 from rest_framework import serializers  # noqa: E402
 
 from agent_kv.constants import TABLE_EXTRACTOR_NAME, V1_EXTRACTOR_NAME  # noqa: E402
 from agent_kv.execution_serializers import (  # noqa: E402
+    DepthGuardedJSONField,
     ExtractorSerializer,
     KVOptionsSerializer,
     SubmitSerializer,
@@ -87,6 +89,21 @@ TABLE_ADAPTERS = {
     "lite_llm": "22222222-2222-2222-2222-222222222222",
     "x2text": "33333333-3333-3333-3333-333333333333",
 }
+
+
+@pytest.fixture(autouse=True)
+def _review_app_present():
+    """These tests describe a deployment that can evaluate review rules.
+
+    `AGENT_KV_HITL_ENABLED` says the feature is wanted; the review app being
+    installed is the other half, and it is not installed in this repo's test
+    environment at all. Without this, every `hitl_rules` submit below would
+    be refused by the availability probe rather than by the thing the test is
+    about. `test_rules_are_refused_when_the_evaluator_is_absent` patches it
+    the other way, which is the case this stands in for the absence of.
+    """
+    with mock.patch("agent_kv.hitl.rules_gate_available", return_value=True):
+        yield
 
 
 def _data(**over):
@@ -1223,13 +1240,122 @@ def test_conditions_on_a_table_submit_are_refused(settings):
     )
     assert not s.is_valid()
     assert "conditions are not supported" in str(_errs(s))
+    # Keyed on the field, not raised as a bare string: `drf_standardized_errors`
+    # renders a bare one with `attr: null`, which is what
+    # `test_the_refusal_names_the_field_it_is_about` above exists for.
+    assert "hitl_rules" in s.errors
 
 
-def test_percentage_and_rule_json_stay_allowed_on_table(settings):
-    """Only `conditions` are kv-only; the other two forms are not."""
+@pytest.mark.parametrize(
+    "rules",
+    [
+        {"percentage": 10},
+        {"rule_json": {"properties": {"field": "filterByValue.total"}}},
+        # `conditions` alone is the refused shape; alongside a selector that
+        # does work on `table`, under the default `match: "any"`, the request
+        # selects jobs as written and is not refused.
+        {"conditions": [{"metric": "qa_status", "op": "eq", "value": "failed"}],
+         "percentage": 10},
+    ],
+    ids=["percentage", "rule_json", "conditions-with-a-working-selector"],
+)
+def test_forms_that_stay_allowed_on_table(settings, rules):
+    """Only `conditions` as the SOLE selector are kv-only."""
     settings.AGENT_KV_HITL_ENABLED = True
     settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
-    s = SubmitSerializer(
-        data=_data(hitl_rules={"percentage": 10}, hitl_queue_name="invoices")
-    )
+    s = SubmitSerializer(data=_data(hitl_rules=rules, hitl_queue_name="invoices"))
     assert s.is_valid(), _errs(s)
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [
+        # `match: "all"` -- a working selector does not rescue `conditions`
+        # there, because both have to pass and a condition never can.
+        {
+            "match": "all",
+            "percentage": 10,
+            "conditions": [{"metric": "qa_status", "op": "eq", "value": "failed"}],
+        },
+        # `percentage: 0` is not a rescuer: it selects nothing either, so the
+        # document still pushes nothing forever. An `is not None` test here
+        # instead of a truthy one survived the suite without this case.
+        {
+            "percentage": 0,
+            "conditions": [{"metric": "qa_status", "op": "eq", "value": "failed"}],
+        },
+    ],
+    ids=["match-all", "percentage-zero"],
+)
+def test_conditions_are_still_refused_when_nothing_else_can_select(settings, rules):
+    settings.AGENT_KV_HITL_ENABLED = True
+    settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
+    s = SubmitSerializer(data=_data(hitl_rules=rules, hitl_queue_name="invoices"))
+    assert not s.is_valid()
+    assert "hitl_rules" in s.errors
+
+
+def test_a_deeply_nested_hitl_rules_is_a_400_not_a_500(settings):
+    """The parse DRF does for us must not escape as a `RecursionError`.
+
+    `hitl_rules` is a `JSONField`, and on the multipart submit -- the only
+    shape that carries a file -- DRF marks the part as a JSON string and
+    `json.loads`es it inside a clause that catches only
+    `(TypeError, ValueError)`. `RecursionError` is a `RuntimeError`, so it
+    escaped as a 500 before this field was given a guard.
+
+    The depth is deliberately chosen to sit UNDER the byte cap: at 9998 the
+    payload is 19,996 bytes against a 20,000-byte limit, so neither the cap
+    nor the feature flag is what refuses it. Measured on the pinned 3.12;
+    the figure is the interpreter's, so the test asserts the response rather
+    than the threshold.
+    """
+    depth = 9998
+    raw = "[" * depth + "]" * depth
+    assert len(raw.encode()) < settings.AGENT_KV_MAX_HITL_RULES_BYTES
+
+    # The field, not the whole serializer: a `QueryDict` cannot carry the file
+    # upload a full submit needs, and the hazard is entirely inside the
+    # field's own decode. `get_value` against a `QueryDict` is what tags the
+    # part as a JSON string, which is the branch that calls `json.loads`.
+    field = DepthGuardedJSONField()
+    field.bind("hitl_rules", SubmitSerializer())
+    source = QueryDict(mutable=True)
+    source["hitl_rules"] = raw
+    value = field.get_value(source)
+    assert getattr(value, "is_json_string", False)
+
+    with pytest.raises(serializers.ValidationError) as caught:
+        field.to_internal_value(value)
+    assert "nested too deeply" in str(caught.value)
+
+
+def test_a_nul_anywhere_in_hitl_rules_is_a_400(settings):
+    """Including inside `rule_json`, which no per-key check can see into."""
+    settings.AGENT_KV_HITL_ENABLED = True
+    for rules in (
+        {"conditions": [{"key": "a\u0000b", "metric": "found", "op": "eq",
+                         "value": True}]},
+        {"rule_json": {"properties": {"value": ["a\u0000b"]}}},
+    ):
+        s = SubmitSerializer(
+            data=_data(hitl_rules=rules, hitl_queue_name="invoices")
+        )
+        assert not s.is_valid(), rules
+        assert "hitl_rules" in s.errors
+
+
+def test_rules_are_refused_when_the_evaluator_is_absent(settings):
+    """The flag says the feature is wanted, not that this build can apply it.
+
+    The two halves merge from separate repositories, and the finalize gate
+    fails open -- so a build with the push entry point but no rules gate
+    would accept rules and then push every job, ignoring them.
+    """
+    settings.AGENT_KV_HITL_ENABLED = True
+    with mock.patch("agent_kv.hitl.rules_gate_available", return_value=False):
+        s = SubmitSerializer(
+            data=_data(hitl_rules={"percentage": 10}, hitl_queue_name="invoices")
+        )
+        assert not s.is_valid()
+        assert "not available" in str(s.errors["hitl_rules"])

@@ -8,14 +8,14 @@ Bounded at 512 because the text is built from the caller's own rule values.
 
 **The column keeps a database default, which Django does not leave it.** The
 schema editor emits `ADD COLUMN ... DEFAULT '' NOT NULL` and then immediately
-`ALTER COLUMN ... DROP DEFAULT` (`skip_default_on_alter` is MySQL-only), and
-`entrypoint.sh` migrates before gunicorn starts -- so between the migration
-and the last old pod retiring, an INSERT from code that predates this column
-omits it, finds no default, and fails the NOT NULL. A code-only rollback
-leaves submit in that state for as long as the rollback lasts.
+`ALTER COLUMN ... DROP DEFAULT` (`skip_default_on_alter` is MySQL-only), so
+the `RunSQL` below puts the default back. With it, an INSERT from code that
+predates this column omits it and still succeeds -- which matters because
+`entrypoint.sh` migrates before gunicorn starts, so old pods are serving
+against the new schema for the length of the rollout.
 
-`0008` and `0010` already ship this shape on the same table, so this is not a
-new hazard; it is the one instance of it this change is responsible for.
+`0008` and `0010` add columns to this table without that `RunSQL`, so they
+carry the hazard this one does not. Nothing is planned for them here.
 """
 
 from django.db import migrations, models

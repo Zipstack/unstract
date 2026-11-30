@@ -71,9 +71,30 @@ _MISSING_LOGGED: set[str] = set()
 _EVAL_FAILED_LOGGED: set[tuple[str, str]] = set()
 
 #: A push that succeeded but returned no read-back coordinate. Supported, per
-#: the docs, so it is a deployment property rather than a per-job fault -- and
-#: therefore once per process, like the missing plugin, not once per job.
+#: the docs, so it is a deployment property rather than a per-job fault --
+#: once per process per queue.
 _NO_CLASS_LOGGED: set[str] = set()
+
+#: The prefixes the evaluator puts on every reason it returns, which
+#: `docs/agent-kv-api.md` §3d publishes as a decode callers key off ("begins
+#: `matched: `"). Named here so the fallbacks below and the cross-repo test
+#: share one definition rather than three literals.
+DECISION_PREFIXES = {"matched: ", "no match: "}
+
+#: What is recorded when the evaluator decides but says nothing. An empty
+#: decision would be dropped by `_record`'s falsy filter and read as "no
+#: rules were sent", which is the one thing it does not mean.
+MATCHED_NO_REASON = "matched: no reason given"
+NO_MATCH_NO_REASON = "no match: no reason given"
+
+#: A ceiling on both keyed sets. Unlike `_MISSING_LOGGED`, which holds one
+#: sentinel, these two are keyed on strings this process does not choose: an
+#: evaluator's message, and the caller's own queue name. Neither key space is
+#: closed, so an unbounded set is a slow leak driven from outside. At the
+#: ceiling the suppression stops admitting new keys and everything further
+#: logs at WARNING, which loses the distinction between faults but never the
+#: fault itself.
+_SUPPRESS_MAX = 256
 
 
 def _review_plugin():
@@ -89,6 +110,23 @@ def _review_plugin():
     except ImportError:
         return None
     return agentic_extract_push
+
+
+def rules_gate_available() -> bool:
+    """Whether this deployment can actually evaluate review rules.
+
+    The review app ships from a different repository and is merged
+    independently, so a build can carry the push entry point without the
+    rules gate -- and the flag that admits `hitl_rules` is already on in
+    cloud environments, so that build accepts them.
+
+    Probed at submit rather than trusted, because `_rules_decision` fails
+    OPEN: an absent gate pushes every rules-carrying job and ignores the
+    rules, turning a `percentage` of 1 into 100 with nothing but a log line
+    to say so. `hasattr(None, ...)` is False, so this also covers a
+    deployment with no review app at all.
+    """
+    return hasattr(_review_plugin(), "should_push_record")
 
 
 def _document_name(job) -> str:
@@ -161,10 +199,20 @@ def _rules_decision(plugin, job, result: dict | None) -> tuple[bool, str]:
         # -- a return value whose `__bool__` or `__str__` raises would escape
         # past the terminal webhook, which is the one thing this function
         # exists to prevent.
-        return bool(selected), str(reason or "")[:_DECISION_MAX]
+        chose = bool(selected)
+        text = str(reason or "")[:_DECISION_MAX]
+        # Rules were carried -- the `not rules` case returned above -- so an
+        # empty reason must still record SOMETHING: `_record` drops falsy
+        # fields, and an absent decision is documented as "no rules were
+        # sent". The fallbacks carry the prefixes §3d tells callers to decode
+        # by. The paired evaluator always prefixes its reason, so this is a
+        # seam guard for a review app older than the gate.
+        if not text:
+            text = MATCHED_NO_REASON if chose else NO_MATCH_NO_REASON
+        return chose, text
     except Exception as exc:
         seen = (type(exc).__name__, str(exc)[:120])
-        if seen not in _EVAL_FAILED_LOGGED:
+        if seen not in _EVAL_FAILED_LOGGED and len(_EVAL_FAILED_LOGGED) < _SUPPRESS_MAX:
             _EVAL_FAILED_LOGGED.add(seen)
             logger.exception(
                 "agentic-extract: job %s carried review rules that could not "
@@ -234,10 +282,12 @@ def push_completed_job(job, result: dict | None) -> bool:
             queue,
             decision,
         )
-        # `decision or ...`: an empty reason would be dropped by `_record`'s
-        # falsy filter, leaving the row with neither field -- which the API
-        # documents as "no rules were sent", the one thing it does not mean.
-        _record(job, hitl_push_decision=decision or "no match")
+        # No fallback needed: reaching here means rules were carried and
+        # declined the job, and `_rules_decision` guarantees a non-empty
+        # reason in that case. An empty one would be dropped by `_record`'s
+        # falsy filter and read as "no rules were sent", which is why the
+        # guarantee is made there rather than patched here.
+        _record(job, hitl_push_decision=decision)
         return False
 
     try:
@@ -290,16 +340,22 @@ def push_completed_job(job, result: dict | None) -> bool:
     # THIS frame, outside `_record`'s guard, so a truthy non-dict return would
     # raise past the one place in this module that must not raise.
     returned = pushed if isinstance(pushed, dict) else {}
-    if not returned.get("queue_class") and queue not in _NO_CLASS_LOGGED:
+    if not returned.get("queue_class"):
         # The push succeeded and the caller has no coordinate to read it back
-        # by. Neither this nor the previous revision logged it, and it is the
-        # one outcome a reader cannot tell from the stored fields alone.
+        # by -- the one outcome a reader cannot tell from the stored fields
+        # alone, since an empty class is dropped by `_record`'s falsy filter.
         #
-        # Once per process per queue: a review app that returns no class
-        # returns none for every job, so an unguarded line here is one Sentry
-        # event per finalize -- the fault `_MISSING_LOGGED` exists for.
-        _NO_CLASS_LOGGED.add(queue)
-        logger.error(
+        # First time per queue at ERROR, then WARNING: a review app that
+        # returns no class returns none for every job, so an unguarded ERROR
+        # here is one Sentry event per finalize -- the fault
+        # `_MISSING_LOGGED` exists for. Downgraded rather than suppressed,
+        # because unlike that one this line names the job, and dropping it
+        # entirely leaves jobs 2..N with no record of the outcome anywhere.
+        first = queue not in _NO_CLASS_LOGGED and len(_NO_CLASS_LOGGED) < _SUPPRESS_MAX
+        if first:
+            _NO_CLASS_LOGGED.add(queue)
+        logger.log(
+            logging.ERROR if first else logging.WARNING,
             "agentic-extract: job %s was pushed to review queue %r but the "
             "review app returned no queue class; the review copy exists and "
             "must be read back by queue name",
@@ -309,6 +365,10 @@ def push_completed_job(job, result: dict | None) -> bool:
     _record(
         job,
         hitl_queue_class=returned.get("queue_class") or "",
+        # Not `decision or <fallback>`: a job that sent NO rules legitimately
+        # has an empty decision, and the API documents an absent field as
+        # exactly that. The empty-reason fallback belongs where "rules were
+        # carried" is known, which is `_rules_decision`.
         hitl_push_decision=decision,
     )
 

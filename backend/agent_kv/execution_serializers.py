@@ -230,6 +230,53 @@ def _content_mime_type(f) -> str:
     return resolve_inconclusive_mime_type(mime_type, sample)
 
 
+def _never_selects_on_table(rules: dict) -> bool:
+    """Whether `rules` can never select a job whose only extractor is `table`.
+
+    `conditions` address the per-key audit entries, which only `kv` returns,
+    so on a `table` job every condition finds nothing. Under `match: "all"`
+    that sinks the whole document. Under the default `match: "any"` another
+    selector can still carry it -- a positive `percentage`, or a `rule_json`
+    tree -- and then the request works exactly as written, so it is not
+    refused. `percentage: 0` is not a rescuer: it selects nothing either.
+    """
+    if not rules.get("conditions"):
+        return False
+    if rules.get("match") == "all":
+        return True
+    return not (rules.get("percentage") or rules.get("rule_json"))
+
+
+class DepthGuardedJSONField(serializers.JSONField):
+    """A `JSONField` whose too-deep input is a 400 rather than a 500.
+
+    DRF decodes the value itself, so a `validate_<field>` method cannot guard
+    it: on a multipart request -- the only shape that carries a file, so the
+    live one here -- `get_value` tags the part as a JSON string and
+    `to_internal_value` runs `json.loads` on it, catching only
+    `(TypeError, ValueError)`. `RecursionError` is a `RuntimeError` subclass,
+    so it escapes.
+
+    That puts it ahead of every check the field's validator performs,
+    including the feature flag and the byte cap: measured on the pinned
+    3.12, `[` x 9998 raises at 19,996 bytes, under the 20,000-byte cap.
+    `validate_extractors` guards the same hazard, but it decodes its own
+    payload and can do it inline; a field DRF decodes has to be guarded here.
+    """
+
+    def to_internal_value(self, data):
+        try:
+            return super().to_internal_value(data)
+        except RecursionError:
+            # Depth is not named as a number: the limit is the interpreter's,
+            # not ours. Same wording as `validate_extractors` for the same
+            # reason -- the payload is malformed for this endpoint and the
+            # caller can act on the message.
+            raise serializers.ValidationError(
+                "hitl_rules is nested too deeply to parse"
+            ) from None
+
+
 class KVOptionsSerializer(serializers.Serializer):
     """The `kv` extractor's own knobs (spec §7.1).
 
@@ -698,7 +745,7 @@ class SubmitSerializer(serializers.Serializer):
     )
     # Decides WHETHER a completed job is pushed. Absent means push every
     # completed job, which is the behaviour `hitl_queue_name` shipped with.
-    hitl_rules = serializers.JSONField(required=False, default=None, allow_null=True)
+    hitl_rules = DepthGuardedJSONField(required=False, default=None, allow_null=True)
     webhook_url = serializers.URLField(
         required=False, allow_blank=True, default="", max_length=1024
     )
@@ -769,12 +816,27 @@ class SubmitSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 "human review is not available on this deployment"
             )
-        # No `except RecursionError` here, unlike `validate_extractors`: that
-        # one wraps `json.loads`, which recurses on nesting depth. This only
-        # ENCODES an already-parsed object, and CPython's C encoder is
-        # iterative -- measured, 5000-deep lists and dicts both dump without
-        # recursing. A guard here would be unreachable.
-        size = len(json.dumps(value).encode("utf-8"))
+        # The flag says the feature is wanted; it does not say the evaluator
+        # is present. Those two halves merge independently, so refuse rather
+        # than accept rules this build cannot apply -- the finalize gate
+        # fails open, so accepting them would push every job instead.
+        # Imported here, like every other reach into the review app.
+        from agent_kv.hitl import rules_gate_available
+
+        if not rules_gate_available():
+            raise serializers.ValidationError(
+                "human review rules are not available on this deployment"
+            )
+        encoded = json.dumps(value)
+        # A NUL anywhere in the document -- a condition key, a value, or
+        # anywhere inside `rule_json` -- cannot be stored in the `jsonb`
+        # column this ends up in, so it would fail at `job.save()` after the
+        # concurrency slot was taken. Checked on the ENCODED object rather
+        # than per key, because `rule_json` is passed through unwalked and a
+        # per-key check cannot see into it.
+        if "\\u0000" in encoded:
+            raise serializers.ValidationError("hitl_rules must not contain NUL")
+        size = len(encoded.encode("utf-8"))
         if size > settings.AGENT_KV_MAX_HITL_RULES_BYTES:
             raise serializers.ValidationError(
                 f"hitl_rules is {size} bytes, over the "
@@ -926,13 +988,9 @@ class SubmitSerializer(serializers.Serializer):
                     )
                 }
             )
-        # `conditions` address the per-key audit entries, which only `kv`
-        # returns -- so on a `table` job every condition finds nothing and the
-        # job is never pushed, forever. Refused rather than silently ignored,
-        # the same answer `enable_word_confidence` already gets for being
-        # kv-only. `percentage` and `rule_json` are extractor-independent and
-        # stay allowed.
-        if rules and rules.get("conditions"):
+        # Refused rather than silently ignored, the same answer
+        # `enable_word_confidence` already gets for being kv-only.
+        if rules and _never_selects_on_table(rules):
             named = {e.get("name") for e in data.get("extractors") or []}
             if TABLE_EXTRACTOR_NAME in named and V1_EXTRACTOR_NAME not in named:
                 raise serializers.ValidationError(

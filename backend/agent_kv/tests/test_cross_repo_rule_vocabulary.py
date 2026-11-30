@@ -29,6 +29,8 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "backend.settings.test")
 if not apps.ready:
     django.setup()
 
+from agent_kv import hitl  # noqa: E402
+from agent_kv.hitl import DECISION_PREFIXES  # noqa: E402
 from agent_kv.hitl_rules import METRICS, MATCH_MODES, _STATUSES  # noqa: E402
 
 #: What `agentic_extract_rules._evaluate_condition` reads off a `keys[]` entry.
@@ -38,7 +40,8 @@ _CLOUD_METRICS = {"confidence", "qa_status", "challenge_status", "found"}
 _CLOUD_OPERATORS = {"lt", "lte", "gt", "gte", "eq", "ne"}
 
 #: What the `kv` engine emits for either status
-#: (`agentic_kv/src/engine/dataclasses.py`), and what §5a documents.
+#: (`agentic_kv/src/engine/dataclasses.py`), and what the `qa_passed` /
+#: `challenge_passed` section of `docs/agent-kv-api.md` documents.
 _CLOUD_STATUSES = {"unchecked", "passed", "failed"}
 
 #: `agentic_extract_rules.should_push` reads `rules.get("match", "any")` and
@@ -63,3 +66,30 @@ def test_the_status_vocabulary_matches_what_the_engine_emits():
 
 def test_the_match_modes_match():
     assert MATCH_MODES == _CLOUD_MATCH_MODES
+
+
+#: The prefixes `agentic_extract_rules.should_push` puts on every reason it
+#: returns: `("matched: " if pushed else "no match: ") + reason`.
+#:
+#: Pinned because `docs/agent-kv-api.md` §3d publishes them as a decode a
+#: caller is told to key off -- "begins `matched: `" -- so a rename on the
+#: other side makes the published contract wrong with both suites green.
+#: That is the one output value this seam has, and the direction this change
+#: made load-bearing; the sets above pin only the inputs.
+_CLOUD_DECISION_PREFIXES = {"matched: ", "no match: "}
+
+
+def test_the_decision_prefixes_this_side_publishes_are_the_ones_emitted():
+    assert DECISION_PREFIXES == _CLOUD_DECISION_PREFIXES
+
+
+def test_the_fallbacks_carry_a_published_prefix():
+    """The seam's own fallbacks have to satisfy the table too.
+
+    A review app older than the gate can return a selecting decision with no
+    reason, and the fallback that fills it in is this side's -- so it has to
+    start with a prefix §3d lists, or a caller decoding by prefix falls
+    through every row.
+    """
+    for fallback in (hitl.MATCHED_NO_REASON, hitl.NO_MATCH_NO_REASON):
+        assert any(fallback.startswith(p) for p in DECISION_PREFIXES), fallback

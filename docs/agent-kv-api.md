@@ -228,8 +228,8 @@ The request is **extractor-scoped**: a per-extractor schema and its knobs live i
 | `timeout` | no | Omitted or `0` = pure async (immediate 202). `1–300`: the view polls the job row up to the deadline and returns the result inline if the job completes, else 202 with the job id. |
 | `tags` | no | Echoed through. |
 | `custom_data` | no | A JSON **object**, capped at `AGENT_KV_MAX_CUSTOM_DATA_BYTES` (20 KB). Echoed in the status document and in the terminal result (omitted entirely when you sent none), **and** substituted into instruction text as `{{custom_data.<path>}}` — see §3b. Arrays and scalars are a 400: a dotted path has no key to address on them. |
-| `hitl_queue_name` | no | Names a human-review queue; the completed extraction is pushed to it as well as being returned normally. `[A-Za-z0-9_-]`, 1–50 chars. 400 when `AGENT_KV_HITL_ENABLED` is off — refused rather than accepted and dropped. See §3c. |
-| `hitl_rules` | no | Decides **which** of the jobs that named a queue are actually pushed. Omitted = every completed job, which is what `hitl_queue_name` alone has always meant. Needs `hitl_queue_name`; rules alone are a 400. Capped at `AGENT_KV_MAX_HITL_RULES_BYTES` (20 KB). See §3d. |
+| `hitl_queue_name` | no | Names a human-review queue; the completed extraction is pushed to it as well as being returned normally, unless `hitl_rules` says otherwise. `[A-Za-z0-9_-]`, 1–50 chars. 400 when `AGENT_KV_HITL_ENABLED` is off — refused rather than accepted and dropped. See §3c. |
+| `hitl_rules` | no | Decides **which** of the jobs that named a queue are actually pushed. Omitted = every completed job, which is what `hitl_queue_name` alone has always meant. Needs `hitl_queue_name`; rules alone are a 400. `conditions` on a `table`-only submit is a 400. Capped at `AGENT_KV_MAX_HITL_RULES_BYTES` (20 KB). See §3d. |
 | `webhook_url` | no | Terminal-state POST `{job_id, status}` only — no result payload. **https, public host**; anything the delivery guard would refuse is a 400 at submit (§8). |
 
 **Each `extractors` entry:**
@@ -481,17 +481,18 @@ same request decides which ones:
 
 | Field | Notes |
 |---|---|
-| `conditions` | A list over the per-key audit entries the `kv` extractor returns. Each is `{key, metric, op, value}`. `key` defaults to `"*"`, meaning **any key in the result** — the common case, and the one piece of vocabulary that is not the rule engine's. `table` returns no per-key entries, so a condition simply finds nothing to match there. |
+| `conditions` | A list over the per-key audit entries the `kv` extractor returns. Each is `{key, metric, op, value}`. `key` defaults to `"*"`, meaning **any key in the result** — the common case, and the one piece of vocabulary that is not the rule engine's. **Not supported on `table`** — it returns no per-key entries, so `conditions` on a `table`-only submit is a 400 naming the field, not a silent ignore. `percentage` and `rule_json` stay allowed there. |
 | `metric` | `qa_status`, `challenge_status` (strings, `eq`/`ne`), `found` (boolean, `eq`/`ne`), `confidence` (number on a 0–100 scale, `lt`/`lte`/`gt`/`gte`/`eq`/`ne`). |
 | `percentage` | A whole number `0`–`100` (`10.0` is a 400). A **per-job** decision, not a batch allocation: a hash of the job id, so it is deterministic for a given job and converges on the share over many jobs. Over five jobs it says nothing. `0` and `100` are exact. |
-| `rule_json` | A raw query-builder tree, handed to the platform's own rule engine verbatim — the whole HITL rules grammar: `filterByValue.<key>` and `jsonField.<key>` against the extracted values, `confidence.<key>` and `jsonConfidence.<key>` against the per-key scores, nested groups and negation. Use it for anything the simple form cannot say. |
+| `rule_json` | A raw query-builder tree, handed to the platform's own rule engine verbatim — the whole HITL rules grammar: `filterByValue.<key>` and `jsonField.<key>` against the extracted values, `jsonConfidence.<key>` against the per-key scores, nested groups and negation. Use it for anything the simple form cannot say. For a per-key confidence threshold use `jsonConfidence.<key>`, or a `conditions` entry on the `confidence` metric; the engine's `confidence.<key>` field does **not** apply the operator you write, so a "less than" rule there means its own inverse. |
 | `match` | `any` (default) or `all`, across whichever of the three you sent. |
 
 At least one of `conditions`, `percentage` or `rule_json` is required — a rules
 object that says nothing is a 400 rather than a guess, because it could equally
-mean "review everything" or "review nothing". **Every metric, operator and
+mean "review everything" or "review nothing". **Every key, metric, operator and
 value in `conditions` is validated on the submit request**, so a typo there is
-a 400 naming it. `rule_json` is checked only for being an object and goes to
+a 400 naming it. A `key` is at most 256 characters and carries no control
+characters. `rule_json` is checked only for being an object and goes to
 the rule engine as-is, so a typo *inside it* is a rule that never matches
 rather than a 400 — the engine answers for its own input by reporting a
 non-match rather than raising, so the fail-open below does not cover it.
@@ -500,10 +501,10 @@ non-match rather than raising, so the fail-open below does not cover it.
 as a 0–1 score and scaled up before comparison, so `confidence lt 80` means the
 same thing whichever scale your adapter reports. The heuristic cannot tell a
 genuine 0–100 value below 1.0 from a 0–1 one: on an adapter that reports
-0–100, a score of `0.9` is read as `90`. The threshold is never scaled, only
-clamped into 0–100, so no choice of threshold compensates — if your adapter
-can report sub-1 scores on a 0–100 scale, `confidence` rules cannot
-distinguish them from high ones.
+0–100, a score of `0.9` is read as `90`. The threshold is never scaled, and
+must itself be between 0 and 100, so no choice of threshold compensates — if
+your adapter can report sub-1 scores on a 0–100 scale, `confidence` rules
+cannot distinguish them from high ones.
 
 **How the score itself is computed is [§5a](#5a-highlight-and-confidence-data)**
 — read it there, and read it with `confidence_lines`. It is deliberately not
@@ -520,6 +521,7 @@ which fields are present** — it says which way the decision went:
 | begins `no match: ` | Your rules declined this job, and the text names the rule. |
 | `rules could not be evaluated; pushed anyway` | The gate itself failed and pushed the job rather than dropping it. `hitl_queue_class` may be absent. |
 | absent | No rules were sent — or the push failed, which is in the server logs. |
+| anything else | The evaluator reported something this table does not cover. Treat it as "pushed" if `hitl_queue_class` is present and as unknown otherwise, rather than as a decline — the two prefixes above are the only decline signal. |
 
 Do **not** read an absent `hitl_queue_class` as "declined". A review app older
 than this feature can push successfully and return no class, and only the

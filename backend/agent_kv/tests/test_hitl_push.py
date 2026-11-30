@@ -496,6 +496,62 @@ class TestTheGateFailsOpen:
     the caller's own input, and the evaluator answers for it on its own terms.)
     """
 
+    @pytest.mark.parametrize("pair", ["bool", "str"], ids=["bool-raises", "str-raises"])
+    def test_a_return_whose_coercion_RAISES_still_pushes(self, pair):
+        """`bool()` and `str()` are not total, which is why they are guarded.
+
+        The pair comes from the review app, so either half can be an object
+        whose coercion raises -- a lazy proxy, a reason object over a broken
+        translation. Hoisting either call out of the `try` lets that escape
+        `push_completed_job`, and `FinalizeView.post` queues the terminal
+        webhook only AFTER this returns: the caller's webhook is then lost
+        for good, which is the one loss this module exists to prevent.
+
+        Only ONE half is hostile per case, deliberately. With both hostile,
+        `str(reason or "")` truth-tests the reason and re-enters the guard,
+        so `bool(selected)` -> `selected` survives -- measured, it did.
+        """
+
+        class _RaisesOnBool:
+            def __bool__(self):
+                raise RuntimeError("cannot truth-test")
+
+        class _RaisesOnStr:
+            def __bool__(self):
+                return True
+
+            def __str__(self):
+                raise RuntimeError("cannot render")
+
+        returned = (
+            (_RaisesOnBool(), "matched: a.found eq False")
+            if pair == "bool"
+            else (True, _RaisesOnStr())
+        )
+        plugin = _plugin()
+        plugin.should_push_record.return_value = returned
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            assert hitl.push_completed_job(_job(hitl_rules=_RULES), {}) is True
+
+        plugin.enqueue_api_record.assert_called_once()
+
+    def test_a_non_string_reason_is_STRINGIFIED_not_stored_raw(self, _rows):
+        """`str()` is not only there to be total; it also coerces.
+
+        A truthy, sliceable non-string -- a list, a str subclass -- survives
+        `(reason or "")[:512]` unchanged and reaches a `CharField` as itself.
+        Dropping the `str()` call still fails open for the unsliceable case,
+        so the push-happened assertion above cannot see it; the stored TYPE
+        is what distinguishes the two.
+        """
+        plugin = _plugin()
+        plugin.should_push_record.return_value = (True, ["matched: a.found eq False"])
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            assert hitl.push_completed_job(_job(hitl_rules=_RULES), {}) is True
+
+        written = _rows.objects.filter.return_value.update.call_args.kwargs
+        assert isinstance(written["hitl_push_decision"], str)
+
     def test_an_evaluator_that_raises_still_pushes(self, caplog):
         plugin = _plugin()
         plugin.should_push_record.side_effect = RuntimeError("engine is down")
@@ -702,3 +758,119 @@ class TestAStrangeReturnFromTheReviewApp:
         plugin = _plugin(returns=weird)
         with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
             assert hitl.push_completed_job(_job(), {}) is True
+
+
+@pytest.mark.usefixtures("hitl_on")
+class TestEmptyReasonFallbacks:
+    """An evaluator that selects or declines without saying why.
+
+    The paired evaluator always prefixes its reason, so these cover a review
+    app older than the gate -- the configuration
+    `test_an_older_review_app_without_the_gate_still_pushes` covers for the
+    missing-attribute case.
+    """
+
+    def test_a_selected_job_with_no_reason_records_the_matched_prefix(self, _rows):
+        plugin = _plugin()
+        _gated(plugin, selected=True, reason="")
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            assert hitl.push_completed_job(_job(hitl_rules={"percentage": 100}), {}) is True
+
+        written = _rows.objects.filter.return_value.update.call_args.kwargs
+        assert written["hitl_push_decision"] == "matched: no reason given"
+
+    def test_a_declined_job_with_no_reason_records_the_no_match_prefix(self, _rows):
+        plugin = _plugin()
+        _gated(plugin, selected=False, reason="")
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            assert hitl.push_completed_job(_job(hitl_rules={"percentage": 0}), {}) is False
+
+        written = _rows.objects.filter.return_value.update.call_args.kwargs
+        assert written["hitl_push_decision"] == "no match: no reason given"
+
+    def test_a_job_that_sent_no_rules_still_records_nothing(self, _rows):
+        """The fallback must not fire here.
+
+        An absent decision is what the API documents as "no rules were sent",
+        so a job that sent none must leave the field alone rather than
+        claiming a match.
+        """
+        plugin = _plugin()
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            assert hitl.push_completed_job(_job(), {}) is True
+
+        written = _rows.objects.filter.return_value.update.call_args.kwargs
+        assert "hitl_push_decision" not in written
+
+
+@pytest.mark.usefixtures("hitl_on")
+class TestSuppressionCeilings:
+    def test_the_eval_failure_set_stops_growing(self, caplog):
+        """Its key is an evaluator's message -- not a vocabulary we control.
+
+        Past the ceiling the set stops admitting keys and every further
+        failure logs at WARNING, so the fault is still visible but the set
+        cannot be grown without bound from outside.
+        """
+        plugin = _plugin()
+        with (
+            mock.patch.object(hitl, "_review_plugin", return_value=plugin),
+            mock.patch.object(hitl, "_SUPPRESS_MAX", 3),
+            caplog.at_level(logging.WARNING, logger=hitl.logger.name),
+        ):
+            for n in range(10):
+                plugin.should_push_record.side_effect = RuntimeError(f"fault {n}")
+                hitl.push_completed_job(_job(hitl_rules={"percentage": 100}), {})
+
+        assert len(hitl._EVAL_FAILED_LOGGED) == 3
+        assert len([r for r in caplog.records if r.levelno == logging.ERROR]) == 3
+        assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 7
+
+    def test_the_no_class_set_stops_growing(self, caplog):
+        """Keyed on the caller's own queue name, so the same applies."""
+        plugin = _plugin(returns={"queue_name": "q"})
+        with (
+            mock.patch.object(hitl, "_review_plugin", return_value=plugin),
+            mock.patch.object(hitl, "_SUPPRESS_MAX", 2),
+            caplog.at_level(logging.WARNING, logger=hitl.logger.name),
+        ):
+            for n in range(6):
+                hitl.push_completed_job(_job(queue=f"queue-{n}"), {})
+
+        assert len(hitl._NO_CLASS_LOGGED) == 2
+
+    def test_a_repeat_no_class_still_names_the_job(self, caplog):
+        """Downgraded, not dropped.
+
+        The missing-plugin line carries no per-job payload, so suppressing it
+        outright loses nothing. This one names the job, and dropping it would
+        leave jobs 2..N with no record of the outcome anywhere -- the class is
+        absent from the row too, because `_record` filters falsy fields.
+        """
+        plugin = _plugin(returns={"queue_name": "q"})
+        with (
+            mock.patch.object(hitl, "_review_plugin", return_value=plugin),
+            caplog.at_level(logging.WARNING, logger=hitl.logger.name),
+        ):
+            hitl.push_completed_job(_job(), {})
+            hitl.push_completed_job(_job(), {})
+
+        levels = [r.levelno for r in caplog.records if "no queue class" in r.message]
+        assert levels == [logging.ERROR, logging.WARNING]
+        assert all("job %s" in r.msg for r in caplog.records if "no queue" in r.message)
+
+
+@pytest.mark.usefixtures("hitl_on")
+class TestRulesGateAvailable:
+    def test_it_is_false_without_the_review_app(self):
+        with mock.patch.object(hitl, "_review_plugin", return_value=None):
+            assert hitl.rules_gate_available() is False
+
+    def test_it_is_false_for_an_app_that_predates_the_gate(self):
+        older = mock.MagicMock(spec=["enqueue_api_record"])
+        with mock.patch.object(hitl, "_review_plugin", return_value=older):
+            assert hitl.rules_gate_available() is False
+
+    def test_it_is_true_for_the_paired_app(self):
+        with mock.patch.object(hitl, "_review_plugin", return_value=_plugin()):
+            assert hitl.rules_gate_available() is True
