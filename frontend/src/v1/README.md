@@ -111,6 +111,10 @@ is convention.
   breakpoints (1024, 1280, 1440). Pages set priorities, never their own
   breakpoints.
 
+## Data display
+
+- Cards, badges, status chips, run history, avatars, stat tiles, key-value lists, separators and scroll areas come from `components/ui/display/`; its README lists every prop.
+
 ## Code and data
 
 - Code, JSON, diffs, Markdown, copy controls and code editors come from
@@ -127,7 +131,8 @@ is convention.
 
 - Dropdowns, searchable pickers, chip inputs and segmented switches come
   from `@v1/components/ui/select` (`Select`, `Combobox`, `MultiSelect`,
-  `SegmentedControl`, `Chip`); its README lists every prop and the keyboard.
+  `SegmentedControl`, and `Chip`, which lives in `components/ui/display/`
+  and select re-exports); its README lists every prop and the keyboard.
   Do not build another dropdown, picker or chip input.
 - Pick by list size: `Select` for a short, known list (under about 50
   options; it renders every one), `Combobox` for a long or server-loaded
