@@ -206,6 +206,9 @@ def test_allowed_host_cannot_front_for_another_host(monkeypatch, url):
         ("svc.local.", "http://svc.local/lookup"),  # trailing dot on the entry
         ("svc.local", "http://svc.local./lookup"),  # trailing dot on the URL
         ("Bücher.example", "http://bücher.example/lookup"),  # unicode, punycoded
+        ("my_service", "http://my_service/lookup"),  # compose service names
+        ("[fd00::1]", "http://[fd00::1]/lookup"),
+        ("fd00::2", "http://[fd00::2]/lookup"),
     ],
 )
 def test_allowed_hosts_entries_are_normalised_like_the_url_host(monkeypatch, entry, url):
@@ -276,6 +279,8 @@ def test_policy_refusal_log_has_no_proxy_hint(caplog):
         (ALLOWED_HOSTS_ENV, "other.svc", "active"),
         (ALLOWED_HOSTS_ENV, "*.svc", "invalid"),
         (ALLOW_PRIVATE_ENV, "enabled", "invalid"),
+        (ALLOW_PRIVATE_ENV, "false", "none"),
+        (ALLOW_PRIVATE_ENV, "off", "none"),
     ],
 )
 def test_refusal_log_says_whether_an_opt_out_is_set_and_valid(
@@ -312,4 +317,25 @@ def test_allow_private_still_gets_the_syntactic_checks(monkeypatch):
         post.return_value = _response(body="ok")
         # A private name is allowed too, with no lookup needed.
         assert _fetch("http://internal.example.com/lookup") == "ok"
+    post.assert_called_once()
+
+
+def test_refusal_log_reports_one_bad_setting_even_if_the_other_is_active(
+    monkeypatch, caplog
+):
+    monkeypatch.setenv(ALLOW_PRIVATE_ENV, "enabled")
+    monkeypatch.setenv(ALLOWED_HOSTS_ENV, "other.svc")
+    with patch(_POST), caplog.at_level("WARNING"):
+        with pytest.raises(LegacyExecutorError, match="not allowed"):
+            _fetch("http://10.0.0.5/lookup")
+    assert "opt_out=invalid" in caplog.text
+
+
+def test_allowed_host_needs_no_dns_lookup(monkeypatch):
+    # Proxy-only workers cannot resolve public names; an allowlisted one must
+    # still be fetched. The stub DNS does not know this name.
+    monkeypatch.setenv(ALLOWED_HOSTS_ENV, "partner.example.net")
+    with patch(_POST) as post:
+        post.return_value = _response(body="ok")
+        assert _fetch("https://partner.example.net/lookup") == "ok"
     post.assert_called_once()

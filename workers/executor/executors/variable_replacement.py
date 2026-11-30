@@ -33,7 +33,7 @@ ALLOWED_HOSTS_ENV = "DYNAMIC_VARIABLE_URL_ALLOWED_HOSTS"
 _TRUE_VALUES = ("1", "true", "yes", "on")
 _FALSE_VALUES = ("", "0", "false", "no", "off")
 _ALLOWED_SCHEMES = ("http", "https")
-_HOST_NAME = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)*")
+_HOST_NAME = re.compile(r"[a-z0-9_-]+(\.[a-z0-9_-]+)*")
 
 
 def _normalize_host(host: str) -> str:
@@ -80,6 +80,12 @@ def _parse_allowed_hosts(raw: str) -> frozenset[str]:
     for entry in (e.strip() for e in raw.split(",")):
         if not entry:
             continue
+        try:
+            # A bare IPv6 address has no brackets, so it cannot parse as a URL.
+            hosts.add(str(ipaddress.ip_address(entry.strip("[]"))))
+            continue
+        except ValueError:
+            pass
         # Parse each entry the way a URL's host is parsed, so a unicode name
         # is punycoded on both sides. Matching is exact: anything beyond a
         # bare host (a port, path, user, wildcard) could never match one.
@@ -114,16 +120,19 @@ def _allowed_hosts() -> frozenset[str]:
 
 
 def _opt_out_state() -> str:
-    """For the refusal log: whether an opt-out is set, and whether it parsed."""
-    raw = (
-        os.environ.get(ALLOW_PRIVATE_ENV, "").strip()
-        or os.environ.get(ALLOWED_HOSTS_ENV, "").strip()
-    )
-    if not raw:
-        return "none"
+    """For the refusal log: ``none``, ``active``, or ``invalid`` if either
+    setting holds a value that was not understood (an explicit false is off,
+    not invalid).
+    """
+    allow_private = os.environ.get(ALLOW_PRIVATE_ENV, "").strip().lower()
+    allowed_hosts = os.environ.get(ALLOWED_HOSTS_ENV, "").strip()
+    if allow_private not in _TRUE_VALUES + _FALSE_VALUES:
+        return "invalid"
+    if allowed_hosts and not _allowed_hosts():
+        return "invalid"
     if _allow_private() or _allowed_hosts():
         return "active"
-    return "invalid"
+    return "none"
 
 
 def _opt_out_covers(url: str) -> bool:
@@ -337,8 +346,8 @@ class VariableReplacementHelper:
                 )
             raise LegacyExecutorError(
                 message=(
-                    "Dynamic variable URL is not allowed. It must be a public "
-                    "http(s) address."
+                    "Dynamic variable URL is not allowed. It must be a plain "
+                    "http(s) URL, without credentials, to a public address."
                 ),
                 code=400,
             )
