@@ -1278,10 +1278,18 @@ def test_the_other_agent_kv_routes_are_not_exempted():
 def test_hitl_rules_are_stamped_onto_the_job_row(
     m_keys, m_plugin, m_rate, m_serializer_cls, m_limiter, m_stage, m_save, m_dispatch
 ):
-    rules = {"percentage": 10}
+    # The REQUEST's values, and the RESOLVED values, deliberately DIFFERENT.
+    # With the two equal, stamping `v.get("hitl_queue_name")` instead of
+    # `hitl.queue_name` is indistinguishable -- and three separate mutants
+    # of exactly that survived the whole suite.
+    requested_rules = {"percentage": 10}
+    resolved_rules = {"percentage": 90}
     m_keys.get.return_value = kv_key()
     _mock_serializer(
-        m_serializer_cls, hitl_queue_name="invoices", hitl_rules=rules, timeout=0
+        m_serializer_cls,
+        hitl_queue_name="from-request",
+        hitl_rules=requested_rules,
+        timeout=0,
     )
     m_limiter.check_and_acquire.return_value = True
     m_save.side_effect = _stamp_created_at
@@ -1294,14 +1302,17 @@ def test_hitl_rules_are_stamped_onto_the_job_row(
     with mock.patch.object(
         ev,
         "resolve_hitl",
-        return_value=ResolvedHitl(queue_name="invoices", rules=rules, ttl_hours=48),
-    ):
+        return_value=ResolvedHitl(
+            queue_name="from-config", rules=resolved_rules, ttl_hours=48
+        ),
+    ) as m_resolve:
         resp = ev.SubmitView.as_view()(_authed_post())
 
     assert resp.status_code == 202
+    m_resolve.assert_called_once()
     saved = m_save.call_args.args[0]
-    assert saved.hitl_rules == rules
-    assert saved.hitl_queue_name == "invoices"
+    assert saved.hitl_rules == resolved_rules
+    assert saved.hitl_queue_name == "from-config"
     # The third resolved value. Without this, deleting the
     # `hitl_ttl_hours=hitl.ttl_hours` line left the suite green -- and that
     # line was also read by nothing, so the whole TTL chain was inert.

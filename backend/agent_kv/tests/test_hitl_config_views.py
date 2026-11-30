@@ -22,7 +22,8 @@ from rest_framework.request import Request  # noqa: E402
 from rest_framework.test import APIRequestFactory  # noqa: E402
 
 from agent_kv import hitl_config_views as views  # noqa: E402
-from agent_kv.models import JobStatus  # noqa: E402
+from agent_kv.models import AgentKVKey, JobStatus  # noqa: E402
+from rest_framework.exceptions import NotFound  # noqa: E402
 
 KEY_ID = "11111111-2222-3333-4444-555555555555"
 
@@ -277,3 +278,105 @@ class TestTheFieldLookupRefusesStaleResults:
         views.AgentKVHitlFieldsView().get(_request(), pk=KEY_ID)
 
         assert _queryset(jobs).order_by.call_args.args == ("-completed_at",)
+
+
+class TestTheViewsOwnTenantScope:
+    """`_row`'s `organization=` is the ONLY tenant guard on the org default.
+
+    For a key scope the key lookup is itself org-scoped, so the blast radius
+    is small. For the organisation default (`pk=None` -> `key=None`) there is
+    no key to scope, and the partial unique index guarantees exactly one
+    default per organisation -- so without this filter, `filter(key=None)
+    .first()` returns an arbitrary organisation's default and a PUT rewrites
+    it. Reducing `_row` to `filter(key=key)` survived the whole suite.
+    """
+
+    def test_reading_the_org_default_is_scoped_to_the_organisation(self, org, rows):
+        views.AgentKVHitlConfigView().get(_request(), pk=None)
+
+        assert rows.objects.filter.call_args.kwargs.get("organization") is org
+
+    def test_reading_a_keys_row_is_scoped_to_the_organisation(self, org, rows, keys):
+        views.AgentKVHitlConfigView().get(_request(), pk=KEY_ID)
+
+        assert rows.objects.filter.call_args.kwargs.get("organization") is org
+
+
+class TestTheScopeADeleteActuallyTargets:
+    """`pk` has to reach the lookup, or a DELETE hits the wrong scope.
+
+    Reading `self._row(None)` instead of `self._row(self._scope(pk))`
+    survived: both delete tests pass `pk=KEY_ID`, and the `rows` double
+    returns the same row whatever it is filtered by, so "deleted the key's
+    row" and "deleted the organisation default" were indistinguishable. A
+    `DELETE /keys/{id}/hitl-config/` that wiped the org default passed.
+    """
+
+    def test_deleting_a_keys_row_targets_that_key(self, org, rows, keys):
+        views.AgentKVHitlConfigView().delete(_request("delete"), pk=KEY_ID)
+
+        assert rows.objects.filter.call_args.kwargs["key"] is keys.objects.get.return_value
+
+    def test_deleting_the_default_targets_the_keyless_row(self, org, rows):
+        views.AgentKVHitlConfigView().delete(_request("delete"), pk=None)
+
+        assert rows.objects.filter.call_args.kwargs["key"] is None
+
+
+class TestReadingAConfigurationThatExists:
+    """Returning the empty payload instead of the row survived the suite.
+
+    Only the absent-row case was covered, so the endpoint could have been
+    incapable of ever returning a saved configuration.
+    """
+
+    def test_a_saved_row_is_serialised_back(self, org, rows, keys):
+        row = mock.Mock(
+            hitl_queue_name="invoices",
+            hitl_rules={"percentage": 10},
+            sync_with="Queue",
+            ttl_hours=48,
+        )
+        rows.objects.filter.return_value.first.return_value = row
+
+        resp = views.AgentKVHitlConfigView().get(_request(), pk=KEY_ID)
+
+        assert resp.data["hitl_queue_name"] == "invoices"
+        assert resp.data["hitl_rules"] == {"percentage": 10}
+        assert resp.data["ttl_hours"] == 48
+
+
+class TestAnUnknownKey:
+    """A 404, not the 500 an uncaught `DoesNotExist` gives.
+
+    `AgentKVKey.DoesNotExist` is neither an `APIException` nor `Http404`, and
+    nothing in the handler chain converts it -- so a stale settings modal on
+    a deleted key was a server error. Also the cross-tenant response, which
+    is why it must be the same answer for both.
+    """
+
+    @pytest.mark.parametrize("method", ["get", "put", "delete"])
+    def test_every_config_method_answers_404(self, org, rows, keys, method):
+        # The `keys` fixture patches the model CLASS, so `DoesNotExist` on it
+        # is a `MagicMock` -- and `except <MagicMock>` is a `TypeError`, not a
+        # miss. Put the real exception back on the double, the same reason
+        # `_patch_org_default` patches `objects` rather than the class.
+        keys.DoesNotExist = AgentKVKey.DoesNotExist
+        keys.objects.get.side_effect = AgentKVKey.DoesNotExist
+
+        with pytest.raises(NotFound):
+            getattr(views.AgentKVHitlConfigView(), method)(_request(method), pk=KEY_ID)
+
+
+class TestTheFieldSourceIsReported:
+    """The screen tells the user which job the suggestions came from."""
+
+    def test_the_job_id_comes_back_as_the_source(self, org, jobs):
+        job = _newest_job(jobs)
+        with mock.patch.object(
+            views, "read_result", return_value={"keys": [{"key_path": "total"}]}
+        ):
+            resp = views.AgentKVHitlFieldsView().get(_request(), pk=KEY_ID)
+
+        assert resp.data["source"] == str(job.id)
+        assert resp.data["fields"] == ["total"]

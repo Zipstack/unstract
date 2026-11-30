@@ -24,6 +24,7 @@ if not apps.ready:
     django.setup()
 
 from agent_kv import hitl_config_serializers as hcs  # noqa: E402
+from agent_kv.models import AgentKVHitlConfig  # noqa: E402
 from agent_kv.hitl_config_serializers import (  # noqa: E402
     _TTL_MAX_HOURS,
     _TTL_MIN_HOURS,
@@ -193,3 +194,83 @@ class TestTheRulesDocumentItself:
         )
         assert not s.is_valid()
         assert "hitl_rules" in s.errors
+
+
+class TestTheInheritanceLookupIsItselfScoped:
+    """Now that the view actually passes `scope_key`, this query is live.
+
+    It was dead before, so these were doubly unverified: removing
+    `organization_id=` or `key__isnull=True` both survived the suite. Without
+    the org filter, ANOTHER organisation's default queue would satisfy the
+    check and let a rules-only row through.
+    """
+
+    def test_it_asks_only_for_this_organisations_default(self):
+        key = _Key()
+        with _patch_org_default("org-queue") as manager:
+            s = _ser({"sync_with": "Queue", "hitl_rules": _RULES}, scope_key=key)
+            assert s.is_valid(), s.errors
+
+        kwargs = manager.filter.call_args.kwargs
+        assert kwargs.get("organization_id") == key.organization_id
+        # The DEFAULT row, not any row in the org -- a sibling key's queue
+        # is not inherited by this one.
+        assert kwargs.get("key__isnull") is True
+
+
+class TestWritingOverAnExistingRow:
+    """Every PUT to an existing row takes the `self.instance` fallbacks.
+
+    DRF supplies no default for `hitl_queue_name` or `hitl_rules`, so an
+    omitted field is absent from `validated_data` and `validate()` reads it
+    off the instance. No test passed `instance=` at all, so the path the
+    endpoint always takes when a row exists was untested -- and both
+    fallbacks survived being removed.
+    """
+
+    def test_rules_already_on_the_row_still_need_a_queue(self):
+        existing = mock.Mock(hitl_queue_name="", hitl_rules=_RULES)
+        with _patch_org_default(None):
+            s = AgentKVHitlConfigSerializer(
+                existing, data={"sync_with": "Queue"}, context={"scope_key": _Key()}
+            )
+            assert not s.is_valid()
+            assert "hitl_rules" in s.errors
+
+    def test_a_queue_already_on_the_row_satisfies_new_rules(self):
+        existing = mock.Mock(hitl_queue_name="invoices", hitl_rules=None)
+        with _patch_org_default(None):
+            s = AgentKVHitlConfigSerializer(
+                existing,
+                data={"sync_with": "Queue", "hitl_rules": _RULES},
+                context={"scope_key": _Key()},
+            )
+            assert s.is_valid(), s.errors
+
+
+def test_the_ttl_ceiling_is_the_review_apps_own_number():
+    """Pinned as a literal, because it is a deliberate restatement.
+
+    `_TTL_MAX_HOURS` cannot be imported -- it lives in a cloud app this repo
+    does not have -- so the only thing keeping the two in step is this
+    number. Raising it to 20000 survived the suite, because the bounds
+    parametrization used `_TTL_MAX_HOURS + 1`, which tracks the mutant.
+    """
+    assert _TTL_MIN_HOURS == 1
+    assert _TTL_MAX_HOURS == 8640
+
+
+def test_the_queue_only_rule_is_enforced_by_the_MODEL_not_the_validator():
+    """Pins the pair, since either one alone would be the whole guard.
+
+    `ModelSerializer` builds a `ChoiceField` from `SYNC_WITH_CHOICES`, and
+    that is what refuses every bad value -- `validate_sync_with` only ever
+    sees `"Queue"`. Removing the choices would make the validator the guard;
+    removing the validator leaves the choices. This asserts they agree, so
+    neither can be dropped silently.
+    """
+    assert AgentKVHitlConfig.SYNC_WITH_CHOICES == [
+        (AgentKVHitlConfig.SYNC_WITH_QUEUE, "Queue")
+    ]
+    field = AgentKVHitlConfigSerializer().fields["sync_with"]
+    assert set(field.choices) == {AgentKVHitlConfig.SYNC_WITH_QUEUE}
