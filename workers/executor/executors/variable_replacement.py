@@ -14,6 +14,7 @@ import requests as pyrequests
 from executor.executors.constants import VariableConstants, VariableType
 from executor.executors.exceptions import CustomDataError, LegacyExecutorError
 from requests.exceptions import RequestException
+from unstract.core.network.ssrf import safe_host, webhook_url_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -165,10 +166,41 @@ class VariableReplacementHelper:
         Ported from prompt-service make_http_request — simplified to direct
         requests.post since we don't need Flask error classes.
         """
+        # The URL comes from a prompt, which any project member can edit, so
+        # refuse internal destinations before dialling. The message is fixed:
+        # it reaches the user, and must not say what the address resolved to.
+        refusal = webhook_url_refusal(url)
+        if refusal is not None:
+            logger.warning(
+                "Dynamic variable URL refused (host=%s, reason=%s)",
+                safe_host(url),
+                refusal,
+            )
+            raise LegacyExecutorError(
+                message=(
+                    "Dynamic variable URL is not allowed. It must be a public "
+                    "http(s) address."
+                ),
+                code=400,
+            )
         headers = {"Content-Type": "text/plain"}
         try:
-            response = pyrequests.post(url, data=data, headers=headers, timeout=30)
+            # No redirects: a public URL could otherwise redirect to an
+            # internal one after the check above.
+            response = pyrequests.post(
+                url, data=data, headers=headers, timeout=30, allow_redirects=False
+            )
             response.raise_for_status()
+            if response.is_redirect:
+                # raise_for_status passes a 3xx; without this the redirect
+                # page itself would be substituted into the prompt.
+                raise LegacyExecutorError(
+                    message=(
+                        "Dynamic variable URL returned a redirect, which is not "
+                        "followed. Use the final URL instead."
+                    ),
+                    code=400,
+                )
             if response.headers.get("content-type") == "application/json":
                 return response.json()
             return response.text

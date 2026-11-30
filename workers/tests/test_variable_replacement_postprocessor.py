@@ -125,10 +125,18 @@ class TestVariableReplacementHelper:
 
     # --- fetch_dynamic_variable_value / replace_dynamic_variable ---
 
+    # These two exercise replacement and error handling, not URL safety, and
+    # example.com may not resolve in CI. The guard has its own tests in
+    # test_dynamic_variable_ssrf.py.
+    @patch(
+        "executor.executors.variable_replacement.webhook_url_refusal",
+        return_value=None,
+    )
     @patch("executor.executors.variable_replacement.pyrequests.post")
-    def test_dynamic_variable_success(self, mock_post):
+    def test_dynamic_variable_success(self, mock_post, _refusal):
         """Mock HTTP POST, verify URL extraction and replacement."""
         mock_resp = MagicMock()
+        mock_resp.is_redirect = False
         mock_resp.headers = {"content-type": "application/json"}
         mock_resp.json.return_value = {"result": "ok"}
         mock_resp.raise_for_status = MagicMock()
@@ -143,8 +151,12 @@ class TestVariableReplacementHelper:
         mock_post.assert_called_once()
         assert '{"result": "ok"}' in result
 
+    @patch(
+        "executor.executors.variable_replacement.webhook_url_refusal",
+        return_value=None,
+    )
     @patch("executor.executors.variable_replacement.pyrequests.post")
-    def test_dynamic_variable_http_error(self, mock_post):
+    def test_dynamic_variable_http_error(self, mock_post, _refusal):
         """HTTP error raises LegacyExecutorError."""
         mock_post.side_effect = real_requests.exceptions.ConnectionError("refused")
 
