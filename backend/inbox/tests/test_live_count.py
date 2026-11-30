@@ -9,6 +9,7 @@ from django.contrib.auth import BACKEND_SESSION_KEY, HASH_SESSION_KEY, SESSION_K
 from django.test import TestCase, override_settings
 from permissions.tests.base import CoOwnerOrgTestMixin
 from rest_framework.test import APIRequestFactory, force_authenticate
+from socketio.exceptions import ConnectionRefusedError as SocketRefused
 from utils import log_events
 from utils.user_context import UserContext
 
@@ -260,11 +261,10 @@ class ConnectTests(CoOwnerOrgTestMixin, TestCase):
         environ = {"HTTP_COOKIE": f"{settings.SESSION_COOKIE_NAME}=user:{self.viewer.pk}"}
         with (
             patch.object(log_events.sio, "enter_room") as enter,
-            patch.object(log_events.sio, "disconnect") as disconnect,
+            self.assertRaises(SocketRefused),
         ):
             log_events.connect("sid-1", environ, None)
         enter.assert_not_called()
-        disconnect.assert_called_once_with("sid-1")
 
     def test_failing_session_store_joins_only_the_session_room(self) -> None:
         key = "a" * 32
@@ -275,8 +275,9 @@ class ConnectTests(CoOwnerOrgTestMixin, TestCase):
 
     def test_cookie_not_shaped_like_a_session_key_is_never_looked_up(self) -> None:
         with patch.object(log_events, "import_module") as store:
-            self.connect("ABCDEFGHIJKLMNOPQRSTUVWXYZ012345")
-            self.connect("short1")
+            for cookie in ("ABCDEFGHIJKLMNOPQRSTUVWXYZ012345", "short1"):
+                with self.assertRaises(SocketRefused):
+                    self.connect(cookie)
         store.assert_not_called()
 
     def test_unknown_session_joins_only_the_session_room(self) -> None:

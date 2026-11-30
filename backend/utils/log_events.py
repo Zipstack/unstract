@@ -44,13 +44,43 @@ if getattr(settings, "SOCKET_IO_TRANSPORT_OPTIONS", None):
         "transport_options": settings.SOCKET_IO_TRANSPORT_OPTIONS
     }
 
-sio = socketio.Server(
+
+class _Server(socketio.Server):
+    """Closes the connection of a socket the connect handler refused.
+
+    A refusal is a Socket.IO CONNECT_ERROR packet, which only a client that
+    honours it acts on: the Engine.IO connection under it stays open, answering
+    pings, for as long as the client keeps it. Closing it here makes the refusal
+    the server's own. The close is queued behind the CONNECT_ERROR, so the
+    client still learns why and, with that, does not reconnect.
+
+    `_handle_connect` is python-socketio's own; utils/tests/test_socket_refusal.py
+    drives the installed version through it.
+    """
+
+    def _handle_connect(self, eio_sid: str, namespace: str | None, data: Any) -> None:
+        namespace = namespace or "/"
+        super()._handle_connect(eio_sid, namespace, data)
+        # The handler refused the socket if this namespace has no socket for the
+        # connection now. A namespace with no handler is refused before it, and
+        # leaves the connection to any other namespace on it alone.
+        if namespace in self.handlers and (
+            self.manager.sid_from_eio_sid(eio_sid, namespace) is None
+        ):
+            self.eio.disconnect(eio_sid)
+
+
+sio = _Server(
     # Allowed values: {threading, eventlet, gevent, gevent_uwsgi}
     async_mode="threading",
     cors_allowed_origins=_cors_allowed_origins,
     logger=False,
     engineio_logger=False,
-    always_connect=True,
+    # A socket is accepted only once `connect` returns. With always_connect the
+    # server sends CONNECT first and a DISCONNECT after a refusal, and a client
+    # that gets the DISCONNECT before it has finished connecting drops it (the
+    # python-socketio client does) and stays connected.
+    always_connect=False,
     client_manager=socketio.KombuManager(**_kombu_kwargs),
 )
 
@@ -85,7 +115,8 @@ def _get_redis_conn():
 def connect(sid: str, environ: Any, auth: Any) -> None:
     """This function is called when a client connects to the server.
 
-    It handles the connection and authentication of the client.
+    It handles the connection and authentication of the client. A socket it
+    refuses gets a CONNECT_ERROR and its connection is closed (see `_Server`).
     """
     logger.info(f"[{os.getpid()}] Client with SID:{sid} connected")
     session_id = _get_user_session_id_from_cookies(sid, environ)
@@ -93,8 +124,7 @@ def connect(sid: str, environ: Any, auth: Any) -> None:
         # Fail closed: a socket that ending its session could not reach would
         # keep receiving that session's and its user's events.
         if not _track_session_socket(sid, session_id):
-            sio.disconnect(sid)
-            return
+            raise socketio.exceptions.ConnectionRefusedError("unauthorized")
         sio.enter_room(sid, session_id)
         logger.info(f"Entered room {session_id} for socket {sid}")
         user_id = _get_user_id(sid, session_id)
@@ -114,7 +144,7 @@ def connect(sid: str, environ: Any, auth: Any) -> None:
                 f"No signed-in user for the session of socket {sid}; no user room"
             )
     else:
-        sio.disconnect(sid)
+        raise socketio.exceptions.ConnectionRefusedError("unauthorized")
 
 
 @sio.event

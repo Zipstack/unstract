@@ -12,6 +12,7 @@ from unittest.mock import call, patch
 
 from django.conf import settings
 from django.test import SimpleTestCase
+from socketio.exceptions import ConnectionRefusedError as SocketRefused
 
 from utils import log_events
 
@@ -136,10 +137,12 @@ class SessionSocketsTest(SimpleTestCase):
 
     def test_a_socket_that_cannot_be_tracked_is_refused(self) -> None:
         # Ending its session could not reach it, so it must join no room.
-        with patch.object(
-            log_events, "_get_redis_conn", side_effect=ConnectionError("redis down")
+        with (
+            patch.object(
+                log_events, "_get_redis_conn", side_effect=ConnectionError("redis down")
+            ),
+            self.assertRaises(SocketRefused),
         ):
             self._connect("sid-1")
 
         self.enter_room.assert_not_called()
-        self.disconnect.assert_called_once_with("sid-1")
