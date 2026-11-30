@@ -886,11 +886,18 @@ class TestSentinelModeAgreesWithCore:
             assert options[where]["ssl_ca_certs"] == "/etc/ssl/ca.pem", where
 
     def test_no_tls_configured_adds_no_tls_keys(self):
-        """Flag off must leave the Sentinel cache byte-identical to before."""
+        """Flag off adds no TLS key to either connection kind.
+
+        Still exact equality: since UN-4706 the discovery kwargs always carry the
+        socket timeouts (TestCacheSocketTimeouts), and nothing else.
+        """
         options = _derive(REDIS_SENTINEL_MODE="true", REDIS_HOST="sent")["CACHES"][
             "default"
         ]["OPTIONS"]
-        assert options["SENTINEL_KWARGS"] == {}
+        assert options["SENTINEL_KWARGS"] == {
+            "socket_connect_timeout": 5,
+            "socket_timeout": 5,
+        }
         assert options["CONNECTION_POOL_KWARGS"] == {}
 
 
@@ -1000,3 +1007,22 @@ class TestCacheSocketTimeouts:
         )
         assert params["socket_connect_timeout"] == 5
         assert params["socket_timeout"] == 5
+
+    def test_sentinel_discovery_and_master_connections_get_them(self):
+        """Sentinel mode builds two kinds of connection: the discovery ones from
+        SENTINEL_KWARGS and the master pool from OPTIONS. Built here through
+        django-redis's own SentinelConnectionFactory; nothing connects.
+        """
+        from django_redis.pool import SentinelConnectionFactory
+
+        options = dict(
+            _derive(**self._MODES["sentinel"])["CACHES"]["default"]["OPTIONS"]
+        )
+        factory = SentinelConnectionFactory(options)
+
+        discovery = factory._sentinel.sentinels[0].connection_pool.connection_kwargs
+        assert discovery["socket_connect_timeout"] == 5
+        assert discovery["socket_timeout"] == 5
+        master = factory._sentinel.connection_kwargs
+        assert master["socket_connect_timeout"] == 5
+        assert master["socket_timeout"] == 5

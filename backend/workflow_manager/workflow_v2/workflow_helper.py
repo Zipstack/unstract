@@ -495,8 +495,10 @@ class WorkflowHelper:
                 execution_id=execution_id,
                 status=ExecutionStatus(execution_model.status),
                 total_files=execution_model.total_files,
-                completed_files=execution_model.completed_files,
-                failed_files=execution_model.failed_files,
+                # The row calls it successful_files; both counts are null on rows
+                # the worker callback has not finalised yet.
+                completed_files=execution_model.successful_files or 0,
+                failed_files=execution_model.failed_files or 0,
             )
             # Not after a failed read: the write-back would fail too, and against
             # an unresponsive node it costs another socket timeout per poll.

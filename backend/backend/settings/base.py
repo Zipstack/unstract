@@ -878,7 +878,12 @@ if REDIS_SENTINEL_MODE:
     # sentinels. The chart always sets it, which is why this stayed hidden.
     REDIS_PORT = parse_port(os.environ.get("REDIS_PORT"), "REDIS_PORT", 26379)
 
-    _sentinel_kwargs = {}
+    # The discovery connections take their own kwargs, not OPTIONS, so they need
+    # the timeouts too or a silent Sentinel stalls master lookup.
+    _sentinel_kwargs = {
+        "socket_connect_timeout": _REDIS_CACHE_SOCKET_TIMEOUTS["SOCKET_CONNECT_TIMEOUT"],
+        "socket_timeout": _REDIS_CACHE_SOCKET_TIMEOUTS["SOCKET_TIMEOUT"],
+    }
     if REDIS_PASSWORD:
         _sentinel_kwargs["password"] = REDIS_PASSWORD
     if _sentinel_username:

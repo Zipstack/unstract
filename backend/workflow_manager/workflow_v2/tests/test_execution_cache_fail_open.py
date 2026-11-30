@@ -16,7 +16,7 @@ write is patched out.
 import logging
 import uuid
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from django_redis.client import DefaultClient
@@ -156,11 +156,15 @@ class TestSyncWaitReadFailsOpen:
         with patch(
             "workflow_manager.workflow_v2.workflow_helper.WorkflowExecution"
         ) as model:
-            model.objects.get.return_value = MagicMock(
+            # A real (unsaved) instance, not a mock: a mock answers any attribute,
+            # which hid the fallback reading a field the model does not have.
+            model.objects.get.return_value = WorkflowExecution(
+                id=uuid.uuid4(),
+                workflow=Workflow(id=uuid.uuid4()),
                 status=ExecutionStatus.COMPLETED.value,
-                total_files=1,
-                completed_files=1,
-                failed_files=0,
+                total_files=2,
+                successful_files=1,
+                failed_files=None,
             )
             yield model
 
@@ -186,6 +190,11 @@ class TestSyncWaitReadFailsOpen:
         )
 
         raw.hset.assert_called_once()
+        mapping = raw.hset.call_args.kwargs["mapping"]
+        assert mapping["status"] == "COMPLETED"
+        assert mapping["total_files"] == 2
+        assert mapping["completed_files"] == 1
+        assert mapping["failed_files"] == 0
 
     def test_a_failed_repopulate_still_returns_the_row_status(self, row, cache):
         """The read can succeed (a miss) and the write-back still fail."""
