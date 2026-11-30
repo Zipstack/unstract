@@ -247,7 +247,7 @@ class KVOptionsSerializer(serializers.Serializer):
         required=False, allow_blank=True, default="", max_length=256
     )
     key_notes = serializers.CharField(
-        required=False, allow_blank=True, default="", max_length=10_000
+        required=False, allow_blank=True, default="", max_length=50_000
     )
     enable_highlight = serializers.BooleanField(required=False, default=False)
     enable_word_confidence = serializers.BooleanField(required=False, default=False)
