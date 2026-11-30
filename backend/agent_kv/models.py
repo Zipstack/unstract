@@ -496,15 +496,20 @@ class AgentKVHitlConfig(DefaultOrganizationMixin, BaseModel):
     vary the noisy integration" possible without a second migration later.
 
     **Precedence, widest to narrowest:** organisation default, then the key's
-    own row, then whatever the submit request itself carried. The request wins
-    so that an integration can ask for review of one batch without an
-    administrator editing configuration -- NOT for compatibility: the request
-    fields and this model ship together, so there is no published contract to
-    honour. The cost is that a key holder can send `{"percentage": 0}` and opt
-    out of the organisation's review entirely. An organisation that wants its
-    configuration binding needs a lock flag here; that is one boolean, and it
-    is deliberately not guessed at now. `hitl_config.resolve` states the same
-    trade at the point it is applied.
+    own row, then whatever the submit request itself carried.
+
+    The request wins for two reasons. `hitl_queue_name` is already a
+    documented submit field on `main`, so letting configuration override it
+    would change the behaviour of a published one. And an integration needs
+    to be able to ask for review of one batch without an administrator
+    editing configuration.
+
+    **The cost, stated rather than discovered:** a key holder can send
+    `{"percentage": 0}`, or name a queue of their own, and escape the
+    organisation's configured review. An organisation that wants its
+    configuration binding rather than default needs a lock flag here -- one
+    boolean, covering the queue name as well as the rules, deliberately not
+    guessed at now.
     """
 
     #: Where an approved result is sent. The review app's own

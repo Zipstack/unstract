@@ -7,15 +7,8 @@ first:
 2. the submitting key's own `AgentKVHitlConfig` row
 3. the organisation's default row -- the one with no key
 
-**Request-first is a deliberate choice, not a compatibility obligation.** An
-earlier version of this docstring justified it with "that contract is already
-published"; it was not -- the request fields and this resolver land together.
-The real reason is that an integration needs to be able to ask for review of
-one batch without an administrator editing configuration. The cost is real
-and worth stating: a key holder can send `{"percentage": 0}` and opt out of
-the organisation's configured review entirely. There is no lock today. If one
-is wanted it belongs on the config row as an explicit field, not as a silent
-reordering here.
+Why the request wins, and what that costs, is on `AgentKVHitlConfig` -- one
+statement, next to the model the configuration lives on.
 
 **One rule, applied per field: the narrowest source that says anything wins.**
 So a key that sets only a queue name still inherits the organisation's rules

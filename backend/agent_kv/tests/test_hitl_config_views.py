@@ -16,11 +16,13 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "backend.settings.test")
 if not apps.ready:
     django.setup()
 
+from django.db.models import Q  # noqa: E402
 from rest_framework.parsers import JSONParser  # noqa: E402
 from rest_framework.request import Request  # noqa: E402
 from rest_framework.test import APIRequestFactory  # noqa: E402
 
 from agent_kv import hitl_config_views as views  # noqa: E402
+from agent_kv.models import JobStatus  # noqa: E402
 
 KEY_ID = "11111111-2222-3333-4444-555555555555"
 
@@ -137,18 +139,55 @@ class TestClearing:
 
 @pytest.fixture
 def jobs():
+    """A queryset double whose chaining is length- and order-independent.
+
+    The view chains `filter(...).filter(Q(...)).exclude(...).order_by(...)
+    .first()`. A fixture that spells one exact chain breaks SILENTLY the
+    moment a filter is added: the extra call lands on a fresh auto-
+    `MagicMock`, the configured `first()` is never reached, and the test then
+    passes through a different branch than the one it names.
+
+    That is not hypothetical -- it is what happened when the `files_purged`
+    and `expires_at` filters were added. Both tests below stayed green while
+    testing nothing, and deleting either filter would have stayed green too.
+    """
     with mock.patch.object(views, "AgentKVJob") as model:
-        chain = model.objects.filter.return_value.exclude.return_value.order_by
-        chain.return_value.first.return_value = None
+        qs = mock.MagicMock(name="queryset")
+        for method in ("filter", "exclude", "order_by"):
+            getattr(qs, method).return_value = qs
+        qs.first.return_value = None
+        model.objects.filter.return_value = qs
         yield model
+
+
+def _queryset(jobs):
+    return jobs.objects.filter.return_value
 
 
 def _newest_job(jobs, result_ref="org/o/j/result.json"):
     job = mock.Mock(id="job-1", result_ref=result_ref)
-    (
-        jobs.objects.filter.return_value.exclude.return_value.order_by.return_value.first.return_value
-    ) = job
+    _queryset(jobs).first.return_value = job
     return job
+
+
+def _all_filter_kwargs(jobs):
+    """Every `filter(**kw)` on the chain, merged."""
+    merged = {}
+    for call in list(jobs.objects.filter.call_args_list) + list(
+        _queryset(jobs).filter.call_args_list
+    ):
+        merged.update(call.kwargs)
+    return merged
+
+
+def _all_filter_args(jobs):
+    """Positional `filter(*a)` arguments -- where a `Q` object lands."""
+    out = []
+    for call in list(jobs.objects.filter.call_args_list) + list(
+        _queryset(jobs).filter.call_args_list
+    ):
+        out.extend(call.args)
+    return out
 
 
 class TestFieldSuggestions:
@@ -195,3 +234,46 @@ class TestFieldSuggestions:
 
         assert jobs.objects.filter.call_args.kwargs["organization"] is org
         assert jobs.objects.filter.call_args.kwargs["api_key__id"] == KEY_ID
+
+
+class TestTheFieldLookupRefusesStaleResults:
+    """The filters are the only thing stopping this reading a dead result.
+
+    A job can be COMPLETED with a non-empty `result_ref` and have had its
+    result destroyed underneath it -- by a caller's DELETE or by the TTL
+    sweep. The row's own columns are the only record of that; the ref cannot
+    be inspected to find out.
+
+    These assert on the predicates rather than the outcome, because the
+    outcome is indistinguishable: a stale result and no result both end as
+    `{"fields": [], "source": None}`. Deleting either filter left the suite
+    green before this.
+    """
+
+    def test_a_purged_result_is_excluded_by_predicate(self, org, jobs):
+        views.AgentKVHitlFieldsView().get(_request(), pk=KEY_ID)
+
+        assert _all_filter_kwargs(jobs).get("files_purged") is False
+
+    def test_an_expired_result_is_excluded_by_predicate(self, org, jobs):
+        views.AgentKVHitlFieldsView().get(_request(), pk=KEY_ID)
+
+        # A `Q` object, because the rule is "no expiry, or not yet expired".
+        qs = [a for a in _all_filter_args(jobs) if isinstance(a, Q)]
+        assert qs, "no Q object reached filter(); the expiry rule is missing"
+        assert "expires_at" in str(qs[0])
+
+    def test_only_completed_jobs_are_considered(self, org, jobs):
+        views.AgentKVHitlFieldsView().get(_request(), pk=KEY_ID)
+
+        assert _all_filter_kwargs(jobs).get("status") == JobStatus.COMPLETED
+
+    def test_a_job_with_no_stored_result_is_excluded(self, org, jobs):
+        views.AgentKVHitlFieldsView().get(_request(), pk=KEY_ID)
+
+        assert _queryset(jobs).exclude.call_args.kwargs == {"result_ref": ""}
+
+    def test_the_newest_one_wins(self, org, jobs):
+        views.AgentKVHitlFieldsView().get(_request(), pk=KEY_ID)
+
+        assert _queryset(jobs).order_by.call_args.args == ("-completed_at",)

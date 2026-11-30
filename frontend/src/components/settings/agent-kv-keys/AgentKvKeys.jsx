@@ -31,17 +31,16 @@ try {
  *
  * A thin wrapper over `ApiKeyManager`, like `PlatformApiKeys` and
  * `GlobalApiDeploymentKeys`: the shared screen owns the table and the
- * create/edit/rotate/delete/copy flows, and the only thing that differs here
- * is the resource path and the fact that there is nothing extra to collect —
- * an Agent-KV key carries no permission tier and no deployment scope, so
- * neither `extraColumns` nor the field hooks are passed.
+ * create/edit/rotate/delete/copy flows. An Agent-KV key carries no permission
+ * tier and no deployment scope, so neither `extraColumns` nor the field hooks
+ * are passed — `renderRowActions` is, for the review-settings action.
  *
  * `resourcePath` resolves to `/api/v1/unstract/{orgId}/agent-kv/keys/`
  * (`backend/agent_kv/urls.py`, mounted in `urls_v2.py`). That is the
  * tenant-scoped, session-authenticated management surface — NOT the public
- * `/agent-kv/` execution prefix the resulting key is then used against, which
- * is whitelisted out of the session middleware and authenticates with the key
- * itself.
+ * `/api/v1/agentic-extract/` execution prefix the key is then used against,
+ * which is whitelisted out of the session middleware and authenticates with
+ * the key itself.
  */
 function AgentKvKeys() {
   // Which key's review settings are open, or null. Held here rather than in

@@ -96,11 +96,18 @@ class TestTheTtlBounds:
 class TestSyncWith:
     @pytest.mark.parametrize("bad", ["DB", "db", "", "QUEUE", "Queue "])
     def test_anything_but_QUEUE_is_refused(self, bad):
-        """`validate_sync_with` as a passthrough left the suite green.
+        """`DB` would be accepted and then do nothing.
 
-        `DB` means "the workflow's destination connector", and this API's
-        reserved workflow has no endpoints -- so it would be accepted and
-        then do nothing.
+        It means "the workflow's destination connector", and this API's
+        reserved workflow has no endpoints.
+
+        **What refuses these is the model's `choices`, not
+        `validate_sync_with`.** `ModelSerializer` builds a `ChoiceField` from
+        `SYNC_WITH_CHOICES`, whose `to_internal_value` rejects all five of
+        these before any validator runs -- measured: making the method
+        `return value` leaves this test and the suite green. The method is
+        defensive depth and a better error message, not the guard, and an
+        earlier version of this docstring claimed otherwise.
         """
         s = _ser({"sync_with": bad})
         assert not s.is_valid()

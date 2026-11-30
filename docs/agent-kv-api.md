@@ -436,8 +436,9 @@ one placeholder syntax across the platform.
 ### 3c. `hitl_queue_name` — push the result to a review queue
 
 Name a queue and the completed extraction is pushed to it for a human, **in
-addition to** being returned to you as usual — unless `hitl_rules` on the same
-request say otherwise (§3d). This mirrors the `hitl_queue_name`
+addition to** being returned to you as usual — unless the `hitl_rules` that
+govern the job say otherwise (§3d), whether they came from the request or from
+the key's configuration (§3e). This mirrors the `hitl_queue_name`
 field on API deployments: same field name, same shape, same behaviour.
 
 What does *not* change: the job still completes normally, `status` still goes
@@ -473,8 +474,8 @@ and is deleted with the review record, not with this API's staged input.
 
 ### 3d. `hitl_rules` — review only the jobs worth reviewing
 
-`hitl_queue_name` on its own pushes **every** completed job. `hitl_rules` on the
-same request decides which ones:
+`hitl_queue_name` on its own pushes **every** completed job. `hitl_rules`
+decides which ones — on the request, as below, or standing on the key (§3e):
 
 ```json
 {
@@ -678,13 +679,16 @@ caller who cannot see it.
 reproducible from the row days later and an administrator changing
 configuration tomorrow has not retroactively changed a job running today.
 
-**What this means for response stability.** Once an organisation default
-exists, a caller who sends neither field can start seeing
-`hitl_queue_class` and `hitl_push_decision` on the status document and the
-terminal result. Nothing that was present disappears, and no field changes
-meaning — but "I sent nothing, so I get nothing" is no longer true, and an
-absent `hitl_push_decision` means "nothing governed this job", not "you sent
-nothing".
+**What this means for response stability.** Once a configuration row exists,
+a caller who sends neither field can start seeing **`hitl_queue_name`,
+`hitl_queue_class` and `hitl_push_decision`** on the status document and the
+terminal result. Nothing that was present disappears.
+
+Two things do change meaning, and both are about absence rather than presence:
+`hitl_queue_name` is now the queue that **governed** the job rather than the
+one the request named, and an absent `hitl_push_decision` means "nothing
+governed this job" rather than "you sent no rules". "I sent nothing, so I get
+nothing" is no longer true.
 
 
 ## 4. Status — `GET /api/v1/agentic-extract/{job_id}`

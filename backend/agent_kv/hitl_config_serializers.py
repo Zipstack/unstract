@@ -17,7 +17,9 @@ from agent_kv.hitl_rules import RuleError
 from agent_kv.hitl_rules import validate_rules as validate_hitl_rules
 from agent_kv.models import AgentKVHitlConfig
 
-#: The review app's own bounds (`HITLSettings.ttl_hours`): 1 hour to 1 year.
+#: The review app's own bounds (`HITLSettings.ttl_hours`): 1 to 8640 hours.
+#: Its own db_comment calls 8640 "1 year"; it is 360 days. The number is
+#: what matters and is restated, not the label.
 #: Restated rather than imported because that model lives in a cloud app this
 #: repo cannot import -- a mismatch would be caught by the review app refusing
 #: the value, which is late but not silent.
@@ -74,7 +76,7 @@ class AgentKVHitlConfigSerializer(serializers.ModelSerializer):
         if not _TTL_MIN_HOURS <= value <= _TTL_MAX_HOURS:
             raise serializers.ValidationError(
                 f"ttl_hours must be between {_TTL_MIN_HOURS} and {_TTL_MAX_HOURS} "
-                f"(1 hour to 1 year); leave it unset to use the default"
+                f"; leave it unset to use the default"
             )
         return value
 
@@ -93,9 +95,14 @@ class AgentKVHitlConfigSerializer(serializers.ModelSerializer):
         precedence; this repeats only the "is there one at all" question,
         because the alternative is refusing a legitimate arrangement.
 
-        A write that LEAVES the scope without a queue is also caught --
-        clearing the org default's queue while a key row still carries rules
-        is the same misconfiguration arriving from the other side.
+        **Only the row being written is checked.** Clearing or deleting the
+        organisation default while some key row still carries rules is the
+        same misconfiguration arriving from the other side, and it is NOT
+        caught here -- this method sees one row, and a write that removes
+        rules returns early before the queue is even looked at. `resolve()`
+        is what covers that case: it drops rules that reach no queue and
+        logs, so review goes quiet rather than every request 400ing. Quiet
+        is still wrong; it is just the recoverable kind of wrong.
         """
         rules = data.get("hitl_rules", getattr(self.instance, "hitl_rules", None))
         if not rules:

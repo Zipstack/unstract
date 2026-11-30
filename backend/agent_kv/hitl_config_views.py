@@ -16,6 +16,7 @@ import logging
 from django.db.models import Q
 from django.utils import timezone
 from rest_framework import status
+from rest_framework.exceptions import NotFound
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -49,7 +50,19 @@ class AgentKVHitlConfigView(APIView):
         if key_id is None:
             return None
         organization = UserContext.get_organization()
-        return AgentKVKey.objects.get(id=key_id, organization=organization)
+        try:
+            return AgentKVKey.objects.get(id=key_id, organization=organization)
+        except AgentKVKey.DoesNotExist:
+            # A 404, not the 500 an uncaught `DoesNotExist` gives: it is
+            # neither an `APIException` nor `Http404`, and nothing in the
+            # exception handler chain converts it. A stale settings modal on
+            # a deleted key is a routine click, and `AgentKVKeyViewSet` beside
+            # this already answers 404 for the same id because it goes through
+            # `get_object()`.
+            #
+            # Deliberately the same answer for "no such key" and "another
+            # organisation's key", so this is not an existence oracle.
+            raise NotFound("No such Agent-KV key") from None
 
     def _row(self, key):
         organization = UserContext.get_organization()
@@ -73,7 +86,17 @@ class AgentKVHitlConfigView(APIView):
     def put(self, request, pk=None):
         key = self._scope(pk)
         row = self._row(key)
-        serializer = AgentKVHitlConfigSerializer(row, data=request.data)
+        # `scope_key` is what lets `validate()` see the organisation default
+        # standing behind a key's row, so a row carrying only rules is
+        # accepted when the default supplies a queue. Without it that whole
+        # path is dead and every rules-only key row is a 400 -- which is the
+        # arrangement this feature advertises as its main one.
+        #
+        # `None` for the organisation default itself, which has nothing above
+        # it to inherit from.
+        serializer = AgentKVHitlConfigSerializer(
+            row, data=request.data, context={"scope_key": key}
+        )
         serializer.is_valid(raise_exception=True)
         serializer.save(
             organization=UserContext.get_organization(),
@@ -86,10 +109,17 @@ class AgentKVHitlConfigView(APIView):
     def delete(self, request, pk=None):
         """Clear this scope, so it inherits again.
 
-        Deleting a KEY's row makes it fall back to the organisation default;
-        deleting the default leaves keys with no configuration at all. Both
-        are a 204 whether or not a row existed -- the caller asked for "no
-        configuration here" and that is the state afterwards either way.
+        Deleting a KEY's row makes it fall back to the organisation default.
+        Deleting the default leaves each key with whatever its own row says
+        -- the rows survive; they lose only what they were inheriting. A key
+        row carrying rules and no queue of its own then resolves to no queue,
+        and `resolve()` drops its rules with a warning rather than failing
+        the request, so review goes quiet for that key. Not validated here,
+        deliberately: refusing a delete because of a row in another scope
+        would leave an administrator unable to clean up.
+
+        Both are a 204 whether or not a row existed -- the caller asked for
+        "no configuration here" and that is the state afterwards either way.
         """
         row = self._row(self._scope(pk))
         if row is not None:

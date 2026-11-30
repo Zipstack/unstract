@@ -40,6 +40,10 @@ def _job(queue="high-value-invoices", **over):
     # gate, and a key id that stringifies to `<MagicMock id=...>` on the
     # pushed record.
     job.hitl_rules = None
+    # Same trap, same reason. Left to the mock, every job would carry a
+    # configured review lifetime, `_ttl_kwarg` would probe the plugin for
+    # `ttl_seconds` on every push, and `int(<MagicMock>)` would raise.
+    job.hitl_ttl_hours = None
     job.api_key_id = None
     for k, v in over.items():
         setattr(job, k, v)
@@ -69,6 +73,32 @@ def _plugin(returns=None):
         else returns
     )
     return plugin
+
+
+def _without_ttl_seconds():
+    """A review app whose `enqueue_api_record` predates `ttl_seconds`.
+
+    A bare `MagicMock` has signature `(*args, **kwargs)`, which `inspect`
+    reports as taking no named `ttl_seconds` -- so it already stands in for
+    the older app. This spells the real signature out so the probe is being
+    tested against something recognisable rather than an accident of
+    `MagicMock`.
+    """
+
+    def enqueue_api_record(
+        *,
+        organization_id,
+        hitl_queue_name,
+        queue_type,
+        source_id,
+        document_data,
+        document_name="",
+        job_status="completed",
+        metadata=None,
+    ):
+        return {"queue_class": _RESERVED_CLASS}
+
+    return mock.Mock(side_effect=enqueue_api_record, spec=enqueue_api_record)
 
 
 @pytest.fixture(autouse=True)
@@ -921,3 +951,55 @@ class TestRulesGateAvailable:
     def test_it_is_true_for_the_paired_app(self):
         with mock.patch.object(hitl, "_review_plugin", return_value=_plugin()):
             assert hitl.rules_gate_available() is True
+
+
+@pytest.mark.usefixtures("hitl_on")
+class TestTheResolvedTtlReachesThePush:
+    """The whole `ttl_hours` chain was inert, and nothing noticed.
+
+    The endpoint accepted it, the screen saved it, `resolve()` returned it and
+    the job row recorded it -- and the push passed no TTL, so every review
+    record took the organisation-wide default. A retention control that
+    reports success and has no effect is worse than an absent one.
+    """
+
+    def test_a_configured_lifetime_is_passed_in_SECONDS(self):
+        """The row stores HOURS; the review app's parameter is SECONDS.
+
+        The obvious one-line wiring (`ttl_seconds=job.hitl_ttl_hours`) turns
+        48 hours into 48 seconds, and the clamp on the other side cannot
+        catch it -- 48 is inside the valid range. The review copy would
+        expire within a minute.
+        """
+        plugin = _plugin()
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            hitl.push_completed_job(_job(hitl_ttl_hours=48), {})
+
+        assert plugin.enqueue_api_record.call_args.kwargs["ttl_seconds"] == 48 * 3600
+
+    def test_no_configured_lifetime_passes_nothing(self):
+        """So the review app applies its own org-wide setting, as it did."""
+        plugin = _plugin()
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            hitl.push_completed_job(_job(), {})
+
+        assert "ttl_seconds" not in plugin.enqueue_api_record.call_args.kwargs
+
+    def test_a_review_app_that_cannot_take_one_still_gets_the_push(self, caplog):
+        """Degrade, never drop.
+
+        Handing an unexpected keyword to an older review app raises
+        `TypeError` inside the push, which the guard around it would read as
+        a failed push and DROP the review copy. A longer-lived record is
+        recoverable; a missing one is not.
+        """
+        older = mock.MagicMock()
+        older.enqueue_api_record = _without_ttl_seconds()
+        with (
+            mock.patch.object(hitl, "_review_plugin", return_value=older),
+            caplog.at_level(logging.WARNING, logger=hitl.logger.name),
+        ):
+            assert hitl.push_completed_job(_job(hitl_ttl_hours=48), {}) is True
+
+        assert "ttl_seconds" not in older.enqueue_api_record.call_args.kwargs
+        assert "does not accept one" in caplog.text

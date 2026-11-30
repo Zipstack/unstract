@@ -39,6 +39,7 @@ caller would get `success: false` for a result that exists.
 from __future__ import annotations
 
 import base64
+import inspect
 import logging
 import os
 
@@ -112,6 +113,52 @@ def _review_plugin():
     except ImportError:
         return None
     return agentic_extract_push
+
+
+def _ttl_kwarg(job) -> dict:
+    """`{"ttl_seconds": n}` when this job has a resolved review lifetime.
+
+    `hitl_ttl_hours` is stamped at submit from the key's configuration, and
+    without this the whole chain was inert: the endpoint accepted a TTL, the
+    screen saved it, the row recorded it, and the review record still lived
+    for the organisation-wide default. A retention control that reports
+    success and has no effect is worse than an absent one.
+
+    An empty dict when nothing is configured, so the review app applies its
+    own organisation-wide setting -- the behaviour that shipped.
+
+    Probed rather than passed blindly: the parameter arrives with the paired
+    private change, and the two halves merge independently. Handing an
+    unexpected keyword to an older review app raises `TypeError` inside the
+    push, which the guard around it would treat as a failed push and DROP the
+    review copy. A longer-lived record is recoverable; a missing one is not.
+    """
+    hours = getattr(job, "hitl_ttl_hours", None)
+    if not hours:
+        return {}
+    plugin = _review_plugin()
+    try:
+        params = inspect.signature(plugin.enqueue_api_record).parameters
+        # A `**kwargs` parameter accepts it at runtime even though it is not
+        # named, which is what a decorated or wrapped entry point looks like.
+        # Requiring the name would decline a plugin that would have taken it.
+        accepts = "ttl_seconds" in params or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
+    except (TypeError, ValueError):
+        # No introspectable signature. Treated as "cannot take it", because
+        # guessing wrong here costs the review copy.
+        accepts = False
+    if not accepts:
+        if "ttl" not in _MISSING_LOGGED:
+            _MISSING_LOGGED.add("ttl")
+            logger.warning(
+                "agentic-extract: a review lifetime is configured but this "
+                "deployment's review app does not accept one; the "
+                "organisation-wide default applies. Logged once per process."
+            )
+        return {}
+    return {"ttl_seconds": int(hours) * 3600}
 
 
 def rules_gate_available() -> bool:
@@ -315,6 +362,7 @@ def push_completed_job(job, result: dict | None) -> bool:
 
     try:
         pushed = plugin.enqueue_api_record(
+            **_ttl_kwarg(job),
             organization_id=job.organization.organization_id,
             hitl_queue_name=queue,
             # The approved-results reader REQUIRES `file` and `status`, and
