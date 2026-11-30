@@ -209,7 +209,7 @@ def test_allowed_host_cannot_front_for_another_host(monkeypatch, url):
         ("my_service", "http://my_service/lookup"),  # compose service names
         ("[fd00::1]", "http://[fd00::1]/lookup"),
         ("fd00::2", "http://[fd00::2]/lookup"),
-        # IPs compare in canonical form, however either side spells them.
+        # IPs compare in canonical form, in any standard IPv4/IPv6 notation.
         ("fd00:0::3", "http://[fd00:0::3]/lookup"),
         ("fd00::4", "http://[FD00:0:0::4]/lookup"),
         ("[fd00:0:0:0:0:0:0:5]", "http://[fd00::5]/lookup"),
@@ -235,6 +235,7 @@ def test_allowed_hosts_entries_are_normalised_like_the_url_host(monkeypatch, ent
         "*.local",
         ".local",
         "[bad",
+        "fe80::1%eth0",  # zone ids are not accepted
     ],
 )
 def test_allowed_hosts_entry_that_is_not_a_bare_host_is_ignored_and_logged(
@@ -285,7 +286,7 @@ def test_policy_refusal_log_has_no_proxy_hint(caplog):
         (ALLOW_PRIVATE_ENV, "enabled", "invalid"),
         (ALLOW_PRIVATE_ENV, "false", "none"),
         (ALLOW_PRIVATE_ENV, "off", "none"),
-        (ALLOWED_HOSTS_ENV, "other.svc,*.svc", "invalid"),  # one entry ignored
+        (ALLOWED_HOSTS_ENV, "other.svc,*.svc", "active (ignored=1)"),
     ],
 )
 def test_refusal_log_says_whether_an_opt_out_is_set_and_valid(
@@ -358,3 +359,12 @@ def test_refusal_without_an_opt_out_mentions_the_address():
     with patch(_POST), pytest.raises(LegacyExecutorError) as exc:
         _fetch("http://10.0.0.5/")
     assert "public address" in exc.value.message
+
+
+def test_allow_private_active_is_not_reported_invalid_by_a_bad_entry(monkeypatch, caplog):
+    monkeypatch.setenv(ALLOW_PRIVATE_ENV, "true")
+    monkeypatch.setenv(ALLOWED_HOSTS_ENV, "*.svc")
+    with patch(_POST), caplog.at_level("WARNING"):
+        with pytest.raises(LegacyExecutorError, match="not allowed"):
+            _fetch("ftp://10.0.0.5/")
+    assert "opt_out=active (ignored=1)" in caplog.text

@@ -39,7 +39,6 @@ _HOST_NAME = re.compile(r"[a-z0-9_-]+(\.[a-z0-9_-]+)*")
 def _normalize_host(host: str) -> str:
     """No brackets or trailing dot, lower-cased, IPs in canonical form.
 
-    Takes a host urllib3 has already parsed, which punycodes a unicode name.
     Both sides of the allowlist match go through here, so they compare alike.
     """
     host = host.strip("[]").rstrip(".").lower()
@@ -89,6 +88,10 @@ def _parse_allowed_hosts(raw: str) -> tuple[frozenset[str], int]:
             continue
         try:
             # A bare IPv6 address has no brackets, so it cannot parse as a URL.
+            # A zone id (``%eth0``) is not accepted: a URL can only carry it
+            # %-escaped, which the shared guard refuses anyway.
+            if "%" in entry:
+                raise ValueError(entry)
             ipaddress.ip_address(entry.strip("[]"))
             hosts.add(_normalize_host(entry))
             continue
@@ -129,18 +132,18 @@ def _allowed_hosts() -> frozenset[str]:
 
 
 def _opt_out_state() -> str:
-    """For the refusal log: ``none``, ``active``, or ``invalid`` if either
-    setting holds a value that was not understood, including any one ignored
-    allowlist entry (an explicit false is off, not invalid).
+    """For the refusal log: ``none``, ``active`` (noting ignored allowlist
+    entries), or ``invalid`` when a setting is present but nothing in it took
+    effect. An explicit false is off, not invalid. An unrecognised
+    ALLOW_PRIVATE value is always ``invalid``.
     """
     allow_private = os.environ.get(ALLOW_PRIVATE_ENV, "").strip().lower()
     if allow_private not in _TRUE_VALUES + _FALSE_VALUES:
         return "invalid"
-    if _parse_allowed_hosts(os.environ.get(ALLOWED_HOSTS_ENV, ""))[1]:
-        return "invalid"
+    ignored = _parse_allowed_hosts(os.environ.get(ALLOWED_HOSTS_ENV, ""))[1]
     if _allow_private() or _allowed_hosts():
-        return "active"
-    return "none"
+        return f"active (ignored={ignored})" if ignored else "active"
+    return "invalid" if ignored else "none"
 
 
 def _opt_out_covers(url: str) -> bool:
