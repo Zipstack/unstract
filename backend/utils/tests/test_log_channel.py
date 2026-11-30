@@ -8,7 +8,7 @@ never equal it, reveal it or be derivable without SECRET_KEY, while both ends
 from django.test import SimpleTestCase, override_settings
 from logs_helper.log_service import LogService
 
-from utils.log_channel import log_channel_id
+from utils.log_channel import log_channel_id, log_channel_ids
 
 SESSION = "abcdefghijklmnopqrstuvwxyz012345"
 
@@ -44,6 +44,27 @@ class LogChannelIdTest(SimpleTestCase):
     def test_no_session_has_no_channel(self) -> None:
         self.assertIsNone(log_channel_id(None))
         self.assertIsNone(log_channel_id(""))
+
+
+class LogChannelIdsTest(SimpleTestCase):
+    def test_without_fallbacks_is_only_the_current_channel(self) -> None:
+        with override_settings(SECRET_KEY_FALLBACKS=[]):
+            self.assertEqual(log_channel_ids(SESSION), [log_channel_id(SESSION)])
+
+    def test_includes_the_channel_each_fallback_secret_derives(self) -> None:
+        # A pod not yet restarted after a rotation derives with the old secret.
+        old, new = "the-secret-before-rotation-xxxxxx", "the-secret-after-rotation-yyyyyy"
+        with override_settings(SECRET_KEY=old):
+            before = log_channel_id(SESSION)
+        with override_settings(SECRET_KEY=new, SECRET_KEY_FALLBACKS=[old]):
+            ids = log_channel_ids(SESSION)
+            current = log_channel_id(SESSION)
+
+        self.assertEqual(ids, [current, before])
+
+    def test_no_session_has_no_channels(self) -> None:
+        self.assertEqual(log_channel_ids(None), [])
+        self.assertEqual(log_channel_ids(""), [])
 
 
 class UiLogKeysTest(SimpleTestCase):

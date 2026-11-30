@@ -19,7 +19,8 @@ from django.contrib.sessions.models import Session
 from django.core.cache import cache, caches
 from django.db import connection, transaction
 from django.db.models.signals import post_save
-from django.test import SimpleTestCase, override_settings
+from django.http import HttpRequest
+from django.test import SimpleTestCase, TransactionTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import include, path
 from django.utils import timezone
@@ -34,6 +35,7 @@ from account_v2.session_tracking import (
     SessionTracker,
     _location_resolver,
     parse_user_agent,
+    sign_out,
 )
 from account_v2.session_views import _require_browser_session
 
@@ -1265,3 +1267,39 @@ class SocketAfterRevokeTest(APITestCase):
         Session.objects.filter(session_key=key).delete()
 
         self.assertIsNone(log_events._get_user_id("sid-1", key))
+
+
+class SignOutTest(TransactionTestCase):
+    """Sign-out with no enclosing transaction, as production runs it.
+
+    `APITestCase` wraps each test in a transaction, which defers every
+    `on_commit` callback to the end and so hides when socket cleanup runs.
+    """
+
+    def test_sockets_are_disconnected_only_after_the_session_is_gone(self) -> None:
+        user = User.objects.create_user(
+            username="erin@example.com",
+            email="erin@example.com",
+            password=secrets.token_urlsafe(),
+        )
+        client = APIClient()
+        client.force_login(user)
+        key = client.cookies[settings.SESSION_COOKIE_NAME].value
+        request = HttpRequest()
+        request.session = import_module(settings.SESSION_ENGINE).SessionStore(
+            session_key=key
+        )
+        request.user = user
+        # Whether the session row still existed when cleanup ran. While it does,
+        # a reconnecting socket passes the connect checks and joins after cleanup.
+        row_existed: list[bool] = []
+
+        with patch(
+            "account_v2.session_tracking._disconnect_session_sockets",
+            side_effect=lambda session_key: row_existed.append(
+                Session.objects.filter(session_key=session_key).exists()
+            ),
+        ):
+            sign_out(request)
+
+        self.assertEqual(row_existed, [False])

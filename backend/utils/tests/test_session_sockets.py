@@ -11,7 +11,7 @@ from __future__ import annotations
 from unittest.mock import call, patch
 
 from django.conf import settings
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
 from utils import log_events
 from utils.log_channel import log_channel_id
@@ -185,6 +185,32 @@ class LegacySessionSocketsTest(_SocketsTestBase):
         )
         self.assertEqual(self.redis.smembers(f"session_sockets:{SESSION}"), set())
         self.assertEqual(self.redis.smembers(f"session_sockets:{CHANNEL}"), set())
+
+    def test_ending_a_session_disconnects_sockets_tracked_under_a_fallback_secret(
+        self,
+    ) -> None:
+        old, new = "the-secret-before-rotation-xxxxxx", "the-secret-after-rotation-yyyyyy"
+        with override_settings(SECRET_KEY=old):
+            self._connect("old-secret-sid")
+            old_channel = log_channel_id(SESSION)
+
+        with override_settings(SECRET_KEY=new, SECRET_KEY_FALLBACKS=[old]):
+            log_events.disconnect_session_sockets(SESSION)
+
+        self.disconnect.assert_called_once_with("old-secret-sid")
+        self.assertEqual(self.redis.smembers(f"session_sockets:{old_channel}"), set())
+
+    def test_renewal_extends_sockets_tracked_under_a_fallback_secret(self) -> None:
+        old, new = "the-secret-before-rotation-xxxxxx", "the-secret-after-rotation-yyyyyy"
+        with override_settings(SECRET_KEY=old):
+            self._connect("old-secret-sid")
+            old_channel = log_channel_id(SESSION)
+
+        with override_settings(SECRET_KEY=new, SECRET_KEY_FALLBACKS=[old]):
+            log_events.renew_session_sockets(SESSION, ttl=999)
+
+        self.assertEqual(self.redis.ttls[f"session_sockets:{old_channel}"], 999)
+        self.assertEqual(self.redis.ttls["socket_session:old-secret-sid"], 999)
 
     def test_renewal_extends_legacy_tracked_sockets(self) -> None:
         self._track_legacy("old-pod-sid")

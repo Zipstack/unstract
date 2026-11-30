@@ -4,7 +4,6 @@ from contextlib import nullcontext
 from typing import Any
 
 from django.conf import settings
-from django.contrib.auth import logout as django_logout
 from django.db import connection, transaction
 from django.db.utils import IntegrityError
 from django.http import HttpRequest
@@ -54,6 +53,7 @@ from account_v2.serializer import (
     OrganizationSerializer,
     SetOrganizationsResponseSerializer,
 )
+from account_v2.session_tracking import sign_out
 from account_v2.user import UserService
 from account_v2.user_profile import with_profile_overrides
 
@@ -339,7 +339,7 @@ class AuthenticationController:
             OrganizationMemberService.remove_user_membership_in_organization_cache(
                 user_id=user_id, organization_id=organization_id
             )
-        django_logout(request)
+        sign_out(request)
         return response
 
     def get_organization_members_by_org_id(

@@ -18,13 +18,13 @@ from django.contrib.auth import (
 from django.core.wsgi import WSGIHandler
 from django.db import close_old_connections
 from django.utils.crypto import constant_time_compare
-
 from unstract.core.cache.redis_client import create_redis_client
 from unstract.core.data_models import LogDataDTO
 from unstract.core.log_utils import get_validated_log_data, store_execution_log
+
 from utils.constants import ExecutionLogConstants
 from utils.cors_origin import RegexOrigin
-from utils.log_channel import log_channel_id
+from utils.log_channel import log_channel_id, log_channel_ids
 
 logger = logging.getLogger(__name__)
 
@@ -135,12 +135,16 @@ def _session_sockets_key(channel_id: str) -> str:
 def _session_sockets_keys(session_id: str) -> list[str]:
     """The keys that may hold a session's sockets.
 
+    One per channel id the session may have been tracked under: the current
+    secret's and each fallback secret's, since a pod not yet restarted after a
+    secret rotation derives the channel with the old secret.
+
     TODO(UN-4677): drop the legacy key one release after the change. Until a
     rolling deploy completes, a pod running the earlier code tracks its sockets
     under the session key; ending the session must still disconnect them.
     """
     return [
-        _session_sockets_key(log_channel_id(session_id)),
+        *(_session_sockets_key(channel) for channel in log_channel_ids(session_id)),
         _session_sockets_key(session_id),
     ]
 

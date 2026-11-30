@@ -19,6 +19,7 @@ from importlib import import_module
 from typing import Any
 
 from django.conf import settings
+from django.contrib.auth import logout as django_logout
 from django.contrib.sessions.models import Session
 from django.core.cache import cache as django_cache
 from django.db import transaction
@@ -120,6 +121,19 @@ class IdentityProviderError(Exception):
 
 def _session_store_class() -> type:
     return import_module(settings.SESSION_ENGINE).SessionStore
+
+
+def sign_out(request: HttpRequest) -> None:
+    """Django's `logout()`, run so that socket cleanup follows the session's end.
+
+    `logout()` sends `user_logged_out` before it flushes the session. The
+    receiver defers disconnecting the session's sockets with `on_commit`, so in
+    this transaction that runs only after the flush has committed. Outside one
+    it would run before the flush, and a socket reconnecting in between would
+    still pass the connect checks and outlive the sign-out.
+    """
+    with transaction.atomic():
+        django_logout(request)
 
 
 def _auth_service() -> Any:
