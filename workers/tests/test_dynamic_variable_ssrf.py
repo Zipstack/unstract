@@ -35,6 +35,7 @@ BLOCKED_URLS = [
 _FAKE_DNS = {
     "api.example.com": "93.184.216.34",
     "internal.example.com": "10.1.2.3",
+    "internal.example.com.evil.example": "10.9.9.9",
 }
 
 _POST = "executor.executors.variable_replacement.pyrequests.post"
@@ -172,3 +173,19 @@ def test_allowed_hosts_exempts_only_the_named_host(monkeypatch):
         with pytest.raises(LegacyExecutorError, match="not allowed"):
             _fetch("http://10.0.0.5/lookup")
     post.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        # urlparse reads internal.example.com here; urllib3 dials 10.0.0.5.
+        r"http://10.0.0.5\@internal.example.com/",
+        "http://internal.example.com.evil.example/",  # suffix, not an exact match
+    ],
+)
+def test_allowed_host_cannot_front_for_another_host(monkeypatch, url):
+    monkeypatch.setenv(ALLOWED_HOSTS_ENV, "internal.example.com")
+    with patch(_POST) as post:
+        with pytest.raises(LegacyExecutorError, match="not allowed"):
+            _fetch(url)
+    post.assert_not_called()

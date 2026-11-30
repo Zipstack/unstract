@@ -16,6 +16,8 @@ import requests as pyrequests
 from executor.executors.constants import VariableConstants, VariableType
 from executor.executors.exceptions import CustomDataError, LegacyExecutorError
 from requests.exceptions import RequestException
+from urllib3.exceptions import LocationParseError
+from urllib3.util import parse_url
 
 from unstract.core.network.ssrf import (
     is_retryable_refusal,
@@ -44,18 +46,37 @@ def _allowed_hosts() -> frozenset[str]:
     return frozenset(h.strip().lower() for h in raw.split(",") if h.strip())
 
 
+def _opt_out_refusal(url: str) -> tuple[bool, str | None]:
+    """Whether an operator opt-out covers ``url``, and if so any refusal.
+
+    An opt-out waives only the destination check; the scheme must still be
+    http(s). The allowlist is matched against the host urllib3 parses, which
+    is the one ``requests`` dials. Matching ``urlparse``'s host instead would
+    let an allowlisted name front for another: with a backslash before an
+    ``@``, ``urlparse`` reads the name after it while urllib3 dials the
+    address in front of it.
+    """
+    try:
+        scheme = urlparse(url).scheme
+        host = (parse_url(url).host or "").strip("[]").rstrip(".").lower()
+    except (ValueError, LocationParseError):
+        return False, None
+    if not (_allow_private() or host in _allowed_hosts()):
+        return False, None
+    if scheme not in _ALLOWED_SCHEMES:
+        return True, "scheme-not-allowed"
+    return True, None
+
+
 def _dynamic_url_refusal(url: str) -> str | None:
     """Why ``url`` may not be fetched, or None if it may.
 
     The shared guard decides, unless the operator opted out: for every host
-    with ALLOW_PRIVATE, or for the exact names in ALLOWED_HOSTS. An opt-out
-    waives only the destination check; the scheme must still be http(s).
+    with ALLOW_PRIVATE, or for the exact names in ALLOWED_HOSTS.
     """
-    host = safe_host(url).lower()
-    if _allow_private() or host in _allowed_hosts():
-        if urlparse(url).scheme not in _ALLOWED_SCHEMES:
-            return "scheme-not-allowed"
-        return None
+    covered, refusal = _opt_out_refusal(url)
+    if covered:
+        return refusal
     return webhook_url_refusal(url, allowed_schemes=_ALLOWED_SCHEMES)
 
 
