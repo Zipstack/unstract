@@ -605,7 +605,7 @@ def _setup_execution_context(
     if execution_log_id:
         # Set LOG_EVENTS_ID like backend Celery workers do
         StateStore.set("LOG_EVENTS_ID", execution_log_id)
-        # The id itself is a session's live-log channel: not logged.
+        # The id may be a session's live-log channel: not logged.
         logger.info("Set LOG_EVENTS_ID for WebSocket messaging")
     else:
         logger.warning(

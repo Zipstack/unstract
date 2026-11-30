@@ -120,4 +120,5 @@ class LogChannelMiddlewareTest(APITestCase):
         ):
             log_events.connect("sid-1", environ, None)
 
-        enter_room.assert_called_once_with("sid-1", channel)
+        # First the channel; then a legacy room kept for one release (UN-4677).
+        self.assertEqual(enter_room.call_args_list[0].args, ("sid-1", channel))

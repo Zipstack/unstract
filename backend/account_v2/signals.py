@@ -39,11 +39,13 @@ def forget_session_on_sign_out(
     try:
         with transaction.atomic():
             SessionTracker.forget(session_key)
+        if session_key:
+            # Runs after the flush only inside a transaction: sign out through
+            # `session_tracking.sign_out`, which provides one.
+            SessionTracker.after_sign_out_on_commit(session_key)
     except Exception:
         logger.warning(
             "Failed to forget signed-out session of user %s",
             getattr(user, "pk", None),
             exc_info=True,
         )
-    if session_key:
-        SessionTracker.disconnect_sockets_on_commit(session_key)

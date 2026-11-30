@@ -1272,8 +1272,8 @@ class SocketAfterRevokeTest(APITestCase):
 class SignOutTest(TransactionTestCase):
     """Sign-out with no enclosing transaction, as production runs it.
 
-    `APITestCase` wraps each test in a transaction, which defers every
-    `on_commit` callback to the end and so hides when socket cleanup runs.
+    `APITestCase` wraps each test in a transaction that is rolled back, so
+    `on_commit` callbacks never run on their own and when cleanup runs is hidden.
     """
 
     def test_sockets_are_disconnected_only_after_the_session_is_gone(self) -> None:
@@ -1298,6 +1298,37 @@ class SignOutTest(TransactionTestCase):
             "account_v2.session_tracking._disconnect_session_sockets",
             side_effect=lambda session_key: row_existed.append(
                 Session.objects.filter(session_key=session_key).exists()
+            ),
+        ):
+            sign_out(request)
+
+        self.assertEqual(row_existed, [False])
+
+    def test_the_refresh_window_closes_after_the_session_is_gone(self) -> None:
+        # A request that loaded the session between the flush and the commit
+        # re-caches it; only a closed window sends that copy to the row check.
+        user = User.objects.create_user(
+            username="finn@example.com",
+            email="finn@example.com",
+            password=secrets.token_urlsafe(),
+        )
+        client = APIClient()
+        client.force_login(user)
+        key = client.cookies[settings.SESSION_COOKIE_NAME].value
+        request = HttpRequest()
+        request.session = import_module(settings.SESSION_ENGINE).SessionStore(
+            session_key=key
+        )
+        request.user = user
+        row_existed: list[bool] = []
+
+        with (
+            patch("account_v2.session_tracking._disconnect_session_sockets"),
+            patch(
+                "account_v2.session_tracking._close_refresh_window",
+                side_effect=lambda session_key: row_existed.append(
+                    Session.objects.filter(session_key=session_key).exists()
+                ),
             ),
         ):
             sign_out(request)

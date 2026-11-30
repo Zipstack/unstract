@@ -18,10 +18,10 @@ from django.contrib.auth import (
 from django.core.wsgi import WSGIHandler
 from django.db import close_old_connections
 from django.utils.crypto import constant_time_compare
-
 from unstract.core.cache.redis_client import create_redis_client
 from unstract.core.data_models import LogDataDTO
 from unstract.core.log_utils import get_validated_log_data, store_execution_log
+
 from utils.constants import ExecutionLogConstants
 from utils.cors_origin import RegexOrigin
 from utils.log_channel import log_channel_id, log_channel_ids
@@ -31,7 +31,6 @@ logger = logging.getLogger(__name__)
 _SESSION_KEY_RE = re.compile(r"[a-z0-9]{32}")
 # Socket ids per signed-in session, so that ending a session can disconnect its
 # sockets on every worker: a worker can list only its own sockets.
-# Both are keyed by the session's log channel id, never the session key.
 _SESSION_SOCKETS_PREFIX = "session_sockets:"
 _SOCKET_SESSION_PREFIX = "socket_session:"
 
@@ -94,14 +93,15 @@ def connect(sid: str, environ: Any, auth: Any) -> None:
     if session_id:
         # Fail closed: a socket that ending its session could not reach would
         # keep receiving that session's and its user's events.
-        # The room is the session's log channel, the id the backend hands out
-        # as `log_events_id`, so the session key never names a room.
+        # The tracking key is the session's log channel, the id the backend
+        # hands out as `log_events_id`.
         channel_id = log_channel_id(session_id)
         if not _track_session_socket(sid, channel_id):
             sio.disconnect(sid)
             return
-        sio.enter_room(sid, channel_id)
-        logger.info(f"Entered the session room for socket {sid}")
+        for room in _session_rooms(session_id):
+            sio.enter_room(sid, room)
+        logger.info(f"Entered the session rooms for socket {sid}")
         user_id = _get_user_id(sid, session_id)
         if user_id:
             # Per-user events, such as the inbox unread count.
@@ -141,12 +141,29 @@ def _session_sockets_keys(session_id: str) -> list[str]:
 
     TODO(UN-4677): drop the legacy key one release after the change. Until a
     rolling deploy completes, a pod running the earlier code tracks its sockets
-    under the session key; ending the session must still disconnect them.
+    under the session key; ending the session must still disconnect them. The
+    reverse is not covered: a sign-out handled by a pod still running the
+    earlier code finds only legacy-tracked sockets, so for the length of the
+    rollout a socket tracked by a new pod can outlive a sign-out on an old one.
     """
     return [
         *(_session_sockets_key(channel) for channel in log_channel_ids(session_id)),
         _session_sockets_key(session_id),
     ]
+
+
+def _session_rooms(session_id: str) -> list[str]:
+    """The rooms a session's live logs may be emitted to.
+
+    The current channel, then one per fallback secret: a pod not yet restarted
+    after a secret rotation emits to the channel its own secret derives.
+
+    TODO(UN-4677): drop the legacy room, the session key itself, one release
+    after the change, with the legacy tracking key. Until then, executions
+    started before the deploy, and pods still running the earlier code, emit to
+    it. Room names never leave the server, so joining it exposes nothing.
+    """
+    return [*log_channel_ids(session_id), session_id]
 
 
 def _track_session_socket(sid: str, channel_id: str) -> bool:

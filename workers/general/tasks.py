@@ -286,7 +286,7 @@ def async_execute_bin_general(
                 from shared.infrastructure.context import StateStore
 
                 StateStore.set("LOG_EVENTS_ID", execution_log_id)
-                # The id itself is a session's live-log channel: not logged.
+                # The id may be a session's live-log channel: not logged.
                 logger.info("Set LOG_EVENTS_ID for WebSocket messaging")
             else:
                 logger.warning(
