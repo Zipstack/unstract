@@ -1300,6 +1300,48 @@ describe("second review round", () => {
     expect(document.activeElement).toBe(sortButton("Name"));
   });
 
+  describe("with no header control to fall back to", () => {
+    // onRowClick only, and no sortable column: the header has no button.
+    const unsorted = GALLERY_COLUMNS.map(({ sortKey: _, ...column }) => column);
+    const onRowClick = vi.fn();
+    const plain = (rows: GalleryDeployment[], loading = false) => (
+      <DataTable
+        {...props}
+        columns={unsorted}
+        rows={rows}
+        onRowClick={onRowClick}
+        loading={loading}
+      />
+    );
+
+    it("moves focus to the table when the skeleton replaces the focused row", () => {
+      const { rerender } = renderV1(plain(FIVE));
+      expect(table().querySelector("thead button")).toBeNull();
+      bodyRows()[2].focus();
+      rerender(plain(FIVE, true));
+      expect(bodyRows()).toHaveLength(0);
+      expect(document.activeElement).toBe(table());
+      rerender(plain(FIVE));
+      expect(document.activeElement).toBe(table());
+    });
+
+    it("moves focus to the table when the last row is deleted", () => {
+      const { rerender } = renderV1(plain(FIVE.slice(0, 1)));
+      bodyRows()[0].focus();
+      rerender(plain([]));
+      expect(document.activeElement).toBe(table());
+    });
+
+    it("keeps the table out of the tab order and rings its frame instead", () => {
+      renderV1(plain(FIVE));
+      expect(table().tabIndex).toBe(-1);
+      expect(table().className).toContain("ui:outline-none");
+      expect(
+        table().closest("[data-slot=data-table-frame]")?.className,
+      ).toContain("ui:has-[>table:focus-visible]:focus-ring");
+    });
+  });
+
   it("leaves focus alone once the user has moved out of the table", async () => {
     const { user, rerender } = setup({
       selectable: true,

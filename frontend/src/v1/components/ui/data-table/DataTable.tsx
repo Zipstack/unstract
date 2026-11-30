@@ -372,6 +372,7 @@ export function DataTable<TRow>({
   // ── Virtualisation (container scroll only) ───────────────────────────
   const rootRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const tableRef = useRef<HTMLTableElement>(null);
   const virtual =
     scroll === "container" && !loading && pageRows.length > VIRTUALIZE_ABOVE;
   const virtualizer = useVirtualizer({
@@ -441,7 +442,8 @@ export function DataTable<TRow>({
   // ── Focus that would drop to <body> ───────────────────────────────────
   // When the focused control unmounts (Clear selection, Retry, a deleted
   // row, the skeleton replacing the body), focus goes to the active row, or
-  // to the header when there are no rows, so a screen reader keeps its place.
+  // to a header control when there are no rows, or to the table itself when
+  // the header has none, so a screen reader keeps its place.
   const lastFocused = useRef<HTMLElement | null>(null);
   useEffect(() => {
     const root = rootRef.current;
@@ -494,7 +496,8 @@ export function DataTable<TRow>({
       (interactive ? row : undefined) ??
       root.querySelector<HTMLElement>(
         "thead button:not(:disabled), thead [role=checkbox]:not(:disabled)",
-      );
+      ) ??
+      tableRef.current;
     if (fallback) {
       fallback.focus();
     } else {
@@ -894,18 +897,22 @@ export function DataTable<TRow>({
         ref={scrollRef}
         data-slot="data-table-frame"
         className={cn(
-          "ui:box-border ui:rounded-lg ui:border ui:border-solid ui:border-border ui:bg-card ui:shadow-sm",
+          // The table is the last focus fallback; the frame draws its ring,
+          // which the frame's own clipping would hide on the table.
+          "ui:box-border ui:rounded-lg ui:border ui:border-solid ui:border-border ui:bg-card ui:shadow-sm ui:has-[>table:focus-visible]:focus-ring",
           scroll === "container"
             ? "ui:min-h-0 ui:flex-1 ui:overflow-auto"
             : "ui:overflow-clip",
         )}
       >
         <table
+          ref={tableRef}
+          tabIndex={-1}
           aria-label={label}
           aria-rowcount={
             virtual ? pageRows.length + openDetails + 1 : undefined
           }
-          className="ui:w-full ui:table-fixed ui:border-separate ui:border-spacing-0"
+          className="ui:w-full ui:table-fixed ui:border-separate ui:border-spacing-0 ui:outline-none"
         >
           {header}
           {body}

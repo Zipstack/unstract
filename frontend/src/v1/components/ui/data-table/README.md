@@ -145,8 +145,9 @@ const columns: DataTableColumn<Deployment>[] = [
   the sort buttons and the header box to it.
 - If the focused control goes away (Clear selection, Retry, a row deleted
   from its own menu, the skeleton replacing the body), focus moves to the
-  active row, or to the header when there are no rows, rather than
-  dropping to the page. Once the user has moved out of the table, it is
+  active row, or to the header when there are no rows, or to the table
+  itself (`tabIndex=-1`, ringed by its frame) when the header has no
+  control, rather than dropping to the page. Once the user has moved out of the table, it is
   left alone.
 - One polite status region announces what the user did, once it shows:
   "Sorted by Name, ascending", "Sort cleared", "3 rows selected", "All 25
