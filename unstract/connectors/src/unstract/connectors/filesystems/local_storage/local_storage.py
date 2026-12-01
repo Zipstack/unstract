@@ -29,6 +29,11 @@ class RootedLocalFileSystem(DirFileSystem):
     opened, so a symlink swapped in between is not caught. Doing that needs
     write access inside the root on the backend host, which is outside what
     this guards against: a caller-supplied path.
+
+    A listing still shows a symlink that points out of the root, with its
+    target's size and mtime. Reading, writing or deleting through it is
+    refused; hiding it would mean filtering every listing call for a
+    connector that is not registered today.
     """
 
     # fsspec caches instances by constructor arguments, but the root is
