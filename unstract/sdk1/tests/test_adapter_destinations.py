@@ -340,3 +340,16 @@ def test_usage_keeps_the_configured_embedding_model_name(
     validated = params.validate(dict(metadata))
     assert validated["cost_model"] == metadata["model"]
     assert validated["model"] != metadata["model"]
+
+
+def test_only_destination_fields_decide_whether_an_edit_changed_them() -> None:
+    from unstract.sdk1.adapters.destinations import destinations_unchanged
+
+    ollama = _registered_id("ollama", "LLM")
+    stored = {"model": "m", "base_url": "http://10.0.0.5:11434"}
+    assert destinations_unchanged(ollama, {**stored, "context_window_size": 1}, stored)
+    assert not destinations_unchanged(
+        ollama, {**stored, "base_url": "http://10.0.0.6:11434"}, stored
+    )
+    assert not destinations_unchanged(ollama, {**stored, "api_base": "http://x"}, stored)
+    assert not destinations_unchanged("nope|0", stored, stored)

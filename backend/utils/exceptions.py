@@ -31,3 +31,15 @@ class InvalidEncryptionKey(APIException):
             )
 
         super().__init__(detail, code)
+
+
+class DestinationCheckUnavailable(APIException):
+    """The destination guard could not look the host up right now (UN-4686).
+
+    Raised instead of a field error when the refusal came only from a failed or
+    timed-out DNS lookup: the destination may be fine, so the user should
+    retry, not change it.
+    """
+
+    status_code = 503
+    default_detail = "The destination could not be verified right now. Please try again."

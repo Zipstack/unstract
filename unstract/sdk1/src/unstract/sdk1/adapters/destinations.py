@@ -18,8 +18,16 @@ Where the check runs:
 - The backend calls :func:`check_adapter_destinations_by_id` when an adapter is
   saved. The test path builds the same objects, so it is covered by the above.
 
-Platform-provided adapters (``PUBLIC_*_CONFIG``) are configured by the platform,
-not a tenant, and are not checked.
+Platform-provided adapters: ``LLM`` and ``Embedding`` skip the check for a
+``PUBLIC_*_CONFIG`` adapter, which the platform configures. Adapter objects
+built by ``guarded_init`` do not know their instance id, so for them the guard
+trusts the platform's endpoints by host and port instead (see
+``unstract.core.network.destination``); the platform vector DB config names
+its port.
+
+Run-time checks pass no tenant, so the per-tenant DNS lookup cap applies only
+on the save path. At run time only the overall cap applies; it is per process,
+and a worker or tool process runs a handful of tasks at once.
 """
 
 from __future__ import annotations
@@ -111,6 +119,26 @@ def check_adapter_destinations_by_id(
         check_adapter_destinations(
             adapter_class, validated, declarations=LITELLM_DESTINATIONS, tenant=tenant
         )
+
+
+def destinations_unchanged(
+    adapter_id: str, new: Mapping[str, Any], old: Mapping[str, Any]
+) -> bool:
+    """Whether an edit leaves every field the guard checks as it was.
+
+    Compares only the adapter's declared destinations and LiteLLM's names for
+    them: the edit form resubmits display-only fields (``context_window_size``,
+    a blanked ``unstract_key``), so the whole metadata never compares equal.
+    """
+    from unstract.sdk1.adapters.adapterkit import Adapterkit
+
+    try:
+        adapter_class = Adapterkit().get_adapter_class_by_adapter_id(adapter_id)
+    except RuntimeError:
+        return False
+    fields = set(getattr(adapter_class, "DESTINATIONS", None) or {})
+    fields |= set(LITELLM_DESTINATIONS)
+    return all(new.get(f) == old.get(f) for f in fields)
 
 
 def guarded_init(init: Callable[..., None]) -> Callable[..., None]:

@@ -13,6 +13,7 @@ from tenant_account_v2.sharing_helpers import (
     serialize_group_refs,
     serialize_owner_refs,
 )
+from utils.exceptions import DestinationCheckUnavailable
 from utils.input_sanitizer import validate_name_field, validate_no_html_tags
 from utils.user_context import UserContext
 
@@ -27,7 +28,10 @@ from adapter_processor_v2.exceptions import InValidAdapterId
 from adapter_processor_v2.image_output_gating import validate_image_output_allowed
 from backend.constants import FieldLengthConstants as FLC
 from backend.serializers import AuditSerializer
-from unstract.sdk1.adapters.destinations import check_adapter_destinations_by_id
+from unstract.sdk1.adapters.destinations import (
+    check_adapter_destinations_by_id,
+    destinations_unchanged,
+)
 from unstract.sdk1.constants import AdapterTypes
 from unstract.sdk1.constants import Common as common
 from unstract.sdk1.exceptions import AdapterDestinationError
@@ -139,6 +143,8 @@ class AdapterInstanceSerializer(BaseAdapterSerializer):
                 tenant=UserContext.get_organization_identifier() or "",
             )
         except AdapterDestinationError as e:
+            if e.retryable:
+                raise DestinationCheckUnavailable(str(e)) from e
             raise ValidationError({AdapterKeys.ADAPTER_METADATA: str(e)}) from e
 
     def _reject_type_mismatch(self, attrs: dict[str, Any]) -> None:
@@ -189,7 +195,11 @@ class AdapterInstanceSerializer(BaseAdapterSerializer):
             unchanged = (
                 instance is not None
                 and adapter_id == instance.adapter_id
-                and data[AdapterKeys.ADAPTER_METADATA] == (instance.metadata or {})
+                and destinations_unchanged(
+                    adapter_id,
+                    data[AdapterKeys.ADAPTER_METADATA],
+                    instance.metadata or {},
+                )
             )
             if adapter_id and not unchanged:
                 self._check_destinations(adapter_id, data[AdapterKeys.ADAPTER_METADATA])

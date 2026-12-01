@@ -14,12 +14,15 @@ import pytest
 from connector_v2.constants import ConnectorInstanceKey as CIKey
 from connector_v2.serializers import ConnectorInstanceSerializer
 from rest_framework.serializers import ValidationError
+from utils.exceptions import DestinationCheckUnavailable
 
 from adapter_processor_v2.constants import AdapterKeys
 from adapter_processor_v2.serializers import AdapterInstanceSerializer
 from unstract.connectors.connectorkit import Connectorkit
+from unstract.connectors.exceptions import DestinationNotAllowedError
 from unstract.core.network.destination import MODE_ENV
 from unstract.sdk1.adapters.adapterkit import Adapterkit
+from unstract.sdk1.exceptions import AdapterDestinationError
 
 OLLAMA_LLM = next(i for i in Adapterkit().adapters if i.startswith("ollama|"))
 MYSQL = next(i for i in Connectorkit().connectors if i.startswith("mysql|"))
@@ -105,7 +108,9 @@ def test_a_rename_does_not_recheck_unchanged_metadata(monkeypatch, org):
     # A connector saved before enforcement can still be renamed or shared;
     # the run-time check applies to it either way.
     monkeypatch.setenv(MODE_ENV, "enforce")
-    stored = SimpleNamespace(connector_id=MYSQL, connector_metadata=dict(PRIVATE_CONNECTOR))
+    stored = SimpleNamespace(
+        connector_id=MYSQL, connector_metadata=dict(PRIVATE_CONNECTOR)
+    )
     _save_connector(stored, dict(PRIVATE_CONNECTOR))
 
 
@@ -167,3 +172,44 @@ def test_an_adapter_type_change_rechecks_the_stored_metadata(monkeypatch, org):
         pytest.raises(ValidationError),
     ):
         serializer.validate({AdapterKeys.ADAPTER_ID: OLLAMA_LLM})
+
+
+def test_a_rename_from_the_edit_form_is_not_rechecked(monkeypatch, org):
+    # The form resubmits display-only fields; only destinations are compared.
+    monkeypatch.setenv(MODE_ENV, "enforce")
+    stored = PRIVATE_ADAPTER[AdapterKeys.ADAPTER_METADATA]
+    resubmitted = {**stored, "context_window_size": 8192, "unstract_key": ""}
+    serializer = AdapterInstanceSerializer(instance=_stored_adapter(stored))
+    with patch(
+        "adapter_processor_v2.serializers.validate_image_output_allowed",
+        return_value=None,
+    ):
+        data = serializer.to_internal_value(
+            {**PRIVATE_ADAPTER, AdapterKeys.ADAPTER_METADATA: resubmitted}
+        )
+    assert AdapterKeys.ADAPTER_METADATA_B in data
+
+
+@pytest.mark.parametrize(
+    ("raiser", "target"),
+    [
+        (
+            AdapterDestinationError("could not be verified", retryable=True),
+            "adapter_processor_v2.serializers.check_adapter_destinations_by_id",
+        ),
+        (
+            DestinationNotAllowedError("could not be verified", retryable=True),
+            "connector_v2.serializers.check_connector_destinations",
+        ),
+    ],
+)
+def test_a_dns_failure_on_save_is_a_503_not_a_field_error(
+    monkeypatch, org, raiser, target
+):
+    monkeypatch.setenv(MODE_ENV, "enforce")
+    with patch(target, side_effect=raiser), pytest.raises(DestinationCheckUnavailable):
+        if target.startswith("adapter"):
+            AdapterInstanceSerializer._check_destinations(OLLAMA_LLM, {"base_url": "x"})
+        else:
+            ConnectorInstanceSerializer._check_destinations(MYSQL, PRIVATE_CONNECTOR)
+    assert DestinationCheckUnavailable.status_code == 503

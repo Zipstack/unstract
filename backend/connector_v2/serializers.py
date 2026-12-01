@@ -20,6 +20,7 @@ from tenant_account_v2.sharing_helpers import (
     serialize_group_refs,
     serialize_owner_refs,
 )
+from utils.exceptions import DestinationCheckUnavailable
 from utils.fields import EncryptedBinaryFieldSerializer
 from utils.input_sanitizer import validate_name_field
 from utils.user_context import UserContext
@@ -124,6 +125,8 @@ class ConnectorInstanceSerializer(AuditSerializer):
                 tenant=UserContext.get_organization_identifier() or "",
             )
         except DestinationNotAllowedError as e:
+            if e.retryable:
+                raise DestinationCheckUnavailable(str(e)) from e
             raise ValidationError({CIKey.CONNECTOR_METADATA: str(e)}) from e
 
     def save(self, **kwargs):  # type: ignore
