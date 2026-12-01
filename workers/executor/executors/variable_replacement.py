@@ -289,8 +289,13 @@ class _PinnedAdapter(HTTPAdapter):
 
 
 def _proxy_for(url: str) -> str | None:
-    """The proxy ``requests`` would send ``url`` through, honouring NO_PROXY."""
-    return select_proxy(url, get_environ_proxies(url))
+    """The proxy ``requests`` would send ``url`` through, honouring NO_PROXY.
+
+    Decided on the prepared URL, as ``requests`` does, so an IDN host is
+    matched against NO_PROXY in its ASCII (punycode) form.
+    """
+    prepared = pyrequests.Request("POST", url).prepare().url
+    return select_proxy(prepared, get_environ_proxies(prepared))
 
 
 def _host_header(url: str) -> str:
@@ -503,8 +508,10 @@ class VariableReplacementHelper:
         # Where a proxy applies, the proxy dials the name and is the egress
         # control; otherwise connect to the addresses checked above rather
         # than resolving the name a second time.
-        pinned = () if _proxy_for(url) else addresses
+        pinned: tuple[str, ...] = ()
         try:
+            # Preparing the URL can raise, so decide inside the handler.
+            pinned = () if _proxy_for(url) else addresses
             response = _post(url, data, pinned)
             response.raise_for_status()
             if 300 <= response.status_code < 400:

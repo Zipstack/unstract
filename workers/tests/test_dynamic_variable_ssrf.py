@@ -798,3 +798,19 @@ def test_a_pinned_non_connection_error_keeps_its_detail():
     ):
         with pytest.raises(LegacyExecutorError, match="Expecting value"):
             _fetch("https://api.example.com/x")
+
+
+def test_an_idn_host_exempted_by_no_proxy_in_ascii_is_still_pinned(monkeypatch):
+    # requests matches NO_PROXY against the punycode host and dials directly,
+    # so the decision to pin must be made on that form too.
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.example:3128")
+    monkeypatch.setenv("NO_PROXY", "xn--bcher-kva.example")
+    seen, spy = _pinned_addresses()
+    with (
+        patch.object(vr, "checked_addresses", return_value=(None, ("93.184.216.34",))),
+        spy,
+        patch(_POST) as post,
+    ):
+        post.return_value = _response(body="ok")
+        assert _fetch("http://bücher.example/x") == "ok"
+    assert seen == ["93.184.216.34"]
