@@ -112,6 +112,11 @@ def _status_document(job) -> dict:
     # approved-results endpoint needs, and before that there is nothing to read.
     if job.hitl_queue_class:
         doc["hitl_queue_class"] = job.hitl_queue_class
+    # Only for a job that carried rules, so naming a queue alone gives the
+    # document it gave before rules existed. Its text says which way the
+    # decision went -- see `docs/agent-kv-api.md` §3d.
+    if job.hitl_push_decision:
+        doc["hitl_push_decision"] = job.hitl_push_decision
     if job.status == JobStatus.FAILED:
         doc["error"] = job.error
     return doc
@@ -623,6 +628,7 @@ class SubmitView(APIView):
             tags=v["tags"],
             custom_data=v["custom_data"],
             hitl_queue_name=v.get("hitl_queue_name", ""),
+            hitl_rules=v.get("hitl_rules"),
             webhook_url=v["webhook_url"],
             expires_at=timezone.now() + timedelta(days=settings.AGENT_KV_RESULT_TTL_DAYS),
         )

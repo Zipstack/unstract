@@ -7,6 +7,7 @@ OSS-deployment case where the app genuinely is not installed.
 
 import logging
 import os
+import uuid
 from unittest import mock
 
 import django
@@ -34,6 +35,12 @@ def _job(queue="high-value-invoices", **over):
     job.extractor = "kv"
     job.custom_data = {"vendor": "Acme"}
     job.tags = ["q4"]
+    # Explicitly none, because a `MagicMock` attribute is TRUTHY: left to the
+    # mock, every job here would carry "rules" and be routed through the
+    # gate, and a key id that stringifies to `<MagicMock id=...>` on the
+    # pushed record.
+    job.hitl_rules = None
+    job.api_key_id = None
     for k, v in over.items():
         setattr(job, k, v)
     return job
@@ -86,8 +93,12 @@ def _reset_once_per_process_log():
     # The missing-plugin message is deliberately once per process; without
     # this, whichever test ran first would be the only one that sees it.
     hitl._MISSING_LOGGED.clear()
+    hitl._EVAL_FAILED_LOGGED.clear()
+    hitl._NO_CLASS_LOGGED.clear()
     yield
     hitl._MISSING_LOGGED.clear()
+    hitl._EVAL_FAILED_LOGGED.clear()
+    hitl._NO_CLASS_LOGGED.clear()
 
 
 @pytest.mark.usefixtures("hitl_on")
@@ -240,6 +251,7 @@ class TestPushNeverFailsTheJob:
             extractor = "kv"
             custom_data = None
             tags = None
+            api_key_id = None
 
             @property
             def organization(self):
@@ -358,4 +370,554 @@ class TestTheReadBackCoordinateIsRecorded:
         ):
             assert hitl.push_completed_job(_job(), {}) is True
 
-        assert "queue class could not be recorded" in caplog.text
+        assert "could not record" in caplog.text
+        assert "hitl_queue_class" in caplog.text
+
+
+_RULES = {"conditions": [{"key": "*", "metric": "found", "op": "eq", "value": False}]}
+
+
+def _gated(plugin, *, selected, reason):
+    plugin.should_push_record.return_value = (selected, reason)
+    return plugin
+
+
+@pytest.mark.usefixtures("hitl_on")
+class TestRulesDecideWhetherThePushHappens:
+    """`hitl_queue_name` says where; `hitl_rules` say which.
+
+    The evaluation itself is the review app's -- one of its three forms is a
+    query-builder tree only that engine can read -- so these pin what the SEAM
+    does with the answer, which is the part that can lose a review copy.
+    """
+
+    def test_a_job_with_no_rules_is_pushed_and_asks_nothing(self):
+        """The behaviour `hitl_queue_name` alone has always had."""
+        plugin = _plugin()
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            assert hitl.push_completed_job(_job(), {}) is True
+
+        plugin.should_push_record.assert_not_called()
+        plugin.enqueue_api_record.assert_called_once()
+
+    def test_rules_that_select_the_job_push_it(self):
+        plugin = _gated(_plugin(), selected=True, reason="matched: a.found eq False")
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            assert hitl.push_completed_job(_job(hitl_rules=_RULES), {}) is True
+
+        plugin.enqueue_api_record.assert_called_once()
+
+    def test_rules_that_decline_the_job_enqueue_NOTHING(self):
+        """The whole point: a job the rules passed over reaches no reviewer."""
+        plugin = _gated(_plugin(), selected=False, reason="no match: *.found eq False")
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            assert hitl.push_completed_job(_job(hitl_rules=_RULES), {}) is False
+
+        plugin.enqueue_api_record.assert_not_called()
+
+    def test_the_job_and_its_result_are_what_is_judged(self):
+        plugin = _gated(_plugin(), selected=True, reason="matched")
+        job = _job(hitl_rules=_RULES)
+        # ONE extractor's engine blob, which is what finalize carries -- not
+        # the namespaced `{"extractors": {...}}` the result endpoint serves.
+        # The cloud counterpart read the namespaced shape once and declined
+        # every job; leaving it here would make this file the repo's record
+        # of the wrong shape.
+        result = {"success": True, "keys": [{"key_path": "invoice_total"}]}
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            hitl.push_completed_job(job, result)
+
+        # Keyword-only on both sides, so `result` and `source_id` cannot be
+        # transposed -- a swap would type-check and quietly judge the job id.
+        plugin.should_push_record.assert_called_once_with(
+            rules=_RULES, result=result, source_id=str(job.id)
+        )
+
+    def test_a_declined_job_is_still_not_a_failure(self, caplog):
+        """INFO, not WARNING or ERROR: a rule declining a job is it working."""
+        plugin = _gated(_plugin(), selected=False, reason="no match: *.found eq False")
+        with (
+            caplog.at_level(logging.INFO, logger=hitl.logger.name),
+            mock.patch.object(hitl, "_review_plugin", return_value=plugin),
+        ):
+            hitl.push_completed_job(_job(hitl_rules=_RULES), {})
+
+        assert "was not pushed" in caplog.text
+        assert [r for r in caplog.records if r.levelno > logging.INFO] == []
+
+
+@pytest.mark.usefixtures("hitl_on")
+class TestTheDecisionIsRecorded:
+    """Why this job was pushed, or was not, outlives the log line.
+
+    A caller asking "why was my document not reviewed?" reads the decision
+    TEXT, not which fields are present -- a push whose review app returns no
+    queue class also stores a decision alone. See `docs/agent-kv-api.md` §3d.
+    """
+
+    def test_a_decline_records_the_reason_and_no_class(self, _rows):
+        plugin = _gated(_plugin(), selected=False, reason="no match: *.found eq False")
+        job = _job(hitl_rules=_RULES)
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            hitl.push_completed_job(job, {})
+
+        _rows.objects.filter.return_value.update.assert_called_once_with(
+            hitl_push_decision="no match: *.found eq False"
+        )
+        assert job.hitl_push_decision == "no match: *.found eq False"
+
+    def test_a_decline_with_no_reason_still_records_something(self, _rows):
+        """`_record` drops falsy fields, so an empty reason would write NOTHING.
+
+        The row would then carry neither field, which the API documents as
+        "no rules were sent" -- the one thing it does not mean.
+        """
+        plugin = _gated(_plugin(), selected=False, reason="")
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            hitl.push_completed_job(_job(hitl_rules=_RULES), {})
+
+        written = _rows.objects.filter.return_value.update.call_args.kwargs
+        assert written["hitl_push_decision"]
+
+    def test_a_push_records_the_reason_WITH_the_class(self, _rows):
+        plugin = _gated(_plugin(), selected=True, reason="matched: a.found eq False")
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            hitl.push_completed_job(_job(hitl_rules=_RULES), {})
+
+        _rows.objects.filter.return_value.update.assert_called_once_with(
+            hitl_queue_class=_RESERVED_CLASS,
+            hitl_push_decision="matched: a.found eq False",
+        )
+
+    def test_a_job_with_no_rules_records_no_decision(self, _rows):
+        """A caller who named a queue and no rules sees what they saw before."""
+        with mock.patch.object(hitl, "_review_plugin", return_value=_plugin()):
+            hitl.push_completed_job(_job(), {})
+
+        _rows.objects.filter.return_value.update.assert_called_once_with(
+            hitl_queue_class=_RESERVED_CLASS
+        )
+
+    def test_the_truncation_tracks_the_column_not_a_constant(self):
+        """Asserting `len == _DECISION_MAX` is true for ANY value of it.
+
+        Raise the constant above `max_length` and the old assertion stayed
+        green while production hit the `DataError` the truncation exists to
+        avoid -- and because both columns are written in one `_record` call,
+        that swallowed error loses `hitl_queue_class` too.
+        """
+        from agent_kv.models import AgentKVJob
+
+        column = AgentKVJob._meta.get_field("hitl_push_decision").max_length
+        assert hitl._DECISION_MAX == column
+
+    def test_the_reason_is_truncated_to_the_column(self, _rows):
+        """Its text is built from the caller's own rule values."""
+        plugin = _gated(_plugin(), selected=False, reason="k" * 5000)
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            hitl.push_completed_job(_job(hitl_rules=_RULES), {})
+
+        written = _rows.objects.filter.return_value.update.call_args.kwargs
+        assert len(written["hitl_push_decision"]) == hitl._DECISION_MAX
+
+    def test_a_failing_decision_write_does_not_escape(self, _rows, caplog):
+        """Same rule as the class write: the terminal webhook outranks it."""
+        _rows.objects.filter.return_value.update.side_effect = RuntimeError("db gone")
+        plugin = _gated(_plugin(), selected=False, reason="no match")
+        with (
+            caplog.at_level(logging.ERROR, logger=hitl.logger.name),
+            mock.patch.object(hitl, "_review_plugin", return_value=plugin),
+        ):
+            assert hitl.push_completed_job(_job(hitl_rules=_RULES), {}) is False
+
+        assert "could not record" in caplog.text
+
+
+@pytest.mark.usefixtures("hitl_on")
+class TestTheGateFailsOpen:
+    """A broken gate pushes the job rather than dropping the review copy.
+
+    Recoverable in one direction only: a reviewer seeing a document they did
+    not need to see costs them a click, and a document that needed review and
+    never arrived is gone. (A malformed `rule_json` is NOT this case -- that is
+    the caller's own input, and the evaluator answers for it on its own terms.)
+    """
+
+    @pytest.mark.parametrize("pair", ["bool", "str"], ids=["bool-raises", "str-raises"])
+    def test_a_return_whose_coercion_RAISES_still_pushes(self, pair):
+        """`bool()` and `str()` are not total, which is why they are guarded.
+
+        The pair comes from the review app, so either half can be an object
+        whose coercion raises -- a lazy proxy, a reason object over a broken
+        translation. Hoisting either call out of the `try` lets that escape
+        `push_completed_job`, and `FinalizeView.post` queues the terminal
+        webhook only AFTER this returns: the caller's webhook is then lost
+        for good, which is the one loss this module exists to prevent.
+
+        Only ONE half is hostile per case, deliberately. With both hostile,
+        `str(reason or "")` truth-tests the reason and re-enters the guard,
+        so `bool(selected)` -> `selected` survives -- measured, it did.
+        """
+
+        class _RaisesOnBool:
+            def __bool__(self):
+                raise RuntimeError("cannot truth-test")
+
+        class _RaisesOnStr:
+            def __bool__(self):
+                return True
+
+            def __str__(self):
+                raise RuntimeError("cannot render")
+
+        returned = (
+            (_RaisesOnBool(), "matched: a.found eq False")
+            if pair == "bool"
+            else (True, _RaisesOnStr())
+        )
+        plugin = _plugin()
+        plugin.should_push_record.return_value = returned
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            assert hitl.push_completed_job(_job(hitl_rules=_RULES), {}) is True
+
+        plugin.enqueue_api_record.assert_called_once()
+
+    def test_a_non_string_reason_is_STRINGIFIED_not_stored_raw(self, _rows):
+        """`str()` is not only there to be total; it also coerces.
+
+        A truthy, sliceable non-string -- a list, a str subclass -- survives
+        `(reason or "")[:512]` unchanged and reaches a `CharField` as itself.
+        Dropping the `str()` call still fails open for the unsliceable case,
+        so the push-happened assertion above cannot see it; the stored TYPE
+        is what distinguishes the two.
+        """
+        plugin = _plugin()
+        plugin.should_push_record.return_value = (True, ["matched: a.found eq False"])
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            assert hitl.push_completed_job(_job(hitl_rules=_RULES), {}) is True
+
+        written = _rows.objects.filter.return_value.update.call_args.kwargs
+        assert isinstance(written["hitl_push_decision"], str)
+
+    def test_an_evaluator_that_raises_still_pushes(self, caplog):
+        plugin = _plugin()
+        plugin.should_push_record.side_effect = RuntimeError("engine is down")
+        with (
+            caplog.at_level(logging.ERROR, logger=hitl.logger.name),
+            mock.patch.object(hitl, "_review_plugin", return_value=plugin),
+        ):
+            assert hitl.push_completed_job(_job(hitl_rules=_RULES), {}) is True
+
+        plugin.enqueue_api_record.assert_called_once()
+        assert "could not be evaluated" in caplog.text
+
+    def test_the_fail_open_is_recorded_as_such(self, _rows):
+        """So a reviewer is not left reading it as a rule that matched."""
+        plugin = _plugin()
+        plugin.should_push_record.side_effect = RuntimeError("engine is down")
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            hitl.push_completed_job(_job(hitl_rules=_RULES), {})
+
+        written = _rows.objects.filter.return_value.update.call_args.kwargs
+        assert written["hitl_push_decision"] == (
+            "rules could not be evaluated; pushed anyway"
+        )
+
+    def test_reading_the_rules_off_the_job_is_inside_the_guard_too(self):
+        """Not only the evaluator call: the attribute read is guarded as well.
+
+        Moved outside the `try` it reads identically and passes every other
+        test in this file -- and an exception from the row then escapes
+        `push_completed_job`, past the terminal webhook the caller queues after
+        it returns. `TestPushNeverFailsTheJob` makes the same point for the
+        record build; this makes it for the gate.
+        """
+
+        class _JobWithABrokenRow:
+            id = "11111111-2222-3333-4444-555555555555"
+            hitl_queue_name = "high-value-invoices"
+            organization = _Org()
+            input_ref = "x/input.pdf"
+            status = "COMPLETED"
+            extractor = "kv"
+            custom_data = None
+            tags = None
+            api_key_id = None
+
+            @property
+            def hitl_rules(self):
+                raise RuntimeError("deferred field is not loaded")
+
+        plugin = _plugin()
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            assert hitl.push_completed_job(_JobWithABrokenRow(), {}) is True
+
+        plugin.enqueue_api_record.assert_called_once()
+
+    def test_an_older_review_app_without_the_gate_still_pushes(self):
+        """`should_push_record` is new. Its absence must not lose a push.
+
+        The two sides ship in one image, so this is a safety net rather than a
+        supported configuration -- but the net is one `AttributeError` wide.
+        """
+        plugin = _plugin()
+        del plugin.should_push_record
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            assert hitl.push_completed_job(_job(hitl_rules=_RULES), {}) is True
+
+        plugin.enqueue_api_record.assert_called_once()
+
+
+@pytest.mark.usefixtures("hitl_on")
+class TestWhatTheRecordCarries:
+    """Two things the review app cannot work out for itself."""
+
+    def test_the_submitting_key_is_recorded_on_the_pushed_record(self):
+        """Every key in an organisation shares one reserved workflow.
+
+        So the queue class cannot tell two keys apart, and per-key review
+        rules make "which key sent this?" a question a reviewer will ask.
+        """
+        key_id = uuid.UUID("7c9e1a2b-3d4e-4f50-8a61-b2c3d4e5f607")
+        plugin = _plugin()
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            hitl.push_completed_job(_job(api_key_id=key_id), {})
+
+        metadata = plugin.enqueue_api_record.call_args.kwargs["metadata"]
+        assert metadata["agent_kv_key_id"] == str(key_id)
+
+    def test_a_job_whose_key_was_deleted_carries_no_key_id(self):
+        """`AgentKVJob.api_key` is SET_NULL, so this is a real row state."""
+        plugin = _plugin()
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            hitl.push_completed_job(_job(), {})
+
+        metadata = plugin.enqueue_api_record.call_args.kwargs["metadata"]
+        assert metadata["agent_kv_key_id"] == ""
+
+
+@pytest.mark.usefixtures("hitl_on")
+class TestAPushWithNoReadBackCoordinate:
+    """A successful push the caller cannot address, and could not detect.
+
+    The review app may return a record without a `queue_class`. The push
+    succeeded, so the job is in a reviewer's queue -- but the caller gets no
+    coordinate, and before this there was no log line either: the previous
+    revision's `if queue_class:` guard skipped the whole block, so this
+    outcome was silent on both sides.
+    """
+
+    def test_it_is_logged_at_ERROR_ONCE_PER_PROCESS(self, caplog):
+        """Once, not once per job.
+
+        A review app that returns no class returns none for every job, so an
+        unguarded line here is one Sentry event per finalize -- the fault
+        `_MISSING_LOGGED` beside it exists for. Three pushes, one line.
+        """
+        plugin = _plugin(returns={"queue_name": "review_queue_org_abc123_x:q"})
+        with (
+            caplog.at_level(logging.ERROR, logger=hitl.logger.name),
+            mock.patch.object(hitl, "_review_plugin", return_value=plugin),
+        ):
+            for _ in range(3):
+                assert hitl.push_completed_job(_job(), {}) is True
+
+        assert caplog.text.count("returned no queue class") == 1
+
+    def test_a_normal_push_logs_no_such_error(self, caplog):
+        with (
+            caplog.at_level(logging.ERROR, logger=hitl.logger.name),
+            mock.patch.object(hitl, "_review_plugin", return_value=_plugin()),
+        ):
+            hitl.push_completed_job(_job(), {})
+
+        assert "returned no queue class" not in caplog.text
+
+
+@pytest.mark.usefixtures("hitl_on")
+class TestARepeatingEvaluatorFailureIsNotAnEventPerJob:
+    """A broken evaluator breaks for every job, not one.
+
+    `_MISSING_LOGGED` two functions away exists for exactly this: an
+    unguarded `logger.exception` on a per-finalize path is one Sentry event
+    per request.
+    """
+
+    def _push_failing(self, caplog, exc):
+        plugin = _plugin()
+        plugin.should_push_record.side_effect = exc
+        with (
+            caplog.at_level(logging.WARNING, logger=hitl.logger.name),
+            mock.patch.object(hitl, "_review_plugin", return_value=plugin),
+        ):
+            hitl.push_completed_job(_job(hitl_rules=_RULES), {})
+
+    def test_the_first_failure_is_an_ERROR_and_the_second_is_not(self, caplog):
+        self._push_failing(caplog, RuntimeError("engine down"))
+        self._push_failing(caplog, RuntimeError("engine down"))
+
+        levels = [r.levelno for r in caplog.records]
+        assert levels.count(logging.ERROR) == 1
+        assert logging.WARNING in levels
+
+    def test_a_DIFFERENT_fault_still_reports_at_ERROR(self, caplog):
+        """A new fault must not hide behind an earlier one."""
+        self._push_failing(caplog, RuntimeError("engine down"))
+        self._push_failing(caplog, ValueError("something else entirely"))
+
+        assert len([r for r in caplog.records if r.levelno == logging.ERROR]) == 2
+
+    def test_a_SAME_TYPE_different_fault_still_reports_at_ERROR(self, caplog):
+        """The property keying on a type name alone does NOT have.
+
+        `AttributeError` from a plugin predating the gate and `AttributeError`
+        from one job's odd result shape are different faults. Suppressing the
+        second behind the first hides it for the process's life, and the
+        earlier version of this test could not tell: it used two different
+        TYPES, which type-name keying already distinguishes.
+        """
+        self._push_failing(caplog, AttributeError("no attribute 'should_push_record'"))
+        self._push_failing(caplog, AttributeError("'NoneType' has no attribute 'get'"))
+
+        assert len([r for r in caplog.records if r.levelno == logging.ERROR]) == 2
+
+    def test_the_suppressed_line_still_carries_the_exception(self, caplog):
+        """A repeat with no message and no traceback is not diagnosable."""
+        self._push_failing(caplog, RuntimeError("engine down"))
+        self._push_failing(caplog, RuntimeError("engine down"))
+
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert warnings and "engine down" in warnings[-1].getMessage()
+
+
+@pytest.mark.usefixtures("hitl_on")
+class TestAStrangeReturnFromTheReviewApp:
+    """The argument is built in `push_completed_job`'s frame, not `_record`'s.
+
+    So a truthy non-dict return would raise OUTSIDE every guard, past the
+    terminal webhook the caller queues after this returns. The guard is one
+    `isinstance`; reverting it to the previous `(pushed or {}).get(...)` is
+    the plausible future simplification, and nothing caught that.
+    """
+
+    @pytest.mark.parametrize("weird", [["queue_class"], "queue_class", 1, True])
+    def test_a_truthy_non_dict_return_does_not_escape(self, weird):
+        plugin = _plugin(returns=weird)
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            assert hitl.push_completed_job(_job(), {}) is True
+
+
+@pytest.mark.usefixtures("hitl_on")
+class TestEmptyReasonFallbacks:
+    """An evaluator that selects or declines without saying why.
+
+    The paired evaluator always prefixes its reason, so these cover a review
+    app older than the gate -- the configuration
+    `test_an_older_review_app_without_the_gate_still_pushes` covers for the
+    missing-attribute case.
+    """
+
+    def test_a_selected_job_with_no_reason_records_the_matched_prefix(self, _rows):
+        plugin = _plugin()
+        _gated(plugin, selected=True, reason="")
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            assert hitl.push_completed_job(_job(hitl_rules={"percentage": 100}), {}) is True
+
+        written = _rows.objects.filter.return_value.update.call_args.kwargs
+        assert written["hitl_push_decision"] == "matched: no reason given"
+
+    def test_a_declined_job_with_no_reason_records_the_no_match_prefix(self, _rows):
+        plugin = _plugin()
+        _gated(plugin, selected=False, reason="")
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            assert hitl.push_completed_job(_job(hitl_rules={"percentage": 0}), {}) is False
+
+        written = _rows.objects.filter.return_value.update.call_args.kwargs
+        assert written["hitl_push_decision"] == "no match: no reason given"
+
+    def test_a_job_that_sent_no_rules_still_records_nothing(self, _rows):
+        """The fallback must not fire here.
+
+        An absent decision is what the API documents as "no rules were sent",
+        so a job that sent none must leave the field alone rather than
+        claiming a match.
+        """
+        plugin = _plugin()
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            assert hitl.push_completed_job(_job(), {}) is True
+
+        written = _rows.objects.filter.return_value.update.call_args.kwargs
+        assert "hitl_push_decision" not in written
+
+
+@pytest.mark.usefixtures("hitl_on")
+class TestSuppressionCeilings:
+    def test_the_eval_failure_set_stops_growing(self, caplog):
+        """Its key is an evaluator's message -- not a vocabulary we control.
+
+        Past the ceiling the set stops admitting keys and every further
+        failure logs at WARNING, so the fault is still visible but the set
+        cannot be grown without bound from outside.
+        """
+        plugin = _plugin()
+        with (
+            mock.patch.object(hitl, "_review_plugin", return_value=plugin),
+            mock.patch.object(hitl, "_SUPPRESS_MAX", 3),
+            caplog.at_level(logging.WARNING, logger=hitl.logger.name),
+        ):
+            for n in range(10):
+                plugin.should_push_record.side_effect = RuntimeError(f"fault {n}")
+                hitl.push_completed_job(_job(hitl_rules={"percentage": 100}), {})
+
+        assert len(hitl._EVAL_FAILED_LOGGED) == 3
+        assert len([r for r in caplog.records if r.levelno == logging.ERROR]) == 3
+        assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 7
+
+    def test_the_no_class_set_stops_growing(self, caplog):
+        """Keyed on the caller's own queue name, so the same applies."""
+        plugin = _plugin(returns={"queue_name": "q"})
+        with (
+            mock.patch.object(hitl, "_review_plugin", return_value=plugin),
+            mock.patch.object(hitl, "_SUPPRESS_MAX", 2),
+            caplog.at_level(logging.WARNING, logger=hitl.logger.name),
+        ):
+            for n in range(6):
+                hitl.push_completed_job(_job(queue=f"queue-{n}"), {})
+
+        assert len(hitl._NO_CLASS_LOGGED) == 2
+
+    def test_a_repeat_no_class_still_names_the_job(self, caplog):
+        """Downgraded, not dropped.
+
+        The missing-plugin line carries no per-job payload, so suppressing it
+        outright loses nothing. This one names the job, and dropping it would
+        leave jobs 2..N with no record of the outcome anywhere -- the class is
+        absent from the row too, because `_record` filters falsy fields.
+        """
+        plugin = _plugin(returns={"queue_name": "q"})
+        with (
+            mock.patch.object(hitl, "_review_plugin", return_value=plugin),
+            caplog.at_level(logging.WARNING, logger=hitl.logger.name),
+        ):
+            hitl.push_completed_job(_job(), {})
+            hitl.push_completed_job(_job(), {})
+
+        levels = [r.levelno for r in caplog.records if "no queue class" in r.message]
+        assert levels == [logging.ERROR, logging.WARNING]
+        assert all("job %s" in r.msg for r in caplog.records if "no queue" in r.message)
+
+
+@pytest.mark.usefixtures("hitl_on")
+class TestRulesGateAvailable:
+    def test_it_is_false_without_the_review_app(self):
+        with mock.patch.object(hitl, "_review_plugin", return_value=None):
+            assert hitl.rules_gate_available() is False
+
+    def test_it_is_false_for_an_app_that_predates_the_gate(self):
+        older = mock.MagicMock(spec=["enqueue_api_record"])
+        with mock.patch.object(hitl, "_review_plugin", return_value=older):
+            assert hitl.rules_gate_available() is False
+
+    def test_it_is_true_for_the_paired_app(self):
+        with mock.patch.object(hitl, "_review_plugin", return_value=_plugin()):
+            assert hitl.rules_gate_available() is True

@@ -165,7 +165,9 @@ def result_payload(job) -> dict:
     `hitl_queue_name` appears only when a queue was named, and
     `hitl_queue_class` only once a push has landed -- together they are the two
     coordinates the approved-results endpoint takes. Both live on the job row,
-    so both survive the same purge.
+    so both survive the same purge. `hitl_push_decision` joins them for a job
+    that carried `hitl_rules`, and is the only place a caller can see that
+    their rules declined this job rather than the push failing.
     stored blob `files_purged` destroys -- which is what keeps a purged job's
     response self-describing.
     """
@@ -176,4 +178,6 @@ def result_payload(job) -> dict:
         payload["hitl_queue_name"] = job.hitl_queue_name
     if job.hitl_queue_class:
         payload["hitl_queue_class"] = job.hitl_queue_class
+    if job.hitl_push_decision:
+        payload["hitl_push_decision"] = job.hitl_push_decision
     return payload

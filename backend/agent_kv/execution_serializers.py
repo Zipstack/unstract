@@ -17,6 +17,8 @@ from agent_kv.constants import (
     TABLE_EXTRACTOR_NAME,
     V1_EXTRACTOR_NAME,
 )
+from agent_kv.hitl_rules import RuleError
+from agent_kv.hitl_rules import validate_rules as validate_hitl_rules
 from unstract.agent_kv_schema import SchemaError, compile_schema
 from unstract.core.mime_gate import (
     INCONCLUSIVE_MIME_TYPES,
@@ -226,6 +228,123 @@ def _content_mime_type(f) -> str:
                 f.seek(0)
                 mime_type = _classify_path(spill.name)
     return resolve_inconclusive_mime_type(mime_type, sample)
+
+
+def _never_selects_on_table(rules: dict) -> bool:
+    """Whether `rules` can never select a job whose only extractor is `table`.
+
+    `conditions` address the per-key audit entries, which only `kv` returns,
+    so on a `table` job every condition finds nothing. Under `match: "all"`
+    that sinks the whole document. Under the default `match: "any"` another
+    selector can still carry it -- a positive `percentage`, or a `rule_json`
+    tree -- and then the request works exactly as written, so it is not
+    refused. `percentage: 0` is not a rescuer: it selects nothing either.
+    """
+    if not rules.get("conditions"):
+        return False
+    if rules.get("match") == "all":
+        return True
+    return not (rules.get("percentage") or rules.get("rule_json"))
+
+
+class DepthGuardedJSONField(serializers.JSONField):
+    """A `JSONField` whose too-deep input is a 400 rather than a 500.
+
+    DRF decodes the value itself, so a `validate_<field>` method cannot guard
+    it: on a multipart request -- the only shape that carries a file, so the
+    live one here -- `get_value` tags the part as a JSON string and
+    `to_internal_value` runs `json.loads` on it, catching only
+    `(TypeError, ValueError)`. `RecursionError` is a `RuntimeError` subclass,
+    so it escapes.
+
+    That puts it ahead of every check the field's validator performs,
+    including the feature flag and the byte cap: measured on the pinned
+    3.12, `[` x 9998 raises at 19,996 bytes, under the 20,000-byte cap.
+    `validate_extractors` guards the same hazard, but it decodes its own
+    payload and can do it inline; a field DRF decodes has to be guarded here.
+    """
+
+    def to_internal_value(self, data):
+        try:
+            return super().to_internal_value(data)
+        except RecursionError:
+            # Depth is not named as a number: the limit is the interpreter's,
+            # not ours. Same wording as `validate_extractors` for the same
+            # reason -- the payload is malformed for this endpoint and the
+            # caller can act on the message.
+            raise serializers.ValidationError(
+                f"{self.field_name} is nested too deeply to parse"
+            ) from None
+
+
+def _contains_nul(value) -> bool:
+    """Whether any string in `value` -- key or scalar -- holds a real NUL.
+
+    Iterative because the depth is the caller's: the value is bounded only by
+    what `json.loads` accepted, which is deeper than a Python recursion over
+    it could follow.
+    """
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            if "\x00" in item:
+                return True
+        elif isinstance(item, dict):
+            pending.extend(item.keys())
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+    return False
+
+
+def reject_unstorable_json(value, field_name: str) -> str:
+    """Refuse what `json.loads` accepts and the `jsonb` column cannot store.
+
+    Returns the encoded form, so a caller can take its byte length without
+    encoding twice.
+
+    All three would otherwise reach `job.save()` and fail there -- a 500,
+    after the request has taken a concurrency slot and staged its input.
+
+    Infinity and the surrogates are checked on the ENCODED form: both are
+    properties of encoding the document as a whole, and the documents this
+    guards are passed through unwalked, so no per-key check can see inside
+    them. NUL is checked on the DECODED value instead -- `json.dumps` escapes
+    a real NUL and a literal backslash alike, so the encoded text cannot tell
+    a stored NUL from the six characters a caller wrote, and the substring
+    check this replaced refused a string carrying no NUL at all.
+
+    Only the multipart path is exposed, which is what makes this a real
+    hazard rather than a theoretical one: DRF's own `json` wrapper sets
+    `parse_constant` to refuse the `Infinity`/`NaN` *literals* and disallows
+    them on the way out, so the plain-dict branch (`json.dumps`) already
+    refuses them. `1e400` is not a literal, though -- it is a number token
+    that overflows to `inf` inside `json.loads`, so it slips through on the
+    `is_json_string` branch, which is the branch a file upload takes.
+    """
+    try:
+        # `allow_nan=False` rejects Infinity and NaN. JSON has no literal for
+        # either, but `json.loads` produces them from overflow, and the
+        # default `allow_nan` would then re-emit the non-standard `Infinity`.
+        encoded = json.dumps(value, allow_nan=False)
+    except ValueError as e:
+        raise serializers.ValidationError(
+            f"{field_name} must not contain Infinity or NaN"
+        ) from e
+    # A lone surrogate survives `json.loads`, and the default `ensure_ascii`
+    # re-escapes it, so it survives the dump above too -- it fails only when
+    # the value itself is encoded on the way to the column. Re-dumping
+    # without the escaping is what surfaces it.
+    try:
+        json.dumps(value, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError as e:
+        raise serializers.ValidationError(
+            f"{field_name} must not contain unpaired surrogates"
+        ) from e
+    if _contains_nul(value):
+        raise serializers.ValidationError(f"{field_name} must not contain NUL")
+    return encoded
 
 
 class KVOptionsSerializer(serializers.Serializer):
@@ -687,13 +806,16 @@ class SubmitSerializer(serializers.Serializer):
         default=list,
         max_length=20,
     )
-    custom_data = serializers.JSONField(required=False, default=None, allow_null=True)
+    custom_data = DepthGuardedJSONField(required=False, default=None, allow_null=True)
     # Mirrors the documented `hitl_queue_name` on API deployments, same name and
     # same type, so a caller who knows that feature knows this one. Naming a
     # queue is the whole opt-in: absent means no review push.
     hitl_queue_name = serializers.CharField(
         required=False, allow_blank=False, default="", max_length=50
     )
+    # Decides WHETHER a completed job is pushed. Absent means push every
+    # completed job, which is the behaviour `hitl_queue_name` shipped with.
+    hitl_rules = DepthGuardedJSONField(required=False, default=None, allow_null=True)
     webhook_url = serializers.URLField(
         required=False, allow_blank=True, default="", max_length=1024
     )
@@ -712,6 +834,11 @@ class SubmitSerializer(serializers.Serializer):
         is a dotted-path lookup, so a non-object has no addressable key and
         every placeholder referencing it would fail at submit anyway -- a
         clear 400 on the container beats a confusing one on each key.
+
+        `reject_unstorable_json` covers the three values that reach the
+        `jsonb` column and fail there. This field has a second reason to want
+        it: the value is substituted into prompt text, so an unpaired
+        surrogate would also break the request to the model.
         """
         if value is None:
             return value
@@ -720,7 +847,7 @@ class SubmitSerializer(serializers.Serializer):
                 "custom_data must be a JSON object (not an array or a scalar): "
                 "`{{custom_data.<key>}}` addresses it by key"
             )
-        size = len(json.dumps(value).encode("utf-8"))
+        size = len(reject_unstorable_json(value, "custom_data").encode("utf-8"))
         if size > settings.AGENT_KV_MAX_CUSTOM_DATA_BYTES:
             raise serializers.ValidationError(
                 f"custom_data is {size} bytes, over the "
@@ -748,6 +875,43 @@ class SubmitSerializer(serializers.Serializer):
                 "underscores, and must be 1-50 characters"
             )
         return value
+
+    def validate_hitl_rules(self, value):
+        """Shape-check the rules here, so a bad one is a 400 on this request.
+
+        The vocabulary lives in `hitl_rules.py` and is shared with the review
+        app's translation, so a metric accepted here is one that side can
+        evaluate. Refused when the feature is off, for the same reason
+        `hitl_queue_name` is: accepted-and-ignored is the failure mode this
+        API already decided against.
+        """
+        if value is None:
+            return value
+        if not settings.AGENT_KV_HITL_ENABLED:
+            raise serializers.ValidationError(
+                "human review is not available on this deployment"
+            )
+        # The flag says the feature is wanted; it does not say the evaluator
+        # is present. Those two halves merge independently, so refuse rather
+        # than accept rules this build cannot apply -- the finalize gate
+        # fails open, so accepting them would push every job instead.
+        # Imported here, like every other reach into the review app.
+        from agent_kv.hitl import rules_gate_available
+
+        if not rules_gate_available():
+            raise serializers.ValidationError(
+                "human review rules are not available on this deployment"
+            )
+        size = len(reject_unstorable_json(value, "hitl_rules").encode("utf-8"))
+        if size > settings.AGENT_KV_MAX_HITL_RULES_BYTES:
+            raise serializers.ValidationError(
+                f"hitl_rules is {size} bytes, over the "
+                f"{settings.AGENT_KV_MAX_HITL_RULES_BYTES}-byte limit"
+            )
+        try:
+            return validate_hitl_rules(value)
+        except RuleError as e:
+            raise serializers.ValidationError(str(e)) from e
 
     def validate_webhook_url(self, value):
         """Refuse at submit what the sink will refuse at delivery.
@@ -872,6 +1036,38 @@ class SubmitSerializer(serializers.Serializer):
         return validated
 
     def validate(self, data):
+        # Both rule checks below stay MERGED into this method rather than
+        # being added as a second `validate`: Python keeps only the last
+        # definition in a class, so a second one silently replaces the first.
+        # `ruff` F811 catches that in either direction and is the guard; a
+        # test cannot be, since whichever check loses simply disappears.
+        rules = data.get("hitl_rules")
+        # Rules with no queue have nowhere to send what they select. Neither
+        # value is wrong on its own, so it is a cross-field check.
+        if rules and not data.get("hitl_queue_name"):
+            raise serializers.ValidationError(
+                {
+                    "hitl_rules": (
+                        "hitl_rules needs hitl_queue_name: the rules choose "
+                        "which jobs are pushed, and the queue is where they "
+                        "are pushed to"
+                    )
+                }
+            )
+        # Refused rather than silently ignored, the same answer
+        # `enable_word_confidence` already gets for being kv-only.
+        if rules and _never_selects_on_table(rules):
+            named = {e.get("name") for e in data.get("extractors") or []}
+            if TABLE_EXTRACTOR_NAME in named and V1_EXTRACTOR_NAME not in named:
+                raise serializers.ValidationError(
+                    {
+                        "hitl_rules": (
+                            f"conditions are not supported on "
+                            f"'{TABLE_EXTRACTOR_NAME}': it returns no per-key "
+                            f"entries, so every condition would find nothing"
+                        )
+                    }
+                )
         start, end = data.get("page_start", 1), data.get("page_end")
         if end is not None and end < start:
             raise serializers.ValidationError(
