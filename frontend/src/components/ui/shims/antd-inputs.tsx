@@ -50,12 +50,12 @@ import { cn } from "@/lib/utils";
  *   - antd `Select` takes `options=[{label,value}]` data; Radix wants composed
  *     children. `Select.Option` children (6 files) are supported too.
  *   - `onPressEnter` (1 site here, 7 in the cloud plugin tree) is Enter-to-
- *     submit, on Input, TextArea, Password and Search. docs/shim-convention.md's
- *     exit story forbids growing antd-only props; taken anyway because those
- *     call-sites already passed it and it was dropped with only a React dev
- *     warning to show for it. `InputNumber` is deliberately NOT included: no
- *     call-site passes it there, so adding it would be new surface rather than
- *     a restored one.
+ *     submit. docs/shim-convention.md's exit story forbids growing antd-only
+ *     props; taken anyway because every one of those sites was dropping it with
+ *     only a React dev warning to show for it. They are all Input and TextArea;
+ *     Password and Search carry it for consistency across the Input family
+ *     rather than for a call-site, and `InputNumber`, a separate control, is
+ *     deliberately left out.
  */
 
 /* ------------------------------------------------------------------ Input */
