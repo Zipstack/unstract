@@ -277,7 +277,7 @@ check_internal_service_api_keys() {
   if [ -e "$backend_env" ] && [ -e "$workers_env" ] &&
     { [ "$backend_key" != "$workers_key" ] || [ -z "$backend_key" ]; }; then
     # Kept for the EXIT trap to repeat as the last thing printed.
-    internal_service_api_key_warning="$red_text""WARNING: INTERNAL_SERVICE_API_KEY must be set to the same value in backend/.env and workers/.env, but it differs or is empty, so some or all worker calls to the backend will fail. Set it in both, $rerun_hint.""$default_text"
+    internal_service_api_key_warning="$red_text""WARNING: INTERNAL_SERVICE_API_KEY must be set to the same value in backend/.env and workers/.env, but it differs or is empty, so some or all worker calls to the backend will fail. Set the same new random value in both, $rerun_hint.""$default_text"
     echo -e "$internal_service_api_key_warning" >&2
   elif [ "$backend_key" == "dev-internal-key-123" ] || [ "$workers_key" == "dev-internal-key-123" ]; then
     internal_service_api_key_warning="$yellow_text""WARNING: INTERNAL_SERVICE_API_KEY is the public sample value. Set the same new random value in backend/.env and workers/.env, $rerun_hint.""$default_text"
@@ -286,9 +286,12 @@ check_internal_service_api_keys() {
 }
 
 repeat_internal_service_api_key_warning() {
-  # EXIT trap: on a successful run, repeat the warning after all other output.
-  # On a failure it is not repeated, so it cannot read as the failure's cause.
-  if [ "$1" -eq 0 ] && [ -n "$internal_service_api_key_warning" ]; then
+  # EXIT trap: repeat the warning after all other output when the script exits
+  # with status 0, or once the services are up (a later step such as release
+  # notes may still exit non-zero). After an earlier failure it is not
+  # repeated, so it cannot read as that failure's cause.
+  if { [ "$1" -eq 0 ] || [ "$services_started" = true ]; } &&
+    [ -n "$internal_service_api_key_warning" ]; then
     echo -e "\n$internal_service_api_key_warning" >&2
   fi
 }
@@ -413,6 +416,7 @@ run_services() {
 
   echo -e "$blue_text""Starting docker containers in detached mode""$default_text"
   VERSION=$opt_version $docker_compose_cmd up -d
+  services_started=true
 
   if [ "$opt_update" = true ]; then
     echo ""
@@ -462,6 +466,7 @@ opt_version="latest"
 script_dir=$(dirname "$(readlink -f "$BASH_SOURCE")")
 first_setup=false
 internal_service_api_key_warning=""
+services_started=false
 trap 'repeat_internal_service_api_key_warning $?' EXIT
 # Extract service names from docker compose file
 services=($(VERSION=$opt_version $docker_compose_cmd -f "$script_dir/docker/docker-compose.build.yaml" config --services))

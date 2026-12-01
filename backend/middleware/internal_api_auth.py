@@ -141,8 +141,9 @@ class InternalAPIAuthMiddleware(MiddlewareMixin):
                 "provided_key_prefix": api_key[:8] + "..."
                 if len(api_key) > 8
                 else api_key,
-                # Pre-existing; kept as-is under UN-4700 by request (PR #2550
-                # review finding 30 records the open decision to remove it).
+                # Logs the first 8 characters of the real key. Pre-existing and
+                # kept as-is under UN-4700 by request; removal is an open decision:
+                # https://github.com/Zipstack/unstract/pull/2550#discussion_r4753156991
                 "expected_key_prefix": internal_api_key[:8] + "..."
                 if len(internal_api_key) > 8
                 else internal_api_key,
