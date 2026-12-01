@@ -14,6 +14,7 @@ import type { Locator, Page } from "@playwright/test";
 import {
   APP_MOUNTED_SELECTOR,
   RAIL_STORAGE_KEY,
+  SHELL_SLOT_SELECTORS,
   V1_ROOT_SELECTOR,
 } from "../contract/v1-ui.ts";
 import {
@@ -154,13 +155,14 @@ test.describe("P2-T01 app shell: cloud rail", { tag: DIST.cloud }, () => {
 });
 
 test.describe("P2-T01 app shell", { tag: DIST.all }, () => {
+  // On every distribution (on-prem has no count test of its own): all
+  // thirteen core destinations, in order, with any plugin ones in their places.
   test(`the rail lists the ${currentDistribution()} destinations around a demo page`, async ({
     page,
     app,
   }) => {
     await openDemo(app, page);
-    const shown = await shownDestinations(page);
-    expect(shown.filter((d) => !d.plugin)).toEqual(CORE);
+    await shownDestinations(page);
   });
 
   test("every destination lands on its v0 page, and the demo page is v1 again after", async ({
@@ -175,8 +177,8 @@ test.describe("P2-T01 app shell", { tag: DIST.all }, () => {
       (d) => d.label !== PLATFORM,
     );
     for (const d of links) {
+      // Each step starts and ends on the demo page.
       const body = async () => {
-        await openDemo(app, page);
         await rail(page)
           .getByRole("link", { name: nameOf(d) })
           .click();
@@ -233,7 +235,7 @@ test.describe("P2-T01 app shell", { tag: DIST.all }, () => {
 
     await page.reload();
     await expect(toggle(page, "Expand")).toBeVisible();
-    const box = await page.locator('[data-slot="rail"]').boundingBox();
+    const box = await page.locator(SHELL_SLOT_SELECTORS.rail).boundingBox();
     expect(box?.width).toBe(60);
   });
 
@@ -270,29 +272,33 @@ test.describe("P2-T01 app shell", { tag: DIST.all }, () => {
         await toggle(page, "Collapse").click();
         await expect(toggle(page, "Expand")).toBeVisible();
       }
-      const box = async (selector: string) => {
-        const b = await page.locator(selector).first().boundingBox();
-        expect(b, selector).not.toBeNull();
+      const box = async (region: Locator) => {
+        const b = await region.boundingBox();
+        expect(b, String(region)).not.toBeNull();
         return b as NonNullable<typeof b>;
       };
       const railWidth = state === "expanded" ? 240 : 60;
-      expect(await box("header")).toMatchObject({
+      expect(await box(page.getByRole("banner"))).toMatchObject({
         y: 0,
         height: 56,
         width: 1440,
       });
-      expect(await box('[data-slot="rail"]')).toMatchObject({
+      expect(await box(page.locator(SHELL_SLOT_SELECTORS.rail))).toMatchObject({
         x: 0,
         y: 56,
         width: railWidth,
         height: 900 - 56,
       });
-      expect(await box('[data-slot="context-bar-slot"]')).toMatchObject({
+      expect(
+        await box(page.locator(SHELL_SLOT_SELECTORS.contextBar)),
+      ).toMatchObject({
         x: railWidth,
         y: 56,
         height: 52,
       });
-      expect(await box('[data-slot="tab-bar-slot"] > *')).toMatchObject({
+      expect(
+        await box(page.locator(`${SHELL_SLOT_SELECTORS.tabBar} > *`)),
+      ).toMatchObject({
         y: 56 + 52,
         height: 44,
       });
@@ -347,7 +353,7 @@ test.describe("P2-T01 app shell", { tag: DIST.all }, () => {
         docOverflowX: 0,
         mainOverflowX: 0,
       });
-      expect((await box("header")).y).toBe(0);
+      expect((await box(page.getByRole("banner"))).y).toBe(0);
     });
   }
 

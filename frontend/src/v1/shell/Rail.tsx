@@ -89,6 +89,7 @@ export function Rail({
   return (
     <div
       data-slot="rail"
+      // Deliberate: the 1px right rule sits inside the 240/60 width, so expanded items measure 215 wide where the frames show 216.
       className={cn(
         "ui:flex ui:h-full ui:shrink-0 ui:flex-col ui:border-r ui:border-sidebar-border ui:bg-sidebar",
         expanded ? "ui:w-60" : "ui:w-15",
