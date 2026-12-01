@@ -1,16 +1,13 @@
 import logging
 from typing import Any
 
-from django.conf import settings
-from django.urls import reverse
 from rest_framework.request import Request
 from rest_framework.response import Response
 from utils.request.constants import RequestConstants
 from workflow_manager.workflow_v2.constants import WorkflowExecutionKey, WorkflowKey
 from workflow_manager.workflow_v2.views import WorkflowViewSet
 
-from backend.constants import RequestHeader
-from pipeline_v2.constants import PipelineKey, PipelineURL
+from pipeline_v2.constants import PipelineKey
 from pipeline_v2.models import Pipeline
 from pipeline_v2.pipeline_processor import PipelineProcessor
 
@@ -48,15 +45,8 @@ class PipelineManager:
     ) -> dict[str, Any] | None:
         """Gets the required data to be passed while executing a pipeline Any
         changes to pipeline execution needs to be propagated here.
+
+        Only ``data`` is consumed: the scheduler queues a Celery task from it
+        rather than calling back into the backend over HTTP.
         """
-        callback_url = settings.DJANGO_APP_BACKEND_URL + reverse(
-            PipelineURL.EXECUTE_NAMESPACE
-        )
-        job_headers = {RequestHeader.X_API_KEY: settings.INTERNAL_SERVICE_API_KEY}
-        job_kwargs = {
-            RequestConstants.VERB: "POST",
-            RequestConstants.URL: callback_url,
-            RequestConstants.HEADERS: job_headers,
-            RequestConstants.DATA: {PipelineKey.PIPELINE_ID: pipeline_id},
-        }
-        return job_kwargs
+        return {RequestConstants.DATA: {PipelineKey.PIPELINE_ID: pipeline_id}}

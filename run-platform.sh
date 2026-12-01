@@ -206,10 +206,30 @@ copy_or_merge_envs() {
   fi
 }
 
+resolve_internal_service_api_key() {
+  # backend and workers must share one INTERNAL_SERVICE_API_KEY. If either
+  # .env already exists, reuse its key so a newly created .env matches it;
+  # otherwise generate a fresh per-install key.
+  local existing_env existing_key
+  for existing_env in "$script_dir/backend/.env" "$script_dir/workers/.env"; do
+    if [ -e "$existing_env" ]; then
+      existing_key=$(sed -n 's/^INTERNAL_SERVICE_API_KEY=//p' "$existing_env" | tail -n 1 | tr -d "\"'\r")
+      if [ -n "$existing_key" ]; then
+        echo "$existing_key"
+        return
+      fi
+    fi
+  done
+  python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+}
+
 setup_env() {
   # Generate Fernet Key. Refer https://pypi.org/project/cryptography/. for both backend and platform-service.
   ENCRYPTION_KEY=$(python3 -c "import secrets, base64; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())")
   DEFAULT_AUTH_KEY="unstract"
+  INTERNAL_SERVICE_API_KEY=$(resolve_internal_service_api_key)
+  # Escape sed replacement metacharacters: a reused key may contain any of them.
+  internal_service_api_key_sed=$(printf '%s' "$INTERNAL_SERVICE_API_KEY" | sed -e 's/[\\&|]/\\&/g')
 
   for service in "${services[@]}"; do
     for ignore_service in "${ignore_services[@]}"; do
@@ -233,6 +253,15 @@ setup_env() {
           sed -i '' "s/ENCRYPTION_KEY.*/ENCRYPTION_KEY=\"$ENCRYPTION_KEY\"/" "$env_path"
         else
           sed -i "s/ENCRYPTION_KEY.*/ENCRYPTION_KEY=\"$ENCRYPTION_KEY\"/" "$env_path"
+        fi
+      fi
+      # Add the shared internal service key for backend and workers.
+      if [[ "$service" == "backend" || "$service" == "workers" ]]; then
+        echo -e "$blue_text""Adding internal service API key to $service""$default_text"
+        if [[ "$OSTYPE" == "darwin"* ]]; then
+          sed -i '' "s|^INTERNAL_SERVICE_API_KEY=.*|INTERNAL_SERVICE_API_KEY=\"$internal_service_api_key_sed\"|" "$env_path"
+        else
+          sed -i "s|^INTERNAL_SERVICE_API_KEY=.*|INTERNAL_SERVICE_API_KEY=\"$internal_service_api_key_sed\"|" "$env_path"
         fi
       fi
       # Add default auth and system admin credentials for backend.
