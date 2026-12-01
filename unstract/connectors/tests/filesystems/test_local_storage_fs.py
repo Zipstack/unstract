@@ -9,8 +9,9 @@ still fails here.
 import os
 import tempfile
 import unittest
+from pathlib import Path
 
-from unstract.connectors.exceptions import ConnectorError
+from unstract.connectors.exceptions import ConnectorError, PathOutsideRootError
 from unstract.connectors.filesystems.local_storage.local_storage import (
     LocalStorageFS,
     RootedLocalFileSystem,
@@ -50,7 +51,7 @@ class TestRootedLocalFileSystem(unittest.TestCase):
                 self.fs.open(path, "rb")
 
     def test_dot_dot_escape_is_refused(self) -> None:
-        with self.assertRaises((PermissionError, ValueError)):
+        with self.assertRaises(PathOutsideRootError):
             self.fs.open("docs/../../outside/secret.txt", "rb")
 
     def test_symlink_out_of_root_is_refused(self) -> None:
@@ -73,9 +74,23 @@ class TestRootedLocalFileSystem(unittest.TestCase):
     def test_credentials_check_uses_the_root(self) -> None:
         self.assertTrue(LocalStorageFS({"path": self.root}).test_credentials())
 
-    def test_empty_root_is_refused(self) -> None:
-        with self.assertRaises(ConnectorError):
-            RootedLocalFileSystem("")
+    def test_empty_or_filesystem_root_is_refused(self) -> None:
+        for root in ("", "/"):
+            with self.subTest(root=root), self.assertRaises(ConnectorError):
+                RootedLocalFileSystem(root)
+
+    def test_relative_setting_is_exposed_as_absolute_root(self) -> None:
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        os.chdir(os.path.dirname(self.root))
+        connector = LocalStorageFS({"path": "root"})
+        self.assertEqual(connector.path, self.root)
+        self.assertEqual(
+            connector.get_fsspec_fs().ls(connector.path, detail=False), ["docs"]
+        )
+
+    def test_path_like_arguments_are_accepted(self) -> None:
+        self.assertTrue(self.fs.exists(Path(self.root, "docs", "a.txt")))
 
 
 if __name__ == "__main__":

@@ -312,19 +312,22 @@ class FileManagerHelper:
         base_path = FileManagerHelper._get_base_path(file_system, path)
         base_file_name, _ = os.path.splitext(file_name)
         pattern = f"{base_file_name}.*"
-        for directory in directories:
-            _confine_path(file_system, fs, str(Path(base_path) / directory / pattern))
+        for glob_path in FileManagerHelper._glob_paths(base_path, directories, pattern):
+            _confine_path(file_system, fs, glob_path)
         file_paths = FileManagerHelper._find_files(fs, base_path, directories, pattern)
         for file_path in file_paths:
             FileManagerHelper._delete_file(fs, file_path)
         return True
 
     @staticmethod
+    def _glob_paths(base_path: str, directories: list[str], pattern: str) -> list[str]:
+        return [f"{Path(base_path) / directory}/{pattern}" for directory in directories]
+
+    @staticmethod
     def _find_files(fs, base_path: str, directories: list[str], pattern: str):
         file_paths = []
-        for directory in directories:
-            directory_path = str(Path(base_path) / directory)
-            for file in fs.glob(f"{directory_path}/{pattern}"):
+        for glob_path in FileManagerHelper._glob_paths(base_path, directories, pattern):
+            for file in fs.glob(glob_path):
                 file_paths.append(file)
         return file_paths
 

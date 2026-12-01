@@ -34,16 +34,23 @@ class RootedLocalFileSystem(DirFileSystem):
     def __init__(self, root: str) -> None:
         if not root:
             raise ConnectorError("A root path is required for local storage.")
-        self._given_root = os.path.normpath(os.path.abspath(root))
-        self._real_root = os.path.realpath(self._given_root)
+        self.root = os.path.normpath(os.path.abspath(root))
+        self._real_root = os.path.realpath(self.root)
+        if self._real_root == os.sep:
+            raise ConnectorError("Local storage cannot be rooted at the filesystem root.")
         super().__init__(path=self._real_root, fs=LocalFileSystem())
 
     def _join(self, path):  # type: ignore[no-untyped-def]
+        if isinstance(path, os.PathLike):
+            path = os.fspath(path)
         if not isinstance(path, str):
             return super()._join(path)
         if os.path.isabs(path):
             path = self._relative_to_root(path)
-        joined = super()._join(path)
+        try:
+            joined = super()._join(path)
+        except ValueError as error:  # fsspec's own `..` escape check
+            raise PathOutsideRootError(str(error)) from error
         if not _is_within(self._real_root, os.path.realpath(joined)):
             raise PathOutsideRootError(
                 f"Path {path!r} is outside the local storage root."
@@ -52,7 +59,7 @@ class RootedLocalFileSystem(DirFileSystem):
 
     def _relative_to_root(self, path: str) -> str:
         normalized = os.path.normpath(path)
-        for root in (self._real_root, self._given_root):
+        for root in (self._real_root, self.root):
             if _is_within(root, normalized):
                 relative = os.path.relpath(normalized, root)
                 return "" if relative == "." else relative
@@ -62,8 +69,10 @@ class RootedLocalFileSystem(DirFileSystem):
 class LocalStorageFS(UnstractFileSystem):
     def __init__(self, settings: dict | None = None):  # type:ignore
         super().__init__("LocalStorage")
-        self.path = settings["path"]  # type:ignore
-        self.local = RootedLocalFileSystem(self.path)
+        self.local = RootedLocalFileSystem(settings["path"])  # type:ignore
+        # Absolute, so File Management's root default and confinement check
+        # compare like with like even when the setting was relative.
+        self.path = self.local.root
 
     @staticmethod
     def get_id() -> str:

@@ -195,3 +195,15 @@ class PathConfinementTest(unittest.TestCase):
         }
         with self.assertRaises(InvalidFileType):
             FileManagerHelper.download_file(file_system, "/My Drive")
+
+    def test_delete_related_with_dot_dot_is_refused(self) -> None:
+        # MinIO: no connector-side `..` check, so only the helper can stop it.
+        minio_fs = MinioFS({"bucket": "team-a-data", "key": "k", "secret": "s"})
+        with (
+            patch.object(minio_fs.s3, "glob") as mock_glob,
+            self.assertRaises(InvalidFilePath),
+        ):
+            FileManagerHelper.delete_related_files(
+                minio_fs, "/", "../other/report.pdf", ["extract"]
+            )
+        mock_glob.assert_not_called()
