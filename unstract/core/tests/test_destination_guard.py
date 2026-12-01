@@ -62,7 +62,15 @@ def stub_dns(monkeypatch):
     monkeypatch.setattr("unstract.core.network.ssrf.socket.getaddrinfo", fake_getaddrinfo)
     destination._dns_cache.clear()
     destination._dns_inflight.clear()
-    return calls
+    destination._dns_inflight_by_tenant.clear()
+    yield calls
+    # Slow-DNS tests leave lookup threads running; let them finish before the
+    # next test so they cannot write into its cache.
+    for pending in list(destination._dns_inflight.values()):
+        pending.done.wait(2)
+    destination._dns_cache.clear()
+    destination._dns_inflight.clear()
+    destination._dns_inflight_by_tenant.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -131,9 +139,9 @@ def test_url_refused(url, reason):
     [
         "db.example.com",
         "db.example.com:5432",
-        "tcp:db.example.com,1433",
-        "db.example.com\\SQLEXPRESS",
         "93.184.216.35",
+        # Not MSSQL: "admin" is a host name here, 3306 its port.
+        "admin:3306",
     ],
 )
 def test_host_allowed(host):
@@ -146,8 +154,6 @@ def test_host_allowed(host):
         "internal.corp",
         "10.0.0.5:5432",
         "[::1]:5432",
-        "tcp:internal.corp,1433",
-        "internal.corp\\SQLEXPRESS",
         "localhost",
         # A URL pasted into a host field is judged by its host.
         "postgres://internal.corp:5432",
@@ -459,7 +465,7 @@ def test_concurrent_lookups_for_one_host_share_one_query(monkeypatch):
     calls = _slow_dns(monkeypatch, delay=0.2)
     monkeypatch.setattr(destination, "DNS_TIMEOUT_SECONDS", 1.0)
     threads = [
-        threading.Thread(target=destination._lookup, args=("shared.example",))
+        threading.Thread(target=destination._lookup, args=("shared.example", 1.0, "t"))
         for _ in range(5)
     ]
     for t in threads:
@@ -473,15 +479,107 @@ def test_lookups_past_the_in_flight_cap_are_refused(monkeypatch):
     _slow_dns(monkeypatch)
     monkeypatch.setattr(destination, "_DNS_MAX_INFLIGHT", 2)
     for name in ("a.example", "b.example"):
-        destination._lookup(name)  # both time out and stay in flight
+        destination._lookup(name, 0.05, "")  # both time out and stay in flight
     assert reasons({"url": "http://api.example.com"}, {"url": K.URL}) == [
         ("url", REFUSED_DNS_TIMEOUT)
     ]
 
 
+def test_one_tenant_filling_its_dns_slots_does_not_block_another(monkeypatch, stub_dns):
+    _slow_dns(monkeypatch)
+    monkeypatch.setattr(destination, "_DNS_MAX_INFLIGHT_PER_TENANT", 2)
+    for name in ("a.example", "b.example"):
+        destination._lookup(name, 0.05, "noisy-org")
+    # The noisy tenant is turned away without a lookup...
+    noisy = find_refusals({"url": "http://c.example"}, {"url": K.URL}, tenant="noisy-org")
+    assert [r.reason for r in noisy] == [REFUSED_DNS_TIMEOUT]
+    assert "c.example" not in destination._dns_inflight
+    # ...while another tenant still gets a lookup of its own.
+    find_refusals({"url": "http://d.example"}, {"url": K.URL}, tenant="other-org")
+    assert "d.example" in destination._dns_inflight
+
+
+def test_one_check_waits_on_dns_for_a_bounded_total(monkeypatch):
+    _slow_dns(monkeypatch)
+    monkeypatch.setattr(destination, "DNS_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr(destination, "DNS_CHECK_BUDGET_SECONDS", 0.15)
+    hosts = ",".join(f"h{i}.example:5432" for i in range(20))
+    started = time.monotonic()
+    refusals = find_refusals(
+        {"connection_url": f"postgres://u@{hosts}/db"}, {"connection_url": K.PG_DSN}
+    )
+    assert [r.reason for r in refusals] == [REFUSED_DNS_TIMEOUT]
+    assert time.monotonic() - started < 1.0  # not 20 x 0.1s
+
+
+# --------------------------------------------------------------------------- #
+# Round-three confusions
+# --------------------------------------------------------------------------- #
+
+
+def test_pg_keyvalue_backslash_escapes_like_libpq():
+    # libpq reads one host (10.0.0.5) and password "a host=db.example.com".
+    dsn = "host=10.0.0.5 password=a\\ host=db.example.com dbname=x"
+    assert reasons({"connection_url": dsn}, {"connection_url": K.PG_DSN}) == [
+        ("connection_url", REFUSED_NON_PUBLIC)
+    ]
+
+
+@pytest.mark.parametrize("dsn", ["host=db.example.com password='open", "=x", "host"])
+def test_pg_keyvalue_syntax_errors_are_refused(dsn):
+    assert reasons({"connection_url": dsn}, {"connection_url": K.PG_DSN}) == [
+        ("connection_url", REFUSED_UNPARSEABLE)
+    ]
+
+
+def test_a_nul_in_a_host_is_refused_not_raised(monkeypatch):
+    monkeypatch.setenv(MODE_ENV, "enforce")
+    with pytest.raises(DestinationRefusedError):
+        guard_destinations({"host": "db\x00.example.com"}, {"host": K.HOST}, subject="s")
+
+
+def test_oracle_local_transports_are_refused():
+    dsn = (
+        "(DESCRIPTION=(ADDRESS_LIST=(ADDRESS=(PROTOCOL=IPC)(KEY=EXTPROC1))"
+        "(ADDRESS=(PROTOCOL=TCP)(HOST=db.example.com)(PORT=1521)))"
+        "(CONNECT_DATA=(SID=x)))"
+    )
+    assert reasons({"dsn": dsn}, {"dsn": K.ORACLE_DSN}) == [
+        ("dsn", REFUSED_UNSUPPORTED_TRANSPORT)
+    ]
+
+
+@pytest.mark.parametrize("url", ["mongodb+srv://cluster.example.com/db", "X+SRV://h/x"])
+def test_dns_discovery_schemes_are_refused(url):
+    assert reasons({"uri": url}, {"uri": K.URL}) == [
+        ("uri", REFUSED_UNSUPPORTED_TRANSPORT)
+    ]
+
+
+def test_platform_url_without_a_scheme_is_trusted_with_its_port(monkeypatch):
+    monkeypatch.setenv(
+        "PUBLIC_VECTOR_DB_CONFIG",
+        json.dumps({"adapter_metadata": {"url": "platform-db.internal:6333"}}),
+    )
+    assert reasons({"url": "platform-db.internal:6333"}, {"url": K.URL}) == []
+    assert reasons({"url": "platform-db.internal:6334"}, {"url": K.URL}) == [
+        ("url", REFUSED_NON_PUBLIC)
+    ]
+
+
+def test_platform_config_non_destination_fields_are_not_trusted(monkeypatch):
+    monkeypatch.setenv(
+        "PUBLIC_LLM_CONFIG",
+        json.dumps({"adapter_metadata": {"model": "internal.corp:443"}}),
+    )
+    assert reasons({"url": "https://internal.corp"}, {"url": K.URL}) == [
+        ("url", REFUSED_NON_PUBLIC)
+    ]
+
+
 def test_fork_resets_dns_state():
     destination._dns_cache["x"] = (time.monotonic() + 60, frozenset({"1.1.1.1"}))
-    destination._dns_inflight["y"] = destination._Pending()
+    destination._dns_inflight["y"] = destination._Pending("")
     destination._reset_after_fork()
     assert destination._dns_cache == {} and destination._dns_inflight == {}
 
@@ -598,8 +696,24 @@ def test_pg_question_mark_does_not_end_the_user_part():
         ("db.example.com;10.0.0.5", REFUSED_UNPARSEABLE),
     ],
 )
-def test_host_forms_the_guard_cannot_vouch_for(server, reason):
-    assert reasons({"server": server}, {"server": K.HOST}) == [("server", reason)]
+def test_mssql_forms_the_guard_cannot_vouch_for(server, reason):
+    assert reasons({"server": server}, {"server": K.MSSQL_SERVER}) == [("server", reason)]
+
+
+@pytest.mark.parametrize(
+    "server", ["tcp:db.example.com,1433", "db.example.com\\SQLEXPRESS", "db.example.com"]
+)
+def test_mssql_server_allowed(server):
+    assert reasons({"server": server}, {"server": K.MSSQL_SERVER}) == []
+
+
+@pytest.mark.parametrize(
+    "server", ["tcp:internal.corp,1433", "internal.corp\\SQLEXPRESS", "10.0.0.5,1433"]
+)
+def test_mssql_server_refused(server):
+    assert reasons({"server": server}, {"server": K.MSSQL_SERVER}) == [
+        ("server", REFUSED_NON_PUBLIC)
+    ]
 
 
 # --------------------------------------------------------------------------- #
