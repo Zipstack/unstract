@@ -136,7 +136,8 @@ class InternalAPIAuthMiddleware(MiddlewareMixin):
             key_comparison = {
                 "provided_key_length": len(api_key),
                 "expected_key_length": len(internal_api_key),
-                "keys_match": api_key == internal_api_key,
+                # Always False here; never re-compare the secret outside compare_digest.
+                "keys_match": False,
                 "provided_key_prefix": api_key[:8] + "..."
                 if len(api_key) > 8
                 else api_key,

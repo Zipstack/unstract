@@ -206,14 +206,35 @@ copy_or_merge_envs() {
   fi
 }
 
+# Reads the last INTERNAL_SERVICE_API_KEY assignment from an env file the way
+# docker compose does: optional `export`, spaces around `=`, surrounding quotes,
+# and a ` #` comment after an unquoted value. Prints nothing when it is absent.
+read_env_internal_service_api_key_py='import re, sys
+quotes = (chr(34), chr(39))
+key = ""
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    m = re.match(r"\s*(?:export\s+)?INTERNAL_SERVICE_API_KEY\s*=\s*(.*?)\s*$", line)
+    if not m:
+        continue
+    value = m.group(1)
+    if value[:1] in quotes and value[0] in value[1:]:
+        value = value[1:value.index(value[0], 1)]
+    else:
+        value = re.split(r"\s+#", value, maxsplit=1)[0].strip()
+    key = value
+print(key)'
+
 resolve_internal_service_api_key() {
   # backend and workers must share one INTERNAL_SERVICE_API_KEY. If either
   # .env already exists, reuse its key so a newly created .env matches it;
   # otherwise generate a fresh per-install key.
+  # No automated test covers this (there is no shell suite for this script);
+  # changes were checked by running setup_env in a sandbox on bash 3.2 and 5
+  # with BSD and GNU sed, for fresh, partial and existing installs (PR #2550).
   local existing_env existing_key
   for existing_env in "$script_dir/backend/.env" "$script_dir/workers/.env"; do
     if [ -e "$existing_env" ]; then
-      existing_key=$(sed -n 's/^INTERNAL_SERVICE_API_KEY=//p' "$existing_env" | tail -n 1 | tr -d "\"'\r")
+      existing_key=$(python3 -c "$read_env_internal_service_api_key_py" "$existing_env")
       if [ -n "$existing_key" ]; then
         echo "$existing_key"
         return
@@ -228,6 +249,9 @@ setup_env() {
   ENCRYPTION_KEY=$(python3 -c "import secrets, base64; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())")
   DEFAULT_AUTH_KEY="unstract"
   INTERNAL_SERVICE_API_KEY=$(resolve_internal_service_api_key)
+  if [ "$INTERNAL_SERVICE_API_KEY" == "dev-internal-key-123" ]; then
+    echo -e "$yellow_text""WARNING: INTERNAL_SERVICE_API_KEY is the public sample value. Set the same new random value in backend/.env and workers/.env, then restart.""$default_text" >&2
+  fi
   # Escape sed replacement metacharacters: a reused key may contain any of them.
   internal_service_api_key_sed=$(printf '%s' "$INTERNAL_SERVICE_API_KEY" | sed -e 's/[\\&|]/\\&/g')
 
