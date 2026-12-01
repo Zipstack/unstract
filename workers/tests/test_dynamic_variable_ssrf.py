@@ -83,13 +83,16 @@ def test_refuses_internal_url_without_calling_out(url):
     assert exc.value.code == 400
 
 
-def test_refusal_message_does_not_echo_the_address():
+def test_refusal_message_names_the_host_but_not_the_address_or_path():
+    # The host is what the user typed, so naming it says which variable
+    # failed; the resolved address and the path must stay out.
     with patch(_POST) as post:
         with pytest.raises(LegacyExecutorError, match="not allowed") as exc:
-            _fetch("http://internal.example.com/secret")
+            _fetch("http://internal.example.com/secret?key=s3cret")
     post.assert_not_called()
     assert "10.1.2.3" not in exc.value.message
-    assert "internal.example.com" not in exc.value.message
+    assert "internal.example.com" in exc.value.message
+    assert "secret" not in exc.value.message
 
 
 def test_unresolvable_host_is_reported_as_such_not_as_a_policy_refusal():
@@ -100,6 +103,8 @@ def test_unresolvable_host_is_reported_as_such_not_as_a_policy_refusal():
     post.assert_not_called()
     assert exc.value.code == 502
     assert "not allowed" not in exc.value.message
+    assert "typo.example.org" in exc.value.message
+    assert "administrator" in exc.value.message
 
 
 @pytest.mark.parametrize(
@@ -129,6 +134,7 @@ def test_3xx_response_is_an_error_not_substituted(status, headers):
         with pytest.raises(LegacyExecutorError, match="redirect") as exc:
             _fetch("https://api.example.com/lookup")
     assert exc.value.code == 502
+    assert "api.example.com" in exc.value.message
 
 
 def test_replace_dynamic_variable_refuses_before_posting():
@@ -147,7 +153,7 @@ def test_replace_dynamic_variable_refuses_before_posting():
 # --- operator opt-outs -----------------------------------------------------
 
 
-@pytest.mark.parametrize("value", ["true", "1", "YES", "on"])
+@pytest.mark.parametrize("value", ["true", "1", "YES", "on", " true ", "TRUE"])
 def test_allow_private_lets_internal_urls_through(monkeypatch, value):
     monkeypatch.setenv(ALLOW_PRIVATE_ENV, value)
     with patch(_POST) as post:
@@ -407,3 +413,30 @@ def test_ignored_entries_are_logged_by_position_never_by_text(monkeypatch, caplo
     assert "entry 2 is not a bare host name" in caplog.text
     assert "opt_out=active (ignored: entry 2))" in caplog.text
     assert "s3cret" not in caplog.text
+
+
+def test_refusal_log_carries_only_the_host(caplog):
+    with patch(_POST), caplog.at_level("WARNING"):
+        with pytest.raises(LegacyExecutorError, match="not allowed"):
+            _fetch("http://user:s3cret@10.0.0.5/lookup?api_key=s3cret")
+    assert "host=10.0.0.5" in caplog.text
+    assert "s3cret" not in caplog.text
+
+
+def test_redirect_log_carries_only_the_host(caplog):
+    with patch(_POST) as post, caplog.at_level("WARNING"):
+        post.return_value = _response(302, "", {"Location": "https://x/"})
+        with pytest.raises(LegacyExecutorError, match="redirect"):
+            _fetch("https://api.example.com/lookup?api_key=s3cret")
+    assert "host=api.example.com" in caplog.text
+    assert "s3cret" not in caplog.text
+
+
+def test_refusal_log_reads_allow_private_case_and_space_insensitively(
+    monkeypatch, caplog
+):
+    monkeypatch.setenv(ALLOW_PRIVATE_ENV, " TRUE ")
+    with patch(_POST), caplog.at_level("WARNING"):
+        with pytest.raises(LegacyExecutorError, match="not allowed"):
+            _fetch("ftp://10.0.0.5/")
+    assert "opt_out=active)" in caplog.text

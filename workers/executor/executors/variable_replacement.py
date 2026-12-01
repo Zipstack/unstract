@@ -150,7 +150,7 @@ def _opt_out_state() -> str:
     ``active`` means ALLOW_PRIVATE is on or at least one allowlist entry is
     usable. ``invalid`` means an ALLOW_PRIVATE value is not recognised, which
     wins over everything else, or neither opt-out is in effect although an
-    allowlist is set. An explicit false is off, not invalid. Any ignored
+    allowlist entry was ignored. An explicit false is off, not invalid. Any ignored
     allowlist entries are named by position in every state, because the
     warning about them is logged only once per value.
     """
@@ -168,11 +168,11 @@ def _opt_out_covers(url: str) -> bool:
     """Whether an operator opt-out waives the address check for ``url``.
 
     The allowlist is matched against the host urllib3 parses, which is the one
-    ``requests`` dials. Matching ``urlparse``'s host instead would let an
-    allowlisted name front for another: with a backslash before an ``@``,
-    ``urlparse`` reads the name after it while urllib3 dials the address in
-    front of it. (``requests`` also decodes a %-escape in the host, but no
-    allowlist entry can contain ``%``, so such a host never matches.)
+    ``requests`` dials. (``requests`` also decodes a %-escape in the host, but
+    no allowlist entry can contain ``%``, so such a host never matches.)
+
+    An allowlisted name is never resolved here, so it is trusted wherever its
+    DNS points: list only names no tenant can create or repoint.
     """
     if _allow_private():
         return True
@@ -348,29 +348,35 @@ class VariableReplacementHelper:
         """
         # The URL comes from a prompt, which any project member can edit, so
         # refuse internal and unresolvable destinations before dialling. The
-        # messages are fixed: they reach the user, and must not say what the
-        # address resolved to.
+        # messages reach the user, so they name only the host the user typed,
+        # never what it resolved to.
         refusal = _dynamic_url_refusal(url)
+        # The host the user typed, never the path, query or resolved address.
+        host = safe_host(url)
         if refusal is not None:
             logger.warning(
                 "Dynamic variable URL refused (host=%s, reason=%s, opt_out=%s)",
-                safe_host(url),
+                host,
                 refusal,
                 _opt_out_state(),
             )
             if is_retryable_refusal(refusal):
                 logger.warning(
-                    "If workers reach the internet only through a proxy, they "
-                    "cannot resolve public names: list the hosts in %s, or set "
-                    "%s on single-tenant installs.",
+                    "If workers reach the internet only through a proxy that "
+                    "does the dialling, they cannot resolve public names: list "
+                    "the hosts in %s (only names no tenant can create or "
+                    "repoint, since a listed name is not resolved), or set %s "
+                    "on single-tenant installs.",
                     ALLOWED_HOSTS_ENV,
                     ALLOW_PRIVATE_ENV,
                 )
-                # A resolver outage or a mistyped host, not a policy refusal.
+                # A resolver outage, a mistyped host, or a proxy-only worker:
+                # not a policy refusal, and not always the user's to fix.
                 raise LegacyExecutorError(
                     message=(
-                        "Dynamic variable URL host could not be resolved. "
-                        "Check the address and try again."
+                        f"Dynamic variable URL host {host} could not be "
+                        "resolved by the worker. Check the address; if it is "
+                        "correct, an administrator may need to allow this host."
                     ),
                     code=502,
                 )
@@ -378,8 +384,8 @@ class VariableReplacementHelper:
             where = "" if _opt_out_covers(url) else ", to a public address"
             raise LegacyExecutorError(
                 message=(
-                    "Dynamic variable URL is not allowed. It must be a plain "
-                    f"http(s) URL, without credentials{where}."
+                    f"Dynamic variable URL host {host} is not allowed. It must "
+                    f"be a plain http(s) URL, without credentials{where}."
                 ),
                 code=400,
             )
@@ -398,12 +404,12 @@ class VariableReplacementHelper:
                 logger.warning(
                     "Dynamic variable URL returned %s, not followed (host=%s)",
                     response.status_code,
-                    safe_host(url),
+                    host,
                 )
                 raise LegacyExecutorError(
                     message=(
-                        "Dynamic variable URL returned a redirect, which is not "
-                        "followed. Use the final URL instead."
+                        f"Dynamic variable URL host {host} returned a redirect, "
+                        "which is not followed. Use the final URL instead."
                     ),
                     code=502,
                 )
