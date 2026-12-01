@@ -6,7 +6,7 @@ from typing import Any
 from fsspec.implementations.dirfs import DirFileSystem
 from fsspec.implementations.local import LocalFileSystem
 
-from unstract.connectors.exceptions import ConnectorError
+from unstract.connectors.exceptions import ConnectorError, PathOutsideRootError
 from unstract.connectors.filesystems.unstract_file_system import UnstractFileSystem
 
 logger = logging.getLogger(__name__)
@@ -23,7 +23,12 @@ class RootedLocalFileSystem(DirFileSystem):
     absolute path is accepted only when it already lies under the root, so
     callers that build full paths from the configured root keep working.
     After joining, the real path (symlinks resolved) must still be under the
-    real root; anything else raises `PermissionError`.
+    real root; anything else raises `PathOutsideRootError`.
+
+    The check resolves the path when it is joined, not when the file is
+    opened, so a symlink swapped in between is not caught. Doing that needs
+    write access inside the root on the backend host, which is outside what
+    this guards against: a caller-supplied path.
     """
 
     def __init__(self, root: str) -> None:
@@ -40,7 +45,9 @@ class RootedLocalFileSystem(DirFileSystem):
             path = self._relative_to_root(path)
         joined = super()._join(path)
         if not _is_within(self._real_root, os.path.realpath(joined)):
-            raise PermissionError(f"Path {path!r} is outside the local storage root.")
+            raise PathOutsideRootError(
+                f"Path {path!r} is outside the local storage root."
+            )
         return joined
 
     def _relative_to_root(self, path: str) -> str:
@@ -49,7 +56,7 @@ class RootedLocalFileSystem(DirFileSystem):
             if _is_within(root, normalized):
                 relative = os.path.relpath(normalized, root)
                 return "" if relative == "." else relative
-        raise PermissionError(f"Path {path!r} is outside the local storage root.")
+        raise PathOutsideRootError(f"Path {path!r} is outside the local storage root.")
 
 
 class LocalStorageFS(UnstractFileSystem):

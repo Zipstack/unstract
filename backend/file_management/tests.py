@@ -12,7 +12,7 @@ never reaches the route — is still caught.
 import os
 import tempfile
 import unittest
-from unittest.mock import mock_open, patch
+from unittest.mock import MagicMock, mock_open, patch
 
 from connector_v2.models import ConnectorInstance
 from django.test import TestCase
@@ -22,7 +22,7 @@ from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.test import APIRequestFactory, force_authenticate
 
-from file_management.exceptions import InvalidFilePath
+from file_management.exceptions import InvalidFilePath, InvalidFileType
 from file_management.file_management_helper import FileManagerHelper
 from file_management.views import FileManagementViewSet
 from unstract.connectors.filesystems.local_storage.local_storage import LocalStorageFS
@@ -175,3 +175,23 @@ class PathConfinementTest(unittest.TestCase):
         ):
             FileManagerHelper.download_file(minio_fs, "a/../../other-bucket/x")
         mock_info.assert_not_called()
+
+    def test_symlink_out_of_root_is_a_400(self) -> None:
+        # Relative and `..`-free, so only the connector's own realpath check
+        # can see the escape; it must still surface as the same 400.
+        os.symlink(self.outside, os.path.join(self.root, "link"))
+        with self.assertRaises(InvalidFilePath):
+            FileManagerHelper.download_file(self.local, "link/secret.txt")
+        with self.assertRaises(InvalidFilePath):
+            FileManagerHelper.list_files(self.local, "link")
+
+    def test_relative_connector_root_is_not_compared(self) -> None:
+        # Google Drive's root is the literal "root": comparing an absolute
+        # path with it raised ValueError (a 500) instead of reaching the fs.
+        file_system = MagicMock(path="root")
+        file_system.get_fsspec_fs.return_value.info.return_value = {
+            "name": "/My Drive",
+            "type": "directory",
+        }
+        with self.assertRaises(InvalidFileType):
+            FileManagerHelper.download_file(file_system, "/My Drive")

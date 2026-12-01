@@ -1,4 +1,5 @@
 import base64
+import functools
 import logging
 import mimetypes
 import os
@@ -28,6 +29,7 @@ from file_management.exceptions import (
     TenantDirCreationError,
 )
 from file_management.file_management_dto import FileInformation
+from unstract.connectors.exceptions import PathOutsideRootError
 from unstract.connectors.filesystems import connectors as fs_connectors
 from unstract.connectors.filesystems.unstract_file_system import UnstractFileSystem
 
@@ -75,16 +77,36 @@ def _confine_path(
     """
     if not path:
         return path
+    # Refused for object stores too, where `..` is a literal key part: a key
+    # with a `..` segment is not something the UI produces, and one rule for
+    # every connector is easier to keep correct than a per-connector one.
     if ".." in path.split("/"):
         raise InvalidFilePath()
     root = _connector_root(file_system, fs)
-    if root and path.startswith("/"):
+    # A relative root (Google Drive's "root") names a remote namespace, not a
+    # directory an absolute path can be compared against.
+    if root and root.startswith("/") and path.startswith("/"):
         normalized_root = posixpath.normpath(root)
         if posixpath.commonpath([normalized_root, posixpath.normpath(path)]) != (
             normalized_root
         ):
             raise InvalidFilePath()
     return path
+
+
+def _refuse_root_escape(func):  # type: ignore[no-untyped-def]
+    """Report a connector filesystem's own root refusal (e.g. a symlink out
+    of a LocalStorage root) as the same 400 that `_confine_path` raises.
+    """
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):  # type: ignore[no-untyped-def]
+        try:
+            return func(*args, **kwargs)
+        except PathOutsideRootError as error:
+            raise InvalidFilePath() from error
+
+    return wrapper
 
 
 class FileManagerHelper:
@@ -112,6 +134,8 @@ class FileManagerHelper:
 
         try:
             return FileManagerHelper.get_files(fs, file_path)
+        except PathOutsideRootError as e:
+            raise InvalidFilePath() from e
         except Exception as e:
             msg = f"Error listing files. {e}"
             logger.error(msg)
@@ -152,6 +176,7 @@ class FileManagerHelper:
         return file_list
 
     @staticmethod
+    @_refuse_root_escape
     def download_file(
         file_system: UnstractFileSystem, file_path: str
     ) -> StreamingHttpResponse:
@@ -182,6 +207,7 @@ class FileManagerHelper:
             raise ConnectorApiRequestError
 
     @staticmethod
+    @_refuse_root_escape
     def upload_file(
         file_system: UnstractFileSystem, path: str, file: Any, file_name: str
     ) -> None:
@@ -202,6 +228,7 @@ class FileManagerHelper:
 
     @staticmethod
     @deprecated(reason="Use remote FS APIs from SDK")
+    @_refuse_root_escape
     def fetch_file_contents(
         file_system: UnstractFileSystem,
         file_path: str,
@@ -274,6 +301,7 @@ class FileManagerHelper:
         return base_path
 
     @staticmethod
+    @_refuse_root_escape
     def delete_related_files(
         file_system: UnstractFileSystem,
         path: str,

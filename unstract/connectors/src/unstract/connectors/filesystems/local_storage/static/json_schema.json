@@ -14,7 +14,7 @@
       "path": {
         "type": "string",
         "title": "Path",
-        "default": "",
+        "minLength": 1,
         "description": "Path to restrict to. (example `/path/to/restrict/to`)"
       }
     }
