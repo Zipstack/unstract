@@ -115,6 +115,49 @@ def _review_plugin():
     return agentic_extract_push
 
 
+def _push_accepts(name: str) -> bool:
+    """Whether this deployment's review app takes `name` on its push entry point.
+
+    Every keyword below that arrives with a paired private change needs this:
+    the two halves merge independently, so an OSS build can be newer than the
+    review app it calls. An unexpected keyword raises `TypeError` inside the
+    push, which the guard around it reads as a failed push and DROPS the review
+    copy. Degrading the keyword away is recoverable; a missing record is not.
+    """
+    try:
+        params = inspect.signature(_review_plugin().enqueue_api_record).parameters
+    except (TypeError, ValueError):
+        # No introspectable signature. Treated as "cannot take it", because
+        # guessing wrong here costs the review copy.
+        return False
+    # A `**kwargs` parameter accepts it at runtime even though it is not named,
+    # which is what a decorated or wrapped entry point looks like. Requiring the
+    # name would decline a plugin that would have taken it.
+    return name in params or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+
+def _file_content_kwarg(job) -> dict:
+    """`{"file_content": ...}` when the review app can take the document.
+
+    Probed for the same reason as the lifetime below, and the staged document
+    is only read once it is wanted -- it is base64 of the whole input, so
+    encoding it for a review app that cannot accept it is wasted work on the
+    request thread.
+    """
+    if not _push_accepts("file_content"):
+        if "file" not in _MISSING_LOGGED:
+            _MISSING_LOGGED.add("file")
+            logger.warning(
+                "agentic-extract: this deployment's review app does not accept "
+                "the source document; the review record opens without one. "
+                "Logged once per process."
+            )
+        return {}
+    return {"file_content": _document_content(job)}
+
+
 def _ttl_kwarg(job) -> dict:
     """`{"ttl_seconds": n}` when this job has a resolved review lifetime.
 
@@ -136,20 +179,7 @@ def _ttl_kwarg(job) -> dict:
     hours = getattr(job, "hitl_ttl_hours", None)
     if not hours:
         return {}
-    plugin = _review_plugin()
-    try:
-        params = inspect.signature(plugin.enqueue_api_record).parameters
-        # A `**kwargs` parameter accepts it at runtime even though it is not
-        # named, which is what a decorated or wrapped entry point looks like.
-        # Requiring the name would decline a plugin that would have taken it.
-        accepts = "ttl_seconds" in params or any(
-            p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
-        )
-    except (TypeError, ValueError):
-        # No introspectable signature. Treated as "cannot take it", because
-        # guessing wrong here costs the review copy.
-        accepts = False
-    if not accepts:
+    if not _push_accepts("ttl_seconds"):
         if "ttl" not in _MISSING_LOGGED:
             _MISSING_LOGGED.add("ttl")
             logger.warning(
@@ -379,7 +409,7 @@ def push_completed_job(job, result: dict | None) -> bool:
             queue_type=HITL_QUEUE_TYPE_API,
             source_id=str(job.id),
             document_data=result or {},
-            file_content=_document_content(job),
+            **_file_content_kwarg(job),
             metadata={
                 "source": "agentic-extract",
                 "extractor": job.extractor,

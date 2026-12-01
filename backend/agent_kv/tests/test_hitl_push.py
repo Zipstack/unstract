@@ -209,6 +209,31 @@ class TestTheDocumentGoesWithTheRecord:
         _staged_input.assert_not_called()
         assert plugin.enqueue_api_record.call_args.kwargs["file_content"] is None
 
+    def test_a_review_app_that_cannot_take_it_still_gets_the_push(
+        self, _staged_input, caplog
+    ):
+        """Degrade, never drop -- the same rule the lifetime keyword follows.
+
+        `file_content` arrives with a paired private change, so an OSS build
+        can be newer than the review app it calls. Passed blindly it raises
+        `TypeError` inside the push, which the guard around it reads as a
+        failed push and drops the review copy: the reviewer loses the record,
+        not just its preview.
+        """
+        older = mock.MagicMock()
+        older.enqueue_api_record = _without_ttl_seconds()
+        with (
+            mock.patch.object(hitl, "_review_plugin", return_value=older),
+            caplog.at_level(logging.WARNING, logger=hitl.logger.name),
+        ):
+            assert hitl.push_completed_job(_job(), {}) is True
+
+        assert "file_content" not in older.enqueue_api_record.call_args.kwargs
+        assert "does not accept the source document" in caplog.text
+        # Not read at all: it is base64 of the whole input, and encoding it for
+        # an app that cannot take it is wasted work on the request thread.
+        _staged_input.assert_not_called()
+
 
 @pytest.mark.usefixtures("hitl_on")
 class TestPushDoesNotHappen:
@@ -851,7 +876,9 @@ class TestEmptyReasonFallbacks:
         plugin = _plugin()
         _gated(plugin, selected=True, reason="")
         with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
-            assert hitl.push_completed_job(_job(hitl_rules={"percentage": 100}), {}) is True
+            assert (
+                hitl.push_completed_job(_job(hitl_rules={"percentage": 100}), {}) is True
+            )
 
         written = _rows.objects.filter.return_value.update.call_args.kwargs
         assert written["hitl_push_decision"] == "matched: no reason given"
@@ -860,7 +887,9 @@ class TestEmptyReasonFallbacks:
         plugin = _plugin()
         _gated(plugin, selected=False, reason="")
         with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
-            assert hitl.push_completed_job(_job(hitl_rules={"percentage": 0}), {}) is False
+            assert (
+                hitl.push_completed_job(_job(hitl_rules={"percentage": 0}), {}) is False
+            )
 
         written = _rows.objects.filter.return_value.update.call_args.kwargs
         assert written["hitl_push_decision"] == "no match: no reason given"
