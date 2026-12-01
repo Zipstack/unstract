@@ -740,6 +740,51 @@ def test_pinned_connect_failure_does_not_name_the_address(monkeypatch):
     assert re.search(r"//api\.example\.com:\d+/", info.value.message)
 
 
+def test_pinned_read_timeout_names_the_host_not_the_address():
+    # urllib3 puts the dialled address in a timeout's text, as in a
+    # connection error's.
+    error = requests.exceptions.ReadTimeout(
+        "HTTPSConnectionPool(host='93.184.216.34', port=443): "
+        "Read timed out. (read timeout=30)"
+    )
+    with (
+        patch.object(vr, "checked_addresses", return_value=(None, ("93.184.216.34",))),
+        patch(_POST, side_effect=error),
+    ):
+        with pytest.raises(LegacyExecutorError) as info:
+            _fetch("https://api.example.com/x")
+    assert "93.184.216.34" not in info.value.message
+    assert "host='api.example.com'" in info.value.message
+    assert "Read timed out" in info.value.message
+
+
+def test_fetch_skips_ipv6_addresses_on_a_worker_without_ipv6(monkeypatch):
+    monkeypatch.setattr("socket.getaddrinfo", _REAL_GETADDRINFO)
+    monkeypatch.setattr(vr.urllib3_connection, "HAS_IPV6", False)
+    server, _ = _serve()
+    port = server.server_address[1]
+    dialled = []
+    real_post = vr._post
+
+    def spy(url, data, addresses):
+        dialled.append(addresses)
+        return real_post(url, data, addresses)
+
+    try:
+        with (
+            patch.object(
+                vr,
+                "checked_addresses",
+                return_value=(None, ("2606:2800:220:1::1", "127.0.0.1")),
+            ),
+            patch.object(vr, "_post", side_effect=spy),
+        ):
+            assert _fetch(f"http://api.example.com:{port}/x") == "pinned"
+    finally:
+        server.shutdown()
+    assert dialled == [("127.0.0.1",)]
+
+
 def test_fetch_does_not_retry_once_the_request_may_have_been_sent():
     # A read timeout means the POST may already have reached the server, so
     # trying the next address could send it twice.
