@@ -170,7 +170,7 @@ describe("antd-compatible input shims (P3-03)", () => {
    * "Unknown event handler property `onPressEnter`" — so Enter-to-submit did
    * nothing anywhere it was used.
    */
-  describe("onPressEnter (antd parity)", () => {
+  describe("onPressEnter", () => {
     it("fires on Enter", async () => {
       const user = userEvent.setup();
       const onPressEnter = vi.fn();
@@ -232,6 +232,9 @@ describe("antd-compatible input shims (P3-03)", () => {
       expect(onPressEnter).toHaveBeenCalledTimes(1);
     });
 
+    // Deliberately not antd's behaviour: antd's Search spreads the
+    // call-site's props over its own internal onPressEnter, so there the
+    // call-site handler replaces the search and onSearch never fires.
     it("fires on Input.Search alongside onSearch", async () => {
       const user = userEvent.setup();
       const onPressEnter = vi.fn();
@@ -271,16 +274,6 @@ describe("antd-compatible input shims (P3-03)", () => {
         <Input.Password onPressEnter={onPressEnter} onKeyDown={onKeyDown} />,
       );
       await user.type(container.querySelector("input"), "{enter}");
-      expect(onPressEnter).toHaveBeenCalledTimes(1);
-      expect(onKeyDown).toHaveBeenCalledTimes(1);
-    });
-
-    it("fires on InputNumber too", async () => {
-      const user = userEvent.setup();
-      const onPressEnter = vi.fn();
-      const onKeyDown = vi.fn();
-      render(<InputNumber onPressEnter={onPressEnter} onKeyDown={onKeyDown} />);
-      await user.type(screen.getByRole("spinbutton"), "{enter}");
       expect(onPressEnter).toHaveBeenCalledTimes(1);
       expect(onKeyDown).toHaveBeenCalledTimes(1);
     });

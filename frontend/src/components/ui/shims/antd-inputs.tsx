@@ -49,11 +49,10 @@ import { cn } from "@/lib/utils";
  *     namespaced statics with no Radix equivalent.
  *   - antd `Select` takes `options=[{label,value}]` data; Radix wants composed
  *     children. `Select.Option` children (6 files) are supported too.
- *   - `onPressEnter` (1 site here, 8 in the cloud plugin tree) is Enter-to-
- *     submit. docs/shim-convention.md's exit story prefers changing the
- *     call-site over growing an antd-only prop; it is implemented here anyway
- *     because the drop was silent at every one of those 9 sites, and the point
- *     of enumerating this surface is that the next one is not.
+ *   - `onPressEnter` (1 site here, plus the cloud plugin tree) is Enter-to-
+ *     submit. docs/shim-convention.md's exit story forbids growing antd-only
+ *     props; taken anyway because the call-site already passed it and the prop
+ *     was dropped with only a React dev warning to show for it.
  */
 
 /* ------------------------------------------------------------------ Input */
@@ -156,7 +155,12 @@ interface AntSearchProps
    * every render of the HITL queue search box.
    */
   allowClear?: boolean;
-  /** See AntInputProps.onPressEnter. Fires alongside `onSearch`. */
+  /**
+   * See AntInputProps.onPressEnter. Fires alongside `onSearch`, which antd
+   * does NOT do: its Search spreads the call-site's props over its own
+   * internal onPressEnter, so there a call-site handler replaces the search
+   * and `onSearch` never runs on Enter.
+   */
   onPressEnter?: React.KeyboardEventHandler<HTMLInputElement>;
 }
 
@@ -174,8 +178,6 @@ interface AntInputNumberProps
   /** antd hands over the numeric VALUE, not the event; null when cleared. */
   onChange?: (value: number | null) => void;
   size?: SizeToken;
-  /** See AntInputProps.onPressEnter. */
-  onPressEnter?: React.KeyboardEventHandler<HTMLInputElement>;
 }
 
 /** A `{ value, label }` pair, or a `<Select.Option>` supplying the same. */
@@ -411,12 +413,17 @@ function useCountLabel({
  * that reached for `onKeyDown` while `onPressEnter` was being dropped keeps
  * working, so both spellings can coexist on one field.
  *
- * The IME guard is a deliberate divergence from antd, which tests
- * `e.key === "Enter"` alone (rc-input's own handleKeyDown) and so fires on the
- * Enter that commits a composition candidate. This repo has taken the other
- * position four times — src/v1/components/ui/form/keyboard.ts and its callers —
- * and the File History filter refetching on a half-composed value, discarding
- * the row selection with it, is what that position prevents.
+ * The IME guard diverges from rc-input, whose handleKeyDown tests
+ * `e.key === "Enter"` alone and so fires `onPressEnter` on the Enter that
+ * commits a composition candidate. It is not a divergence from antd
+ * everywhere: antd's own Input.Search already guards `onSearch` this way, with
+ * a composedRef. What it prevents here is the File History filter refetching
+ * on a half-composed value and discarding the row selection with it.
+ *
+ * The predicate is src/v1/components/ui/form/keyboard.ts's, duplicated rather
+ * than imported because nothing under src/components imports from src/v1.
+ * Further copies live in src/v1, and at least one (select/useListbox.ts) omits
+ * the keyCode arm, so they have already drifted.
  */
 function usePressEnter<T extends Element>(
   onPressEnter: React.KeyboardEventHandler<T> | undefined,
@@ -686,9 +693,11 @@ const Search = React.forwardRef<HTMLInputElement, AntSearchProps>(
     const showClear =
       allowClear && props.value !== undefined && props.value !== "";
 
-    // Through usePressEnter rather than its own key test: Search is the shim
-    // whose Enter reaches the network, so it is the last one that should carry
-    // a second copy of the rule.
+    // Through usePressEnter rather than its own key test, so Enter is decided
+    // in one place for all four Input shims. The other Enter handlers in this
+    // file — TagsInput's draft input, SearchableSelect's and MultiSelect's
+    // search boxes — are NOT routed through it and have no composition guard;
+    // they predate this and are left alone deliberately.
     const handleKeyDown = usePressEnter<HTMLInputElement>(
       React.useCallback(
         (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -748,24 +757,9 @@ const Input = Object.assign(InputBase, {
 /** antd `<InputNumber min max />`. */
 const InputNumber = React.forwardRef<HTMLInputElement, AntInputNumberProps>(
   function InputNumber(
-    {
-      onChange,
-      min,
-      max,
-      step,
-      onPressEnter,
-      onKeyDown,
-      className,
-      size: _size,
-      ...props
-    },
+    { onChange, min, max, step, className, size: _size, ...props },
     ref,
   ) {
-    const handleKeyDown = usePressEnter<HTMLInputElement>(
-      onPressEnter,
-      onKeyDown,
-    );
-
     return (
       <ShadcnInput
         ref={ref}
@@ -780,7 +774,6 @@ const InputNumber = React.forwardRef<HTMLInputElement, AntInputNumberProps>(
           onChange?.(raw === "" ? null : Number(raw));
         }}
         {...props}
-        onKeyDown={handleKeyDown}
       />
     );
   },

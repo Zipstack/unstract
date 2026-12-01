@@ -548,7 +548,6 @@ const FileHistoryModal = ({ open, setOpen, workflowId, workflowName }) => {
                   onChange={setExecutionCountMin}
                   min={0}
                   className="full-width"
-                  onPressEnter={handleApplyFilters}
                 />
               </Space>
             </Col>
@@ -563,7 +562,6 @@ const FileHistoryModal = ({ open, setOpen, workflowId, workflowName }) => {
                   onChange={setExecutionCountMax}
                   min={executionCountMin || 0}
                   className="full-width"
-                  onPressEnter={handleApplyFilters}
                 />
               </Space>
             </Col>
