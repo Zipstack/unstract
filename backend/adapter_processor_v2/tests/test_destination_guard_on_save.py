@@ -7,6 +7,7 @@ nothing while the guard is off.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -87,3 +88,35 @@ def test_connector_save_is_unchanged_while_the_guard_is_off(monkeypatch, org):
 def test_an_unknown_connector_id_is_left_to_the_paths_that_use_it(monkeypatch, org):
     monkeypatch.setenv(MODE_ENV, "enforce")
     ConnectorInstanceSerializer._check_destinations("nope|0", PRIVATE_CONNECTOR)
+
+
+def _save_connector(instance, metadata):
+    """Run ConnectorInstanceSerializer.save without touching the database."""
+    serializer = ConnectorInstanceSerializer(
+        instance=instance, context={"request": SimpleNamespace(user=None)}
+    )
+    with patch("rest_framework.serializers.ModelSerializer.save", return_value=instance):
+        return serializer.save(
+            **{CIKey.CONNECTOR_ID: MYSQL, CIKey.CONNECTOR_METADATA: metadata}
+        )
+
+
+def test_a_rename_does_not_recheck_unchanged_metadata(monkeypatch, org):
+    # A connector saved before enforcement can still be renamed or shared;
+    # the run-time check applies to it either way.
+    monkeypatch.setenv(MODE_ENV, "enforce")
+    stored = SimpleNamespace(connector_metadata=dict(PRIVATE_CONNECTOR))
+    _save_connector(stored, dict(PRIVATE_CONNECTOR))
+
+
+def test_changed_metadata_on_update_is_checked(monkeypatch, org):
+    monkeypatch.setenv(MODE_ENV, "enforce")
+    stored = SimpleNamespace(connector_metadata={**PRIVATE_CONNECTOR, "host": "x.io"})
+    with pytest.raises(ValidationError):
+        _save_connector(stored, dict(PRIVATE_CONNECTOR))
+
+
+def test_a_new_connector_is_checked(monkeypatch, org):
+    monkeypatch.setenv(MODE_ENV, "enforce")
+    with pytest.raises(ValidationError):
+        _save_connector(None, dict(PRIVATE_CONNECTOR))

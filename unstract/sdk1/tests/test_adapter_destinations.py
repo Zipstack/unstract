@@ -243,3 +243,63 @@ def test_embedding_adapters_force_their_provider(
     assert params.validate_model({"model": model}) == expected
     # Idempotent: validating the result again does not stack prefixes.
     assert params.validate_model({"model": expected}) == expected
+
+
+# --------------------------------------------------------------------------- #
+# LiteLLM's own names for a destination (review round 1)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("provider", "metadata"),
+    [
+        # validate() falls back to api_base when Ollama's base_url is absent.
+        ("ollama", {"model": "x", "api_base": "http://169.254.169.254"}),
+        # ...and keeps api_base when azure_endpoint is empty.
+        ("azureopenai", {"api_key": "k", "model": "gpt-4o", "deployment_name": "d",
+                         "api_version": "2024-02-01", "azure_endpoint": "",
+                         "api_base": "http://10.0.0.5"}),
+        # vertex_location wins over location.
+        ("vertexai", {"model": "gemini-1.5-pro", "project": "p",
+                      "json_credentials": "{}", "location": "us-central1",
+                      "vertex_location": "x@10.0.0.5/"}),
+        # aws_region_name wins over region_name.
+        ("bedrock", {"model": "m", "region_name": "", "aws_region_name": "x@10.0.0.5/",
+                     "aws_access_key_id": "a", "aws_secret_access_key": "s"}),
+    ],
+)  # fmt: skip
+def test_litellm_names_for_a_destination_are_checked(
+    enforce: None, provider: str, metadata: dict[str, object]
+) -> None:
+    from unstract.sdk1.llm import LLM
+
+    adapter_id = _registered_id(provider, "LLM")
+    with pytest.raises(AdapterDestinationError):
+        check_adapter_destinations_by_id(adapter_id, dict(metadata))
+    with pytest.raises(AdapterDestinationError):
+        LLM(adapter_id=adapter_id, adapter_metadata=dict(metadata))
+
+
+def test_the_save_path_lookup_only_tolerates_an_unknown_id(
+    enforce: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*_args: object) -> None:
+        raise ImportError("an adapter module failed to import")
+
+    # Adapterkit is a singleton; patch the one instance.
+    monkeypatch.setattr(Adapterkit(), "get_adapter_class_by_adapter_id", broken)
+    with pytest.raises(ImportError):
+        check_adapter_destinations_by_id("ollama|x", {"base_url": "http://10.0.0.5"})
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        OpenAIEmbeddingParameters,
+        VertexAIEmbeddingParameters,
+        AWSBedrockEmbeddingParameters,
+    ],
+)
+def test_a_missing_embedding_model_is_left_for_validation(params: type) -> None:
+    assert params.validate_model({"model": None}) is None
+    assert params.validate_model({}) is None

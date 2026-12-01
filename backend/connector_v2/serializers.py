@@ -132,8 +132,13 @@ class ConnectorInstanceSerializer(AuditSerializer):
         connector_oauth: ConnectorAuth | None = None
         # Check if OAuth tokens are actually present in metadata
         connector_metadata = kwargs.get(CIKey.CONNECTOR_METADATA) or {}
-        # Refuse an internal destination before it is stored (UN-4686).
-        self._check_destinations(connector_id, connector_metadata)
+        # Refuse an internal destination before it is stored (UN-4686). An
+        # update that leaves the metadata as stored (a rename, a share) is not
+        # re-checked; the run-time check still applies to it.
+        if self.instance is None or connector_metadata != (
+            self.instance.connector_metadata or {}
+        ):
+            self._check_destinations(connector_id, connector_metadata)
         has_oauth_tokens = bool(
             connector_metadata.get("access_token")
             or connector_metadata.get("refresh_token")

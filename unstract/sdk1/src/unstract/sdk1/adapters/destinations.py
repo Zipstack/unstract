@@ -24,25 +24,43 @@ not a tenant, and are not checked.
 
 from __future__ import annotations
 
+import copy
 import functools
 from collections.abc import Callable, Mapping
 from typing import Any
 
 from unstract.core.network.destination import (
+    DestinationKind,
     DestinationRefusedError,
     guard_destinations,
 )
 from unstract.sdk1.exceptions import AdapterDestinationError
+
+# LiteLLM keyword arguments a validated LLM or embedding config can carry a
+# destination in, whatever the tenant-facing field was called: validate() maps
+# azure_endpoint and Ollama's base_url to api_base, location to
+# vertex_location and region_name to aws_region_name, and it also accepts those
+# LiteLLM names directly. Checking validate()'s output covers every alias.
+LITELLM_DESTINATIONS: Mapping[str, DestinationKind] = {
+    "api_base": DestinationKind.URL,
+    "base_url": DestinationKind.URL,
+    "vertex_location": DestinationKind.HOST_FRAGMENT,
+    "aws_region_name": DestinationKind.HOST_FRAGMENT,
+}
 
 
 def check_adapter_destinations(
     adapter_class: type,
     settings: Mapping[str, Any],
     *,
+    declarations: Mapping[str, DestinationKind] | None = None,
     adapter_instance_id: str = "",
     tenant: str = "",
 ) -> None:
     """Apply the destination guard to an adapter's settings.
+
+    ``declarations`` defaults to the class's ``DESTINATIONS``; pass
+    :data:`LITELLM_DESTINATIONS` to check a validated LiteLLM config.
 
     Raises:
         AdapterDestinationError: in enforce mode, when a declared setting names
@@ -52,7 +70,8 @@ def check_adapter_destinations(
 
     if adapter_instance_id and PlatformHelper.is_public_adapter(adapter_instance_id):
         return
-    declarations = getattr(adapter_class, "DESTINATIONS", None) or {}
+    if declarations is None:
+        declarations = getattr(adapter_class, "DESTINATIONS", None) or {}
     context = {"adapter_instance_id": adapter_instance_id} if adapter_instance_id else {}
     try:
         guard_destinations(
@@ -75,12 +94,23 @@ def check_adapter_destinations_by_id(
     adapter already fail it.
     """
     from unstract.sdk1.adapters.adapterkit import Adapterkit
+    from unstract.sdk1.adapters.base1 import BaseAdapter
 
     try:
         adapter_class = Adapterkit().get_adapter_class_by_adapter_id(adapter_id)
-    except Exception:
+    except RuntimeError:  # what an unknown id raises; anything else propagates
         return
     check_adapter_destinations(adapter_class, settings, tenant=tenant)
+    if isinstance(adapter_class, type) and issubclass(adapter_class, BaseAdapter):
+        # The LLM and embedding validators accept LiteLLM's own names for a
+        # destination too, so check what would actually be sent.
+        try:
+            validated = adapter_class.validate(copy.deepcopy(dict(settings)))
+        except Exception:
+            return  # invalid metadata fails when the adapter is used
+        check_adapter_destinations(
+            adapter_class, validated, declarations=LITELLM_DESTINATIONS, tenant=tenant
+        )
 
 
 def guarded_init(init: Callable[..., None]) -> Callable[..., None]:

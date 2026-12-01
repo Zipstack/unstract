@@ -9,7 +9,10 @@ import unstract.sdk1.patches.litellm_cohere_timeout  # noqa: F401
 from llama_index.core.embeddings import BaseEmbedding
 from pydantic import ValidationError
 from unstract.sdk1.adapters.constants import Common
-from unstract.sdk1.adapters.destinations import check_adapter_destinations
+from unstract.sdk1.adapters.destinations import (
+    LITELLM_DESTINATIONS,
+    check_adapter_destinations,
+)
 from unstract.sdk1.adapters.embedding1 import adapters
 from unstract.sdk1.constants import Common as SdkCommon
 from unstract.sdk1.constants import ToolEnv
@@ -120,6 +123,15 @@ class Embedding:
             self.kwargs.pop("embed_batch_size", None)
         except (ValidationError, ValueError) as e:
             raise SdkError("Invalid embedding adapter metadata: " + str(e)) from e
+
+        # Again on what LiteLLM will be given, which can name the destination
+        # under LiteLLM's own keys (UN-4686).
+        check_adapter_destinations(
+            self.adapter,
+            self.kwargs,
+            declarations=LITELLM_DESTINATIONS,
+            adapter_instance_id=self._adapter_instance_id,
+        )
 
         # Test connection - wrap in error handling
         try:

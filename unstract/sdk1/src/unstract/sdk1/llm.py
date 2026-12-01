@@ -12,7 +12,10 @@ import litellm
 # from litellm import get_supported_openai_params
 from litellm import get_max_tokens
 from unstract.sdk1.adapters.constants import Common
-from unstract.sdk1.adapters.destinations import check_adapter_destinations
+from unstract.sdk1.adapters.destinations import (
+    LITELLM_DESTINATIONS,
+    check_adapter_destinations,
+)
 from unstract.sdk1.adapters.llm1 import adapters
 from unstract.sdk1.constants import Common as SdkCommon
 from unstract.sdk1.constants import ToolEnv
@@ -302,6 +305,14 @@ class LLM:
                 self.platform_kwargs["adapter_instance_id"] = self._adapter_instance_id
 
             self.kwargs = self.adapter.validate(self._adapter_metadata)
+            # Again on what LiteLLM will be given, which can name the
+            # destination under LiteLLM's own keys (UN-4686).
+            check_adapter_destinations(
+                self.adapter,
+                self.kwargs,
+                declarations=LITELLM_DESTINATIONS,
+                adapter_instance_id=self._adapter_instance_id,
+            )
             self._cost_model = self.kwargs.pop("cost_model", None)
             # Adapters that know their model's context window better than
             # litellm (MiniMax) report it here; kept for the image-mode token

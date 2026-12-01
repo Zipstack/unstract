@@ -1741,7 +1741,10 @@ class OpenAIEmbeddingParameters(BaseEmbeddingParameters):
         # Force the provider (UN-4686): without a prefix LiteLLM picks the
         # provider from the model name, so ``ollama/x`` would leave OpenAI for
         # localhost:11434. Idempotent for an already-prefixed name.
-        model = adapter_metadata.get("model", "")
+        model = adapter_metadata.get("model")
+        # A missing model is left for the pydantic model to reject.
+        if not isinstance(model, str) or not model:
+            return model
         if model.startswith(_OPENAI_PROVIDER_PREFIX):
             return model
         return f"{_OPENAI_PROVIDER_PREFIX}{model}"
@@ -1897,7 +1900,9 @@ class VertexAIEmbeddingParameters(BaseEmbeddingParameters):
     @staticmethod
     def validate_model(adapter_metadata: dict[str, "Any"]) -> str:
         # Force the provider (UN-4686), as the Vertex LLM adapter does.
-        model = adapter_metadata.get("model", "")
+        model = adapter_metadata.get("model")
+        if not isinstance(model, str) or not model:
+            return model
         if model.startswith("vertex_ai/"):
             return model
         return f"vertex_ai/{model}"
@@ -1941,7 +1946,9 @@ class AWSBedrockEmbeddingParameters(BaseEmbeddingParameters):
     @staticmethod
     def validate_model(adapter_metadata: dict[str, "Any"]) -> str:
         # Force the provider (UN-4686), as the Bedrock LLM adapter does.
-        model = adapter_metadata.get("model", "")
+        model = adapter_metadata.get("model")
+        if not isinstance(model, str) or not model:
+            return model
         if model.startswith(_BEDROCK_PREFIX):
             return model
         return f"{_BEDROCK_PREFIX}{model}"
