@@ -346,6 +346,46 @@ describe("antd-compatible input shims (P3-03)", () => {
       return box;
     };
 
+    /*
+     * The open-the-control preamble, once per control instead of per test.
+     * Each returns the element the handler under test is bound to. Only the
+     * setup is shared: every test below keeps its own keys and its own
+     * assertion, so the set of mutants this block kills is unchanged.
+     */
+    const mountTags = async (user, onChange, value = []) => {
+      render(
+        <Select
+          mode="tags"
+          value={value}
+          onChange={onChange}
+          options={OPTS}
+          placeholder="Pick"
+        />,
+      );
+      const box = screen.getByPlaceholderText("Pick");
+      await user.click(box);
+      return box;
+    };
+
+    const mountSearch = async (user, onChange) => {
+      render(<Select showSearch options={OPTS} onChange={onChange} />);
+      await user.click(screen.getByRole("combobox"));
+      return screen.getByRole("searchbox");
+    };
+
+    const mountMultiple = async (user, onChange, value = []) => {
+      render(
+        <Select
+          mode="multiple"
+          value={value}
+          onChange={onChange}
+          options={OPTS}
+        />,
+      );
+      await user.click(screen.getByRole("combobox"));
+      return screen.getByRole("searchbox");
+    };
+
     it("mode='tags' does not commit a tag on a composing Enter", () => {
       const onChange = vi.fn();
       const box = typedTags(onChange);
@@ -382,28 +422,16 @@ describe("antd-compatible input shims (P3-03)", () => {
     it("showSearch does not choose an option on a composing Enter", async () => {
       const user = userEvent.setup();
       const onChange = vi.fn();
-      render(<Select showSearch options={OPTS} onChange={onChange} />);
-      await user.click(screen.getByRole("combobox"));
-      fireEvent.keyDown(screen.getByRole("searchbox"), {
-        key: "Enter",
-        isComposing: true,
-      });
+      const box = await mountSearch(user, onChange);
+      fireEvent.keyDown(box, { key: "Enter", isComposing: true });
       expect(onChange).not.toHaveBeenCalled();
     });
 
     it("mode='multiple' does not toggle on a composing Enter", async () => {
       const user = userEvent.setup();
       const onChange = vi.fn();
-      render(
-        <Select
-          mode="multiple"
-          value={[]}
-          onChange={onChange}
-          options={OPTS}
-        />,
-      );
-      await user.click(screen.getByRole("combobox"));
-      fireEvent.keyDown(screen.getByRole("searchbox"), {
+      const box = await mountMultiple(user, onChange);
+      fireEvent.keyDown(box, {
         key: "Enter",
         isComposing: true,
       });
@@ -413,16 +441,8 @@ describe("antd-compatible input shims (P3-03)", () => {
     it("mode='multiple' does not drop a chip on a composing Backspace", async () => {
       const user = userEvent.setup();
       const onChange = vi.fn();
-      render(
-        <Select
-          mode="multiple"
-          value={["a"]}
-          onChange={onChange}
-          options={OPTS}
-        />,
-      );
-      await user.click(screen.getByRole("combobox"));
-      fireEvent.keyDown(screen.getByRole("searchbox"), {
+      const box = await mountMultiple(user, onChange, ["a"]);
+      fireEvent.keyDown(box, {
         key: "Backspace",
         isComposing: true,
       });
@@ -462,32 +482,15 @@ describe("antd-compatible input shims (P3-03)", () => {
     it("mode='multiple' still toggles on an Enter no composition owns", async () => {
       const user = userEvent.setup();
       const onChange = vi.fn();
-      render(
-        <Select
-          mode="multiple"
-          value={[]}
-          onChange={onChange}
-          options={OPTS}
-        />,
-      );
-      await user.click(screen.getByRole("combobox"));
-      fireEvent.keyDown(screen.getByRole("searchbox"), { key: "Enter" });
+      const box = await mountMultiple(user, onChange);
+      fireEvent.keyDown(box, { key: "Enter" });
       expect(onChange).toHaveBeenCalledWith(["a"], [OPTS[0]]);
     });
 
     it("mode='multiple' still walks the options on an arrow no composition owns", async () => {
       const user = userEvent.setup();
       const onChange = vi.fn();
-      render(
-        <Select
-          mode="multiple"
-          value={[]}
-          onChange={onChange}
-          options={OPTS}
-        />,
-      );
-      await user.click(screen.getByRole("combobox"));
-      const box = screen.getByRole("searchbox");
+      const box = await mountMultiple(user, onChange);
       fireEvent.keyDown(box, { key: "ArrowDown" });
       fireEvent.keyDown(box, { key: "Enter" });
       expect(onChange).toHaveBeenCalledWith(["b"], [OPTS[1]]);
@@ -501,17 +504,7 @@ describe("antd-compatible input shims (P3-03)", () => {
     it("mode='tags' does not walk the options on a composing arrow", async () => {
       const user = userEvent.setup();
       const onChange = vi.fn();
-      render(
-        <Select
-          mode="tags"
-          value={[]}
-          onChange={onChange}
-          options={OPTS}
-          placeholder="Pick"
-        />,
-      );
-      const box = screen.getByPlaceholderText("Pick");
-      await user.click(box);
+      const box = await mountTags(user, onChange);
       fireEvent.keyDown(box, { key: "ArrowDown", isComposing: true });
       fireEvent.keyDown(box, { key: "Enter" });
       expect(onChange).toHaveBeenCalledWith(["a"]);
@@ -520,9 +513,7 @@ describe("antd-compatible input shims (P3-03)", () => {
     it("showSearch does not walk the options on a composing arrow", async () => {
       const user = userEvent.setup();
       const onChange = vi.fn();
-      render(<Select showSearch options={OPTS} onChange={onChange} />);
-      await user.click(screen.getByRole("combobox"));
-      const box = screen.getByRole("searchbox");
+      const box = await mountSearch(user, onChange);
       fireEvent.keyDown(box, { key: "ArrowDown", isComposing: true });
       fireEvent.keyDown(box, { key: "Enter" });
       expect(onChange).toHaveBeenCalledWith("a", OPTS[0]);
@@ -531,16 +522,7 @@ describe("antd-compatible input shims (P3-03)", () => {
     it("mode='multiple' does not walk the options on a composing arrow", async () => {
       const user = userEvent.setup();
       const onChange = vi.fn();
-      render(
-        <Select
-          mode="multiple"
-          value={[]}
-          onChange={onChange}
-          options={OPTS}
-        />,
-      );
-      await user.click(screen.getByRole("combobox"));
-      const box = screen.getByRole("searchbox");
+      const box = await mountMultiple(user, onChange);
       fireEvent.keyDown(box, { key: "ArrowDown", isComposing: true });
       fireEvent.keyDown(box, { key: "Enter" });
       expect(onChange).toHaveBeenCalledWith(["a"], [OPTS[0]]);
@@ -563,17 +545,7 @@ describe("antd-compatible input shims (P3-03)", () => {
     it("tags: an arrow no composition owns walks the options", async () => {
       const user = userEvent.setup();
       const onChange = vi.fn();
-      render(
-        <Select
-          mode="tags"
-          value={[]}
-          onChange={onChange}
-          options={OPTS}
-          placeholder="Pick"
-        />,
-      );
-      const box = screen.getByPlaceholderText("Pick");
-      await user.click(box);
+      const box = await mountTags(user, onChange);
       fireEvent.keyDown(box, { key: "ArrowDown" });
       fireEvent.keyDown(box, { key: "Enter" });
       expect(onChange).toHaveBeenCalledWith(["b"]);
@@ -594,9 +566,7 @@ describe("antd-compatible input shims (P3-03)", () => {
     it("showSearch: ArrowUp walks back, and a composing one does not", async () => {
       const user = userEvent.setup();
       const onChange = vi.fn();
-      render(<Select showSearch options={OPTS} onChange={onChange} />);
-      await user.click(screen.getByRole("combobox"));
-      const box = screen.getByRole("searchbox");
+      const box = await mountSearch(user, onChange);
       fireEvent.keyDown(box, { key: "ArrowDown" });
       fireEvent.keyDown(box, { key: "ArrowDown" });
       fireEvent.keyDown(box, { key: "ArrowUp", isComposing: true });
@@ -608,16 +578,7 @@ describe("antd-compatible input shims (P3-03)", () => {
     it("mode='multiple': ArrowUp walks back, and a composing one does not", async () => {
       const user = userEvent.setup();
       const onChange = vi.fn();
-      render(
-        <Select
-          mode="multiple"
-          value={[]}
-          onChange={onChange}
-          options={OPTS}
-        />,
-      );
-      await user.click(screen.getByRole("combobox"));
-      const box = screen.getByRole("searchbox");
+      const box = await mountMultiple(user, onChange);
       fireEvent.keyDown(box, { key: "ArrowDown" });
       fireEvent.keyDown(box, { key: "ArrowDown" });
       fireEvent.keyDown(box, { key: "ArrowUp", isComposing: true });
@@ -630,14 +591,10 @@ describe("antd-compatible input shims (P3-03)", () => {
     // was claimed in a comment and asserted nowhere.
     it("showSearch: Enter is suppressed even while the IME owns it", async () => {
       const user = userEvent.setup();
-      render(<Select showSearch options={OPTS} onChange={vi.fn()} />);
-      await user.click(screen.getByRole("combobox"));
-      expect(
-        fireEvent.keyDown(screen.getByRole("searchbox"), {
-          key: "Enter",
-          keyCode: 229,
-        }),
-      ).toBe(false);
+      const box = await mountSearch(user, vi.fn());
+      expect(fireEvent.keyDown(box, { key: "Enter", keyCode: 229 })).toBe(
+        false,
+      );
     });
 
     it("mode='multiple': Enter is suppressed even while the IME owns it", async () => {
@@ -657,16 +614,8 @@ describe("antd-compatible input shims (P3-03)", () => {
     it("mode='multiple' still drops a chip on a Backspace no composition owns", async () => {
       const user = userEvent.setup();
       const onChange = vi.fn();
-      render(
-        <Select
-          mode="multiple"
-          value={["a"]}
-          onChange={onChange}
-          options={OPTS}
-        />,
-      );
-      await user.click(screen.getByRole("combobox"));
-      fireEvent.keyDown(screen.getByRole("searchbox"), { key: "Backspace" });
+      const box = await mountMultiple(user, onChange, ["a"]);
+      fireEvent.keyDown(box, { key: "Backspace" });
       expect(onChange).toHaveBeenCalledWith([], []);
     });
   });
