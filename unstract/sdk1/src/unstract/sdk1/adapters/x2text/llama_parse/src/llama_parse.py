@@ -19,6 +19,9 @@ logger = logging.getLogger(__name__)
 class LlamaParseAdapter(X2TextAdapter):
     DESTINATIONS: ClassVar[Mapping[str, DestinationKind]] = {
         "base_url": DestinationKind.URL,
+        # The legacy name, which _call_parser() still reads when base_url is
+        # empty; it is no longer in the form but saved adapters may carry it.
+        "url": DestinationKind.URL,
     }
 
     def __init__(self, settings: dict[str, Any]) -> None:

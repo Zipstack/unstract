@@ -94,9 +94,14 @@ def test_every_destination_like_field_is_declared_or_exempted(adapter: type) -> 
     )
 
 
+# Settings an adapter still reads that its form no longer shows. Declaring
+# them is how the guard covers saved adapters that carry them.
+_LEGACY_SETTINGS = {"LlamaParseAdapter": {"url"}}
+
+
 @pytest.mark.parametrize("adapter", ADAPTERS, ids=_adapter_id)
 def test_declarations_name_real_fields_and_kinds(adapter: type) -> None:
-    fields = _fields(adapter)
+    fields = _fields(adapter) | _LEGACY_SETTINGS.get(adapter.__name__, set())
     for field, kind in adapter.DESTINATIONS.items():
         assert isinstance(kind, DestinationKind), (adapter.__name__, field)
         assert field in fields, f"{adapter.__name__}.DESTINATIONS names '{field}'"
@@ -353,3 +358,16 @@ def test_only_destination_fields_decide_whether_an_edit_changed_them() -> None:
     )
     assert not destinations_unchanged(ollama, {**stored, "api_base": "http://x"}, stored)
     assert not destinations_unchanged("nope|0", stored, stored)
+
+
+def test_llamaparse_legacy_url_is_checked(enforce: None) -> None:
+    # _call_parser() falls back to the legacy "url" when base_url is empty.
+    from unstract.sdk1.adapters.x2text.llama_parse.src.llama_parse import (
+        LlamaParseAdapter,
+    )
+
+    legacy = {"api_key": "k", "url": "http://127.0.0.1:8000"}
+    with pytest.raises(AdapterDestinationError):
+        LlamaParseAdapter(dict(legacy))
+    with pytest.raises(AdapterDestinationError):
+        check_adapter_destinations_by_id(LlamaParseAdapter.get_id(), dict(legacy))
