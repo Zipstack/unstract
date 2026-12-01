@@ -1,4 +1,4 @@
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 
 function queryList(query: string): MediaQueryList | null {
   if (
@@ -12,14 +12,15 @@ function queryList(query: string): MediaQueryList | null {
 
 /** Whether the media query matches, kept current; false when matchMedia is missing. */
 export function useMediaQuery(query: string): boolean {
+  // One list per query, shared by subscribe and every snapshot read.
+  const list = useMemo(() => queryList(query), [query]);
   const subscribe = useCallback(
     (onChange: () => void) => {
-      const list = queryList(query);
       list?.addEventListener("change", onChange);
       return () => list?.removeEventListener("change", onChange);
     },
-    [query],
+    [list],
   );
-  const getSnapshot = () => queryList(query)?.matches ?? false;
+  const getSnapshot = () => list?.matches ?? false;
   return useSyncExternalStore(subscribe, getSnapshot, () => false);
 }

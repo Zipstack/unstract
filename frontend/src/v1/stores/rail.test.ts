@@ -1,5 +1,5 @@
-import { RAIL_STORAGE_KEY } from "@v1/lib/rail";
-import { expect, it } from "vitest";
+import { RAIL_NARROW_QUERY, RAIL_STORAGE_KEY } from "@v1/lib/rail";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRailStore } from "./rail";
 
 function fakeStorage(initial: Record<string, string>) {
@@ -72,4 +72,45 @@ it("works without storage", () => {
   expect(store.getState().narrow).toBe(false);
   store.getState().toggle();
   expect(store.getState().state).toBe("collapsed");
+});
+
+describe("useRailStore at module load", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.resetModules();
+    window.localStorage.clear();
+  });
+
+  async function loadAppStore() {
+    vi.resetModules();
+    const { useRailStore } = await import("./rail");
+    return useRailStore.getState();
+  }
+
+  it("starts collapsed when the narrow query matches", async () => {
+    window.localStorage.setItem(RAIL_STORAGE_KEY, "expanded");
+    const queries: string[] = [];
+    vi.stubGlobal("matchMedia", (query: string) => {
+      queries.push(query);
+      return { matches: query === RAIL_NARROW_QUERY };
+    });
+    const state = await loadAppStore();
+    expect(queries).toEqual([RAIL_NARROW_QUERY]);
+    expect(state.narrow).toBe(true);
+    expect(state.state).toBe("collapsed");
+  });
+
+  it("starts expanded when matchMedia is missing", async () => {
+    vi.stubGlobal("matchMedia", undefined);
+    const state = await loadAppStore();
+    expect(state.narrow).toBe(false);
+    expect(state.state).toBe("expanded");
+  });
+
+  it("reads the stored state from localStorage", async () => {
+    vi.stubGlobal("matchMedia", undefined);
+    window.localStorage.setItem(RAIL_STORAGE_KEY, "collapsed");
+    const state = await loadAppStore();
+    expect(state.state).toBe("collapsed");
+  });
 });

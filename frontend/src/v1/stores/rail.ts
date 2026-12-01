@@ -1,5 +1,5 @@
 import {
-  RAIL_NARROW_BELOW,
+  RAIL_NARROW_QUERY,
   type RailState,
   readRailState,
   writeRailState,
@@ -85,8 +85,7 @@ function initiallyNarrow(): boolean {
   ) {
     return false;
   }
-  return window.matchMedia(`(max-width: ${RAIL_NARROW_BELOW - 0.02}px)`)
-    .matches;
+  return window.matchMedia(RAIL_NARROW_QUERY).matches;
 }
 
 /** The app's rail store; the shell keeps `narrow` current with useMediaQuery. */

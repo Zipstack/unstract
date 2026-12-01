@@ -1,5 +1,10 @@
 import { expect, it } from "vitest";
-import { RAIL_STORAGE_KEY, readRailState, writeRailState } from "./rail";
+import {
+  RAIL_NARROW_QUERY,
+  RAIL_STORAGE_KEY,
+  readRailState,
+  writeRailState,
+} from "./rail";
 
 it("reads expanded when storage is absent, empty or unknown", () => {
   expect(readRailState(null)).toBe("expanded");
@@ -27,4 +32,8 @@ it("ignores absent storage and a refused write", () => {
       "collapsed",
     ),
   ).not.toThrow();
+});
+
+it("the narrow query matches every width below 1280px", () => {
+  expect(RAIL_NARROW_QUERY).toBe("(max-width: 1279.98px)");
 });
