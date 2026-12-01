@@ -262,7 +262,8 @@ check_internal_service_api_keys() {
   # Run once every .env is written or merged: backend and workers must agree,
   # and neither should still hold the public sample value. It only warns: an
   # existing key is never rotated here. A file it cannot read stops the run,
-  # since docker compose could not read it either.
+  # since docker compose could not read it either. An empty key counts as a
+  # mismatch: workers then fall back to the sample value (worker_config.py).
   local backend_env="$script_dir/backend/.env" workers_env="$script_dir/workers/.env"
   local backend_key="" workers_key=""
   local rerun_hint="then re-run $script_dir/run-platform.sh with the same options"
@@ -274,11 +275,19 @@ check_internal_service_api_keys() {
   fi
   if [ -e "$backend_env" ] && [ -e "$workers_env" ] &&
     { [ "$backend_key" != "$workers_key" ] || [ -z "$backend_key" ]; }; then
-    # Kept for run_services to repeat after its closing lines, where it is seen.
+    # Kept for the EXIT trap to repeat as the last thing printed.
     internal_service_api_key_warning="$red_text""WARNING: INTERNAL_SERVICE_API_KEY must be set to the same value in backend/.env and workers/.env, but it differs or is empty, so workers cannot reach the backend. Set it in both, $rerun_hint.""$default_text"
     echo -e "$internal_service_api_key_warning" >&2
   elif [ "$backend_key" == "dev-internal-key-123" ] || [ "$workers_key" == "dev-internal-key-123" ]; then
-    echo -e "$yellow_text""WARNING: INTERNAL_SERVICE_API_KEY is the public sample value. Set the same new random value in backend/.env and workers/.env, $rerun_hint.""$default_text" >&2
+    internal_service_api_key_warning="$yellow_text""WARNING: INTERNAL_SERVICE_API_KEY is the public sample value. Set the same new random value in backend/.env and workers/.env, $rerun_hint.""$default_text"
+    echo -e "$internal_service_api_key_warning" >&2
+  fi
+}
+
+repeat_internal_service_api_key_warning() {
+  # EXIT trap: repeat the warning after all other output, on every way out.
+  if [ -n "$internal_service_api_key_warning" ]; then
+    echo -e "\n$internal_service_api_key_warning" >&2
   fi
 }
 
@@ -286,6 +295,12 @@ setup_env() {
   # Generate Fernet Key. Refer https://pypi.org/project/cryptography/. for both backend and platform-service.
   ENCRYPTION_KEY=$(python3 -c "import secrets, base64; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())")
   DEFAULT_AUTH_KEY="unstract"
+  # Check a key that will be copied before the loop creates any .env, so a stop
+  # cannot leave some services set up (e.g. platform-service's ENCRYPTION_KEY)
+  # and others not.
+  if [ ! -e "$script_dir/backend/.env" ] || [ ! -e "$script_dir/workers/.env" ]; then
+    resolve_internal_service_api_key "" >/dev/null
+  fi
 
   for service in "${services[@]}"; do
     for ignore_service in "${ignore_services[@]}"; do
@@ -423,9 +438,6 @@ run_services() {
     echo -e "Its loss or change will make all existing adapters inaccessible!"
     echo -e "###################################################################"
   fi
-  if [ -n "$internal_service_api_key_warning" ]; then
-    echo -e "\n$internal_service_api_key_warning" >&2
-  fi
 
   popd 1>/dev/null
 }
@@ -446,6 +458,7 @@ opt_version="latest"
 script_dir=$(dirname "$(readlink -f "$BASH_SOURCE")")
 first_setup=false
 internal_service_api_key_warning=""
+trap repeat_internal_service_api_key_warning EXIT
 # Extract service names from docker compose file
 services=($(VERSION=$opt_version $docker_compose_cmd -f "$script_dir/docker/docker-compose.build.yaml" config --services))
 # Add workers manually for env setup
