@@ -517,16 +517,39 @@ def test_one_tenant_filling_its_dns_slots_does_not_block_another(monkeypatch, st
 
 
 def test_one_check_waits_on_dns_for_a_bounded_total(monkeypatch):
-    _slow_dns(monkeypatch)
-    monkeypatch.setattr(destination, "DNS_TIMEOUT_SECONDS", 0.1)
-    monkeypatch.setattr(destination, "DNS_CHECK_BUDGET_SECONDS", 0.15)
+    # Every lookup answers a public address well inside its own timeout, so
+    # only the shared budget can stop the check: 20 x 0.05s is 1s without it.
+    def slow_but_public(host):
+        time.sleep(0.05)
+        return frozenset({"93.184.216.34"})
+
+    monkeypatch.setattr(destination, "_resolve_name", slow_but_public)
+    monkeypatch.setattr(destination, "DNS_TIMEOUT_SECONDS", 0.5)
+    monkeypatch.setattr(destination, "DNS_CHECK_BUDGET_SECONDS", 0.2)
     hosts = ",".join(f"h{i}.example:5432" for i in range(20))
     started = time.monotonic()
     refusals = find_refusals(
         {"connection_url": f"postgres://u@{hosts}/db"}, {"connection_url": K.PG_DSN}
     )
+    elapsed = time.monotonic() - started
     assert [r.reason for r in refusals] == [REFUSED_DNS_TIMEOUT]
-    assert time.monotonic() - started < 1.0  # not 20 x 0.1s
+    assert elapsed < 0.6  # the budget, not 20 lookups
+
+
+def test_a_thread_that_cannot_start_frees_its_slot(monkeypatch):
+    def cannot_start(self):
+        raise RuntimeError("can't start new thread")
+
+    # Scoped: undoing the whole monkeypatch would also undo the DNS stub.
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", cannot_start)
+        assert destination._lookup("a.example", 0.05, "org") == REFUSED_DNS_FAILURE
+    assert destination._dns_inflight == {}
+    assert destination._dns_inflight_by_tenant == {}
+    # Once threads can start again, the same host gets a real lookup.
+    assert destination._lookup("db.example.com", 1.0, "org") == frozenset(
+        {"93.184.216.35"}
+    )
 
 
 # --------------------------------------------------------------------------- #

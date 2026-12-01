@@ -435,11 +435,16 @@ def _run_lookup(host: str, pending: _Pending) -> None:
     finally:
         with _dns_lock:
             _cache(host, pending.result)
-            _dns_inflight.pop(host, None)
-            _dns_inflight_by_tenant[pending.tenant] -= 1
-            if _dns_inflight_by_tenant[pending.tenant] <= 0:
-                del _dns_inflight_by_tenant[pending.tenant]
+            _release(host, pending)
         pending.done.set()
+
+
+def _release(host: str, pending: _Pending) -> None:
+    """Free a lookup's in-flight slot. The caller holds ``_dns_lock``."""
+    _dns_inflight.pop(host, None)
+    _dns_inflight_by_tenant[pending.tenant] -= 1
+    if _dns_inflight_by_tenant[pending.tenant] <= 0:
+        del _dns_inflight_by_tenant[pending.tenant]
 
 
 def _lookup(host: str, timeout: float, tenant: str) -> _LookupResult:
@@ -472,12 +477,19 @@ def _lookup(host: str, timeout: float, tenant: str) -> _LookupResult:
                 return REFUSED_DNS_TIMEOUT
             pending = _dns_inflight[host] = _Pending(tenant)
             _dns_inflight_by_tenant[tenant] += 1
-            threading.Thread(
-                target=_run_lookup,
-                args=(host, pending),
-                name="destination-guard-dns",
-                daemon=True,
-            ).start()
+            try:
+                threading.Thread(
+                    target=_run_lookup,
+                    args=(host, pending),
+                    name="destination-guard-dns",
+                    daemon=True,
+                ).start()
+            except RuntimeError:
+                # No thread means nothing will ever free this slot or answer
+                # it. Still under the lock, so nobody else is waiting on it yet.
+                _release(host, pending)
+                logger.warning("Destination guard: could not start a DNS lookup thread")
+                return REFUSED_DNS_FAILURE
     if pending.done.wait(max(timeout, 0.0)):
         return pending.result
     with _dns_lock:
