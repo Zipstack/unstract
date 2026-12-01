@@ -412,10 +412,13 @@ describe("antd-compatible input shims (P3-03)", () => {
     it("mode='tags' does not drop a chip on a composing Backspace", () => {
       const onChange = vi.fn();
       render(<Select mode="tags" value={["alpha"]} onChange={onChange} />);
-      fireEvent.keyDown(screen.getByRole("textbox"), {
-        key: "Backspace",
-        isComposing: true,
-      });
+      // Not cancelled either: Backspace edits the candidate.
+      expect(
+        fireEvent.keyDown(screen.getByRole("textbox"), {
+          key: "Backspace",
+          isComposing: true,
+        }),
+      ).toBe(true);
       expect(onChange).not.toHaveBeenCalled();
     });
 
@@ -442,10 +445,10 @@ describe("antd-compatible input shims (P3-03)", () => {
       const user = userEvent.setup();
       const onChange = vi.fn();
       const box = await mountMultiple(user, onChange, ["a"]);
-      fireEvent.keyDown(box, {
-        key: "Backspace",
-        isComposing: true,
-      });
+      // Not cancelled either: Backspace edits the candidate.
+      expect(
+        fireEvent.keyDown(box, { key: "Backspace", isComposing: true }),
+      ).toBe(true);
       expect(onChange).not.toHaveBeenCalled();
     });
 
@@ -505,7 +508,12 @@ describe("antd-compatible input shims (P3-03)", () => {
       const user = userEvent.setup();
       const onChange = vi.fn();
       const box = await mountTags(user, onChange);
-      fireEvent.keyDown(box, { key: "ArrowDown", isComposing: true });
+      // Not cancelled: the IME walks its candidates with this key, so the
+      // branch must stand down without suppressing it. Enter is the opposite
+      // case and is asserted the other way above.
+      expect(
+        fireEvent.keyDown(box, { key: "ArrowDown", isComposing: true }),
+      ).toBe(true);
       fireEvent.keyDown(box, { key: "Enter" });
       expect(onChange).toHaveBeenCalledWith(["a"]);
     });
@@ -514,7 +522,12 @@ describe("antd-compatible input shims (P3-03)", () => {
       const user = userEvent.setup();
       const onChange = vi.fn();
       const box = await mountSearch(user, onChange);
-      fireEvent.keyDown(box, { key: "ArrowDown", isComposing: true });
+      // Not cancelled: the IME walks its candidates with this key, so the
+      // branch must stand down without suppressing it. Enter is the opposite
+      // case and is asserted the other way above.
+      expect(
+        fireEvent.keyDown(box, { key: "ArrowDown", isComposing: true }),
+      ).toBe(true);
       fireEvent.keyDown(box, { key: "Enter" });
       expect(onChange).toHaveBeenCalledWith("a", OPTS[0]);
     });
@@ -523,7 +536,12 @@ describe("antd-compatible input shims (P3-03)", () => {
       const user = userEvent.setup();
       const onChange = vi.fn();
       const box = await mountMultiple(user, onChange);
-      fireEvent.keyDown(box, { key: "ArrowDown", isComposing: true });
+      // Not cancelled: the IME walks its candidates with this key, so the
+      // branch must stand down without suppressing it. Enter is the opposite
+      // case and is asserted the other way above.
+      expect(
+        fireEvent.keyDown(box, { key: "ArrowDown", isComposing: true }),
+      ).toBe(true);
       fireEvent.keyDown(box, { key: "Enter" });
       expect(onChange).toHaveBeenCalledWith(["a"], [OPTS[0]]);
     });
@@ -569,7 +587,11 @@ describe("antd-compatible input shims (P3-03)", () => {
       const box = await mountSearch(user, onChange);
       fireEvent.keyDown(box, { key: "ArrowDown" });
       fireEvent.keyDown(box, { key: "ArrowDown" });
-      fireEvent.keyDown(box, { key: "ArrowUp", isComposing: true });
+      // Not cancelled, as for ArrowDown: this is the branch the composing
+      // press must leave alone, and suppressing it blocks the IME.
+      expect(
+        fireEvent.keyDown(box, { key: "ArrowUp", isComposing: true }),
+      ).toBe(true);
       fireEvent.keyDown(box, { key: "ArrowUp" });
       fireEvent.keyDown(box, { key: "Enter" });
       expect(onChange).toHaveBeenCalledWith("b", OPTS[1]);
@@ -581,7 +603,11 @@ describe("antd-compatible input shims (P3-03)", () => {
       const box = await mountMultiple(user, onChange);
       fireEvent.keyDown(box, { key: "ArrowDown" });
       fireEvent.keyDown(box, { key: "ArrowDown" });
-      fireEvent.keyDown(box, { key: "ArrowUp", isComposing: true });
+      // Not cancelled, as for ArrowDown: this is the branch the composing
+      // press must leave alone, and suppressing it blocks the IME.
+      expect(
+        fireEvent.keyDown(box, { key: "ArrowUp", isComposing: true }),
+      ).toBe(true);
       fireEvent.keyDown(box, { key: "ArrowUp" });
       fireEvent.keyDown(box, { key: "Enter" });
       expect(onChange).toHaveBeenCalledWith(["b"], [OPTS[1]]);
