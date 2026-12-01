@@ -59,7 +59,8 @@ def stub_dns(monkeypatch):
         return [(None, None, None, "", (_FAKE_DNS[host], 0))]
 
     monkeypatch.setattr("unstract.core.network.ssrf.socket.getaddrinfo", fake_getaddrinfo)
-    monkeypatch.delenv(ALLOW_PRIVATE_ENV, raising=False)
+    # The value the Helm chart ships; unset would allow private destinations.
+    monkeypatch.setenv(ALLOW_PRIVATE_ENV, "false")
     monkeypatch.delenv(ALLOWED_HOSTS_ENV, raising=False)
     # No proxy unless a test sets one: a proxy turns connection pinning off.
     for name in list(os.environ):
@@ -162,7 +163,7 @@ def test_replace_dynamic_variable_refuses_before_posting():
 # --- operator opt-outs -----------------------------------------------------
 
 
-@pytest.mark.parametrize("value", ["true", "1", "YES", "on", " true ", "TRUE"])
+@pytest.mark.parametrize("value", ["true", "1", "YES", "on", " true ", "TRUE", "", "  "])
 def test_allow_private_lets_internal_urls_through(monkeypatch, value):
     monkeypatch.setenv(ALLOW_PRIVATE_ENV, value)
     with patch(_POST) as post:
@@ -171,8 +172,16 @@ def test_allow_private_lets_internal_urls_through(monkeypatch, value):
     assert post.call_args.kwargs["allow_redirects"] is False
 
 
-@pytest.mark.parametrize("value", ["", "false", "0", "no", "off"])
-def test_allow_private_off_or_unset_still_refuses(monkeypatch, value):
+def test_allow_private_unset_lets_internal_urls_through(monkeypatch):
+    # Unset matches x2text: docker-compose installs keep calling internal hosts.
+    monkeypatch.delenv(ALLOW_PRIVATE_ENV)
+    with patch(_POST) as post:
+        post.return_value = _response(body="internal")
+        assert _fetch("http://10.0.0.5/lookup") == "internal"
+
+
+@pytest.mark.parametrize("value", ["false", "0", "no", "off", "enabled"])
+def test_allow_private_off_or_unrecognised_refuses(monkeypatch, value):
     monkeypatch.setenv(ALLOW_PRIVATE_ENV, value)
     with patch(_POST) as post:
         with pytest.raises(LegacyExecutorError, match="not allowed"):

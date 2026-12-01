@@ -68,6 +68,8 @@ def _is_exact_host(host: str) -> bool:
 @lru_cache(maxsize=8)
 def _parse_allow_private(raw: str) -> bool:
     value = raw.strip().lower()
+    if not value:
+        return True
     if value not in _TRUE_VALUES and value not in _FALSE_VALUES:
         logger.warning(
             "%s=%r is not recognised, so private destinations stay refused. "
@@ -80,7 +82,12 @@ def _parse_allow_private(raw: str) -> bool:
 
 
 def _allow_private() -> bool:
-    """Whether internal destinations are allowed. Unset means refused."""
+    """Whether internal destinations are allowed.
+
+    Unset or empty means allowed, as for x2text's UNSTRUCTURED_URL_ALLOW_PRIVATE,
+    so docker-compose installs that call internal services keep working; the
+    Helm chart sets it to false. An unrecognised value refuses them.
+    """
     return _parse_allow_private(os.environ.get(ALLOW_PRIVATE_ENV, ""))
 
 
@@ -163,7 +170,7 @@ def _opt_out_state() -> str:
     ignored = _parse_allowed_hosts(os.environ.get(ALLOWED_HOSTS_ENV, ""))[1]
     note = f" (ignored: {', '.join(ignored)})" if ignored else ""
     allow_private = os.environ.get(ALLOW_PRIVATE_ENV, "").strip().lower()
-    if allow_private not in _TRUE_VALUES + _FALSE_VALUES:
+    if allow_private and allow_private not in _TRUE_VALUES + _FALSE_VALUES:
         return "invalid" + note
     if _allow_private() or _allowed_hosts():
         return "active" + note
