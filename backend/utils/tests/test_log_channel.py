@@ -5,6 +5,8 @@ never equal it, reveal it or be derivable without SECRET_KEY, while both ends
 (the auth middleware and the socket server) must compute the same id.
 """
 
+from unittest.mock import patch
+
 from django.test import SimpleTestCase, override_settings
 from logs_helper.log_service import LogService
 
@@ -69,7 +71,16 @@ class LogChannelIdsTest(SimpleTestCase):
 
 class UiLogKeysTest(SimpleTestCase):
     def test_ui_log_keys_are_named_by_the_channel_not_the_session_key(self) -> None:
-        key = LogService.generate_redis_key(session_id=SESSION)
+        key = LogService.generate_redis_key(session_key=SESSION)
 
         self.assertEqual(key, f"logs:{log_channel_id(SESSION)}")
         self.assertNotIn(SESSION, key)
+
+    def test_sign_out_clears_channel_and_legacy_session_key_logs(self) -> None:
+        with patch("logs_helper.log_service.CacheService.clear_cache") as clear:
+            LogService.remove_logs_on_logout(session_key=SESSION)
+
+        self.assertEqual(
+            [c.kwargs["key_pattern"] for c in clear.call_args_list],
+            [f"logs:{log_channel_id(SESSION)}*", f"logs:{SESSION}*"],
+        )

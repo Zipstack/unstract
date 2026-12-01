@@ -142,9 +142,11 @@ def _session_sockets_keys(session_id: str) -> list[str]:
     TODO(UN-4677): drop the legacy key one release after the change. Until a
     rolling deploy completes, a pod running the earlier code tracks its sockets
     under the session key; ending the session must still disconnect them. The
-    reverse is not covered: a sign-out handled by a pod still running the
-    earlier code finds only legacy-tracked sockets, so for the length of the
-    rollout a socket tracked by a new pod can outlive a sign-out on an old one.
+    reverse is not covered: a revoke handled by a pod still running the earlier
+    code finds only legacy-tracked sockets (and a sign-out there disconnects
+    none, since that code never disconnected on sign-out), so for the length of
+    the rollout a socket tracked by a new pod can outlive a revoke or sign-out
+    handled by an old one.
     """
     return [
         *(_session_sockets_key(channel) for channel in log_channel_ids(session_id)),

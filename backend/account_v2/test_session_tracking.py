@@ -975,7 +975,7 @@ class SessionEndpointsTest(APITestCase):
         ):
             laptop.delete(f"{SESSIONS_URL}{desktop_id}/")
 
-        remove_logs.assert_called_once_with(session_id=desktop_key)
+        remove_logs.assert_called_once_with(session_key=desktop_key)
 
     def test_sign_out_survives_a_failure_to_forget_the_session(self) -> None:
         laptop = self._sign_in(self.user)

@@ -331,7 +331,7 @@ class AuthenticationController:
 
     def user_logout(self, request: Request) -> Response:
         session_id: str = UserSessionUtils.get_session_id(request=request)
-        LogService.remove_logs_on_logout(session_id=session_id)
+        LogService.remove_logs_on_logout(session_key=session_id)
         response = self.auth_service.user_logout(request=request)
         organization_id = UserSessionUtils.get_organization_id(request)
         user_id = UserSessionUtils.get_user_id(request)

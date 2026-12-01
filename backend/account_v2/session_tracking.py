@@ -499,7 +499,7 @@ class SessionTracker:
         _close_refresh_window(session_key)
         _disconnect_session_sockets(session_key)
         try:
-            LogService.remove_logs_on_logout(session_id=session_key)
+            LogService.remove_logs_on_logout(session_key=session_key)
         except Exception:
             logger.warning(
                 "Failed to clear logs of an ended session of user %s",

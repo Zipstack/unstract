@@ -10,7 +10,7 @@ from django.test import TestCase, override_settings
 from permissions.tests.base import CoOwnerOrgTestMixin
 from rest_framework.test import APIRequestFactory, force_authenticate
 from utils import log_events
-from utils.log_channel import log_channel_id
+from utils.log_channel import log_channel_id, log_channel_ids
 from utils.log_events import _session_rooms
 from utils.user_context import UserContext
 
@@ -185,10 +185,11 @@ class ConnectTests(CoOwnerOrgTestMixin, TestCase):
         self.addCleanup(patcher.stop)
 
     def assert_joined_only_the_session_rooms(self, enter, key: str) -> None:
-        self.assertEqual(
-            [c.args for c in enter.call_args_list],
-            [("sid-1", room) for room in _session_rooms(key)],
-        )
+        # Built from log_channel_ids, not _session_rooms, so a regression in
+        # the function under test can't also move the expectation.
+        joined = [c.args for c in enter.call_args_list]
+        self.assertEqual(joined, [("sid-1", room) for room in log_channel_ids(key)])
+        self.assertNotIn(key, [room for _, room in joined])
 
     def connect(self, session_key: str):
         environ = {"HTTP_COOKIE": f"{settings.SESSION_COOKIE_NAME}={session_key}"}
@@ -218,10 +219,11 @@ class ConnectTests(CoOwnerOrgTestMixin, TestCase):
         enter = self.connect(key)
         enter.assert_has_calls(
             [
-                *(call("sid-1", room) for room in _session_rooms(key)),
+                *(call("sid-1", room) for room in log_channel_ids(key)),
                 call("sid-1", f"user:{self.viewer.pk}"),
             ]
         )
+        self.assertNotIn(key, [c.args[1] for c in enter.call_args_list])
 
     def test_deactivated_user_joins_only_the_session_room(self) -> None:
         key = self.signed_in(self.viewer)
