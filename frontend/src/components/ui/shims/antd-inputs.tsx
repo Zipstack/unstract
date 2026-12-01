@@ -411,9 +411,8 @@ function useCountLabel({
  * Whether a composition is in progress, so the IME owns this key: its arrows
  * walk the candidate list and Backspace edits the candidate.
  *
- * Duplicated rather than imported from src/v1, which states the same rule,
- * because nothing under src/components imports from src/v1. The copies there
- * have drifted, so do not take this one as matching any of them.
+ * Duplicated rather than imported because nothing under src/components imports
+ * from src/v1.
  */
 function isComposing<T extends Element>(e: React.KeyboardEvent<T>): boolean {
   return e.nativeEvent.isComposing;
@@ -424,12 +423,13 @@ function isComposing<T extends Element>(e: React.KeyboardEvent<T>): boolean {
  * Safari reports that keydown with isComposing already false and keyCode 229 as
  * its only mark.
  *
- * Call it only where Enter is already established. Some Android soft keyboards
- * report keyCode 229 on ordinary printable keydowns, so consulting that mark
- * for any other key swallows real keystrokes.
+ * The key test is inside the predicate rather than left to the caller: 229 is
+ * meaningful only for Enter, and a soft keyboard reporting it on some other key
+ * would otherwise have that key's action suppressed for a mark that has nothing
+ * to do with it.
  */
 function imeOwnsEnter<T extends Element>(e: React.KeyboardEvent<T>): boolean {
-  return e.nativeEvent.isComposing || e.keyCode === 229;
+  return e.key === "Enter" && (isComposing(e) || e.keyCode === 229);
 }
 
 /**
@@ -948,10 +948,17 @@ function TagsInput({
         }}
         onKeyDown={(e) => {
           /*
-           * Gated per branch rather than by one early return at the top, which
-           * is the shape src/v1's select layer uses: Enter's suppression has to
-           * stand whether or not the IME owns the key, while a composing comma
-           * must NOT be suppressed or it never reaches the draft.
+           * Gated per branch, not by one early return at the top — the shape
+           * src/v1/components/ui/select/useListbox.ts uses — because
+           * preventDefault has to be decided per key. It blocks that key's OWN
+           * default action: submission for Enter, insertion for the comma. So
+           * Enter is prevented whether or not the IME owns it, while a composing
+           * comma is left alone or it never reaches the draft.
+           *
+           * Escape carries no gate. Radix dismisses the popover from a
+           * document-level capture listener before this handler runs, so a gate
+           * would change nothing observable, and letting the branch run keeps
+           * its stopPropagation, which is what holds the surrounding modal open.
            */
           const composing = isComposing(e);
           if (e.key === "Enter" || e.key === ",") {
@@ -1820,8 +1827,9 @@ function MultiSelect({
                 event.preventDefault();
                 move(-1);
               } else if (event.key === "Enter") {
-                // Prevented even while composing: it would otherwise submit the
-                // antd Form these sit in.
+                // Prevented even while composing, uniformly with the other two
+                // handlers. This box is portalled out of the form, so there is
+                // no implicit submission here to stop.
                 event.preventDefault();
                 if (imeOwnsEnter(event)) {
                   return;

@@ -327,15 +327,16 @@ describe("antd-compatible input shims (P3-03)", () => {
   });
 
   /*
-   * The composition guard on the controls that are NOT Input shims. Each
-   * branch is gated on its own: the acting half stands down while the IME owns
-   * the key, while Enter's preventDefault stands either way, and the comma is
-   * left alone so it still reaches the draft.
+   * The composition guard on the controls that are NOT Input shims. Enter's
+   * preventDefault stands whether or not the IME owns the key; the comma is
+   * left alone so it still reaches the draft; the arrows and Backspace stand
+   * down. Escape carries no gate — the handler says why.
    */
   describe("IME composition guard on the composed controls", () => {
     const OPTS = [
       { value: "a", label: "Alpha" },
       { value: "b", label: "Bravo" },
+      { value: "c", label: "Charlie" },
     ];
 
     const typedTags = (onChange, value = []) => {
@@ -429,10 +430,9 @@ describe("antd-compatible input shims (P3-03)", () => {
     });
 
     /*
-     * Enter is suppressed even when the IME owns it. fireEvent returns false
-     * when the event was cancelled, so this asserts the enclosing antd Form
-     * cannot see the key, which is what the handler's preventDefault is for —
-     * the acting half standing down must not take the suppression with it.
+     * fireEvent returns false when the event was cancelled, so this asserts
+     * preventDefault ran. The acting half standing down must not take the
+     * suppression with it.
      */
     it("still prevents Enter's default while the IME owns it", () => {
       const onChange = vi.fn();
@@ -444,10 +444,8 @@ describe("antd-compatible input shims (P3-03)", () => {
     });
 
     /*
-     * keyCode 229 is consulted for Enter only. Some Android soft keyboards
-     * report it on ordinary printable keydowns, and gating the comma on it
-     * swallowed a real one: the chip was never created and the comma stayed in
-     * the draft.
+     * keyCode 229 is consulted for Enter only. Gating the comma on it too cost
+     * the chip: the comma still reached the draft, but no tag was made.
      */
     it("still commits a tag on a comma no composition owns", () => {
       const onChange = vi.fn();
@@ -546,6 +544,114 @@ describe("antd-compatible input shims (P3-03)", () => {
       fireEvent.keyDown(box, { key: "ArrowDown", isComposing: true });
       fireEvent.keyDown(box, { key: "Enter" });
       expect(onChange).toHaveBeenCalledWith(["a"], [OPTS[0]]);
+    });
+
+    it("tags: a plain comma is suppressed, not left in the draft", () => {
+      const onChange = vi.fn();
+      const box = typedTags(onChange);
+      expect(fireEvent.keyDown(box, { key: "," })).toBe(false);
+    });
+
+    it("tags: a composing comma is NOT suppressed, so it reaches the draft", () => {
+      const onChange = vi.fn();
+      const box = typedTags(onChange);
+      expect(fireEvent.keyDown(box, { key: ",", isComposing: true })).toBe(
+        true,
+      );
+    });
+
+    it("tags: an arrow no composition owns walks the options", async () => {
+      const user = userEvent.setup();
+      const onChange = vi.fn();
+      render(
+        <Select
+          mode="tags"
+          value={[]}
+          onChange={onChange}
+          options={OPTS}
+          placeholder="Pick"
+        />,
+      );
+      const box = screen.getByPlaceholderText("Pick");
+      await user.click(box);
+      fireEvent.keyDown(box, { key: "ArrowDown" });
+      fireEvent.keyDown(box, { key: "Enter" });
+      expect(onChange).toHaveBeenCalledWith(["b"]);
+    });
+
+    it("tags: a Backspace no composition owns drops the last chip", () => {
+      const onChange = vi.fn();
+      render(<Select mode="tags" value={["alpha"]} onChange={onChange} />);
+      fireEvent.keyDown(screen.getByRole("textbox"), { key: "Backspace" });
+      expect(onChange).toHaveBeenCalledWith([]);
+    });
+
+    /*
+     * ArrowUp needs three options and a walk back from the third: move(-1)
+     * stops rather than wraps at index 0, so with two options the composing and
+     * non-composing paths land on the same option and the test proves nothing.
+     */
+    it("showSearch: ArrowUp walks back, and a composing one does not", async () => {
+      const user = userEvent.setup();
+      const onChange = vi.fn();
+      render(<Select showSearch options={OPTS} onChange={onChange} />);
+      await user.click(screen.getByRole("combobox"));
+      const box = screen.getByRole("searchbox");
+      fireEvent.keyDown(box, { key: "ArrowDown" });
+      fireEvent.keyDown(box, { key: "ArrowDown" });
+      fireEvent.keyDown(box, { key: "ArrowUp", isComposing: true });
+      fireEvent.keyDown(box, { key: "ArrowUp" });
+      fireEvent.keyDown(box, { key: "Enter" });
+      expect(onChange).toHaveBeenCalledWith("b", OPTS[1]);
+    });
+
+    it("mode='multiple': ArrowUp walks back, and a composing one does not", async () => {
+      const user = userEvent.setup();
+      const onChange = vi.fn();
+      render(
+        <Select
+          mode="multiple"
+          value={[]}
+          onChange={onChange}
+          options={OPTS}
+        />,
+      );
+      await user.click(screen.getByRole("combobox"));
+      const box = screen.getByRole("searchbox");
+      fireEvent.keyDown(box, { key: "ArrowDown" });
+      fireEvent.keyDown(box, { key: "ArrowDown" });
+      fireEvent.keyDown(box, { key: "ArrowUp", isComposing: true });
+      fireEvent.keyDown(box, { key: "ArrowUp" });
+      fireEvent.keyDown(box, { key: "Enter" });
+      expect(onChange).toHaveBeenCalledWith(["b"], [OPTS[1]]);
+    });
+
+    // The same suppression as the tags Enter above, at the two sites where it
+    // was claimed in a comment and asserted nowhere.
+    it("showSearch: Enter is suppressed even while the IME owns it", async () => {
+      const user = userEvent.setup();
+      render(<Select showSearch options={OPTS} onChange={vi.fn()} />);
+      await user.click(screen.getByRole("combobox"));
+      expect(
+        fireEvent.keyDown(screen.getByRole("searchbox"), {
+          key: "Enter",
+          keyCode: 229,
+        }),
+      ).toBe(false);
+    });
+
+    it("mode='multiple': Enter is suppressed even while the IME owns it", async () => {
+      const user = userEvent.setup();
+      render(
+        <Select mode="multiple" value={[]} onChange={vi.fn()} options={OPTS} />,
+      );
+      await user.click(screen.getByRole("combobox"));
+      expect(
+        fireEvent.keyDown(screen.getByRole("searchbox"), {
+          key: "Enter",
+          keyCode: 229,
+        }),
+      ).toBe(false);
     });
 
     it("mode='multiple' still drops a chip on a Backspace no composition owns", async () => {
