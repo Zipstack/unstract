@@ -306,7 +306,8 @@ a login.
   the shell's bars and leave them empty when the page unmounts. Inside the
   shell the last mounted `ContextBar` or `TabBar` wins; when it unmounts the
   one mounted before it shows again. Outside a shell (a page's own unit test)
-  they render in place.
+  they render in place. While a lazy page's chunk loads, the previous page,
+  its bars included, stays in the shell until the new page mounts its own.
 - **`UnsupportedWidth`** (`min`, default 1024) wraps a page's content and,
   below that width, shows a notice asking for a wider window instead.
 - **The page owns no `<main>`.** Its outer element is a `<div>`; the shell
@@ -316,8 +317,9 @@ a login.
   `{ key: "UN05", pattern: "/:orgName/workflows" }`) to its destination in
   `shell/destinations.ts`. The rail then links to the v1 URL through
   `resolveUrl`, which gives the mapped v0 URL while the page is not live
-  (and the destination's `v0Path` if the page is not declared). If the v1 pattern is not under the destination's
-  `v0Path`, add it to `activeOn` so the item shows as active there.
+  (and the destination's `v0Path` if the page is not declared). If the v1
+  pattern is not under the destination's `v0Path`, add it to `activeOn` so
+  the item shows as active there.
 - **Search and notifications (R3).** The top bar shows its search and
   notification triggers only when `AppShell` gets `onOpenSearch` /
   `onOpenNotifications`. Nothing passes them until P2-T10 and P2-T11, so

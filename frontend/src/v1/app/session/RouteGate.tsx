@@ -111,7 +111,10 @@ function Gate({
 /**
  * A signed-in page: cloud's entitlement gate, the platform-admin gate where
  * asked, and inside them the shell where asked. A gate that withholds the
- * page shows its own screen without the shell.
+ * page shows its own screen without the shell. The shell sits inside both
+ * gates, so a move between a platform-admin page and any other page
+ * remounts it; when the first platform-admin page lands, the fix is to move
+ * the platform-admin gate inside the shell.
  */
 function SignedIn({
   session,

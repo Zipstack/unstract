@@ -111,6 +111,8 @@ describe("V1App shell", () => {
         v1Routes: ["/:orgName/v1-demo-review", "/v1-demo-review"],
       },
     ],
+    // `every` on no routes is true; such an entry has no route, so never renders.
+    ["a page with no routes", true, { ...DEMO_PAGES[0], v1Routes: [] }],
   ] as const)("usesShell for %s is %s", (_, expected, entry) => {
     expect(usesShell(entry)).toBe(expected);
   });

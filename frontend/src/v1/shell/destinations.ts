@@ -61,7 +61,12 @@ export type ShellProduct = Readonly<{
   groups: readonly RailGroup[];
 }>;
 
-/** (page key, v1 pattern, params) → URL, or null when the page is not declared. `resolveUrl` from app/api.ts fits. */
+/**
+ * (page key, v1 pattern, params) → URL, or null when the page is not declared.
+ * `resolveUrl` from app/api.ts takes a `PageKey`, so the app adapts it
+ * (RouteGate's `resolveRailUrl`); an unknown key gives null and the rail
+ * falls back to the v0 path.
+ */
 export type UrlResolver = (
   page: string,
   pattern: string,
