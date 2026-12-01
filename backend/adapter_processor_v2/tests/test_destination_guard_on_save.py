@@ -1,4 +1,4 @@
-"""Adapters and connectors are checked for internal destinations on save (UN-4686).
+"""Adapters and connectors are checked for internal destinations on save.
 
 The guard itself is tested in unstract-core; these tests pin that the save
 paths call it, map a refusal to a 400 on the metadata field, and change

@@ -108,7 +108,7 @@ class Embedding:
             ) from e
 
         # Before the test embedding below is sent: refuse an internal
-        # destination (UN-4686).
+        # destination.
         check_adapter_destinations(
             self.adapter,
             self._adapter_metadata,
@@ -125,7 +125,7 @@ class Embedding:
             raise SdkError("Invalid embedding adapter metadata: " + str(e)) from e
 
         # Again on what LiteLLM will be given, which can name the destination
-        # under LiteLLM's own keys (UN-4686).
+        # under LiteLLM's own keys.
         check_adapter_destinations(
             self.adapter,
             self.kwargs,

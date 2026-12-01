@@ -237,8 +237,8 @@ def register_adapters(adapters: dict[str, dict[str, "Any"]], adapter_type: str) 
 class BaseAdapter(ABC):
     """Adapter base class for compatibility with all SDK v1 providers."""
 
-    # Settings that name a host this adapter connects to, and in what form
-    # (UN-4686). ``LLM`` and ``Embedding`` check them before any call. The
+    # Settings that name a host this adapter connects to, and in what form.
+    # ``LLM`` and ``Embedding`` check them before any call. The
     # concrete adapters also subclass a pydantic model, so they annotate their
     # own values as ClassVar too, or pydantic would read them as fields.
     DESTINATIONS: ClassVar[Mapping[str, DestinationKind]] = {}
@@ -1724,7 +1724,7 @@ def _keep_usage_model_name(
     """Record usage and cost under the model name the user configured.
 
     The OpenAI, Vertex and Bedrock embedding validators now force their
-    LiteLLM provider prefix (UN-4686). ``Embedding`` records usage and looks up
+    LiteLLM provider prefix. ``Embedding`` records usage and looks up
     pricing under ``cost_model`` when set, else ``model``, so without this the
     same model would be reported under a new, prefixed name after the change.
     ``cost_model`` is popped before the call, so LiteLLM never sees it.
@@ -1756,7 +1756,7 @@ class OpenAIEmbeddingParameters(BaseEmbeddingParameters):
 
     @staticmethod
     def validate_model(adapter_metadata: dict[str, "Any"]) -> str:
-        # Force the provider (UN-4686): without a prefix LiteLLM picks the
+        # Force the provider: without a prefix LiteLLM picks the
         # provider from the model name, so ``ollama/x`` would leave OpenAI for
         # localhost:11434. Idempotent for an already-prefixed name.
         model = adapter_metadata.get("model")
@@ -1918,7 +1918,7 @@ class VertexAIEmbeddingParameters(BaseEmbeddingParameters):
 
     @staticmethod
     def validate_model(adapter_metadata: dict[str, "Any"]) -> str:
-        # Force the provider (UN-4686), as the Vertex LLM adapter does.
+        # Force the provider, as the Vertex LLM adapter does.
         model = adapter_metadata.get("model")
         if not isinstance(model, str) or not model:
             return model
@@ -1966,7 +1966,7 @@ class AWSBedrockEmbeddingParameters(BaseEmbeddingParameters):
 
     @staticmethod
     def validate_model(adapter_metadata: dict[str, "Any"]) -> str:
-        # Force the provider (UN-4686), as the Bedrock LLM adapter does.
+        # Force the provider, as the Bedrock LLM adapter does.
         model = adapter_metadata.get("model")
         if not isinstance(model, str) or not model:
             return model

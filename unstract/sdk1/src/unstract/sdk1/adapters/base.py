@@ -12,8 +12,8 @@ logger = logging.getLogger(__name__)
 
 
 class Adapter(ABC):
-    # Settings that name a host this adapter connects to, and in what form
-    # (UN-4686). Checked by the destination guard before __init__ runs.
+    # Settings that name a host this adapter connects to, and in what form.
+    # Checked by the destination guard before __init__ runs.
     DESTINATIONS: ClassVar[Mapping[str, DestinationKind]] = {}
     # Schema fields that look like destinations but are not dialled, with why.
     NON_DESTINATION_FIELDS: ClassVar[Mapping[str, str]] = {}

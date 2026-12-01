@@ -43,7 +43,7 @@ dependencies = [
     "PyMySQL==1.1.1",                             # For MySQL
     "oracledb==2.4.0",                            # For OracleDB
     "fsspec[sftp]~=2026.9.0",                     # For SFTP
-    # Destination guard for connector settings (SSRF, UN-4686)
+    # Destination guard for connector settings (SSRF)
     "unstract-core",
 ]
 

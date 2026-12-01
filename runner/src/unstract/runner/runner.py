@@ -492,7 +492,7 @@ class UnstractRunner:
             Env.WORKFLOW_EXECUTION_FILE_STORAGE_CREDENTIALS, "{}"
         )
         # Tools build sdk1 adapters too, so they apply the same destination
-        # guard as backend and workers (UN-4686); unset here leaves it off.
+        # guard as backend and workers; unset here leaves it off.
         envs.update(destination_guard_envs())
 
         # Get additional environment variables to pass to the container

@@ -123,7 +123,7 @@ class AdapterInstanceSerializer(BaseAdapterSerializer):
             )
         self._reject_type_mismatch(attrs)
         # A type change with no new metadata: another adapter class will read
-        # the stored metadata, so check it as that class (UN-4686).
+        # the stored metadata, so check it as that class.
         instance = self.instance
         if (
             instance is not None
@@ -188,7 +188,7 @@ class AdapterInstanceSerializer(BaseAdapterSerializer):
             # Reject image output mode on deployments without the cloud
             # consumer plugin, before the metadata is encrypted away.
             validate_image_output_allowed(data[AdapterKeys.ADAPTER_METADATA], adapter_id)
-            # Refuse an internal destination before it is stored (UN-4686).
+            # Refuse an internal destination before it is stored.
             # An edit that resubmits the stored metadata unchanged (a rename)
             # is not re-checked, as for connectors; the run-time check applies.
             instance = self.instance

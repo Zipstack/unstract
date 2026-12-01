@@ -291,7 +291,7 @@ class LLM:
                 f"LLM adapter not supported: {adapter_id or adapter_instance_id}"
             ) from e
 
-        # Before anything is sent: refuse an internal destination (UN-4686).
+        # Before anything is sent: refuse an internal destination.
         check_adapter_destinations(
             self.adapter,
             self._adapter_metadata,
@@ -306,7 +306,7 @@ class LLM:
 
             self.kwargs = self.adapter.validate(self._adapter_metadata)
             # Again on what LiteLLM will be given, which can name the
-            # destination under LiteLLM's own keys (UN-4686).
+            # destination under LiteLLM's own keys.
             check_adapter_destinations(
                 self.adapter,
                 self.kwargs,

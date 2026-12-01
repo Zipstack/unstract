@@ -1,4 +1,4 @@
-"""Destination guard wiring for connectors (UN-4686).
+"""Destination guard wiring for connectors.
 
 Two kinds of test:
 

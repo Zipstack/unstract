@@ -1,4 +1,4 @@
-"""Destination guard wiring for adapters (UN-4686).
+"""Destination guard wiring for adapters.
 
 - Coverage: every registered adapter's JSON schema field that looks like a
   destination is declared in ``DESTINATIONS`` or exempted, with a reason, in
@@ -251,7 +251,7 @@ def test_embedding_adapters_force_their_provider(
 
 
 # --------------------------------------------------------------------------- #
-# LiteLLM's own names for a destination (review round 1)
+# LiteLLM's own names for a destination
 # --------------------------------------------------------------------------- #
 
 
@@ -311,7 +311,7 @@ def test_a_missing_embedding_model_is_left_for_validation(params: type) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Review round 2
+# DNS failures and usage names
 # --------------------------------------------------------------------------- #
 
 

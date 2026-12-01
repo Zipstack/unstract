@@ -135,7 +135,7 @@ class ConnectorInstanceSerializer(AuditSerializer):
         connector_oauth: ConnectorAuth | None = None
         # Check if OAuth tokens are actually present in metadata
         connector_metadata = kwargs.get(CIKey.CONNECTOR_METADATA) or {}
-        # Refuse an internal destination before it is stored (UN-4686). An
+        # Refuse an internal destination before it is stored. An
         # update that leaves the metadata and the connector type as stored (a
         # rename, a share) is not re-checked; the run-time check still applies.
         # A type change is: another class reads the same metadata differently.

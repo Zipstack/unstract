@@ -34,7 +34,7 @@ class InvalidEncryptionKey(APIException):
 
 
 class DestinationCheckUnavailable(APIException):
-    """The destination guard could not look the host up right now (UN-4686).
+    """The destination guard could not look the host up right now.
 
     Raised instead of a field error when the refusal came only from a failed or
     timed-out DNS lookup: the destination may be fine, so the user should

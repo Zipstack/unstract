@@ -1,4 +1,4 @@
-"""Destination guard for connector settings (UN-4686).
+"""Destination guard for connector settings.
 
 Every connector class declares, in ``DESTINATIONS``, which of its settings name
 a host it connects to and in what form; ``unstract.core.network.destination``

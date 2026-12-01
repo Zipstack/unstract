@@ -1,4 +1,4 @@
-"""Tool containers get the destination guard settings (UN-4686).
+"""Tool containers get the destination guard settings.
 
 Tools build sdk1 adapters, so they must apply the same guard as backend and
 workers. Containers only see the env the runner passes them.

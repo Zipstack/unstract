@@ -86,7 +86,7 @@ class OCRError(SdkError):
 class AdapterDestinationError(SdkError):
     """An adapter setting names a destination tenants may not point at.
 
-    Carries the destination guard's fixed message (UN-4686), which names the
+    Carries the destination guard's fixed message, which names the
     field and nothing learnt from resolving it, so it is safe to show. A
     refusal caused only by a failed DNS lookup is ``retryable`` and a 503; any
     other is a 400 the user has to fix.
