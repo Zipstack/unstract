@@ -308,6 +308,19 @@ a login.
   one mounted before it shows again. Outside a shell (a page's own unit test)
   they render in place. While a lazy page's chunk loads, the previous page,
   its bars included, stays in the shell until the new page mounts its own.
+- **Sidebar tokens on the bars.** Anything drawn on a `ui:bg-sidebar`
+  surface (the top bar, the rail, the context bar, the tab bar) uses
+  `ui:text-sidebar-foreground`, `ui:text-sidebar-muted-foreground`,
+  `ui:hover:bg-sidebar-accent` and `ui:border-sidebar-border`. The page
+  tokens (`ui:text-foreground`, `ui:text-muted-foreground`,
+  `ui:hover:bg-accent`, `ui:border-border`) are for `ui:bg-background` and
+  `ui:bg-card` surfaces: the Unstract theme's bars are navy, so page tokens
+  fail contrast there. A component whose defaults are page tokens needs an
+  override on a bar, as the tabs get `TAB_ON_SIDEBAR_CLASS` in
+  `shell/bars.tsx` and the bars' icon buttons `SIDEBAR_ICON_BUTTON_CLASS`
+  from `shell/sidebar.ts`. A self-contained chip with its own fill (the
+  organisation pill on `ui:bg-card`, Back on `ui:bg-muted`) keeps the
+  tokens of that fill.
 - **`UnsupportedWidth`** (`min`, default 1024) wraps a page's content and,
   below that width, shows a notice asking for a wider window instead.
 - **The page owns no `<main>`.** Its outer element is a `<div>`; the shell

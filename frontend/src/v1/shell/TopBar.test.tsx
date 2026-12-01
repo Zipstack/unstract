@@ -80,6 +80,23 @@ describe("TopBar", () => {
     expect(divider(container)).not.toBeNull();
   });
 
+  it("draws both triggers in the sidebar tokens, as the rail toggle", () => {
+    setup({ onOpenSearch: vi.fn(), onOpenNotifications: vi.fn() });
+    for (const name of ["Search", "Notifications"]) {
+      const trigger = screen.getByRole("button", { name });
+      expect(trigger).toHaveClass(
+        "ui:text-sidebar-muted-foreground",
+        "ui:not-disabled:hover:bg-sidebar-accent",
+        "ui:not-disabled:hover:text-sidebar-foreground",
+      );
+      // The page-token ghost colours are replaced, not stacked.
+      expect(trigger).not.toHaveClass(
+        "ui:text-muted-foreground",
+        "ui:not-disabled:hover:bg-accent",
+      );
+    }
+  });
+
   it("one handler shows only its trigger, with the divider", () => {
     const { container } = setup({ onOpenNotifications: vi.fn() });
     expect(

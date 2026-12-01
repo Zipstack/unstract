@@ -17,6 +17,7 @@ import {
 } from "./destinations";
 import { PlatformFlyout } from "./PlatformFlyout";
 import { RailItem } from "./RailItem";
+import { SIDEBAR_ICON_BUTTON_CLASS } from "./sidebar";
 
 export type RailProps = Readonly<{
   groups: readonly RailGroup[];
@@ -112,7 +113,7 @@ export function Rail({
             aria-expanded={expanded}
             aria-controls={navId}
             onClick={toggle}
-            className="ui:text-sidebar-muted-foreground ui:not-disabled:hover:bg-sidebar-accent ui:not-disabled:hover:text-sidebar-foreground ui:[&>svg]:size-4.5"
+            className={cn(SIDEBAR_ICON_BUTTON_CLASS, "ui:[&>svg]:size-4.5")}
           />
         </Tooltip>
       </div>

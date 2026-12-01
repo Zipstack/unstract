@@ -48,14 +48,14 @@ export function AccountMenu({ user, profileHref }: AccountMenuProps) {
     <DropdownMenu.Root>
       <DropdownMenu.Trigger
         aria-label="Account menu"
-        className="ui:flex ui:h-10 ui:items-center ui:gap-2 ui:rounded-lg ui:pr-1.5 ui:pl-1 ui:outline-none ui:hover:bg-muted ui:focus-visible:focus-ring"
+        className="ui:flex ui:h-10 ui:items-center ui:gap-2 ui:rounded-lg ui:pr-1.5 ui:pl-1 ui:outline-none ui:hover:bg-sidebar-accent ui:focus-visible:focus-ring"
       >
         <span className="ui:flex ui:size-8 ui:items-center ui:justify-center ui:rounded-md ui:bg-primary ui:text-body-small ui:font-semibold ui:text-primary-foreground">
           {initial(label)}
         </span>
         <MenuIcon
           aria-hidden
-          className="ui:size-3.25 ui:text-muted-foreground"
+          className="ui:size-3.25 ui:text-sidebar-muted-foreground"
         />
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal container={getPortalContainer()}>

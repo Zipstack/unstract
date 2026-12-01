@@ -7,6 +7,7 @@ import type { JSX } from "react";
 import { AccountMenu } from "./AccountMenu";
 import type { ShellProduct } from "./destinations";
 import { OrganizationSwitcher } from "./OrganizationSwitcher";
+import { SIDEBAR_ICON_BUTTON_CLASS } from "./sidebar";
 
 export type TopBarProps = Readonly<{
   product: Pick<ShellProduct, "name" | "mark">;
@@ -44,6 +45,7 @@ export function TopBar({
             aria-label="Search"
             icon={SHELL_ICONS.search}
             onClick={onOpenSearch}
+            className={SIDEBAR_ICON_BUTTON_CLASS}
           />
         )}
         {onOpenNotifications && (
@@ -51,6 +53,7 @@ export function TopBar({
             aria-label="Notifications"
             icon={SHELL_ICONS.notifications}
             onClick={onOpenNotifications}
+            className={SIDEBAR_ICON_BUTTON_CLASS}
           />
         )}
         {(onOpenSearch || onOpenNotifications) && (
