@@ -364,19 +364,16 @@ def compile_schema(spec: dict, caps: SchemaCaps | None = None) -> CompiledSchema
 
 
 def _reject_empty(key_specs, array_specs) -> None:
-    """A schema that names nothing to extract is not a schema.
+    """Reject a schema that declares no keys and no arrays.
 
-    `{}` compiled cleanly to zero leaves and zero arrays, and both callers
-    believed it: the validate endpoint answered `{"valid": true, "leaves": 0}`
-    and submit returned 202, so the job was accepted and BILLED and then
-    failed in the worker with "Missing required params: schema" -- the exact
-    outcome submit-time compilation exists to prevent, and one the caller
-    could not have predicted from the validate endpoint's own answer.
+    Here rather than in either caller, because both got it wrong: the validate
+    endpoint called `{}` valid and submit accepted it, so the job was billed
+    and then failed in the worker for want of a schema.
 
-    Checked before the caps, which bound a schema from above and so have
-    nothing to say about an empty one, and after the walk, so that a spec
-    carrying only `_constraints` or only unreadable members is caught here
-    rather than reading as a cap violation.
+    Ordered deliberately: before the caps, which bound a schema from above and
+    say nothing about an empty one, and after the walk, so a spec carrying only
+    `_constraints` or only unreadable members lands here rather than reading as
+    a cap violation.
     """
     if not key_specs and not array_specs:
         raise SchemaError(

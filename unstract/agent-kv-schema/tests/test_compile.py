@@ -493,13 +493,12 @@ def test_compiled_specs_are_frozen():
 
 
 class TestASchemaMustNameSomething:
-    """`{}` compiled cleanly, and both callers believed it.
+    """A schema with nothing in it must not compile.
 
-    The validate endpoint answered `{"valid": true, "leaves": 0}` and submit
-    returned 202, so the job was accepted, BILLED, and then failed in the
-    worker with "Missing required params: schema" -- the outcome submit-time
-    compilation exists to prevent. Reported from integration as job
-    a3e367aa-0c5d-4e3e-a1b1-a9d0ace54d6f.
+    It used to, and both callers believed it -- the validate endpoint called it
+    valid and submit accepted it -- so the job was billed before failing. The
+    boundary cases are what counts as "nothing": `_constraints` alone is empty,
+    one array alone is not.
     """
 
     def test_an_empty_schema_is_refused(self):
