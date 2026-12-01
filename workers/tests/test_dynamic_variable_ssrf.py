@@ -10,6 +10,7 @@ break dynamic variables for everyone, and only the allow-path cases notice.
 """
 
 import os
+import re
 import socket
 from unittest.mock import patch
 
@@ -99,7 +100,7 @@ def test_refusal_message_names_the_host_but_not_the_address_or_path():
             _fetch("http://internal.example.com/secret?key=s3cret")
     post.assert_not_called()
     assert "10.1.2.3" not in exc.value.message
-    assert "internal.example.com" in exc.value.message
+    assert re.search(r"\bhost internal\.example\.com\b", exc.value.message)
     assert "secret" not in exc.value.message
 
 
@@ -111,7 +112,7 @@ def test_unresolvable_host_is_reported_as_such_not_as_a_policy_refusal():
     post.assert_not_called()
     assert exc.value.code == 502
     assert "not allowed" not in exc.value.message
-    assert "typo.example.org" in exc.value.message
+    assert re.search(r"\bhost typo\.example\.org\b", exc.value.message)
     assert "administrator" in exc.value.message
 
 
@@ -142,7 +143,7 @@ def test_3xx_response_is_an_error_not_substituted(status, headers):
         with pytest.raises(LegacyExecutorError, match="redirect") as exc:
             _fetch("https://api.example.com/lookup")
     assert exc.value.code == 502
-    assert "api.example.com" in exc.value.message
+    assert re.search(r"\bhost api\.example\.com\b", exc.value.message)
 
 
 def test_replace_dynamic_variable_refuses_before_posting():
@@ -639,7 +640,8 @@ def _serve(tls_dir=None):
 
     server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
     if tls_dir:
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         ctx.load_cert_chain(f"{tls_dir}/c.pem", f"{tls_dir}/k.pem")
         ctx.sni_callback = lambda _sock, name, _ctx: got.__setitem__("sni", name)
         server.socket = ctx.wrap_socket(server.socket, server_side=True)
@@ -726,7 +728,7 @@ def test_pinned_connect_failure_does_not_name_the_address(monkeypatch):
         with pytest.raises(LegacyExecutorError) as info:
             _fetch(f"http://api.example.com:{port}/x")
     assert "127.0.0.2" not in info.value.message
-    assert "api.example.com" in info.value.message
+    assert re.search(r"//api\.example\.com:\d+/", info.value.message)
 
 
 def test_fetch_does_not_retry_once_the_request_may_have_been_sent():
