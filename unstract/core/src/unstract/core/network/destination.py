@@ -60,8 +60,6 @@ import re
 import threading
 import time
 from collections.abc import Callable, Mapping
-from concurrent.futures import ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import lru_cache
@@ -108,14 +106,14 @@ REFUSED_UNSUPPORTED_TRANSPORT = "unsupported-transport"
 REFUSED_DNS_TIMEOUT = "dns-timeout"
 
 # ``socket.getaddrinfo`` honours no timeout, and this runs on request threads
-# and in workers, so each lookup runs in a pool thread and is waited on for at
+# and in workers, so each lookup runs in its own thread and is waited on for at
 # most DNS_TIMEOUT_SECONDS. Answers are cached, because the run-time check
 # repeats for every adapter construction; failures and timeouts are cached
 # for less, so a recovered resolver is noticed soon.
 DNS_TIMEOUT_SECONDS = 2.0
 DNS_CACHE_TTL_SECONDS = 60.0
 DNS_FAILURE_TTL_SECONDS = 10.0
-_DNS_POOL_WORKERS = 16
+_DNS_MAX_INFLIGHT = 256
 _DNS_CACHE_MAX = 1024
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
@@ -165,9 +163,11 @@ class DestinationKind(StrEnum):
     or ``key=value`` pairs. ``host`` and ``hostaddr`` are both checked."""
     ORACLE_DSN = "oracle_dsn"
     """An Oracle connect descriptor ``(DESCRIPTION=...(HOST=...)...)`` or Easy
-    Connect ``[tcp[s]://][//]host[,host|;host][:port][/service]``. A bare name
-    without a dot is read as an alias and refused: it resolves through a
-    tnsnames file the tenant does not control."""
+    Connect ``[tcp[s]://][//]host[,host|;host][:port][/service][?params]``,
+    either optionally preceded by ``user/password@``. The hosts and any
+    ``HTTPS_PROXY`` are checked. A name with no port, service or second host is
+    read as a tnsnames alias and refused: it resolves through a file, not DNS,
+    to a host the guard never sees."""
     HOST_FRAGMENT = "host_fragment"
     """A label run the library splices into its own hostname (region, account).
     It must not be able to end that hostname, so only the syntax is checked."""
@@ -302,37 +302,86 @@ def _endpoints_in(env: str, metadata: Mapping[str, Any]) -> set[_Endpoint]:
 # DNS
 # --------------------------------------------------------------------------- #
 
+
+class _Pending:
+    """One lookup in flight; every caller asking for the same host waits on it."""
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.result: frozenset[str] = frozenset()
+
+
 _dns_lock = threading.Lock()
 # host -> (expiry, addresses or None for a timeout)
 _dns_cache: dict[str, tuple[float, frozenset[str] | None]] = {}
-_dns_pool: ThreadPoolExecutor | None = None
+_dns_inflight: dict[str, _Pending] = {}
+
+
+def _reset_after_fork() -> None:
+    # A forked child inherits the lock possibly held and lookups whose threads
+    # did not survive the fork; start clean rather than wait on them.
+    global _dns_lock
+    _dns_lock = threading.Lock()
+    _dns_cache.clear()
+    _dns_inflight.clear()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_after_fork)
+
+
+def _cache(host: str, addrs: frozenset[str] | None) -> None:
+    ttl = DNS_CACHE_TTL_SECONDS if addrs else DNS_FAILURE_TTL_SECONDS
+    if len(_dns_cache) >= _DNS_CACHE_MAX:
+        _dns_cache.clear()
+    _dns_cache[host] = (time.monotonic() + ttl, addrs)
+
+
+def _run_lookup(host: str, pending: _Pending) -> None:
+    try:
+        pending.result = frozenset(_resolve(host))
+    finally:
+        with _dns_lock:
+            _cache(host, pending.result)
+            _dns_inflight.pop(host, None)
+        pending.done.set()
 
 
 def _lookup(host: str) -> frozenset[str] | None:
-    """Addresses for a name; empty if it does not exist; None on timeout."""
-    global _dns_pool
-    now = time.monotonic()
+    """Addresses for a name; empty if it does not exist; None on timeout.
+
+    Each lookup gets its own daemon thread rather than a slot in a shared pool:
+    a lookup the caller stopped waiting for keeps running until the OS resolver
+    gives up, and in a pool those would pile up and starve every other tenant's
+    check. Concurrent requests for one host share a lookup, and the number in
+    flight is capped; past the cap a lookup is treated as timed out, so a flood
+    of never-answering names is refused rather than waved through.
+    """
     with _dns_lock:
         hit = _dns_cache.get(host)
-        if hit and hit[0] > now:
+        if hit and hit[0] > time.monotonic():
             return hit[1]
-        if _dns_pool is None:
-            _dns_pool = ThreadPoolExecutor(
-                max_workers=_DNS_POOL_WORKERS, thread_name_prefix="destination-guard-dns"
-            )
-        pool = _dns_pool
-    addrs: frozenset[str] | None
-    try:
-        addrs = frozenset(pool.submit(_resolve, host).result(timeout=DNS_TIMEOUT_SECONDS))
-    except FutureTimeoutError:
-        logger.warning("Destination guard: DNS lookup timed out (host=%s)", host)
-        addrs = None
-    ttl = DNS_CACHE_TTL_SECONDS if addrs else DNS_FAILURE_TTL_SECONDS
+        pending = _dns_inflight.get(host)
+        if pending is None:
+            if len(_dns_inflight) >= _DNS_MAX_INFLIGHT:
+                logger.warning("Destination guard: too many DNS lookups in flight")
+                return None
+            pending = _dns_inflight[host] = _Pending()
+            threading.Thread(
+                target=_run_lookup,
+                args=(host, pending),
+                name="destination-guard-dns",
+                daemon=True,
+            ).start()
+    if pending.done.wait(DNS_TIMEOUT_SECONDS):
+        return pending.result
+    logger.warning("Destination guard: DNS lookup timed out (host=%s)", host)
     with _dns_lock:
-        if len(_dns_cache) >= _DNS_CACHE_MAX:
-            _dns_cache.clear()
-        _dns_cache[host] = (now + ttl, addrs)
-    return addrs
+        # Until the lookup finishes and caches its real answer, remember the
+        # timeout, so callers in the meantime do not each wait again.
+        if host not in _dns_cache or _dns_cache[host][0] <= time.monotonic():
+            _cache(host, None)
+    return None
 
 
 # --------------------------------------------------------------------------- #
@@ -464,18 +513,17 @@ def _pg_endpoints(value: str) -> list[_Endpoint]:
 def _pg_url_parts(rest: str) -> tuple[list[str], list[str], dict[str, str]]:
     """Split the part of a libpq URL after ``scheme://`` the way libpq does.
 
-    libpq ends the authority at the first ``/`` or ``?`` and the user part at
-    the first ``@``; ``#`` is not special. ``urlparse`` splits at the last
-    ``@`` and stops at ``#``, so it can approve a host libpq never dials.
+    libpq looks for the user part by scanning to the first ``@`` or ``/``
+    (``?`` does not stop it), then ends the host list at the first ``/`` or
+    ``?``; ``#`` is not special anywhere. ``urlparse`` splits at the last ``@``
+    and stops at ``#`` and ``?``, so it can approve a host libpq never dials.
     """
-    end = len(rest)
-    for sep in ("/", "?"):
-        idx = rest.find(sep)
-        if idx != -1:
-            end = min(end, idx)
+    user_end = re.search(r"[@/]", rest)
+    if user_end and user_end.group() == "@":
+        rest = rest[user_end.end() :]
+    host_end = re.search(r"[/?]", rest)
+    end = host_end.start() if host_end else len(rest)
     authority, tail = rest[:end], rest[end:]
-    if "@" in authority:
-        authority = authority.split("@", 1)[1]
     hosts: list[str] = []
     ports: list[str] = []
     for part in authority.split(","):
@@ -499,18 +547,35 @@ def _pg_url_parts(rest: str) -> tuple[list[str], list[str], dict[str, str]]:
 
 def _oracle_endpoints(value: str) -> list[_Endpoint]:
     v = value.strip()
+    # python-oracledb accepts ``user/password@`` in front of either form.
+    if v.count("@") > 1:
+        raise _Unparseable(REFUSED_UNPARSEABLE)
+    v = v.rpartition("@")[2].strip()
     if v.startswith("("):
         hosts = [h.strip("\"' ") for _, h in _ORACLE_ADDRESS_RE.findall(v)]
         if not hosts:
             raise _Unparseable(REFUSED_EMPTY_HOST)
         return [_Endpoint(h, None) for h in hosts]
-    stripped = _ORACLE_PROTOCOL_RE.sub("", v)
-    stripped = stripped.removeprefix("//")
-    address = re.split(r"[/?]", stripped, maxsplit=1)[0]
-    if not re.search(r"[.:;,\[]", address) and address == stripped:
-        # A bare word: python-oracledb looks it up as a tnsnames alias.
+    stripped = _ORACLE_PROTOCOL_RE.sub("", v).removeprefix("//")
+    address, _, rest = stripped.partition("/")
+    address, _, query = address.partition("?")
+    if not rest and not query and not re.search(r"[:;,\[]", address):
+        # A name with no port, service or second host: the connector always
+        # passes a config_dir, so python-oracledb may resolve it as a tnsnames
+        # alias (dotted or not) to a host the guard never sees.
         raise _Unparseable(REFUSED_ORACLE_ALIAS)
-    return [_host_and_port(part) for part in re.split(r"[;,]", address) if part.strip()]
+    endpoints = [_host_and_port(p) for p in re.split(r"[;,]", address) if p.strip()]
+    # Easy Connect Plus parameters: an HTTPS proxy is dialled instead of the
+    # database, so it is a destination too.
+    params: dict[str, str] = {}
+    for pair in (query or rest.partition("?")[2]).split("&"):
+        key, _, val = pair.partition("=")
+        if key.strip():
+            params[key.strip().lower()] = unquote(val).strip()
+    if params.get("https_proxy"):
+        port = _as_port(params.get("https_proxy_port"))
+        endpoints.append(_Endpoint(params["https_proxy"], port))
+    return endpoints
 
 
 _ENDPOINT_PARSERS: dict[DestinationKind, Callable[[str], list[_Endpoint]]] = {
@@ -531,6 +596,10 @@ def _is_valid_host(host: str) -> bool:
 
 
 def _is_trusted(endpoint: _Endpoint, trusted: frozenset[_Endpoint]) -> bool:
+    # Both ports must be known and equal. A port missing on either side means
+    # a driver default the guard cannot see, so it is never a match.
+    if endpoint.port is None:
+        return False
     host = _normalize_host(endpoint.host)
     return any(
         _normalize_host(t.host) == host and t.port == endpoint.port for t in trusted
@@ -624,7 +693,14 @@ def guard_destinations(
     mode = current_mode()
     if mode is Mode.OFF or not declarations:
         return
-    refusals = find_refusals(settings, declarations)
+    try:
+        refusals = find_refusals(settings, declarations)
+    except Exception:
+        if mode is Mode.ENFORCE:
+            raise
+        # Report mode promises never to block; a guard bug must not either.
+        logger.exception("Destination guard failed on %s; nothing was blocked", subject)
+        return
     if not refusals:
         return
     verdict = "refused" if mode is Mode.ENFORCE else "would refuse (report-only)"

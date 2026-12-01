@@ -8,6 +8,7 @@ and named instances, libpq key=value strings, Oracle descriptors.
 
 import json
 import logging
+import threading
 import time
 
 import pytest
@@ -60,6 +61,7 @@ def stub_dns(monkeypatch):
 
     monkeypatch.setattr("unstract.core.network.ssrf.socket.getaddrinfo", fake_getaddrinfo)
     destination._dns_cache.clear()
+    destination._dns_inflight.clear()
     return calls
 
 
@@ -424,14 +426,17 @@ def test_lookup_is_cached(monkeypatch, stub_dns):
     assert stub_dns.count("api.example.com") == 1
 
 
-def _slow_dns(monkeypatch):
+def _slow_dns(monkeypatch, delay=0.5):
     monkeypatch.setattr(destination, "DNS_TIMEOUT_SECONDS", 0.05)
+    calls = []
 
     def slow(host):
-        time.sleep(0.5)
+        calls.append(host)
+        time.sleep(delay)
         return {"10.0.0.5"}
 
     monkeypatch.setattr(destination, "_resolve", slow)
+    return calls
 
 
 def test_slow_lookup_is_refused_not_waved_through(monkeypatch):
@@ -443,12 +448,42 @@ def test_slow_lookup_is_refused_not_waved_through(monkeypatch):
 
 
 def test_literals_never_wait_on_dns(monkeypatch):
-    _slow_dns(monkeypatch)
-    started = time.monotonic()
+    calls = _slow_dns(monkeypatch)
     assert reasons({"url": "http://169.254.169.254/"}, {"url": K.URL}) == [
         ("url", REFUSED_NON_PUBLIC)
     ]
-    assert time.monotonic() - started < 0.04
+    assert calls == []
+
+
+def test_concurrent_lookups_for_one_host_share_one_query(monkeypatch):
+    calls = _slow_dns(monkeypatch, delay=0.2)
+    monkeypatch.setattr(destination, "DNS_TIMEOUT_SECONDS", 1.0)
+    threads = [
+        threading.Thread(target=destination._lookup, args=("shared.example",))
+        for _ in range(5)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert calls == ["shared.example"]
+
+
+def test_lookups_past_the_in_flight_cap_are_refused(monkeypatch):
+    _slow_dns(monkeypatch)
+    monkeypatch.setattr(destination, "_DNS_MAX_INFLIGHT", 2)
+    for name in ("a.example", "b.example"):
+        destination._lookup(name)  # both time out and stay in flight
+    assert reasons({"url": "http://api.example.com"}, {"url": K.URL}) == [
+        ("url", REFUSED_DNS_TIMEOUT)
+    ]
+
+
+def test_fork_resets_dns_state():
+    destination._dns_cache["x"] = (time.monotonic() + 60, frozenset({"1.1.1.1"}))
+    destination._dns_inflight["y"] = destination._Pending()
+    destination._reset_after_fork()
+    assert destination._dns_cache == {} and destination._dns_inflight == {}
 
 
 def test_nonexistent_name_is_cached_briefly(monkeypatch, stub_dns):
@@ -511,9 +546,47 @@ def test_oracle_address_lists_quotes_and_proxies(dsn):
     assert reasons({"dsn": dsn}, {"dsn": K.ORACLE_DSN}) == [("dsn", REFUSED_NON_PUBLIC)]
 
 
-@pytest.mark.parametrize("dsn", ["//db.example.com:1521/ORCL", "db.example.com"])
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        "//db.example.com:1521/ORCL",
+        "db.example.com/ORCL",
+        "scott/tiger@db.example.com:1521/orcl",
+        "u/p@(DESCRIPTION=(ADDRESS=(HOST=db.example.com)(PORT=1521)))",
+    ],
+)
 def test_oracle_documented_forms_are_accepted(dsn):
     assert reasons({"dsn": dsn}, {"dsn": K.ORACLE_DSN}) == []
+
+
+@pytest.mark.parametrize(
+    ("dsn", "reason"),
+    [
+        # Credentials in front of the address must not hide it.
+        ("scott/tiger@10.0.0.5:1521/orcl", REFUSED_NON_PUBLIC),
+        ("u/p@(DESCRIPTION=(ADDRESS=(HOST=10.0.0.5)(PORT=1521)))", REFUSED_NON_PUBLIC),
+        ("a@b@db.example.com:1521/x", REFUSED_UNPARSEABLE),
+        # Easy Connect Plus proxy parameter.
+        (
+            "tcps://db.example.com:1522/svc?https_proxy=10.0.0.5&https_proxy_port=3128",
+            REFUSED_NON_PUBLIC,
+        ),
+        # The connector always passes config_dir, so a dotted bare name can be
+        # a tnsnames alias as well as a host.
+        ("PRODDB.WORLD", REFUSED_ORACLE_ALIAS),
+        ("db.example.com", REFUSED_ORACLE_ALIAS),
+    ],
+)
+def test_oracle_credentials_proxies_and_aliases(dsn, reason):
+    assert reasons({"dsn": dsn}, {"dsn": K.ORACLE_DSN}) == [("dsn", reason)]
+
+
+def test_pg_question_mark_does_not_end_the_user_part():
+    # libpq scans to the first @ or / for the user; ? does not stop it.
+    dsn = "postgresql://db.example.com?@10.0.0.5/db"
+    assert reasons({"connection_url": dsn}, {"connection_url": K.PG_DSN}) == [
+        ("connection_url", REFUSED_NON_PUBLIC)
+    ]
 
 
 @pytest.mark.parametrize(
@@ -559,6 +632,34 @@ def test_platform_url_trust_uses_the_scheme_default_port(monkeypatch):
     assert reasons({"url": "http://platform-db.internal:8080/x"}, {"url": K.URL}) == [
         ("url", REFUSED_NON_PUBLIC)
     ]
+
+
+def test_platform_trust_never_matches_a_missing_port(monkeypatch):
+    # The platform config names no port; neither does the tenant's descriptor.
+    monkeypatch.setenv(
+        "PUBLIC_VECTOR_DB_CONFIG",
+        json.dumps({"adapter_metadata": {"host": "platform-db.internal"}}),
+    )
+    descriptor = "(DESCRIPTION=(ADDRESS=(HOST=platform-db.internal)(PORT=6379)))"
+    assert reasons({"dsn": descriptor}, {"dsn": K.ORACLE_DSN}) == [
+        ("dsn", REFUSED_NON_PUBLIC)
+    ]
+    assert reasons({"host": "platform-db.internal"}, {"host": K.HOST}) == [
+        ("host", REFUSED_NON_PUBLIC)
+    ]
+
+
+def test_report_mode_survives_a_guard_error(monkeypatch, caplog):
+    monkeypatch.setenv(MODE_ENV, "report")
+    with caplog.at_level(logging.ERROR):
+        guard_destinations(PRIVATE, {"api_base": "hostname-typo"}, subject="adapter x")
+    assert "nothing was blocked" in caplog.text
+
+
+def test_enforce_mode_does_not_swallow_a_guard_error(monkeypatch):
+    monkeypatch.setenv(MODE_ENV, "enforce")
+    with pytest.raises(ValueError):
+        guard_destinations(PRIVATE, {"api_base": "hostname-typo"}, subject="adapter x")
 
 
 def test_unreadable_platform_config_does_not_break_the_guard(monkeypatch):
