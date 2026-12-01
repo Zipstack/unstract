@@ -1042,18 +1042,12 @@ class SubmitSerializer(serializers.Serializer):
         # `ruff` F811 catches that in either direction and is the guard; a
         # test cannot be, since whichever check loses simply disappears.
         rules = data.get("hitl_rules")
-        # Rules with no queue have nowhere to send what they select. Neither
-        # value is wrong on its own, so it is a cross-field check.
-        if rules and not data.get("hitl_queue_name"):
-            raise serializers.ValidationError(
-                {
-                    "hitl_rules": (
-                        "hitl_rules needs hitl_queue_name: the rules choose "
-                        "which jobs are pushed, and the queue is where they "
-                        "are pushed to"
-                    )
-                }
-            )
+        # "Rules need a queue" is NOT checked here. A queue can now come from
+        # the key's review configuration or the organisation default, which
+        # this serializer cannot see, so a request carrying rules and no queue
+        # name is legitimate. `SubmitView.post` applies the check after
+        # `hitl_config.resolve` has reconciled all three sources, which is the
+        # only place that knows the answer.
         # Refused rather than silently ignored, the same answer
         # `enable_word_confidence` already gets for being kv-only.
         if rules and _never_selects_on_table(rules):
