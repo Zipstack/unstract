@@ -8,11 +8,16 @@ from fsspec.implementations.http import HTTPFileSystem
 
 from unstract.connectors.exceptions import ConnectorError
 from unstract.connectors.filesystems.unstract_file_system import UnstractFileSystem
+from unstract.core.network.destination import DestinationKind
 
 logger = logging.getLogger(__name__)
 
 
 class HttpFS(UnstractFileSystem):
+    DESTINATIONS = {
+        "base_url": DestinationKind.URL,
+    }
+
     def __init__(self, settings: dict[str, Any]):
         super().__init__("HTTP(S)")
         # # TODO: Enforce this assertion?

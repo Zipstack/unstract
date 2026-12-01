@@ -65,3 +65,14 @@ class FileHashNotFound(ConnectorError):
     Args:
         ConnectorError (Class): Inherits class ConnectorError
     """
+
+
+class DestinationNotAllowedError(ConnectorError):
+    """A connector setting names a destination tenants may not point at.
+
+    Carries the destination guard's fixed message, which names the field and
+    nothing learnt from resolving it, so it is safe to show to the user.
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, treat_as_user_message=True, status_code=400)

@@ -14,6 +14,7 @@ from tenant_account_v2.sharing_helpers import (
     serialize_owner_refs,
 )
 from utils.input_sanitizer import validate_name_field, validate_no_html_tags
+from utils.user_context import UserContext
 
 from adapter_processor_v2.adapter_processor import AdapterProcessor
 from adapter_processor_v2.constants import AdapterKeys
@@ -26,8 +27,10 @@ from adapter_processor_v2.exceptions import InValidAdapterId
 from adapter_processor_v2.image_output_gating import validate_image_output_allowed
 from backend.constants import FieldLengthConstants as FLC
 from backend.serializers import AuditSerializer
+from unstract.sdk1.adapters.destinations import check_adapter_destinations_by_id
 from unstract.sdk1.constants import AdapterTypes
 from unstract.sdk1.constants import Common as common
+from unstract.sdk1.exceptions import AdapterDestinationError
 
 from .models import AdapterInstance, UserDefaultAdapter
 
@@ -152,13 +155,22 @@ class AdapterInstanceSerializer(BaseAdapterSerializer):
 
     def to_internal_value(self, data: dict[str, Any]) -> dict[str, Any]:
         if data.get(AdapterKeys.ADAPTER_METADATA, None):
+            adapter_id = data.get(AdapterKeys.ADAPTER_ID) or getattr(
+                self.instance, "adapter_id", None
+            )
             # Reject image output mode on deployments without the cloud
             # consumer plugin, before the metadata is encrypted away.
-            validate_image_output_allowed(
-                data[AdapterKeys.ADAPTER_METADATA],
-                data.get(AdapterKeys.ADAPTER_ID)
-                or getattr(self.instance, "adapter_id", None),
-            )
+            validate_image_output_allowed(data[AdapterKeys.ADAPTER_METADATA], adapter_id)
+            # Refuse an internal destination before it is stored (UN-4686).
+            if adapter_id:
+                try:
+                    check_adapter_destinations_by_id(
+                        adapter_id,
+                        data[AdapterKeys.ADAPTER_METADATA],
+                        tenant=UserContext.get_organization_identifier() or "",
+                    )
+                except AdapterDestinationError as e:
+                    raise ValidationError({AdapterKeys.ADAPTER_METADATA: str(e)}) from e
             encryption_secret: str = settings.ENCRYPTION_KEY
             f: Fernet = Fernet(encryption_secret.encode("utf-8"))
             json_string: str = json.dumps(data.pop(AdapterKeys.ADAPTER_METADATA))

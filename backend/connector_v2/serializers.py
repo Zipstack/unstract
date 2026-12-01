@@ -22,9 +22,13 @@ from tenant_account_v2.sharing_helpers import (
 )
 from utils.fields import EncryptedBinaryFieldSerializer
 from utils.input_sanitizer import validate_name_field
+from utils.user_context import UserContext
 
 from backend.serializers import AuditSerializer
 from connector_v2.constants import ConnectorInstanceKey as CIKey
+from unstract.connectors.connectorkit import Connectorkit
+from unstract.connectors.destinations import check_connector_destinations
+from unstract.connectors.exceptions import DestinationNotAllowedError
 from unstract.connectors.filesystems.ucs import UnstractCloudStorage
 
 from .models import ConnectorInstance
@@ -103,12 +107,33 @@ class ConnectorInstanceSerializer(AuditSerializer):
             .get("default")
         )
 
+    @staticmethod
+    def _check_destinations(connector_id: str, metadata: dict[str, Any]) -> None:
+        if not metadata:
+            return
+        try:
+            connector_class = Connectorkit().get_connector_class_by_connector_id(
+                connector_id
+            )
+        except RuntimeError:
+            return  # an unknown id fails on the paths that use it
+        try:
+            check_connector_destinations(
+                connector_class,
+                metadata,
+                tenant=UserContext.get_organization_identifier() or "",
+            )
+        except DestinationNotAllowedError as e:
+            raise ValidationError({CIKey.CONNECTOR_METADATA: str(e)}) from e
+
     def save(self, **kwargs):  # type: ignore
         user = self.context.get("request").user or None
         connector_id: str = kwargs[CIKey.CONNECTOR_ID]
         connector_oauth: ConnectorAuth | None = None
         # Check if OAuth tokens are actually present in metadata
         connector_metadata = kwargs.get(CIKey.CONNECTOR_METADATA) or {}
+        # Refuse an internal destination before it is stored (UN-4686).
+        self._check_destinations(connector_id, connector_metadata)
         has_oauth_tokens = bool(
             connector_metadata.get("access_token")
             or connector_metadata.get("refresh_token")

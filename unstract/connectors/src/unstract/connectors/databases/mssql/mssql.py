@@ -18,11 +18,16 @@ from unstract.connectors.databases.sql_safety import (
     safe_identifier,
 )
 from unstract.connectors.databases.unstract_db import UnstractDB
+from unstract.core.network.destination import DestinationKind
 
 logger = logging.getLogger(__name__)
 
 
 class MSSQL(UnstractDB):
+    DESTINATIONS = {
+        "server": DestinationKind.MSSQL_SERVER,
+    }
+
     def __init__(self, settings: dict[str, Any]):
         super().__init__("MSSQL")
 

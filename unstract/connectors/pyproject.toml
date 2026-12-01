@@ -43,6 +43,8 @@ dependencies = [
     "PyMySQL==1.1.1",                             # For MySQL
     "oracledb==2.4.0",                            # For OracleDB
     "fsspec[sftp]~=2026.9.0",                     # For SFTP
+    # Destination guard for connector settings (SSRF, UN-4686)
+    "unstract-core",
 ]
 
 # [build-system]
@@ -60,6 +62,7 @@ test = [
 ]
 
 [tool.uv.sources]
+unstract-core = { path = "../core", editable = true }
 unstract-filesystem = { path = "../filesystem", editable = true }
 
 [tool.pytest.ini_options]

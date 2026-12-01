@@ -1,0 +1,89 @@
+"""Adapters and connectors are checked for internal destinations on save (UN-4686).
+
+The guard itself is tested in unstract-core; these tests pin that the save
+paths call it, map a refusal to a 400 on the metadata field, and change
+nothing while the guard is off.
+"""
+
+from __future__ import annotations
+
+from unittest.mock import patch
+
+import pytest
+from connector_v2.constants import ConnectorInstanceKey as CIKey
+from connector_v2.serializers import ConnectorInstanceSerializer
+from rest_framework.serializers import ValidationError
+
+from adapter_processor_v2.constants import AdapterKeys
+from adapter_processor_v2.serializers import AdapterInstanceSerializer
+from unstract.connectors.connectorkit import Connectorkit
+from unstract.core.network.destination import MODE_ENV
+from unstract.sdk1.adapters.adapterkit import Adapterkit
+
+OLLAMA_LLM = next(i for i in Adapterkit().adapters if i.startswith("ollama|"))
+MYSQL = next(i for i in Connectorkit().connectors if i.startswith("mysql|"))
+
+PRIVATE_ADAPTER = {
+    AdapterKeys.ADAPTER_ID: OLLAMA_LLM,
+    AdapterKeys.ADAPTER_METADATA: {
+        "model": "llama3",
+        "base_url": "http://10.0.0.5:11434",
+    },
+}
+PRIVATE_CONNECTOR = {"host": "10.0.0.5", "port": "3306", "user": "u", "password": "p"}
+
+
+@pytest.fixture
+def org():
+    with patch(
+        "utils.user_context.UserContext.get_organization_identifier",
+        return_value="org-1",
+    ):
+        yield
+
+
+def _adapter_internal_value(data: dict) -> dict:
+    serializer = AdapterInstanceSerializer()
+    with patch(
+        "adapter_processor_v2.serializers.validate_image_output_allowed",
+        return_value=None,
+    ):
+        return serializer.to_internal_value(dict(data))
+
+
+def test_adapter_save_refuses_an_internal_destination(monkeypatch, org):
+    monkeypatch.setenv(MODE_ENV, "enforce")
+    with pytest.raises(ValidationError) as exc:
+        _adapter_internal_value(PRIVATE_ADAPTER)
+    detail = exc.value.detail[AdapterKeys.ADAPTER_METADATA]
+    assert "base_url" in str(detail) and "10.0.0.5" not in str(detail)
+
+
+def test_adapter_save_is_unchanged_while_the_guard_is_off(monkeypatch, org):
+    monkeypatch.delenv(MODE_ENV, raising=False)
+    data = _adapter_internal_value(PRIVATE_ADAPTER)
+    assert AdapterKeys.ADAPTER_METADATA_B in data
+
+
+def test_adapter_save_in_report_mode_stores_and_logs(monkeypatch, org, caplog):
+    monkeypatch.setenv(MODE_ENV, "report")
+    data = _adapter_internal_value(PRIVATE_ADAPTER)
+    assert AdapterKeys.ADAPTER_METADATA_B in data
+    assert "would refuse" in caplog.text and "tenant=org-1" in caplog.text
+
+
+def test_connector_save_refuses_an_internal_destination(monkeypatch, org):
+    monkeypatch.setenv(MODE_ENV, "enforce")
+    with pytest.raises(ValidationError) as exc:
+        ConnectorInstanceSerializer._check_destinations(MYSQL, PRIVATE_CONNECTOR)
+    assert CIKey.CONNECTOR_METADATA in exc.value.detail
+
+
+def test_connector_save_is_unchanged_while_the_guard_is_off(monkeypatch, org):
+    monkeypatch.delenv(MODE_ENV, raising=False)
+    ConnectorInstanceSerializer._check_destinations(MYSQL, PRIVATE_CONNECTOR)
+
+
+def test_an_unknown_connector_id_is_left_to_the_paths_that_use_it(monkeypatch, org):
+    monkeypatch.setenv(MODE_ENV, "enforce")
+    ConnectorInstanceSerializer._check_destinations("nope|0", PRIVATE_CONNECTOR)

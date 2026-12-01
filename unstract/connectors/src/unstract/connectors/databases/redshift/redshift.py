@@ -13,9 +13,14 @@ from unstract.connectors.databases.sql_safety import (
     validate_identifier,
 )
 from unstract.connectors.databases.unstract_db import UnstractDB
+from unstract.core.network.destination import DestinationKind
 
 
 class Redshift(UnstractDB, PsycoPgHandler):
+    DESTINATIONS = {
+        "host": DestinationKind.HOST,
+    }
+
     def __init__(self, settings: dict[str, Any]):
         super().__init__("Redshift")
 

@@ -83,6 +83,18 @@ class OCRError(SdkError):
     DEFAULT_MESSAGE = "Error ocurred related to OCR"
 
 
+class AdapterDestinationError(SdkError):
+    """An adapter setting names a destination tenants may not point at.
+
+    Carries the destination guard's fixed message (UN-4686), which names the
+    field and nothing learnt from resolving it, so it is safe to show.
+    """
+
+    def __init__(self, message: str) -> None:
+        """Wrap the guard's message as a 400 adapter error."""
+        super().__init__(message, status_code=400)
+
+
 class RateLimitError(SdkError):
     DEFAULT_MESSAGE = "Running into rate limit errors, please try again later"
 

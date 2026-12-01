@@ -10,9 +10,14 @@ from unstract.connectors.databases.sql_safety import (
     safe_identifier,
 )
 from unstract.connectors.databases.unstract_db import UnstractDB
+from unstract.core.network.destination import DestinationKind
 
 
 class MySQL(UnstractDB, MysqlHandler):
+    DESTINATIONS = {
+        "host": DestinationKind.HOST,
+    }
+
     def __init__(self, settings: dict[str, Any]):
         super().__init__("MySQL")
 

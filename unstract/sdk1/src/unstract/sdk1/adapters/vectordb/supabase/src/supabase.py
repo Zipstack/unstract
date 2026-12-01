@@ -1,16 +1,19 @@
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 from urllib.parse import quote_plus
 
 from llama_index.vector_stores.supabase import SupabaseVectorStore
+from unstract.core.network.destination import DestinationKind
 from unstract.sdk1.adapters.exceptions import AdapterError
 from unstract.sdk1.adapters.vectordb.constants import VectorDbConstants
 from unstract.sdk1.adapters.vectordb.helper import VectorDBHelper
 from unstract.sdk1.adapters.vectordb.vectordb_adapter import VectorDBAdapter
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from llama_index.core.vector_stores.types import VectorStore
     from vecs import Client
 
@@ -25,6 +28,10 @@ class Constants:
 
 
 class Supabase(VectorDBAdapter):
+    DESTINATIONS: ClassVar[Mapping[str, DestinationKind]] = {
+        "host": DestinationKind.HOST,
+    }
+
     def __init__(self, settings: dict[str, object]) -> None:
         """Initialize the Supabase vector database adapter.
 

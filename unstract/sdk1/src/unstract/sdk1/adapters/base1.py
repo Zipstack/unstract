@@ -4,14 +4,16 @@ import logging
 import os
 import re
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from importlib import import_module
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 from urllib.parse import urlparse
 
 if TYPE_CHECKING:
     from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from unstract.core.network.destination import DestinationKind
 from unstract.sdk1.adapters.constants import AdapterDocs, Common
 from unstract.sdk1.adapters.enums import AdapterTypes
 
@@ -234,6 +236,14 @@ def register_adapters(adapters: dict[str, dict[str, "Any"]], adapter_type: str) 
 
 class BaseAdapter(ABC):
     """Adapter base class for compatibility with all SDK v1 providers."""
+
+    # Settings that name a host this adapter connects to, and in what form
+    # (UN-4686). ``LLM`` and ``Embedding`` check them before any call. The
+    # concrete adapters also subclass a pydantic model, so they annotate their
+    # own values as ClassVar too, or pydantic would read them as fields.
+    DESTINATIONS: ClassVar[Mapping[str, DestinationKind]] = {}
+    # Schema fields that look like destinations but are not dialled, with why.
+    NON_DESTINATION_FIELDS: ClassVar[Mapping[str, str]] = {}
 
     @staticmethod
     @abstractmethod
@@ -1728,8 +1738,13 @@ class OpenAIEmbeddingParameters(BaseEmbeddingParameters):
 
     @staticmethod
     def validate_model(adapter_metadata: dict[str, "Any"]) -> str:
+        # Force the provider (UN-4686): without a prefix LiteLLM picks the
+        # provider from the model name, so ``ollama/x`` would leave OpenAI for
+        # localhost:11434. Idempotent for an already-prefixed name.
         model = adapter_metadata.get("model", "")
-        return model
+        if model.startswith(_OPENAI_PROVIDER_PREFIX):
+            return model
+        return f"{_OPENAI_PROVIDER_PREFIX}{model}"
 
 
 # custom_openai has no embedding support, so these route through LiteLLM's
@@ -1881,8 +1896,11 @@ class VertexAIEmbeddingParameters(BaseEmbeddingParameters):
 
     @staticmethod
     def validate_model(adapter_metadata: dict[str, "Any"]) -> str:
+        # Force the provider (UN-4686), as the Vertex LLM adapter does.
         model = adapter_metadata.get("model", "")
-        return model
+        if model.startswith("vertex_ai/"):
+            return model
+        return f"vertex_ai/{model}"
 
 
 class AWSBedrockEmbeddingParameters(BaseEmbeddingParameters):
@@ -1922,8 +1940,11 @@ class AWSBedrockEmbeddingParameters(BaseEmbeddingParameters):
 
     @staticmethod
     def validate_model(adapter_metadata: dict[str, "Any"]) -> str:
+        # Force the provider (UN-4686), as the Bedrock LLM adapter does.
         model = adapter_metadata.get("model", "")
-        return model
+        if model.startswith(_BEDROCK_PREFIX):
+            return model
+        return f"{_BEDROCK_PREFIX}{model}"
 
 
 class OllamaEmbeddingParameters(BaseEmbeddingParameters):

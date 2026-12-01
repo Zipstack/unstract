@@ -12,6 +12,7 @@ import litellm
 # from litellm import get_supported_openai_params
 from litellm import get_max_tokens
 from unstract.sdk1.adapters.constants import Common
+from unstract.sdk1.adapters.destinations import check_adapter_destinations
 from unstract.sdk1.adapters.llm1 import adapters
 from unstract.sdk1.constants import Common as SdkCommon
 from unstract.sdk1.constants import ToolEnv
@@ -286,6 +287,13 @@ class LLM:
             raise SdkError(
                 f"LLM adapter not supported: {adapter_id or adapter_instance_id}"
             ) from e
+
+        # Before anything is sent: refuse an internal destination (UN-4686).
+        check_adapter_destinations(
+            self.adapter,
+            self._adapter_metadata,
+            adapter_instance_id=self._adapter_instance_id,
+        )
 
         try:
             self.platform_kwargs = {**kwargs, **usage_kwargs}

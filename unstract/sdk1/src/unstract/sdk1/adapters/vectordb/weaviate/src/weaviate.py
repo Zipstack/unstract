@@ -1,9 +1,12 @@
 import logging
 import os
+from collections.abc import Mapping
+from typing import ClassVar
 
 import weaviate
 from llama_index.core.vector_stores.types import BasePydanticVectorStore
 from llama_index.vector_stores.weaviate import WeaviateVectorStore
+from unstract.core.network.destination import DestinationKind
 from unstract.sdk1.adapters.exceptions import AdapterError
 from unstract.sdk1.adapters.vectordb.constants import VectorDbConstants
 from unstract.sdk1.adapters.vectordb.helper import VectorDBHelper
@@ -20,6 +23,10 @@ class Constants:
 
 
 class Weaviate(VectorDBAdapter):
+    DESTINATIONS: ClassVar[Mapping[str, DestinationKind]] = {
+        "url": DestinationKind.URL,
+    }
+
     def __init__(self, settings: dict[str, object]) -> None:
         """Initialize the Weaviate vector database adapter.
 

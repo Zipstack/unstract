@@ -9,6 +9,7 @@ import unstract.sdk1.patches.litellm_cohere_timeout  # noqa: F401
 from llama_index.core.embeddings import BaseEmbedding
 from pydantic import ValidationError
 from unstract.sdk1.adapters.constants import Common
+from unstract.sdk1.adapters.destinations import check_adapter_destinations
 from unstract.sdk1.adapters.embedding1 import adapters
 from unstract.sdk1.constants import Common as SdkCommon
 from unstract.sdk1.constants import ToolEnv
@@ -102,6 +103,14 @@ class Embedding:
             raise SdkError(
                 "Embedding adapter not supported: " + adapter_id or adapter_instance_id
             ) from e
+
+        # Before the test embedding below is sent: refuse an internal
+        # destination (UN-4686).
+        check_adapter_destinations(
+            self.adapter,
+            self._adapter_metadata,
+            adapter_instance_id=self._adapter_instance_id,
+        )
 
         try:
             self.platform_kwargs: dict[str, object] = kwargs
