@@ -8,6 +8,7 @@ and named instances, libpq key=value strings, Oracle descriptors.
 
 import json
 import logging
+import socket
 import threading
 import time
 
@@ -17,6 +18,7 @@ from unstract.core.network import destination
 from unstract.core.network.destination import (
     ALLOWED_HOSTS_ENV,
     MODE_ENV,
+    REFUSED_DNS_FAILURE,
     REFUSED_DNS_TIMEOUT,
     REFUSED_HOST_FRAGMENT,
     REFUSED_ORACLE_ALIAS,
@@ -55,8 +57,10 @@ def stub_dns(monkeypatch):
 
     def fake_getaddrinfo(host, *_args, **_kwargs):
         calls.append(host)
+        if host == "servfail.example":
+            raise socket.gaierror(socket.EAI_AGAIN, "Temporary failure")
         if host not in _FAKE_DNS:
-            raise OSError(f"unresolvable in test: {host}")
+            raise socket.gaierror(socket.EAI_NONAME, f"unresolvable in test: {host}")
         return [(None, None, None, "", (addr, 0)) for addr in _FAKE_DNS[host]]
 
     monkeypatch.setattr("unstract.core.network.ssrf.socket.getaddrinfo", fake_getaddrinfo)
@@ -439,9 +443,9 @@ def _slow_dns(monkeypatch, delay=0.5):
     def slow(host):
         calls.append(host)
         time.sleep(delay)
-        return {"10.0.0.5"}
+        return frozenset({"10.0.0.5"})
 
-    monkeypatch.setattr(destination, "_resolve", slow)
+    monkeypatch.setattr(destination, "_resolve_name", slow)
     return calls
 
 
@@ -784,3 +788,100 @@ def test_unreadable_platform_config_does_not_break_the_guard(monkeypatch):
     monkeypatch.setenv(MODE_ENV, "report")
     guard_destinations(PRIVATE, DECL, subject="adapter x")  # must not raise
     assert reasons(PRIVATE, DECL) == [("api_base", REFUSED_NON_PUBLIC)]
+
+
+# --------------------------------------------------------------------------- #
+# Round-four confusions
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        # An empty entry in a host list is the default socket directory.
+        "host=db.example.com, dbname=app",
+        "postgresql://u@db.example.com,/app",
+        # An empty host option in the query replaces the URL's hosts.
+        "postgresql://u@db.example.com/app?host=",
+        "host='' dbname=app",
+    ],
+)
+def test_pg_empty_host_entries_are_the_unix_socket(dsn):
+    assert reasons({"connection_url": dsn}, {"connection_url": K.PG_DSN}) == [
+        ("connection_url", REFUSED_UNIX_SOCKET)
+    ]
+
+
+def test_pg_query_host_replaces_the_url_hosts():
+    dsn = "postgresql://u@10.0.0.5/app?host=db.example.com"
+    assert reasons({"connection_url": dsn}, {"connection_url": K.PG_DSN}) == []
+
+
+def test_pg_hostaddr_fills_an_empty_host_entry():
+    dsn = "host=db.example.com, hostaddr=93.184.216.35,93.184.216.34 dbname=x"
+    assert reasons({"connection_url": dsn}, {"connection_url": K.PG_DSN}) == []
+
+
+def test_pg_mismatched_lists_are_refused():
+    dsn = "host=a.example.com,b.example.com port=1,2,3"
+    assert reasons({"connection_url": dsn}, {"connection_url": K.PG_DSN}) == [
+        ("connection_url", REFUSED_UNPARSEABLE)
+    ]
+
+
+@pytest.mark.parametrize(
+    "server", ["db.example.com;Uid=sa;Pwd=S3cret!", "db\nDestination guard refused fake"]
+)
+def test_an_unparseable_value_is_never_logged(monkeypatch, caplog, server):
+    monkeypatch.setenv(MODE_ENV, "report")
+    with caplog.at_level(logging.WARNING):
+        guard_destinations({"server": server}, {"server": K.MSSQL_SERVER}, subject="s")
+    assert "host=- " in caplog.text
+    assert "S3cret" not in caplog.text and "fake" not in caplog.text
+
+
+def test_a_resolver_failure_is_refused_like_a_timeout():
+    # SERVFAIL is something a tenant's own name server can answer at will.
+    assert reasons({"url": "http://servfail.example"}, {"url": K.URL}) == [
+        ("url", REFUSED_DNS_FAILURE)
+    ]
+
+
+def test_a_transient_refusal_tells_the_user_to_retry(monkeypatch):
+    monkeypatch.setenv(MODE_ENV, "enforce")
+    with pytest.raises(DestinationRefusedError) as exc:
+        guard_destinations(
+            {"url": "http://servfail.example"}, {"url": K.URL}, subject="s"
+        )
+    assert exc.value.retryable
+    assert "try again" in str(exc.value) and "public address" not in str(exc.value)
+
+
+def test_a_mix_of_transient_and_real_refusals_is_not_retryable(monkeypatch):
+    monkeypatch.setenv(MODE_ENV, "enforce")
+    settings = {"url": "http://servfail.example", "api_base": "http://10.0.0.5"}
+    with pytest.raises(DestinationRefusedError) as exc:
+        guard_destinations(settings, {"url": K.URL, "api_base": K.URL}, subject="s")
+    assert not exc.value.retryable
+
+
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        "ldap://dir.example.com/svc,cn=OracleContext",
+        "config-azure://myappconfig?key=/x/",
+        "config-file://x.json",
+    ],
+)
+def test_oracle_directory_and_config_provider_dsns_are_refused(dsn):
+    assert reasons({"dsn": dsn}, {"dsn": K.ORACLE_DSN}) == [
+        ("dsn", REFUSED_UNSUPPORTED_TRANSPORT)
+    ]
+
+
+def test_without_a_tenant_only_the_overall_dns_cap_applies(monkeypatch):
+    _slow_dns(monkeypatch)
+    monkeypatch.setattr(destination, "_DNS_MAX_INFLIGHT_PER_TENANT", 1)
+    destination._lookup("a.example", 0.05, "")
+    destination._lookup("b.example", 0.05, "")
+    assert set(destination._dns_inflight) == {"a.example", "b.example"}

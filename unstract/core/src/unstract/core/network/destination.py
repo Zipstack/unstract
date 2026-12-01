@@ -42,12 +42,14 @@ name is refused: a string the guard cannot read is not one it can vouch for.
 Local transports (Unix sockets, MSSQL named pipes and shared memory, Oracle
 IPC) and DNS-discovery URL schemes (``*+srv``) are refused outright.
 
-DNS: a lookup that times out is refused, so a resolver the tenant can slow
-down cannot be used to skip the check, and one check waits on DNS for at most
+DNS: a lookup that times out or fails (SERVFAIL, an unreachable resolver) is
+refused, so a resolver the tenant can slow down or break cannot be used to skip
+the check, and one check waits on DNS for at most
 ``DNS_CHECK_BUDGET_SECONDS`` in total however many hosts it names. Lookups are
 capped per tenant, so one tenant flooding the resolver only slows its own
 checks. A name that does not exist is not refused: the connection fails on its
-own, and refusing it would turn a resolver failure into a configuration error.
+own. A refusal caused by the lookup itself, not the destination, raises an
+error marked ``retryable`` whose message asks the user to try again.
 
 Ceilings: the check resolves a name and the client library resolves it again
 when it connects, and LiteLLM and the OpenAI SDK follow redirects. Neither a
@@ -61,6 +63,7 @@ import json
 import logging
 import os
 import re
+import socket
 import threading
 import time
 from collections import Counter
@@ -82,7 +85,6 @@ from unstract.core.network.ssrf import (
     UNRESOLVABLE,
     _as_ip,
     _normalize_host,
-    _resolve,
     host_refusal,
 )
 
@@ -113,6 +115,10 @@ REFUSED_ORACLE_ALIAS = "unresolved-alias"
 REFUSED_HOST_FRAGMENT = "invalid-host-fragment"
 REFUSED_UNSUPPORTED_TRANSPORT = "unsupported-transport"
 REFUSED_DNS_TIMEOUT = "dns-timeout"
+REFUSED_DNS_FAILURE = "dns-failure"
+# Reasons that say the check could not be completed, not that the destination
+# is wrong. A retry may pass, so the user is told to retry, not to change it.
+TRANSIENT_REASONS = frozenset({REFUSED_DNS_TIMEOUT, REFUSED_DNS_FAILURE})
 
 # ``socket.getaddrinfo`` honours no timeout, and this runs on request threads
 # and in workers, so each lookup runs in its own thread and is waited on for at
@@ -217,11 +223,20 @@ class DestinationRefusedError(ValueError):
 
     def __init__(self, refusals: list[DestinationRefusal]) -> None:
         self.refusals = refusals
+        # Only retryable when nothing but the lookup itself went wrong.
+        self.retryable = all(r.reason in TRANSIENT_REASONS for r in refusals)
         fields = ", ".join(sorted({r.field for r in refusals}))
-        super().__init__(
-            f"The destination in '{fields}' is not allowed. Adapters and "
-            "connectors must point at a public address."
-        )
+        if self.retryable:
+            message = (
+                f"The destination in '{fields}' could not be verified right now. "
+                "Please try again."
+            )
+        else:
+            message = (
+                f"The destination in '{fields}' is not allowed. Adapters and "
+                "connectors must point at a public address."
+            )
+        super().__init__(message)
 
 
 class _Unparseable(Exception):
@@ -329,18 +344,42 @@ def _endpoints_in(env: str, metadata: Mapping[str, Any]) -> set[_Endpoint]:
 # --------------------------------------------------------------------------- #
 
 
+# What a lookup produced: the addresses (empty when the name does not exist),
+# or the reason the lookup itself failed.
+_LookupResult = frozenset[str] | str
+
+# getaddrinfo errors that mean the name has no addresses. Anything else
+# (SERVFAIL, a refused or unreachable resolver) is a failure of the lookup,
+# and a tenant who runs the authoritative server can cause one at will.
+_NONEXISTENT_ERRORS = frozenset(
+    code
+    for code in (getattr(socket, "EAI_NONAME", None), getattr(socket, "EAI_NODATA", None))
+    if code is not None
+)
+
+
+def _resolve_name(host: str) -> _LookupResult:
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except socket.gaierror as e:
+        return frozenset() if e.errno in _NONEXISTENT_ERRORS else REFUSED_DNS_FAILURE
+    except (OSError, UnicodeError):
+        return REFUSED_DNS_FAILURE
+    return frozenset(sockaddr[0] for *_, sockaddr in infos)
+
+
 class _Pending:
     """One lookup in flight; every caller asking for the same host waits on it."""
 
     def __init__(self, tenant: str) -> None:
         self.tenant = tenant
         self.done = threading.Event()
-        self.result: frozenset[str] = frozenset()
+        self.result: _LookupResult = REFUSED_DNS_FAILURE
 
 
 _dns_lock = threading.Lock()
-# host -> (expiry, addresses or None for a timeout)
-_dns_cache: dict[str, tuple[float, frozenset[str] | None]] = {}
+# host -> (expiry, lookup result)
+_dns_cache: dict[str, tuple[float, _LookupResult]] = {}
 _dns_inflight: dict[str, _Pending] = {}
 _dns_inflight_by_tenant: Counter[str] = Counter()
 
@@ -359,16 +398,17 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_reset_after_fork)
 
 
-def _cache(host: str, addrs: frozenset[str] | None) -> None:
-    ttl = DNS_CACHE_TTL_SECONDS if addrs else DNS_FAILURE_TTL_SECONDS
+def _cache(host: str, result: _LookupResult) -> None:
+    found = isinstance(result, frozenset) and result
+    ttl = DNS_CACHE_TTL_SECONDS if found else DNS_FAILURE_TTL_SECONDS
     if len(_dns_cache) >= _DNS_CACHE_MAX:
         _dns_cache.clear()
-    _dns_cache[host] = (time.monotonic() + ttl, addrs)
+    _dns_cache[host] = (time.monotonic() + ttl, result)
 
 
 def _run_lookup(host: str, pending: _Pending) -> None:
     try:
-        pending.result = frozenset(_resolve(host))
+        pending.result = _resolve_name(host)
     finally:
         with _dns_lock:
             _cache(host, pending.result)
@@ -379,8 +419,8 @@ def _run_lookup(host: str, pending: _Pending) -> None:
         pending.done.set()
 
 
-def _lookup(host: str, timeout: float, tenant: str) -> frozenset[str] | None:
-    """Addresses for a name; empty if it does not exist; None on timeout.
+def _lookup(host: str, timeout: float, tenant: str) -> _LookupResult:
+    """A name's addresses (empty if it does not exist), or why it failed.
 
     Each lookup gets its own daemon thread rather than a slot in a shared pool:
     a lookup the caller stopped waiting for keeps running until the OS resolver
@@ -388,7 +428,8 @@ def _lookup(host: str, timeout: float, tenant: str) -> frozenset[str] | None:
     Concurrent requests for one host share a lookup. Past the per-tenant or
     overall cap on lookups in flight, a lookup counts as timed out, so a flood
     of never-answering names is refused rather than waved through, and only
-    the tenant sending it is slowed.
+    the tenant sending it is slowed. Without a tenant only the overall cap
+    applies, so unattributed callers do not share one tenant's small budget.
     """
     with _dns_lock:
         hit = _dns_cache.get(host)
@@ -396,15 +437,16 @@ def _lookup(host: str, timeout: float, tenant: str) -> frozenset[str] | None:
             return hit[1]
         pending = _dns_inflight.get(host)
         if pending is None:
-            if (
-                len(_dns_inflight) >= _DNS_MAX_INFLIGHT
-                or _dns_inflight_by_tenant[tenant] >= _DNS_MAX_INFLIGHT_PER_TENANT
-            ):
+            over_tenant_cap = (
+                bool(tenant)
+                and _dns_inflight_by_tenant[tenant] >= _DNS_MAX_INFLIGHT_PER_TENANT
+            )
+            if len(_dns_inflight) >= _DNS_MAX_INFLIGHT or over_tenant_cap:
                 logger.warning(
                     "Destination guard: too many DNS lookups in flight (tenant=%s)",
-                    tenant,
+                    tenant or "-",
                 )
-                return None
+                return REFUSED_DNS_TIMEOUT
             pending = _dns_inflight[host] = _Pending(tenant)
             _dns_inflight_by_tenant[tenant] += 1
             threading.Thread(
@@ -421,9 +463,9 @@ def _lookup(host: str, timeout: float, tenant: str) -> frozenset[str] | None:
         # Until the lookup finishes and caches its real answer, remember the
         # timeout, so callers in the meantime do not each wait again.
         if host not in _dns_cache or _dns_cache[host][0] <= time.monotonic():
-            _cache(host, None)
+            _cache(host, REFUSED_DNS_TIMEOUT)
     logger.warning("Destination guard: DNS lookup timed out (host=%s)", host)
-    return None
+    return REFUSED_DNS_TIMEOUT
 
 
 # --------------------------------------------------------------------------- #
@@ -516,15 +558,16 @@ def _url_endpoints(value: str) -> list[_Endpoint]:
 
 
 def _aligned(values: list[str], count: int) -> list[str]:
-    """Pair a port list with a host list the way libpq does.
+    """Pair a port (or hostaddr) list with a host list the way libpq does.
 
-    One value applies to every host; otherwise the lists pair up by position.
+    One value applies to every host; otherwise the lists pair up by position,
+    and lists of different lengths are an error libpq refuses to connect with.
     """
     if len(values) == 1:
         return values * count
     if len(values) == count:
         return values
-    return [""] * count
+    raise _Unparseable(REFUSED_UNPARSEABLE)
 
 
 def _pg_keyvalue_pairs(value: str) -> dict[str, str]:
@@ -585,31 +628,34 @@ def _pg_endpoints(value: str) -> list[_Endpoint]:
     scheme = _PG_URL_RE.match(v)
     if scheme:
         hosts, ports, params = _pg_url_parts(v[scheme.end() :])
-        # Query parameters are connection options like any other: a ``host``
-        # there adds to the hosts, a ``port`` there replaces the port list.
-        hosts += [h for h in params.get("host", "").split(",") if h]
+        # Query parameters are connection options like any other, and a later
+        # option replaces an earlier one: a ``host`` there, even an empty one,
+        # replaces the URL's host list, and a ``port`` its port list.
+        if "host" in params:
+            hosts = params["host"].split(",")
         if params.get("port"):
             ports = params["port"].split(",")
-        addrs = [a for a in params.get("hostaddr", "").split(",") if a]
+        addrs = params["hostaddr"].split(",") if params.get("hostaddr") else []
     else:
         pairs = _pg_keyvalue_pairs(v)
-        hosts = [h for h in pairs.get("host", "").split(",") if h]
-        addrs = [a for a in pairs.get("hostaddr", "").split(",") if a]
-        ports = pairs.get("port", "").split(",") if pairs.get("port") else []
-    if not hosts and not addrs:
+        hosts = pairs["host"].split(",") if "host" in pairs else []
+        addrs = pairs["hostaddr"].split(",") if pairs.get("hostaddr") else []
+        ports = pairs["port"].split(",") if pairs.get("port") else []
+    count = max(len(hosts), len(addrs))
+    if count == 0:
         # No host: libpq connects to the local Unix socket.
         raise _Unparseable(REFUSED_EMPTY_HOST)
-    count = max(len(hosts), len(addrs))
-    port_list = _aligned(ports, count) if ports else [""] * count
+    hosts = hosts + [""] * (count - len(hosts))
+    addrs = _aligned(addrs, count) if addrs else [""] * count
+    ports = _aligned(ports, count) if ports else [""] * count
     endpoints = []
-    # port_list is as long as the longer of hosts and addrs, so the shorter
-    # one stops early by design.
-    pairs = [*zip(hosts, port_list, strict=False), *zip(addrs, port_list, strict=False)]
-    for target, port in pairs:
-        target = target.strip()
-        if target.startswith(("/", "@")):
+    for host, addr, port in zip(hosts, addrs, ports, strict=True):
+        host, addr = host.strip(), addr.strip()
+        # An empty entry with no hostaddr behind it is the default socket
+        # directory, exactly like a host that is a path.
+        if host.startswith(("/", "@")) or (not host and not addr):
             raise _Unparseable(REFUSED_UNIX_SOCKET)
-        endpoints.append(_Endpoint(target, _as_port(port)))
+        endpoints.extend(_Endpoint(t, _as_port(port)) for t in (host, addr) if t)
     return endpoints
 
 
@@ -629,9 +675,9 @@ def _pg_url_parts(rest: str) -> tuple[list[str], list[str], dict[str, str]]:
     authority, tail = rest[:end], rest[end:]
     hosts: list[str] = []
     ports: list[str] = []
-    for part in authority.split(","):
-        if not part:
-            continue
+    # An empty authority means no host at all; an empty entry in a non-empty
+    # list is kept, because libpq reads it as the default socket directory.
+    for part in authority.split(",") if authority else []:
         # Split host from port first and decode the host after, as libpq does:
         # an encoded ``%3A`` is part of the host, not a port separator. That
         # decoding is how a socket directory is written (``%2Fvar%2Frun``).
@@ -665,6 +711,14 @@ def _oracle_endpoints(value: str) -> list[_Endpoint]:
         if not hosts:
             raise _Unparseable(REFUSED_EMPTY_HOST)
         return [_Endpoint(h, None) for h in hosts]
+    scheme = _URL_SCHEME_RE.match(v)
+    if (
+        scheme
+        and scheme.group().lower().removesuffix("://") not in _ORACLE_NETWORK_PROTOCOLS
+    ):
+        # ldap://, config-azure:// and the like fetch the real descriptor from
+        # a directory or configuration store the guard cannot see into.
+        raise _Unparseable(REFUSED_UNSUPPORTED_TRANSPORT)
     stripped = _URL_SCHEME_RE.sub("", v).removeprefix("//")
     address, _, rest = stripped.partition("/")
     address, _, query = address.partition("?")
@@ -740,13 +794,15 @@ class _Check:
         resolver = self.resolver
         loopback_name = host == "localhost" or host.endswith(".localhost")
         if resolver is None and _as_ip(host) is None and not loopback_name:
-            # Look up here rather than inside host_refusal, so a timeout can be
-            # told apart from a name that does not exist.
+            # Look up here rather than inside host_refusal, so a failed or
+            # timed-out lookup can be told apart from a name that does not exist.
             remaining = min(DNS_TIMEOUT_SECONDS, self.deadline - time.monotonic())
-            addrs = _lookup(host, remaining, self.tenant) if remaining > 0 else None
-            if addrs is None:
+            if remaining <= 0:
                 return REFUSED_DNS_TIMEOUT
-            resolver = lambda _h, _a=addrs: set(_a)  # noqa: E731
+            result = _lookup(host, remaining, self.tenant)
+            if isinstance(result, str):
+                return result
+            resolver = lambda _h, _a=result: set(_a)  # noqa: E731
         reason = host_refusal(host, resolver=resolver)
         return None if reason == UNRESOLVABLE else reason
 
@@ -796,7 +852,10 @@ def find_refusals(
         for endpoint in endpoints:
             reason = check.refusal(endpoint)
             if reason is not None:
+                # Only a host that parsed as one is logged; anything else could
+                # be a pasted secret or carry a line break into the logs.
                 host = _normalize_host(endpoint.host)
+                host = host if _is_valid_host(host) else ""
                 refusals.append(DestinationRefusal(field, kind, reason, host))
                 break  # one refusal per field is enough to act on
     return refusals
@@ -852,12 +911,14 @@ __all__ = [
     "ALLOWED_HOSTS_ENV",
     "MODE_ENV",
     "PLATFORM_CONFIG_ENVS",
+    "REFUSED_DNS_FAILURE",
     "REFUSED_DNS_TIMEOUT",
     "REFUSED_HOST_FRAGMENT",
     "REFUSED_INTERNAL_LITERAL",
     "REFUSED_ORACLE_ALIAS",
     "REFUSED_UNIX_SOCKET",
     "REFUSED_UNSUPPORTED_TRANSPORT",
+    "TRANSIENT_REASONS",
     "DestinationKind",
     "DestinationRefusal",
     "DestinationRefusedError",
