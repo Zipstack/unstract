@@ -46,7 +46,14 @@ class TestWhatIsAccepted:
         without an operator set would otherwise pass review and fail at submit.
         """
         operators, _types, _domain, _desc = METRICS[metric]
-        value = {"confidence": 50, "found": True}.get(metric, "passed")
+        # Keyed by metric because the domains differ: a status takes a string,
+        # `confidence` a number, and the boolean metrics a bool. A metric added
+        # to the table without a value here falls through to `"passed"` and
+        # this test reports the metric as unusable -- which is the drift it is
+        # for, so the mapping is extended rather than the default loosened.
+        value = {"confidence": 50, "found": True, "has_confidence": False}.get(
+            metric, "passed"
+        )
         for op in operators:
             assert validate_rules(_conds(metric=metric, op=op, value=value))
 
