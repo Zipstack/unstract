@@ -5,7 +5,7 @@ services:
     image: 'mariadb:11.2.4'
     container_name: unstract-mariadb
     ports:
-      - "3306:3306"
+      - "127.0.0.1:3306:3306"
     volumes:
       - mariadb_data:/var/lib/mysql
     env_file:
@@ -17,7 +17,7 @@ services:
     env_file:
       - .env
     ports:
-      - "3307:3306"
+      - "127.0.0.1:3307:3306"
     volumes:
       - mysql_data:/var/lib/mysql
 
@@ -28,7 +28,7 @@ services:
     env_file:
       - .env
     ports:
-      - "1433:1433"
+      - "127.0.0.1:1433:1433"
     volumes:
       - mssql_data:/var/opt/mssql
     healthcheck:
@@ -41,7 +41,7 @@ services:
   sftp:
     image: atmoz/sftp:debian
     ports:
-      - "22:22"
+      - "127.0.0.1:22:22"
     volumes:
       - sftp_data:/home/foo
     command: "${SFTP_USER}:${SFTP_PASS}:${SFTP_USER_ID}::${SFTP_DIR}"
