@@ -206,9 +206,10 @@ copy_or_merge_envs() {
   fi
 }
 
-# Reads the last INTERNAL_SERVICE_API_KEY assignment from an env file the way
-# docker compose does: optional `export`, spaces around `=`, surrounding quotes,
-# and a ` #` comment after an unquoted value. Prints nothing when it is absent.
+# Reads the last INTERNAL_SERVICE_API_KEY assignment from an env file. Handles
+# optional `export`, spaces around `=`, surrounding quotes and a ` #` comment
+# after an unquoted value. It is a subset of docker compose's parser: escapes,
+# ${VAR} interpolation and multi-line values are not handled.
 read_env_internal_service_api_key_py='import re, sys
 quotes = (chr(34), chr(39))
 key = ""
@@ -224,17 +225,26 @@ for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
     key = value
 print(key)'
 
+read_internal_service_api_key() {
+  # Prints the key set in env file $1, or nothing when it is absent.
+  if ! python3 -c "$read_env_internal_service_api_key_py" "$1"; then
+    echo -e "$red_text""Could not read INTERNAL_SERVICE_API_KEY from $1""$default_text" >&2
+    return 1
+  fi
+}
+
 resolve_internal_service_api_key() {
-  # backend and workers must share one INTERNAL_SERVICE_API_KEY. If either
-  # .env already exists, reuse its key so a newly created .env matches it;
-  # otherwise generate a fresh per-install key.
-  # No automated test covers this (there is no shell suite for this script);
-  # changes were checked by running setup_env in a sandbox on bash 3.2 and 5
-  # with BSD and GNU sed, for fresh, partial and existing installs (PR #2550).
+  # backend and workers must share one INTERNAL_SERVICE_API_KEY. Called while
+  # creating the .env at $1: reuse the other service's key if its .env already
+  # has one (after any merge earlier in the loop), otherwise generate a fresh
+  # per-install key.
+  # No automated test covers this: there is no shell suite for this script.
+  # The reader, the key writes and the post-setup check were run in a sandbox
+  # on macOS bash 3.2 and Linux bash 5 for fresh, partial and existing installs.
   local existing_env existing_key
   for existing_env in "$script_dir/backend/.env" "$script_dir/workers/.env"; do
-    if [ -e "$existing_env" ]; then
-      existing_key=$(python3 -c "$read_env_internal_service_api_key_py" "$existing_env")
+    if [ "$existing_env" != "$1" ] && [ -e "$existing_env" ]; then
+      existing_key=$(read_internal_service_api_key "$existing_env") || return 1
       if [ -n "$existing_key" ]; then
         echo "$existing_key"
         return
@@ -244,16 +254,29 @@ resolve_internal_service_api_key() {
   python3 -c "import secrets; print(secrets.token_urlsafe(32))"
 }
 
+check_internal_service_api_keys() {
+  # Run once every .env is written or merged: backend and workers must agree,
+  # and neither should still hold the public sample value.
+  local backend_env="$script_dir/backend/.env" workers_env="$script_dir/workers/.env"
+  local backend_key="" workers_key=""
+  local up_cmd="$docker_compose_cmd -f docker/docker-compose.yaml up -d"
+  if [ -e "$backend_env" ]; then
+    backend_key=$(read_internal_service_api_key "$backend_env")
+  fi
+  if [ -e "$workers_env" ]; then
+    workers_key=$(read_internal_service_api_key "$workers_env")
+  fi
+  if [ -n "$backend_key" ] && [ -n "$workers_key" ] && [ "$backend_key" != "$workers_key" ]; then
+    echo -e "$red_text""WARNING: INTERNAL_SERVICE_API_KEY differs between backend/.env and workers/.env, so workers cannot authenticate to the backend. Set the same value in both, then run: $up_cmd""$default_text" >&2
+  elif [ "$backend_key" == "dev-internal-key-123" ] || [ "$workers_key" == "dev-internal-key-123" ]; then
+    echo -e "$yellow_text""WARNING: INTERNAL_SERVICE_API_KEY is the public sample value. Set the same new random value in backend/.env and workers/.env, then run: $up_cmd""$default_text" >&2
+  fi
+}
+
 setup_env() {
   # Generate Fernet Key. Refer https://pypi.org/project/cryptography/. for both backend and platform-service.
   ENCRYPTION_KEY=$(python3 -c "import secrets, base64; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())")
   DEFAULT_AUTH_KEY="unstract"
-  INTERNAL_SERVICE_API_KEY=$(resolve_internal_service_api_key)
-  if [ "$INTERNAL_SERVICE_API_KEY" == "dev-internal-key-123" ]; then
-    echo -e "$yellow_text""WARNING: INTERNAL_SERVICE_API_KEY is the public sample value. Set the same new random value in backend/.env and workers/.env, then restart.""$default_text" >&2
-  fi
-  # Escape sed replacement metacharacters: a reused key may contain any of them.
-  internal_service_api_key_sed=$(printf '%s' "$INTERNAL_SERVICE_API_KEY" | sed -e 's/[\\&|]/\\&/g')
 
   for service in "${services[@]}"; do
     for ignore_service in "${ignore_services[@]}"; do
@@ -268,6 +291,10 @@ setup_env() {
 
     if [ -e "$sample_env_path" ] && [ ! -e "$env_path" ]; then
       first_setup=true
+      # Resolve before creating the file, so a read failure leaves no .env behind.
+      if [[ "$service" == "backend" || "$service" == "workers" ]]; then
+        internal_service_api_key=$(resolve_internal_service_api_key "$env_path")
+      fi
       cp "$sample_env_path" "$env_path"
 
       # Add encryption secret for backend and platform-service.
@@ -282,10 +309,14 @@ setup_env() {
       # Add the shared internal service key for backend and workers.
       if [[ "$service" == "backend" || "$service" == "workers" ]]; then
         echo -e "$blue_text""Adding internal service API key to $service""$default_text"
+        # Escape sed replacement metacharacters: a reused key may contain any of them.
+        internal_service_api_key_sed=$(printf '%s' "$internal_service_api_key" | sed -e 's/[\\&|]/\\&/g')
+        # Single quotes keep a reused key literal (compose expands $ inside double quotes).
+        if [[ "$internal_service_api_key" == *"'"* ]]; then key_quote='"'; else key_quote="'"; fi
         if [[ "$OSTYPE" == "darwin"* ]]; then
-          sed -i '' "s|^INTERNAL_SERVICE_API_KEY=.*|INTERNAL_SERVICE_API_KEY=\"$internal_service_api_key_sed\"|" "$env_path"
+          sed -i '' "s|^INTERNAL_SERVICE_API_KEY=.*|INTERNAL_SERVICE_API_KEY=$key_quote$internal_service_api_key_sed$key_quote|" "$env_path"
         else
-          sed -i "s|^INTERNAL_SERVICE_API_KEY=.*|INTERNAL_SERVICE_API_KEY=\"$internal_service_api_key_sed\"|" "$env_path"
+          sed -i "s|^INTERNAL_SERVICE_API_KEY=.*|INTERNAL_SERVICE_API_KEY=$key_quote$internal_service_api_key_sed$key_quote|" "$env_path"
         fi
       fi
       # Add default auth and system admin credentials for backend.
@@ -315,6 +346,7 @@ setup_env() {
 
   copy_or_merge_envs "$script_dir/docker/sample.essentials.env" "$script_dir/docker/essentials.env" "essential services"
   copy_or_merge_envs "$script_dir/docker/sample.env" "$script_dir/docker/.env" "docker compose"
+  check_internal_service_api_keys
 
 
   if [ "$opt_only_env" = true ]; then

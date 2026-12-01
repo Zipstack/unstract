@@ -232,7 +232,7 @@ WORKFLOW_EXECUTION_FILE_STORAGE_CREDENTIALS='{"provider": "minio", "credentials"
 API_FILE_STORAGE_CREDENTIALS='{"provider": "minio", "credentials": {"endpoint_url": "http://localhost:9000", "key": "minio", "secret": "minio123"}}'
 ```
 
-> **Important:** The `INTERNAL_SERVICE_API_KEY` must match what the backend expects: copy the value from `backend/.env`. `run-platform.sh` generates a random one per install, so the `dev-internal-key-123` in `sample.env` will not match.
+> **Important:** The `INTERNAL_SERVICE_API_KEY` must match what the backend expects: copy the value from `backend/.env`. On a fresh install `run-platform.sh` generates a random one, so the `dev-internal-key-123` in `sample.env` will not match.
 
 ---
 

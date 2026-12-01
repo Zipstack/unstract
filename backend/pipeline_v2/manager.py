@@ -46,7 +46,6 @@ class PipelineManager:
         """Gets the required data to be passed while executing a pipeline Any
         changes to pipeline execution needs to be propagated here.
 
-        Only ``data`` is read (by ``SchedulerHelper``); nothing calls back into
-        the backend over HTTP.
+        Only ``data`` is read (by ``SchedulerHelper``).
         """
         return {RequestConstants.DATA: {PipelineKey.PIPELINE_ID: pipeline_id}}
