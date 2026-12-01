@@ -166,7 +166,7 @@ interface AntSearchProps
 }
 
 interface AntPasswordProps
-  extends Omit<React.InputHTMLAttributes<HTMLInputElement>, "size"> {
+  extends Omit<React.InputHTMLAttributes<HTMLInputElement>, "size" | "type"> {
   /** See AntInputProps.onPressEnter. */
   onPressEnter?: React.KeyboardEventHandler<HTMLInputElement>;
 }
@@ -414,14 +414,26 @@ function useCountLabel({
  * that reached for `onKeyDown` while `onPressEnter` was being dropped keeps
  * working, so both spellings can coexist on one field.
  *
- * The IME guard is why this is a hook rather than a key test at each call
- * site. Without it the File History filter refetches on a half-composed value
- * and discards the row selection with it.
+/**
+ * Whether an IME composition owns this key. Its arrows move through
+ * candidates, Enter commits, Escape cancels and Backspace edits, so a field
+ * must neither act on one nor preventDefault it.
  *
- * The predicate is src/v1/components/ui/form/keyboard.ts's, duplicated rather
- * than imported because nothing under src/components imports from src/v1.
- * Further copies live in src/v1, and at least one (select/useListbox.ts) omits
- * the keyCode arm, so they have already drifted.
+ * Safari ends a composition with a keydown whose isComposing is already false;
+ * keyCode 229 is the only mark it leaves. src/v1 states this predicate twice —
+ * form/keyboard.ts with both marks, select/useListbox.ts with the first only —
+ * and neither is reachable from here, since nothing under src/components
+ * imports from src/v1. Consolidating the three is its own decision; this file
+ * at least spells it once.
+ */
+function isComposing<T extends Element>(e: React.KeyboardEvent<T>): boolean {
+  return e.nativeEvent.isComposing || e.keyCode === 229;
+}
+
+/**
+ * The IME guard is why this is a hook rather than a key test in each of the
+ * four shims. Without it the File History filter refetches on a half-composed
+ * value and discards the row selection with it.
  */
 function usePressEnter<T extends Element>(
   onPressEnter: React.KeyboardEventHandler<T> | undefined,
@@ -429,10 +441,7 @@ function usePressEnter<T extends Element>(
 ) {
   return React.useCallback(
     (e: React.KeyboardEvent<T>) => {
-      // Safari ends a composition with a keydown whose isComposing is already
-      // false; keyCode 229 is the only mark it leaves.
-      const composing = e.nativeEvent.isComposing || e.keyCode === 229;
-      if (e.key === "Enter" && !composing) {
+      if (e.key === "Enter" && !isComposing(e)) {
         onPressEnter?.(e);
       }
       onKeyDown?.(e);
@@ -655,9 +664,16 @@ const Password = React.forwardRef<HTMLInputElement, AntPasswordProps>(
       <div className="relative flex items-center">
         <ShadcnInput
           ref={ref}
-          type={show ? "text" : "password"}
           className={cn("pr-9", className)}
           {...props}
+          /*
+           * After the spread, as src/v1/components/ui/form/SecretField.tsx
+           * does: masking is what this component is, so a call-site must not
+           * be able to turn it off. Its autofill hints are deliberately not
+           * copied — a login field wants autoComplete="current-password", and
+           * SecretField is the one for secrets that must never be filled.
+           */
+          type={show ? "text" : "password"}
           onKeyDown={handleKeyDown}
         />
         <button
@@ -928,6 +944,9 @@ function TagsInput({
           }
         }}
         onKeyDown={(e) => {
+          if (isComposing(e)) {
+            return;
+          }
           if (e.key === "Enter" || e.key === ",") {
             // Enter would otherwise submit the surrounding antd Form.
             e.preventDefault();
@@ -1396,6 +1415,9 @@ const SearchableSelect = React.forwardRef<
               setActiveIndex(0);
             }}
             onKeyDown={(e) => {
+              if (isComposing(e)) {
+                return;
+              }
               if (e.key === "ArrowDown") {
                 e.preventDefault();
                 move(1);
@@ -1757,6 +1779,9 @@ function MultiSelect({
               setActiveIndex(0);
             }}
             onKeyDown={(event) => {
+              if (isComposing(event)) {
+                return;
+              }
               if (event.key === "ArrowDown") {
                 event.preventDefault();
                 move(1);
