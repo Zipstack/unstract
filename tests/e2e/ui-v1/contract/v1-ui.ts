@@ -3,6 +3,8 @@
  * values come from the frontend's own module, so they cannot drift.
  */
 
+/** Where the shell stores the rail's state ("expanded" or "collapsed"). */
+export { RAIL_STORAGE_KEY } from "../../../../frontend/src/v1/lib/rail.ts";
 export {
   THEME_MODES as THEMES,
   THEME_STORAGE_KEY,
