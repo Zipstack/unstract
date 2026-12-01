@@ -20,7 +20,8 @@ Settings, read from the environment:
     Ollama, MinIO or a database on a private address, behave exactly as before.
     ``report``: every refusal is logged and nothing is blocked, not even by an
     error in the guard itself; the rollout step that shows what enforcement
-    would break. ``enforce``: a refusal raises :class:`DestinationRefusedError`.
+    would break. It does the same lookups as ``enforce``, so it adds the same
+    latency (bounded as below) to the calls it guards. ``enforce``: a refusal raises :class:`DestinationRefusedError`.
     Any other value is treated as ``report`` and logged once as an error, so a
     typo neither breaks tenants nor goes unseen.
 
@@ -34,7 +35,11 @@ from the ``FRICTION_LESS_*`` and ``PUBLIC_*`` adapter configs in the
 environment is exempt. Trusting the destination rather than the adapter's
 ``is_friction_less`` flag keeps adapters that were copied from a platform
 config, or reach the check without the flag, working. Both ports must be known
-and equal: a tenant cannot reach another port on a trusted host.
+and equal: a tenant cannot reach another port on a trusted host. It also means
+a tenant may point its own adapter at a platform endpoint; that is accepted
+because each one is either public anyway or demands its own credentials (the
+platform vector DB), so reaching it gives a tenant nothing it could not use
+through the platform adapter.
 
 Each kind is parsed the way its driver parses it (libpq's URL and key=value
 rules, not ``urlparse``'s), and a host that is neither an address nor a valid
@@ -66,7 +71,7 @@ import re
 import socket
 import threading
 import time
-from collections import Counter
+from collections import Counter, OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -80,6 +85,7 @@ from urllib3.util import parse_url
 from unstract.core.network.ssrf import (
     REFUSED_EMPTY_HOST,
     REFUSED_INTERNAL_LITERAL,
+    REFUSED_NON_PUBLIC,
     REFUSED_PARSER_DISAGREEMENT,
     REFUSED_UNPARSEABLE,
     UNRESOLVABLE,
@@ -119,6 +125,9 @@ REFUSED_DNS_FAILURE = "dns-failure"
 # Reasons that say the check could not be completed, not that the destination
 # is wrong. A retry may pass, so the user is told to retry, not to change it.
 TRANSIENT_REASONS = frozenset({REFUSED_DNS_TIMEOUT, REFUSED_DNS_FAILURE})
+# Reasons that say the destination is an internal address. Every other
+# non-transient reason says the value is in a form the guard does not accept.
+ADDRESS_REASONS = frozenset({REFUSED_NON_PUBLIC, REFUSED_INTERNAL_LITERAL})
 
 # ``socket.getaddrinfo`` honours no timeout, and this runs on request threads
 # and in workers, so each lookup runs in its own thread and is waited on for at
@@ -176,8 +185,9 @@ class DestinationKind(StrEnum):
     """How a declared setting names a destination."""
 
     URL = "url"
-    """A URL; any scheme except DNS-discovery ones (``*+srv``). A value without a
-    scheme is read as ``host[:port]``."""
+    """A URL to a single host; any scheme except DNS-discovery ones (``*+srv``).
+    A value without a scheme is read as ``host[:port]``. A multi-host URL
+    (``h1,h2``) is refused as unparseable; no declared URL field takes one."""
     HOST = "host"
     """A host, optionally with a port: ``db.example.com``, ``10.0.0.5:5432``,
     ``[::1]:5432``. A sibling ``port`` setting supplies the port if absent."""
@@ -226,15 +236,20 @@ class DestinationRefusedError(ValueError):
         # Only retryable when nothing but the lookup itself went wrong.
         self.retryable = all(r.reason in TRANSIENT_REASONS for r in refusals)
         fields = ", ".join(sorted({r.field for r in refusals}))
-        if self.retryable:
+        if any(r.reason in ADDRESS_REASONS for r in refusals):
+            message = (
+                f"The destination in '{fields}' is not allowed. Adapters and "
+                "connectors must point at a public address."
+            )
+        elif self.retryable:
             message = (
                 f"The destination in '{fields}' could not be verified right now. "
                 "Please try again."
             )
         else:
             message = (
-                f"The destination in '{fields}' is not allowed. Adapters and "
-                "connectors must point at a public address."
+                f"The destination in '{fields}' is not in a supported form. Use a "
+                "host name or address, with a port if needed."
             )
         super().__init__(message)
 
@@ -378,8 +393,8 @@ class _Pending:
 
 
 _dns_lock = threading.Lock()
-# host -> (expiry, lookup result)
-_dns_cache: dict[str, tuple[float, _LookupResult]] = {}
+# host -> (expiry, lookup result), oldest first so it is evicted first.
+_dns_cache: OrderedDict[str, tuple[float, _LookupResult]] = OrderedDict()
 _dns_inflight: dict[str, _Pending] = {}
 _dns_inflight_by_tenant: Counter[str] = Counter()
 
@@ -401,9 +416,17 @@ if hasattr(os, "register_at_fork"):
 def _cache(host: str, result: _LookupResult) -> None:
     found = isinstance(result, frozenset) and result
     ttl = DNS_CACHE_TTL_SECONDS if found else DNS_FAILURE_TTL_SECONDS
+    now = time.monotonic()
+    _dns_cache.pop(host, None)
     if len(_dns_cache) >= _DNS_CACHE_MAX:
-        _dns_cache.clear()
-    _dns_cache[host] = (time.monotonic() + ttl, result)
+        # Drop what has expired, then the oldest. Never clear the lot: a
+        # tenant cycling through fresh names would otherwise flush every
+        # other tenant's answers with it.
+        for key in [k for k, (expiry, _) in _dns_cache.items() if expiry <= now]:
+            del _dns_cache[key]
+        while len(_dns_cache) >= _DNS_CACHE_MAX:
+            _dns_cache.popitem(last=False)
+    _dns_cache[host] = (now + ttl, result)
 
 
 def _run_lookup(host: str, pending: _Pending) -> None:
@@ -825,10 +848,21 @@ def find_refusals(
     refusals: list[DestinationRefusal] = []
 
     for field, kind in declarations.items():
-        value = settings.get(field)
-        if not isinstance(value, str) or not value.strip():
-            continue
         kind = DestinationKind(kind)
+        value = settings.get(field)
+        if value is None or isinstance(value, bool):
+            continue
+        if isinstance(value, int | float):
+            # A number is a destination too: 167772165 is 10.0.0.5 to the
+            # resolver once a driver formats it into a string.
+            value = str(value)
+        if not isinstance(value, str):
+            # A list or mapping where a destination belongs is not something a
+            # driver dials as given, and not something the guard can read.
+            refusals.append(DestinationRefusal(field, kind, REFUSED_UNPARSEABLE))
+            continue
+        if not value.strip():
+            continue
 
         if kind is DestinationKind.GCP_CREDENTIALS:
             continue
@@ -908,6 +942,7 @@ def guard_destinations(
 
 
 __all__ = [
+    "ADDRESS_REASONS",
     "ALLOWED_HOSTS_ENV",
     "MODE_ENV",
     "PLATFORM_CONFIG_ENVS",

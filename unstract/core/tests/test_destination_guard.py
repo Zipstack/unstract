@@ -295,9 +295,22 @@ def test_gcp_credentials_are_declared_but_not_checked_in_phase_1():
     )
 
 
-@pytest.mark.parametrize("value", [None, "", "   ", 5432, {"url": "http://10.0.0.5"}])
-def test_unset_or_non_string_values_are_skipped(value):
+@pytest.mark.parametrize("value", [None, "", "   ", True, False])
+def test_unset_values_are_skipped(value):
     assert reasons({"url": value}, {"url": K.URL}) == []
+
+
+@pytest.mark.parametrize(
+    ("value", "reason"),
+    [
+        # 167772165 is 10.0.0.5 once a driver formats it into a string.
+        (167772165, REFUSED_NON_PUBLIC),
+        (["10.0.0.5"], REFUSED_UNPARSEABLE),
+        ({"url": "http://10.0.0.5"}, REFUSED_UNPARSEABLE),
+    ],
+)
+def test_non_string_destinations_are_judged_not_skipped(value, reason):
+    assert reasons({"host": value}, {"host": K.HOST}) == [("host", reason)]
 
 
 def test_undeclared_fields_are_not_judged():
@@ -885,3 +898,57 @@ def test_without_a_tenant_only_the_overall_dns_cap_applies(monkeypatch):
     destination._lookup("a.example", 0.05, "")
     destination._lookup("b.example", 0.05, "")
     assert set(destination._dns_inflight) == {"a.example", "b.example"}
+
+
+# --------------------------------------------------------------------------- #
+# Round-five confusions
+# --------------------------------------------------------------------------- #
+
+
+def test_internal_literals_are_refused_whatever_resolver_is_passed():
+    # A caller's resolver may know nothing of literals; it must not be asked.
+    def knows_nothing(_host):
+        return set()
+
+    for settings, kind in [
+        ({"u": "http://10.0.0.5"}, K.URL),
+        ({"u": "10.0.0.5"}, K.HOST),
+        ({"u": "host=10.0.0.5"}, K.PG_DSN),
+        ({"u": "10.0.0.5,1433"}, K.MSSQL_SERVER),
+    ]:
+        refusals = find_refusals(settings, {"u": kind}, resolver=knows_nothing)
+        assert [r.reason for r in refusals] == [REFUSED_NON_PUBLIC], settings
+
+
+def test_a_full_dns_cache_evicts_oldest_not_everything(monkeypatch):
+    monkeypatch.setattr(destination, "_DNS_CACHE_MAX", 3)
+    for name in ("a.example", "b.example", "c.example", "d.example"):
+        destination._cache(name, frozenset({"93.184.216.34"}))
+    assert list(destination._dns_cache) == ["b.example", "c.example", "d.example"]
+
+
+def test_expired_entries_are_evicted_before_live_ones(monkeypatch):
+    monkeypatch.setattr(destination, "_DNS_CACHE_MAX", 2)
+    destination._cache("live.example", frozenset({"93.184.216.34"}))
+    destination._dns_cache["stale.example"] = (0.0, frozenset())
+    destination._cache("new.example", frozenset({"93.184.216.34"}))
+    assert set(destination._dns_cache) == {"live.example", "new.example"}
+
+
+@pytest.mark.parametrize(
+    ("settings", "declarations", "expected"),
+    [
+        ({"dsn": "PRODDB"}, {"dsn": K.ORACLE_DSN}, "supported form"),
+        ({"u": "mongodb+srv://c.example.com"}, {"u": K.URL}, "supported form"),
+        (
+            {"dsn": "PRODDB", "u": "http://10.0.0.5"},
+            {"dsn": K.ORACLE_DSN, "u": K.URL},
+            "public address",
+        ),
+    ],
+)
+def test_the_message_matches_what_is_wrong(monkeypatch, settings, declarations, expected):
+    monkeypatch.setenv(MODE_ENV, "enforce")
+    with pytest.raises(DestinationRefusedError) as exc:
+        guard_destinations(settings, declarations, subject="s")
+    assert expected in str(exc.value)
