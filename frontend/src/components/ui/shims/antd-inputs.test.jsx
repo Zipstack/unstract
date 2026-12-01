@@ -132,6 +132,18 @@ describe("antd-compatible input shims (P3-03)", () => {
     expect(field.getAttribute("type")).toBe("text");
   });
 
+  /*
+   * Masking is what this component is, so a call-site must not be able to
+   * switch it off. The prop type omits `type`, but every consumer of this file
+   * is .jsx and so untypechecked, which is the case this pins.
+   */
+  it("Input.Password ignores a call-site's own type", () => {
+    const { container } = render(<Input.Password type="text" />);
+    expect(container.querySelector("input").getAttribute("type")).toBe(
+      "password",
+    );
+  });
+
   it("Input.Search fires onSearch on Enter", async () => {
     const user = userEvent.setup();
     const onSearch = vi.fn();
@@ -311,6 +323,110 @@ describe("antd-compatible input shims (P3-03)", () => {
         isComposing: true,
       });
       expect(onSearch).not.toHaveBeenCalled();
+    });
+  });
+
+  /*
+   * The composition guard on the controls that are NOT Input shims: each has
+   * its own onKeyDown, and every branch of those handlers is a key an IME
+   * needs — Enter commits a candidate, the arrows walk them, Escape cancels,
+   * Backspace edits — so the whole handler stands down while composing. Both
+   * marks are checked, as for usePressEnter.
+   */
+  describe("IME composition guard on the composed controls", () => {
+    const OPTS = [
+      { value: "a", label: "Alpha" },
+      { value: "b", label: "Bravo" },
+    ];
+
+    const typedTags = (onChange, value = []) => {
+      render(<Select mode="tags" value={value} onChange={onChange} />);
+      const box = screen.getByRole("textbox");
+      fireEvent.change(box, { target: { value: "\u6f22" } });
+      return box;
+    };
+
+    it("mode='tags' does not commit a tag on a composing Enter", () => {
+      const onChange = vi.fn();
+      const box = typedTags(onChange);
+      fireEvent.keyDown(box, { key: "Enter", isComposing: true });
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it("mode='tags' does not commit a tag on Safari's ending Enter", () => {
+      const onChange = vi.fn();
+      const box = typedTags(onChange);
+      fireEvent.keyDown(box, { key: "Enter", keyCode: 229 });
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    // This handler commits on a comma as well as Enter, and a full-width
+    // comma is itself something an IME composes.
+    it("mode='tags' does not commit a tag on a composing comma", () => {
+      const onChange = vi.fn();
+      const box = typedTags(onChange);
+      fireEvent.keyDown(box, { key: ",", isComposing: true });
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it("mode='tags' does not drop a chip on a composing Backspace", () => {
+      const onChange = vi.fn();
+      render(<Select mode="tags" value={["alpha"]} onChange={onChange} />);
+      fireEvent.keyDown(screen.getByRole("textbox"), {
+        key: "Backspace",
+        isComposing: true,
+      });
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it("showSearch does not choose an option on a composing Enter", async () => {
+      const user = userEvent.setup();
+      const onChange = vi.fn();
+      render(<Select showSearch options={OPTS} onChange={onChange} />);
+      await user.click(screen.getByRole("combobox"));
+      fireEvent.keyDown(screen.getByRole("searchbox"), {
+        key: "Enter",
+        isComposing: true,
+      });
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it("mode='multiple' does not toggle on a composing Enter", async () => {
+      const user = userEvent.setup();
+      const onChange = vi.fn();
+      render(
+        <Select
+          mode="multiple"
+          value={[]}
+          onChange={onChange}
+          options={OPTS}
+        />,
+      );
+      await user.click(screen.getByRole("combobox"));
+      fireEvent.keyDown(screen.getByRole("searchbox"), {
+        key: "Enter",
+        isComposing: true,
+      });
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it("mode='multiple' does not drop a chip on a composing Backspace", async () => {
+      const user = userEvent.setup();
+      const onChange = vi.fn();
+      render(
+        <Select
+          mode="multiple"
+          value={["a"]}
+          onChange={onChange}
+          options={OPTS}
+        />,
+      );
+      await user.click(screen.getByRole("combobox"));
+      fireEvent.keyDown(screen.getByRole("searchbox"), {
+        key: "Backspace",
+        isComposing: true,
+      });
+      expect(onChange).not.toHaveBeenCalled();
     });
   });
 
