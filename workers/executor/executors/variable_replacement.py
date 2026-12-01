@@ -15,12 +15,15 @@ from typing import Any
 import requests as pyrequests
 from executor.executors.constants import VariableConstants, VariableType
 from executor.executors.exceptions import CustomDataError, LegacyExecutorError
+from requests.adapters import HTTPAdapter
 from requests.exceptions import RequestException
+from requests.utils import get_environ_proxies, select_proxy
 from urllib3.util import parse_url
 
 from unstract.core.network.ssrf import (
     REFUSED_INTERNAL_LITERAL,
     REFUSED_NON_PUBLIC,
+    checked_addresses,
     is_retryable_refusal,
     safe_host,
     webhook_url_refusal,
@@ -184,20 +187,59 @@ def _opt_out_covers(url: str) -> bool:
     return host in _allowed_hosts()
 
 
-def _dynamic_url_refusal(url: str) -> str | None:
-    """Why ``url`` may not be fetched, or None if it may.
+def _dynamic_url_refusal(url: str) -> tuple[str | None, str | None]:
+    """Why ``url`` may not be fetched (None if it may), and the checked address
+    to connect to, if the connection should be pinned to one.
 
     The shared guard decides. An opt-out (ALLOW_PRIVATE for every host, or
     the exact names in ALLOWED_HOSTS) waives only its address check: the URL
     still gets every syntactic check (scheme, credentials, parser
     disagreement) with no DNS lookup, and an internal literal is let through.
+    A URL under an opt-out is not resolved here, so nothing is pinned.
     """
     if not _opt_out_covers(url):
-        return webhook_url_refusal(url, allowed_schemes=_ALLOWED_SCHEMES)
+        refusal, addresses = checked_addresses(url, allowed_schemes=_ALLOWED_SCHEMES)
+        return refusal, (addresses[0] if addresses else None)
     refusal = webhook_url_refusal(url, allowed_schemes=_ALLOWED_SCHEMES, resolve=False)
     # resolve=False reports an internal literal as its last check, after every
     # syntactic one, so waiving it waives nothing else.
-    return None if refusal == REFUSED_INTERNAL_LITERAL else refusal
+    return (None if refusal == REFUSED_INTERNAL_LITERAL else refusal), None
+
+
+class _PinnedAdapter(HTTPAdapter):
+    """Connects to one checked address instead of resolving the host again.
+
+    Without this the check and the connect each resolve the name, and a name
+    whose DNS answers a public address first and an internal one second
+    (rebinding) passes the check and reaches the internal one, whose reply
+    then lands in the prompt. TLS still uses the URL's host for SNI and
+    certificate verification, and the Host header is set by the caller.
+    """
+
+    def __init__(self, address: str) -> None:
+        super().__init__()
+        self._address = address
+
+    def build_connection_pool_key_attributes(self, request, verify, cert=None):
+        host_params, pool_kwargs = super().build_connection_pool_key_attributes(
+            request, verify, cert
+        )
+        hostname = host_params["host"]
+        host_params["host"] = self._address
+        if host_params["scheme"] == "https":
+            pool_kwargs["server_hostname"] = hostname
+            pool_kwargs["assert_hostname"] = hostname
+        return host_params, pool_kwargs
+
+
+def _proxy_for(url: str) -> str | None:
+    """The proxy ``requests`` would send ``url`` through, honouring NO_PROXY."""
+    return select_proxy(url, get_environ_proxies(url))
+
+
+def _host_header(url: str) -> str:
+    parsed = parse_url(url)
+    return f"{parsed.host}:{parsed.port}" if parsed.port else str(parsed.host)
 
 
 # ---------------------------------------------------------------------------
@@ -351,7 +393,7 @@ class VariableReplacementHelper:
         # refuse internal and unresolvable destinations before dialling. The
         # messages reach the user, so they name only the host the user typed,
         # never what it resolved to.
-        refusal = _dynamic_url_refusal(url)
+        refusal, address = _dynamic_url_refusal(url)
         # The host the user typed, never the path, query or resolved address.
         host = safe_host(url)
         if refusal is not None:
@@ -404,11 +446,20 @@ class VariableReplacementHelper:
             )
         headers = {"Content-Type": "text/plain"}
         try:
-            # No redirects: a public URL could otherwise redirect to an
-            # internal one after the check above.
-            response = pyrequests.post(
-                url, data=data, headers=headers, timeout=30, allow_redirects=False
-            )
+            with pyrequests.Session() as session:
+                # Where a proxy applies, the proxy dials the name and is the
+                # egress control; otherwise connect to the address checked
+                # above rather than resolving the name a second time.
+                if address is not None and not _proxy_for(url):
+                    adapter = _PinnedAdapter(address)
+                    session.mount("http://", adapter)
+                    session.mount("https://", adapter)
+                    headers["Host"] = _host_header(url)
+                # No redirects: a public URL could otherwise redirect to an
+                # internal one after the check above.
+                response = session.post(
+                    url, data=data, headers=headers, timeout=30, allow_redirects=False
+                )
             response.raise_for_status()
             if 300 <= response.status_code < 400:
                 # raise_for_status passes any 3xx, and is_redirect misses one

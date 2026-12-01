@@ -9,6 +9,8 @@ Both directions are covered: a guard that refused every URL would silently
 break dynamic variables for everyone, and only the allow-path cases notice.
 """
 
+import os
+import socket
 from unittest.mock import patch
 
 import executor.executors.variable_replacement as vr
@@ -43,7 +45,9 @@ _FAKE_DNS = {
     "xn--bcher-kva.example": "10.9.9.12",
 }
 
-_POST = "executor.executors.variable_replacement.pyrequests.post"
+_REAL_GETADDRINFO = socket.getaddrinfo
+
+_POST = "executor.executors.variable_replacement.pyrequests.Session.post"
 
 
 @pytest.fixture(autouse=True)
@@ -56,6 +60,10 @@ def stub_dns(monkeypatch):
     monkeypatch.setattr("unstract.core.network.ssrf.socket.getaddrinfo", fake_getaddrinfo)
     monkeypatch.delenv(ALLOW_PRIVATE_ENV, raising=False)
     monkeypatch.delenv(ALLOWED_HOSTS_ENV, raising=False)
+    # No proxy unless a test sets one: a proxy turns connection pinning off.
+    for name in list(os.environ):
+        if name.lower().endswith("_proxy"):
+            monkeypatch.delenv(name)
     # The env parsers cache per raw value; clear so warnings are per test.
     vr._parse_allow_private.cache_clear()
     vr._parse_allowed_hosts.cache_clear()
@@ -453,3 +461,120 @@ def test_refusal_log_reads_allow_private_case_and_space_insensitively(
         with pytest.raises(LegacyExecutorError, match="not allowed"):
             _fetch("ftp://10.0.0.5/")
     assert "opt_out=active)" in caplog.text
+
+
+# --- connection pinning (DNS rebinding) ------------------------------------
+
+
+def _pinned_addresses():
+    """Patch the adapter so a test can see which address the POST is pinned to."""
+    seen = []
+    real = vr._PinnedAdapter
+
+    def spy(address):
+        seen.append(address)
+        return real(address)
+
+    return seen, patch.object(vr, "_PinnedAdapter", side_effect=spy)
+
+
+def test_connection_is_pinned_to_the_checked_address(monkeypatch):
+    # A rebinding name answers public to the check and internal afterwards;
+    # the POST must go to the address the check saw.
+    answers = iter(["93.184.216.34", "10.0.0.5"])
+    monkeypatch.setattr(
+        "unstract.core.network.ssrf.socket.getaddrinfo",
+        lambda *_a, **_k: [(None, None, None, "", (next(answers), 0))],
+    )
+    seen, spy = _pinned_addresses()
+    with spy, patch(_POST) as post:
+        post.return_value = _response(body="ok")
+        assert _fetch("https://rebind.example.net:8443/x?q=1") == "ok"
+    assert seen == ["93.184.216.34"]
+    assert post.call_args.kwargs["headers"]["Host"] == "rebind.example.net:8443"
+
+
+def test_no_pinning_when_a_proxy_does_the_dialling(monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
+    seen, spy = _pinned_addresses()
+    with spy, patch(_POST) as post:
+        post.return_value = _response(body="ok")
+        assert _fetch("https://api.example.com/x") == "ok"
+    assert seen == []
+    assert "Host" not in post.call_args.kwargs["headers"]
+
+
+@pytest.mark.parametrize(
+    ("env", "value", "url"),
+    [
+        (ALLOW_PRIVATE_ENV, "true", "http://10.0.0.5/x"),
+        (ALLOWED_HOSTS_ENV, "partner.example.net", "https://partner.example.net/x"),
+    ],
+)
+def test_no_pinning_under_an_opt_out(monkeypatch, env, value, url):
+    # An opted-out URL is never resolved here, so there is nothing to pin to.
+    monkeypatch.setenv(env, value)
+    seen, spy = _pinned_addresses()
+    with spy, patch(_POST) as post:
+        post.return_value = _response(body="ok")
+        assert _fetch(url) == "ok"
+    assert seen == []
+
+
+def test_pinned_adapter_dials_the_address_and_keeps_the_host(monkeypatch):
+    """Against a real socket: the name never resolves, the address is used."""
+    # Real resolution, so a lookup of the name would fail rather than be stubbed.
+    monkeypatch.setattr("socket.getaddrinfo", _REAL_GETADDRINFO)
+    import http.server
+    import threading
+
+    received = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            received["host"] = self.headers["Host"]
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"pinned")
+
+        def log_message(self, *_args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with requests.Session() as session:
+            session.trust_env = False
+            adapter = vr._PinnedAdapter("127.0.0.1")
+            session.mount("http://", adapter)
+            url = f"http://does-not-resolve.invalid:{port}/x"
+            response = session.post(
+                url, data="d", headers={"Host": vr._host_header(url)}, timeout=5
+            )
+    finally:
+        server.shutdown()
+    assert response.text == "pinned"
+    assert received["host"] == f"does-not-resolve.invalid:{port}"
+
+
+def test_pinned_adapter_verifies_tls_against_the_url_host():
+    adapter = vr._PinnedAdapter("93.184.216.34")
+    request = requests.Request("POST", "https://api.example.com/x").prepare()
+    host_params, pool_kwargs = adapter.build_connection_pool_key_attributes(request, True)
+    assert host_params["host"] == "93.184.216.34"
+    assert pool_kwargs["server_hostname"] == "api.example.com"
+    assert pool_kwargs["assert_hostname"] == "api.example.com"
+
+
+def test_a_host_exempted_by_no_proxy_is_still_pinned(monkeypatch):
+    # NO_PROXY means requests dials directly, so the connection is pinned.
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
+    monkeypatch.setenv("NO_PROXY", "api.example.com")
+    seen, spy = _pinned_addresses()
+    with spy, patch(_POST) as post:
+        post.return_value = _response(body="ok")
+        assert _fetch("https://api.example.com/x") == "ok"
+    assert seen == ["93.184.216.34"]
