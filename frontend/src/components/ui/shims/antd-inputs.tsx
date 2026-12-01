@@ -408,31 +408,38 @@ function useCountLabel({
 }
 
 /**
+ * Whether a composition is in progress, so the IME owns this key: its arrows
+ * walk the candidate list and Backspace edits the candidate.
+ *
+ * Duplicated rather than imported from src/v1, which states the same rule,
+ * because nothing under src/components imports from src/v1. The copies there
+ * have drifted, so do not take this one as matching any of them.
+ */
+function isComposing<T extends Element>(e: React.KeyboardEvent<T>): boolean {
+  return e.nativeEvent.isComposing;
+}
+
+/**
+ * Whether the IME owns an Enter, including the one that ENDS a composition —
+ * Safari reports that keydown with isComposing already false and keyCode 229 as
+ * its only mark.
+ *
+ * Call it only where Enter is already established. Some Android soft keyboards
+ * report keyCode 229 on ordinary printable keydowns, so consulting that mark
+ * for any other key swallows real keystrokes.
+ */
+function imeOwnsEnter<T extends Element>(e: React.KeyboardEvent<T>): boolean {
+  return e.nativeEvent.isComposing || e.keyCode === 229;
+}
+
+/**
  * Composes antd's `onPressEnter` onto a real `onKeyDown`.
  *
  * The caller's own `onKeyDown` is chained rather than replaced: a call-site
  * that reached for `onKeyDown` while `onPressEnter` was being dropped keeps
  * working, so both spellings can coexist on one field.
  *
-/**
- * Whether an IME composition owns this key. Its arrows move through
- * candidates, Enter commits, Escape cancels and Backspace edits, so a field
- * must neither act on one nor preventDefault it.
- *
- * Safari ends a composition with a keydown whose isComposing is already false;
- * keyCode 229 is the only mark it leaves. src/v1 states this predicate twice —
- * form/keyboard.ts with both marks, select/useListbox.ts with the first only —
- * and neither is reachable from here, since nothing under src/components
- * imports from src/v1. Consolidating the three is its own decision; this file
- * at least spells it once.
- */
-function isComposing<T extends Element>(e: React.KeyboardEvent<T>): boolean {
-  return e.nativeEvent.isComposing || e.keyCode === 229;
-}
-
-/**
- * The IME guard is why this is a hook rather than a key test in each of the
- * four shims. Without it the File History filter refetches on a half-composed
+ * Without the Enter guard the File History filter refetches on a half-composed
  * value and discards the row selection with it.
  */
 function usePressEnter<T extends Element>(
@@ -441,7 +448,7 @@ function usePressEnter<T extends Element>(
 ) {
   return React.useCallback(
     (e: React.KeyboardEvent<T>) => {
-      if (e.key === "Enter" && !isComposing(e)) {
+      if (e.key === "Enter" && !imeOwnsEnter(e)) {
         onPressEnter?.(e);
       }
       onKeyDown?.(e);
@@ -669,9 +676,7 @@ const Password = React.forwardRef<HTMLInputElement, AntPasswordProps>(
           /*
            * After the spread, as src/v1/components/ui/form/SecretField.tsx
            * does: masking is what this component is, so a call-site must not
-           * be able to turn it off. Its autofill hints are deliberately not
-           * copied — a login field wants autoComplete="current-password", and
-           * SecretField is the one for secrets that must never be filled.
+           * be able to turn it off.
            */
           type={show ? "text" : "password"}
           onKeyDown={handleKeyDown}
@@ -708,9 +713,7 @@ const Search = React.forwardRef<HTMLInputElement, AntSearchProps>(
       allowClear && props.value !== undefined && props.value !== "";
 
     // Through usePressEnter rather than its own key test, so Enter is decided
-    // in one place for the four Input shims. The Enter handlers on this file's
-    // other composed controls are not routed through it and carry no
-    // composition guard; they predate this and are left alone deliberately.
+    // in one place for the four Input shims.
     const handleKeyDown = usePressEnter<HTMLInputElement>(
       React.useCallback(
         (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -944,12 +947,26 @@ function TagsInput({
           }
         }}
         onKeyDown={(e) => {
-          if (isComposing(e)) {
-            return;
-          }
+          /*
+           * Gated per branch rather than by one early return at the top, which
+           * is the shape src/v1's select layer uses: Enter's suppression has to
+           * stand whether or not the IME owns the key, while a composing comma
+           * must NOT be suppressed or it never reaches the draft.
+           */
+          const composing = isComposing(e);
           if (e.key === "Enter" || e.key === ",") {
-            // Enter would otherwise submit the surrounding antd Form.
-            e.preventDefault();
+            if (e.key === "Enter") {
+              // Prevented even while composing: Enter would otherwise submit
+              // the surrounding antd Form.
+              e.preventDefault();
+              if (imeOwnsEnter(e)) {
+                return;
+              }
+            } else if (composing) {
+              return;
+            } else {
+              e.preventDefault();
+            }
             // With the list open Enter takes the highlighted option, as antd
             // does; otherwise it commits whatever has been typed.
             commit(
@@ -958,7 +975,7 @@ function TagsInput({
                 : draft.trim(),
             );
           } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-            if (!items.length) {
+            if (composing || !items.length) {
               return;
             }
             e.preventDefault();
@@ -981,6 +998,9 @@ function TagsInput({
             e.stopPropagation();
             setOpen(false);
           } else if (e.key === "Backspace" && !draft && tags.length) {
+            if (composing) {
+              return;
+            }
             onChange?.(tags.slice(0, -1));
           }
         }}
@@ -1415,17 +1435,24 @@ const SearchableSelect = React.forwardRef<
               setActiveIndex(0);
             }}
             onKeyDown={(e) => {
-              if (isComposing(e)) {
-                return;
-              }
+              const composing = isComposing(e);
               if (e.key === "ArrowDown") {
+                if (composing) {
+                  return;
+                }
                 e.preventDefault();
                 move(1);
               } else if (e.key === "ArrowUp") {
+                if (composing) {
+                  return;
+                }
                 e.preventDefault();
                 move(-1);
               } else if (e.key === "Enter") {
                 e.preventDefault();
+                if (imeOwnsEnter(e)) {
+                  return;
+                }
                 choose(visible[active]);
               }
             }}
@@ -1779,20 +1806,31 @@ function MultiSelect({
               setActiveIndex(0);
             }}
             onKeyDown={(event) => {
-              if (isComposing(event)) {
-                return;
-              }
+              const composing = isComposing(event);
               if (event.key === "ArrowDown") {
+                if (composing) {
+                  return;
+                }
                 event.preventDefault();
                 move(1);
               } else if (event.key === "ArrowUp") {
+                if (composing) {
+                  return;
+                }
                 event.preventDefault();
                 move(-1);
               } else if (event.key === "Enter") {
-                // Would otherwise submit the antd Form these sit in.
+                // Prevented even while composing: it would otherwise submit the
+                // antd Form these sit in.
                 event.preventDefault();
+                if (imeOwnsEnter(event)) {
+                  return;
+                }
                 toggle(visible[active]);
               } else if (event.key === "Backspace" && !query && values.length) {
+                if (composing) {
+                  return;
+                }
                 onValuesChange(values.slice(0, -1));
               }
             }}

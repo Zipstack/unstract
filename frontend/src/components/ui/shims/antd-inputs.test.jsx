@@ -327,11 +327,10 @@ describe("antd-compatible input shims (P3-03)", () => {
   });
 
   /*
-   * The composition guard on the controls that are NOT Input shims: each has
-   * its own onKeyDown, and every branch of those handlers is a key an IME
-   * needs — Enter commits a candidate, the arrows walk them, Escape cancels,
-   * Backspace edits — so the whole handler stands down while composing. Both
-   * marks are checked, as for usePressEnter.
+   * The composition guard on the controls that are NOT Input shims. Each
+   * branch is gated on its own: the acting half stands down while the IME owns
+   * the key, while Enter's preventDefault stands either way, and the comma is
+   * left alone so it still reaches the draft.
    */
   describe("IME composition guard on the composed controls", () => {
     const OPTS = [
@@ -427,6 +426,142 @@ describe("antd-compatible input shims (P3-03)", () => {
         isComposing: true,
       });
       expect(onChange).not.toHaveBeenCalled();
+    });
+
+    /*
+     * Enter is suppressed even when the IME owns it. fireEvent returns false
+     * when the event was cancelled, so this asserts the enclosing antd Form
+     * cannot see the key, which is what the handler's preventDefault is for —
+     * the acting half standing down must not take the suppression with it.
+     */
+    it("still prevents Enter's default while the IME owns it", () => {
+      const onChange = vi.fn();
+      const box = typedTags(onChange);
+      expect(fireEvent.keyDown(box, { key: "Enter", keyCode: 229 })).toBe(
+        false,
+      );
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    /*
+     * keyCode 229 is consulted for Enter only. Some Android soft keyboards
+     * report it on ordinary printable keydowns, and gating the comma on it
+     * swallowed a real one: the chip was never created and the comma stayed in
+     * the draft.
+     */
+    it("still commits a tag on a comma no composition owns", () => {
+      const onChange = vi.fn();
+      const box = typedTags(onChange);
+      fireEvent.keyDown(box, { key: ",", keyCode: 229 });
+      expect(onChange).toHaveBeenCalledWith(["\u6f22"]);
+    });
+
+    /*
+     * Positive controls for mode='multiple'. Without them a guard that always
+     * fired left the whole suite green while Enter, the arrows and Backspace
+     * were dead in every multi-select.
+     */
+    it("mode='multiple' still toggles on an Enter no composition owns", async () => {
+      const user = userEvent.setup();
+      const onChange = vi.fn();
+      render(
+        <Select
+          mode="multiple"
+          value={[]}
+          onChange={onChange}
+          options={OPTS}
+        />,
+      );
+      await user.click(screen.getByRole("combobox"));
+      fireEvent.keyDown(screen.getByRole("searchbox"), { key: "Enter" });
+      expect(onChange).toHaveBeenCalledWith(["a"], [OPTS[0]]);
+    });
+
+    it("mode='multiple' still walks the options on an arrow no composition owns", async () => {
+      const user = userEvent.setup();
+      const onChange = vi.fn();
+      render(
+        <Select
+          mode="multiple"
+          value={[]}
+          onChange={onChange}
+          options={OPTS}
+        />,
+      );
+      await user.click(screen.getByRole("combobox"));
+      const box = screen.getByRole("searchbox");
+      fireEvent.keyDown(box, { key: "ArrowDown" });
+      fireEvent.keyDown(box, { key: "Enter" });
+      expect(onChange).toHaveBeenCalledWith(["b"], [OPTS[1]]);
+    });
+
+    /*
+     * The arrow gates. An IME uses the arrows to walk its candidate list, so
+     * the option highlight must not move with them; each of these presses a
+     * composing arrow and then a plain Enter, which commits whatever is active.
+     */
+    it("mode='tags' does not walk the options on a composing arrow", async () => {
+      const user = userEvent.setup();
+      const onChange = vi.fn();
+      render(
+        <Select
+          mode="tags"
+          value={[]}
+          onChange={onChange}
+          options={OPTS}
+          placeholder="Pick"
+        />,
+      );
+      const box = screen.getByPlaceholderText("Pick");
+      await user.click(box);
+      fireEvent.keyDown(box, { key: "ArrowDown", isComposing: true });
+      fireEvent.keyDown(box, { key: "Enter" });
+      expect(onChange).toHaveBeenCalledWith(["a"]);
+    });
+
+    it("showSearch does not walk the options on a composing arrow", async () => {
+      const user = userEvent.setup();
+      const onChange = vi.fn();
+      render(<Select showSearch options={OPTS} onChange={onChange} />);
+      await user.click(screen.getByRole("combobox"));
+      const box = screen.getByRole("searchbox");
+      fireEvent.keyDown(box, { key: "ArrowDown", isComposing: true });
+      fireEvent.keyDown(box, { key: "Enter" });
+      expect(onChange).toHaveBeenCalledWith("a", OPTS[0]);
+    });
+
+    it("mode='multiple' does not walk the options on a composing arrow", async () => {
+      const user = userEvent.setup();
+      const onChange = vi.fn();
+      render(
+        <Select
+          mode="multiple"
+          value={[]}
+          onChange={onChange}
+          options={OPTS}
+        />,
+      );
+      await user.click(screen.getByRole("combobox"));
+      const box = screen.getByRole("searchbox");
+      fireEvent.keyDown(box, { key: "ArrowDown", isComposing: true });
+      fireEvent.keyDown(box, { key: "Enter" });
+      expect(onChange).toHaveBeenCalledWith(["a"], [OPTS[0]]);
+    });
+
+    it("mode='multiple' still drops a chip on a Backspace no composition owns", async () => {
+      const user = userEvent.setup();
+      const onChange = vi.fn();
+      render(
+        <Select
+          mode="multiple"
+          value={["a"]}
+          onChange={onChange}
+          options={OPTS}
+        />,
+      );
+      await user.click(screen.getByRole("combobox"));
+      fireEvent.keyDown(screen.getByRole("searchbox"), { key: "Backspace" });
+      expect(onChange).toHaveBeenCalledWith([], []);
     });
   });
 
