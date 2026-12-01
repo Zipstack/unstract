@@ -24,8 +24,8 @@ pytestmark = pytest.mark.integration
 @pytest.fixture
 def real_redis():
     client = redis.Redis(
-        host=os.environ.get("REDIS_HOST", "localhost"),
-        port=int(os.environ.get("REDIS_PORT", "6379")),
+        host=os.environ.get("REDIS_HOST") or "localhost",
+        port=int(os.environ.get("REDIS_PORT") or "6379"),
         socket_connect_timeout=2,
     )
     try:
