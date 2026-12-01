@@ -238,8 +238,8 @@ resolve_internal_service_api_key() {
   # creating the .env at $1: reuse the other service's key if its .env already
   # has one (after any merge earlier in the loop), otherwise generate a fresh
   # per-install key.
-  # A reused key is copied only when it uses the generated keys' characters,
-  # which every env reader takes literally; anything else must be set by hand.
+  # A reused key is copied only when it uses [A-Za-z0-9._~+/=-], which every
+  # env reader takes literally; otherwise the operator is asked to change it.
   # No automated test covers this: there is no shell suite for this script.
   local existing_env existing_key
   for existing_env in "$script_dir/backend/.env" "$script_dir/workers/.env"; do
@@ -247,7 +247,7 @@ resolve_internal_service_api_key() {
       existing_key=$(read_internal_service_api_key "$existing_env") || return 1
       if [ -n "$existing_key" ]; then
         if [[ ! "$existing_key" =~ ^[A-Za-z0-9._~+/=-]+$ ]]; then
-          echo -e "$red_text""INTERNAL_SERVICE_API_KEY in $existing_env has characters this script cannot copy safely. Create $1 from sample.env and set the same value there by hand.""$default_text" >&2
+          echo -e "$red_text""INTERNAL_SERVICE_API_KEY in $existing_env may only use letters, digits and ._~+/=- to be copied into $1. Change it there, then re-run ./run-platform.sh with the same options.""$default_text" >&2
           return 1
         fi
         printf '%s\n' "$existing_key"
@@ -265,17 +265,18 @@ check_internal_service_api_keys() {
   # since docker compose could not read it either.
   local backend_env="$script_dir/backend/.env" workers_env="$script_dir/workers/.env"
   local backend_key="" workers_key=""
-  local rerun_hint="then re-run ./run-platform.sh so the containers pick it up"
+  local rerun_hint="then run: VERSION=$opt_version $docker_compose_cmd -f docker/docker-compose.yaml up -d"
   if [ -e "$backend_env" ]; then
     backend_key=$(read_internal_service_api_key "$backend_env")
   fi
   if [ -e "$workers_env" ]; then
     workers_key=$(read_internal_service_api_key "$workers_env")
   fi
-  if [ -e "$backend_env" ] && [ -e "$workers_env" ] && [ "$backend_key" != "$workers_key" ]; then
-    echo -e "$red_text""WARNING: INTERNAL_SERVICE_API_KEY differs between backend/.env and workers/.env (or is empty in one), so workers cannot authenticate to the backend. Set the same value in both, $rerun_hint.""$default_text" >&2
+  if [ -e "$backend_env" ] && [ -e "$workers_env" ] &&
+    { [ "$backend_key" != "$workers_key" ] || [ -z "$backend_key" ]; }; then
+    echo -e "$red_text""WARNING: INTERNAL_SERVICE_API_KEY must be set to the same value in backend/.env and workers/.env, but it differs or is empty. Set it in both, $rerun_hint""$default_text" >&2
   elif [ "$backend_key" == "dev-internal-key-123" ] || [ "$workers_key" == "dev-internal-key-123" ]; then
-    echo -e "$yellow_text""WARNING: INTERNAL_SERVICE_API_KEY is the public sample value. Set the same new random value in backend/.env and workers/.env, $rerun_hint.""$default_text" >&2
+    echo -e "$yellow_text""WARNING: INTERNAL_SERVICE_API_KEY is the public sample value. Set the same new random value in backend/.env and workers/.env, $rerun_hint""$default_text" >&2
   fi
 }
 
