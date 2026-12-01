@@ -778,6 +778,20 @@ def test_kv_calculations_cap():
         assert "20000 bytes" in str(s.errors)
 
 
+def test_kv_key_notes_takes_a_long_prompt():
+    with mock.patch("agent_kv.execution_serializers.settings") as m:
+        _defaults(m)
+        assert _kv_options(key_notes="x" * 25_726).is_valid()
+
+
+def test_kv_key_notes_cap():
+    with mock.patch("agent_kv.execution_serializers.settings") as m:
+        _defaults(m)
+        s = _kv_options(key_notes="x" * 50_001)
+        assert not s.is_valid()
+        assert "key_notes" in str(s.errors)
+
+
 def test_kv_structured_output_rejected_when_disabled():
     with mock.patch("agent_kv.execution_serializers.settings") as m:
         _defaults(m)

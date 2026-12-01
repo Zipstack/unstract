@@ -334,7 +334,7 @@ choice and LLM spend sit on your account**, per job.
 | `structured_output` | Disabled by default; enabled per deployment via `AGENT_KV_STRUCTURED_OUTPUT_ENABLED`. |
 | `calculations` | Post-processing instructions; opt-in codegen. Disabled by default; enabled per deployment via `AGENT_KV_CALCULATIONS_ENABLED`. |
 | `document_class` | Free-text hint (as CLI). |
-| `key_notes` | Free-text notes appended to the prompt (as CLI). |
+| `key_notes` | Free-text notes appended to the prompt (as CLI). Up to 50,000 characters. |
 | `enable_highlight` | Default **off**. Adds `highlight` (a coordinate box) and `confidence` to each `keys[]` entry — see [§5a](#5a-highlight-and-confidence-data). Requires an **LLMWhisperer** `x2text` adapter — any other is a 400 at submit naming the adapter. Gated by `AGENT_KV_HIGHLIGHT_ENABLED`. **Free**: this extractor's OCR already requests the line metadata on every job, and this stops it being discarded. **Nothing returned for spreadsheet inputs** — see §5a. |
 | `enable_word_confidence` | Default **off**. Adds `word_confidence` to each `keys[]` entry: the OCR's per-word scores for the lines the value was read off. **Requires `enable_highlight`** — on its own it is a 400, not a silent force-off. `kv` only; see the `table` table below. |
 
@@ -453,6 +453,13 @@ payload as `{class}`, and the `hitl_queue_name` as the query parameter.
 `hitl_queue_class` appears only once the push has landed, which is also exactly
 when there is something to read.
 
+The review record carries the document itself, for the reviewer's preview,
+and for the `kv` extractor the extracted values only: `normalized_record`,
+with each key's `highlight` attached so a reviewer can click a value to find it
+on the page. Highlights appear only for jobs submitted with
+`enable_highlight=true`. The approved results you read back have the same
+`normalized_record` shape, carrying the reviewer's edits.
+
 `hitl_queue_class` is an opaque identifier — do not construct, parse or cache it
 across organizations. It is stable for a given organization, so caching it per
 organization is fine.
@@ -461,7 +468,8 @@ Two retention clocks apply to the same extraction, and they differ. This API
 purges a result after `AGENT_KV_RESULT_TTL_DAYS` (7 days by default); the review
 copy lives for the HITL rules' *Unfinalized Records Lifetime*, 90 days unless
 the organization has configured otherwise. So `GET /{job_id}/result` can 404
-long before the review expires.
+long before the review expires. The document copy sent for the preview lives
+and is deleted with the review record, not with this API's staged input.
 
 ### 3d. `hitl_rules` — review only the jobs worth reviewing
 
