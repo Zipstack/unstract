@@ -13,6 +13,7 @@ import {
   test,
   vi,
 } from "vitest";
+import { setOrganizationId } from "./context";
 import { ApiError, REQUEST_ID_HEADER } from "./errors";
 import { http } from "./http";
 import { signOutWhenSignedOutElsewhere } from "./logout";
@@ -22,7 +23,12 @@ import {
   organizationLoginUrl,
   switchOrganization,
 } from "./organizations";
-import { SIGN_OUT_TIMEOUT_MS, signOut, signOutAndLeave } from "./session";
+import {
+  SIGN_OUT_TIMEOUT_MS,
+  signOut,
+  signOutAndLeave,
+  signOutEverywhereAndLeave,
+} from "./session";
 
 const reset = vi.fn();
 vi.mock("posthog-js", () => ({ default: { reset: () => reset() } }));
@@ -313,6 +319,56 @@ describe("signOutAndLeave", () => {
     expect(reset).toHaveBeenCalledTimes(1);
     expect(assign).toHaveBeenCalledWith("/api/v1/logout");
     expect(assign).not.toHaveBeenCalledWith(undefined);
+  });
+});
+
+describe("signOutEverywhereAndLeave", () => {
+  let assign: MockInstance<Location["assign"]>;
+  beforeEach(() => {
+    setOrganizationId("org_1");
+    assign = vi
+      .spyOn(window.location, "assign")
+      .mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    assign.mockRestore();
+    setOrganizationId(null);
+    window.localStorage.clear();
+  });
+
+  test("posts revoke-all with the CSRF token, then leaves for the returned URL", async () => {
+    reply.data = { redirect_url: "https://id.example.com/v2/logout" };
+    window.localStorage.setItem("dashboard_metrics_overview", '{"data":{}}');
+    await signOutEverywhereAndLeave();
+    expect(sent[0]).toMatchObject({
+      method: "post",
+      url: "/api/v1/unstract/org_1/users/sessions/revoke-all/",
+    });
+    expect(sent[0].headers?.["X-CSRFToken"]).toBe("tok123");
+    expect(reset).toHaveBeenCalledTimes(1);
+    expect(
+      window.localStorage.getItem("dashboard_metrics_overview"),
+    ).toBeNull();
+    expect(assign).toHaveBeenCalledWith("https://id.example.com/v2/logout");
+  });
+
+  // Nothing confirms the other devices were signed out, so this page stays.
+  test("a failed POST throws and leaves nothing behind", async () => {
+    reply = { status: 500, data: {} };
+    await expect(signOutEverywhereAndLeave()).rejects.toThrow();
+    expect(assign).not.toHaveBeenCalled();
+    expect(reset).not.toHaveBeenCalled();
+  });
+
+  // The session is already gone; the GET logout still ends the provider's.
+  test("a reply without a usable URL still leaves, through the GET logout", async () => {
+    const logged = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    reply.data = { redirect_url: "javascript:alert(1)" };
+    await signOutEverywhereAndLeave();
+    expect(assign).toHaveBeenCalledWith("/api/v1/logout");
+    logged.mockRestore();
   });
 });
 

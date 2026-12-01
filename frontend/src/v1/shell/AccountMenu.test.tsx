@@ -4,11 +4,16 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import { AccountMenu } from "./AccountMenu";
 
 const signOutAndLeave = vi.fn<() => Promise<void>>();
+const signOutEverywhereAndLeave = vi.fn<() => Promise<void>>();
 vi.mock("@v1/services/session", () => ({
   signOutAndLeave: () => signOutAndLeave(),
+  signOutEverywhereAndLeave: () => signOutEverywhereAndLeave(),
 }));
 
-beforeEach(() => signOutAndLeave.mockReset());
+beforeEach(() => {
+  signOutAndLeave.mockReset();
+  signOutEverywhereAndLeave.mockReset();
+});
 
 const user = { name: "Tanushree Daga", email: "tanushree@zipstack.com" };
 
@@ -86,5 +91,61 @@ describe("AccountMenu", () => {
     await open();
     await userEvent.click(screen.getByRole("menuitem", { name: "Sign out" }));
     await waitFor(() => expect(signOutAndLeave).toHaveBeenCalledTimes(1));
+  });
+
+  async function chooseSignOutEverywhere() {
+    await open();
+    await userEvent.click(
+      screen.getByRole("menuitem", { name: "Sign out of all devices" }),
+    );
+    return screen.getByRole("alertdialog");
+  }
+
+  test("sign out of all devices sits under Sign out and asks first", async () => {
+    await open();
+    const items = screen.getAllByRole("menuitem").map((i) => i.textContent);
+    expect(items.slice(-2)).toEqual(["Sign out", "Sign out of all devices"]);
+    await userEvent.click(
+      screen.getByRole("menuitem", { name: "Sign out of all devices" }),
+    );
+    expect(screen.getByRole("alertdialog")).toHaveTextContent(
+      "This signs you out everywhere, including this browser.",
+    );
+    expect(signOutEverywhereAndLeave).not.toHaveBeenCalled();
+    expect(signOutAndLeave).not.toHaveBeenCalled();
+  });
+
+  test("cancel signs nobody out", async () => {
+    await chooseSignOutEverywhere();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(signOutEverywhereAndLeave).not.toHaveBeenCalled();
+  });
+
+  test("confirming signs out everywhere", async () => {
+    signOutEverywhereAndLeave.mockReturnValue(new Promise(() => undefined));
+    await chooseSignOutEverywhere();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Sign out everywhere" }),
+    );
+    expect(signOutEverywhereAndLeave).toHaveBeenCalledTimes(1);
+    expect(
+      screen.getByRole("button", { name: "Sign out everywhere" }),
+    ).toBeDisabled();
+  });
+
+  test("a failure says so and lets the user retry", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    signOutEverywhereAndLeave.mockRejectedValueOnce(new Error("down"));
+    await chooseSignOutEverywhere();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Sign out everywhere" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not sign out of all devices. Try again.",
+    );
+    expect(
+      screen.getByRole("button", { name: "Sign out everywhere" }),
+    ).toBeEnabled();
   });
 });

@@ -6,14 +6,16 @@ span organizations, so every query filters on the user alone.
 
 from typing import Any
 
-from drf_spectacular.utils import OpenApiResponse, extend_schema
-from rest_framework import status
+from django.http.response import HttpResponseRedirectBase
+from drf_spectacular.utils import OpenApiResponse, extend_schema, inline_serializer
+from rest_framework import serializers, status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.exceptions import APIException, NotFound, PermissionDenied
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 
+from account_v2.authentication_controller import AuthenticationController
 from account_v2.models import SessionRecord
 from account_v2.serializer import SignedInSessionSerializer
 from account_v2.session_tracking import (
@@ -82,18 +84,33 @@ def list_sessions(request: Request) -> Response:
     operation_id="user_sessions_revoke_all",
     tags=["profile"],
     request=None,
-    responses={204: None, 403: NOT_A_BROWSER_SESSION},
+    responses={
+        200: inline_serializer(
+            "SignOutEverywhereResponse",
+            {"redirect_url": serializers.CharField(allow_null=True)},
+        ),
+        403: NOT_A_BROWSER_SESSION,
+    },
     description=(
-        "Signs the caller out of every session, the current one included. The "
-        "response clears the session cookie."
+        "Signs the caller out of every session, the current one included, and "
+        "answers with where to send the browser to end its identity provider "
+        "session too, as POST /logout does. The response clears the session "
+        "cookie."
     ),
 )
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def revoke_all_sessions(request: Request) -> Response:
     _require_browser_session(request)
-    SessionTracker.revoke_all(request)
-    return Response(status=status.HTTP_204_NO_CONTENT)
+    response = AuthenticationController().sign_out_everywhere(request)
+    # A fetch caller cannot follow the cross-origin redirect a cloud sign-out
+    # ends in, so the target is returned for the client to open.
+    redirect_url = (
+        response.url if isinstance(response, HttpResponseRedirectBase) else None
+    )
+    payload = Response({"redirect_url": redirect_url}, status=status.HTTP_200_OK)
+    payload.cookies.update(response.cookies)
+    return payload
 
 
 @extend_schema(
