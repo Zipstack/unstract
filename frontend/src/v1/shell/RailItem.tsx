@@ -19,7 +19,7 @@ export function railItemClass(expanded: boolean, active: boolean): string {
       : "ui:w-9 ui:justify-center",
     active
       ? "ui:bg-primary-muted ui:font-semibold ui:text-primary"
-      : "ui:font-medium ui:text-foreground ui:hover:bg-accent",
+      : "ui:font-medium ui:text-sidebar-foreground ui:hover:bg-sidebar-accent",
   );
 }
 

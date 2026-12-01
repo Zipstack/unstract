@@ -95,6 +95,45 @@ describe("AppShell", () => {
     );
   });
 
+  it("draws the shell's own text, hover and rules on the sidebar surfaces with the sidebar tokens", () => {
+    // The page tokens pass in Light and Dark only because the sidebar there
+    // matches the page; on the Unstract theme's navy they fail contrast.
+    const { container } = renderV1(
+      <Shell>
+        <Page tabs />
+      </Shell>,
+      { route: "/acme/tools/1" },
+    );
+    expect(screen.getByText("Document Studio")).toHaveClass(
+      "ui:text-sidebar-foreground",
+    );
+    expect(screen.getByRole("heading", { level: 1 })).toHaveClass(
+      "ui:text-sidebar-foreground",
+    );
+    expect(screen.getByText("BUILD")).toHaveClass(
+      "ui:text-sidebar-muted-foreground",
+    );
+    expect(screen.getByRole("link", { name: "Workflows" })).toHaveClass(
+      "ui:text-sidebar-foreground",
+      "ui:hover:bg-sidebar-accent",
+    );
+    expect(
+      screen.getByRole("button", { name: "Collapse sidebar" }),
+    ).toHaveClass(
+      "ui:text-sidebar-muted-foreground",
+      "ui:not-disabled:hover:bg-sidebar-accent",
+    );
+    for (const tab of screen.getAllByRole("tab")) {
+      expect(tab).toHaveClass(
+        "ui:text-sidebar-muted-foreground",
+        "ui:data-[state=active]:text-sidebar-foreground",
+      );
+    }
+    for (const surface of container.querySelectorAll(".ui\\:bg-sidebar")) {
+      expect(surface.className).not.toMatch(/ui:border-border\b/);
+    }
+  });
+
   it("is two-bar until a page mounts a TabBar, then three-bar", async () => {
     const { container, rerender, user } = renderV1(
       <Shell>

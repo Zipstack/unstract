@@ -90,13 +90,13 @@ export function Rail({
     <div
       data-slot="rail"
       className={cn(
-        "ui:flex ui:h-full ui:shrink-0 ui:flex-col ui:border-r ui:border-border ui:bg-sidebar",
+        "ui:flex ui:h-full ui:shrink-0 ui:flex-col ui:border-r ui:border-sidebar-border ui:bg-sidebar",
         expanded ? "ui:w-60" : "ui:w-15",
       )}
     >
       <div
         className={cn(
-          "ui:flex ui:h-13 ui:shrink-0 ui:items-center ui:border-b ui:border-border",
+          "ui:flex ui:h-13 ui:shrink-0 ui:items-center ui:border-b ui:border-sidebar-border",
           expanded ? "ui:justify-end ui:pr-3.5 ui:pl-4" : "ui:justify-center",
         )}
       >
@@ -111,7 +111,7 @@ export function Rail({
             aria-expanded={expanded}
             aria-controls={navId}
             onClick={toggle}
-            className="ui:[&>svg]:size-4.5"
+            className="ui:text-sidebar-muted-foreground ui:not-disabled:hover:bg-sidebar-accent ui:not-disabled:hover:text-sidebar-foreground ui:[&>svg]:size-4.5"
           />
         </Tooltip>
       </div>
@@ -128,12 +128,12 @@ export function Rail({
           return (
             <Fragment key={group.id}>
               {!expanded && index > 0 && (
-                <hr className="ui:mx-1 ui:my-2 ui:h-px ui:shrink-0 ui:border-0 ui:bg-border" />
+                <hr className="ui:mx-1 ui:my-2 ui:h-px ui:shrink-0 ui:border-0 ui:bg-sidebar-border" />
               )}
               {expanded && (
                 <p
                   id={labelId}
-                  className="ui:px-2.25 ui:pt-2.5 ui:pb-1 ui:text-overline ui:font-semibold ui:tracking-wide ui:text-muted-foreground"
+                  className="ui:px-2.25 ui:pt-2.5 ui:pb-1 ui:text-overline ui:font-semibold ui:tracking-wide ui:text-sidebar-muted-foreground"
                 >
                   {group.label}
                 </p>

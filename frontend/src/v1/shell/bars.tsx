@@ -87,7 +87,7 @@ export function ShellBarsProvider({
 
 /** The context bar's box: always 52 high, so the shell keeps it while empty. */
 export const CONTEXT_BAR_SLOT_CLASS =
-  "ui:flex ui:h-13 ui:shrink-0 ui:border-b ui:border-border ui:bg-sidebar";
+  "ui:flex ui:h-13 ui:shrink-0 ui:border-b ui:border-sidebar-border ui:bg-sidebar";
 
 /**
  * Inside a shell: into the shell's element once it is attached and while this
@@ -157,7 +157,7 @@ export function ContextBar({
             <BackIcon aria-hidden className="ui:size-4" />
           </Link>
         )}
-        <h1 className="ui:min-w-0 ui:truncate ui:text-body ui:font-semibold ui:text-foreground">
+        <h1 className="ui:min-w-0 ui:truncate ui:text-body ui:font-semibold ui:text-sidebar-foreground">
           {title}
         </h1>
         {subtitle && (
@@ -176,6 +176,14 @@ export function ContextBar({
 }
 
 export type ShellTab = Readonly<{ value: string; label: string }>;
+
+/**
+ * The bar sits on the sidebar surface, so its labels take the sidebar text
+ * pair; the Tabs defaults (muted-foreground, foreground) are for the page
+ * background and fail contrast on the Unstract theme's navy.
+ */
+const TAB_ON_SIDEBAR_CLASS =
+  "ui:text-sidebar-muted-foreground ui:not-disabled:hover:text-sidebar-foreground ui:data-[state=active]:text-sidebar-foreground";
 
 export type TabBarProps = Readonly<{
   label: string;
@@ -200,7 +208,7 @@ export function TabBar({
         variant="bar"
         value={value}
         onValueChange={onValueChange}
-        className="ui:h-11 ui:shrink-0 ui:border-b ui:border-border ui:bg-sidebar ui:px-8"
+        className="ui:h-11 ui:shrink-0 ui:border-b ui:border-sidebar-border ui:bg-sidebar ui:px-8"
       >
         <TabsList aria-label={label} className="ui:h-full">
           {tabs.map((tab) => (
@@ -209,6 +217,7 @@ export function TabBar({
               key={tab.value}
               value={tab.value}
               aria-controls={undefined}
+              className={TAB_ON_SIDEBAR_CLASS}
             >
               {tab.label}
             </TabsTrigger>

@@ -30,13 +30,13 @@ export function TopBar({
   const identity = (
     <span className="ui:flex ui:h-10 ui:items-center ui:gap-2.5 ui:pl-2 ui:pr-2.5">
       <ProductMark product={product.mark} className="ui:size-6.5" />
-      <span className="ui:text-body ui:font-semibold ui:text-foreground">
+      <span className="ui:text-body ui:font-semibold ui:text-sidebar-foreground">
         {product.name}
       </span>
     </span>
   );
   return (
-    <header className="ui:flex ui:h-14 ui:shrink-0 ui:items-center ui:justify-between ui:border-b ui:border-border ui:bg-sidebar ui:px-3">
+    <header className="ui:flex ui:h-14 ui:shrink-0 ui:items-center ui:justify-between ui:border-b ui:border-sidebar-border ui:bg-sidebar ui:px-3">
       <Slot id="shell.product-switcher" props={{}} fallback={identity} />
       <div className="ui:flex ui:items-center ui:gap-1.5">
         {onOpenSearch && (
@@ -57,7 +57,7 @@ export function TopBar({
           <span
             aria-hidden
             data-slot="top-bar-divider"
-            className="ui:h-6 ui:w-px ui:bg-border"
+            className="ui:h-6 ui:w-px ui:bg-sidebar-border"
           />
         )}
         <OrganizationSwitcher current={organization} />
