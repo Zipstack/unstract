@@ -11,14 +11,15 @@ import {
 import { sessionHandlers } from "@v1/test/fixtures/session";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { V1App, v1QueryClient } from "./V1App";
+import { usesShell, V1App, v1QueryClient } from "./V1App";
 
 vi.mock("posthog-js", () => ({ default: { reset: vi.fn(), __loaded: false } }));
 
 // Core tests render without plugins, whatever the build's distribution.
 vi.mock("@v1/plugins", async () => {
   const { buildRegistry, makeSlot } = await import("@v1/lib/plugins");
-  return { PluginSlot: makeSlot(buildRegistry([], "oss"), () => undefined) };
+  const registry = buildRegistry([], "oss");
+  return { registry, PluginSlot: makeSlot(registry, () => undefined) };
 });
 
 // The session loads before the page, and the first v1 render loads its chunks: past findBy's 1 s default under coverage.
@@ -26,14 +27,14 @@ configure({ asyncUtilTimeout: 3000 });
 
 const ORG = DEFAULT_SESSION.organization.urlName;
 
-async function renderDemo() {
+async function renderDemo(entry = DEMO_PAGES[0], at = `/${ORG}/v1-demo`) {
   mockApi(
     ...sessionHandlers(DEFAULT_SESSION),
     http.get("/api/v1/unstract/:org/adapter/", () => HttpResponse.json([])),
   );
   const view = render(
-    <MemoryRouter initialEntries={[`/${ORG}/v1-demo`]}>
-      <V1App entry={DEMO_PAGES[0]} />
+    <MemoryRouter initialEntries={[at]}>
+      <V1App entry={entry} />
     </MemoryRouter>,
   );
   await screen.findByTestId("v1-demo");
@@ -77,5 +78,40 @@ describe("V1App guards", () => {
       }),
     ).toBeInTheDocument();
     expect(screen.queryByTestId("v1-demo")).toBeNull();
+  });
+});
+
+describe("V1App shell", () => {
+  const rail = () => screen.queryByRole("navigation", { name: "Main" });
+
+  it("wraps a signed-in organisation page in the shell", async () => {
+    await renderDemo();
+    expect(screen.getByRole("banner")).toBeInTheDocument();
+    expect(rail()).toBeInTheDocument();
+    expect(screen.getByRole("main")).toContainElement(
+      screen.getByTestId("v1-demo"),
+    );
+  });
+
+  it("renders a signed-in page outside an organisation with no shell", async () => {
+    const outside = { ...DEMO_PAGES[0], v1Routes: ["/v1-demo-outside"] };
+    await renderDemo(outside, "/v1-demo-outside");
+    expect(rail()).toBeNull();
+    expect(screen.queryByRole("banner")).toBeNull();
+  });
+
+  it.each([
+    ["a signed-in organisation page", true, DEMO_PAGES[0]],
+    ["a guest page", false, { ...DEMO_PAGES[0], access: "guest" }],
+    [
+      "a page with a route outside an organisation",
+      false,
+      {
+        ...DEMO_PAGES[1],
+        v1Routes: ["/:orgName/v1-demo-review", "/v1-demo-review"],
+      },
+    ],
+  ] as const)("usesShell for %s is %s", (_, expected, entry) => {
+    expect(usesShell(entry)).toBe(expected);
   });
 });

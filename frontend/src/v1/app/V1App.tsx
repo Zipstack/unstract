@@ -5,7 +5,8 @@
  * stylesheet (vite.config.js sets cssCodeSplit: false). The Toaster mounts
  * here, once, so `notify()` reaches the user on every v1 page, and so do the
  * one QueryClient and the plugin slots. Each page renders behind its
- * session guard (`app/session/`); the shell will mount here.
+ * session guard (`app/session/`), and a signed-in organisation page inside
+ * the app shell (`shell/`), which RouteGate mounts inside the gates.
  */
 
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -27,6 +28,17 @@ export type V1AppProps = Readonly<{ entry: RegistryEntry }>;
 /** One cache for the v1 tree, kept across v1 pages; exported so tests can clear it. */
 export const v1QueryClient = createQueryClient();
 
+/**
+ * A page gets the shell when it is signed in and every route is inside an
+ * organisation: the shell's rail and top bar need the organisation.
+ */
+export function usesShell(entry: RegistryEntry): boolean {
+  return (
+    entry.access !== "guest" &&
+    entry.v1Routes.every((path) => path.startsWith("/:orgName/"))
+  );
+}
+
 export function V1App({ entry }: V1AppProps): JSX.Element {
   // An expired session signs out as v0 does, and lands where v0's logout does.
   useEffect(() => onSessionExpired(signOutAndLeave), []);
@@ -35,7 +47,7 @@ export function V1App({ entry }: V1AppProps): JSX.Element {
     throw new Error(`v1 page ${entry.page} is registered but has no component`);
   }
   const page = (
-    <RouteGate access={entry.access}>
+    <RouteGate access={entry.access} shell={usesShell(entry)}>
       <Page />
     </RouteGate>
   );

@@ -93,28 +93,36 @@ function renderGate(
     route = `/${ORG}/page`,
     wrap = (ui: ReactNode) => ui,
     page = access === "guest" ? <p>guest page</p> : <Page />,
+    shell = false,
   }: {
     route?: string;
     wrap?: (ui: ReactNode) => ReactNode;
     page?: ReactNode;
+    shell?: boolean;
   } = {},
 ) {
+  const gate = (
+    <RouteGate access={access} shell={shell}>
+      {page}
+    </RouteGate>
+  );
   const ui = (
     <Routes>
-      <Route
-        path="/:orgName/page"
-        element={<RouteGate access={access}>{page}</RouteGate>}
-      />
-      <Route
-        path="/sign-in-page"
-        element={<RouteGate access={access}>{page}</RouteGate>}
-      />
+      <Route path="/:orgName/page" element={gate} />
+      <Route path="/sign-in-page" element={gate} />
       <Route path="*" element={<Where />} />
     </Routes>
   );
   // No session from the harness: the gate loads its own.
   return renderV1(wrap(ui), { route, session: null });
 }
+
+/** The shell's landmarks: its top bar, its rail and its main. */
+const shellParts = () => ({
+  banner: screen.queryByRole("banner"),
+  rail: screen.queryByRole("navigation", { name: "Main" }),
+  main: screen.queryByRole("main"),
+});
 
 const landed = async () => {
   const where = await screen.findByTestId("where");
@@ -346,5 +354,54 @@ describe("RouteGate", () => {
     expect(screen.getByText(/entitled:/)).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: DENIED })).toBeNull();
     expect(report).not.toHaveBeenCalled();
+  });
+});
+
+describe("RouteGate shell", () => {
+  it("wraps a signed-in organisation page in the shell", async () => {
+    mockApi(...sessionHandlers(member));
+    renderGate("authenticated", { shell: true });
+    const content = await screen.findByText("page for Ada in Example Org");
+    const { banner, rail, main } = shellParts();
+    expect(banner).toBeInTheDocument();
+    expect(rail).toBeInTheDocument();
+    expect(main).toContainElement(content);
+  });
+
+  it("renders a signed-in page with no shell when not asked for one", async () => {
+    mockApi(...sessionHandlers(member));
+    renderGate("authenticated");
+    await screen.findByText("page for Ada in Example Org");
+    expect(shellParts()).toEqual({ banner: null, rail: null, main: null });
+  });
+
+  it("renders a guest page with no shell", async () => {
+    mockApi(...guestHandlers());
+    renderGate("guest", { route: "/sign-in-page", shell: true });
+    await screen.findByText("guest page");
+    expect(shellParts()).toEqual({ banner: null, rail: null, main: null });
+  });
+
+  it("shows the entitlement gate's screen without the shell", async () => {
+    mockApi(...sessionHandlers(member));
+    // A filler that withholds the page, as cloud's does when a trial ends.
+    const wrap = gates({
+      "route.entitlement": async () => ({
+        default: () => <p>Your trial has ended</p>,
+      }),
+    });
+    renderGate("authenticated", { wrap, shell: true });
+    expect(await screen.findByText("Your trial has ended")).toBeInTheDocument();
+    expect(shellParts()).toEqual({ banner: null, rail: null, main: null });
+    expect(screen.queryByText(/page for/)).not.toBeInTheDocument();
+  });
+
+  it("keeps a page error inside the shell, with the rail still there", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    mockApi(...sessionHandlers(member));
+    renderGate("authenticated", { shell: true, page: <Broken /> });
+    const alert = await screen.findByText("This page could not be loaded.");
+    expect(shellParts().main).toContainElement(alert);
+    expect(shellParts().rail).toBeInTheDocument();
   });
 });

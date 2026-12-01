@@ -29,7 +29,8 @@ configure({ asyncUtilTimeout: 3000 });
 // Core tests render without plugins, whatever the build's distribution.
 vi.mock("@v1/plugins", async () => {
   const { buildRegistry, makeSlot } = await import("@v1/lib/plugins");
-  return { PluginSlot: makeSlot(buildRegistry([], "oss"), () => undefined) };
+  const registry = buildRegistry([], "oss");
+  return { registry, PluginSlot: makeSlot(registry, () => undefined) };
 });
 
 vi.mock("@v1/lib/analytics", () => ({
@@ -46,22 +47,34 @@ const signedIn = (org = "acme") =>
     }),
   );
 
-// Two test-only pages beside the real demo ones: one that fails to render on
-// its sub-route, and one whose chunk is gone after a deploy.
+// Test-only pages beside the real demo ones: one that fails to render on its
+// sub-route, one whose chunk is gone after a deploy, and two that count.
 vi.mock("./pages", async (importOriginal) => {
   const real = await importOriginal<typeof import("./pages")>();
-  const { lazy } = await import("react");
+  const { lazy, useState } = await import("react");
   const { useLocation } = await import("react-router-dom");
   function FlakyPage() {
     if (useLocation().pathname.endsWith("/details")) {
       throw new Error("render failed");
     }
-    return <main data-testid="v1-flaky">flaky queue</main>;
+    return <div data-testid="v1-flaky">flaky queue</div>;
   }
+  /** Two pages with the same markup and state, but each its own component. */
+  const counter = (name: string) =>
+    function CounterPage() {
+      const [count, setCount] = useState(0);
+      return (
+        <button type="button" onClick={() => setCount(count + 1)}>
+          {name} count {count}
+        </button>
+      );
+    };
   return {
     PAGE_COMPONENTS: {
       ...real.PAGE_COMPONENTS,
       "DEMO-FLAKY": lazy(async () => ({ default: FlakyPage })),
+      "DEMO-COUNT-A": lazy(async () => ({ default: counter("a") })),
+      "DEMO-COUNT-B": lazy(async () => ({ default: counter("b") })),
       "DEMO-CHUNK": lazy(() =>
         Promise.reject(
           new TypeError(
@@ -204,11 +217,11 @@ describe("VersionSwitch", () => {
     expect(window.localStorage.getItem(oldVersionStorageKey("7"))).toBeNull();
   });
 
-  it("demo links keep an encoded org name in one segment", async () => {
+  it("demo tabs keep an encoded org name in one segment", async () => {
     const user = userEvent.setup();
     mockApi(...signedIn("a/b"));
     renderAt("/a%2Fb/v1-demo-review");
-    await user.click(await screen.findByRole("link", { name: "Details" }));
+    await user.click(await screen.findByRole("tab", { name: "Details" }));
     expect(where()).toBe("/a%2Fb/v1-demo-review/details");
     expect(screen.getByTestId("v1-demo-review")).toBeTruthy();
   });
@@ -341,5 +354,89 @@ describe("VersionSwitch", () => {
     renderAt("/acme/v1-demo", { registry });
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(reload).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("VersionSwitch between two v1 pages", () => {
+  const rail = () => screen.getByRole("navigation", { name: "Main" });
+
+  /** A test-only page at `/:orgName/<path>`, otherwise like the demo page. */
+  const page = (key: `DEMO-${string}`, path: string) =>
+    ({
+      ...DEMO_PAGES[0],
+      page: key,
+      v1Routes: [`/:orgName/${path}`],
+      replaces: [],
+      toV0: {},
+      toV1: {},
+    }) as const;
+
+  it("keeps the same rail element when moving between two v1 pages", async () => {
+    const user = userEvent.setup();
+    renderAt("/acme/v1-demo-review");
+    await screen.findByTestId("v1-demo-review");
+    const before = rail();
+    await user.click(
+      screen.getByRole("link", { name: "Back to v1 demo page" }),
+    );
+    expect(await screen.findByTestId("v1-demo")).toBeTruthy();
+    expect(where()).toBe("/acme/v1-demo");
+    expect(rail()).toBe(before);
+  });
+
+  it("gives the second page a fresh component", async () => {
+    const user = userEvent.setup();
+    const a = page("DEMO-COUNT-A", "count-a");
+    const b = page("DEMO-COUNT-B", "count-b");
+    renderAt("/acme/count-a", { registry: { pages: [a, b], entries: [a, b] } });
+    await user.click(await screen.findByRole("button", { name: "a count 0" }));
+    expect(screen.getByRole("button", { name: "a count 1" })).toBeTruthy();
+    const before = rail();
+
+    act(() => {
+      navigate("/acme/count-b");
+    });
+    expect(
+      await screen.findByRole("button", { name: "b count 0" }),
+    ).toBeTruthy();
+    expect(rail()).toBe(before);
+  });
+
+  it("clears a failure outside the page when the user moves to another page", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    // No component: V1App itself throws, above the page's own boundary.
+    const broken = page("DEMO-BROKEN", "broken");
+    const registry = {
+      pages: [broken, DEMO_PAGES[0]],
+      entries: [broken, DEMO_PAGES[0]],
+    };
+    renderAt("/acme/broken", { registry });
+    expect(await screen.findByRole("alert")).toBeTruthy();
+
+    act(() => {
+      navigate("/acme/v1-demo");
+    });
+    expect(await screen.findByTestId("v1-demo")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("clears a page's failure when the user moves to another page, keeping the shell", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const flaky = { ...DEMO_PAGES[1], page: "DEMO-FLAKY" } as const;
+    const registry = {
+      pages: [flaky, DEMO_PAGES[0]],
+      entries: [flaky, DEMO_PAGES[0]],
+    };
+    renderAt("/acme/v1-demo-review/details", { registry });
+    const alert = await screen.findByRole("alert");
+    expect(screen.getByRole("main")).toContainElement(alert);
+    const before = rail();
+
+    act(() => {
+      navigate("/acme/v1-demo");
+    });
+    expect(await screen.findByTestId("v1-demo")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(rail()).toBe(before);
   });
 });

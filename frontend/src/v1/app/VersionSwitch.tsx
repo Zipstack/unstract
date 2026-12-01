@@ -34,10 +34,11 @@ function V1Root({
   entry,
   pathname,
 }: Readonly<{ entry: RegistryEntry; pathname: string }>): JSX.Element {
-  // Keyed by page so another page starts clean; within a page, a new
-  // pathname clears a failure without remounting the tree.
+  // Not keyed by page, so the shell inside stays mounted from one page to the
+  // next; the page itself still starts clean, as its component type changes.
+  // A new pathname clears a failure without remounting the tree.
   return (
-    <V1ErrorBoundary key={entry.page} resetKey={pathname}>
+    <V1ErrorBoundary resetKey={pathname}>
       <Suspense fallback={null}>
         <V1App entry={entry} />
       </Suspense>

@@ -278,6 +278,54 @@ a login.
 - Permissions come from `lib/permissions.ts`. A page removes what the user
   may not do; it never shows it disabled.
 
+## Shell
+
+`shell/` is the v1 app shell (UN-4274): the top bar, the rail, the context bar
+(Nav 2), the tab bar (Nav 3) and `<main>`, the only part that scrolls.
+
+- **What mounts it.** `RouteGate` wraps a signed-in page in `AppShell` when
+  `V1App`'s `usesShell(entry)` says so: the entry is not `guest` and every
+  `v1Routes` pattern starts with `/:orgName/`. A guest page, or one outside
+  an organisation, renders without it. The shell sits inside the gates, so a
+  gate that withholds the page (cloud's entitlement screen, no permission)
+  shows without the shell; the page's error boundary and loading state sit
+  inside it, so a page error keeps the rail. `VersionSwitch` does not key the
+  v1 tree by page, so the shell stays mounted (the same rail element) from
+  one v1 page to the next; the page itself starts clean because
+  its component changes, and a new pathname clears an error.
+- **Two bars or three.** A page shows its title in a `ContextBar` (two bars:
+  top bar and context bar) and, if it has tabs, adds a `TabBar` (three bars).
+  The context bar keeps its 52 even when no page fills it; the tab bar takes
+  room only while one is mounted.
+- **`ContextBar`** (`title`, optional `back: { to, label }`, `subtitle`,
+  `actions`) renders the page's `<h1>`, so a page in the shell has no `<h1>`
+  of its own. **`TabBar`** (`label`, `tabs`, `value`, `onValueChange`) only
+  draws the tabs; the page renders the selected tab's content and, where a
+  tab is a route, drives `value` from the URL and navigates on change (see
+  `pages/demo/`). Mount either anywhere in the page's tree; both portal into
+  the shell's bars and leave them empty when the page unmounts. Inside the
+  shell the last mounted `ContextBar` or `TabBar` wins; when it unmounts the
+  one mounted before it shows again. Outside a shell (a page's own unit test)
+  they render in place.
+- **`UnsupportedWidth`** (`min`, default 1024) wraps a page's content and,
+  below that width, shows a notice asking for a wider window instead.
+- **The page owns no `<main>`.** Its outer element is a `<div>`; the shell
+  pads main (`ui:px-8 ui:py-6`).
+- **A page going live in the rail.** The page task adds
+  `page: { key, pattern }` (its page key and v1 pattern, e.g.
+  `{ key: "UN05", pattern: "/:orgName/workflows" }`) to its destination in
+  `shell/destinations.ts`. The rail then links to the v1 URL through
+  `resolveUrl`, which gives the mapped v0 URL while the page is not live
+  (and the destination's `v0Path` if the page is not declared). If the v1 pattern is not under the destination's
+  `v0Path`, add it to `activeOn` so the item shows as active there.
+- **Search and notifications (R3).** The top bar shows its search and
+  notification triggers only when `AppShell` gets `onOpenSearch` /
+  `onOpenNotifications`. Nothing passes them until P2-T10 and P2-T11, so
+  neither shows yet: a control that does nothing is not shown.
+- **Plugin routes (R6).** `pluginRoutes()` stays unmounted: no plugin
+  declares a route yet, and mounting them means teaching `VersionSwitch` to
+  match them. The first plugin route's task does that.
+
 ## Folders and what each may import
 
 Every folder may import from itself. Test files (`*.test.ts(x)`,
@@ -302,7 +350,7 @@ Every folder may import from itself. Test files (`*.test.ts(x)`,
 
 ## Plugins
 
-`lib/plugins/` is the extension-point contract. Pages and the shell import `Slot` from `@v1/lib/plugins`. `plugins/index.ts` builds the registry from the manifests and exports `PluginSlot` and `pluginRoutes()`. `V1App` wraps the v1 tree in `PluginProvider` with `PluginSlot`; nothing adds `pluginRoutes()` to the v1 router yet (the v1 shell). With no provider, as in unit tests, every slot shows its fallback.
+`lib/plugins/` is the extension-point contract. Pages and the shell import `Slot` from `@v1/lib/plugins`. `plugins/index.ts` builds the registry from the manifests and exports `PluginSlot` and `pluginRoutes()`. `V1App` wraps the v1 tree in `PluginProvider` with `PluginSlot`; the shell takes `registry.rail`. Nothing adds `pluginRoutes()` to the v1 router yet: the first plugin route's task does (R6, see Shell). With no provider, as in unit tests, every slot shows its fallback.
 
 - `types.ts` names every slot and its props. Adding a slot is one line there.
 - A plugin is `plugins/<id>/manifest.ts` exporting `manifest` (`satisfies PluginManifest`), with `distributions` (`cloud`, `onprem`) and lazy `slots` and `routes`. The folder name is the id. A manifest may only `import type`: the build check loads it without bundling.
