@@ -124,8 +124,8 @@ def _as_ip(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
 
 
 def _resolve(host: str) -> tuple[str, ...]:
-    """Every IP the host resolves to, de-duplicated in resolver order (the
-    order the transport would try them), or empty on failure.
+    """Every IP the host resolves to, de-duplicated in resolver order, or
+    empty on failure.
     """
     literal = _as_ip(host)
     if literal is not None:

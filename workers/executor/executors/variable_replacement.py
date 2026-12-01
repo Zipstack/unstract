@@ -18,6 +18,8 @@ from executor.executors.exceptions import CustomDataError, LegacyExecutorError
 from requests.adapters import HTTPAdapter
 from requests.exceptions import RequestException
 from requests.utils import get_environ_proxies, select_proxy
+from urllib3.exceptions import ConnectTimeoutError
+from urllib3.util import connection as urllib3_connection
 from urllib3.util import parse_url
 
 from unstract.core.network.ssrf import (
@@ -187,9 +189,9 @@ def _opt_out_covers(url: str) -> bool:
     return host in _allowed_hosts()
 
 
-def _dynamic_url_refusal(url: str) -> tuple[str | None, str | None]:
-    """Why ``url`` may not be fetched (None if it may), and the checked address
-    to connect to, if the connection should be pinned to one.
+def _dynamic_url_refusal(url: str) -> tuple[str | None, tuple[str, ...]]:
+    """Why ``url`` may not be fetched (None if it may), and the checked
+    addresses to connect to, in order, if the connection should be pinned.
 
     The shared guard decides. An opt-out (ALLOW_PRIVATE for every host, or
     the exact names in ALLOWED_HOSTS) waives only its address check: the URL
@@ -199,20 +201,65 @@ def _dynamic_url_refusal(url: str) -> tuple[str | None, str | None]:
     """
     if not _opt_out_covers(url):
         refusal, addresses = checked_addresses(url, allowed_schemes=_ALLOWED_SCHEMES)
-        return refusal, (addresses[0] if addresses else None)
+        return refusal, _dial_order(addresses)
     refusal = webhook_url_refusal(url, allowed_schemes=_ALLOWED_SCHEMES, resolve=False)
     # resolve=False reports an internal literal as its last check, after every
     # syntactic one, so waiving it waives nothing else.
-    return (None if refusal == REFUSED_INTERNAL_LITERAL else refusal), None
+    return (None if refusal == REFUSED_INTERNAL_LITERAL else refusal), ()
+
+
+def _dial_order(addresses: tuple[str, ...]) -> tuple[str, ...]:
+    """The checked addresses to try, in the order urllib3 would try them.
+
+    Unpinned, urllib3 asks only for IPv4 on a worker without IPv6, so IPv6
+    addresses are dropped there, unless they are all there is.
+    """
+    if urllib3_connection.HAS_IPV6:
+        return addresses
+    return tuple(a for a in addresses if ":" not in a) or addresses
+
+
+def _connect_failed(error: RequestException) -> bool:
+    """Whether ``error`` is a failure to connect, so no request was sent."""
+    cause = error.args[0] if error.args else None
+    return isinstance(getattr(cause, "reason", None), ConnectTimeoutError)
+
+
+def _post(url: str, data: str, addresses: tuple[str, ...]) -> pyrequests.Response:
+    """POST without following redirects, pinned to ``addresses`` if any.
+
+    A pinned POST tries each address in turn, moving on only when the
+    connection itself failed, as urllib3 does across a name's addresses.
+    """
+    headers = {"Content-Type": "text/plain"}
+    if addresses:
+        headers["Host"] = _host_header(url)
+    targets = addresses or (None,)
+    for attempt, address in enumerate(targets, start=1):
+        with pyrequests.Session() as session:
+            if address is not None:
+                adapter = _PinnedAdapter(address)
+                session.mount("http://", adapter)
+                session.mount("https://", adapter)
+            try:
+                # No redirects: a public URL could otherwise redirect to an
+                # internal one after the check.
+                return session.post(
+                    url, data=data, headers=headers, timeout=30, allow_redirects=False
+                )
+            except RequestException as e:
+                if attempt == len(targets) or not _connect_failed(e):
+                    raise
+    raise AssertionError("unreachable: the last attempt returns or raises")
 
 
 class _PinnedAdapter(HTTPAdapter):
     """Connects to one checked address instead of resolving the host again.
 
     Without this the check and the connect each resolve the name, and a name
-    whose DNS answers a public address first and an internal one second
-    (rebinding) passes the check and reaches the internal one, whose reply
-    then lands in the prompt. TLS still uses the URL's host for SNI and
+    that answers public to the check and internal to a second lookup
+    (rebinding) reaches the internal address, whose reply then lands in the
+    prompt. TLS still uses the URL's host for SNI and
     certificate verification, and the Host header is set by the caller.
     """
 
@@ -224,7 +271,9 @@ class _PinnedAdapter(HTTPAdapter):
         host_params, pool_kwargs = super().build_connection_pool_key_attributes(
             request, verify, cert
         )
-        hostname = host_params["host"]
+        # urllib3 strips a trailing dot from SNI but not from assert_hostname,
+        # so "host.example." would fail verification against its own cert.
+        hostname = host_params["host"].rstrip(".")
         host_params["host"] = self._address
         if host_params["scheme"] == "https":
             pool_kwargs["server_hostname"] = hostname
@@ -386,14 +435,14 @@ class VariableReplacementHelper:
     def fetch_dynamic_variable_value(url: str, data: str) -> Any:
         """Fetch dynamic variable value from an external URL.
 
-        Ported from prompt-service make_http_request — simplified to direct
-        requests.post since we don't need Flask error classes.
+        Ported from prompt-service make_http_request, without the Flask error
+        classes.
         """
         # The URL comes from a prompt, which any project member can edit, so
         # refuse internal and unresolvable destinations before dialling. The
         # messages reach the user, so they name only the host the user typed,
         # never what it resolved to.
-        refusal, address = _dynamic_url_refusal(url)
+        refusal, addresses = _dynamic_url_refusal(url)
         # The host the user typed, never the path, query or resolved address.
         host = safe_host(url)
         if refusal is not None:
@@ -444,22 +493,12 @@ class VariableReplacementHelper:
                 ),
                 code=400,
             )
-        headers = {"Content-Type": "text/plain"}
+        # Where a proxy applies, the proxy dials the name and is the egress
+        # control; otherwise connect to the addresses checked above rather
+        # than resolving the name a second time.
+        pinned = () if _proxy_for(url) else addresses
         try:
-            with pyrequests.Session() as session:
-                # Where a proxy applies, the proxy dials the name and is the
-                # egress control; otherwise connect to the address checked
-                # above rather than resolving the name a second time.
-                if address is not None and not _proxy_for(url):
-                    adapter = _PinnedAdapter(address)
-                    session.mount("http://", adapter)
-                    session.mount("https://", adapter)
-                    headers["Host"] = _host_header(url)
-                # No redirects: a public URL could otherwise redirect to an
-                # internal one after the check above.
-                response = session.post(
-                    url, data=data, headers=headers, timeout=30, allow_redirects=False
-                )
+            response = _post(url, data, pinned)
             response.raise_for_status()
             if 300 <= response.status_code < 400:
                 # raise_for_status passes any 3xx, and is_redirect misses one
@@ -485,8 +524,11 @@ class VariableReplacementHelper:
             status_code = None
             if getattr(e, "response", None) is not None:
                 status_code = getattr(e.response, "status_code", None)
+            # A pinned connection error names the address it dialled, which
+            # the user's message must not; the log above keeps it.
+            detail = type(e).__name__ if pinned and status_code is None else str(e)
             raise LegacyExecutorError(
-                message=f"HTTP POST to {url} failed: {e!s}",
+                message=f"HTTP POST to {url} failed: {detail}",
                 code=status_code or 500,
             ) from e
 

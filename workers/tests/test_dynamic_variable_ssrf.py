@@ -288,7 +288,13 @@ def test_unresolvable_refusal_log_names_the_opt_out(caplog):
 
 
 @pytest.mark.parametrize(
-    "url", ["http://10.0.0.5/lookup", "http://internal.example.com/"]
+    "url",
+    [
+        "http://10.0.0.5/lookup",
+        "http://internal.example.com/",
+        # Refused as an internal literal, before any lookup.
+        "http://api.localhost/",
+    ],
 )
 def test_internal_refusal_log_names_the_opt_outs(caplog, url):
     with patch(_POST), caplog.at_level("WARNING"):
@@ -578,3 +584,156 @@ def test_a_host_exempted_by_no_proxy_is_still_pinned(monkeypatch):
         post.return_value = _response(body="ok")
         assert _fetch("https://api.example.com/x") == "ok"
     assert seen == ["93.184.216.34"]
+
+
+def test_pinned_tls_names_drop_a_trailing_dot():
+    # urllib3 strips the dot from SNI only; a dotted assert_hostname would
+    # fail verification against the host's own certificate.
+    adapter = vr._PinnedAdapter("93.184.216.34")
+    request = requests.Request("POST", "https://api.example.com./x").prepare()
+    _, pool_kwargs = adapter.build_connection_pool_key_attributes(request, True)
+    assert pool_kwargs["server_hostname"] == "api.example.com"
+    assert pool_kwargs["assert_hostname"] == "api.example.com"
+
+
+@pytest.mark.parametrize(
+    ("has_ipv6", "addresses", "expected"),
+    [
+        (False, ("2606:2800:220:1::1", "93.184.216.34"), ("93.184.216.34",)),
+        (
+            True,
+            ("2606:2800:220:1::1", "93.184.216.34"),
+            ("2606:2800:220:1::1", "93.184.216.34"),
+        ),
+        (False, ("2606:2800:220:1::1",), ("2606:2800:220:1::1",)),
+        (False, ("93.184.216.34", "93.184.216.35"), ("93.184.216.34", "93.184.216.35")),
+        (False, (), ()),
+    ],
+)
+def test_dials_addresses_in_the_order_urllib3_would(
+    monkeypatch, has_ipv6, addresses, expected
+):
+    # Unpinned, urllib3 dials only IPv4 on a worker without IPv6.
+    monkeypatch.setattr(vr.urllib3_connection, "HAS_IPV6", has_ipv6)
+    assert vr._dial_order(addresses) == expected
+
+
+def _serve(tls_dir=None):
+    """A local server that records the Host header and SNI it was sent."""
+    import http.server
+    import ssl
+    import threading
+
+    got = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            got["host"] = self.headers["Host"]
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"pinned")
+
+        def log_message(self, *_args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    if tls_dir:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(f"{tls_dir}/c.pem", f"{tls_dir}/k.pem")
+        ctx.sni_callback = lambda _sock, name, _ctx: got.__setitem__("sni", name)
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, got
+
+
+def _closed_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.2", 0))
+        return sock.getsockname()[1]
+
+
+def test_fetch_connects_to_the_checked_address(monkeypatch):
+    """End to end, unmocked: the name never resolves, so only a pin can reach it."""
+    monkeypatch.setattr("socket.getaddrinfo", _REAL_GETADDRINFO)
+    server, got = _serve()
+    port = server.server_address[1]
+    url = f"http://does-not-resolve.invalid:{port}/x"
+    try:
+        with patch.object(vr, "checked_addresses", return_value=(None, ("127.0.0.1",))):
+            assert _fetch(url) == "pinned"
+    finally:
+        server.shutdown()
+    assert got["host"] == f"does-not-resolve.invalid:{port}"
+
+
+def test_fetch_over_tls_verifies_the_url_host(monkeypatch, tmp_path):
+    import subprocess
+
+    monkeypatch.setattr("socket.getaddrinfo", _REAL_GETADDRINFO)
+    subprocess.run(
+        [
+            "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+            "-keyout", f"{tmp_path}/k.pem", "-out", f"{tmp_path}/c.pem",
+            "-days", "1", "-subj", "/CN=pinned.example",
+            "-addext", "subjectAltName=DNS:pinned.example",
+        ],
+        check=True,
+        capture_output=True,
+    )  # fmt: skip
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", f"{tmp_path}/c.pem")
+    server, got = _serve(str(tmp_path))
+    port = server.server_address[1]
+    try:
+        with patch.object(vr, "checked_addresses", return_value=(None, ("127.0.0.1",))):
+            assert _fetch(f"https://pinned.example.:{port}/x") == "pinned"
+            # The trailing dot is dropped for SNI and the certificate check.
+            assert got["sni"] == "pinned.example"
+            # The certificate names pinned.example, so another host is refused.
+            with pytest.raises(LegacyExecutorError):
+                _fetch(f"https://other.example:{port}/x")
+    finally:
+        server.shutdown()
+
+
+def test_fetch_falls_back_to_the_next_address_when_one_refuses(monkeypatch):
+    monkeypatch.setattr("socket.getaddrinfo", _REAL_GETADDRINFO)
+    server, got = _serve()
+    port = server.server_address[1]
+    # Nothing listens on 127.0.0.2 at the server's port.
+    with socket.socket() as probe:
+        assert probe.connect_ex(("127.0.0.2", port)) != 0
+    url = f"http://does-not-resolve.invalid:{port}/x"
+    try:
+        with patch.object(
+            vr, "checked_addresses", return_value=(None, ("127.0.0.2", "127.0.0.1"))
+        ):
+            assert _fetch(url) == "pinned"
+    finally:
+        server.shutdown()
+
+
+def test_pinned_connect_failure_does_not_name_the_address(monkeypatch):
+    monkeypatch.setattr("socket.getaddrinfo", _REAL_GETADDRINFO)
+    port = _closed_port()
+    with patch.object(vr, "checked_addresses", return_value=(None, ("127.0.0.2",))):
+        with pytest.raises(LegacyExecutorError) as info:
+            _fetch(f"http://api.example.com:{port}/x")
+    assert "127.0.0.2" not in info.value.message
+    assert "api.example.com" in info.value.message
+
+
+def test_fetch_does_not_retry_once_the_request_may_have_been_sent():
+    # A read timeout means the POST may already have reached the server, so
+    # trying the next address could send it twice.
+    with (
+        patch.object(
+            vr,
+            "checked_addresses",
+            return_value=(None, ("93.184.216.34", "93.184.216.35")),
+        ),
+        patch(_POST, side_effect=requests.exceptions.ReadTimeout("slow")) as post,
+    ):
+        with pytest.raises(LegacyExecutorError):
+            _fetch("https://api.example.com/x")
+    assert post.call_count == 1
