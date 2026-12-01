@@ -39,8 +39,8 @@
  * together — and `scrollbar-width: none` plus a `display: none` pseudo-element
  * left the list scrollable with nothing on screen saying so, so the sections
  * below MANAGE read as absent and SETTINGS was reported missing. index.css
- * carries the same lesson twice in its own scrollbar rules, both times about
- * areas that "looked truncated rather than scrollable".
+ * records the same lesson twice in its own scrollbar rules, once for a thumb
+ * too faint to see and once for a bar too thin to notice.
  */
 .sidebar-content-wrapper {
   flex: 1;
