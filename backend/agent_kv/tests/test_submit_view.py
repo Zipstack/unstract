@@ -17,6 +17,7 @@ from rest_framework.request import Request  # noqa: E402
 from rest_framework.test import APIRequestFactory  # noqa: E402
 
 from agent_kv import execution_views as ev  # noqa: E402
+from agent_kv.hitl_config import ResolvedHitl  # noqa: E402
 from agent_kv.models import AgentKVJob, AgentKVKey, JobStatus  # noqa: E402
 from agent_kv.tests._factories import kv_key  # noqa: E402
 
@@ -1277,17 +1278,164 @@ def test_the_other_agent_kv_routes_are_not_exempted():
 def test_hitl_rules_are_stamped_onto_the_job_row(
     m_keys, m_plugin, m_rate, m_serializer_cls, m_limiter, m_stage, m_save, m_dispatch
 ):
-    rules = {"conditions": [{"metric": "found", "op": "eq", "value": False}]}
+    # The REQUEST's values, and the RESOLVED values, deliberately DIFFERENT.
+    # With the two equal, stamping `v.get("hitl_queue_name")` instead of
+    # `hitl.queue_name` is indistinguishable -- and three separate mutants
+    # of exactly that survived the whole suite.
+    requested_rules = {"percentage": 10}
+    resolved_rules = {"percentage": 90}
     m_keys.get.return_value = kv_key()
     _mock_serializer(
-        m_serializer_cls, hitl_queue_name="invoices", hitl_rules=rules, timeout=0
+        m_serializer_cls,
+        hitl_queue_name="from-request",
+        hitl_rules=requested_rules,
+        timeout=0,
     )
     m_limiter.check_and_acquire.return_value = True
     m_save.side_effect = _stamp_created_at
 
-    resp = ev.SubmitView.as_view()(_authed_post())
+    # The view now stamps what `hitl_config.resolve` returns, not what the
+    # serializer carried, and `resolve` returns everything empty while the
+    # feature flag is off. Stubbed rather than enabling the flag, because
+    # what this test is about is the STAMP -- that the three resolved values
+    # reach the row. `test_hitl_config_resolution.py` covers the resolving.
+    with mock.patch.object(
+        ev,
+        "resolve_hitl",
+        return_value=ResolvedHitl(
+            queue_name="from-config", rules=resolved_rules, ttl_hours=48
+        ),
+    ) as m_resolve:
+        resp = ev.SubmitView.as_view()(_authed_post())
+
+    assert resp.status_code == 202
+    m_resolve.assert_called_once()
+    saved = m_save.call_args.args[0]
+    assert saved.hitl_rules == resolved_rules
+    assert saved.hitl_queue_name == "from-config"
+    # The third resolved value. Without this, deleting the
+    # `hitl_ttl_hours=hitl.ttl_hours` line left the suite green -- and that
+    # line was also read by nothing, so the whole TTL chain was inert.
+    assert saved.hitl_ttl_hours == 48
+
+
+# ---------------------------------------------------------------------------
+# The "rules need a reachable queue" check, at the view.
+#
+# It MOVED here from `SubmitSerializer.validate` when configuration became
+# able to supply the queue -- and the two serializer tests that covered it
+# were deleted in the same change, leaving the check untested while a
+# docstring claimed this file covered it. These are that coverage.
+# ---------------------------------------------------------------------------
+@mock.patch.object(ev, "dispatch_job")
+@mock.patch.object(AgentKVJob, "save", autospec=True)
+@mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@mock.patch.object(ev, "SubmitSerializer")
+@mock.patch.object(ev, "check_key_rate", return_value=True)
+@mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
+@mock.patch.object(AgentKVKey, "objects")
+def test_resolved_rules_with_no_queue_anywhere_are_refused(
+    m_keys, m_plugin, m_rate, m_serializer_cls, m_limiter, m_stage, m_save, m_dispatch
+):
+    """Rules the REQUEST carried, reaching no queue from any source."""
+    # `percentage`, not `conditions`: this payload is a `table` submit, and
+    # conditions on a table-only job are refused by a DIFFERENT check two
+    # lines down. This test is about the queue.
+    rules = {"percentage": 10}
+    m_keys.get.return_value = kv_key()
+    _mock_serializer(m_serializer_cls, hitl_rules=rules, timeout=0)
+    m_limiter.check_and_acquire.return_value = True
+
+    with mock.patch.object(
+        ev,
+        "resolve_hitl",
+        return_value=ResolvedHitl(queue_name="", rules=rules, ttl_hours=None),
+    ):
+        resp = ev.SubmitView.as_view()(_authed_post())
+
+    assert resp.status_code == 400
+    # Keyed on the field, not a bare string: a bare one renders with
+    # `attr: null` under `drf_standardized_errors`.
+    assert "hitl_rules" in str(resp.data)
+    # Refused BEFORE the concurrency slot and the staged input, so the
+    # rejected request costs nothing.
+    m_limiter.check_and_acquire.assert_not_called()
+    m_stage.assert_not_called()
+    m_save.assert_not_called()
+
+
+@mock.patch.object(ev, "dispatch_job")
+@mock.patch.object(AgentKVJob, "save", autospec=True)
+@mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@mock.patch.object(ev, "SubmitSerializer")
+@mock.patch.object(ev, "check_key_rate", return_value=True)
+@mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
+@mock.patch.object(AgentKVKey, "objects")
+def test_an_INHERITED_queue_satisfies_rules_the_request_sent_alone(
+    m_keys, m_plugin, m_rate, m_serializer_cls, m_limiter, m_stage, m_save, m_dispatch
+):
+    """The case the serializer could no longer answer, and this one can.
+
+    A request carrying rules and no queue name is legitimate when the key's
+    configuration supplies one. Refusing it in the serializer would reject a
+    working arrangement, which is why the check is here.
+    """
+    rules = {"percentage": 10}
+    m_keys.get.return_value = kv_key()
+    _mock_serializer(m_serializer_cls, hitl_rules=rules, timeout=0)
+    m_limiter.check_and_acquire.return_value = True
+    m_save.side_effect = _stamp_created_at
+
+    with mock.patch.object(
+        ev,
+        "resolve_hitl",
+        return_value=ResolvedHitl(
+            queue_name="from-config", rules=rules, ttl_hours=None
+        ),
+    ):
+        resp = ev.SubmitView.as_view()(_authed_post())
 
     assert resp.status_code == 202
     saved = m_save.call_args.args[0]
+    assert saved.hitl_queue_name == "from-config"
     assert saved.hitl_rules == rules
-    assert saved.hitl_queue_name == "invoices"
+
+
+@mock.patch.object(ev, "dispatch_job")
+@mock.patch.object(AgentKVJob, "save", autospec=True)
+@mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@mock.patch.object(ev, "SubmitSerializer")
+@mock.patch.object(ev, "check_key_rate", return_value=True)
+@mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
+@mock.patch.object(AgentKVKey, "objects")
+def test_CONFIG_conditions_on_a_table_job_are_refused_here_too(
+    m_keys, m_plugin, m_rate, m_serializer_cls, m_limiter, m_stage, m_save, m_dispatch
+):
+    """The submit serializer only sees the REQUEST's rules.
+
+    Rules that came from the key's configuration bypass its `table` check
+    entirely, so an organisation default carrying `conditions` would turn
+    review silently off for every `table` key in the org -- conditions can
+    never match there. Re-applied against the resolved rules, which is the
+    first point where both the rules and the extractor are known.
+    """
+    rules = {"conditions": [{"metric": "found", "op": "eq", "value": False}]}
+    m_keys.get.return_value = kv_key()
+    # The request carries NOTHING -- these rules exist only in configuration.
+    _mock_serializer(m_serializer_cls, timeout=0)
+    m_limiter.check_and_acquire.return_value = True
+
+    with mock.patch.object(
+        ev,
+        "resolve_hitl",
+        return_value=ResolvedHitl(queue_name="q", rules=rules, ttl_hours=None),
+    ):
+        resp = ev.SubmitView.as_view()(_authed_post())
+
+    assert resp.status_code == 400
+    assert "hitl_rules" in str(resp.data)
+    m_limiter.check_and_acquire.assert_not_called()
+    m_save.assert_not_called()
