@@ -1,8 +1,8 @@
 import { screen, within } from "@testing-library/react";
 import { Button } from "@v1/components/ui/button";
 import { useRailStore } from "@v1/stores/rail";
-import { mockMatchMedia, renderV1 } from "@v1/test";
-import { useState } from "react";
+import { makeSession, mockMatchMedia, renderV1 } from "@v1/test";
+import { StrictMode, useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppShell } from "./AppShell";
 import { ContextBar, TabBar } from "./bars";
@@ -119,6 +119,10 @@ describe("AppShell", () => {
     expect(slot?.firstElementChild).toHaveClass("ui:h-11", "ui:px-8");
     const parser = screen.getByRole("tab", { name: "Document Parser" });
     expect(parser).toHaveAttribute("aria-selected", "true");
+    // The panels are the page's content in main: no tab claims to control one.
+    for (const tab of screen.getAllByRole("tab")) {
+      expect(tab).not.toHaveAttribute("aria-controls");
+    }
     await user.click(screen.getByRole("tab", { name: "Combined Output" }));
     expect(screen.getByRole("main")).toHaveTextContent(
       "Page content for combined",
@@ -145,6 +149,112 @@ describe("AppShell", () => {
     expect(contextSlot(container)).toBeEmptyDOMElement();
     expect(tabSlot(container)).toBeEmptyDOMElement();
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+  });
+
+  it("shows only the next page's title when one page replaces another", () => {
+    const { container, rerender } = renderV1(
+      <Shell>
+        <ContextBar key="a" title="Page A" />
+      </Shell>,
+    );
+    expect(contextSlot(container)).toHaveTextContent("Page A");
+    rerender(
+      <Shell>
+        <ContextBar key="b" title="Page B" />
+      </Shell>,
+    );
+    const headings = within(contextSlot(container) as HTMLElement).getAllByRole(
+      "heading",
+    );
+    expect(headings.map((h) => h.textContent)).toEqual(["Page B"]);
+    expect(screen.queryByText("Page A")).not.toBeInTheDocument();
+  });
+
+  it("shows only the last mounted context bar, and the one before when it unmounts", () => {
+    const view = (second: boolean) => (
+      <Shell>
+        <ContextBar title="Outer" />
+        {second && <ContextBar title="Inner" />}
+      </Shell>
+    );
+    const { container, rerender } = renderV1(view(true));
+    const titles = () =>
+      within(contextSlot(container) as HTMLElement)
+        .queryAllByRole("heading", { level: 1 })
+        .map((h) => h.textContent);
+    expect(titles()).toEqual(["Inner"]);
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    rerender(view(false));
+    expect(titles()).toEqual(["Outer"]);
+    rerender(view(true));
+    expect(titles()).toEqual(["Inner"]);
+  });
+
+  it("shows only the last mounted tab bar, and the slot empties with the last one", () => {
+    const view = (first: boolean, second: boolean) => (
+      <Shell>
+        {first && (
+          <TabBar
+            label="First"
+            tabs={TABS}
+            value="parser"
+            onValueChange={vi.fn()}
+          />
+        )}
+        {second && (
+          <TabBar
+            label="Second"
+            tabs={TABS}
+            value="parser"
+            onValueChange={vi.fn()}
+          />
+        )}
+      </Shell>
+    );
+    const { container, rerender } = renderV1(view(true, true));
+    const slot = tabSlot(container);
+    expect(slot?.childElementCount).toBe(1);
+    expect(
+      screen.getAllByRole("tablist").map((t) => t.getAttribute("aria-label")),
+    ).toEqual(["Second"]);
+    rerender(view(true, false));
+    expect(slot?.childElementCount).toBe(1);
+    expect(within(slot as HTMLElement).getByRole("tablist")).toHaveAttribute(
+      "aria-label",
+      "First",
+    );
+    rerender(view(false, false));
+    expect(slot).toBeEmptyDOMElement();
+  });
+
+  it("keeps no stale registration under StrictMode's double mount", () => {
+    const view = (second: boolean) => (
+      <StrictMode>
+        <Shell>
+          <ContextBar title="Outer" />
+          {second && <ContextBar title="Inner" />}
+        </Shell>
+      </StrictMode>
+    );
+    const { container, rerender } = renderV1(view(true));
+    const slot = contextSlot(container) as HTMLElement;
+    expect(
+      within(slot)
+        .getAllByRole("heading")
+        .map((h) => h.textContent),
+    ).toEqual(["Inner"]);
+    rerender(view(false));
+    expect(
+      within(slot)
+        .getAllByRole("heading")
+        .map((h) => h.textContent),
+    ).toEqual(["Outer"]);
+    rerender(
+      <StrictMode>
+        <Shell>page</Shell>
+      </StrictMode>,
+    );
+    expect(slot).toBeEmptyDOMElement();
   });
 
   it("renders ContextBar inline outside a shell", () => {
@@ -184,7 +294,7 @@ describe("AppShell", () => {
       ...container.querySelectorAll<HTMLElement>("[class*='overflow']"),
     ].filter(
       (element) =>
-        /ui:overflow(-[xy])?-(auto|scroll)/.test(element.className) &&
+        /overflow(-[xy])?-(auto|scroll)/.test(element.className) &&
         !element.closest('[data-slot="rail"]'),
     );
     expect(scrollers).toEqual([main]);
@@ -230,6 +340,16 @@ describe("AppShell", () => {
         { name: "Agentic Studio BETA" },
       ),
     ).toBeInTheDocument();
+  });
+
+  it("builds the viewer from the session: a member's Platform flyout has no Access or API keys", async () => {
+    const { user } = renderV1(<Shell>page</Shell>, {
+      session: makeSession({ role: "user" }),
+      route: "/example-org/tools",
+    });
+    await user.click(screen.getByRole("button", { name: "Platform" }));
+    const rows = within(screen.getByRole("menu")).getAllByRole("menuitem");
+    expect(rows.map((row) => row.textContent)).toEqual(["General", "Defaults"]);
   });
 
   it("has no accessibility violations in light, dark and unstract", async () => {
@@ -292,6 +412,17 @@ describe("UnsupportedWidth", () => {
     expect(screen.getByText("The editor")).toBeInTheDocument();
     expect(screen.queryByRole("heading")).not.toBeInTheDocument();
     wide.unmount();
+  });
+
+  it("shows the page when matchMedia is missing", () => {
+    vi.stubGlobal("matchMedia", undefined);
+    renderV1(
+      <UnsupportedWidth>
+        <p>The editor</p>
+      </UnsupportedWidth>,
+    );
+    expect(screen.getByText("The editor")).toBeInTheDocument();
+    expect(screen.queryByRole("heading")).not.toBeInTheDocument();
   });
 
   it("follows `min` in its query and its copy", async () => {

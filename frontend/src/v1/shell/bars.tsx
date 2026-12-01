@@ -1,6 +1,15 @@
 import { Tabs, TabsList, TabsTrigger } from "@v1/components/ui/navigation";
 import { SHELL_ICONS } from "@v1/lib/icons";
-import { createContext, type ReactNode, useContext } from "react";
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
@@ -10,6 +19,13 @@ import { Link } from "react-router-dom";
  * anywhere in its tree, and they portal into those elements. A portal goes
  * with the component that rendered it, so when the page unmounts both bars
  * are left empty: no stale title from the page before.
+ *
+ * One bar of each kind shows at a time: the last one mounted wins. Each bar
+ * registers with the shell when it mounts and unregisters when it unmounts;
+ * only the most recently registered bar of a kind renders into its slot, and
+ * when it unmounts the one before it shows again. Registration happens in a
+ * layout effect, so no frame is painted with two bars. Outside a shell there
+ * is no registry and every bar renders inline.
  */
 
 export type ShellBarSlots = Readonly<{
@@ -17,16 +33,53 @@ export type ShellBarSlots = Readonly<{
   tabBar: HTMLElement | null;
 }>;
 
-/** undefined: no shell above (a page's own test), so the bars render inline. */
-const ShellBarsContext = createContext<ShellBarSlots | undefined>(undefined);
+type BarKind = keyof ShellBarSlots;
 
-/** Gives ContextBar and TabBar the shell's two bar elements. */
+type ShellBars = Readonly<{
+  slots: ShellBarSlots;
+  /** The id of the bar of each kind that renders: the last registered. */
+  shown: Readonly<Record<BarKind, string | undefined>>;
+  /** Adds the bar as the newest of its kind; the returned function removes it. */
+  register: (kind: BarKind, id: string) => () => void;
+}>;
+
+/** undefined: no shell above (a page's own test), so the bars render inline. */
+const ShellBarsContext = createContext<ShellBars | undefined>(undefined);
+
+type Registry = Readonly<Record<BarKind, readonly string[]>>;
+
+const without = (ids: readonly string[], id: string) =>
+  ids.filter((other) => other !== id);
+
+const newest = (ids: readonly string[]) => ids[ids.length - 1];
+
+/** Gives ContextBar and TabBar the shell's two bar elements and the registry. */
 export function ShellBarsProvider({
   slots,
   children,
 }: Readonly<{ slots: ShellBarSlots; children: ReactNode }>): ReactNode {
+  const [registry, setRegistry] = useState<Registry>({
+    contextBar: [],
+    tabBar: [],
+  });
+  const register = useCallback((kind: BarKind, id: string) => {
+    // Re-registering an id moves it to the end rather than adding it twice.
+    setRegistry((r) => ({ ...r, [kind]: [...without(r[kind], id), id] }));
+    return () => setRegistry((r) => ({ ...r, [kind]: without(r[kind], id) }));
+  }, []);
+  const value = useMemo<ShellBars>(
+    () => ({
+      slots,
+      shown: {
+        contextBar: newest(registry.contextBar),
+        tabBar: newest(registry.tabBar),
+      },
+      register,
+    }),
+    [slots, registry, register],
+  );
   return (
-    <ShellBarsContext.Provider value={slots}>
+    <ShellBarsContext.Provider value={value}>
       {children}
     </ShellBarsContext.Provider>
   );
@@ -37,24 +90,30 @@ export const CONTEXT_BAR_SLOT_CLASS =
   "ui:flex ui:h-13 ui:shrink-0 ui:border-b ui:border-border ui:bg-sidebar";
 
 /**
- * Inside a shell: into the shell's element once it is attached (nothing
- * before, so the bar never flashes inline). Outside one: in place.
+ * Inside a shell: into the shell's element once it is attached and while this
+ * is the newest bar of its kind (nothing otherwise, so a bar never flashes
+ * inline or beside another). Outside one: in place.
  */
 function ShellBar({
   slot,
   inline,
   children,
 }: Readonly<{
-  slot: keyof ShellBarSlots;
+  slot: BarKind;
   inline: (bar: ReactNode) => ReactNode;
   children: ReactNode;
 }>): ReactNode {
-  const slots = useContext(ShellBarsContext);
-  if (slots === undefined) {
+  const bars = useContext(ShellBarsContext);
+  const id = useId();
+  const register = bars?.register;
+  useLayoutEffect(() => register?.(slot, id), [register, slot, id]);
+  if (bars === undefined) {
     return inline(children);
   }
-  const target = slots[slot];
-  return target ? createPortal(children, target) : null;
+  const target = bars.slots[slot];
+  return target && bars.shown[slot] === id
+    ? createPortal(children, target)
+    : null;
 }
 
 export type ContextBarProps = Readonly<{
