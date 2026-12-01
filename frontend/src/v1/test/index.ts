@@ -18,7 +18,13 @@ export {
   type MatchMediaControl,
   mockMatchMedia,
   type ResizeObserverControl,
+  stubLayout,
 } from "./dom";
+export {
+  expectGalleryAccessible,
+  type GalleryEntry,
+  galleryMarkup,
+} from "./gallery";
 export {
   apiPath,
   delay,
