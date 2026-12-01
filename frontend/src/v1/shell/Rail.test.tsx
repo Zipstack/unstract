@@ -97,7 +97,12 @@ describe("Rail", () => {
   it("lists each group under its label when expanded", () => {
     setup();
     expect(within(nav()).getAllByRole("list")).toHaveLength(4);
-    expect(screen.getByText("BUILD")).toBeInTheDocument();
+    // 9 + 16 (overline line) + 3: the frames' 28px header, text at the same height.
+    expect(screen.getByText("BUILD")).toHaveClass(
+      "ui:pt-2.25",
+      "ui:pb-0.75",
+      "ui:text-overline",
+    );
     expect(screen.getByRole("list", { name: "SETTINGS" })).toBeInTheDocument();
     expect(screen.queryByRole("separator")).toBeNull();
     expect(

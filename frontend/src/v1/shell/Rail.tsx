@@ -131,9 +131,11 @@ export function Rail({
                 <hr className="ui:mx-1 ui:my-2 ui:h-px ui:shrink-0 ui:border-0 ui:bg-sidebar-border" />
               )}
               {expanded && (
+                // 28 tall as in the frames: their 14px text box sits 10
+                // below the top, so the overline's 16px line sits 9 below.
                 <p
                   id={labelId}
-                  className="ui:px-2.25 ui:pt-2.5 ui:pb-1 ui:text-overline ui:font-semibold ui:tracking-wide ui:text-sidebar-muted-foreground"
+                  className="ui:px-2.25 ui:pt-2.25 ui:pb-0.75 ui:text-overline ui:font-semibold ui:tracking-wide ui:text-sidebar-muted-foreground"
                 >
                   {group.label}
                 </p>
