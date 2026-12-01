@@ -198,6 +198,21 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
     # the caller cannot derive it. Written only when a push succeeded, so an
     # empty value means "nothing to read back", not "unknown".
     hitl_queue_class = models.CharField(max_length=64, blank=True, default="")
+    # The rules that decided whether this job was pushed. Stored because the
+    # decision is made at finalize, long after the request, and a reviewer
+    # asking "why did this one come to me?" has nothing else to read.
+    hitl_rules = models.JSONField(null=True, blank=True)
+    # What those rules decided, in the words the evaluator used, e.g.
+    # `matched: invoice_total.qa_status eq 'failed'`.
+    #
+    # Written only for a job that CARRIED rules, so a caller who named a queue
+    # and no rules sees the response they saw before rules existed. How to
+    # read it is `docs/agent-kv-api.md` §3d -- the decision TEXT says which
+    # way it went, and field presence does not: a review app that returns no
+    # queue class pushes successfully and stores a decision alone.
+    #
+    # Bounded because its text is built from the caller's own rule values.
+    hitl_push_decision = models.CharField(max_length=512, blank=True, default="")
     webhook_url = models.URLField(max_length=1024, blank=True, default="")
 
     class Meta:
