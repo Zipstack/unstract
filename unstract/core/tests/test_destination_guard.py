@@ -16,9 +16,11 @@ from unstract.core.network import destination
 from unstract.core.network.destination import (
     ALLOWED_HOSTS_ENV,
     MODE_ENV,
+    REFUSED_DNS_TIMEOUT,
     REFUSED_HOST_FRAGMENT,
     REFUSED_ORACLE_ALIAS,
     REFUSED_UNIX_SOCKET,
+    REFUSED_UNSUPPORTED_TRANSPORT,
     DestinationKind,
     DestinationRefusedError,
     Mode,
@@ -31,6 +33,7 @@ from unstract.core.network.ssrf import (
     REFUSED_INTERNAL_LITERAL,
     REFUSED_NON_PUBLIC,
     REFUSED_PARSER_DISAGREEMENT,
+    REFUSED_UNPARSEABLE,
 )
 
 K = DestinationKind
@@ -421,7 +424,7 @@ def test_lookup_is_cached(monkeypatch, stub_dns):
     assert stub_dns.count("api.example.com") == 1
 
 
-def test_slow_lookup_times_out_as_unresolvable(monkeypatch):
+def _slow_dns(monkeypatch):
     monkeypatch.setattr(destination, "DNS_TIMEOUT_SECONDS", 0.05)
 
     def slow(host):
@@ -429,4 +432,140 @@ def test_slow_lookup_times_out_as_unresolvable(monkeypatch):
         return {"10.0.0.5"}
 
     monkeypatch.setattr(destination, "_resolve", slow)
-    assert reasons({"url": "http://slow.example"}, {"url": K.URL}) == []
+
+
+def test_slow_lookup_is_refused_not_waved_through(monkeypatch):
+    # A resolver the tenant can slow down must not be a way to skip the check.
+    _slow_dns(monkeypatch)
+    assert reasons({"url": "http://slow.example"}, {"url": K.URL}) == [
+        ("url", REFUSED_DNS_TIMEOUT)
+    ]
+
+
+def test_literals_never_wait_on_dns(monkeypatch):
+    _slow_dns(monkeypatch)
+    started = time.monotonic()
+    assert reasons({"url": "http://169.254.169.254/"}, {"url": K.URL}) == [
+        ("url", REFUSED_NON_PUBLIC)
+    ]
+    assert time.monotonic() - started < 0.04
+
+
+def test_nonexistent_name_is_cached_briefly(monkeypatch, stub_dns):
+    for _ in range(2):
+        assert reasons({"url": "http://nope.example"}, {"url": K.URL}) == []
+    assert stub_dns.count("nope.example") == 1
+
+
+def test_invalid_mode_is_logged_once(monkeypatch, caplog):
+    monkeypatch.setenv(MODE_ENV, "enforced-typo")
+    destination._warned_modes.discard("enforced-typo")
+    with caplog.at_level(logging.ERROR):
+        for _ in range(3):
+            current_mode()
+    assert caplog.text.count("enforced-typo") == 1
+
+
+# --------------------------------------------------------------------------- #
+# Parser confusions: each one is a string the driver reads differently from a
+# naive parser, so the guard must read it the driver's way or refuse it.
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        # libpq ends the user part at the FIRST @, urlparse at the last.
+        "postgresql://u@10.0.0.5:5432,x@db.example.com/db",
+        # libpq does not treat # as a fragment.
+        "postgresql://db.example.com#@10.0.0.5/db",
+        # A port list in the query string replaces the URL's.
+        "postgresql://u@internal.corp/db?port=5432",
+    ],
+)
+def test_pg_url_is_parsed_the_way_libpq_parses_it(dsn):
+    assert reasons({"connection_url": dsn}, {"connection_url": K.PG_DSN}) != []
+
+
+def test_pg_encoded_colon_is_part_of_the_host_not_a_port():
+    # Decoded before splitting, this would read as host "http"; libpq splits
+    # first, so the host is "http://[" and cannot be judged.
+    dsn = "postgresql://u@http%3A%2F%2F%5B/db"
+    assert reasons({"connection_url": dsn}, {"connection_url": K.PG_DSN}) == [
+        ("connection_url", REFUSED_UNPARSEABLE)
+    ]
+
+
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        "db.example.com;10.0.0.5:1521/svc",
+        "db.example.com:1521;10.0.0.5:1521/svc",
+        '(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST="10.0.0.5")(PORT=1521)))',
+        "(DESCRIPTION=(ADDRESS=(PROTOCOL=TCPS)(HTTPS_PROXY=10.0.0.5)"
+        "(HTTPS_PROXY_PORT=3128)(HOST=db.example.com)(PORT=1522))"
+        "(CONNECT_DATA=(SERVICE_NAME=x)))",
+    ],
+)
+def test_oracle_address_lists_quotes_and_proxies(dsn):
+    assert reasons({"dsn": dsn}, {"dsn": K.ORACLE_DSN}) == [("dsn", REFUSED_NON_PUBLIC)]
+
+
+@pytest.mark.parametrize("dsn", ["//db.example.com:1521/ORCL", "db.example.com"])
+def test_oracle_documented_forms_are_accepted(dsn):
+    assert reasons({"dsn": dsn}, {"dsn": K.ORACLE_DSN}) == []
+
+
+@pytest.mark.parametrize(
+    ("server", "reason"),
+    [
+        ("np:\\\\10.0.0.5\\pipe\\sql\\query", REFUSED_UNSUPPORTED_TRANSPORT),
+        ("lpc:localhost", REFUSED_UNSUPPORTED_TRANSPORT),
+        ("admin:internal.corp", REFUSED_NON_PUBLIC),
+        ("db.example.com;10.0.0.5", REFUSED_UNPARSEABLE),
+    ],
+)
+def test_host_forms_the_guard_cannot_vouch_for(server, reason):
+    assert reasons({"server": server}, {"server": K.HOST}) == [("server", reason)]
+
+
+# --------------------------------------------------------------------------- #
+# Platform trust is exact
+# --------------------------------------------------------------------------- #
+
+
+def test_platform_trust_does_not_extend_to_other_ports_in_a_host_list(monkeypatch):
+    _platform_vdb(monkeypatch)
+    dsn = "postgres://u:p@platform-db.internal:6379,platform-db.internal:5432/x"
+    assert reasons({"connection_url": dsn}, {"connection_url": K.PG_DSN}) == [
+        ("connection_url", REFUSED_NON_PUBLIC)
+    ]
+
+
+def test_platform_trust_needs_a_port_match_not_a_missing_port(monkeypatch):
+    _platform_vdb(monkeypatch)
+    descriptor = "(DESCRIPTION=(ADDRESS=(HOST=platform-db.internal)(PORT=6379)))"
+    assert reasons({"dsn": descriptor}, {"dsn": K.ORACLE_DSN}) == [
+        ("dsn", REFUSED_NON_PUBLIC)
+    ]
+
+
+def test_platform_url_trust_uses_the_scheme_default_port(monkeypatch):
+    monkeypatch.setenv(
+        "PUBLIC_X2TEXT_CONFIG",
+        json.dumps({"adapter_metadata": {"url": "https://platform-db.internal/api"}}),
+    )
+    assert reasons({"url": "https://platform-db.internal:443/x"}, {"url": K.URL}) == []
+    assert reasons({"url": "http://platform-db.internal:8080/x"}, {"url": K.URL}) == [
+        ("url", REFUSED_NON_PUBLIC)
+    ]
+
+
+def test_unreadable_platform_config_does_not_break_the_guard(monkeypatch):
+    monkeypatch.setenv(
+        "FRICTION_LESS_VECTOR_DB_CONF",
+        json.dumps({"adapter_metadata": {"connection_url": "host=/var/run/pg dbname=x"}}),
+    )
+    monkeypatch.setenv(MODE_ENV, "report")
+    guard_destinations(PRIVATE, DECL, subject="adapter x")  # must not raise
+    assert reasons(PRIVATE, DECL) == [("api_base", REFUSED_NON_PUBLIC)]

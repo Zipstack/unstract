@@ -12,7 +12,7 @@ destinations and of what kind (:class:`DestinationKind`); the check points call
 :func:`guard_destinations` with the settings and those declarations. The
 host-level rules are ``ssrf.host_refusal``, shared with the webhook guard.
 
-Settings, read from the environment on every call:
+Settings, read from the environment:
 
 ``DESTINATION_GUARD_MODE``
     ``off`` (the default): nothing is checked and nothing is resolved, so
@@ -21,25 +21,34 @@ Settings, read from the environment on every call:
     ``report``: every refusal is logged and nothing is blocked; the rollout
     step that shows what enforcement would break. ``enforce``: a refusal raises
     :class:`DestinationRefusedError`. Any other value is treated as ``report``
-    and logged as an error, so a typo neither breaks tenants nor goes unseen.
+    and logged once as an error, so a typo neither breaks tenants nor goes
+    unseen.
 
 ``DESTINATION_GUARD_ALLOWED_HOSTS``
     Comma-separated exact host names (case-insensitive, no wildcards, ports or
     ranges) that are exempt from the address check: in-cluster services that
     tenants are meant to reach. An allowlisted name is not resolved.
 
-Platform-provided adapters are trusted by destination: a host (and port, where
-both sides name one) taken from the ``FRICTION_LESS_*`` and ``PUBLIC_*``
-adapter configs in the environment is exempt. Trusting the destination rather
-than the adapter's ``is_friction_less`` flag keeps adapters that were copied
-from a platform config, or reach the check without the flag, working.
+Platform-provided adapters are trusted by destination: a host and port taken
+from the ``FRICTION_LESS_*`` and ``PUBLIC_*`` adapter configs in the
+environment is exempt. Trusting the destination rather than the adapter's
+``is_friction_less`` flag keeps adapters that were copied from a platform
+config, or reach the check without the flag, working. The port must match
+exactly: a tenant cannot reach another port on a trusted host.
+
+Each kind is parsed the way its driver parses it (libpq's URL rules, not
+``urlparse``'s), and a host that is neither an address nor a valid name is
+refused: a string the guard cannot read is not a string it can vouch for.
+
+DNS: a lookup that times out is refused, so a resolver the tenant can slow down
+cannot be used to skip the check. A name that does not exist is not refused:
+the connection fails on its own, and refusing it would turn a transient
+resolver failure into a configuration error.
 
 Ceilings: the check resolves a name and the client library resolves it again
 when it connects, and LiteLLM and the OpenAI SDK follow redirects. Neither a
 name re-resolved inward in between nor a redirect to an internal address is
-caught here; the control for both is an egress NetworkPolicy on the pods. A
-name that does not resolve is not refused: the connection fails on its own,
-and refusing it would turn a transient DNS failure into a configuration error.
+caught here; the control for both is an egress NetworkPolicy on the pods.
 """
 
 from __future__ import annotations
@@ -50,13 +59,14 @@ import os
 import re
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import lru_cache
 from typing import Any
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import unquote, urlparse
 
 from urllib3.exceptions import LocationParseError
 from urllib3.util import parse_url
@@ -67,6 +77,7 @@ from unstract.core.network.ssrf import (
     REFUSED_PARSER_DISAGREEMENT,
     REFUSED_UNPARSEABLE,
     UNRESOLVABLE,
+    _as_ip,
     _normalize_host,
     _resolve,
     host_refusal,
@@ -93,14 +104,21 @@ PLATFORM_CONFIG_ENVS = (
 REFUSED_UNIX_SOCKET = "unix-socket"
 REFUSED_ORACLE_ALIAS = "unresolved-alias"
 REFUSED_HOST_FRAGMENT = "invalid-host-fragment"
+REFUSED_UNSUPPORTED_TRANSPORT = "unsupported-transport"
+REFUSED_DNS_TIMEOUT = "dns-timeout"
 
-# Lookups are bounded: ``socket.getaddrinfo`` honours no timeout, and this runs
-# on request threads and in workers. A lookup that times out counts as
-# unresolvable. Answers are cached briefly, because the run-time check repeats
-# for every adapter construction.
+# ``socket.getaddrinfo`` honours no timeout, and this runs on request threads
+# and in workers, so each lookup runs in a pool thread and is waited on for at
+# most DNS_TIMEOUT_SECONDS. Answers are cached, because the run-time check
+# repeats for every adapter construction; failures and timeouts are cached
+# for less, so a recovered resolver is noticed soon.
 DNS_TIMEOUT_SECONDS = 2.0
 DNS_CACHE_TTL_SECONDS = 60.0
+DNS_FAILURE_TTL_SECONDS = 10.0
+_DNS_POOL_WORKERS = 16
 _DNS_CACHE_MAX = 1024
+
+_DEFAULT_PORTS = {"http": 80, "https": 443}
 
 # A label run spliced into a provider hostname: a Bedrock region, a Vertex
 # location, a Snowflake account (``xy12345.us-east-2.aws``, ``org-account_1``),
@@ -109,10 +127,23 @@ _DNS_CACHE_MAX = 1024
 _HOST_FRAGMENT_RE = re.compile(r"\A[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\Z")
 _HOST_FRAGMENT_MAX = 253
 
+# A host name after ``_normalize_host`` (lower-cased, IDNA-encoded). Underscores
+# are accepted because some private DNS zones use them.
+_HOST_NAME_RE = re.compile(r"\A[a-z0-9_](?:[a-z0-9_-]*)(?:\.[a-z0-9_-]+)*\Z")
+
 # libpq key=value pairs: ``key = value`` or ``key = 'quoted \' value'``.
 _PG_KEYVALUE_RE = re.compile(r"(\w+)\s*=\s*('(?:[^'\\]|\\.)*'|\S+)")
 _PG_URL_RE = re.compile(r"\Apostgres(?:ql)?://", re.IGNORECASE)
-_ORACLE_HOST_RE = re.compile(r"\(\s*HOST\s*=\s*([^)\s]+)\s*\)", re.IGNORECASE)
+# Every address an Oracle descriptor makes the driver dial: the database hosts,
+# and the HTTPS proxy it connects through instead when one is named.
+_ORACLE_ADDRESS_RE = re.compile(
+    r"\(\s*(HOST|HTTPS_PROXY)\s*=\s*([^()]*?)\s*\)", re.IGNORECASE
+)
+_ORACLE_PROTOCOL_RE = re.compile(r"\A[a-z]+://", re.IGNORECASE)
+# MSSQL protocol prefixes. tcp: and admin: still name a TCP host; np: (named
+# pipes over SMB) and lpc: (shared memory) do not, and are refused.
+_MSSQL_TCP_PREFIXES = ("tcp:", "admin:")
+_MSSQL_OTHER_PREFIXES = ("np:", "lpc:")
 
 
 class Mode(StrEnum):
@@ -134,8 +165,9 @@ class DestinationKind(StrEnum):
     or ``key=value`` pairs. ``host`` and ``hostaddr`` are both checked."""
     ORACLE_DSN = "oracle_dsn"
     """An Oracle connect descriptor ``(DESCRIPTION=...(HOST=...)...)`` or Easy
-    Connect ``[tcp[s]://]host[,host][:port][/service]``. A bare alias is
-    refused: it resolves through a tnsnames file the tenant does not control."""
+    Connect ``[tcp[s]://][//]host[,host|;host][:port][/service]``. A bare name
+    without a dot is read as an alias and refused: it resolves through a
+    tnsnames file the tenant does not control."""
     HOST_FRAGMENT = "host_fragment"
     """A label run the library splices into its own hostname (region, account).
     It must not be able to end that hostname, so only the syntax is checked."""
@@ -170,9 +202,23 @@ class DestinationRefusedError(ValueError):
         )
 
 
+class _Unparseable(Exception):
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class _Endpoint:
+    host: str
+    port: int | None
+
+
 # --------------------------------------------------------------------------- #
 # Settings
 # --------------------------------------------------------------------------- #
+
+_warned_modes: set[str] = set()
 
 
 def current_mode() -> Mode:
@@ -182,32 +228,38 @@ def current_mode() -> Mode:
     try:
         return Mode(raw)
     except ValueError:
-        logger.error(
-            "%s=%r is not one of off, report, enforce; treating it as report",
-            MODE_ENV,
-            raw,
-        )
+        if raw not in _warned_modes:
+            _warned_modes.add(raw)
+            logger.error(
+                "%s=%r is not one of off, report, enforce; treating it as report",
+                MODE_ENV,
+                raw,
+            )
         return Mode.REPORT
 
 
 def _allowed_hosts() -> frozenset[str]:
-    raw = os.environ.get(ALLOWED_HOSTS_ENV, "")
+    return _parse_allowed_hosts(os.environ.get(ALLOWED_HOSTS_ENV, ""))
+
+
+@lru_cache(maxsize=8)
+def _parse_allowed_hosts(raw: str) -> frozenset[str]:
     return frozenset(
         host for host in (_normalize_host(h) for h in raw.split(",")) if host
     )
 
 
-@dataclass(frozen=True)
-class _Endpoint:
-    host: str
-    port: int | None
-
-
 def _trusted_endpoints() -> frozenset[_Endpoint]:
     """Destinations named by the platform-provided adapter configs."""
+    return _parse_trusted(
+        tuple(os.environ.get(env) or "" for env in PLATFORM_CONFIG_ENVS)
+    )
+
+
+@lru_cache(maxsize=8)
+def _parse_trusted(raw_configs: tuple[str, ...]) -> frozenset[_Endpoint]:
     found: set[_Endpoint] = set()
-    for env in PLATFORM_CONFIG_ENVS:
-        raw = os.environ.get(env)
+    for env, raw in zip(PLATFORM_CONFIG_ENVS, raw_configs, strict=True):
         if not raw:
             continue
         try:
@@ -219,23 +271,30 @@ def _trusted_endpoints() -> frozenset[_Endpoint]:
             continue
         metadata = conf.get("adapter_metadata", conf)
         if isinstance(metadata, dict):
-            found.update(_endpoints_in(metadata))
+            found.update(_endpoints_in(env, metadata))
     return frozenset(found)
 
 
-def _endpoints_in(metadata: Mapping[str, Any]) -> set[_Endpoint]:
-    """Every host:port a platform config names, whatever its field is called."""
+def _endpoints_in(env: str, metadata: Mapping[str, Any]) -> set[_Endpoint]:
+    """Every endpoint a platform config names, whatever its field is called."""
     port = _as_port(metadata.get("port"))
     endpoints: set[_Endpoint] = set()
     for key, value in metadata.items():
         if not isinstance(value, str) or not value.strip():
             continue
-        if key in ("host", "server"):
-            endpoints.update(_with_port(_split_host(value), port))
-        elif key == "connection_url":
-            endpoints.update(_pg_endpoints(value))
-        elif "://" in value:
-            endpoints.update(_url_endpoints(value, strict=False))
+        try:
+            if key in ("host", "server"):
+                endpoints.update(_with_port(_host_endpoints(value), port))
+            elif key == "connection_url":
+                endpoints.update(_pg_endpoints(value))
+            elif "://" in value:
+                endpoints.update(_url_endpoints(value))
+        except _Unparseable:
+            logger.warning(
+                "%s.%s is not a destination the guard can read; it is not trusted",
+                env,
+                key,
+            )
     return endpoints
 
 
@@ -244,34 +303,36 @@ def _endpoints_in(metadata: Mapping[str, Any]) -> set[_Endpoint]:
 # --------------------------------------------------------------------------- #
 
 _dns_lock = threading.Lock()
-_dns_cache: dict[str, tuple[float, frozenset[str]]] = {}
+# host -> (expiry, addresses or None for a timeout)
+_dns_cache: dict[str, tuple[float, frozenset[str] | None]] = {}
 _dns_pool: ThreadPoolExecutor | None = None
 
 
-def _bounded_resolve(host: str) -> set[str]:
-    """``ssrf._resolve`` with a timeout and a short positive cache."""
+def _lookup(host: str) -> frozenset[str] | None:
+    """Addresses for a name; empty if it does not exist; None on timeout."""
     global _dns_pool
     now = time.monotonic()
     with _dns_lock:
         hit = _dns_cache.get(host)
         if hit and hit[0] > now:
-            return set(hit[1])
+            return hit[1]
         if _dns_pool is None:
             _dns_pool = ThreadPoolExecutor(
-                max_workers=4, thread_name_prefix="destination-guard-dns"
+                max_workers=_DNS_POOL_WORKERS, thread_name_prefix="destination-guard-dns"
             )
         pool = _dns_pool
+    addrs: frozenset[str] | None
     try:
-        addrs = pool.submit(_resolve, host).result(timeout=DNS_TIMEOUT_SECONDS)
+        addrs = frozenset(pool.submit(_resolve, host).result(timeout=DNS_TIMEOUT_SECONDS))
     except FutureTimeoutError:
         logger.warning("Destination guard: DNS lookup timed out (host=%s)", host)
-        return set()
-    if addrs:
-        with _dns_lock:
-            if len(_dns_cache) >= _DNS_CACHE_MAX:
-                _dns_cache.clear()
-            _dns_cache[host] = (now + DNS_CACHE_TTL_SECONDS, frozenset(addrs))
-    return set(addrs)
+        addrs = None
+    ttl = DNS_CACHE_TTL_SECONDS if addrs else DNS_FAILURE_TTL_SECONDS
+    with _dns_lock:
+        if len(_dns_cache) >= _DNS_CACHE_MAX:
+            _dns_cache.clear()
+        _dns_cache[host] = (now + ttl, addrs)
+    return addrs
 
 
 # --------------------------------------------------------------------------- #
@@ -287,40 +348,54 @@ def _as_port(value: Any) -> int | None:
     return port if 0 < port < 65536 else None
 
 
-def _with_port(endpoints: Iterable[_Endpoint], port: int | None) -> set[_Endpoint]:
-    return {e if e.port is not None else _Endpoint(e.host, port) for e in endpoints}
+def _with_port(endpoints: list[_Endpoint], port: int | None) -> list[_Endpoint]:
+    return [e if e.port is not None else _Endpoint(e.host, port) for e in endpoints]
 
 
-def _split_host(value: str) -> list[_Endpoint]:
-    """Endpoints in a ``host`` field, in the forms drivers accept."""
+def _host_and_port(value: str) -> _Endpoint:
+    """``host``, ``host:port``, ``[v6]`` or ``[v6]:port``; a bare v6 literal."""
+    v = value.strip()
+    if v.startswith("["):
+        inner, _, rest = v[1:].partition("]")
+        port_part = rest[1:] if rest.startswith(":") else ""
+        if rest and not rest.startswith(":"):
+            raise _Unparseable(REFUSED_UNPARSEABLE)
+        return _Endpoint(inner, _as_port(port_part))
+    if v.count(":") == 1:
+        host, _, port_part = v.partition(":")
+        return _Endpoint(host, _as_port(port_part))
+    return _Endpoint(v, None)
+
+
+def _host_endpoints(value: str) -> list[_Endpoint]:
+    """Endpoints in a ``host``/``server`` field, in the forms drivers accept."""
     v = value.strip()
     if "://" in v:
-        # A URL pasted into a host field; the driver will not parse it, but the
-        # host in it is still the one worth judging.
-        return _url_endpoints(v, strict=False)
-    if v.lower().startswith("tcp:"):  # MSSQL: tcp:host,1433
-        v = v[4:]
+        # A URL pasted into a host field is judged by the host in it.
+        return _url_endpoints(v)
+    lowered = v.lower()
+    if lowered.startswith(_MSSQL_OTHER_PREFIXES):
+        raise _Unparseable(REFUSED_UNSUPPORTED_TRANSPORT)
+    for prefix in _MSSQL_TCP_PREFIXES:
+        if lowered.startswith(prefix):
+            v = v[len(prefix) :]
+            break
     port = None
     if "," in v:  # MSSQL: host,1433
         v, _, port_part = v.partition(",")
         port = _as_port(port_part)
     if "\\" in v:  # MSSQL named instance: host\INSTANCE
         v = v.split("\\", 1)[0]
-    if v.startswith("["):  # [IPv6] or [IPv6]:port
-        inner, _, rest = v[1:].partition("]")
-        return [_Endpoint(inner, port or _as_port(rest.lstrip(":")))]
-    if v.count(":") == 1:
-        v, _, port_part = v.partition(":")
-        port = port or _as_port(port_part)
-    return [_Endpoint(v, port)]
+    endpoint = _host_and_port(v)
+    return [_Endpoint(endpoint.host, port or endpoint.port)]
 
 
-def _url_endpoints(value: str, strict: bool = True) -> list[_Endpoint]:
+def _url_endpoints(value: str) -> list[_Endpoint]:
     """The host a URL connects to, as both ``urlparse`` and urllib3 read it.
 
-    Raises ``_Unparseable`` where ``strict`` and the two parsers disagree on the
-    host (credentials containing ``@`` and similar confusions) or cannot parse
-    it: the host approved would then not be the host dialled.
+    Where the two parsers disagree on the host (credentials containing ``@``
+    and similar confusions) or cannot parse it, the host approved would not be
+    the host dialled, so the URL is refused.
     """
     v = value.strip()
     target = v if "://" in v else f"//{v}"
@@ -328,86 +403,119 @@ def _url_endpoints(value: str, strict: bool = True) -> list[_Endpoint]:
         parsed = urlparse(target)
         host = parsed.hostname
         port = parsed.port
-    except ValueError as e:
-        if strict:
-            raise _Unparseable(REFUSED_UNPARSEABLE) from e
-        return []
-    try:
         transport_host = parse_url(target).host
-    except LocationParseError as e:
-        if strict:
-            raise _Unparseable(REFUSED_UNPARSEABLE) from e
-        return []
+    except (ValueError, LocationParseError) as e:
+        raise _Unparseable(REFUSED_UNPARSEABLE) from e
     if _normalize_host(host) != _normalize_host(transport_host):
-        if strict:
-            raise _Unparseable(REFUSED_PARSER_DISAGREEMENT)
-        return []
+        raise _Unparseable(REFUSED_PARSER_DISAGREEMENT)
+    if port is None:
+        port = _DEFAULT_PORTS.get(parsed.scheme.lower())
     return [_Endpoint(host or "", port)]
 
 
+def _aligned(values: list[str], count: int) -> list[str]:
+    """Pair a port list with a host list the way libpq does.
+
+    One value applies to every host; otherwise the lists pair up by position.
+    """
+    if len(values) == 1:
+        return values * count
+    if len(values) == count:
+        return values
+    return [""] * count
+
+
 def _pg_endpoints(value: str) -> list[_Endpoint]:
-    """Every host libpq could connect to for a connection string."""
+    """Every endpoint libpq could connect to for a connection string."""
     v = value.strip()
-    hosts: list[str] = []
-    addrs: list[str] = []
-    ports: list[str] = []
-    if _PG_URL_RE.match(v):
-        try:
-            parsed = urlparse(v)
-        except ValueError as e:
-            raise _Unparseable(REFUSED_UNPARSEABLE) from e
-        # libpq percent-decodes the host list, which is how a socket directory
-        # (``%2Fvar%2Frun%2Fpostgresql``) is written in URL form.
-        netloc = parsed.netloc.rsplit("@", 1)[-1]
-        for part in filter(None, netloc.split(",")):
-            endpoint = _split_host(unquote(part))[0]
-            hosts.append(endpoint.host)
-            ports.append(str(endpoint.port or ""))
-        query = parse_qs(parsed.query)
-        hosts.extend(h for q in query.get("host", []) for h in q.split(","))
-        addrs.extend(a for q in query.get("hostaddr", []) for a in q.split(","))
+    scheme = _PG_URL_RE.match(v)
+    if scheme:
+        hosts, ports, params = _pg_url_parts(v[scheme.end() :])
+        # Query parameters are connection options like any other: a ``host``
+        # there adds to the hosts, a ``port`` there replaces the port list.
+        hosts += [h for h in params.get("host", "").split(",") if h]
+        if params.get("port"):
+            ports = params["port"].split(",")
+        addrs = [a for a in params.get("hostaddr", "").split(",") if a]
     else:
         pairs = {k.lower(): val.strip("'") for k, val in _PG_KEYVALUE_RE.findall(v)}
         if not pairs:
             raise _Unparseable(REFUSED_UNPARSEABLE)
-        hosts.extend(filter(None, pairs.get("host", "").split(",")))
-        addrs.extend(filter(None, pairs.get("hostaddr", "").split(",")))
-        ports.extend(pairs.get("port", "").split(","))
+        hosts = [h for h in pairs.get("host", "").split(",") if h]
+        addrs = [a for a in pairs.get("hostaddr", "").split(",") if a]
+        ports = pairs.get("port", "").split(",") if pairs.get("port") else []
     if not hosts and not addrs:
         # No host: libpq connects to the local Unix socket.
         raise _Unparseable(REFUSED_EMPTY_HOST)
-    port = _as_port(ports[0]) if len(set(ports)) == 1 and ports else None
+    count = max(len(hosts), len(addrs))
+    port_list = _aligned(ports, count) if ports else [""] * count
     endpoints = []
-    for host in hosts + addrs:
-        if host.startswith("/") or host.startswith("@"):
+    # port_list is as long as the longer of hosts and addrs, so the shorter
+    # one stops early by design.
+    pairs = [*zip(hosts, port_list, strict=False), *zip(addrs, port_list, strict=False)]
+    for target, port in pairs:
+        target = target.strip()
+        if target.startswith(("/", "@")):
             raise _Unparseable(REFUSED_UNIX_SOCKET)
-        endpoints.append(_Endpoint(host, port))
+        endpoints.append(_Endpoint(target, _as_port(port)))
     return endpoints
+
+
+def _pg_url_parts(rest: str) -> tuple[list[str], list[str], dict[str, str]]:
+    """Split the part of a libpq URL after ``scheme://`` the way libpq does.
+
+    libpq ends the authority at the first ``/`` or ``?`` and the user part at
+    the first ``@``; ``#`` is not special. ``urlparse`` splits at the last
+    ``@`` and stops at ``#``, so it can approve a host libpq never dials.
+    """
+    end = len(rest)
+    for sep in ("/", "?"):
+        idx = rest.find(sep)
+        if idx != -1:
+            end = min(end, idx)
+    authority, tail = rest[:end], rest[end:]
+    if "@" in authority:
+        authority = authority.split("@", 1)[1]
+    hosts: list[str] = []
+    ports: list[str] = []
+    for part in authority.split(","):
+        if not part:
+            continue
+        # Split host from port first and decode the host after, as libpq does:
+        # an encoded ``%3A`` is part of the host, not a port separator. That
+        # decoding is how a socket directory is written (``%2Fvar%2Frun``).
+        endpoint = _host_and_port(part)
+        hosts.append(unquote(endpoint.host))
+        ports.append(str(endpoint.port or ""))
+    params: dict[str, str] = {}
+    if "?" in tail:
+        for pair in tail.split("?", 1)[1].split("&"):
+            key, _, val = pair.partition("=")
+            params[unquote(key).lower()] = unquote(val)
+    if not any(ports):
+        ports = []
+    return hosts, ports, params
 
 
 def _oracle_endpoints(value: str) -> list[_Endpoint]:
     v = value.strip()
     if v.startswith("("):
-        hosts = _ORACLE_HOST_RE.findall(v)
+        hosts = [h.strip("\"' ") for _, h in _ORACLE_ADDRESS_RE.findall(v)]
         if not hosts:
             raise _Unparseable(REFUSED_EMPTY_HOST)
         return [_Endpoint(h, None) for h in hosts]
-    stripped = re.sub(r"\A[a-z]+://", "", v, flags=re.IGNORECASE)
-    if "/" not in stripped and ":" not in stripped:
+    stripped = _ORACLE_PROTOCOL_RE.sub("", v)
+    stripped = stripped.removeprefix("//")
+    address = re.split(r"[/?]", stripped, maxsplit=1)[0]
+    if not re.search(r"[.:;,\[]", address) and address == stripped:
+        # A bare word: python-oracledb looks it up as a tnsnames alias.
         raise _Unparseable(REFUSED_ORACLE_ALIAS)
-    address = stripped.split("/", 1)[0]
-    return [e for part in address.split(",") if part for e in _split_host(part)]
-
-
-class _Unparseable(Exception):
-    def __init__(self, reason: str) -> None:
-        super().__init__(reason)
-        self.reason = reason
+    return [_host_and_port(part) for part in re.split(r"[;,]", address) if part.strip()]
 
 
 _ENDPOINT_PARSERS: dict[DestinationKind, Callable[[str], list[_Endpoint]]] = {
     DestinationKind.URL: _url_endpoints,
-    DestinationKind.HOST: _split_host,
+    DestinationKind.HOST: _host_endpoints,
     DestinationKind.PG_DSN: _pg_endpoints,
     DestinationKind.ORACLE_DSN: _oracle_endpoints,
 }
@@ -418,14 +526,35 @@ _ENDPOINT_PARSERS: dict[DestinationKind, Callable[[str], list[_Endpoint]]] = {
 # --------------------------------------------------------------------------- #
 
 
+def _is_valid_host(host: str) -> bool:
+    return _as_ip(host) is not None or bool(_HOST_NAME_RE.match(host))
+
+
 def _is_trusted(endpoint: _Endpoint, trusted: frozenset[_Endpoint]) -> bool:
     host = _normalize_host(endpoint.host)
     return any(
-        t.host
-        and _normalize_host(t.host) == host
-        and (t.port is None or endpoint.port is None or t.port == endpoint.port)
-        for t in trusted
+        _normalize_host(t.host) == host and t.port == endpoint.port for t in trusted
     )
+
+
+def _endpoint_refusal(endpoint: _Endpoint, allowed, trusted, resolver) -> str | None:
+    host = _normalize_host(endpoint.host)
+    if not host:
+        return REFUSED_EMPTY_HOST
+    if not _is_valid_host(host):
+        return REFUSED_UNPARSEABLE
+    if host in allowed or _is_trusted(endpoint, trusted):
+        return None
+    loopback_name = host == "localhost" or host.endswith(".localhost")
+    if resolver is None and _as_ip(host) is None and not loopback_name:
+        # Look up here rather than inside host_refusal, so a timeout can be
+        # told apart from a name that does not exist.
+        addrs = _lookup(host)
+        if addrs is None:
+            return REFUSED_DNS_TIMEOUT
+        resolver = lambda _h, _a=addrs: set(_a)  # noqa: E731
+    reason = host_refusal(host, resolver=resolver)
+    return None if reason == UNRESOLVABLE else reason
 
 
 def find_refusals(
@@ -437,9 +566,8 @@ def find_refusals(
 
     Only fields present with a non-empty string value are judged; a field left
     unset uses the library's default destination, which is not tenant-chosen.
-    A name that does not resolve is not a refusal (see the module docstring).
+    ``resolver`` replaces the bounded, cached lookup (tests use it).
     """
-    resolve = resolver or _bounded_resolve
     allowed = _allowed_hosts()
     trusted = _trusted_endpoints()
     sibling_port = _as_port(settings.get("port"))
@@ -465,20 +593,17 @@ def find_refusals(
             refusals.append(DestinationRefusal(field, kind, e.reason))
             continue
         if kind is DestinationKind.HOST:
-            endpoints = list(_with_port(endpoints, sibling_port))
+            endpoints = _with_port(endpoints, sibling_port)
         if not endpoints:
             refusals.append(DestinationRefusal(field, kind, REFUSED_EMPTY_HOST))
             continue
 
         for endpoint in endpoints:
-            host = _normalize_host(endpoint.host)
-            if host in allowed or _is_trusted(endpoint, trusted):
-                continue
-            reason = host_refusal(host, resolver=resolve)
-            if reason is None or reason == UNRESOLVABLE:
-                continue
-            refusals.append(DestinationRefusal(field, kind, reason, host))
-            break  # one refusal per field is enough to act on
+            reason = _endpoint_refusal(endpoint, allowed, trusted, resolver)
+            if reason is not None:
+                host = _normalize_host(endpoint.host)
+                refusals.append(DestinationRefusal(field, kind, reason, host))
+                break  # one refusal per field is enough to act on
     return refusals
 
 
@@ -523,10 +648,12 @@ __all__ = [
     "ALLOWED_HOSTS_ENV",
     "MODE_ENV",
     "PLATFORM_CONFIG_ENVS",
+    "REFUSED_DNS_TIMEOUT",
     "REFUSED_HOST_FRAGMENT",
     "REFUSED_INTERNAL_LITERAL",
     "REFUSED_ORACLE_ALIAS",
     "REFUSED_UNIX_SOCKET",
+    "REFUSED_UNSUPPORTED_TRANSPORT",
     "DestinationKind",
     "DestinationRefusal",
     "DestinationRefusedError",
