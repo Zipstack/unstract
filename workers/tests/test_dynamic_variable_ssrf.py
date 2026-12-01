@@ -648,9 +648,12 @@ def _serve(tls_dir=None):
 
 
 def _closed_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.2", 0))
-        return sock.getsockname()[1]
+    try:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.2", 0))
+            return sock.getsockname()[1]
+    except OSError:
+        pytest.skip("127.0.0.2 is not a loopback address here (macOS)")
 
 
 def test_fetch_connects_to_the_checked_address(monkeypatch):
@@ -690,8 +693,9 @@ def test_fetch_over_tls_verifies_the_url_host(monkeypatch, tmp_path):
             # The trailing dot is dropped for SNI and the certificate check.
             assert got["sni"] == "pinned.example"
             # The certificate names pinned.example, so another host is refused.
-            with pytest.raises(LegacyExecutorError):
+            with pytest.raises(LegacyExecutorError) as info:
                 _fetch(f"https://other.example:{port}/x")
+            assert isinstance(info.value.__cause__, requests.exceptions.SSLError)
     finally:
         server.shutdown()
 
@@ -701,7 +705,9 @@ def test_fetch_falls_back_to_the_next_address_when_one_refuses(monkeypatch):
     server, got = _serve()
     port = server.server_address[1]
     # Nothing listens on 127.0.0.2 at the server's port.
+    _closed_port()
     with socket.socket() as probe:
+        probe.settimeout(2)
         assert probe.connect_ex(("127.0.0.2", port)) != 0
     url = f"http://does-not-resolve.invalid:{port}/x"
     try:
@@ -737,3 +743,47 @@ def test_fetch_does_not_retry_once_the_request_may_have_been_sent():
         with pytest.raises(LegacyExecutorError):
             _fetch("https://api.example.com/x")
     assert post.call_count == 1
+
+
+def test_fetch_does_not_retry_after_the_server_saw_the_request(monkeypatch):
+    """Real sockets: a server that reads the POST and hangs up is not retried."""
+    import threading
+
+    monkeypatch.setattr("socket.getaddrinfo", _REAL_GETADDRINFO)
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    listener.settimeout(5)
+    port = listener.getsockname()[1]
+    connections = []
+
+    def serve():
+        while True:
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            connections.append(conn)
+            conn.recv(65536)
+            conn.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    try:
+        with patch.object(
+            vr, "checked_addresses", return_value=(None, ("127.0.0.1", "127.0.0.1"))
+        ):
+            with pytest.raises(LegacyExecutorError):
+                _fetch(f"http://does-not-resolve.invalid:{port}/x")
+    finally:
+        listener.close()
+    assert len(connections) == 1
+
+
+def test_a_pinned_non_connection_error_keeps_its_detail():
+    error = requests.exceptions.InvalidJSONError("Expecting value: line 1")
+    with (
+        patch.object(vr, "checked_addresses", return_value=(None, ("93.184.216.34",))),
+        patch(_POST, side_effect=error),
+    ):
+        with pytest.raises(LegacyExecutorError, match="Expecting value"):
+            _fetch("https://api.example.com/x")

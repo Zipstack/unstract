@@ -526,7 +526,10 @@ class VariableReplacementHelper:
                 status_code = getattr(e.response, "status_code", None)
             # A pinned connection error names the address it dialled, which
             # the user's message must not; the log above keeps it.
-            detail = type(e).__name__ if pinned and status_code is None else str(e)
+            hides_address = isinstance(
+                e, (pyrequests.ConnectionError, pyrequests.Timeout)
+            )
+            detail = type(e).__name__ if pinned and hides_address else str(e)
             raise LegacyExecutorError(
                 message=f"HTTP POST to {url} failed: {detail}",
                 code=status_code or 500,
