@@ -49,6 +49,11 @@ import { cn } from "@/lib/utils";
  *     namespaced statics with no Radix equivalent.
  *   - antd `Select` takes `options=[{label,value}]` data; Radix wants composed
  *     children. `Select.Option` children (6 files) are supported too.
+ *   - `onPressEnter` (1 site here, 8 in the cloud plugin tree) is Enter-to-
+ *     submit. docs/shim-convention.md's exit story prefers changing the
+ *     call-site over growing an antd-only prop; it is implemented here anyway
+ *     because the drop was silent at every one of those 9 sites, and the point
+ *     of enumerating this surface is that the next one is not.
  */
 
 /* ------------------------------------------------------------------ Input */
@@ -114,10 +119,10 @@ interface AntInputProps
   /**
    * antd fires this on Enter, with the keyboard event.
    *
-   * `onPressEnter` is not a DOM event name, so while it was undeclared it fell
-   * into `...props`, reached the element, and React discarded it with "Unknown
-   * event handler property `onPressEnter`" — Enter-to-submit was dead at every
-   * call-site that used it.
+   * `onPressEnter` is not a DOM event name, so until it was destructured it
+   * fell into `...props`, reached the element, and React discarded it with
+   * "Unknown event handler property `onPressEnter`" — Enter-to-submit was dead
+   * at every call-site that used it.
    */
   onPressEnter?: React.KeyboardEventHandler<HTMLInputElement>;
 }
@@ -169,6 +174,8 @@ interface AntInputNumberProps
   /** antd hands over the numeric VALUE, not the event; null when cleared. */
   onChange?: (value: number | null) => void;
   size?: SizeToken;
+  /** See AntInputProps.onPressEnter. */
+  onPressEnter?: React.KeyboardEventHandler<HTMLInputElement>;
 }
 
 /** A `{ value, label }` pair, or a `<Select.Option>` supplying the same. */
@@ -403,6 +410,13 @@ function useCountLabel({
  * The caller's own `onKeyDown` is chained rather than replaced: a call-site
  * that reached for `onKeyDown` while `onPressEnter` was being dropped keeps
  * working, so both spellings can coexist on one field.
+ *
+ * The IME guard is a deliberate divergence from antd, which tests
+ * `e.key === "Enter"` alone (rc-input's own handleKeyDown) and so fires on the
+ * Enter that commits a composition candidate. This repo has taken the other
+ * position four times — src/v1/components/ui/form/keyboard.ts and its callers —
+ * and the File History filter refetching on a half-composed value, discarding
+ * the row selection with it, is what that position prevents.
  */
 function usePressEnter<T extends Element>(
   onPressEnter: React.KeyboardEventHandler<T> | undefined,
@@ -410,7 +424,10 @@ function usePressEnter<T extends Element>(
 ) {
   return React.useCallback(
     (e: React.KeyboardEvent<T>) => {
-      if (e.key === "Enter") {
+      // Safari ends a composition with a keydown whose isComposing is already
+      // false; keyCode 229 is the only mark it leaves.
+      const composing = e.nativeEvent.isComposing || e.keyCode === 229;
+      if (e.key === "Enter" && !composing) {
         onPressEnter?.(e);
       }
       onKeyDown?.(e);
@@ -669,6 +686,20 @@ const Search = React.forwardRef<HTMLInputElement, AntSearchProps>(
     const showClear =
       allowClear && props.value !== undefined && props.value !== "";
 
+    // Through usePressEnter rather than its own key test: Search is the shim
+    // whose Enter reaches the network, so it is the last one that should carry
+    // a second copy of the rule.
+    const handleKeyDown = usePressEnter<HTMLInputElement>(
+      React.useCallback(
+        (e: React.KeyboardEvent<HTMLInputElement>) => {
+          onPressEnter?.(e);
+          onSearch?.((e.target as HTMLInputElement).value);
+        },
+        [onPressEnter, onSearch],
+      ),
+      onKeyDown,
+    );
+
     return (
       <div className="relative flex items-center">
         <SearchIcon className="absolute left-2 size-4 text-muted-foreground" />
@@ -676,13 +707,7 @@ const Search = React.forwardRef<HTMLInputElement, AntSearchProps>(
           ref={ref}
           className={cn("pl-8", showClear && "pr-8", className)}
           {...props}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              onPressEnter?.(e);
-              onSearch?.((e.target as HTMLInputElement).value);
-            }
-            onKeyDown?.(e);
-          }}
+          onKeyDown={handleKeyDown}
         />
         {showClear ? (
           <button
@@ -723,9 +748,24 @@ const Input = Object.assign(InputBase, {
 /** antd `<InputNumber min max />`. */
 const InputNumber = React.forwardRef<HTMLInputElement, AntInputNumberProps>(
   function InputNumber(
-    { onChange, min, max, step, className, size: _size, ...props },
+    {
+      onChange,
+      min,
+      max,
+      step,
+      onPressEnter,
+      onKeyDown,
+      className,
+      size: _size,
+      ...props
+    },
     ref,
   ) {
+    const handleKeyDown = usePressEnter<HTMLInputElement>(
+      onPressEnter,
+      onKeyDown,
+    );
+
     return (
       <ShadcnInput
         ref={ref}
@@ -740,6 +780,7 @@ const InputNumber = React.forwardRef<HTMLInputElement, AntInputNumberProps>(
           onChange?.(raw === "" ? null : Number(raw));
         }}
         {...props}
+        onKeyDown={handleKeyDown}
       />
     );
   },

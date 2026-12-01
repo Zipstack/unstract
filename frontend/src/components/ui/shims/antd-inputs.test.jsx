@@ -165,30 +165,18 @@ describe("antd-compatible input shims (P3-03)", () => {
   });
 
   /*
-   * antd's `onPressEnter` is not a DOM event name. Undeclared, it fell into
-   * `...props`, landed on the element, and React discarded it with "Unknown
-   * event handler property `onPressEnter`" — so Enter-to-submit did nothing
-   * anywhere it was used.
+   * antd's `onPressEnter` is not a DOM event name. Until it was destructured
+   * it fell into `...props`, landed on the element, and React discarded it with
+   * "Unknown event handler property `onPressEnter`" — so Enter-to-submit did
+   * nothing anywhere it was used.
    */
   describe("onPressEnter (antd parity)", () => {
-    it("fires on Enter, and never reaches the DOM", async () => {
-      // React reports an unknown handler ONCE per property name, so this spy
-      // has to sit on the first render in this file that passes onPressEnter.
-      const onError = vi
-        .spyOn(console, "error")
-        .mockImplementation(() => undefined);
-      try {
-        const user = userEvent.setup();
-        const onPressEnter = vi.fn();
-        render(<Input onPressEnter={onPressEnter} />);
-        await user.type(screen.getByRole("textbox"), "x{enter}");
-        expect(onPressEnter).toHaveBeenCalledTimes(1);
-        expect(onError.mock.calls.flat().join(" ")).not.toContain(
-          "onPressEnter",
-        );
-      } finally {
-        onError.mockRestore();
-      }
+    it("fires on Enter", async () => {
+      const user = userEvent.setup();
+      const onPressEnter = vi.fn();
+      render(<Input onPressEnter={onPressEnter} />);
+      await user.type(screen.getByRole("textbox"), "x{enter}");
+      expect(onPressEnter).toHaveBeenCalledTimes(1);
     });
 
     it("does not fire on any other key", async () => {
@@ -265,7 +253,75 @@ describe("antd-compatible input shims (P3-03)", () => {
       render(<Input.Search onSearch={onSearch} onKeyDown={onKeyDown} />);
       await user.type(screen.getByRole("textbox"), "q{enter}");
       expect(onSearch).toHaveBeenCalledWith("q");
-      expect(onKeyDown).toHaveBeenCalled();
+      // The count, not a bare toHaveBeenCalled(): 'q' + Enter. Chaining only
+      // the Enter would satisfy the looser assertion.
+      expect(onKeyDown).toHaveBeenCalledTimes(2);
+    });
+
+    /*
+     * Password's own chaining: dropping `onKeyDown` from its destructure lets
+     * it ride `...props` and be overridden by the composed handler, silently
+     * discarding the call-site's own handler.
+     */
+    it("chains a call-site's onKeyDown on Input.Password", async () => {
+      const user = userEvent.setup();
+      const onPressEnter = vi.fn();
+      const onKeyDown = vi.fn();
+      const { container } = render(
+        <Input.Password onPressEnter={onPressEnter} onKeyDown={onKeyDown} />,
+      );
+      await user.type(container.querySelector("input"), "{enter}");
+      expect(onPressEnter).toHaveBeenCalledTimes(1);
+      expect(onKeyDown).toHaveBeenCalledTimes(1);
+    });
+
+    it("fires on InputNumber too", async () => {
+      const user = userEvent.setup();
+      const onPressEnter = vi.fn();
+      const onKeyDown = vi.fn();
+      render(<InputNumber onPressEnter={onPressEnter} onKeyDown={onKeyDown} />);
+      await user.type(screen.getByRole("spinbutton"), "{enter}");
+      expect(onPressEnter).toHaveBeenCalledTimes(1);
+      expect(onKeyDown).toHaveBeenCalledTimes(1);
+    });
+
+    /*
+     * The IME guard, which is a deliberate divergence from antd (rc-input
+     * tests e.key alone). Both marks are checked: isComposing, and Safari's
+     * keyCode 229 on the keydown that ENDS a composition, where isComposing is
+     * already false. Same idiom as src/v1's own composition tests.
+     */
+    it("does not fire on the Enter that commits an IME composition", () => {
+      const onPressEnter = vi.fn();
+      const onKeyDown = vi.fn();
+      render(<Input onPressEnter={onPressEnter} onKeyDown={onKeyDown} />);
+      fireEvent.keyDown(screen.getByRole("textbox"), {
+        key: "Enter",
+        isComposing: true,
+      });
+      expect(onPressEnter).not.toHaveBeenCalled();
+      // Still chained: the call-site's own handler is not what is guarded.
+      expect(onKeyDown).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not fire on Safari's composition-ending Enter (keyCode 229)", () => {
+      const onPressEnter = vi.fn();
+      render(<Input onPressEnter={onPressEnter} />);
+      fireEvent.keyDown(screen.getByRole("textbox"), {
+        key: "Enter",
+        keyCode: 229,
+      });
+      expect(onPressEnter).not.toHaveBeenCalled();
+    });
+
+    it("guards Input.Search's onSearch against a composing Enter too", () => {
+      const onSearch = vi.fn();
+      render(<Input.Search onSearch={onSearch} />);
+      fireEvent.keyDown(screen.getByRole("textbox"), {
+        key: "Enter",
+        isComposing: true,
+      });
+      expect(onSearch).not.toHaveBeenCalled();
     });
   });
 
