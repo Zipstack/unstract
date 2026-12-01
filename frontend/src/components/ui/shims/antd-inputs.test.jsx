@@ -132,6 +132,18 @@ describe("antd-compatible input shims (P3-03)", () => {
     expect(field.getAttribute("type")).toBe("text");
   });
 
+  /*
+   * Masking is what this component is, so a call-site must not be able to
+   * switch it off. The prop type omits `type`, but every consumer of this file
+   * is .jsx and so untypechecked, which is the case this pins.
+   */
+  it("Input.Password ignores a call-site's own type", () => {
+    const { container } = render(<Input.Password type="text" />);
+    expect(container.querySelector("input").getAttribute("type")).toBe(
+      "password",
+    );
+  });
+
   it("Input.Search fires onSearch on Enter", async () => {
     const user = userEvent.setup();
     const onSearch = vi.fn();
@@ -162,6 +174,476 @@ describe("antd-compatible input shims (P3-03)", () => {
   it("Input.Search hides the clear button when there is nothing to clear", () => {
     render(<Input.Search allowClear value="" onChange={() => {}} />);
     expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
+  });
+
+  /*
+   * antd's `onPressEnter` is not a DOM event name. Until it was destructured
+   * it fell into `...props`, landed on the element, and React discarded it with
+   * "Unknown event handler property `onPressEnter`" — so Enter-to-submit did
+   * nothing anywhere it was used.
+   */
+  describe("onPressEnter", () => {
+    it("fires on Enter", async () => {
+      const user = userEvent.setup();
+      const onPressEnter = vi.fn();
+      render(<Input onPressEnter={onPressEnter} />);
+      await user.type(screen.getByRole("textbox"), "x{enter}");
+      expect(onPressEnter).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not fire on any other key", async () => {
+      const user = userEvent.setup();
+      const onPressEnter = vi.fn();
+      render(<Input onPressEnter={onPressEnter} />);
+      await user.type(screen.getByRole("textbox"), "xy ");
+      expect(onPressEnter).not.toHaveBeenCalled();
+    });
+
+    /*
+     * A call-site that reached for `onKeyDown` while `onPressEnter` was
+     * being dropped keeps working: the shim chains the call-site's handler
+     * rather than replacing it.
+     */
+    it("still runs a call-site's own onKeyDown", async () => {
+      const user = userEvent.setup();
+      const onPressEnter = vi.fn();
+      const onKeyDown = vi.fn();
+      render(<Input onPressEnter={onPressEnter} onKeyDown={onKeyDown} />);
+      await user.type(screen.getByRole("textbox"), "{enter}");
+      expect(onPressEnter).toHaveBeenCalledTimes(1);
+      expect(onKeyDown).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves a call-site's onKeyDown working on its own", async () => {
+      const user = userEvent.setup();
+      const onKeyDown = vi.fn();
+      render(<Input onKeyDown={onKeyDown} />);
+      await user.type(screen.getByRole("textbox"), "ab");
+      expect(onKeyDown).toHaveBeenCalledTimes(2);
+    });
+
+    it("fires on Input.TextArea too", async () => {
+      const user = userEvent.setup();
+      const onPressEnter = vi.fn();
+      const onKeyDown = vi.fn();
+      render(
+        <Input.TextArea onPressEnter={onPressEnter} onKeyDown={onKeyDown} />,
+      );
+      await user.type(screen.getByRole("textbox"), "{enter}");
+      expect(onPressEnter).toHaveBeenCalledTimes(1);
+      expect(onKeyDown).toHaveBeenCalledTimes(1);
+    });
+
+    it("fires on Input.Password too", async () => {
+      const user = userEvent.setup();
+      const onPressEnter = vi.fn();
+      const { container } = render(
+        <Input.Password onPressEnter={onPressEnter} />,
+      );
+      await user.type(container.querySelector("input"), "pw{enter}");
+      expect(onPressEnter).toHaveBeenCalledTimes(1);
+    });
+
+    it("fires on Input.Search alongside onSearch", async () => {
+      const user = userEvent.setup();
+      const onPressEnter = vi.fn();
+      const onSearch = vi.fn();
+      render(<Input.Search onPressEnter={onPressEnter} onSearch={onSearch} />);
+      await user.type(screen.getByRole("textbox"), "q{enter}");
+      expect(onPressEnter).toHaveBeenCalledTimes(1);
+      expect(onSearch).toHaveBeenCalledWith("q");
+    });
+
+    /*
+     * Search bound its Enter handler BEFORE {...props}, so a call-site's own
+     * onKeyDown replaced it and silently took `onSearch` down with it.
+     */
+    it("keeps Input.Search's onSearch alive under a call-site onKeyDown", async () => {
+      const user = userEvent.setup();
+      const onSearch = vi.fn();
+      const onKeyDown = vi.fn();
+      render(<Input.Search onSearch={onSearch} onKeyDown={onKeyDown} />);
+      await user.type(screen.getByRole("textbox"), "q{enter}");
+      expect(onSearch).toHaveBeenCalledWith("q");
+      // The count, not a bare toHaveBeenCalled(): 'q' + Enter. Chaining only
+      // the Enter would satisfy the looser assertion.
+      expect(onKeyDown).toHaveBeenCalledTimes(2);
+    });
+
+    /*
+     * Password's own chaining: dropping `onKeyDown` from its destructure lets
+     * it ride `...props` and be overridden by the composed handler, silently
+     * discarding the call-site's own handler.
+     */
+    it("chains a call-site's onKeyDown on Input.Password", async () => {
+      const user = userEvent.setup();
+      const onPressEnter = vi.fn();
+      const onKeyDown = vi.fn();
+      const { container } = render(
+        <Input.Password onPressEnter={onPressEnter} onKeyDown={onKeyDown} />,
+      );
+      await user.type(container.querySelector("input"), "{enter}");
+      expect(onPressEnter).toHaveBeenCalledTimes(1);
+      expect(onKeyDown).toHaveBeenCalledTimes(1);
+    });
+
+    /*
+     * The IME guard. Both marks are checked: isComposing, and Safari's keyCode
+     * 229 on the keydown that ENDS a composition, where isComposing is already
+     * false. Same idiom as src/v1's own composition tests.
+     */
+    it("does not fire on the Enter that commits an IME composition", () => {
+      const onPressEnter = vi.fn();
+      const onKeyDown = vi.fn();
+      render(<Input onPressEnter={onPressEnter} onKeyDown={onKeyDown} />);
+      fireEvent.keyDown(screen.getByRole("textbox"), {
+        key: "Enter",
+        isComposing: true,
+      });
+      expect(onPressEnter).not.toHaveBeenCalled();
+      // Still chained: the call-site's own handler is not what is guarded.
+      expect(onKeyDown).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not fire on Safari's composition-ending Enter (keyCode 229)", () => {
+      const onPressEnter = vi.fn();
+      render(<Input onPressEnter={onPressEnter} />);
+      fireEvent.keyDown(screen.getByRole("textbox"), {
+        key: "Enter",
+        keyCode: 229,
+      });
+      expect(onPressEnter).not.toHaveBeenCalled();
+    });
+
+    it("guards Input.Search's onSearch against a composing Enter too", () => {
+      const onSearch = vi.fn();
+      render(<Input.Search onSearch={onSearch} />);
+      fireEvent.keyDown(screen.getByRole("textbox"), {
+        key: "Enter",
+        isComposing: true,
+      });
+      expect(onSearch).not.toHaveBeenCalled();
+    });
+  });
+
+  /*
+   * The composition guard on the controls that are NOT Input shims. Enter's
+   * preventDefault stands whether or not the IME owns the key; the comma is
+   * left alone so it still reaches the draft; the arrows and Backspace stand
+   * down. Escape carries no gate — the handler says why.
+   */
+  describe("IME composition guard on the composed controls", () => {
+    const OPTS = [
+      { value: "a", label: "Alpha" },
+      { value: "b", label: "Bravo" },
+      { value: "c", label: "Charlie" },
+    ];
+
+    const typedTags = (onChange, value = []) => {
+      render(<Select mode="tags" value={value} onChange={onChange} />);
+      const box = screen.getByRole("textbox");
+      fireEvent.change(box, { target: { value: "\u6f22" } });
+      return box;
+    };
+
+    /*
+     * The open-the-control preamble, once per control instead of per test.
+     * Each returns the element the handler under test is bound to. Only the
+     * setup is shared: every test below keeps its own keys and its own
+     * assertion, so the set of mutants this block kills is unchanged.
+     */
+    const mountTags = async (user, onChange, value = []) => {
+      render(
+        <Select
+          mode="tags"
+          value={value}
+          onChange={onChange}
+          options={OPTS}
+          placeholder="Pick"
+        />,
+      );
+      const box = screen.getByPlaceholderText("Pick");
+      await user.click(box);
+      return box;
+    };
+
+    const mountSearch = async (user, onChange) => {
+      render(<Select showSearch options={OPTS} onChange={onChange} />);
+      await user.click(screen.getByRole("combobox"));
+      return screen.getByRole("searchbox");
+    };
+
+    const mountMultiple = async (user, onChange, value = []) => {
+      render(
+        <Select
+          mode="multiple"
+          value={value}
+          onChange={onChange}
+          options={OPTS}
+        />,
+      );
+      await user.click(screen.getByRole("combobox"));
+      return screen.getByRole("searchbox");
+    };
+
+    it("mode='tags' does not commit a tag on a composing Enter", () => {
+      const onChange = vi.fn();
+      const box = typedTags(onChange);
+      fireEvent.keyDown(box, { key: "Enter", isComposing: true });
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it("mode='tags' does not commit a tag on Safari's ending Enter", () => {
+      const onChange = vi.fn();
+      const box = typedTags(onChange);
+      fireEvent.keyDown(box, { key: "Enter", keyCode: 229 });
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    // This handler commits on a comma as well as Enter, and a full-width
+    // comma is itself something an IME composes.
+    it("mode='tags' does not commit a tag on a composing comma", () => {
+      const onChange = vi.fn();
+      const box = typedTags(onChange);
+      fireEvent.keyDown(box, { key: ",", isComposing: true });
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it("mode='tags' does not drop a chip on a composing Backspace", () => {
+      const onChange = vi.fn();
+      render(<Select mode="tags" value={["alpha"]} onChange={onChange} />);
+      // Not cancelled either: Backspace edits the candidate.
+      expect(
+        fireEvent.keyDown(screen.getByRole("textbox"), {
+          key: "Backspace",
+          isComposing: true,
+        }),
+      ).toBe(true);
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it("showSearch does not choose an option on a composing Enter", async () => {
+      const user = userEvent.setup();
+      const onChange = vi.fn();
+      const box = await mountSearch(user, onChange);
+      fireEvent.keyDown(box, { key: "Enter", isComposing: true });
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it("mode='multiple' does not toggle on a composing Enter", async () => {
+      const user = userEvent.setup();
+      const onChange = vi.fn();
+      const box = await mountMultiple(user, onChange);
+      fireEvent.keyDown(box, {
+        key: "Enter",
+        isComposing: true,
+      });
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it("mode='multiple' does not drop a chip on a composing Backspace", async () => {
+      const user = userEvent.setup();
+      const onChange = vi.fn();
+      const box = await mountMultiple(user, onChange, ["a"]);
+      // Not cancelled either: Backspace edits the candidate.
+      expect(
+        fireEvent.keyDown(box, { key: "Backspace", isComposing: true }),
+      ).toBe(true);
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    /*
+     * fireEvent returns false when the event was cancelled, so this asserts
+     * preventDefault ran. The acting half standing down must not take the
+     * suppression with it.
+     */
+    it("still prevents Enter's default while the IME owns it", () => {
+      const onChange = vi.fn();
+      const box = typedTags(onChange);
+      expect(fireEvent.keyDown(box, { key: "Enter", keyCode: 229 })).toBe(
+        false,
+      );
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    /*
+     * keyCode 229 is consulted for Enter only. Gating the comma on it too cost
+     * the chip: the comma still reached the draft, but no tag was made.
+     */
+    it("still commits a tag on a comma no composition owns", () => {
+      const onChange = vi.fn();
+      const box = typedTags(onChange);
+      fireEvent.keyDown(box, { key: ",", keyCode: 229 });
+      expect(onChange).toHaveBeenCalledWith(["\u6f22"]);
+    });
+
+    /*
+     * Positive controls for mode='multiple'. Without them a guard that always
+     * fired left the whole suite green while Enter, the arrows and Backspace
+     * were dead in every multi-select.
+     */
+    it("mode='multiple' still toggles on an Enter no composition owns", async () => {
+      const user = userEvent.setup();
+      const onChange = vi.fn();
+      const box = await mountMultiple(user, onChange);
+      fireEvent.keyDown(box, { key: "Enter" });
+      expect(onChange).toHaveBeenCalledWith(["a"], [OPTS[0]]);
+    });
+
+    it("mode='multiple' still walks the options on an arrow no composition owns", async () => {
+      const user = userEvent.setup();
+      const onChange = vi.fn();
+      const box = await mountMultiple(user, onChange);
+      fireEvent.keyDown(box, { key: "ArrowDown" });
+      fireEvent.keyDown(box, { key: "Enter" });
+      expect(onChange).toHaveBeenCalledWith(["b"], [OPTS[1]]);
+    });
+
+    /*
+     * The arrow gates. An IME uses the arrows to walk its candidate list, so
+     * the option highlight must not move with them; each of these presses a
+     * composing arrow and then a plain Enter, which commits whatever is active.
+     */
+    it("mode='tags' does not walk the options on a composing arrow", async () => {
+      const user = userEvent.setup();
+      const onChange = vi.fn();
+      const box = await mountTags(user, onChange);
+      // Not cancelled: the IME walks its candidates with this key, so the
+      // branch must stand down without suppressing it. Enter is the opposite
+      // case and is asserted the other way above.
+      expect(
+        fireEvent.keyDown(box, { key: "ArrowDown", isComposing: true }),
+      ).toBe(true);
+      fireEvent.keyDown(box, { key: "Enter" });
+      expect(onChange).toHaveBeenCalledWith(["a"]);
+    });
+
+    it("showSearch does not walk the options on a composing arrow", async () => {
+      const user = userEvent.setup();
+      const onChange = vi.fn();
+      const box = await mountSearch(user, onChange);
+      // Not cancelled: the IME walks its candidates with this key, so the
+      // branch must stand down without suppressing it. Enter is the opposite
+      // case and is asserted the other way above.
+      expect(
+        fireEvent.keyDown(box, { key: "ArrowDown", isComposing: true }),
+      ).toBe(true);
+      fireEvent.keyDown(box, { key: "Enter" });
+      expect(onChange).toHaveBeenCalledWith("a", OPTS[0]);
+    });
+
+    it("mode='multiple' does not walk the options on a composing arrow", async () => {
+      const user = userEvent.setup();
+      const onChange = vi.fn();
+      const box = await mountMultiple(user, onChange);
+      // Not cancelled: the IME walks its candidates with this key, so the
+      // branch must stand down without suppressing it. Enter is the opposite
+      // case and is asserted the other way above.
+      expect(
+        fireEvent.keyDown(box, { key: "ArrowDown", isComposing: true }),
+      ).toBe(true);
+      fireEvent.keyDown(box, { key: "Enter" });
+      expect(onChange).toHaveBeenCalledWith(["a"], [OPTS[0]]);
+    });
+
+    it("tags: a plain comma is suppressed, not left in the draft", () => {
+      const onChange = vi.fn();
+      const box = typedTags(onChange);
+      expect(fireEvent.keyDown(box, { key: "," })).toBe(false);
+    });
+
+    it("tags: a composing comma is NOT suppressed, so it reaches the draft", () => {
+      const onChange = vi.fn();
+      const box = typedTags(onChange);
+      expect(fireEvent.keyDown(box, { key: ",", isComposing: true })).toBe(
+        true,
+      );
+    });
+
+    it("tags: an arrow no composition owns walks the options", async () => {
+      const user = userEvent.setup();
+      const onChange = vi.fn();
+      const box = await mountTags(user, onChange);
+      fireEvent.keyDown(box, { key: "ArrowDown" });
+      fireEvent.keyDown(box, { key: "Enter" });
+      expect(onChange).toHaveBeenCalledWith(["b"]);
+    });
+
+    it("tags: a Backspace no composition owns drops the last chip", () => {
+      const onChange = vi.fn();
+      render(<Select mode="tags" value={["alpha"]} onChange={onChange} />);
+      fireEvent.keyDown(screen.getByRole("textbox"), { key: "Backspace" });
+      expect(onChange).toHaveBeenCalledWith([]);
+    });
+
+    /*
+     * ArrowUp needs three options and a walk back from the third: move(-1)
+     * stops rather than wraps at index 0, so with two options the composing and
+     * non-composing paths land on the same option and the test proves nothing.
+     */
+    it("showSearch: ArrowUp walks back, and a composing one does not", async () => {
+      const user = userEvent.setup();
+      const onChange = vi.fn();
+      const box = await mountSearch(user, onChange);
+      fireEvent.keyDown(box, { key: "ArrowDown" });
+      fireEvent.keyDown(box, { key: "ArrowDown" });
+      // Not cancelled, as for ArrowDown: this is the branch the composing
+      // press must leave alone, and suppressing it blocks the IME.
+      expect(
+        fireEvent.keyDown(box, { key: "ArrowUp", isComposing: true }),
+      ).toBe(true);
+      fireEvent.keyDown(box, { key: "ArrowUp" });
+      fireEvent.keyDown(box, { key: "Enter" });
+      expect(onChange).toHaveBeenCalledWith("b", OPTS[1]);
+    });
+
+    it("mode='multiple': ArrowUp walks back, and a composing one does not", async () => {
+      const user = userEvent.setup();
+      const onChange = vi.fn();
+      const box = await mountMultiple(user, onChange);
+      fireEvent.keyDown(box, { key: "ArrowDown" });
+      fireEvent.keyDown(box, { key: "ArrowDown" });
+      // Not cancelled, as for ArrowDown: this is the branch the composing
+      // press must leave alone, and suppressing it blocks the IME.
+      expect(
+        fireEvent.keyDown(box, { key: "ArrowUp", isComposing: true }),
+      ).toBe(true);
+      fireEvent.keyDown(box, { key: "ArrowUp" });
+      fireEvent.keyDown(box, { key: "Enter" });
+      expect(onChange).toHaveBeenCalledWith(["b"], [OPTS[1]]);
+    });
+
+    // The same suppression as the tags Enter above, at the two sites where it
+    // was claimed in a comment and asserted nowhere.
+    it("showSearch: Enter is suppressed even while the IME owns it", async () => {
+      const user = userEvent.setup();
+      const box = await mountSearch(user, vi.fn());
+      expect(fireEvent.keyDown(box, { key: "Enter", keyCode: 229 })).toBe(
+        false,
+      );
+    });
+
+    it("mode='multiple': Enter is suppressed even while the IME owns it", async () => {
+      const user = userEvent.setup();
+      render(
+        <Select mode="multiple" value={[]} onChange={vi.fn()} options={OPTS} />,
+      );
+      await user.click(screen.getByRole("combobox"));
+      expect(
+        fireEvent.keyDown(screen.getByRole("searchbox"), {
+          key: "Enter",
+          keyCode: 229,
+        }),
+      ).toBe(false);
+    });
+
+    it("mode='multiple' still drops a chip on a Backspace no composition owns", async () => {
+      const user = userEvent.setup();
+      const onChange = vi.fn();
+      const box = await mountMultiple(user, onChange, ["a"]);
+      fireEvent.keyDown(box, { key: "Backspace" });
+      expect(onChange).toHaveBeenCalledWith([], []);
+    });
   });
 
   // antd hands InputNumber a NUMBER, not an event.
