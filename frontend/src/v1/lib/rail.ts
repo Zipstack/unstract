@@ -1,3 +1,33 @@
+/*
+ * The rail's destination ids and its stored state. No imports: the plugin
+ * build check (scripts/v1-plugins.mjs) loads the registry, which reads
+ * RAIL_DESTINATIONS from here, before dependencies are installed.
+ */
+
+/**
+ * Every left-rail destination id, in rail order. RAIL_ICONS in lib/icons.ts
+ * must give each one a glyph, and a plugin manifest's `rail` may name only these.
+ */
+export const RAIL_DESTINATIONS = [
+  "prompt-studio",
+  "agentic-studio",
+  "workflows",
+  "api-deployments",
+  "etl-pipelines",
+  "task-pipelines",
+  "dashboard",
+  "logs",
+  "human-review",
+  "llms",
+  "vector-dbs",
+  "embedding",
+  "text-extractor",
+  "connectors",
+  "platform",
+] as const;
+
+export type RailDestination = (typeof RAIL_DESTINATIONS)[number];
+
 /** v1's own key for the rail's expanded or collapsed state. */
 export const RAIL_STORAGE_KEY = "unstract.v1.rail";
 

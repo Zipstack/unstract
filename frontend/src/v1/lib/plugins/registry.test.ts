@@ -193,4 +193,55 @@ describe("buildRegistry", () => {
       /billing route billing is not accepted: must start with \//,
     );
   });
+
+  it("offers the rail destinations of this distribution's plugins", () => {
+    const review: PluginManifest = {
+      id: "review",
+      distributions: ["cloud"],
+      rail: ["human-review"],
+    };
+    expect(buildRegistry([review, switcher], "cloud").rail).toEqual([
+      "human-review",
+    ]);
+    expect(buildRegistry([review, switcher], "onprem").rail).toEqual([]);
+    expect(buildRegistry([review, switcher], "oss").rail).toEqual([]);
+  });
+
+  it("fails on a rail destination two plugins declare, naming both", () => {
+    const a: PluginManifest = {
+      id: "a",
+      distributions: ["cloud"],
+      rail: ["human-review"],
+    };
+    const b: PluginManifest = {
+      id: "b",
+      distributions: ["cloud", "onprem"],
+      rail: ["agentic-studio", "human-review"],
+    };
+    expect(() => buildRegistry([a, b], "onprem")).toThrow(PluginConflictError);
+    expect(() => buildRegistry([a, b], "onprem")).toThrow(
+      /rail destination human-review is declared by both a and b/,
+    );
+  });
+
+  it.each([
+    [
+      "an unknown id",
+      { rail: ["nope"] },
+      /bad declares unknown rail destination nope/,
+    ],
+    [
+      "a rail that is not a list",
+      { rail: "human-review" },
+      /bad declares a rail that is not a list/,
+    ],
+  ])("fails on %s in a rail, naming the plugin", (_, extra, why) => {
+    const bad = {
+      id: "bad",
+      distributions: ["cloud"],
+      ...extra,
+    } as unknown as PluginManifest;
+    expect(() => buildRegistry([bad], "cloud")).toThrow(PluginConflictError);
+    expect(() => buildRegistry([bad], "cloud")).toThrow(why);
+  });
 });

@@ -61,6 +61,9 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import type { RailDestination } from "./rail";
+
+export type { RailDestination } from "./rail";
 
 /** Left-rail destinations (dev spec §9, node 1192:226), in rail order. */
 export const RAIL_ICONS = {
@@ -79,9 +82,7 @@ export const RAIL_ICONS = {
   "text-extractor": FileType,
   connectors: Plug,
   platform: SlidersHorizontal,
-} as const satisfies Record<string, LucideIcon>;
-
-export type RailDestination = keyof typeof RAIL_ICONS;
+} as const satisfies Record<RailDestination, LucideIcon>;
 
 /** Top bar and head row (node 1195:231). */
 export const SHELL_ICONS = {

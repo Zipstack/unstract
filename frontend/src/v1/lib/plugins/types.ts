@@ -1,3 +1,4 @@
+import type { RailDestination } from "@v1/lib/icons";
 import type { ComponentType, ReactNode } from "react";
 
 /*
@@ -63,4 +64,9 @@ export interface PluginManifest {
   distributions: readonly PluginDistribution[];
   slots?: { [K in SlotId]?: ComponentLoader<SlotProps[K]> };
   routes?: readonly PluginRoute[];
+  /**
+   * Left-rail destinations this plugin provides; the shell shows a
+   * plugin-only destination (Agentic Studio, Human Review) only when one does.
+   */
+  rail?: readonly RailDestination[];
 }
