@@ -279,12 +279,25 @@ def test_unresolvable_refusal_log_names_the_opt_out(caplog):
     assert ALLOWED_HOSTS_ENV in caplog.text
 
 
-def test_policy_refusal_log_has_no_proxy_hint(caplog):
+@pytest.mark.parametrize(
+    "url", ["http://10.0.0.5/lookup", "http://internal.example.com/"]
+)
+def test_internal_refusal_log_names_the_opt_outs(caplog, url):
     with patch(_POST), caplog.at_level("WARNING"):
         with pytest.raises(LegacyExecutorError, match="not allowed"):
-            _fetch("http://10.0.0.5/lookup")
-    assert ALLOWED_HOSTS_ENV not in caplog.text
+            _fetch(url)
     assert "opt_out=none" in caplog.text
+    assert ALLOWED_HOSTS_ENV in caplog.text
+    assert ALLOW_PRIVATE_ENV in caplog.text
+    assert "proxy" not in caplog.text
+
+
+def test_syntactic_refusal_log_has_no_opt_out_hint(caplog):
+    # An opt-out cannot fix a bad scheme, so naming one would mislead.
+    with patch(_POST), caplog.at_level("WARNING"):
+        with pytest.raises(LegacyExecutorError, match="not allowed"):
+            _fetch("ftp://api.example.com/")
+    assert ALLOWED_HOSTS_ENV not in caplog.text
 
 
 @pytest.mark.parametrize(

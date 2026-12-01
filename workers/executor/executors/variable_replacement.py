@@ -20,6 +20,7 @@ from urllib3.util import parse_url
 
 from unstract.core.network.ssrf import (
     REFUSED_INTERNAL_LITERAL,
+    REFUSED_NON_PUBLIC,
     is_retryable_refusal,
     safe_host,
     webhook_url_refusal,
@@ -360,6 +361,18 @@ class VariableReplacementHelper:
                 refusal,
                 _opt_out_state(),
             )
+            if refusal in (REFUSED_NON_PUBLIC, REFUSED_INTERNAL_LITERAL) and not (
+                _opt_out_covers(url)
+            ):
+                # An upgrade turns a working internal call into this refusal;
+                # tell the operator which setting restores it.
+                logger.warning(
+                    "To allow internal hosts for dynamic variables, list them in "
+                    "%s (only names no tenant can create or repoint), or set %s "
+                    "on single-tenant installs.",
+                    ALLOWED_HOSTS_ENV,
+                    ALLOW_PRIVATE_ENV,
+                )
             if is_retryable_refusal(refusal):
                 logger.warning(
                     "If workers reach the internet only through a proxy that "
