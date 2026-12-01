@@ -238,15 +238,19 @@ resolve_internal_service_api_key() {
   # creating the .env at $1: reuse the other service's key if its .env already
   # has one (after any merge earlier in the loop), otherwise generate a fresh
   # per-install key.
+  # A reused key is copied only when it uses the generated keys' characters,
+  # which every env reader takes literally; anything else must be set by hand.
   # No automated test covers this: there is no shell suite for this script.
-  # The reader, the key writes and the post-setup check were run in a sandbox
-  # on macOS bash 3.2 and Linux bash 5 for fresh, partial and existing installs.
   local existing_env existing_key
   for existing_env in "$script_dir/backend/.env" "$script_dir/workers/.env"; do
     if [ "$existing_env" != "$1" ] && [ -e "$existing_env" ]; then
       existing_key=$(read_internal_service_api_key "$existing_env") || return 1
       if [ -n "$existing_key" ]; then
-        echo "$existing_key"
+        if [[ ! "$existing_key" =~ ^[A-Za-z0-9._~+/=-]+$ ]]; then
+          echo -e "$red_text""INTERNAL_SERVICE_API_KEY in $existing_env has characters this script cannot copy safely. Create $1 from sample.env and set the same value there by hand.""$default_text" >&2
+          return 1
+        fi
+        printf '%s\n' "$existing_key"
         return
       fi
     fi
@@ -256,20 +260,22 @@ resolve_internal_service_api_key() {
 
 check_internal_service_api_keys() {
   # Run once every .env is written or merged: backend and workers must agree,
-  # and neither should still hold the public sample value.
+  # and neither should still hold the public sample value. It only warns: an
+  # existing key is never rotated here. A file it cannot read stops the run,
+  # since docker compose could not read it either.
   local backend_env="$script_dir/backend/.env" workers_env="$script_dir/workers/.env"
   local backend_key="" workers_key=""
-  local up_cmd="$docker_compose_cmd -f docker/docker-compose.yaml up -d"
+  local rerun_hint="then re-run ./run-platform.sh so the containers pick it up"
   if [ -e "$backend_env" ]; then
     backend_key=$(read_internal_service_api_key "$backend_env")
   fi
   if [ -e "$workers_env" ]; then
     workers_key=$(read_internal_service_api_key "$workers_env")
   fi
-  if [ -n "$backend_key" ] && [ -n "$workers_key" ] && [ "$backend_key" != "$workers_key" ]; then
-    echo -e "$red_text""WARNING: INTERNAL_SERVICE_API_KEY differs between backend/.env and workers/.env, so workers cannot authenticate to the backend. Set the same value in both, then run: $up_cmd""$default_text" >&2
+  if [ -e "$backend_env" ] && [ -e "$workers_env" ] && [ "$backend_key" != "$workers_key" ]; then
+    echo -e "$red_text""WARNING: INTERNAL_SERVICE_API_KEY differs between backend/.env and workers/.env (or is empty in one), so workers cannot authenticate to the backend. Set the same value in both, $rerun_hint.""$default_text" >&2
   elif [ "$backend_key" == "dev-internal-key-123" ] || [ "$workers_key" == "dev-internal-key-123" ]; then
-    echo -e "$yellow_text""WARNING: INTERNAL_SERVICE_API_KEY is the public sample value. Set the same new random value in backend/.env and workers/.env, then run: $up_cmd""$default_text" >&2
+    echo -e "$yellow_text""WARNING: INTERNAL_SERVICE_API_KEY is the public sample value. Set the same new random value in backend/.env and workers/.env, $rerun_hint.""$default_text" >&2
   fi
 }
 
@@ -309,14 +315,11 @@ setup_env() {
       # Add the shared internal service key for backend and workers.
       if [[ "$service" == "backend" || "$service" == "workers" ]]; then
         echo -e "$blue_text""Adding internal service API key to $service""$default_text"
-        # Escape sed replacement metacharacters: a reused key may contain any of them.
-        internal_service_api_key_sed=$(printf '%s' "$internal_service_api_key" | sed -e 's/[\\&|]/\\&/g')
-        # Single quotes keep a reused key literal (compose expands $ inside double quotes).
-        if [[ "$internal_service_api_key" == *"'"* ]]; then key_quote='"'; else key_quote="'"; fi
+        # The key holds only [A-Za-z0-9._~+/=-], so it needs no sed escaping.
         if [[ "$OSTYPE" == "darwin"* ]]; then
-          sed -i '' "s|^INTERNAL_SERVICE_API_KEY=.*|INTERNAL_SERVICE_API_KEY=$key_quote$internal_service_api_key_sed$key_quote|" "$env_path"
+          sed -i '' "s|^INTERNAL_SERVICE_API_KEY=.*|INTERNAL_SERVICE_API_KEY='$internal_service_api_key'|" "$env_path"
         else
-          sed -i "s|^INTERNAL_SERVICE_API_KEY=.*|INTERNAL_SERVICE_API_KEY=$key_quote$internal_service_api_key_sed$key_quote|" "$env_path"
+          sed -i "s|^INTERNAL_SERVICE_API_KEY=.*|INTERNAL_SERVICE_API_KEY='$internal_service_api_key'|" "$env_path"
         fi
       fi
       # Add default auth and system admin credentials for backend.
