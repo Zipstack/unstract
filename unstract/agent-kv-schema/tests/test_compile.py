@@ -490,3 +490,33 @@ def test_compiled_specs_are_frozen():
         compiled.key_specs[0].format = "number"
     with pytest.raises(FrozenInstanceError):
         compiled.array_specs[0].key_column = "total"
+
+
+class TestASchemaMustNameSomething:
+    """`{}` compiled cleanly, and both callers believed it.
+
+    The validate endpoint answered `{"valid": true, "leaves": 0}` and submit
+    returned 202, so the job was accepted, BILLED, and then failed in the
+    worker with "Missing required params: schema" -- the outcome submit-time
+    compilation exists to prevent. Reported from integration as job
+    a3e367aa-0c5d-4e3e-a1b1-a9d0ace54d6f.
+    """
+
+    def test_an_empty_schema_is_refused(self):
+        with pytest.raises(SchemaError, match="no keys to extract"):
+            compile_schema({})
+
+    def test_a_schema_of_only_constraints_is_refused(self):
+        """`_constraints` is stripped before the walk, so this is also empty --
+        and it names nothing to constrain.
+        """
+        with pytest.raises(SchemaError, match="no keys to extract"):
+            compile_schema({"_constraints": []})
+
+    def test_one_key_is_enough(self):
+        assert len(compile_schema({"a": {"description": "x"}}).key_specs) == 1
+
+    def test_an_array_alone_is_enough(self):
+        """A table-only schema declares no scalar leaf and is still a schema."""
+        compiled = compile_schema({"rows": {"_array": {"sku": {"description": "s"}}}})
+        assert not compiled.key_specs and len(compiled.array_specs) == 1

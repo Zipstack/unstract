@@ -351,6 +351,7 @@ def compile_schema(spec: dict, caps: SchemaCaps | None = None) -> CompiledSchema
     except ValueError as e:
         raise SchemaError(str(e)) from e
 
+    _reject_empty(key_specs, array_specs)
     _enforce_shape_caps(key_specs, array_specs, caps)
     _enforce_leaf_caps(key_specs, array_specs, caps)
     _reject_unusable_formats(key_specs, array_specs)
@@ -360,6 +361,28 @@ def compile_schema(spec: dict, caps: SchemaCaps | None = None) -> CompiledSchema
     return CompiledSchema(
         key_specs=key_specs, array_specs=array_specs, constraints=list(constraints)
     )
+
+
+def _reject_empty(key_specs, array_specs) -> None:
+    """A schema that names nothing to extract is not a schema.
+
+    `{}` compiled cleanly to zero leaves and zero arrays, and both callers
+    believed it: the validate endpoint answered `{"valid": true, "leaves": 0}`
+    and submit returned 202, so the job was accepted and BILLED and then
+    failed in the worker with "Missing required params: schema" -- the exact
+    outcome submit-time compilation exists to prevent, and one the caller
+    could not have predicted from the validate endpoint's own answer.
+
+    Checked before the caps, which bound a schema from above and so have
+    nothing to say about an empty one, and after the walk, so that a spec
+    carrying only `_constraints` or only unreadable members is caught here
+    rather than reading as a cap violation.
+    """
+    if not key_specs and not array_specs:
+        raise SchemaError(
+            "key schema declares no keys to extract; name at least one key "
+            "or one `_array`"
+        )
 
 
 def _enforce_shape_caps(key_specs, array_specs, caps: SchemaCaps) -> None:

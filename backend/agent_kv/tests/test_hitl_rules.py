@@ -58,9 +58,7 @@ class TestWhatIsRefused:
             validate_rules({"match": "any"})
 
     @pytest.mark.parametrize("empty", [{"rule_json": {}}, {"conditions": []}])
-    def test_a_rules_object_whose_only_field_is_EMPTY_says_nothing_either(
-        self, empty
-    ):
+    def test_a_rules_object_whose_only_field_is_EMPTY_says_nothing_either(self, empty):
         """`{}` is not `None`, so an identity test let `rule_json: {}` through.
 
         The three branches have to agree on falsiness, except `percentage`,
@@ -90,7 +88,9 @@ class TestWhatIsRefused:
         with pytest.raises(RuleError):
             validate_rules(doc)
 
-    @pytest.mark.parametrize("bad", [[], "tree", 3, True], ids=["list", "str", "int", "bool"])
+    @pytest.mark.parametrize(
+        "bad", [[], "tree", 3, True], ids=["list", "str", "int", "bool"]
+    )
     def test_a_rule_json_that_is_not_an_object_is_refused(self, bad):
         """The one shape check on the passed-through field had no negative case.
 
@@ -223,10 +223,14 @@ class TestTheAcceptedVocabularyIsPinnedToLITERALS:
             ("challenge_status", "ne"),
             ("found", "eq"),
             ("found", "ne"),
+            ("has_confidence", "eq"),
+            ("has_confidence", "ne"),
         ],
     )
     def test_every_operator_the_docs_list_is_accepted(self, metric, op):
-        value = {"confidence": 50, "found": True}.get(metric, "passed")
+        value = {"confidence": 50, "found": True, "has_confidence": True}.get(
+            metric, "passed"
+        )
         assert validate_rules(_conds(metric=metric, op=op, value=value))
 
     @pytest.mark.parametrize("mode", ["any", "all"])
@@ -273,3 +277,36 @@ class TestTheConditionKeyIsBounded:
 
     def test_an_ordinary_key_path_is_fine(self):
         assert validate_rules(_conds(key="customer.address.city"))
+
+
+class TestAskingWhetherAConfidenceIsThereAtAll:
+    """No numeric comparison can ask it, so none of them could route it.
+
+    Every `confidence` comparison skips an entry carrying no score, `lt 100`
+    included -- so an unscored key, the one most worth a human look, was the
+    one a rule could not select. Reported from integration: `vendor` and
+    `batchId` came back unscored, `dateOfManufacture` with 1.0, and
+    `confidence lt 100` declined the job.
+    """
+
+    @pytest.mark.parametrize("value", [True, False])
+    def test_either_boolean_is_accepted(self, value):
+        assert validate_rules(_conds(metric="has_confidence", op="eq", value=value))
+
+    @pytest.mark.parametrize("op", ["lt", "lte", "gt", "gte"])
+    def test_a_numeric_operator_is_refused(self, op):
+        """It is a yes/no, so ordering it means nothing."""
+        with pytest.raises(RuleError, match="is not valid for metric"):
+            validate_rules(_conds(metric="has_confidence", op=op, value=True))
+
+    @pytest.mark.parametrize("value", ["false", "true", 0, 1, None])
+    def test_a_non_boolean_value_is_refused(self, value):
+        """`"false"` is the typo that actually happens, and it is truthy."""
+        with pytest.raises(RuleError, match="true or false"):
+            validate_rules(_conds(metric="has_confidence", op="eq", value=value))
+
+    def test_it_is_in_the_metric_table_under_exactly_this_name(self):
+        """The cloud evaluator DERIVES this name; a rename on one side alone
+        is a 202 and a rule that never matches.
+        """
+        assert "has_confidence" in METRICS

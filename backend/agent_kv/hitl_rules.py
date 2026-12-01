@@ -80,6 +80,18 @@ METRICS: dict[str, tuple[frozenset[str], object, object, str]] = {
         f"one of {sorted(_STATUSES)}",
     ),
     "found": (_DISCRETE_OPS, bool, lambda _v: True, "true or false"),
+    # Whether the entry carries a confidence AT ALL, which no numeric
+    # comparison can ask. A key the OCR scored nothing for is skipped by every
+    # `confidence` comparison -- `lt 100` included -- so the one key most
+    # worth a human look was the one rule authors could not route. Reported
+    # from integration: `vendor` and `batchId` came back with no confidence,
+    # `dateOfManufacture` with 1.0, and `confidence lt 100` declined the job.
+    #
+    # Separate metric rather than letting a missing score satisfy `lt`:
+    # silently treating absent as low would change what every existing
+    # `confidence` rule means. Pair it with `found` under `match: "all"` to
+    # ask only about keys that were actually extracted.
+    "has_confidence": (_DISCRETE_OPS, bool, lambda _v: True, "true or false"),
 }
 
 MATCH_MODES = frozenset({"any", "all"})
