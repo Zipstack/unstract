@@ -94,6 +94,28 @@ describe("Tooltip", () => {
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
+  it("shows a bold title above the content and describes its trigger by the content", async () => {
+    const { user } = renderV1(
+      <Tooltip title="ETL Pipelines" content="Run a workflow on a schedule">
+        <IconButton aria-label="ETL" icon={ACTION_ICONS.copy} />
+      </Tooltip>,
+      { userEventOptions: { advanceTimers: vi.advanceTimersByTime } },
+    );
+    await user.tab();
+    const tooltip = screen.getByRole("tooltip");
+    expect(tooltip).toHaveTextContent("Run a workflow on a schedule");
+    const surface = document.querySelector('[data-slot="tooltip"]');
+    expect(surface).toHaveTextContent(
+      "ETL PipelinesRun a workflow on a schedule",
+    );
+    expect(screen.getAllByText("ETL Pipelines")[0]).toHaveClass(
+      "ui:font-semibold",
+    );
+    expect(
+      screen.getByRole("button", { name: "ETL" }),
+    ).toHaveAccessibleDescription("Run a workflow on a schedule");
+  });
+
   it("takes text only", () => {
     const icon = <IconButton aria-label="Copy" icon={ACTION_ICONS.copy} />;
     // @ts-expect-error a tooltip never holds interactive content

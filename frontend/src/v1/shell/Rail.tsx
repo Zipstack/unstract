@@ -1,0 +1,173 @@
+import { IconButton } from "@v1/components/ui/button";
+import { Tooltip } from "@v1/components/ui/overlay";
+import { useMediaQuery } from "@v1/hooks/useMediaQuery";
+import { cn } from "@v1/lib/cn";
+import { SHELL_ICONS } from "@v1/lib/icons";
+import { RAIL_NARROW_QUERY } from "@v1/lib/rail";
+import { type RailStore, useRailStore } from "@v1/stores/rail";
+import { Fragment, type JSX, useEffect, useId } from "react";
+import { useLocation } from "react-router-dom";
+import { useStore } from "zustand";
+import type { StoreApi } from "zustand/vanilla";
+import {
+  destinationHref,
+  isActive,
+  type RailGroup,
+  type UrlResolver,
+} from "./destinations";
+import { PlatformFlyout } from "./PlatformFlyout";
+import { RailItem } from "./RailItem";
+
+export type RailProps = Readonly<{
+  groups: readonly RailGroup[];
+  orgName: string;
+  resolveUrl: UrlResolver;
+  /** For tests; defaults to useRailStore. */
+  store?: StoreApi<RailStore>;
+}>;
+
+/** The toggle shortcut as its tooltip shows it: ⌘B on Apple platforms, Ctrl+B elsewhere. */
+export function railShortcutLabel(platform: string): string {
+  return /Mac|iPhone|iPad|iPod/.test(platform) ? "⌘B" : "Ctrl+B";
+}
+
+/** True when B there belongs to text editing ("bold"), not to the rail. */
+function isEditable(target: EventTarget | null): boolean {
+  return (
+    target instanceof Element &&
+    (target.matches("input, textarea, select") ||
+      target.closest('[contenteditable]:not([contenteditable="false"])') !==
+        null)
+  );
+}
+
+/** Ctrl+B or ⌘B anywhere outside a text field toggles the rail. */
+function useToggleShortcut(toggle: () => void): void {
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key?.toLowerCase() === "b" &&
+        !isEditable(event.target)
+      ) {
+        event.preventDefault();
+        toggle();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [toggle]);
+}
+
+/**
+ * The left rail (frames 1179:201 and 1179:241): a head row with the toggle,
+ * then the destinations by group. Expanded (240) shows group labels, item
+ * labels and badges; collapsed (60) shows icons with a rule between groups.
+ */
+export function Rail({
+  groups,
+  orgName,
+  resolveUrl,
+  store = useRailStore,
+}: RailProps): JSX.Element {
+  const state = useStore(store, (s) => s.state);
+  const toggle = useStore(store, (s) => s.toggle);
+  const setNarrow = useStore(store, (s) => s.setNarrow);
+  const narrow = useMediaQuery(RAIL_NARROW_QUERY);
+  useEffect(() => setNarrow(narrow), [narrow, setNarrow]);
+  useToggleShortcut(toggle);
+
+  const { pathname } = useLocation();
+  const navId = useId();
+  const groupId = useId();
+  const expanded = state === "expanded";
+  const action = expanded ? "Collapse sidebar" : "Expand sidebar";
+
+  return (
+    <div
+      data-slot="rail"
+      className={cn(
+        "ui:flex ui:h-full ui:shrink-0 ui:flex-col ui:border-r ui:border-border ui:bg-sidebar",
+        expanded ? "ui:w-60" : "ui:w-15",
+      )}
+    >
+      <div
+        className={cn(
+          "ui:flex ui:h-13 ui:shrink-0 ui:items-center ui:border-b ui:border-border",
+          expanded ? "ui:justify-end ui:pr-3.5 ui:pl-4" : "ui:justify-center",
+        )}
+      >
+        <Tooltip
+          side="right"
+          title={action}
+          content={railShortcutLabel(globalThis.navigator?.platform ?? "")}
+        >
+          <IconButton
+            icon={SHELL_ICONS.railToggle}
+            aria-label={action}
+            aria-expanded={expanded}
+            aria-controls={navId}
+            onClick={toggle}
+            className="ui:[&>svg]:size-4.5"
+          />
+        </Tooltip>
+      </div>
+      <nav
+        id={navId}
+        aria-label="Main"
+        className={cn(
+          "ui:flex ui:min-h-0 ui:flex-1 ui:flex-col ui:gap-1.5 ui:overflow-y-auto ui:py-3",
+          expanded && "ui:px-3",
+        )}
+      >
+        {groups.map((group, index) => {
+          const labelId = `${groupId}-${group.id}`;
+          return (
+            <Fragment key={group.id}>
+              {!expanded && index > 0 && (
+                <hr className="ui:mx-1 ui:my-2 ui:h-px ui:shrink-0 ui:border-0 ui:bg-border" />
+              )}
+              {expanded && (
+                <p
+                  id={labelId}
+                  className="ui:px-2.25 ui:pt-2.5 ui:pb-1 ui:text-overline ui:font-semibold ui:tracking-wide ui:text-muted-foreground"
+                >
+                  {group.label}
+                </p>
+              )}
+              <ul
+                {...(expanded
+                  ? { "aria-labelledby": labelId }
+                  : { "aria-label": group.label })}
+                className="ui:flex ui:flex-col ui:gap-1.5"
+              >
+                {group.items.map((item) =>
+                  item.menu ? (
+                    <PlatformFlyout
+                      key={item.id}
+                      item={item}
+                      expanded={expanded}
+                      orgName={orgName}
+                      pathname={pathname}
+                      resolveUrl={resolveUrl}
+                    />
+                  ) : (
+                    <RailItem
+                      key={item.id}
+                      item={item}
+                      href={destinationHref(item, orgName, resolveUrl)}
+                      expanded={expanded}
+                      active={isActive(item, orgName, pathname)}
+                    />
+                  ),
+                )}
+              </ul>
+            </Fragment>
+          );
+        })}
+      </nav>
+    </div>
+  );
+}

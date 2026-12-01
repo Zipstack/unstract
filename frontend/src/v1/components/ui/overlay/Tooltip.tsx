@@ -16,6 +16,8 @@ export type TooltipProps = Omit<
   Readonly<{
     /** Plain text only, so a tooltip never holds anything interactive. */
     content: string;
+    /** A bold first line above `content`, for a name plus its description. */
+    title?: string;
     /** The trigger, used as is (`asChild`): a focusable v1 control. */
     children: ReactElement;
     side?: "top" | "right" | "bottom" | "left";
@@ -27,6 +29,7 @@ export type TooltipProps = Omit<
 /** Wraps its own Radix provider; other props (a parent `asChild`'s too) reach the trigger. */
 export function Tooltip({
   content,
+  title,
   children,
   side = "top",
   align = "center",
@@ -47,8 +50,17 @@ export function Tooltip({
             sideOffset={4}
             collisionPadding={8}
             className={TOOLTIP_SURFACE}
+            // With a title, the trigger is still described by `content` alone.
+            aria-label={title === undefined ? undefined : content}
           >
-            {content}
+            {title === undefined ? (
+              content
+            ) : (
+              <>
+                <span className="ui:block ui:font-semibold">{title}</span>
+                <span className="ui:mt-0.5 ui:block">{content}</span>
+              </>
+            )}
           </RadixTooltip.Content>
         </RadixTooltip.Portal>
       </RadixTooltip.Root>
