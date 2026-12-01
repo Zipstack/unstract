@@ -118,7 +118,28 @@ class AdapterInstanceSerializer(BaseAdapterSerializer):
                 {AdapterKeys.ADAPTER_ID: get_deprecation_message(adapter_id)}
             )
         self._reject_type_mismatch(attrs)
+        # A type change with no new metadata: another adapter class will read
+        # the stored metadata, so check it as that class (UN-4686).
+        instance = self.instance
+        if (
+            instance is not None
+            and adapter_id
+            and adapter_id != instance.adapter_id
+            and AdapterKeys.ADAPTER_METADATA_B not in attrs
+        ):
+            self._check_destinations(adapter_id, instance.metadata or {})
         return attrs
+
+    @staticmethod
+    def _check_destinations(adapter_id: str, metadata: dict[str, Any]) -> None:
+        try:
+            check_adapter_destinations_by_id(
+                adapter_id,
+                metadata,
+                tenant=UserContext.get_organization_identifier() or "",
+            )
+        except AdapterDestinationError as e:
+            raise ValidationError({AdapterKeys.ADAPTER_METADATA: str(e)}) from e
 
     def _reject_type_mismatch(self, attrs: dict[str, Any]) -> None:
         """Reject an ``adapter_type`` that is not the type of ``adapter_id``.
@@ -162,15 +183,16 @@ class AdapterInstanceSerializer(BaseAdapterSerializer):
             # consumer plugin, before the metadata is encrypted away.
             validate_image_output_allowed(data[AdapterKeys.ADAPTER_METADATA], adapter_id)
             # Refuse an internal destination before it is stored (UN-4686).
-            if adapter_id:
-                try:
-                    check_adapter_destinations_by_id(
-                        adapter_id,
-                        data[AdapterKeys.ADAPTER_METADATA],
-                        tenant=UserContext.get_organization_identifier() or "",
-                    )
-                except AdapterDestinationError as e:
-                    raise ValidationError({AdapterKeys.ADAPTER_METADATA: str(e)}) from e
+            # An edit that resubmits the stored metadata unchanged (a rename)
+            # is not re-checked, as for connectors; the run-time check applies.
+            instance = self.instance
+            unchanged = (
+                instance is not None
+                and adapter_id == instance.adapter_id
+                and data[AdapterKeys.ADAPTER_METADATA] == (instance.metadata or {})
+            )
+            if adapter_id and not unchanged:
+                self._check_destinations(adapter_id, data[AdapterKeys.ADAPTER_METADATA])
             encryption_secret: str = settings.ENCRYPTION_KEY
             f: Fernet = Fernet(encryption_secret.encode("utf-8"))
             json_string: str = json.dumps(data.pop(AdapterKeys.ADAPTER_METADATA))

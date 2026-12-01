@@ -303,3 +303,40 @@ def test_the_save_path_lookup_only_tolerates_an_unknown_id(
 def test_a_missing_embedding_model_is_left_for_validation(params: type) -> None:
     assert params.validate_model({"model": None}) is None
     assert params.validate_model({}) is None
+
+
+# --------------------------------------------------------------------------- #
+# Review round 2
+# --------------------------------------------------------------------------- #
+
+
+def test_a_dns_failure_is_a_retryable_503_not_a_400(
+    enforce: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        destination, "_resolve_name", lambda _host: destination.REFUSED_DNS_FAILURE
+    )
+    adapter = next(a for a in ADAPTERS if a.get_id().startswith("openai|"))
+    with pytest.raises(AdapterDestinationError) as exc:
+        check_adapter_destinations(adapter, {"api_base": "https://flaky.example"})
+    assert exc.value.retryable and exc.value.status_code == 503
+
+
+@pytest.mark.parametrize(
+    ("params", "metadata"),
+    [
+        (OpenAIEmbeddingParameters, {"api_key": "k", "model": "text-embedding-3-small"}),
+        (AWSBedrockEmbeddingParameters, {"model": "amazon.titan-embed-text-v2:0",
+                                         "region_name": "us-east-1"}),
+        (VertexAIEmbeddingParameters, {"model": "text-embedding-005", "project": "p",
+                                       "json_credentials": "{}"}),
+    ],
+)  # fmt: skip
+def test_usage_keeps_the_configured_embedding_model_name(
+    params: type, metadata: dict[str, object]
+) -> None:
+    # The provider prefix is for routing; usage and pricing keep the name the
+    # user configured, so reports do not split one model across two keys.
+    validated = params.validate(dict(metadata))
+    assert validated["cost_model"] == metadata["model"]
+    assert validated["model"] != metadata["model"]

@@ -87,12 +87,15 @@ class AdapterDestinationError(SdkError):
     """An adapter setting names a destination tenants may not point at.
 
     Carries the destination guard's fixed message (UN-4686), which names the
-    field and nothing learnt from resolving it, so it is safe to show.
+    field and nothing learnt from resolving it, so it is safe to show. A
+    refusal caused only by a failed DNS lookup is ``retryable`` and a 503; any
+    other is a 400 the user has to fix.
     """
 
-    def __init__(self, message: str) -> None:
-        """Wrap the guard's message as a 400 adapter error."""
-        super().__init__(message, status_code=400)
+    def __init__(self, message: str, retryable: bool = False) -> None:
+        """Wrap the guard's message as a 400, or a 503 if it may clear."""
+        super().__init__(message, status_code=503 if retryable else 400)
+        self.retryable = retryable
 
 
 class RateLimitError(SdkError):

@@ -82,7 +82,7 @@ def check_adapter_destinations(
             context=context,
         )
     except DestinationRefusedError as e:
-        raise AdapterDestinationError(str(e)) from e
+        raise AdapterDestinationError(str(e), retryable=e.retryable) from e
 
 
 def check_adapter_destinations_by_id(

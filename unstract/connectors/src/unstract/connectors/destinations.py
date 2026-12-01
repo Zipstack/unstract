@@ -51,7 +51,7 @@ def check_connector_destinations(
             context=context,
         )
     except DestinationRefusedError as e:
-        raise DestinationNotAllowedError(str(e)) from e
+        raise DestinationNotAllowedError(str(e), retryable=e.retryable) from e
 
 
 def guarded_init(init: Callable[..., None]) -> Callable[..., None]:

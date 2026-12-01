@@ -286,3 +286,12 @@ def test_real_connectors_are_refused_through_the_registry(
     full_id = next(i for i in kit.connectors if i.startswith(f"{connector_id}|"))
     with pytest.raises(DestinationNotAllowedError):
         kit.get_connector_by_id(full_id, settings)
+
+
+def test_a_dns_failure_is_a_retryable_503_not_a_400(enforce, monkeypatch):
+    monkeypatch.setattr(
+        destination, "_resolve_name", lambda _host: destination.REFUSED_DNS_FAILURE
+    )
+    with pytest.raises(DestinationNotAllowedError) as exc:
+        _Dialler({"host": "flaky.example"})
+    assert exc.value.retryable and exc.value.status_code == 503

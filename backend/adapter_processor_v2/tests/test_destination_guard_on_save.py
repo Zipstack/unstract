@@ -105,13 +105,15 @@ def test_a_rename_does_not_recheck_unchanged_metadata(monkeypatch, org):
     # A connector saved before enforcement can still be renamed or shared;
     # the run-time check applies to it either way.
     monkeypatch.setenv(MODE_ENV, "enforce")
-    stored = SimpleNamespace(connector_metadata=dict(PRIVATE_CONNECTOR))
+    stored = SimpleNamespace(connector_id=MYSQL, connector_metadata=dict(PRIVATE_CONNECTOR))
     _save_connector(stored, dict(PRIVATE_CONNECTOR))
 
 
 def test_changed_metadata_on_update_is_checked(monkeypatch, org):
     monkeypatch.setenv(MODE_ENV, "enforce")
-    stored = SimpleNamespace(connector_metadata={**PRIVATE_CONNECTOR, "host": "x.io"})
+    stored = SimpleNamespace(
+        connector_id=MYSQL, connector_metadata={**PRIVATE_CONNECTOR, "host": "x.io"}
+    )
     with pytest.raises(ValidationError):
         _save_connector(stored, dict(PRIVATE_CONNECTOR))
 
@@ -120,3 +122,48 @@ def test_a_new_connector_is_checked(monkeypatch, org):
     monkeypatch.setenv(MODE_ENV, "enforce")
     with pytest.raises(ValidationError):
         _save_connector(None, dict(PRIVATE_CONNECTOR))
+
+
+def test_a_connector_type_change_rechecks_the_stored_metadata(monkeypatch, org):
+    # The metadata is unchanged, but another class now reads it.
+    monkeypatch.setenv(MODE_ENV, "enforce")
+    stored = SimpleNamespace(
+        connector_id="dropbox|x", connector_metadata=dict(PRIVATE_CONNECTOR)
+    )
+    with pytest.raises(ValidationError):
+        _save_connector(stored, dict(PRIVATE_CONNECTOR))
+
+
+def _stored_adapter(metadata: dict) -> SimpleNamespace:
+    return SimpleNamespace(adapter_id=OLLAMA_LLM, metadata=dict(metadata))
+
+
+def test_an_adapter_rename_does_not_recheck_unchanged_metadata(monkeypatch, org):
+    monkeypatch.setenv(MODE_ENV, "enforce")
+    serializer = AdapterInstanceSerializer(
+        instance=_stored_adapter(PRIVATE_ADAPTER[AdapterKeys.ADAPTER_METADATA])
+    )
+    with patch(
+        "adapter_processor_v2.serializers.validate_image_output_allowed",
+        return_value=None,
+    ):
+        data = serializer.to_internal_value(dict(PRIVATE_ADAPTER))
+    assert AdapterKeys.ADAPTER_METADATA_B in data
+
+
+def test_an_adapter_type_change_rechecks_the_stored_metadata(monkeypatch, org):
+    monkeypatch.setenv(MODE_ENV, "enforce")
+    serializer = AdapterInstanceSerializer(
+        instance=SimpleNamespace(
+            adapter_id="openai|x",
+            adapter_type="LLM",
+            metadata={"base_url": "http://10.0.0.5:11434", "model": "m"},
+        )
+    )
+    with pytest.raises(ValidationError):
+        serializer._check_destinations(OLLAMA_LLM, serializer.instance.metadata)
+    with (
+        patch.object(AdapterInstanceSerializer, "_reject_type_mismatch"),
+        pytest.raises(ValidationError),
+    ):
+        serializer.validate({AdapterKeys.ADAPTER_ID: OLLAMA_LLM})

@@ -35,6 +35,18 @@ load_dotenv()
 client_class = ContainerClientHelper.get_container_client()
 
 
+# The destination guard's settings (unstract.core.network.destination), which
+# tool containers only receive if the runner forwards them.
+DESTINATION_GUARD_ENVS = ("DESTINATION_GUARD_MODE", "DESTINATION_GUARD_ALLOWED_HOSTS")
+
+
+def destination_guard_envs() -> dict[str, str]:
+    """The destination guard settings set on the runner, to pass to a tool."""
+    return {
+        name: os.environ[name] for name in DESTINATION_GUARD_ENVS if name in os.environ
+    }
+
+
 class UnstractRunner:
     def __init__(self, image_name: str, image_tag: str, app: Flask) -> None:
         self.image_name = image_name
@@ -479,6 +491,9 @@ class UnstractRunner:
         envs[Env.WORKFLOW_EXECUTION_FILE_STORAGE_CREDENTIALS] = os.getenv(
             Env.WORKFLOW_EXECUTION_FILE_STORAGE_CREDENTIALS, "{}"
         )
+        # Tools build sdk1 adapters too, so they apply the same destination
+        # guard as backend and workers (UN-4686); unset here leaves it off.
+        envs.update(destination_guard_envs())
 
         # Get additional environment variables to pass to the container
         additional_env = self._parse_additional_envs()

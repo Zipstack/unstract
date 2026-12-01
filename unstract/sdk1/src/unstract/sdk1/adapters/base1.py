@@ -1718,6 +1718,22 @@ class AzureAIFoundryLLMParameters(BaseChatCompletionParameters):
 # Embedding Parameter Classes
 
 
+def _keep_usage_model_name(
+    validated: dict[str, "Any"], original_model: object
+) -> dict[str, "Any"]:
+    """Record usage and cost under the model name the user configured.
+
+    The OpenAI, Vertex and Bedrock embedding validators now force their
+    LiteLLM provider prefix (UN-4686). ``Embedding`` records usage and looks up
+    pricing under ``cost_model`` when set, else ``model``, so without this the
+    same model would be reported under a new, prefixed name after the change.
+    ``cost_model`` is popped before the call, so LiteLLM never sees it.
+    """
+    if isinstance(original_model, str) and original_model:
+        validated["cost_model"] = original_model
+    return validated
+
+
 class OpenAIEmbeddingParameters(BaseEmbeddingParameters):
     """See https://docs.litellm.ai/docs/providers/openai."""
 
@@ -1730,11 +1746,13 @@ class OpenAIEmbeddingParameters(BaseEmbeddingParameters):
 
     @staticmethod
     def validate(adapter_metadata: dict[str, "Any"]) -> dict[str, "Any"]:
+        original_model = adapter_metadata.get("model")
         adapter_metadata["model"] = OpenAIEmbeddingParameters.validate_model(
             adapter_metadata
         )
 
-        return OpenAIEmbeddingParameters(**adapter_metadata).model_dump()
+        validated = OpenAIEmbeddingParameters(**adapter_metadata).model_dump()
+        return _keep_usage_model_name(validated, original_model)
 
     @staticmethod
     def validate_model(adapter_metadata: dict[str, "Any"]) -> str:
@@ -1895,7 +1913,8 @@ class VertexAIEmbeddingParameters(BaseEmbeddingParameters):
         # Map user-facing fields to litellm's vertex_* parameter names
         VertexAILLMParameters._map_vertex_fields(metadata_copy)
 
-        return VertexAIEmbeddingParameters(**metadata_copy).model_dump()
+        validated = VertexAIEmbeddingParameters(**metadata_copy).model_dump()
+        return _keep_usage_model_name(validated, adapter_metadata.get("model"))
 
     @staticmethod
     def validate_model(adapter_metadata: dict[str, "Any"]) -> str:
@@ -1924,6 +1943,7 @@ class AWSBedrockEmbeddingParameters(BaseEmbeddingParameters):
 
     @staticmethod
     def validate(adapter_metadata: dict[str, "Any"]) -> dict[str, "Any"]:
+        original_model = adapter_metadata.get("model")
         adapter_metadata["model"] = AWSBedrockEmbeddingParameters.validate_model(
             adapter_metadata
         )
@@ -1941,7 +1961,8 @@ class AWSBedrockEmbeddingParameters(BaseEmbeddingParameters):
 
         # Apply Bedrock auth semantics: IAM Role drops keys, Access Keys
         # requires non-blank values, legacy (no auth_type) is lenient.
-        return _resolve_bedrock_aws_credentials(adapter_metadata, validated)
+        resolved = _resolve_bedrock_aws_credentials(adapter_metadata, validated)
+        return _keep_usage_model_name(resolved, original_model)
 
     @staticmethod
     def validate_model(adapter_metadata: dict[str, "Any"]) -> str:
