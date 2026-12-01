@@ -9,6 +9,7 @@ still fails here.
 import os
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from unstract.connectors.exceptions import ConnectorError, PathOutsideRootError
@@ -88,6 +89,24 @@ class TestRootedLocalFileSystem(unittest.TestCase):
         self.assertEqual(
             connector.get_fsspec_fs().ls(connector.path, detail=False), ["docs"]
         )
+
+    def test_relative_setting_resolves_against_the_current_cwd(self) -> None:
+        # fsspec would otherwise hand back the instance resolved first.
+        other = os.path.join(os.path.dirname(self.root), "elsewhere")
+        os.makedirs(os.path.join(other, "root"))
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        os.chdir(os.path.dirname(self.root))
+        first = LocalStorageFS({"path": "root"})
+        os.chdir(other)
+        second = LocalStorageFS({"path": "root"})
+        self.assertEqual(first.path, self.root)
+        self.assertEqual(second.path, os.path.join(other, "root"))
+
+    def test_home_relative_root_is_expanded(self) -> None:
+        home = os.path.dirname(self.root)
+        with unittest.mock.patch.dict(os.environ, {"HOME": home}):
+            self.assertEqual(LocalStorageFS({"path": "~/root"}).path, self.root)
 
     def test_path_like_arguments_are_accepted(self) -> None:
         self.assertTrue(self.fs.exists(Path(self.root, "docs", "a.txt")))

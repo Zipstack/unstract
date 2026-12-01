@@ -285,6 +285,8 @@ class FileManagerHelper:
     def _delete_file(fs, file_path):
         try:
             fs.rm(file_path)
+        except PathOutsideRootError:
+            raise
         except FileNotFoundError:
             logger.info(f"File not found: {file_path}")
         except Exception as e:

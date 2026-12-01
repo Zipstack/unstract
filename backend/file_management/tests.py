@@ -207,3 +207,15 @@ class PathConfinementTest(unittest.TestCase):
                 minio_fs, "/", "../other/report.pdf", ["extract"]
             )
         mock_glob.assert_not_called()
+
+    def test_delete_of_a_symlink_out_of_root_is_a_400(self) -> None:
+        os.makedirs(os.path.join(self.root, "extract"))
+        os.symlink(
+            os.path.join(self.outside, "secret.txt"),
+            os.path.join(self.root, "extract", "report.txt"),
+        )
+        with self.assertRaises(InvalidFilePath):
+            FileManagerHelper.delete_related_files(
+                self.local, "/", "report.pdf", ["extract"]
+            )
+        self.assertTrue(os.path.exists(os.path.join(self.outside, "secret.txt")))

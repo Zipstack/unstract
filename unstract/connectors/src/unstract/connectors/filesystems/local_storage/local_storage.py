@@ -31,10 +31,14 @@ class RootedLocalFileSystem(DirFileSystem):
     this guards against: a caller-supplied path.
     """
 
+    # fsspec caches instances by constructor arguments, but the root is
+    # resolved against the cwd and current symlinks: resolve it every time.
+    cachable = False
+
     def __init__(self, root: str) -> None:
         if not root:
             raise ConnectorError("A root path is required for local storage.")
-        self.root = os.path.normpath(os.path.abspath(root))
+        self.root = os.path.normpath(os.path.abspath(os.path.expanduser(root)))
         self._real_root = os.path.realpath(self.root)
         if self._real_root == os.sep:
             raise ConnectorError("Local storage cannot be rooted at the filesystem root.")
