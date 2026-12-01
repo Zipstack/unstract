@@ -3,6 +3,7 @@ import os
 from datetime import UTC, datetime
 from typing import Any
 
+from fsspec.implementations.dirfs import DirFileSystem
 from fsspec.implementations.local import LocalFileSystem
 
 from unstract.connectors.exceptions import ConnectorError
@@ -11,11 +12,51 @@ from unstract.connectors.filesystems.unstract_file_system import UnstractFileSys
 logger = logging.getLogger(__name__)
 
 
+def _is_within(root: str, path: str) -> bool:
+    return os.path.commonpath([root, path]) == root
+
+
+class RootedLocalFileSystem(DirFileSystem):
+    """A `LocalFileSystem` that cannot address anything outside `root`.
+
+    Relative paths resolve under the root, as with any `DirFileSystem`. An
+    absolute path is accepted only when it already lies under the root, so
+    callers that build full paths from the configured root keep working.
+    After joining, the real path (symlinks resolved) must still be under the
+    real root; anything else raises `PermissionError`.
+    """
+
+    def __init__(self, root: str) -> None:
+        if not root:
+            raise ConnectorError("A root path is required for local storage.")
+        self._given_root = os.path.normpath(os.path.abspath(root))
+        self._real_root = os.path.realpath(self._given_root)
+        super().__init__(path=self._real_root, fs=LocalFileSystem())
+
+    def _join(self, path):  # type: ignore[no-untyped-def]
+        if not isinstance(path, str):
+            return super()._join(path)
+        if os.path.isabs(path):
+            path = self._relative_to_root(path)
+        joined = super()._join(path)
+        if not _is_within(self._real_root, os.path.realpath(joined)):
+            raise PermissionError(f"Path {path!r} is outside the local storage root.")
+        return joined
+
+    def _relative_to_root(self, path: str) -> str:
+        normalized = os.path.normpath(path)
+        for root in (self._real_root, self._given_root):
+            if _is_within(root, normalized):
+                relative = os.path.relpath(normalized, root)
+                return "" if relative == "." else relative
+        raise PermissionError(f"Path {path!r} is outside the local storage root.")
+
+
 class LocalStorageFS(UnstractFileSystem):
     def __init__(self, settings: dict | None = None):  # type:ignore
         super().__init__("LocalStorage")
         self.path = settings["path"]  # type:ignore
-        self.local = LocalFileSystem()
+        self.local = RootedLocalFileSystem(self.path)
 
     @staticmethod
     def get_id() -> str:
@@ -130,7 +171,7 @@ class LocalStorageFS(UnstractFileSystem):
         """To test credentials for LocalStorage."""
         is_dir = False
         try:
-            is_dir = bool(self.get_fsspec_fs().isdir("/"))
+            is_dir = bool(self.get_fsspec_fs().isdir(""))
         except Exception as e:
             raise ConnectorError(
                 f"Error while connecting to local storage: {str(e)}"

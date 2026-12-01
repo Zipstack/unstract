@@ -38,6 +38,11 @@ class InvalidFileType(APIException):
     default_detail = "Invalid file type"
 
 
+class InvalidFilePath(APIException):
+    status_code = 400
+    default_detail = "Path is outside the connector's root."
+
+
 class FileListError(UnstractBaseException):
     status_code = 500
     default_detail = "Error occured while listing files"

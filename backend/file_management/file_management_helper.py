@@ -2,6 +2,7 @@ import base64
 import logging
 import mimetypes
 import os
+import posixpath
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ from file_management.exceptions import (
     FileDeletionFailed,
     FileListError,
     FileNotFound,
+    InvalidFilePath,
     InvalidFileType,
     MissingConnectorParams,
     OrgIdNotValid,
@@ -32,25 +34,57 @@ from unstract.connectors.filesystems.unstract_file_system import UnstractFileSys
 logger = logging.getLogger(__name__)
 
 
+def _connector_root(
+    file_system: UnstractFileSystem, fs: AbstractFileSystem
+) -> str | None:
+    """The connector-level root (e.g. a configured `path`), if it has one.
+
+    `DirFileSystem.path` (used by a bucket-scoped MinioFS) is excluded: it's
+    the wrapped bucket prefix, not a connector root, and every operation
+    already resolves relative to it — applying it again would double-prefix
+    the path (UN-3487).
+    """
+    try:
+        return file_system.path or None
+    except AttributeError:
+        if hasattr(fs, "path") and fs.path and not isinstance(fs, DirFileSystem):
+            return fs.path
+    return None
+
+
 def _default_root_path(
     file_system: UnstractFileSystem, fs: AbstractFileSystem, path: str
 ) -> str | None:
     """Some connectors restrict browsing to their own default root (e.g. a
     configured `path`) when the caller didn't ask for a specific one.
-
-    `DirFileSystem.path` (used by a bucket-scoped MinioFS) is excluded: it's
-    the wrapped bucket prefix, not a default root, and every operation
-    already resolves relative to it — applying it again here would
-    double-prefix the path (UN-3487).
     """
     if not path or path == "/":
-        try:
-            if file_system.path:
-                return file_system.path
-        except AttributeError:
-            if hasattr(fs, "path") and fs.path and not isinstance(fs, DirFileSystem):
-                return fs.path
+        return _connector_root(file_system, fs)
     return None
+
+
+def _confine_path(
+    file_system: UnstractFileSystem, fs: AbstractFileSystem, path: str
+) -> str:
+    """Return `path` unchanged if it cannot leave the connector's root.
+
+    A `..` segment is refused outright. An absolute path must lie under the
+    connector root when the connector has one. Symlinks are a property of
+    a local disk, so resolving them is left to the connector's own
+    filesystem (`RootedLocalFileSystem` for LocalStorage, UN-4715).
+    """
+    if not path:
+        return path
+    if ".." in path.split("/"):
+        raise InvalidFilePath()
+    root = _connector_root(file_system, fs)
+    if root and path.startswith("/"):
+        normalized_root = posixpath.normpath(root)
+        if posixpath.commonpath([normalized_root, posixpath.normpath(path)]) != (
+            normalized_root
+        ):
+            raise InvalidFilePath()
+    return path
 
 
 class FileManagerHelper:
@@ -74,6 +108,7 @@ class FileManagerHelper:
         except Exception:
             logger.error(f"Missing path Atribute in {fs}")
             raise MissingConnectorParams()
+        file_path = _confine_path(file_system, fs, file_path)
 
         try:
             return FileManagerHelper.get_files(fs, file_path)
@@ -121,6 +156,7 @@ class FileManagerHelper:
         file_system: UnstractFileSystem, file_path: str
     ) -> StreamingHttpResponse:
         fs = file_system.get_fsspec_fs()
+        file_path = _confine_path(file_system, fs, file_path)
         file_info = fs.info(file_path)
         file_name = file_info.get("name")
         base_name = os.path.basename(file_name)
@@ -157,7 +193,7 @@ class FileManagerHelper:
         file_path = file_path + "/" if not file_path.endswith("/") else file_path
 
         # adding filename with path
-        file_path += file_name
+        file_path = _confine_path(file_system, fs, file_path + file_name)
         with fs.open(file_path, mode="wb") as remote_file:
             if isinstance(file, bytes):
                 remote_file.write(file)
@@ -172,6 +208,7 @@ class FileManagerHelper:
         allowed_content_types: list[str],
     ) -> Any:
         fs = file_system.get_fsspec_fs()
+        file_path = _confine_path(file_system, fs, file_path)
 
         try:
             file_info = fs.info(file_path)
@@ -247,6 +284,8 @@ class FileManagerHelper:
         base_path = FileManagerHelper._get_base_path(file_system, path)
         base_file_name, _ = os.path.splitext(file_name)
         pattern = f"{base_file_name}.*"
+        for directory in directories:
+            _confine_path(file_system, fs, str(Path(base_path) / directory / pattern))
         file_paths = FileManagerHelper._find_files(fs, base_path, directories, pattern)
         for file_path in file_paths:
             FileManagerHelper._delete_file(fs, file_path)
