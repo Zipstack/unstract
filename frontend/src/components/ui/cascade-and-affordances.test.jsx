@@ -503,15 +503,21 @@ describe("cascade and affordance guards", () => {
       "utf8",
     );
 
-    // Comments quote both declarations to explain the history, so the
-    // assertions read declarations only: a `{ … }` body, never the prose.
-    const bodies = [...css.matchAll(/\{([^}]*)\}/g)].map((m) => m[1]);
+    /*
+     * The comments in that file quote both declarations to explain the
+     * history, and five of its rule bodies carry a comment inline, so the
+     * assertions run against the stylesheet with comments stripped. Matching
+     * the prose would fail loudly rather than pass wrongly, but it would still
+     * be a failure nobody could act on.
+     */
+    const declarations = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    const bodies = [...declarations.matchAll(/\{([^}]*)\}/g)].map((m) => m[1]);
 
     // Anchored at a line start: the collapsed-rail rule's selector ENDS with
     // this class, so an unanchored pattern matches that one instead and passes
     // while the wrapper itself says `hidden`.
     it("leaves the scrolling wrapper scrollable", () => {
-      expect(css).toMatch(
+      expect(declarations).toMatch(
         /^\.sidebar-content-wrapper\s*\{[^}]*overflow-y:\s*auto/m,
       );
     });
@@ -525,7 +531,7 @@ describe("cascade and affordance guards", () => {
 
     it("does not hide the scrollbar with a ::-webkit-scrollbar rule", () => {
       const hidden = [
-        ...css.matchAll(/::-webkit-scrollbar[^{]*\{([^}]*)\}/g),
+        ...declarations.matchAll(/::-webkit-scrollbar[^{]*\{([^}]*)\}/g),
       ].filter((m) => /display:\s*none/.test(m[1]));
       expect(
         hidden.map((m) => m[0]),
