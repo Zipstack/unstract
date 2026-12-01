@@ -41,12 +41,13 @@ function isEditable(target: EventTarget | null): boolean {
   );
 }
 
-/** Ctrl+B or ⌘B anywhere outside a text field toggles the rail. */
+/** Ctrl+B or ⌘B anywhere outside a text field toggles the rail; a held key toggles once. */
 function useToggleShortcut(toggle: () => void): void {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (
         (event.metaKey || event.ctrlKey) &&
+        !event.repeat &&
         !event.altKey &&
         !event.shiftKey &&
         event.key?.toLowerCase() === "b" &&

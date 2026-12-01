@@ -101,7 +101,7 @@ describe("Rail", () => {
     expect(screen.getByRole("list", { name: "SETTINGS" })).toBeInTheDocument();
     expect(screen.queryByRole("separator")).toBeNull();
     expect(
-      screen.getByRole("link", { name: /Agentic Studio/ }),
+      screen.getByRole("link", { name: "Agentic Studio BETA" }),
     ).toHaveTextContent("Agentic StudioBETA");
   });
 
@@ -113,6 +113,20 @@ describe("Rail", () => {
     expect(workflows).toHaveTextContent("");
     expect(screen.queryByText("BUILD")).toBeNull();
     expect(screen.getAllByRole("separator")).toHaveLength(3);
+  });
+
+  it("keeps each link's name the same in both rail states", () => {
+    const { store } = setup();
+    for (const state of ["expanded", "collapsed"]) {
+      expect(store.getState().state).toBe(state);
+      for (const name of ORDER) {
+        expect(screen.getByRole("link", { name })).toBeInTheDocument();
+      }
+      expect(
+        screen.getByRole("button", { name: "Platform" }),
+      ).toBeInTheDocument();
+      act(() => store.getState().toggle());
+    }
   });
 
   it("marks only the active destination with aria-current", () => {
@@ -185,6 +199,19 @@ describe("Rail", () => {
     expect(store.getState().state).toBe("collapsed");
     await user.keyboard("{Meta>}b{/Meta}");
     expect(store.getState().state).toBe("expanded");
+  });
+
+  it("ignores a held Ctrl+B's repeated keydowns", () => {
+    const { store } = setup();
+    const press = (repeat: boolean) =>
+      act(() => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "b", ctrlKey: true, repeat }),
+        );
+      });
+    press(false);
+    press(true);
+    expect(store.getState().state).toBe("collapsed");
   });
 
   it("prevents the browser's own Ctrl+B", () => {

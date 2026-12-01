@@ -23,6 +23,11 @@ export function railItemClass(expanded: boolean, active: boolean): string {
   );
 }
 
+/** The item's name in either rail state: its label, then its badge if any. */
+export function railItemName(item: Destination): string {
+  return item.badge ? `${item.label} ${item.badge}` : item.label;
+}
+
 /** Icon, then (expanded) label and badge. */
 export function RailItemBody({
   item,
@@ -69,7 +74,7 @@ export function RailItem({
       >
         <Link
           to={href}
-          aria-label={expanded ? undefined : item.label}
+          aria-label={expanded ? undefined : railItemName(item)}
           aria-current={active ? "page" : undefined}
           className={railItemClass(expanded, active)}
         >

@@ -14,7 +14,7 @@ import {
   isActive,
   type UrlResolver,
 } from "./destinations";
-import { RailItemBody, railItemClass } from "./RailItem";
+import { RailItemBody, railItemClass, railItemName } from "./RailItem";
 
 // Rows 34 tall with a 16px icon, as AccountMenu's; each row is a router link.
 const ROW =
@@ -52,7 +52,7 @@ export function PlatformFlyout({
           >
             <button
               type="button"
-              aria-label={expanded ? undefined : item.label}
+              aria-label={expanded ? undefined : railItemName(item)}
               aria-current={active ? "page" : undefined}
               className={railItemClass(expanded, active)}
             >

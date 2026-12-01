@@ -1,4 +1,4 @@
-import { act, fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import { Button, IconButton } from "@v1/components/ui/button";
 import { ACTION_ICONS } from "@v1/lib/icons";
 import { renderV1 } from "@v1/test";
@@ -104,11 +104,16 @@ describe("Tooltip", () => {
     await user.tab();
     const tooltip = screen.getByRole("tooltip");
     expect(tooltip).toHaveTextContent("Run a workflow on a schedule");
-    const surface = document.querySelector('[data-slot="tooltip"]');
+    const surface = document.querySelector<HTMLElement>(
+      '[data-slot="tooltip"]',
+    );
+    if (!surface) {
+      throw new Error("no tooltip surface");
+    }
     expect(surface).toHaveTextContent(
       "ETL PipelinesRun a workflow on a schedule",
     );
-    expect(screen.getAllByText("ETL Pipelines")[0]).toHaveClass(
+    expect(within(surface).getByText("ETL Pipelines")).toHaveClass(
       "ui:font-semibold",
     );
     expect(
