@@ -6,6 +6,8 @@ import {
   DOCUMENT_STUDIO,
   destinationHref,
   isActive,
+  type MenuRow,
+  type UrlResolver,
   type Viewer,
   visibleGroups,
 } from "./destinations";
@@ -27,6 +29,14 @@ const item = (label: string): Destination => {
     .find((i) => i.label === label);
   if (!found) {
     throw new Error(`no destination ${label}`);
+  }
+  return found;
+};
+
+const platformRow = (label: string): MenuRow => {
+  const found = item("Platform").menu?.find((r) => r.label === label);
+  if (!found) {
+    throw new Error(`no Platform row ${label}`);
   }
   return found;
 };
@@ -206,6 +216,40 @@ describe("destinationHref", () => {
       destinationHref({ v0Path: "/:orgName/tools" }, "a b", () => null),
     ).toBe("/a%20b/tools");
   });
+
+  describe("for a Platform flyout row", () => {
+    const general = platformRow("General");
+    const row: MenuRow = {
+      ...general,
+      page: { key: "UN40", pattern: "/:orgName/platform/general" },
+    };
+    // As RouteGate's resolver: the v1 URL while the page is live; while it is
+    // not, the v0 URL it maps to.
+    const resolve =
+      (live: boolean): UrlResolver =>
+      (_page, _pattern, p) =>
+        live
+          ? `/${p.orgName}/platform/general`
+          : `/${p.orgName}/settings/platform`;
+
+    it("opens the row's v1 page when it is live", () => {
+      expect(destinationHref(row, "acme", resolve(true))).toBe(
+        "/acme/platform/general",
+      );
+    });
+
+    it("opens the row's v0 path when its page is not live or not declared", () => {
+      expect(destinationHref(row, "acme", resolve(false))).toBe(
+        "/acme/settings/platform",
+      );
+      expect(destinationHref(row, "acme", () => null)).toBe(
+        "/acme/settings/platform",
+      );
+      expect(destinationHref(general, "acme", resolve(true))).toBe(
+        "/acme/settings/platform",
+      );
+    });
+  });
 });
 
 describe("isActive", () => {
@@ -241,5 +285,26 @@ describe("isActive", () => {
     ).toBe(true);
     expect(isActive(platform, "acme", "/acme/settings/triad")).toBe(true);
     expect(isActive(platform, "acme", "/acme/settings/llms")).toBe(false);
+  });
+
+  it("marks Platform active on a row's v1 page, as a destination's: the pattern under its v0 path or in its activeOn", () => {
+    const platform = item("Platform");
+    const pattern = "/:orgName/platform/general";
+    const page = { key: "UN40", pattern };
+    const withRow = (row: MenuRow): Destination => ({
+      ...platform,
+      menu: [row, ...(platform.menu ?? []).slice(1)],
+    });
+    const general = platformRow("General");
+    expect(
+      isActive(withRow({ ...general, page }), "acme", "/acme/platform/general"),
+    ).toBe(false);
+    expect(
+      isActive(
+        withRow({ ...general, page, activeOn: [pattern] }),
+        "acme",
+        "/acme/platform/general",
+      ),
+    ).toBe(true);
   });
 });

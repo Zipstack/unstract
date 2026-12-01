@@ -42,17 +42,32 @@ function isEditable(target: EventTarget | null): boolean {
   );
 }
 
-/** Ctrl+B or ⌘B anywhere outside a text field toggles the rail; a held key toggles once. */
+/**
+ * True while a modal Radix layer is open: a modal dialog, or a modal menu
+ * such as the Platform flyout or the account menu. Each sets
+ * `pointer-events: none` on body until it closes, so one check covers both.
+ */
+function underModalLayer(): boolean {
+  return document.body.style.pointerEvents === "none";
+}
+
+/**
+ * Ctrl+B or ⌘B anywhere outside a text field toggles the rail; a held key
+ * toggles once. A key another handler has already claimed, or one pressed
+ * while a modal layer is open, is left alone (and not prevented).
+ */
 function useToggleShortcut(toggle: () => void): void {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (
+        !event.defaultPrevented &&
         (event.metaKey || event.ctrlKey) &&
         !event.repeat &&
         !event.altKey &&
         !event.shiftKey &&
         event.key?.toLowerCase() === "b" &&
-        !isEditable(event.target)
+        !isEditable(event.target) &&
+        !underModalLayer()
       ) {
         event.preventDefault();
         toggle();

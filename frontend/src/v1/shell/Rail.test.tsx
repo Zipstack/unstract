@@ -1,9 +1,15 @@
 import { act, screen, within } from "@testing-library/react";
+import { Drawer } from "@v1/components/ui/overlay";
 import { RAIL_NARROW_QUERY } from "@v1/lib/rail";
 import { createRailStore } from "@v1/stores/rail";
 import { renderV1 } from "@v1/test";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { DOCUMENT_STUDIO, type RailGroup, visibleGroups } from "./destinations";
+import {
+  DOCUMENT_STUDIO,
+  type RailGroup,
+  type UrlResolver,
+  visibleGroups,
+} from "./destinations";
 import { Rail, railShortcutLabel } from "./Rail";
 
 const groups: readonly RailGroup[] = visibleGroups(DOCUMENT_STUDIO, {
@@ -33,12 +39,19 @@ function setup({
   collapsed = false,
   theme,
   outside = false,
+  drawer = false,
+  rail = groups,
+  resolveUrl = () => null,
 }: {
   route?: string;
   collapsed?: boolean;
   theme?: "light" | "dark" | "unstract";
   /** Lets user-event click past the open menu's `pointer-events: none`. */
   outside?: boolean;
+  /** Adds a modal dialog (v1's Drawer) and its trigger. */
+  drawer?: boolean;
+  rail?: readonly RailGroup[];
+  resolveUrl?: UrlResolver;
 } = {}) {
   const store = createRailStore({ storage: null });
   if (collapsed) {
@@ -52,10 +65,18 @@ function setup({
         <option>a</option>
       </select>
       <div contentEditable data-testid="editor" />
+      {drawer && (
+        <Drawer
+          title="Edit details"
+          trigger={<button type="button">Open details</button>}
+        >
+          details
+        </Drawer>
+      )}
       <Rail
-        groups={groups}
+        groups={rail}
         orgName="acme"
-        resolveUrl={() => null}
+        resolveUrl={resolveUrl}
         store={store}
       />
     </>,
@@ -267,6 +288,70 @@ describe("Rail", () => {
     expect(store.getState().state).toBe("expanded");
   });
 
+  /** A cancelable Ctrl+B on window, as a browser sends it. */
+  const ctrlB = () =>
+    new KeyboardEvent("keydown", {
+      key: "b",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+
+  it("ignores a Ctrl+B another handler has already claimed", () => {
+    const { store } = setup();
+    const claim = (event: Event) => event.preventDefault();
+    document.addEventListener("keydown", claim);
+    try {
+      act(() => {
+        document.body.dispatchEvent(ctrlB());
+      });
+    } finally {
+      document.removeEventListener("keydown", claim);
+    }
+    expect(store.getState().state).toBe("expanded");
+  });
+
+  it("ignores Ctrl+B while the Platform flyout is open, and toggles again once it closes", async () => {
+    const { user, store } = setup();
+    await user.click(screen.getByRole("button", { name: "Platform" }));
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    await user.keyboard("{Control>}b{/Control}");
+    expect(store.getState().state).toBe("expanded");
+    // Ignored, so not prevented either: the key stays the page's.
+    const event = ctrlB();
+    act(() => {
+      window.dispatchEvent(event);
+    });
+    expect(event.defaultPrevented).toBe(false);
+    expect(store.getState().state).toBe("expanded");
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).toBeNull();
+    await user.keyboard("{Control>}b{/Control}");
+    expect(store.getState().state).toBe("collapsed");
+  });
+
+  it("ignores Ctrl+B while a modal dialog is open, and toggles again once it closes", async () => {
+    const { user, store } = setup({ drawer: true });
+    await user.click(screen.getByRole("button", { name: "Open details" }));
+    expect(
+      screen.getByRole("dialog", { name: "Edit details" }),
+    ).toBeInTheDocument();
+    await user.keyboard("{Control>}b{/Control}");
+    expect(store.getState().state).toBe("expanded");
+    const event = ctrlB();
+    act(() => {
+      window.dispatchEvent(event);
+    });
+    expect(event.defaultPrevented).toBe(false);
+    expect(store.getState().state).toBe("expanded");
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await user.keyboard("{Control>}b{/Control}");
+    expect(store.getState().state).toBe("collapsed");
+  });
+
   it("stops listening once unmounted", async () => {
     const { user, store, unmount } = setup();
     unmount();
@@ -336,6 +421,46 @@ describe("Rail", () => {
     await user.click(screen.getByRole("button", { name: "Platform" }));
     await user.click(document.body);
     expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("links a flyout row with a live v1 page there, and shows Platform active on it", async () => {
+    const pattern = "/:orgName/platform/general";
+    // General goes live in v1; the other rows stay on v0.
+    const live = groups.map((group) => ({
+      ...group,
+      items: group.items.map((item) =>
+        item.menu
+          ? {
+              ...item,
+              menu: item.menu.map((row) =>
+                row.id === "general"
+                  ? {
+                      ...row,
+                      page: { key: "UN40", pattern },
+                      activeOn: [pattern],
+                    }
+                  : row,
+              ),
+            }
+          : item,
+      ),
+    }));
+    const { user } = setup({
+      route: "/acme/platform/general",
+      rail: live,
+      resolveUrl: (page, _pattern, { orgName }) =>
+        page === "UN40" ? `/${orgName}/platform/general` : null,
+    });
+    const platform = screen.getByRole("button", { name: "Platform" });
+    expect(platform).toHaveAttribute("aria-current", "page");
+    await user.click(platform);
+    const general = screen.getByRole("menuitem", { name: "General" });
+    expect(general).toHaveAttribute("href", "/acme/platform/general");
+    expect(general).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("menuitem", { name: "Defaults" })).toHaveAttribute(
+      "href",
+      "/acme/settings/triad",
+    );
   });
 
   it("shows Platform active when one of its rows is", () => {

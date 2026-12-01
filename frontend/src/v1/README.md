@@ -328,11 +328,13 @@ a login.
 - **A page going live in the rail.** The page task adds
   `page: { key, pattern }` (its page key and v1 pattern, e.g.
   `{ key: "UN05", pattern: "/:orgName/workflows" }`) to its destination in
-  `shell/destinations.ts`. The rail then links to the v1 URL through
-  `resolveUrl`, which gives the mapped v0 URL while the page is not live
-  (and the destination's `v0Path` if the page is not declared). If the v1
-  pattern is not under the destination's `v0Path`, add it to `activeOn` so
-  the item shows as active there.
+  `shell/destinations.ts`, or to its row in a flyout's `menu` (the Platform
+  rows). The rail then links to the v1 URL through `resolveUrl`, which
+  gives the mapped v0 URL while the page is not live (and the destination's
+  or row's `v0Path` if the page is not declared). If the v1 pattern is not
+  under its `v0Path`, add it to `activeOn` so the item shows as active
+  there; for a row, that also makes the flyout's rail item (Platform)
+  active.
 - **Search and notifications (R3).** The top bar shows its search and
   notification triggers only when `AppShell` gets `onOpenSearch` /
   `onOpenNotifications`. Nothing passes them until P2-T10 and P2-T11, so

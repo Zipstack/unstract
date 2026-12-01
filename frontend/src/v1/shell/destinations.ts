@@ -14,6 +14,12 @@ import type { LucideIcon } from "lucide-react";
 
 export type ShellRole = "admin" | "member";
 
+/**
+ * The v1 page that replaces a destination or a flyout row, once declared in
+ * the registry: its page key and v1 pattern.
+ */
+export type DestinationPage = Readonly<{ key: string; pattern: string }>;
+
 export type MenuRow = Readonly<{
   id: string;
   label: string;
@@ -23,6 +29,8 @@ export type MenuRow = Readonly<{
   /** Hidden from a viewer who is not an organisation admin. */
   adminOnly?: boolean;
   activeOn?: readonly string[];
+  /** The v1 page that replaces it, once declared in the registry. */
+  page?: DestinationPage;
 }>;
 
 export type Destination = Readonly<{
@@ -39,7 +47,7 @@ export type Destination = Readonly<{
   /** Extra v0 patterns that keep this item active, e.g. "/:orgName/lookups". */
   activeOn?: readonly string[];
   /** The v1 page that replaces it, once declared in the registry. */
-  page?: Readonly<{ key: string; pattern: string }>;
+  page?: DestinationPage;
   /** Shown only when a plugin provides this id. */
   plugin?: boolean;
   /** Stored session roles that may see it; absent means everyone. */
