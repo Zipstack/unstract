@@ -111,6 +111,15 @@ interface AntInputProps
    * Custom Synonyms writes `variant="borderless"` on its word input.
    */
   variant?: string;
+  /**
+   * antd fires this on Enter, with the keyboard event.
+   *
+   * `onPressEnter` is not a DOM event name, so while it was undeclared it fell
+   * into `...props`, reached the element, and React discarded it with "Unknown
+   * event handler property `onPressEnter`" — Enter-to-submit was dead at every
+   * call-site that used it.
+   */
+  onPressEnter?: React.KeyboardEventHandler<HTMLInputElement>;
 }
 
 interface AntTextAreaProps
@@ -126,6 +135,8 @@ interface AntTextAreaProps
    * shadcn's 60px floor — 28px taller than the reference, on every prompt.
    */
   size?: "small" | "middle" | "large";
+  /** See AntInputProps.onPressEnter. */
+  onPressEnter?: React.KeyboardEventHandler<HTMLTextAreaElement>;
 }
 
 interface AntSearchProps
@@ -140,6 +151,14 @@ interface AntSearchProps
    * every render of the HITL queue search box.
    */
   allowClear?: boolean;
+  /** See AntInputProps.onPressEnter. Fires alongside `onSearch`. */
+  onPressEnter?: React.KeyboardEventHandler<HTMLInputElement>;
+}
+
+interface AntPasswordProps
+  extends Omit<React.InputHTMLAttributes<HTMLInputElement>, "size"> {
+  /** See AntInputProps.onPressEnter. */
+  onPressEnter?: React.KeyboardEventHandler<HTMLInputElement>;
 }
 
 interface AntInputNumberProps
@@ -378,6 +397,28 @@ function useCountLabel({
   };
 }
 
+/**
+ * Composes antd's `onPressEnter` onto a real `onKeyDown`.
+ *
+ * The caller's own `onKeyDown` is chained rather than replaced: a call-site
+ * that reached for `onKeyDown` while `onPressEnter` was being dropped keeps
+ * working, so both spellings can coexist on one field.
+ */
+function usePressEnter<T extends Element>(
+  onPressEnter: React.KeyboardEventHandler<T> | undefined,
+  onKeyDown: React.KeyboardEventHandler<T> | undefined,
+) {
+  return React.useCallback(
+    (e: React.KeyboardEvent<T>) => {
+      if (e.key === "Enter") {
+        onPressEnter?.(e);
+      }
+      onKeyDown?.(e);
+    },
+    [onPressEnter, onKeyDown],
+  );
+}
+
 const InputBase = React.forwardRef<HTMLInputElement, AntInputProps>(
   function Input(
     {
@@ -389,12 +430,18 @@ const InputBase = React.forwardRef<HTMLInputElement, AntInputProps>(
       bordered,
       variant,
       showCount,
+      onPressEnter,
+      onKeyDown,
       className,
       ...props
     },
     ref,
   ) {
     const count = useCountLabel({ showCount, ...props });
+    const handleKeyDown = usePressEnter<HTMLInputElement>(
+      onPressEnter,
+      onKeyDown,
+    );
 
     const control = (
       <ShadcnInput
@@ -419,6 +466,7 @@ const InputBase = React.forwardRef<HTMLInputElement, AntInputProps>(
         )}
         {...props}
         onChange={count.onChange}
+        onKeyDown={handleKeyDown}
       />
     );
 
@@ -456,10 +504,24 @@ const InputBase = React.forwardRef<HTMLInputElement, AntInputProps>(
 /** antd `<Input.TextArea rows autoSize showCount />`. */
 const TextArea = React.forwardRef<HTMLTextAreaElement, AntTextAreaProps>(
   function TextArea(
-    { rows = 3, autoSize, showCount, variant, size, className, ...props },
+    {
+      rows = 3,
+      autoSize,
+      showCount,
+      variant,
+      size,
+      onPressEnter,
+      onKeyDown,
+      className,
+      ...props
+    },
     ref,
   ) {
     const count = useCountLabel({ showCount, ...props });
+    const handleKeyDown = usePressEnter<HTMLTextAreaElement>(
+      onPressEnter,
+      onKeyDown,
+    );
 
     /*
      * antd's `autoSize` grows the field to fit its content. Only the OBJECT
@@ -543,6 +605,7 @@ const TextArea = React.forwardRef<HTMLTextAreaElement, AntTextAreaProps>(
         )}
         {...props}
         onChange={count.onChange}
+        onKeyDown={handleKeyDown}
       />
     );
 
@@ -559,35 +622,47 @@ const TextArea = React.forwardRef<HTMLTextAreaElement, AntTextAreaProps>(
 );
 
 /** antd `<Input.Password />` with the reveal toggle antd provides. */
-const Password = React.forwardRef<
-  HTMLInputElement,
-  Omit<React.InputHTMLAttributes<HTMLInputElement>, "size">
->(function Password({ className, ...props }, ref) {
-  const [show, setShow] = React.useState(false);
-  return (
-    <div className="relative flex items-center">
-      <ShadcnInput
-        ref={ref}
-        type={show ? "text" : "password"}
-        className={cn("pr-9", className)}
-        {...props}
-      />
-      <button
-        type="button"
-        aria-label={show ? "Hide password" : "Show password"}
-        className="absolute right-2 cursor-pointer text-muted-foreground"
-        onClick={() => setShow((s) => !s)}
-      >
-        {show ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-      </button>
-    </div>
-  );
-});
+const Password = React.forwardRef<HTMLInputElement, AntPasswordProps>(
+  function Password({ onPressEnter, onKeyDown, className, ...props }, ref) {
+    const [show, setShow] = React.useState(false);
+    const handleKeyDown = usePressEnter<HTMLInputElement>(
+      onPressEnter,
+      onKeyDown,
+    );
+    return (
+      <div className="relative flex items-center">
+        <ShadcnInput
+          ref={ref}
+          type={show ? "text" : "password"}
+          className={cn("pr-9", className)}
+          {...props}
+          onKeyDown={handleKeyDown}
+        />
+        <button
+          type="button"
+          aria-label={show ? "Hide password" : "Show password"}
+          className="absolute right-2 cursor-pointer text-muted-foreground"
+          onClick={() => setShow((s) => !s)}
+        >
+          {show ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+        </button>
+      </div>
+    );
+  },
+);
 
 /** antd `<Input.Search onSearch allowClear />`. */
 const Search = React.forwardRef<HTMLInputElement, AntSearchProps>(
   function Search(
-    { onSearch, allowClear, className, size: _size, ...props },
+    {
+      onSearch,
+      allowClear,
+      onPressEnter,
+      onKeyDown,
+      className,
+      size: _size,
+      ...props
+    },
     ref,
   ) {
     // antd only draws the clear affordance once there is something to clear.
@@ -600,13 +675,14 @@ const Search = React.forwardRef<HTMLInputElement, AntSearchProps>(
         <ShadcnInput
           ref={ref}
           className={cn("pl-8", showClear && "pr-8", className)}
+          {...props}
           onKeyDown={(e) => {
             if (e.key === "Enter") {
+              onPressEnter?.(e);
               onSearch?.((e.target as HTMLInputElement).value);
             }
-            props.onKeyDown?.(e);
+            onKeyDown?.(e);
           }}
-          {...props}
         />
         {showClear ? (
           <button

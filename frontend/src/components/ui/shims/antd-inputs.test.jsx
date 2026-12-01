@@ -164,6 +164,111 @@ describe("antd-compatible input shims (P3-03)", () => {
     expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
   });
 
+  /*
+   * antd's `onPressEnter` is not a DOM event name. Undeclared, it fell into
+   * `...props`, landed on the element, and React discarded it with "Unknown
+   * event handler property `onPressEnter`" — so Enter-to-submit did nothing
+   * anywhere it was used.
+   */
+  describe("onPressEnter (antd parity)", () => {
+    it("fires on Enter, and never reaches the DOM", async () => {
+      // React reports an unknown handler ONCE per property name, so this spy
+      // has to sit on the first render in this file that passes onPressEnter.
+      const onError = vi
+        .spyOn(console, "error")
+        .mockImplementation(() => undefined);
+      try {
+        const user = userEvent.setup();
+        const onPressEnter = vi.fn();
+        render(<Input onPressEnter={onPressEnter} />);
+        await user.type(screen.getByRole("textbox"), "x{enter}");
+        expect(onPressEnter).toHaveBeenCalledTimes(1);
+        expect(onError.mock.calls.flat().join(" ")).not.toContain(
+          "onPressEnter",
+        );
+      } finally {
+        onError.mockRestore();
+      }
+    });
+
+    it("does not fire on any other key", async () => {
+      const user = userEvent.setup();
+      const onPressEnter = vi.fn();
+      render(<Input onPressEnter={onPressEnter} />);
+      await user.type(screen.getByRole("textbox"), "xy ");
+      expect(onPressEnter).not.toHaveBeenCalled();
+    });
+
+    /*
+     * A call-site that reached for `onKeyDown` while `onPressEnter` was
+     * being dropped keeps working: the shim chains the call-site's handler
+     * rather than replacing it.
+     */
+    it("still runs a call-site's own onKeyDown", async () => {
+      const user = userEvent.setup();
+      const onPressEnter = vi.fn();
+      const onKeyDown = vi.fn();
+      render(<Input onPressEnter={onPressEnter} onKeyDown={onKeyDown} />);
+      await user.type(screen.getByRole("textbox"), "{enter}");
+      expect(onPressEnter).toHaveBeenCalledTimes(1);
+      expect(onKeyDown).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves a call-site's onKeyDown working on its own", async () => {
+      const user = userEvent.setup();
+      const onKeyDown = vi.fn();
+      render(<Input onKeyDown={onKeyDown} />);
+      await user.type(screen.getByRole("textbox"), "ab");
+      expect(onKeyDown).toHaveBeenCalledTimes(2);
+    });
+
+    it("fires on Input.TextArea too", async () => {
+      const user = userEvent.setup();
+      const onPressEnter = vi.fn();
+      const onKeyDown = vi.fn();
+      render(
+        <Input.TextArea onPressEnter={onPressEnter} onKeyDown={onKeyDown} />,
+      );
+      await user.type(screen.getByRole("textbox"), "{enter}");
+      expect(onPressEnter).toHaveBeenCalledTimes(1);
+      expect(onKeyDown).toHaveBeenCalledTimes(1);
+    });
+
+    it("fires on Input.Password too", async () => {
+      const user = userEvent.setup();
+      const onPressEnter = vi.fn();
+      const { container } = render(
+        <Input.Password onPressEnter={onPressEnter} />,
+      );
+      await user.type(container.querySelector("input"), "pw{enter}");
+      expect(onPressEnter).toHaveBeenCalledTimes(1);
+    });
+
+    it("fires on Input.Search alongside onSearch", async () => {
+      const user = userEvent.setup();
+      const onPressEnter = vi.fn();
+      const onSearch = vi.fn();
+      render(<Input.Search onPressEnter={onPressEnter} onSearch={onSearch} />);
+      await user.type(screen.getByRole("textbox"), "q{enter}");
+      expect(onPressEnter).toHaveBeenCalledTimes(1);
+      expect(onSearch).toHaveBeenCalledWith("q");
+    });
+
+    /*
+     * Search bound its Enter handler BEFORE {...props}, so a call-site's own
+     * onKeyDown replaced it and silently took `onSearch` down with it.
+     */
+    it("keeps Input.Search's onSearch alive under a call-site onKeyDown", async () => {
+      const user = userEvent.setup();
+      const onSearch = vi.fn();
+      const onKeyDown = vi.fn();
+      render(<Input.Search onSearch={onSearch} onKeyDown={onKeyDown} />);
+      await user.type(screen.getByRole("textbox"), "q{enter}");
+      expect(onSearch).toHaveBeenCalledWith("q");
+      expect(onKeyDown).toHaveBeenCalled();
+    });
+  });
+
   // antd hands InputNumber a NUMBER, not an event.
   it("InputNumber calls onChange with a number, not an event", async () => {
     const user = userEvent.setup();
