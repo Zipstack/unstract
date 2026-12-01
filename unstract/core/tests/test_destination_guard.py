@@ -1,0 +1,432 @@
+"""Tests for the adapter and connector destination guard.
+
+DNS is stubbed so the suite does not depend on the network. The value formats
+are the ones saved adapters and connectors actually use (from the 2026-12-01
+staging audit for UN-4686): legacy Snowflake locators, MSSQL ``tcp:host,port``
+and named instances, libpq key=value strings, Oracle descriptors.
+"""
+
+import json
+import logging
+import time
+
+import pytest
+
+from unstract.core.network import destination
+from unstract.core.network.destination import (
+    ALLOWED_HOSTS_ENV,
+    MODE_ENV,
+    REFUSED_HOST_FRAGMENT,
+    REFUSED_ORACLE_ALIAS,
+    REFUSED_UNIX_SOCKET,
+    DestinationKind,
+    DestinationRefusedError,
+    Mode,
+    current_mode,
+    find_refusals,
+    guard_destinations,
+)
+from unstract.core.network.ssrf import (
+    REFUSED_EMPTY_HOST,
+    REFUSED_INTERNAL_LITERAL,
+    REFUSED_NON_PUBLIC,
+    REFUSED_PARSER_DISAGREEMENT,
+)
+
+K = DestinationKind
+
+_FAKE_DNS = {
+    "api.example.com": {"93.184.216.34"},
+    "db.example.com": {"93.184.216.35"},
+    "internal.corp": {"10.0.0.5"},
+    "rebind.test": {"93.184.216.34", "127.0.0.1"},
+    "platform-db.internal": {"10.20.0.3"},
+    "unstract-platform-minio": {"10.30.0.9"},
+}
+
+
+@pytest.fixture(autouse=True)
+def stub_dns(monkeypatch):
+    calls = []
+
+    def fake_getaddrinfo(host, *_args, **_kwargs):
+        calls.append(host)
+        if host not in _FAKE_DNS:
+            raise OSError(f"unresolvable in test: {host}")
+        return [(None, None, None, "", (addr, 0)) for addr in _FAKE_DNS[host]]
+
+    monkeypatch.setattr("unstract.core.network.ssrf.socket.getaddrinfo", fake_getaddrinfo)
+    destination._dns_cache.clear()
+    return calls
+
+
+@pytest.fixture(autouse=True)
+def clean_env(monkeypatch):
+    for env in (MODE_ENV, ALLOWED_HOSTS_ENV, *destination.PLATFORM_CONFIG_ENVS):
+        monkeypatch.delenv(env, raising=False)
+
+
+def reasons(settings, declarations):
+    return [(r.field, r.reason) for r in find_refusals(settings, declarations)]
+
+
+# --------------------------------------------------------------------------- #
+# URL
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://api.example.com/v1",
+        "http://api.example.com:8080",
+        # DSN-style credentials are legitimate on adapter URLs.
+        "https://user:secret@api.example.com/v1",
+        # Any scheme: Milvus tcp://, MinIO s3://.
+        "tcp://db.example.com:19530",
+        "s3://api.example.com",
+        # No scheme: read as host[:port].
+        "api.example.com:6333",
+        # Unresolvable is not refused; the connection fails on its own.
+        "https://does-not-exist.example",
+    ],
+)
+def test_url_allowed(url):
+    assert reasons({"url": url}, {"url": K.URL}) == []
+
+
+@pytest.mark.parametrize(
+    ("url", "reason"),
+    [
+        ("http://10.0.0.5/v1", REFUSED_NON_PUBLIC),
+        ("http://169.254.169.254/computeMetadata/v1/", REFUSED_NON_PUBLIC),
+        ("http://internal.corp:11434", REFUSED_NON_PUBLIC),
+        ("http://rebind.test", REFUSED_NON_PUBLIC),
+        ("http://localhost:11434", REFUSED_INTERNAL_LITERAL),
+        ("http://api.localhost", REFUSED_INTERNAL_LITERAL),
+        ("localhost:6333", REFUSED_INTERNAL_LITERAL),
+        ("http://[::1]:8000", REFUSED_NON_PUBLIC),
+        ("http://2130706433/", REFUSED_NON_PUBLIC),
+        ("file:///etc/passwd", REFUSED_EMPTY_HOST),
+        # urlparse and urllib3 disagree on the host: refuse rather than guess.
+        (r"https://127.0.0.1:6666\@1.1.1.1", REFUSED_PARSER_DISAGREEMENT),
+    ],
+)
+def test_url_refused(url, reason):
+    assert reasons({"api_base": url}, {"api_base": K.URL}) == [("api_base", reason)]
+
+
+# --------------------------------------------------------------------------- #
+# HOST
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "db.example.com",
+        "db.example.com:5432",
+        "tcp:db.example.com,1433",
+        "db.example.com\\SQLEXPRESS",
+        "93.184.216.35",
+    ],
+)
+def test_host_allowed(host):
+    assert reasons({"host": host}, {"host": K.HOST}) == []
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "internal.corp",
+        "10.0.0.5:5432",
+        "[::1]:5432",
+        "tcp:internal.corp,1433",
+        "internal.corp\\SQLEXPRESS",
+        "localhost",
+        # A URL pasted into a host field is judged by its host.
+        "postgres://internal.corp:5432",
+    ],
+)
+def test_host_refused(host):
+    assert reasons({"server": host}, {"server": K.HOST}) != []
+
+
+# --------------------------------------------------------------------------- #
+# PG_DSN
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        "postgresql://u:p@db.example.com:5432/app?sslmode=require",
+        "postgres://u:p@db.example.com:5432,api.example.com:5433/app",
+        "host=db.example.com port=5432 dbname=app user=u password='a b'",
+    ],
+)
+def test_pg_dsn_allowed(dsn):
+    assert reasons({"connection_url": dsn}, {"connection_url": K.PG_DSN}) == []
+
+
+@pytest.mark.parametrize(
+    ("dsn", "reason"),
+    [
+        ("postgresql://u:p@10.1.2.3:5432/db", REFUSED_NON_PUBLIC),
+        # One bad host among several is enough.
+        ("postgres://u:p@db.example.com:5432,internal.corp:5433/app", REFUSED_NON_PUBLIC),
+        # The query string can name the host too.
+        ("postgresql://u:p@db.example.com/app?host=internal.corp", REFUSED_NON_PUBLIC),
+        # hostaddr is what libpq dials when it is set.
+        ("host=db.example.com hostaddr=10.0.0.5 dbname=app", REFUSED_NON_PUBLIC),
+        ("host=/var/run/postgresql dbname=app", REFUSED_UNIX_SOCKET),
+        ("postgresql://%2Fvar%2Frun%2Fpostgresql/app", REFUSED_UNIX_SOCKET),
+        # No host at all: libpq uses the local socket.
+        ("dbname=app user=u", REFUSED_EMPTY_HOST),
+        ("postgresql://u@/app", REFUSED_EMPTY_HOST),
+    ],
+)
+def test_pg_dsn_refused(dsn, reason):
+    assert reasons({"connection_url": dsn}, {"connection_url": K.PG_DSN}) == [
+        ("connection_url", reason)
+    ]
+
+
+# --------------------------------------------------------------------------- #
+# ORACLE_DSN
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        "db.example.com:1521/ORCL",
+        "tcps://db.example.com:1522/svc?wallet_location=/w",
+        "(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=db.example.com)(PORT=1521))"
+        "(CONNECT_DATA=(SERVICE_NAME=x)))",
+    ],
+)
+def test_oracle_dsn_allowed(dsn):
+    assert reasons({"dsn": dsn}, {"dsn": K.ORACLE_DSN}) == []
+
+
+@pytest.mark.parametrize(
+    ("dsn", "reason"),
+    [
+        ("192.168.1.4:1521/ORCL", REFUSED_NON_PUBLIC),
+        (
+            "(DESCRIPTION=(ADDRESS_LIST=(ADDRESS=(HOST = db.example.com)(PORT=1521))"
+            "(ADDRESS=(HOST=internal.corp)(PORT=1521)))(CONNECT_DATA=(SID=x)))",
+            REFUSED_NON_PUBLIC,
+        ),
+        ("PRODDB", REFUSED_ORACLE_ALIAS),
+    ],
+)
+def test_oracle_dsn_refused(dsn, reason):
+    assert reasons({"dsn": dsn}, {"dsn": K.ORACLE_DSN}) == [("dsn", reason)]
+
+
+# --------------------------------------------------------------------------- #
+# HOST_FRAGMENT
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "us-east-1",
+        "us-central1",
+        "global",
+        "xy12345.us-east-2.aws",  # legacy Snowflake locator
+        "MyOrg-My_Account",  # Snowflake org-account, upper case
+        "MYSTORAGEACCOUNT",  # Azure Storage, upper case as saved
+    ],
+)
+def test_host_fragment_allowed(value, stub_dns):
+    assert reasons({"account": value}, {"account": K.HOST_FRAGMENT}) == []
+    assert stub_dns == []  # syntax only, never resolved
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "evil.com/x",
+        "a@evil.com",
+        "evil.com:443",
+        "a..b",
+        ".a",
+        "a.",
+        "x#",
+        "a b",
+        "a" * 254,
+    ],
+)
+def test_host_fragment_refused(value):
+    assert reasons({"region_name": value}, {"region_name": K.HOST_FRAGMENT}) == [
+        ("region_name", REFUSED_HOST_FRAGMENT)
+    ]
+
+
+# --------------------------------------------------------------------------- #
+# Fields not judged
+# --------------------------------------------------------------------------- #
+
+
+def test_gcp_credentials_are_declared_but_not_checked_in_phase_1():
+    creds = json.dumps({"type": "external_account", "token_url": "http://10.0.0.5"})
+    assert (
+        reasons({"json_credentials": creds}, {"json_credentials": K.GCP_CREDENTIALS})
+        == []
+    )
+
+
+@pytest.mark.parametrize("value", [None, "", "   ", 5432, {"url": "http://10.0.0.5"}])
+def test_unset_or_non_string_values_are_skipped(value):
+    assert reasons({"url": value}, {"url": K.URL}) == []
+
+
+def test_undeclared_fields_are_not_judged():
+    assert reasons({"url": "http://10.0.0.5", "x": "http://10.0.0.5"}, {"x": K.URL}) == [
+        ("x", REFUSED_NON_PUBLIC)
+    ]
+
+
+# --------------------------------------------------------------------------- #
+# Allowlist and platform-provided destinations
+# --------------------------------------------------------------------------- #
+
+
+def test_allowlisted_host_is_exempt_and_not_resolved(monkeypatch, stub_dns):
+    monkeypatch.setenv(
+        ALLOWED_HOSTS_ENV, " Unstract-Platform-MinIO , unstract-unstructured-io"
+    )
+    settings = {"endpoint_url": "http://unstract-platform-minio:9000"}
+    assert reasons(settings, {"endpoint_url": K.URL}) == []
+    assert stub_dns == []
+
+
+def test_allowlist_is_exact_not_suffix(monkeypatch):
+    monkeypatch.setenv(ALLOWED_HOSTS_ENV, "corp")
+    assert reasons({"url": "http://internal.corp"}, {"url": K.URL}) == [
+        ("url", REFUSED_NON_PUBLIC)
+    ]
+
+
+def _platform_vdb(monkeypatch, port=5432):
+    monkeypatch.setenv(
+        "FRICTION_LESS_VECTOR_DB_CONF",
+        json.dumps(
+            {
+                "adapter_id": "postgres|70ab6cc2-e86a-4e5a-896f-498a95022d34",
+                "adapter_metadata": {"host": "platform-db.internal", "port": port},
+            }
+        ),
+    )
+
+
+def test_platform_provided_destination_is_trusted(monkeypatch):
+    _platform_vdb(monkeypatch)
+    settings = {"host": "platform-db.internal", "port": "5432"}
+    assert reasons(settings, {"host": K.HOST}) == []
+
+
+def test_platform_destination_on_another_port_is_not_trusted(monkeypatch):
+    _platform_vdb(monkeypatch)
+    settings = {"host": "platform-db.internal", "port": "6379"}
+    assert reasons(settings, {"host": K.HOST}) == [("host", REFUSED_NON_PUBLIC)]
+
+
+def test_platform_url_config_is_trusted(monkeypatch):
+    monkeypatch.setenv(
+        "PUBLIC_X2TEXT_CONFIG",
+        json.dumps({"adapter_metadata": {"url": "http://platform-db.internal:3000/api"}}),
+    )
+    assert reasons({"url": "http://platform-db.internal:3000/x"}, {"url": K.URL}) == []
+
+
+def test_invalid_platform_config_trusts_nothing(monkeypatch):
+    monkeypatch.setenv("PUBLIC_LLM_CONFIG", "{not json")
+    assert reasons({"url": "http://10.0.0.5"}, {"url": K.URL}) == [
+        ("url", REFUSED_NON_PUBLIC)
+    ]
+
+
+# --------------------------------------------------------------------------- #
+# Modes
+# --------------------------------------------------------------------------- #
+
+PRIVATE = {"api_base": "http://10.0.0.5/v1"}
+DECL = {"api_base": K.URL}
+
+
+@pytest.mark.parametrize(
+    ("raw", "mode"),
+    [
+        (None, Mode.OFF),
+        ("", Mode.OFF),
+        ("OFF", Mode.OFF),
+        (" report ", Mode.REPORT),
+        ("enforce", Mode.ENFORCE),
+        ("enforced", Mode.REPORT),
+    ],
+)
+def test_mode_parsing(monkeypatch, raw, mode):
+    if raw is not None:
+        monkeypatch.setenv(MODE_ENV, raw)
+    assert current_mode() is mode
+
+
+def test_off_checks_and_resolves_nothing(stub_dns):
+    guard_destinations({"api_base": "http://internal.corp"}, DECL, subject="adapter x")
+    assert stub_dns == []
+
+
+def test_report_logs_and_does_not_raise(monkeypatch, caplog):
+    monkeypatch.setenv(MODE_ENV, "report")
+    with caplog.at_level(logging.WARNING):
+        guard_destinations(
+            PRIVATE, DECL, subject="adapter openai|1", context={"org": "o1"}
+        )
+    assert "would refuse" in caplog.text
+    assert "field=api_base" in caplog.text and "org=o1" in caplog.text
+    assert "/v1" not in caplog.text  # never the URL, only its host
+
+
+def test_enforce_raises_a_fixed_message(monkeypatch):
+    monkeypatch.setenv(MODE_ENV, "enforce")
+    with pytest.raises(DestinationRefusedError) as exc:
+        guard_destinations(PRIVATE, DECL, subject="adapter openai|1")
+    message = str(exc.value)
+    assert "api_base" in message
+    assert "10.0.0.5" not in message and "non-public" not in message
+    assert exc.value.refusals[0].reason == REFUSED_NON_PUBLIC
+
+
+def test_enforce_passes_a_clean_config(monkeypatch):
+    monkeypatch.setenv(MODE_ENV, "enforce")
+    guard_destinations({"api_base": "https://api.example.com"}, DECL, subject="adapter x")
+
+
+# --------------------------------------------------------------------------- #
+# DNS bounds
+# --------------------------------------------------------------------------- #
+
+
+def test_lookup_is_cached(monkeypatch, stub_dns):
+    monkeypatch.setenv(MODE_ENV, "report")
+    for _ in range(3):
+        guard_destinations(
+            {"url": "https://api.example.com"}, {"url": K.URL}, subject="s"
+        )
+    assert stub_dns.count("api.example.com") == 1
+
+
+def test_slow_lookup_times_out_as_unresolvable(monkeypatch):
+    monkeypatch.setattr(destination, "DNS_TIMEOUT_SECONDS", 0.05)
+
+    def slow(host):
+        time.sleep(0.5)
+        return {"10.0.0.5"}
+
+    monkeypatch.setattr(destination, "_resolve", slow)
+    assert reasons({"url": "http://slow.example"}, {"url": K.URL}) == []
