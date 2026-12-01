@@ -49,10 +49,13 @@ import { cn } from "@/lib/utils";
  *     namespaced statics with no Radix equivalent.
  *   - antd `Select` takes `options=[{label,value}]` data; Radix wants composed
  *     children. `Select.Option` children (6 files) are supported too.
- *   - `onPressEnter` (1 site here, plus the cloud plugin tree) is Enter-to-
- *     submit. docs/shim-convention.md's exit story forbids growing antd-only
- *     props; taken anyway because the call-site already passed it and the prop
- *     was dropped with only a React dev warning to show for it.
+ *   - `onPressEnter` (1 site here, 7 in the cloud plugin tree) is Enter-to-
+ *     submit, on Input, TextArea, Password and Search. docs/shim-convention.md's
+ *     exit story forbids growing antd-only props; taken anyway because those
+ *     call-sites already passed it and it was dropped with only a React dev
+ *     warning to show for it. `InputNumber` is deliberately NOT included: no
+ *     call-site passes it there, so adding it would be new surface rather than
+ *     a restored one.
  */
 
 /* ------------------------------------------------------------------ Input */
@@ -156,10 +159,8 @@ interface AntSearchProps
    */
   allowClear?: boolean;
   /**
-   * See AntInputProps.onPressEnter. Fires alongside `onSearch`, which antd
-   * does NOT do: its Search spreads the call-site's props over its own
-   * internal onPressEnter, so there a call-site handler replaces the search
-   * and `onSearch` never runs on Enter.
+   * See AntInputProps.onPressEnter. On Enter this fires first and `onSearch`
+   * second, both under the composition guard.
    */
   onPressEnter?: React.KeyboardEventHandler<HTMLInputElement>;
 }
@@ -413,12 +414,9 @@ function useCountLabel({
  * that reached for `onKeyDown` while `onPressEnter` was being dropped keeps
  * working, so both spellings can coexist on one field.
  *
- * The IME guard diverges from rc-input, whose handleKeyDown tests
- * `e.key === "Enter"` alone and so fires `onPressEnter` on the Enter that
- * commits a composition candidate. It is not a divergence from antd
- * everywhere: antd's own Input.Search already guards `onSearch` this way, with
- * a composedRef. What it prevents here is the File History filter refetching
- * on a half-composed value and discarding the row selection with it.
+ * The IME guard is why this is a hook rather than a key test at each call
+ * site. Without it the File History filter refetches on a half-composed value
+ * and discards the row selection with it.
  *
  * The predicate is src/v1/components/ui/form/keyboard.ts's, duplicated rather
  * than imported because nothing under src/components imports from src/v1.
@@ -694,10 +692,9 @@ const Search = React.forwardRef<HTMLInputElement, AntSearchProps>(
       allowClear && props.value !== undefined && props.value !== "";
 
     // Through usePressEnter rather than its own key test, so Enter is decided
-    // in one place for all four Input shims. The other Enter handlers in this
-    // file — TagsInput's draft input, SearchableSelect's and MultiSelect's
-    // search boxes — are NOT routed through it and have no composition guard;
-    // they predate this and are left alone deliberately.
+    // in one place for the four Input shims. The Enter handlers on this file's
+    // other composed controls are not routed through it and carry no
+    // composition guard; they predate this and are left alone deliberately.
     const handleKeyDown = usePressEnter<HTMLInputElement>(
       React.useCallback(
         (e: React.KeyboardEvent<HTMLInputElement>) => {

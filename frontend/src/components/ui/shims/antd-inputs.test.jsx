@@ -232,9 +232,6 @@ describe("antd-compatible input shims (P3-03)", () => {
       expect(onPressEnter).toHaveBeenCalledTimes(1);
     });
 
-    // Deliberately not antd's behaviour: antd's Search spreads the
-    // call-site's props over its own internal onPressEnter, so there the
-    // call-site handler replaces the search and onSearch never fires.
     it("fires on Input.Search alongside onSearch", async () => {
       const user = userEvent.setup();
       const onPressEnter = vi.fn();
@@ -279,10 +276,9 @@ describe("antd-compatible input shims (P3-03)", () => {
     });
 
     /*
-     * The IME guard, which is a deliberate divergence from antd (rc-input
-     * tests e.key alone). Both marks are checked: isComposing, and Safari's
-     * keyCode 229 on the keydown that ENDS a composition, where isComposing is
-     * already false. Same idiom as src/v1's own composition tests.
+     * The IME guard. Both marks are checked: isComposing, and Safari's keyCode
+     * 229 on the keydown that ENDS a composition, where isComposing is already
+     * false. Same idiom as src/v1's own composition tests.
      */
     it("does not fire on the Enter that commits an IME composition", () => {
       const onPressEnter = vi.fn();
