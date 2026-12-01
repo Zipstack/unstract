@@ -1,12 +1,15 @@
 import { useMediaQuery } from "@v1/hooks/useMediaQuery";
-import { Monitor } from "lucide-react";
+import { SHELL_ICONS } from "@v1/lib/icons";
 import { type JSX, type ReactNode, useId } from "react";
+
+const NarrowIcon = SHELL_ICONS.unsupportedWidth;
 
 /**
  * Its children at `min` pixels wide and above; below that, a notice asking for
  * a wider window (dev spec: "< 1024 · Not supported for Prompt Studio. Show
  * the unsupported-width notice."). The design draws no notice, so it takes the
- * empty-state layout of components/patterns/NoPermission.
+ * empty-state layout of components/patterns/NoPermission. Below `min` the
+ * children are unmounted, so a resize that narrow loses the page's state.
  */
 export function UnsupportedWidth({
   min = 1024,
@@ -24,7 +27,10 @@ export function UnsupportedWidth({
       className="ui:flex ui:flex-1 ui:flex-col ui:items-center ui:justify-center ui:gap-3 ui:p-12 ui:text-center"
     >
       <span className="ui:flex ui:size-12 ui:items-center ui:justify-center ui:rounded-lg ui:bg-muted">
-        <Monitor aria-hidden className="ui:size-6 ui:text-muted-foreground" />
+        <NarrowIcon
+          aria-hidden
+          className="ui:size-6 ui:text-muted-foreground"
+        />
       </span>
       <h2
         id={titleId}

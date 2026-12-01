@@ -306,8 +306,12 @@ a login.
   the shell's bars and leave them empty when the page unmounts. Inside the
   shell the last mounted `ContextBar` or `TabBar` wins; when it unmounts the
   one mounted before it shows again. Outside a shell (a page's own unit test)
-  they render in place. While a lazy page's chunk loads, the previous page,
-  its bars included, stays in the shell until the new page mounts its own.
+  they render in place. While the next page's chunk loads after a move
+  between two v1 pages, the rail and top bar stay, main shows the page's
+  loading state, and the previous page's context bar and tab bar keep
+  showing until the new page mounts its own: React hides the previous
+  page's elements while the new one suspends, but not what it portalled
+  into the bars (`app/VersionSwitch.test.tsx` pins this).
 - **Sidebar tokens on the bars.** Anything drawn on a `ui:bg-sidebar`
   surface (the top bar, the rail, the context bar, the tab bar) uses
   `ui:text-sidebar-foreground`, `ui:text-sidebar-muted-foreground`,

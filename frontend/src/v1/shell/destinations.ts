@@ -12,8 +12,6 @@ import {
 } from "@v1/lib/icons";
 import type { LucideIcon } from "lucide-react";
 
-export type ShellRole = "admin" | "member";
-
 /**
  * The v1 page that replaces a destination or a flyout row, once declared in
  * the registry: its page key and v1 pattern.
@@ -86,7 +84,7 @@ export type Viewer = Readonly<{
   role: string;
   isAdmin: boolean;
   /** Rail destinations this build's plugins provide (`registry.rail`). */
-  pluginDestinations: readonly string[];
+  pluginDestinations: readonly RailDestination[];
 }>;
 
 type DestinationSpec = Omit<Destination, "id" | "icon"> & {
@@ -267,7 +265,7 @@ export const DOCUMENT_STUDIO: ShellProduct = {
 };
 
 function canSee(item: Destination, viewer: Viewer): boolean {
-  if (item.plugin && !viewer.pluginDestinations.includes(item.id)) {
+  if (item.plugin && !viewer.pluginDestinations.some((id) => id === item.id)) {
     return false;
   }
   return !item.roles || item.roles.includes(viewer.role);

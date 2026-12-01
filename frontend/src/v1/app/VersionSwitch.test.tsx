@@ -23,6 +23,14 @@ import { VersionSwitch } from "./VersionSwitch";
 
 // The version each page view is tagged with.
 const versions = vi.hoisted((): string[] => []);
+// Holds DEMO-PENDING's chunk until a test releases it.
+const pendingChunk = vi.hoisted(() => {
+  let release: () => void = () => undefined;
+  const loaded = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { loaded, release: () => release() };
+});
 // v1 pages load the session first, and the first v1 render loads its chunks: past findBy's 1 s default under coverage.
 configure({ asyncUtilTimeout: 3000 });
 
@@ -53,6 +61,23 @@ vi.mock("./pages", async (importOriginal) => {
   const real = await importOriginal<typeof import("./pages")>();
   const { lazy, useState } = await import("react");
   const { useLocation } = await import("react-router-dom");
+  const { ContextBar, TabBar } = await import("@v1/shell");
+  /** A page with its title in the context bar and one tab named after it. */
+  const titled = (title: string) =>
+    function TitledPage() {
+      return (
+        <div data-testid={title}>
+          <ContextBar title={title} />
+          <TabBar
+            label={`${title} tabs`}
+            tabs={[{ value: "one", label: `${title} tab` }]}
+            value="one"
+            onValueChange={() => undefined}
+          />
+          {title} content
+        </div>
+      );
+    };
   function FlakyPage() {
     if (useLocation().pathname.endsWith("/details")) {
       throw new Error("render failed");
@@ -75,6 +100,10 @@ vi.mock("./pages", async (importOriginal) => {
       "DEMO-FLAKY": lazy(async () => ({ default: FlakyPage })),
       "DEMO-COUNT-A": lazy(async () => ({ default: counter("a") })),
       "DEMO-COUNT-B": lazy(async () => ({ default: counter("b") })),
+      "DEMO-TITLED": lazy(async () => ({ default: titled("First page") })),
+      "DEMO-PENDING": lazy(() =>
+        pendingChunk.loaded.then(() => ({ default: titled("Second page") })),
+      ),
       "DEMO-CHUNK": lazy(() =>
         Promise.reject(
           new TypeError(
@@ -399,6 +428,54 @@ describe("VersionSwitch between two v1 pages", () => {
     expect(
       await screen.findByRole("button", { name: "b count 0" }),
     ).toBeTruthy();
+    expect(rail()).toBe(before);
+  });
+
+  it("while the next page's chunk loads, shows the loading state under the previous page's bars, keeping the rail", async () => {
+    const first = page("DEMO-TITLED", "first");
+    const second = page("DEMO-PENDING", "second");
+    renderAt("/acme/first", {
+      registry: { pages: [first, second], entries: [first, second] },
+    });
+    await screen.findByTestId("First page");
+    const contextBar = () =>
+      document.querySelector('[data-slot="context-bar-slot"]');
+    const tabBar = () => document.querySelector('[data-slot="tab-bar-slot"]');
+    expect(contextBar()).toHaveTextContent("First page");
+    expect(tabBar()).toHaveTextContent("First page tab");
+    const before = rail();
+
+    // A real router navigation, not a remount.
+    act(() => {
+      navigate("/acme/second");
+    });
+    expect(where()).toBe("/acme/second");
+    // React hides the old page's own elements (display: none) and main shows
+    // the page's loading state. The old page's bars are portals, which React
+    // does not hide, so its title and tabs stay in the bars until the new
+    // page mounts its own.
+    expect(screen.getByTestId("First page")).not.toBeVisible();
+    expect(
+      screen.getByRole("heading", { level: 1, name: "First page" }),
+    ).toBeVisible();
+    expect(screen.getByRole("tab", { name: "First page tab" })).toBeVisible();
+    expect(
+      screen.getByRole("main").querySelector('[data-slot="skeleton-text"]'),
+    ).toBeVisible();
+    expect(rail()).toBe(before);
+
+    await act(async () => {
+      pendingChunk.release();
+    });
+    expect(await screen.findByTestId("Second page")).toBeTruthy();
+    expect(screen.queryByTestId("First page")).toBeNull();
+    expect(contextBar()).toHaveTextContent("Second page");
+    expect(contextBar()).not.toHaveTextContent("First page");
+    expect(tabBar()).toHaveTextContent("Second page tab");
+    expect(tabBar()).not.toHaveTextContent("First page");
+    expect(
+      screen.getByRole("main").querySelector('[data-slot="skeleton-text"]'),
+    ).toBeNull();
     expect(rail()).toBe(before);
   });
 

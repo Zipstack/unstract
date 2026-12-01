@@ -65,7 +65,7 @@ function useToggleShortcut(toggle: () => void): void {
         !event.repeat &&
         !event.altKey &&
         !event.shiftKey &&
-        event.key?.toLowerCase() === "b" &&
+        event.key.toLowerCase() === "b" &&
         !isEditable(event.target) &&
         !underModalLayer()
       ) {

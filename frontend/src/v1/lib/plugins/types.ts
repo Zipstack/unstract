@@ -1,4 +1,4 @@
-import type { RailDestination } from "@v1/lib/icons";
+import type { RailDestination } from "@v1/lib/rail";
 import type { ComponentType, ReactNode } from "react";
 
 /*

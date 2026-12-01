@@ -18,7 +18,10 @@ import { Link } from "react-router-dom";
  * element for each; a page mounts <ContextBar> and, if it has tabs, <TabBar>
  * anywhere in its tree, and they portal into those elements. A portal goes
  * with the component that rendered it, so when the page unmounts both bars
- * are left empty: no stale title from the page before.
+ * are left empty: no stale title from the page before. While the next page's
+ * chunk loads, React hides the previous page rather than unmount it, and the
+ * hiding does not reach its portals: its bars keep showing until the new
+ * page mounts its own (app/VersionSwitch.test.tsx).
  *
  * One bar of each kind shows at a time: the last one mounted wins. Each bar
  * registers with the shell when it mounts and unregisters when it unmounts;

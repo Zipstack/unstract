@@ -32,7 +32,7 @@ export type RailDestination = (typeof RAIL_DESTINATIONS)[number];
 export const RAIL_STORAGE_KEY = "unstract.v1.rail";
 
 /** In px: on a viewport narrower than this the rail starts collapsed. */
-export const RAIL_NARROW_BELOW = 1280;
+const RAIL_NARROW_BELOW = 1280;
 
 /** Matches a viewport narrower than RAIL_NARROW_BELOW (fractional widths included). */
 export const RAIL_NARROW_QUERY = `(max-width: ${RAIL_NARROW_BELOW - 0.02}px)`;

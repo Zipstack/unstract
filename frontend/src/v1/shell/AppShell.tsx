@@ -1,3 +1,4 @@
+import type { RailDestination } from "@v1/lib/rail";
 import { useSession } from "@v1/lib/session";
 import {
   type JSX,
@@ -19,7 +20,7 @@ export type AppShellProps = Readonly<{
   product: ShellProduct;
   resolveUrl: UrlResolver;
   /** Rail destinations this build's plugins provide (`registry.rail`). */
-  pluginDestinations: readonly string[];
+  pluginDestinations: readonly RailDestination[];
   onOpenSearch?: () => void;
   onOpenNotifications?: () => void;
   children: ReactNode;
