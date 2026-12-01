@@ -71,6 +71,14 @@ class TestIncrementsNeverCreateTheHash:
             call.hincrby_if_exists("execution:wf-1:exec-1", "failed_files", 1),
         ]
 
+    def test_increments_report_whether_the_entry_existed(self):
+        # The internal increment endpoint logs a skip, not a write, on False.
+        with patch(_CACHE) as cache:
+            cache.hincrby_if_exists.return_value = False
+            assert ExecutionCacheUtils.increment_completed_files("wf", "ex") is False
+            cache.hincrby_if_exists.return_value = True
+            assert ExecutionCacheUtils.increment_failed_files("wf", "ex") is True
+
     def test_hincrby_if_exists_runs_the_guarded_script(self):
         from utils import cache_service
 

@@ -533,8 +533,7 @@ class PgOrchestrationClaim(models.Model):
     redelivery → no-op". Claimed BEFORE the work; the claim is **released on
     failure** (the orchestrator's error path deletes it) so a redelivery/retry can
     re-orchestrate. It persists only after a SUCCESSFUL orchestration, as a
-    tombstone — deliberately kept past barrier finalise (unlike the per-batch
-    markers, which ``clear_execution_batches`` reclaims), so a redelivery AFTER
+    tombstone — deliberately kept past barrier finalise, so a redelivery AFTER
     completion (when the barrier row is already gone) can't re-orchestrate a
     finished execution.
 
@@ -558,8 +557,7 @@ class PgOrchestrationClaim(models.Model):
 
     # One row per execution; the claim's ON CONFLICT target and the writer-proof
     # single-winner invariant (the worker SQL can't import this model). Tombstone:
-    # deliberately never deleted at barrier finalise (there is no orchestration-
-    # claim analog of clear_execution_batches) — that is what blocks a
+    # deliberately never deleted at barrier finalise — that is what blocks a
     # post-completion redelivery from re-orchestrating. Only the reaper's
     # sweep_orphan_claims deletes it (GC terminal / recover crash-window); a future
     # maintainer must NOT add a finalise-time DELETE here.

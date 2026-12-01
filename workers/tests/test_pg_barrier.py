@@ -1415,7 +1415,8 @@ class TestDbConstraint:
 class TestPgFireAndForgetMode:
     """9e PR 2c — PgBarrier's ``transport="pg_queue"`` fire-and-forget path:
     headers dispatched onto PG (no ``.link``), in-body claim + decrement, callback
-    self-chained onto PG, and dedup-marker cleanup at enqueue/finalise/abort.
+    self-chained onto PG, and dedup-marker handling at enqueue/finalise/abort
+    (finalise keeps them; see ``clear_execution_batches``).
     """
 
     def test_enqueue_pg_mode_dispatches_headers_via_pg_with_context(self, barrier_db):
@@ -1651,10 +1652,10 @@ class TestPgFireAndForgetMode:
             assert cur.fetchone()[0] == 1  # marker preserved
         assert claim_batch("exec-keep", 0) is False  # redelivery would be skipped
 
-    def test_last_batch_self_chains_callback_to_pg_and_cleans_up(self, barrier_db):
+    def test_last_batch_self_chains_callback_removes_row_keeps_marker(self, barrier_db):
         # The PR's core promise, end to end: the batch that drives remaining → 0
-        # self-chains the aggregating callback onto PG (backend=PG, args=[results])
-        # and clears both the barrier row and the dedup markers.
+        # self-chains the aggregating callback onto PG (backend=PG, args=[results]),
+        # removes the barrier row and keeps the dedup marker.
         with barrier_db.cursor() as cur:
             cur.execute("DELETE FROM pg_batch_dedup")
         _seed(barrier_db, "exec-last", 1)  # this batch is the last → remaining → 0

@@ -324,10 +324,9 @@ def sweep_expired_results(conn: PgConnection) -> int:
 def sweep_orphan_dedup(conn: PgConnection, retention_seconds: int) -> int:
     """Delete orphaned per-batch dedup markers older than *retention_seconds*.
 
-    ``pg_batch_dedup`` markers are cleared on abort / reaper barrier-recovery,
-    but a finalised barrier keeps them on purpose (so a redelivery before the
-    execution is terminal is skipped), and a partial-failure execution can leave
-    them behind too. A marker only matters while its execution is in flight, so
+    Finalise and over-decrement keep ``pg_batch_dedup`` markers on purpose (so a
+    redelivery before the execution is terminal is skipped); which paths do clear
+    them is listed on ``clear_execution_batches``. A marker only matters while its execution is in flight, so
     anything older than the longest possible execution (*retention_seconds*) is
     safe to drop. Filters on ``created_at``, which is deliberately **unindexed**
     (see ``backend/pg_queue/models.py``), so each sweep seq-scans a table holding
@@ -924,10 +923,9 @@ def sweep_orphan_claims(
     """GC / recover orphaned ``pg_orchestration_claim`` rows. Returns the
     number of claim rows removed (terminal-tombstone GCs + crash-window recoveries).
 
-    The orchestration claim is taken BEFORE the barrier is armed, so — unlike
-    ``pg_batch_dedup``, whose barrier always exists — a crash in the claim→arm
-    window leaves a claim with no barrier row that the barrier sweep can't see, and
-    a successful claim's tombstone has no natural GC. This sweep closes both: for
+    The orchestration claim is taken BEFORE the barrier is armed, so a crash in
+    the claim→arm window leaves a claim with no barrier row that the barrier sweep
+    can't see, and a successful claim's tombstone has no natural GC. This sweep closes both: for
     each orphan claim (no barrier row, older than the stuck-timeout; see
     :func:`_orphan_claim_where`) it GC's a terminal execution's tombstone and marks
     a non-terminal (crash-window) execution ERROR. One claim failing (API down,

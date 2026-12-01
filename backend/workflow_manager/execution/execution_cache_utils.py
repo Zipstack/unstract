@@ -79,20 +79,24 @@ class ExecutionCacheUtils:
         )
 
     @classmethod
-    def increment_completed_files(cls, workflow_id: str, execution_id: str) -> None:
-        """Increment completed files."""
+    def increment_completed_files(cls, workflow_id: str, execution_id: str) -> bool:
+        """Increment completed files; False if the cache entry is absent (skipped)."""
         cache_key = cls._get_execution_cache_key(
             workflow_id=workflow_id, execution_id=execution_id
         )
-        CacheService.hincrby_if_exists(cache_key, ExecutionCacheFields.COMPLETED_FILES, 1)
+        return CacheService.hincrby_if_exists(
+            cache_key, ExecutionCacheFields.COMPLETED_FILES, 1
+        )
 
     @classmethod
-    def increment_failed_files(cls, workflow_id: str, execution_id: str) -> None:
-        """Increment failed files."""
+    def increment_failed_files(cls, workflow_id: str, execution_id: str) -> bool:
+        """Increment failed files; False if the cache entry is absent (skipped)."""
         cache_key = cls._get_execution_cache_key(
             workflow_id=workflow_id, execution_id=execution_id
         )
-        CacheService.hincrby_if_exists(cache_key, ExecutionCacheFields.FAILED_FILES, 1)
+        return CacheService.hincrby_if_exists(
+            cache_key, ExecutionCacheFields.FAILED_FILES, 1
+        )
 
     @classmethod
     def delete_execution(cls, workflow_id: str, execution_id: str) -> None:
