@@ -242,14 +242,15 @@ export function DialogHeader(props: DialogHeaderProps): JSX.Element {
   );
 }
 
-/** An error under the header, in view however the body is scrolled; a long one scrolls, so the footer stays. */
+/** An error under the header, in view however the body is scrolled; a long one scrolls (a tab stop, as the body is), so the footer stays. */
 export function PinnedAlert(
   props: Pick<InlineAlertProps, "title" | "children">,
 ): JSX.Element {
   return (
     <InlineAlert
       {...props}
-      className="ui:mx-6 ui:mt-5 ui:max-h-32 ui:overflow-y-auto ui:break-words"
+      tabIndex={0}
+      className="ui:mx-6 ui:mt-5 ui:max-h-32 ui:overflow-y-auto ui:break-words ui:focus-visible:focus-ring"
     />
   );
 }

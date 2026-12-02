@@ -181,6 +181,10 @@ describe("Dialog", () => {
     expect(alert).toHaveTextContent("This could not be closed. Try again.");
     // Outside the scrolling body, so it is in view wherever the body is scrolled.
     expect(alert.closest("[data-slot=dialog-body]")).toBeNull();
+    // A tab stop, so the keyboard can scroll a long one.
+    expect(screen.getByRole("button", { name: "Close" })).toHaveFocus();
+    await user.tab();
+    expect(alert).toHaveFocus();
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await user.click(trigger);
