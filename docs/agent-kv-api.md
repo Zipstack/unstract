@@ -474,13 +474,14 @@ and is deleted with the review record, not with this API's staged input.
 
 ### 3d. `hitl_rules` — review only the jobs worth reviewing
 
-`hitl_queue_name` on its own pushes **every** completed job. `hitl_rules`
-decides which ones — on the request, as below, or standing on the key (§3e):
+`hitl_queue_name` on its own pushes **every** completed job. With
+`hitl_rules` as well, a job is pushed only when its rules match. There is no
+percentage sampling. Rules go on the request, as below, or stand on the key
+(§3e):
 
 ```json
 {
   "match": "any",
-  "percentage": 10,
   "conditions": [
     {"key": "invoice_total", "metric": "qa_status", "op": "eq", "value": "failed"},
     {"key": "*", "metric": "found", "op": "eq", "value": false}
@@ -490,13 +491,12 @@ decides which ones — on the request, as below, or standing on the key (§3e):
 
 | Field | Notes |
 |---|---|
-| `conditions` | A list over the per-key audit entries the `kv` extractor returns. Each is `{key, metric, op, value}`. `key` defaults to `"*"`, meaning **any key in the result** — the common case, and the one piece of vocabulary that is not the rule engine's. **Not supported on `table`** — it returns no per-key entries, so `conditions` on a `table`-only submit is a 400 naming the field, not a silent ignore. `percentage` and `rule_json` stay allowed there. |
+| `conditions` | A list over the per-key audit entries the `kv` extractor returns. Each is `{key, metric, op, value}`. `key` defaults to `"*"`, meaning **any key in the result** — the common case, and the one piece of vocabulary that is not the rule engine's. **Not supported on `table`** — it returns no per-key entries, so `conditions` on a `table`-only submit is a 400 naming the field, not a silent ignore. `rule_json` stays allowed there. |
 | `metric` | `qa_status`, `challenge_status` (strings, `eq`/`ne`), `found` (boolean, `eq`/`ne`), `confidence` (number on a 0–100 scale, `lt`/`lte`/`gt`/`gte`/`eq`/`ne`). |
-| `percentage` | A whole number `0`–`100` (`10.0` is a 400). A **per-job** decision, not a batch allocation: a hash of the job id, so it is deterministic for a given job and converges on the share over many jobs. Over five jobs it says nothing. `0` and `100` are exact. |
-| `rule_json` | A raw query-builder tree, handed to the platform's own rule engine verbatim — the whole HITL rules grammar: `filterByValue.<key>` and `jsonField.<key>` against the extracted values, `jsonConfidence.<key>` against the per-key scores, nested groups and negation. Use it for anything the simple form cannot say. For a per-key confidence threshold use `jsonConfidence.<key>`, or a `conditions` entry on the `confidence` metric; the engine's `confidence.<key>` field does **not** apply the operator you write, so a "less than" rule there means its own inverse. |
-| `match` | `any` (default) or `all`, across whichever of the three you sent. |
+| `rule_json` | A raw query-builder tree, handed to the platform's own rule engine verbatim — the whole HITL rules grammar: `filterByValue.<key>` and `jsonField.<key>` against the extracted values, `jsonConfidence.<key>` against the per-key scores, nested groups and negation. Use it for anything the simple form cannot say. `jsonField.<key>` and `jsonConfidence.<key>` take a two-part value, `[path, value]` (saved by the review settings screen as `[[path, value]]`, which is also accepted): `jsonField.address` with `["city", "Pune"]` and `equal` compares `address.city`; `jsonConfidence.total` with `["", 80]` and `json_path_confidence_less` selects a key scoring below 80 (the path is not used). For a per-key confidence threshold use `jsonConfidence.<key>`, or a `conditions` entry on the `confidence` metric; the engine's `confidence.<key>` field does **not** apply the operator you write, so a "less than" rule there means its own inverse. |
+| `match` | `any` (default) or `all`, across the `conditions` and `rule_json` you sent. |
 
-At least one of `conditions`, `percentage` or `rule_json` is required — a rules
+At least one of `conditions` or `rule_json` is required. `percentage` is a 400. A rules
 object that says nothing is a 400 rather than a guess, because it could equally
 mean "review everything" or "review nothing". **Every key, metric, operator and
 value in `conditions` is validated on the submit request**, so a typo there is
@@ -677,9 +677,9 @@ caller who cannot see it.
 
 **Rules are refused where the deployment cannot evaluate them.** A deployment
 can have human review without the rules evaluator, and the push then ignores
-the rules and sends every completed job -- so a configured `percentage` of 1
-would push 100% of them. Both these endpoints and the submit request refuse
-`hitl_rules` there, rather than accept a sampling rule that will not sample.
+the rules and sends every completed job. Both these endpoints and the submit
+request refuse `hitl_rules` there, rather than accept rules that will not
+apply.
 A queue name alone is still accepted: it predates the rules and means "push
 every completed job" by design.
 
