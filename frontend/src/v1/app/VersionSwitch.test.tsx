@@ -1,4 +1,12 @@
-import { act, configure, render, screen, within } from "@testing-library/react";
+import { CancelledError } from "@tanstack/react-query";
+import {
+  act,
+  configure,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { setOldVersion } from "@v1/app/api";
 import { DEMO_PAGES } from "@v1/app/registry/entries";
@@ -107,6 +115,12 @@ const v0 = (
     <Route path="*" element={<p data-testid="v0">v0 other</p>} />
   </Routes>
 );
+
+const DELETE = {
+  title: "Delete the profile?",
+  description: "Workflows using it fail.",
+  confirmLabel: "Delete",
+} as const;
 
 // Confirm content that needs the page's session.
 function SignedInAs() {
@@ -336,12 +350,7 @@ describe("VersionSwitch", () => {
       requestId: "req-7",
     });
     act(() => {
-      void confirm({
-        title: "Delete the profile?",
-        description: "Workflows using it fail.",
-        confirmLabel: "Delete",
-        action: () => Promise.reject(failure),
-      });
+      void confirm({ ...DELETE, action: () => Promise.reject(failure) });
     });
     const dialog = await screen.findByRole("alertdialog");
     // Past the answer guard that ignores a click straight after the dialog shows.
@@ -351,6 +360,51 @@ describe("VersionSwitch", () => {
       "It is in use.Request ID req-7",
     );
     vi.useRealTimers();
+  });
+
+  it.each([
+    ["a cancelled request", new CancelledError()],
+    [
+      "an expired session",
+      new ApiError({ kind: "unauthenticated", message: "Session expired." }),
+    ],
+  ])("shows no error in the dialog when a confirm action ends on %s", async (_what, failure) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const user = userEvent.setup();
+    renderAt("/acme/v1-demo");
+    await screen.findByTestId("v1-demo");
+    act(() => {
+      void confirm({ ...DELETE, action: () => Promise.reject(failure) });
+    });
+    const dialog = await screen.findByRole("alertdialog");
+    vi.setSystemTime(Date.now() + 60_000);
+    const action = within(dialog).getByRole("button", { name: "Delete" });
+    await user.click(action);
+    await waitFor(() => expect(log).toHaveBeenCalled());
+    expect(action).not.toHaveAttribute("aria-busy");
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    vi.useRealTimers();
+  });
+
+  it("closes an open confirm, answered false, when the user moves to another URL of the same page", async () => {
+    const answers: boolean[] = [];
+    renderAt("/acme/v1-demo-review");
+    await screen.findByTestId("v1-demo-review");
+    act(() => {
+      void confirm(DELETE).then((ok) => answers.push(ok));
+    });
+    await screen.findByRole("alertdialog");
+    act(() => {
+      navigate("/acme/v1-demo-review?tab=2");
+    });
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+    act(() => {
+      navigate("/acme/v1-demo-review/details");
+    });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    await waitFor(() => expect(answers).toEqual([false]));
+    expect(screen.getByTestId("v1-demo-review")).toBeTruthy();
   });
 
   it("contains a v1 failure in its own boundary instead of unmounting the app", async () => {

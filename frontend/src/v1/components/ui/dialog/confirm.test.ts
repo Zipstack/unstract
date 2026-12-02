@@ -89,6 +89,24 @@ it("stops refusing once the host that ran the action unmounts", async () => {
   setConfirmRunning(oldId, false);
 });
 
+it("leaves a running request for its action to answer when its host unmounts", async () => {
+  mountHost();
+  const ran = confirm(DELETE);
+  const waiting = confirm(NEXT);
+  const id = currentConfirm()?.id ?? -1;
+  setConfirmRunning(id, true);
+  unsubscribe?.();
+  unsubscribe = null;
+  await expect(waiting).resolves.toBe(false);
+  expect(currentConfirm()).toBeNull();
+  await expect(Promise.race([ran, Promise.resolve("pending")])).resolves.toBe(
+    "pending",
+  );
+  settleConfirm(id, true);
+  await expect(ran).resolves.toBe(true);
+  setConfirmRunning(id, false);
+});
+
 it("shows one request at a time and answers them in order", async () => {
   const onChange = mountHost();
   const first = confirm(DELETE);
@@ -169,8 +187,29 @@ export function _confirmTypesHoldTheirTone(warning?: string): ConfirmOptions[] {
     description: "Gone.",
   };
   const destructive = { ...base, tone: "destructive" } as const;
+  const consequence = "Cannot be undone.";
+  const blocked = {
+    title: "Delete?",
+    tone: "blocked",
+    reason: "Linked.",
+  } as const;
+  // Built into variables first, so no excess-property check helps.
+  const blockedAction = { ...blocked, action: async () => undefined };
+  const blockedLabel = { ...blocked, confirmLabel: "Delete" };
+  const blockedConsequence = { ...blocked, consequence };
+  const destructiveReason = { ...destructive, consequence, reason: "Linked." };
   return [
     base,
+    blocked,
+    { ...destructive, consequence },
+    // @ts-expect-error a blocked confirm has no action
+    blockedAction,
+    // @ts-expect-error a blocked confirm has no action button
+    blockedLabel,
+    // @ts-expect-error a consequence needs the destructive tone
+    blockedConsequence,
+    // @ts-expect-error a reason needs the blocked tone
+    destructiveReason,
     // @ts-expect-error a consequence needs the destructive tone
     { ...base, consequence: "Cannot be undone." },
     // @ts-expect-error a reason needs the blocked tone

@@ -1,3 +1,4 @@
+import { notify } from "@v1/lib/notify";
 import { getPortalContainer } from "@v1/lib/portal";
 import {
   type JSX,
@@ -12,6 +13,7 @@ import { ConfirmDialog, type ConfirmError } from "./ConfirmDialog";
 import {
   type ConfirmRequest,
   currentConfirm,
+  dropConfirms,
   setConfirmRunning,
   settleConfirm,
   subscribeConfirm,
@@ -19,6 +21,9 @@ import {
 
 /** Answers this soon after a request shows are ignored: the second click of a double click. */
 export const ANSWER_GUARD_MS = 400;
+
+const useCurrentConfirm = () =>
+  useSyncExternalStore(subscribeConfirm, currentConfirm, currentConfirm);
 
 // A queued request reuses the open dialog, so focus moves to its default button.
 function useFocusOnSwap(id: number | null): void {
@@ -48,11 +53,11 @@ const FAILED_MESSAGE = "Something went wrong. Try again.";
 
 type Failure = Readonly<{ id: number; error: ConfirmError }>;
 
-/** Runs request `id`'s action marked as running; resolves to what it threw, or null on success. */
+/** Runs request `id`'s action marked as running; null on success. A failure off screen answers false. */
 async function attempt(
   { id, options }: ConfirmRequest,
   action: () => Promise<void>,
-): Promise<{ error: unknown } | null> {
+): Promise<{ error: unknown; onScreen: boolean } | null> {
   setConfirmRunning(id, true);
   try {
     await action();
@@ -60,20 +65,29 @@ async function attempt(
     return null;
   } catch (error) {
     console.error("[v1 confirm] action failed: %s", options.title, error);
-    return { error };
+    const onScreen = currentConfirm()?.id === id;
+    if (!onScreen) {
+      settleConfirm(id, false);
+    }
+    return { error, onScreen };
   } finally {
     setConfirmRunning(id, false);
   }
 }
 
-/** Runs the request's action while busy; a failure is logged and shown, and the dialog stays open. */
-function useConfirmAction(describeError: (error: unknown) => ConfirmError) {
+type DescribeError = (error: unknown) => ConfirmError | null;
+
+const actionOf = ({ options }: ConfirmRequest) =>
+  options.tone === "blocked" ? undefined : options.action;
+
+/** Runs the request's action while busy; a failure shows in the dialog, or in a toast once it is gone. */
+function useConfirmAction(describeError: DescribeError) {
   const [busyId, setBusyId] = useState<number | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const run = useCallback(
     async (request: ConfirmRequest) => {
-      const { id, options } = request;
-      const action = options.tone === "blocked" ? undefined : options.action;
+      const { id } = request;
+      const action = actionOf(request);
       if (!action) {
         settleConfirm(id, true);
         return;
@@ -81,18 +95,18 @@ function useConfirmAction(describeError: (error: unknown) => ConfirmError) {
       setFailure(null);
       setBusyId(id);
       const failed = await attempt(request, action);
-      setBusyId(null);
-      if (failed) {
-        setFailure({ id, error: describeError(failed.error) });
+      // Another request may be running by now.
+      setBusyId((current) => (current === id ? null : current));
+      const error = failed && describeError(failed.error);
+      if (error && failed?.onScreen) {
+        setFailure({ id, error });
+      } else if (error) {
+        notify({ kind: "error", ...error });
       }
     },
     [describeError],
   );
-  return {
-    busyId,
-    failure,
-    run: (request: ConfirmRequest) => void run(request),
-  };
+  return { busyId, failure, run };
 }
 
 function followLink({ id, options }: ConfirmRequest): void {
@@ -103,25 +117,36 @@ function followLink({ id, options }: ConfirmRequest): void {
 }
 
 export type ConfirmHostProps = Readonly<{
-  /** Words a failed action's error for the dialog; the app passes the API error's message and request id. */
-  describeError?: (error: unknown) => ConfirmError;
+  /** Words a failed action's error; null shows nothing. The app passes the API error's message and request id. */
+  describeError?: DescribeError;
+  /** What the open requests belong to; a change closes them, answered false. The app passes the path. */
+  scope?: string;
 }>;
+
+// Not on unmount: the subscription drops the queue then, unless another host took it over.
+function useDropOnChange(scope: string | undefined): void {
+  const shown = useRef(scope);
+  useLayoutEffect(() => {
+    if (shown.current !== scope) {
+      shown.current = scope;
+      dropConfirms();
+    }
+  }, [scope]);
+}
 
 const describeAnyError = (): ConfirmError => ({ title: FAILED_MESSAGE });
 
 /** Shows the `confirm()` queue, one request at a time. Mounted beside each v1 page. */
 export function ConfirmHost({
   describeError = describeAnyError,
+  scope,
 }: ConfirmHostProps): JSX.Element {
-  const request = useSyncExternalStore(
-    subscribeConfirm,
-    currentConfirm,
-    currentConfirm,
-  );
+  const request = useCurrentConfirm();
   const id = request?.id ?? null;
   const { busyId, failure, run } = useConfirmAction(describeError);
   const answerable = useAnswerable(id);
   useFocusOnSwap(id);
+  useDropOnChange(scope);
   // Not straight after a request shows: that is the second click of a double click.
   const answer = (then: (request: ConfirmRequest) => void) => () => {
     if (request && answerable()) {
@@ -133,7 +158,7 @@ export function ConfirmHost({
       options={request?.options ?? null}
       busy={id !== null && busyId === id}
       error={failure?.id === id ? failure.error : undefined}
-      onConfirm={answer(run)}
+      onConfirm={answer((head) => void run(head))}
       onDismiss={answer(({ id: headId }) => settleConfirm(headId, false))}
       onLink={answer(followLink)}
     />

@@ -16,16 +16,19 @@ and focus return come from `@v1/components/ui/overlay` (P1-T08, UN-4315).
   Cancel are disabled. Give the primary button `loading`.
 - `dismissible` (default true): false keeps the dialog open on an outside
   click; Escape still closes it.
-- `beforeClose`: asked before every close; false keeps the dialog open. A yes
-  is dropped if the dialog has closed since, or is still busy when the yes
-  lands (a guard may set `busy` while it saves). For unsaved changes:
+- `beforeClose`: asked when Escape, an outside click, Close or Cancel would
+  close the dialog; false keeps it open, and so does a throw, which is logged
+  and shows under the header. A parent that sets `open={false}` is not asked.
+  A yes is dropped if the dialog has closed since, or is still busy when the
+  yes lands (a guard may set `busy` while it saves). For unsaved changes:
   `beforeClose={() => !dirty || confirm({ ... })}`.
 - Focus is trapped. It starts on the control marked `data-autofocus`, else the
   body's first control, else Close, skipping any that is hidden or disabled. On
   close it returns to the opener, or to its menu's trigger when a menu item
   opened it.
-- `DialogHeader` takes `titleSize`: `page` 20 (default, forms) or `section`
-  16 (confirms, as drawn).
+- `DialogHeader` takes `title`, `description`, `leading` (an icon), `badge`
+  and `titleSize`: `page` 20 (default, forms) or `section` 16 (confirms, as
+  drawn).
 - The dialog is named by the header's title and described by its description.
   Without a description, pass `aria-describedby={undefined}` to
   `DialogContent`.
@@ -39,24 +42,29 @@ and focus return come from `@v1/components/ui/overlay` (P1-T08, UN-4315).
   beside each v1 page, inside its gate, so `details` may use the page's
   session, route and plugins. With no host by the next task, `confirm()`
   resolves false and warns. A confirm is a `role="alertdialog"`.
-- `tone`:
+- `title` is the question and names the dialog. `tone`:
   - `standard` (default): `description`, `confirmLabel`.
   - `destructive`: also `consequence` (the red note). The button is the solid
     destructive one, focus starts on Cancel, and an outside click does not
     close it.
-  - `blocked`: `reason` instead of a description, only Close, and an optional
-    `link` ("Open project") that closes it. Always resolves false.
+  - `blocked`: `reason` instead of a description, only Close (`closeLabel`
+    renames it), and an optional `link` ("Open project") that closes it.
+    Always resolves false.
 - Optional: `details` (a panel under the text), `icon` (the header chip;
   destructive defaults to the warning glyph), `confirmIcon`, `cancelLabel`.
 - `action`: the dialog stays open and busy until it settles; true then means
   it already ran, so do not run it again. A throw keeps the dialog open, is
   logged and shows at the top of the dialog as an `InlineAlert`, worded by
   `ConfirmHost`'s `describeError` (v1's host shows the API error's message and
-  request id). Pass `meta: { notify: false }` to a mutation the action runs:
-  the dialog shows the failure, and a modal hides toasts from keyboard and
-  screen-reader users.
+  request id, and nothing for a cancel or an expired session). Pass
+  `meta: { notify: false }` to a mutation the action runs: the dialog shows
+  the failure, and a modal hides toasts from keyboard and screen-reader users.
 - While the dialog on screen runs its `action`, every `confirm()` resolves
   false and logs, wherever it is called from. Never call it from an `action`.
+- Leaving the page, or moving to another path on it (`ConfirmHost`'s `scope`),
+  closes the open confirms and answers them false. One whose `action` runs
+  still answers when the action settles: true, or false with the error as a
+  toast.
 - One confirm at a time; the next waits and takes focus when it shows. An
   answer in the first 400 ms after a request shows (the second click of a
   double click) is ignored, and a held Enter or Escape answers only once.

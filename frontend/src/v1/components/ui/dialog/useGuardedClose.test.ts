@@ -11,8 +11,9 @@ function setup(guard: Props) {
       useGuardedClose({ ...props, open, onOpenChange }),
     { initialProps: guard },
   );
-  const request = (open: boolean) => result.current(open);
-  return { request, rerender, unmount, onOpenChange };
+  const request = (open: boolean) => result.current.request(open);
+  const failed = () => result.current.failed;
+  return { request, failed, rerender, unmount, onOpenChange };
 }
 
 // A guard that waits for the test to answer each ask.
@@ -134,4 +135,25 @@ it("ignores a yes that comes after the dialog unmounted", async () => {
   unmount();
   await act(async () => answers[0]?.(true));
   expect(onOpenChange).not.toHaveBeenCalled();
+});
+
+it("reports a guard that threw until the next request or close", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const beforeClose = vi.fn().mockRejectedValue(new Error("save failed"));
+  const { request, failed, rerender } = setup({ beforeClose });
+  expect(failed()).toBe(false);
+  await act(async () => request(false));
+  expect(failed()).toBe(true);
+  // Asking again clears it while the guard answers, and so does a close from outside.
+  const { beforeClose: pending, answers } = pendingGuard();
+  rerender({ beforeClose: pending });
+  act(() => request(false));
+  expect(failed()).toBe(false);
+  await act(async () => answers[0]?.(false));
+  expect(failed()).toBe(false);
+  rerender({ beforeClose });
+  await act(async () => request(false));
+  expect(failed()).toBe(true);
+  rerender({ beforeClose, open: false });
+  expect(failed()).toBe(false);
 });

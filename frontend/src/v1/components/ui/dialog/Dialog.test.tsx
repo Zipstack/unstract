@@ -131,6 +131,24 @@ describe("Dialog", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("says so under the header when beforeClose throws, until it closes", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const beforeClose = vi.fn().mockRejectedValueOnce(new Error("save failed"));
+    const { user, trigger } = await openSample(
+      <Sample beforeClose={beforeClose.mockReturnValue(true)} />,
+    );
+    await user.keyboard("{Escape}");
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("This could not be closed. Try again.");
+    // Outside the scrolling body, so it is in view wherever the body is scrolled.
+    expect(alert.closest("[data-slot=dialog-body]")).toBeNull();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await user.click(trigger);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("focuses the body's first field when it opens", async () => {
     await openSample(
       <Sample>

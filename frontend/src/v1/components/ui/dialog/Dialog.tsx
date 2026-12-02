@@ -1,4 +1,5 @@
 import { Button, type ButtonProps } from "@v1/components/ui/button";
+import { InlineAlert } from "@v1/components/ui/feedback";
 import {
   type DismissHandlers,
   dismissGuards,
@@ -28,12 +29,15 @@ type DialogState = Readonly<{
   open: boolean;
   busy: boolean;
   dismissible: boolean;
+  /** `beforeClose` threw on the last request to close. */
+  closeFailed: boolean;
 }>;
 
 const DialogContext = createContext<DialogState>({
   open: false,
   busy: false,
   dismissible: true,
+  closeFailed: false,
 });
 
 export type DialogProps = Omit<CloseGuard, "onOpenChange"> &
@@ -63,7 +67,7 @@ function useOpenState(
   return [open ?? ownOpen, change] as const;
 }
 
-/** The one dialog: every close path passes `busy` and `beforeClose` first. */
+/** The one dialog: Escape, outside click, Close and Cancel pass `busy` and `beforeClose` first. */
 export function Dialog({
   open,
   defaultOpen = false,
@@ -74,15 +78,15 @@ export function Dialog({
   children,
 }: DialogProps): JSX.Element {
   const [isOpen, change] = useOpenState(open, defaultOpen, onOpenChange);
-  const request = useGuardedClose({
+  const { request, failed: closeFailed } = useGuardedClose({
     open: isOpen,
     busy,
     beforeClose,
     onOpenChange: change,
   });
   const state = useMemo(
-    () => ({ open: isOpen, busy, dismissible }),
-    [isOpen, busy, dismissible],
+    () => ({ open: isOpen, busy, dismissible, closeFailed }),
+    [isOpen, busy, dismissible, closeFailed],
   );
   return (
     <DialogContext.Provider value={state}>
@@ -202,10 +206,20 @@ export function DialogContent({
 
 export type DialogHeaderProps = Omit<OverlayHeaderProps, "busy">;
 
-/** Title, optional description and the close button, disabled while busy. */
+/** Title, optional description and the close button, disabled while busy; a failed `beforeClose` shows under it. */
 export function DialogHeader(props: DialogHeaderProps): JSX.Element {
-  const { busy } = useContext(DialogContext);
-  return <OverlayHeader {...props} busy={busy} />;
+  const { busy, closeFailed } = useContext(DialogContext);
+  return (
+    <>
+      <OverlayHeader {...props} busy={busy} />
+      {closeFailed ? (
+        <InlineAlert
+          title="This could not be closed. Try again."
+          className="ui:mx-6 ui:mt-5 ui:shrink-0"
+        />
+      ) : null}
+    </>
+  );
 }
 
 /** The scrolling middle; its first control takes focus when the dialog opens. */

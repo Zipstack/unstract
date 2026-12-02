@@ -1,10 +1,27 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { Button } from "@v1/components/ui/button";
+import { setNotifier } from "@v1/lib/notify";
 import { renderV1 } from "@v1/test";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ANSWER_GUARD_MS, ConfirmHost } from "./ConfirmHost";
-import { type ConfirmOptions, confirm } from "./confirm";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import {
+  ANSWER_GUARD_MS,
+  ConfirmHost,
+  type ConfirmHostProps,
+} from "./ConfirmHost";
+import {
+  type ConfirmOptions,
+  confirm,
+  type DestructiveConfirm,
+} from "./confirm";
 
 // A modal dialog sets pointer-events: none on <body>; clicks outside still reach the document.
 const OUTSIDE = { userEventOptions: { pointerEventsCheck: 0 } } as const;
@@ -29,7 +46,7 @@ const SECOND: ConfirmOptions = {
   title: "Regenerate the next key?",
 };
 
-const DESTRUCTIVE: ConfirmOptions = {
+const DESTRUCTIVE: DestructiveConfirm = {
   tone: "destructive",
   title: "Delete “Invoice API”?",
   description: "The endpoint stops responding immediately.",
@@ -61,6 +78,41 @@ function setup(...requests: ConfirmOptions[]) {
   );
   const opener = screen.getByRole("button", { name: "Ask" });
   return { ...result, answers, opener };
+}
+
+/** An action the test settles, and a host whose scope the test can change. */
+function setupRunning(props: ConfirmHostProps = {}) {
+  let finish: () => void = () => undefined;
+  let fail: (error: Error) => void = () => undefined;
+  const action = () =>
+    new Promise<void>((resolve, reject) => {
+      finish = resolve;
+      fail = reject;
+    });
+  const answers: boolean[] = [];
+  const ask = () =>
+    void confirm({ ...DESTRUCTIVE, action }).then((ok) => answers.push(ok));
+  const view = (scope: string) => (
+    <>
+      <Button onClick={ask}>Ask</Button>
+      <ConfirmHost {...props} scope={scope} />
+    </>
+  );
+  const result = renderV1(view("/1"), OUTSIDE);
+  return {
+    ...result,
+    answers,
+    move: (scope: string) => result.rerender(view(scope)),
+    finish: () => act(async () => finish()),
+    fail: (error: Error) => act(async () => fail(error)),
+  };
+}
+
+/** Records every toast. */
+function spyOnToasts() {
+  const show = vi.fn(() => "toast");
+  onTestFinished(setNotifier({ show, dismiss: () => undefined }));
+  return show;
 }
 
 async function shown(title: string) {
@@ -106,9 +158,10 @@ describe("ConfirmHost", () => {
     const { user, opener, answers } = setup(STANDARD);
     await user.click(opener);
     await screen.findByRole("alertdialog", { name: STANDARD.title });
+    vi.setSystemTime(Date.now() + 399);
     await user.click(button("Cancel"));
     expect(screen.getByRole("alertdialog")).toBeInTheDocument();
-    passGuard();
+    vi.setSystemTime(Date.now() + 1);
     await user.click(button("Cancel"));
     await waitFor(() => expect(answers).toEqual([false]));
   });
@@ -180,6 +233,113 @@ describe("ConfirmHost", () => {
     await waitFor(() => expect(answers).toEqual([false]));
     await shown(SECOND.title);
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("takes another confirm() while a failed one is still on screen", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const action = () => Promise.reject(new Error("409"));
+    const { user, opener, answers } = setup({ ...DESTRUCTIVE, action });
+    const dialog = await ask(user, opener, DESTRUCTIVE.title);
+    await user.click(button("Delete deployment"));
+    await within(dialog).findByRole("alert");
+    act(() => void confirm(SECOND).then((ok) => answers.push(ok)));
+    await user.click(button("Cancel"));
+    await shown(SECOND.title);
+    await user.click(button("Regenerate key"));
+    await waitFor(() => expect(answers).toEqual([false, true]));
+  });
+
+  it("shows nothing for an error describeError leaves out, and can run again", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { user, fail, finish, answers } = setupRunning({
+      describeError: () => null,
+    });
+    const dialog = await ask(user, button("Ask"), DESTRUCTIVE.title);
+    await user.click(button("Delete deployment"));
+    await fail(new Error("cancelled"));
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    expect(button("Delete deployment")).not.toHaveAttribute("aria-busy");
+    await user.click(button("Delete deployment"));
+    await finish();
+    expect(answers).toEqual([true]);
+  });
+
+  it.each([
+    ["the page unmounts", "unmount"],
+    ["the scope changes", "move"],
+  ] as const)("answers true when the action succeeds after %s", async (_when, leave) => {
+    const host = setupRunning();
+    await ask(host.user, button("Ask"), DESTRUCTIVE.title);
+    await host.user.click(button("Delete deployment"));
+    host[leave]("/2");
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(host.answers).toEqual([]);
+    await host.finish();
+    expect(host.answers).toEqual([true]);
+  });
+
+  it.each([
+    ["the page unmounts", "unmount"],
+    ["the scope changes", "move"],
+  ] as const)("answers false with a toast when the action fails after %s", async (_when, leave) => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const toasts = spyOnToasts();
+    const host = setupRunning({
+      describeError: () => ({ title: "It is in use.", requestId: "req-9" }),
+    });
+    await ask(host.user, button("Ask"), DESTRUCTIVE.title);
+    await host.user.click(button("Delete deployment"));
+    host[leave]("/2");
+    await host.fail(new Error("409"));
+    expect(host.answers).toEqual([false]);
+    expect(toasts.mock.calls).toEqual([
+      [{ kind: "error", title: "It is in use.", requestId: "req-9" }],
+    ]);
+  });
+
+  it("shows no toast for a late failure describeError leaves out", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const toasts = spyOnToasts();
+    const host = setupRunning({ describeError: () => null });
+    await ask(host.user, button("Ask"), DESTRUCTIVE.title);
+    await host.user.click(button("Delete deployment"));
+    host.unmount();
+    await host.fail(new Error("cancelled"));
+    expect(host.answers).toEqual([false]);
+    expect(toasts).not.toHaveBeenCalled();
+  });
+
+  it("closes a confirm that waits for an answer when the scope changes, answered false", async () => {
+    const { user, move, answers } = setupRunning();
+    const opener = button("Ask");
+    await ask(user, opener, DESTRUCTIVE.title);
+    move("/1");
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+    move("/2");
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    await waitFor(() => expect(answers).toEqual([false]));
+    await waitFor(() => expect(opener).toHaveFocus());
+  });
+
+  it("stays busy for its own action when one left behind settles", async () => {
+    const { user, move, finish, answers } = setupRunning();
+    await ask(user, button("Ask"), DESTRUCTIVE.title);
+    await user.click(button("Delete deployment"));
+    move("/2");
+    let done: () => void = () => undefined;
+    const action = () =>
+      new Promise<void>((resolve) => {
+        done = resolve;
+      });
+    act(() => void confirm({ ...STANDARD, action }));
+    await shown(STANDARD.title);
+    await user.click(button("Regenerate key"));
+    await finish();
+    expect(answers).toEqual([true]);
+    expect(button("Regenerate key")).toHaveAttribute("aria-busy", "true");
+    await act(async () => done());
+    expect(screen.queryByRole("alertdialog")).toBeNull();
   });
 
   it("words the error with describeError and clears it when the action runs again", async () => {

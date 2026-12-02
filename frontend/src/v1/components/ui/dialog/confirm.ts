@@ -27,19 +27,19 @@ type ConfirmAction = Readonly<{
   action?: () => Promise<void>;
 }>;
 
-// Without a tone, another tone's fields must not compile as a standard confirm.
+// Another tone's fields must not compile, even in options built into a variable first.
+type Without<K extends PropertyKey> = Readonly<{ [P in K]?: never }>;
+type WithoutBlocked = Without<"reason" | "link" | "closeLabel">;
+
 export type StandardConfirm = ConfirmBase &
   ConfirmAction &
-  Readonly<{
-    tone?: "standard";
-    consequence?: never;
-    reason?: never;
-    link?: never;
-    closeLabel?: never;
-  }>;
+  WithoutBlocked &
+  Without<"consequence"> &
+  Readonly<{ tone?: "standard" }>;
 
 export type DestructiveConfirm = ConfirmBase &
   ConfirmAction &
+  WithoutBlocked &
   Readonly<{
     tone: "destructive";
     /** The red note, e.g. "This cannot be undone." */
@@ -47,6 +47,7 @@ export type DestructiveConfirm = ConfirmBase &
   }>;
 
 export type BlockedConfirm = ConfirmBase &
+  Without<keyof ConfirmAction | "consequence"> &
   Readonly<{
     tone: "blocked";
     /** Why it cannot proceed, and what to do first. */
@@ -68,7 +69,8 @@ type Pending = ConfirmRequest & Readonly<{ resolve: (ok: boolean) => void }>;
 
 let queue: readonly Pending[] = [];
 let listener: (() => void) | null = null;
-let runningId: number | null = null;
+// Requests whose action runs; one that leaves the screen is still answered when it settles.
+const running = new Map<number, Pending>();
 let nextId = 1;
 
 function setQueue(next: readonly Pending[]): void {
@@ -76,12 +78,24 @@ function setQueue(next: readonly Pending[]): void {
   listener?.();
 }
 
-/** Marks request `id`'s `action` as running or ended; an end for another request is ignored. */
+/** Marks the request on screen, `id`, as running its `action`, or request `id` as ended. */
 export function setConfirmRunning(id: number, value: boolean): void {
-  if (value) {
-    runningId = id;
-  } else if (runningId === id) {
-    runningId = null;
+  const head = queue[0];
+  if (!value) {
+    running.delete(id);
+  } else if (head?.id === id) {
+    running.set(id, head);
+  }
+}
+
+/** Clears the queue, answering false; a request whose action runs waits for it to settle. */
+export function dropConfirms(): void {
+  const dropped = queue;
+  setQueue([]);
+  for (const entry of dropped) {
+    if (!running.has(entry.id)) {
+      entry.resolve(false);
+    }
   }
 }
 
@@ -104,11 +118,11 @@ function dropIfNoHost(): void {
 /**
  * Resolves true when the user confirms; any other close, and every blocked
  * request, resolves false. With no host by the next task it resolves false
- * and warns.
+ * and warns. Once an `action` runs, the answer is whether it succeeded.
  */
 export function confirm(options: ConfirmOptions): Promise<boolean> {
-  // Only while the request on screen is running: a host that unmounted mid-action leaves none.
-  if (runningId !== null && queue[0]?.id === runningId) {
+  // Only while the request on screen is running, not one that has left it.
+  if (queue[0] && running.has(queue[0].id)) {
     console.error(
       "[v1 confirm] called while an action runs: %s",
       options.title,
@@ -128,17 +142,17 @@ export function currentConfirm(): ConfirmRequest | null {
   return queue[0] ?? null;
 }
 
-/** Answers the request on screen and shows the next; a blocked one is always false. */
+/** Answers request `id`, on screen or still running, and shows the next; a blocked one is always false. */
 export function settleConfirm(id: number, ok: boolean): void {
   const head = queue[0];
-  if (head?.id !== id) {
-    return;
+  const entry = head?.id === id ? head : running.get(id);
+  entry?.resolve(ok && entry.options.tone !== "blocked");
+  if (entry && entry === head) {
+    setQueue(queue.slice(1));
   }
-  head.resolve(ok && head.options.tone !== "blocked");
-  setQueue(queue.slice(1));
 }
 
-/** The host's subscription; when the current host unsubscribes, every waiting request resolves false. */
+/** The host's subscription; when the current host unsubscribes, its queue is dropped. */
 export function subscribeConfirm(onChange: () => void): () => void {
   listener = onChange;
   return () => {
@@ -146,10 +160,6 @@ export function subscribeConfirm(onChange: () => void): () => void {
       return;
     }
     listener = null;
-    const pending = queue;
-    queue = [];
-    for (const entry of pending) {
-      entry.resolve(false);
-    }
+    dropConfirms();
   };
 }
