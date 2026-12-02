@@ -13,8 +13,8 @@ and focus return come from `@v1/components/ui/overlay` (P1-T08, UN-4315).
   stop (named "Content", or pass `aria-label`) so the keyboard can scroll it;
   the header and footer stay.
 - `open`, `defaultOpen` and `onOpenChange` work as in Radix.
-- `busy`: Escape, outside click, Close and Cancel do nothing; Close is off but
-  keeps focus, and Cancel is disabled. Give the primary button `loading`.
+- `busy`: Escape, outside click, Close and Cancel do nothing; Close and Cancel
+  are off but keep focus. Give the primary button `loading`.
 - `dismissible` (default true): false keeps the dialog open on an outside
   click; Escape still closes it.
 - `beforeClose`: asked when Escape, an outside click, Close or Cancel would
@@ -69,7 +69,8 @@ and focus return come from `@v1/components/ui/overlay` (P1-T08, UN-4315).
   false and logs, wherever it is called from. Never call it from an `action`.
 - Leaving the page, or moving to another path on it (`ConfirmHost`'s `scope`),
   closes the open confirms and answers them false. One asked in the same tick
-  as a move belongs to where the move goes. One whose `action` runs still
+  as a move belongs to where the move goes; a page still loading its code has
+  no host yet, so it resolves false and warns. One whose `action` runs still
   answers when the action settles, so its caller may be off screen by then:
   true, or false with the error as a toast that names the confirm (only logged
   once no v1 page is on screen).

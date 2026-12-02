@@ -441,7 +441,10 @@ describe("VersionSwitch", () => {
 
   it("shows a confirm asked in the same tick as a move to another page", async () => {
     const answers: boolean[] = [];
-    renderAt("/acme/v1-demo");
+    renderAt("/acme/v1-demo-review");
+    // Loads its chunk: a page still loading has no host to show the confirm.
+    await screen.findByTestId("v1-demo-review");
+    act(() => navigate("/acme/v1-demo"));
     await screen.findByTestId("v1-demo");
     act(() => {
       navigate("/acme/v1-demo-review");

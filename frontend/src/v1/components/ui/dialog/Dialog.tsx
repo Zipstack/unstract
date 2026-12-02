@@ -18,6 +18,7 @@ import {
   createContext,
   type JSX,
   type ReactNode,
+  type SyntheticEvent,
   useCallback,
   useContext,
   useEffect,
@@ -279,16 +280,32 @@ export const DialogFooter = OverlayFooter;
 
 export type DialogCancelProps = Omit<ButtonProps, "variant" | "disabled">;
 
-/** Closes the dialog through the same guards; disabled while busy. */
+const preventDefault = (event: SyntheticEvent): void => event.preventDefault();
+
+/** Closes the dialog through the same guards; off while busy, but keeps focus, as Close does. */
 export function DialogCancel({
   children = "Cancel",
   size = "lg",
+  className,
   ...props
 }: DialogCancelProps): JSX.Element {
   const { busy } = useContext(DialogContext);
+  // Off without `disabled`, which would drop its focus out of the trap.
+  const off = busy
+    ? { "aria-disabled": true, onClick: preventDefault }
+    : undefined;
   return (
     <RadixDialog.Close asChild>
-      <Button {...props} variant="outline" size={size} disabled={busy}>
+      <Button
+        {...props}
+        {...off}
+        variant="outline"
+        size={size}
+        className={cn(
+          busy && "ui:pointer-events-none ui:opacity-50",
+          className,
+        )}
+      >
         {children}
       </Button>
     </RadixDialog.Close>

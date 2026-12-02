@@ -115,11 +115,32 @@ describe("Dialog", () => {
       await close(user);
     }
     expect(screen.getByRole("dialog")).toHaveAttribute("aria-busy", "true");
-    expect(screen.getByRole("button", { name: "Close" })).toHaveAttribute(
-      "aria-disabled",
-      "true",
+    for (const name of ["Close", "Cancel"]) {
+      const off = screen.getByRole("button", { name });
+      expect(off).toHaveAttribute("aria-disabled", "true");
+      expect(off).toBeEnabled();
+    }
+  });
+
+  it("does not run Cancel's own onClick while busy", async () => {
+    const onClick = vi.fn();
+    const content = (busy: boolean) => (
+      <Dialog open busy={busy}>
+        <DialogContent aria-describedby={undefined}>
+          <DialogHeader title="Export" />
+          <DialogCancel onClick={onClick} />
+        </DialogContent>
+      </Dialog>
     );
-    expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+    const { user, rerender } = renderV1(content(true), OUTSIDE);
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    await user.click(cancel);
+    cancel.focus();
+    await user.keyboard("{Enter} ");
+    expect(onClick).not.toHaveBeenCalled();
+    rerender(content(false));
+    await user.click(cancel);
+    expect(onClick).toHaveBeenCalledOnce();
   });
 
   it("asks beforeClose on every close path and stays open on no", async () => {
@@ -219,17 +240,26 @@ describe("Dialog", () => {
 
   it("skips a disabled data-autofocus control for the body's first field", async () => {
     await openSample(
-      <Sample busy cancelFirst>
+      <Sample>
         <Field id="t-name" label="Display name">
           <Input />
         </Field>
+        <Button data-autofocus disabled>
+          Test
+        </Button>
       </Sample>,
     );
     expect(screen.getByRole("textbox", { name: "Display name" })).toHaveFocus();
   });
 
   it("keeps focus in the dialog when no marked or body control can take it", async () => {
-    await openSample(<Sample busy cancelFirst />);
+    await openSample(
+      <Sample>
+        <Button data-autofocus disabled>
+          Test
+        </Button>
+      </Sample>,
+    );
     expect(screen.getByRole("dialog")).toContainElement(
       document.activeElement as HTMLElement,
     );
@@ -329,6 +359,32 @@ it.each([
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(save).toHaveBeenCalledOnce();
   expect(trigger).toHaveFocus();
+});
+
+function RefusingForm() {
+  const [saving, setSaving] = useState(false);
+  const beforeClose = async () => {
+    setSaving(true);
+    await LATER();
+    setSaving(false);
+    return false;
+  };
+  return <Sample busy={saving} beforeClose={beforeClose} />;
+}
+
+it.each([
+  "Cancel",
+  "Close",
+])("keeps focus on %s while the close it asked for saves, and after a no", async (name) => {
+  const { user } = await openSample(<RefusingForm />);
+  const button = screen.getByRole("button", { name });
+  button.focus();
+  await user.keyboard("{Enter}");
+  expect(button).toHaveAttribute("aria-disabled", "true");
+  expect(button).toHaveFocus();
+  await waitFor(() => expect(button).not.toHaveAttribute("aria-disabled"));
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
+  expect(button).toHaveFocus();
 });
 
 function OpenedFromMenu() {
