@@ -6,7 +6,7 @@ from account_v2.models import Organization
 from django.db.models import QuerySet
 from django.http import HttpRequest
 from rest_framework import status, viewsets
-from rest_framework.exceptions import APIException, ValidationError
+from rest_framework.exceptions import APIException, NotFound, ValidationError
 from rest_framework.response import Response
 from rest_framework.versioning import URLPathVersioning
 from utils.common_utils import CommonUtils
@@ -14,6 +14,7 @@ from utils.filtering import FilterHelper
 from utils.user_context import UserContext
 from utils.uuid_validation import validated_uuid
 
+from prompt_studio.prompt_studio_core_v2.models import CustomTool
 from prompt_studio.prompt_studio_output_manager_v2.constants import (
     PromptOutputManagerErrorMessage,
     PromptStudioOutputManagerKeys,
@@ -54,6 +55,16 @@ def _required_organization(tool_id: uuid.UUID) -> Organization:
     return organization
 
 
+def _require_tool_access(user, tool_id: uuid.UUID) -> None:
+    """404 a tool the caller cannot open, as the project endpoints do.
+
+    Org scope alone lets any member of the organization read projects never
+    shared with them.
+    """
+    if not CustomTool.objects.for_user(user).filter(tool_id=tool_id).exists():
+        raise NotFound(detail=PromptOutputManagerErrorMessage.TOOL_NOT_FOUND)
+
+
 class PromptStudioOutputView(viewsets.ModelViewSet):
     versioning_class = URLPathVersioning
     serializer_class = PromptStudioOutputSerializer
@@ -92,12 +103,11 @@ class PromptStudioOutputView(viewsets.ModelViewSet):
             is_single_pass_extract
         )
 
-        if filter_args:
-            queryset = PromptStudioOutputManager.objects.filter(**filter_args)
-        else:
-            queryset = PromptStudioOutputManager.objects.all()
-
-        return queryset
+        # Unfiltered, this listed every output in the organization.
+        return PromptStudioOutputManager.objects.filter(
+            tool_id__in=CustomTool.objects.for_user(self.request.user),
+            **filter_args,
+        )
 
     def latest_outputs_by_keys(self, request: HttpRequest) -> Response:
         """Return the most recent raw output value per source prompt key.
@@ -116,6 +126,7 @@ class PromptStudioOutputView(viewsets.ModelViewSet):
             return Response({}, status=status.HTTP_200_OK)
 
         tool_id = validated_uuid(tool_id, PromptStudioOutputManagerKeys.TOOL_ID)
+        _require_tool_access(request.user, tool_id)
 
         # Defence in depth, not the only scope. Since these models moved to
         # OrgAwareManager (pinned to tool_id__organization in
@@ -183,6 +194,7 @@ class PromptStudioOutputView(viewsets.ModelViewSet):
             document_manager_id, PromptStudioOutputManagerKeys.DOCUMENT_MANAGER
         )
         organization = _required_organization(tool_id)
+        _require_tool_access(request.user, tool_id)
 
         # Fetch ToolStudioPrompt records based on tool_id.
         # Defence in depth, as above: OrgAwareManager already pins this model
