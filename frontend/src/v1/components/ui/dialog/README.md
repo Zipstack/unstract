@@ -61,8 +61,11 @@ and focus return come from `@v1/components/ui/overlay` (P1-T08, UN-4315).
 - Optional: `details` (a panel under the text), `icon` (the header chip;
   destructive defaults to the warning glyph), `confirmIcon`, `cancelLabel`.
 - `details` may suspend (a lazy part): the dialog shows at once, and the confirm
-  button waits, `loading`, until it has loaded. The text is read out when the
-  dialog opens, so pass it ready; if it suspends, the button waits for it too.
+  button waits, `loading`, until it has loaded. If it cannot load, an alert
+  takes its place and the button stays off. The text is read out when the
+  dialog opens, so pass it ready; if it suspends, the same holds.
+- A `QueryView` or a plugin `Slot` never suspends the dialog, so the button
+  does not wait for it: load what the user must see before you ask.
 - `action`: the dialog stays open and busy until it settles; true then means
   it already ran, so do not run it again. A throw keeps the dialog open, is
   logged and shows under the header as an `InlineAlert`, worded by
@@ -75,18 +78,22 @@ and focus return come from `@v1/components/ui/overlay` (P1-T08, UN-4315).
 - Leaving the page, or moving to another path on it (`ConfirmHost`'s `scope`),
   closes the open confirms and answers them false. One asked in the same tick
   as a move belongs to where the move goes; a page still loading its code has
-  no host yet, so it resolves false and warns. One whose `action` runs still
+  no host yet, so it resolves false and warns. A page that suspends in place
+  has not left: its confirms stay open. One whose `action` runs still
   answers when the action settles, so its caller may be off screen by then:
   true, or false with the error as a toast that names the confirm (only logged
   once no v1 page is on screen).
 - One confirm at a time; the next waits and takes focus when it shows. An
   answer in the first 400 ms after a request shows (the second click of a
-  double click) is ignored, and a held Enter or Escape answers only once.
+  double click) is ignored, and so is a confirm that soon after its late content
+  shows; a held Enter or Escape answers only once.
 
 ## Tests
 
 `Dialog.test.tsx` and `ConfirmHost.test.tsx` cover behaviour and keyboard
 use; `confirm.test.ts` and `useGuardedClose.test.ts` the queue and the close
-guard. `markup.test.tsx` snapshots every gallery entry into
+guard. A page's test answers a confirm 400 ms after it shows: fake `Date`, as
+`ConfirmHost.test.tsx` does, or in Playwright retry the click
+(`expect(...).toPass()`). `markup.test.tsx` snapshots every gallery entry into
 `__snapshots__/markup.md` and runs the accessibility scan on each. The entries
 are in `dialog.gallery.tsx`, ready for P1-T01.

@@ -237,11 +237,12 @@ it("answers every waiting request false when the host unmounts", async () => {
   await expect(confirm(DELETE)).resolves.toBe(false);
 });
 
-it("leaves the queue alone when a replaced host unsubscribes", () => {
+it("leaves the queue alone when a replaced host unsubscribes", async () => {
   const stale = subscribeConfirm(vi.fn());
   mountHost();
   void confirm(DELETE);
   stale();
+  await nextTask();
   expect(currentConfirm()?.options.title).toBe(DELETE.title);
   void confirm(DELETE);
   settleConfirm(currentConfirm()?.id ?? -1, true);

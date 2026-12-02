@@ -457,12 +457,10 @@ describe("VersionSwitch", () => {
     expect(answers).toEqual([]);
   });
 
-  it("keeps the page when the open confirm's content cannot render on the new path", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
+  it("never renders an open confirm's content on a new path of its page", async () => {
+    const paths: string[] = [];
     function QueueOnly() {
-      if (useLocation().pathname.endsWith("/details")) {
-        throw new Error("not on this path");
-      }
+      paths.push(useLocation().pathname);
       return null;
     }
     renderAt("/acme/v1-demo-review");
@@ -472,7 +470,7 @@ describe("VersionSwitch", () => {
     act(() => {
       navigate("/acme/v1-demo-review/details");
     });
-    // The same node: the page's boundary would reset it, with its state.
+    expect([...new Set(paths)]).toEqual(["/acme/v1-demo-review"]);
     expect(screen.getByTestId("v1-demo-review")).toBe(page);
     expect(screen.queryByRole("alertdialog")).toBeNull();
   });

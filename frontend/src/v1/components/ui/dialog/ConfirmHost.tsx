@@ -34,7 +34,8 @@ function useRequest(scope: string): ConfirmRequest | null {
     openConfirms,
   );
   useLayoutEffect(() => claimConfirms(owner));
-  useLayoutEffect(() => () => dropConfirms(owner), [owner]);
+  // Not a layout effect: a page that suspends in place runs its cleanup, and has not left.
+  useEffect(() => () => dropConfirms(owner), [owner]);
   return open.find((r) => r.owner === undefined || r.owner === owner) ?? null;
 }
 
@@ -53,13 +54,23 @@ function useFocusOnSwap(id: number | null): void {
   }, [id]);
 }
 
-/** True once the request on screen has shown for `ANSWER_GUARD_MS`. */
-function useAnswerable(id: number | null): () => boolean {
+const guardPassed = (since: number) => Date.now() - since >= ANSWER_GUARD_MS;
+
+/** Whether the request on screen, and then its late content, has shown for `ANSWER_GUARD_MS`. */
+function useAnswerGuard(id: number | null) {
   const shown = useRef({ id, at: 0 });
+  const loadedAt = useRef(0);
   useLayoutEffect(() => {
     shown.current = { id, at: Date.now() };
   }, [id]);
-  return () => Date.now() - shown.current.at >= ANSWER_GUARD_MS;
+  const onLoaded = useCallback(() => {
+    loadedAt.current = Date.now();
+  }, []);
+  return {
+    answerable: () => guardPassed(shown.current.at),
+    loadedLongEnough: () => guardPassed(loadedAt.current),
+    onLoaded,
+  };
 }
 
 const FAILED_MESSAGE = "Something went wrong. Try again.";
@@ -148,11 +159,11 @@ export function ConfirmHost({
   const request = useRequest(scope);
   const id = request?.id ?? null;
   const { busyId, failure, run } = useConfirmAction(describeError);
-  const answerable = useAnswerable(id);
+  const guard = useAnswerGuard(id);
   useFocusOnSwap(id);
   // Not straight after a request shows: that is the second click of a double click.
   const answer = (then: (request: ConfirmRequest) => void) => () => {
-    if (request && answerable()) {
+    if (request && guard.answerable()) {
       then(request);
     }
   };
@@ -162,9 +173,10 @@ export function ConfirmHost({
       id={request?.id}
       busy={id !== null && busyId === id}
       error={failure?.id === id ? failure.error : undefined}
-      onConfirm={answer((head) => void run(head))}
+      onConfirm={answer((head) => guard.loadedLongEnough() && void run(head))}
       onDismiss={answer(({ id: headId }) => settleConfirm(headId, false))}
       onLink={answer(followLink)}
+      onLoaded={guard.onLoaded}
     />
   );
 }

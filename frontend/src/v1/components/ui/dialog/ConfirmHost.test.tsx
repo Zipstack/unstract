@@ -11,6 +11,7 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
+  useState,
 } from "react";
 import {
   afterEach,
@@ -135,18 +136,21 @@ async function ask(user: UserEvent, opener: HTMLElement, title: string) {
   return shown(title);
 }
 
-/** Content that suspends until the test loads it. */
+/** Content that suspends until the test loads it, or fails it. */
 function lateContent() {
   let resolve: (module: { default: () => ReactNode }) => void = () => undefined;
+  let reject: (error: Error) => void = () => undefined;
   const Content = lazy(
     () =>
-      new Promise<{ default: () => ReactNode }>((done) => {
+      new Promise<{ default: () => ReactNode }>((done, failed) => {
         resolve = done;
+        reject = failed;
       }),
   );
   return {
     node: <Content />,
     load: () => act(async () => resolve({ default: () => <b>Loaded</b> })),
+    fail: () => act(async () => reject(new Error("no chunk"))),
   };
 }
 
@@ -661,8 +665,86 @@ describe("ConfirmHost", () => {
     await late.load();
     expect(within(dialog).getByText("Loaded")).toBeVisible();
     expect(confirmButton).not.toHaveAttribute("aria-disabled");
+    passGuard();
     await user.click(confirmButton);
     await waitFor(() => expect(answers).toEqual([true]));
+  });
+
+  it("ignores a confirm straight after its late content shows, not a Cancel", async () => {
+    const late = lateContent();
+    const { answers, user } = await askLate({ details: late.node }, STANDARD);
+    await late.load();
+    vi.setSystemTime(Date.now() + ANSWER_GUARD_MS - 1);
+    await user.keyboard("{Enter}");
+    expect(answers).toEqual([]);
+    await user.click(button("Cancel"));
+    await waitFor(() => expect(answers).toEqual([false]));
+  });
+
+  it.each([
+    "details",
+    "description",
+    "consequence",
+  ])("says so when its %s cannot load, and can only be dismissed", async (part) => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const late = lateContent();
+    const { user, dialog, answers } = await askLate({ [part]: late.node });
+    await late.fail();
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(
+      "This could not be loaded.",
+    );
+    const confirmButton = button("Delete deployment");
+    expect(confirmButton).toHaveAttribute("aria-disabled", "true");
+    expect(confirmButton).not.toHaveAttribute("aria-busy");
+    passGuard();
+    await user.click(confirmButton);
+    expect(answers).toEqual([]);
+    await user.click(button("Cancel"));
+    await waitFor(() => expect(answers).toEqual([false]));
+    expect(button("Ask")).toBeInTheDocument();
+  });
+
+  it("stays off, keeping focus, when one part fails and another loads", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const text = lateContent();
+    const details = lateContent();
+    const parts = { description: text.node, details: details.node };
+    const { user, answers } = await askLate(parts, STANDARD);
+    await text.fail();
+    expect(button("Regenerate key")).toHaveAttribute("aria-busy", "true");
+    await details.load();
+    expect(button("Regenerate key")).toHaveAttribute("aria-disabled", "true");
+    expect(button("Regenerate key")).toHaveFocus();
+    passGuard();
+    await user.keyboard("{Enter}");
+    expect(answers).toEqual([]);
+  });
+
+  it("keeps the confirm of a page that suspends in place", async () => {
+    const late = lateContent();
+    let hide: (hidden: boolean) => void = () => undefined;
+    function Page() {
+      const [hidden, setHidden] = useState(false);
+      hide = setHidden;
+      return hidden ? late.node : null;
+    }
+    const answers: boolean[] = [];
+    renderV1(
+      <Suspense fallback={<p>Loading page</p>}>
+        <Page />
+        <ConfirmHost />
+      </Suspense>,
+    );
+    act(() => void confirm(STANDARD).then((ok) => answers.push(ok)));
+    await shown(STANDARD.title);
+    await act(async () => hide(true));
+    expect(screen.getByText("Loading page")).toBeInTheDocument();
+    expect(answers).toEqual([]);
+    await late.load();
+    expect(
+      screen.getByRole("alertdialog", { name: STANDARD.title }),
+    ).toBeVisible();
+    expect(answers).toEqual([]);
   });
 
   it("keeps the focus on a standard confirm's button while its content loads", async () => {
@@ -673,6 +755,7 @@ describe("ConfirmHost", () => {
     expect(answers).toEqual([]);
     await late.load();
     expect(button("Regenerate key")).toHaveFocus();
+    passGuard();
     await user.keyboard("{Enter}");
     await waitFor(() => expect(answers).toEqual([true]));
   });
@@ -681,6 +764,7 @@ describe("ConfirmHost", () => {
     const text = lateContent();
     const details = lateContent();
     await askLate({ description: text.node, details: details.node });
+    expect(button("Delete deployment")).toHaveAttribute("aria-disabled");
     await text.load();
     expect(button("Delete deployment")).toHaveAttribute("aria-disabled");
     await details.load();

@@ -19,6 +19,7 @@ import {
 import { Radio, RadioGroup } from "@v1/components/ui/toggles/RadioGroup";
 import { renderV1 } from "@v1/test";
 import {
+  type MouseEvent,
   type ReactNode,
   type SyntheticEvent,
   useState,
@@ -375,11 +376,11 @@ it("stays open, with its error, when the save its guard awaits fails", async () 
   expect(screen.getByRole("dialog")).not.toHaveAttribute("aria-busy");
 });
 
-function RefusingForm() {
+function RefusingForm({ save }: SaveProps) {
   const [saving, setSaving] = useState(false);
   const beforeClose = async () => {
     setSaving(true);
-    await LATER();
+    await save();
     setSaving(false);
     return false;
   };
@@ -390,13 +391,19 @@ it.each([
   "Cancel",
   "Close",
 ])("keeps focus on %s while the close it asked for saves, and after a no", async (name) => {
-  const { user } = await openSample(<RefusingForm />);
+  let finish: () => void = () => undefined;
+  const save = () =>
+    new Promise<void>((done) => {
+      finish = done;
+    });
+  const { user } = await openSample(<RefusingForm save={save} />);
   const button = screen.getByRole("button", { name });
   button.focus();
   await user.keyboard("{Enter}");
   expect(button).toHaveAttribute("aria-disabled", "true");
   expect(button).toHaveFocus();
-  await waitFor(() => expect(button).not.toHaveAttribute("aria-disabled"));
+  await act(async () => finish());
+  expect(button).not.toHaveAttribute("aria-disabled");
   expect(screen.getByRole("dialog")).toBeInTheDocument();
   expect(button).toHaveFocus();
 });
@@ -423,6 +430,56 @@ function OpenedFromMenu() {
     </>
   );
 }
+
+it("returns focus to its trigger when the click on it took no focus", async () => {
+  const keepFocus = (event: MouseEvent) => event.preventDefault();
+  const { user } = renderV1(
+    <>
+      <input aria-label="Search" />
+      <Dialog>
+        <DialogTrigger asChild>
+          <Button onMouseDown={keepFocus}>Open</Button>
+        </DialogTrigger>
+        <DialogContent aria-describedby={undefined}>
+          <DialogHeader title="New API deployment" />
+        </DialogContent>
+      </Dialog>
+    </>,
+  );
+  act(() => screen.getByRole("textbox", { name: "Search" }).focus());
+  const trigger = screen.getByRole("button", { name: "Open" });
+  await user.click(trigger);
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(trigger).toHaveFocus());
+});
+
+it("returns focus to where it was when the trigger's click did not open it", async () => {
+  const keepFocus = (event: MouseEvent) => event.preventDefault();
+  function Page() {
+    const [open, setOpen] = useState(false);
+    return (
+      <>
+        <input aria-label="Search" />
+        <Button onClick={() => setOpen(true)}>Elsewhere</Button>
+        <Dialog open={open} onOpenChange={setOpen}>
+          <DialogTrigger onMouseDown={keepFocus} onClick={keepFocus}>
+            Open
+          </DialogTrigger>
+          <DialogContent aria-describedby={undefined}>
+            <DialogHeader title="New API deployment" />
+          </DialogContent>
+        </Dialog>
+      </>
+    );
+  }
+  const { user } = renderV1(<Page />);
+  await user.click(screen.getByRole("button", { name: "Open" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+  await user.click(elsewhere);
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(elsewhere).toHaveFocus());
+});
 
 it("returns focus to the menu's trigger when a menu item opened it", async () => {
   const { user } = renderV1(<OpenedFromMenu />);

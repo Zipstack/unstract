@@ -22,4 +22,5 @@ export {
   type DialogProps,
   type DialogSize,
   DialogTrigger,
+  type DialogTriggerProps,
 } from "./Dialog";

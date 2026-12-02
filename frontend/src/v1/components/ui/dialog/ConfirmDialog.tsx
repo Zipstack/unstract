@@ -4,14 +4,7 @@ import { cn } from "@v1/lib/cn";
 import { STATUS_ICONS } from "@v1/lib/icons";
 import type { LucideIcon } from "lucide-react";
 import { Dialog as RadixDialog } from "radix-ui";
-import {
-  type JSX,
-  type ReactNode,
-  Suspense,
-  useLayoutEffect,
-  useReducer,
-  useState,
-} from "react";
+import { type JSX, type ReactNode, useState } from "react";
 import type {
   BlockedConfirm,
   ConfirmOptions,
@@ -25,8 +18,10 @@ import {
   DialogContent,
   DialogFooter,
   DialogHeader,
+  OFF,
   PinnedAlert,
 } from "./Dialog";
+import { LateContent, type OnLoad, useLoads } from "./LateContent";
 
 type Tone = NonNullable<ConfirmOptions["tone"]>;
 
@@ -49,35 +44,15 @@ function IconChip({ icon: Icon, tone }: { icon: LucideIcon; tone: Tone }) {
   );
 }
 
-type Wait = (change: 1 | -1) => void;
-
-// Stands in for content that still loads, and counts as one wait while it does.
-function Waiting({ wait }: { wait: Wait }) {
-  useLayoutEffect(() => {
-    wait(1);
-    return () => wait(-1);
-  }, [wait]);
-  return null;
-}
-
-// How much content still loads; nothing is confirmed before all of it has been shown.
-const useWaits = () =>
-  useReducer((sum: number, change: 1 | -1) => sum + change, 0);
-
-// Without a boundary, content that suspends hides the page, and the host with it.
-function Late({ wait, children }: { wait: Wait; children: ReactNode }) {
-  return <Suspense fallback={<Waiting wait={wait} />}>{children}</Suspense>;
-}
-
 const ConsequenceIcon = STATUS_ICONS.warning;
 
 /** The text that describes the dialog: what happens, or why it cannot. */
 function ConfirmText({
   options,
-  wait,
+  onLoad,
 }: {
   options: ConfirmOptions;
-  wait: Wait;
+  onLoad: OnLoad;
 }) {
   const blocked = options.tone === "blocked";
   const consequence =
@@ -85,7 +60,7 @@ function ConfirmText({
   return (
     <RadixDialog.Description asChild>
       <div className="ui:flex ui:flex-col ui:gap-3">
-        <Late wait={wait}>
+        <LateContent onLoad={onLoad}>
           <div>{blocked ? options.reason : options.description}</div>
           {consequence ? (
             <div className="ui:flex ui:items-start ui:gap-2 ui:rounded-md ui:border ui:border-destructive/25 ui:bg-destructive/10 ui:px-3 ui:py-2 ui:text-body-small ui:text-destructive">
@@ -93,20 +68,26 @@ function ConfirmText({
               <div>{consequence}</div>
             </div>
           ) : null}
-        </Late>
+        </LateContent>
       </div>
     </RadixDialog.Description>
   );
 }
 
-// The panel under the text, e.g. the items a delete affects; it may load after the text.
-function Details({ wait, children }: { wait: Wait; children?: ReactNode }) {
+// The panel under the text, e.g. the items a delete affects.
+function Details({
+  onLoad,
+  children,
+}: {
+  onLoad: OnLoad;
+  children?: ReactNode;
+}) {
   return children ? (
-    <Late wait={wait}>
+    <LateContent onLoad={onLoad}>
       <div className="ui:rounded-lg ui:bg-muted ui:px-4 ui:py-3 ui:text-body-small">
         {children}
       </div>
-    </Late>
+    </LateContent>
   ) : null;
 }
 
@@ -149,17 +130,19 @@ type Answer = Readonly<{
   onDismiss: () => void;
   /** The blocked tone's link; it closes the dialog first. */
   onLink?: () => void;
+  /** Its late content has shown. */
+  onLoaded?: () => void;
 }>;
 
 // A destructive action is never the default: focus starts on Cancel.
 function ConfirmActions({
   options,
   busy,
-  waiting,
+  failed,
   onConfirm,
 }: Answer & {
   options: StandardConfirm | DestructiveConfirm;
-  waiting: boolean;
+  failed: boolean;
 }) {
   const destructive = options.tone === "destructive";
   return (
@@ -171,9 +154,11 @@ function ConfirmActions({
         size="lg"
         variant={destructive ? "destructive" : "primary"}
         leadingIcon={options.confirmIcon}
-        loading={busy || waiting}
+        loading={busy}
+        aria-disabled={failed || undefined}
+        className={failed ? OFF : undefined}
         data-autofocus={destructive ? undefined : true}
-        onClick={onConfirm}
+        onClick={failed ? undefined : onConfirm}
       >
         {options.confirmLabel}
       </Button>
@@ -199,6 +184,21 @@ function BlockedActions({
   );
 }
 
+function Footer({
+  options,
+  ...rest
+}: Answer & { options: ConfirmOptions; failed: boolean }) {
+  return (
+    <DialogFooter>
+      {options.tone === "blocked" ? (
+        <BlockedActions options={options} onLink={rest.onLink} />
+      ) : (
+        <ConfirmActions options={options} {...rest} />
+      )}
+    </DialogFooter>
+  );
+}
+
 const iconOf = ({ icon, tone }: ConfirmOptions) =>
   icon ?? (tone === "destructive" ? STATUS_ICONS.warning : undefined);
 
@@ -207,7 +207,7 @@ function ConfirmParts({
   error,
   ...answer
 }: Answer & { options: ConfirmOptions; error?: ConfirmError }) {
-  const [waits, wait] = useWaits();
+  const { waiting, failed, onLoad } = useLoads(answer.onLoaded);
   const tone = options.tone ?? "standard";
   const icon = iconOf(options);
   return (
@@ -219,16 +219,15 @@ function ConfirmParts({
       />
       <FailureAlert error={error} />
       <DialogBody>
-        <ConfirmText options={options} wait={wait} />
-        <Details wait={wait}>{options.details}</Details>
+        <ConfirmText options={options} onLoad={onLoad} />
+        <Details onLoad={onLoad}>{options.details}</Details>
       </DialogBody>
-      <DialogFooter>
-        {options.tone === "blocked" ? (
-          <BlockedActions options={options} onLink={answer.onLink} />
-        ) : (
-          <ConfirmActions options={options} waiting={waits > 0} {...answer} />
-        )}
-      </DialogFooter>
+      <Footer
+        {...answer}
+        options={options}
+        busy={answer.busy || waiting}
+        failed={failed}
+      />
     </>
   );
 }

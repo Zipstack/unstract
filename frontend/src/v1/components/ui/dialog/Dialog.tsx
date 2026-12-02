@@ -18,11 +18,13 @@ import {
   createContext,
   type JSX,
   type ReactNode,
+  type RefObject,
   type SyntheticEvent,
   useCallback,
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { type CloseGuard, useGuardedClose } from "./useGuardedClose";
@@ -33,6 +35,8 @@ type DialogState = Readonly<{
   dismissible: boolean;
   /** `beforeClose` threw on the last request to close. */
   closeFailed: boolean;
+  /** The trigger, when its click opened the dialog: in Safari a click does not focus a button. */
+  opener: RefObject<HTMLElement | null>;
 }>;
 
 const DialogContext = createContext<DialogState>({
@@ -40,6 +44,7 @@ const DialogContext = createContext<DialogState>({
   busy: false,
   dismissible: true,
   closeFailed: false,
+  opener: { current: null },
 });
 
 export type DialogProps = Omit<CloseGuard, "onOpenChange"> &
@@ -86,8 +91,9 @@ export function Dialog({
     beforeClose,
     onOpenChange: change,
   });
+  const opener = useRef<HTMLElement>(null);
   const state = useMemo(
-    () => ({ open: isOpen, busy, dismissible, closeFailed }),
+    () => ({ open: isOpen, busy, dismissible, closeFailed, opener }),
     [isOpen, busy, dismissible, closeFailed],
   );
   return (
@@ -99,7 +105,22 @@ export function Dialog({
   );
 }
 
-export const DialogTrigger = RadixDialog.Trigger;
+export type DialogTriggerProps = ComponentProps<typeof RadixDialog.Trigger>;
+
+/** Opens the dialog; focus returns to it. */
+export function DialogTrigger({
+  onClick,
+  ...props
+}: DialogTriggerProps): JSX.Element {
+  const { opener } = useContext(DialogContext);
+  const open: DialogTriggerProps["onClick"] = (event) => {
+    onClick?.(event);
+    if (!event.defaultPrevented) {
+      opener.current = event.currentTarget;
+    }
+  };
+  return <RadixDialog.Trigger {...props} onClick={open} />;
+}
 
 const SIZE_CLASS = {
   sm: "ui:max-w-lg",
@@ -208,7 +229,7 @@ export function DialogContent({
   ...props
 }: DialogContentProps): JSX.Element {
   const state = useContext(DialogContext);
-  const returnFocus = useReturnFocus(state.open);
+  const returnFocus = useReturnFocus(state.open, state.opener);
   useKeepFocus(state.open);
   return (
     <RadixDialog.Portal container={getPortalContainer()}>
@@ -256,8 +277,9 @@ export function PinnedAlert(
   );
 }
 
+// Shrinks before the alert above it, which then stays readable.
 const BODY =
-  "ui:flex ui:min-h-0 ui:flex-1 ui:flex-col ui:gap-4 ui:overflow-y-auto ui:px-6 ui:py-5 ui:text-body ui:text-foreground ui:focus-visible:focus-ring";
+  "ui:flex ui:min-h-0 ui:flex-1 ui:shrink-[9999] ui:flex-col ui:gap-4 ui:overflow-y-auto ui:px-6 ui:py-5 ui:text-body ui:text-foreground ui:focus-visible:focus-ring";
 
 /** The scrolling middle, a tab stop so the keyboard can scroll it; its first control takes focus when the dialog opens. */
 export function DialogBody({
@@ -280,6 +302,9 @@ export const DialogFooter = OverlayFooter;
 
 export type DialogCancelProps = Omit<ButtonProps, "variant" | "disabled">;
 
+/** The look of a button that is off but keeps focus, which `disabled` would drop. */
+export const OFF = "ui:pointer-events-none ui:opacity-50";
+
 const preventDefault = (event: SyntheticEvent): void => event.preventDefault();
 
 /** Closes the dialog through the same guards; off while busy, but keeps focus, as Close does. */
@@ -301,10 +326,7 @@ export function DialogCancel({
         {...off}
         variant="outline"
         size={size}
-        className={cn(
-          busy && "ui:pointer-events-none ui:opacity-50",
-          className,
-        )}
+        className={cn(busy && OFF, className)}
       >
         {children}
       </Button>
