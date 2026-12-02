@@ -135,6 +135,40 @@ async function ask(user: UserEvent, opener: HTMLElement, title: string) {
   return shown(title);
 }
 
+/** Content that suspends until the test loads it. */
+function lateContent() {
+  let resolve: (module: { default: () => ReactNode }) => void = () => undefined;
+  const Content = lazy(
+    () =>
+      new Promise<{ default: () => ReactNode }>((done) => {
+        resolve = done;
+      }),
+  );
+  return {
+    node: <Content />,
+    load: () => act(async () => resolve({ default: () => <b>Loaded</b> })),
+  };
+}
+
+/** Asks `base` with `parts` in place, on a page whose boundary holds the host too, as in V1App. */
+async function askLate(
+  parts: Readonly<Record<string, ReactNode>>,
+  base: ConfirmOptions = DESTRUCTIVE,
+) {
+  const answers: boolean[] = [];
+  const options = { ...base, ...parts } as ConfirmOptions;
+  const onAsk = () => void confirm(options).then((ok) => answers.push(ok));
+  const { user } = renderV1(
+    <Suspense fallback={null}>
+      <Button onClick={onAsk}>Ask</Button>
+      <ConfirmHost />
+    </Suspense>,
+    OUTSIDE,
+  );
+  const dialog = await ask(user, button("Ask"), base.title);
+  return { user, dialog, answers };
+}
+
 // Where a press on the dim layer lands: the page takes no pointer events under a modal.
 const outside = () => document.documentElement;
 const button = (name: string) => screen.getByRole("button", { name });
@@ -612,44 +646,67 @@ describe("ConfirmHost", () => {
   });
 
   it.each([
-    ["details", (text: ReactNode) => ({ ...DESTRUCTIVE, details: text })],
-    [
-      "description",
-      (text: ReactNode) => ({ ...DESTRUCTIVE, description: text }),
-    ],
-    [
-      "consequence",
-      (text: ReactNode) => ({ ...DESTRUCTIVE, consequence: text }),
-    ],
-  ] as [
-    string,
-    (text: ReactNode) => ConfirmOptions,
-  ][])("shows at once, and stays, while its %s loads", async (_part, withText) => {
-    let load: (module: { default: () => ReactNode }) => void = () => undefined;
-    const Late = lazy(
-      () =>
-        new Promise<{ default: () => ReactNode }>((resolve) => {
-          load = resolve;
-        }),
-    );
-    const answers: boolean[] = [];
-    const onAsk = () =>
-      void confirm(withText(<Late />)).then((ok) => answers.push(ok));
-    // As in V1App, where the page's boundary holds the host too.
-    const { user } = renderV1(
-      <Suspense fallback={null}>
-        <Button onClick={onAsk}>Ask</Button>
-        <ConfirmHost />
-      </Suspense>,
-    );
-    const dialog = await ask(user, button("Ask"), DESTRUCTIVE.title);
+    "details",
+    "description",
+    "consequence",
+  ])("shows at once while its %s loads, and can be confirmed only after", async (part) => {
+    const late = lateContent();
+    const { user, dialog, answers } = await askLate({ [part]: late.node });
+    const confirmButton = button("Delete deployment");
     expect(button("Cancel")).toHaveFocus();
-    await act(async () => load({ default: () => <b>Loaded text</b> }));
-    expect(within(dialog).getByText("Loaded text")).toBeVisible();
-    expect(button("Cancel")).toHaveFocus();
+    expect(confirmButton).toHaveAttribute("aria-disabled", "true");
+    await user.click(confirmButton);
+    await user.keyboard("{Enter}");
     expect(answers).toEqual([]);
-    await user.click(button("Delete deployment"));
+    await late.load();
+    expect(within(dialog).getByText("Loaded")).toBeVisible();
+    expect(confirmButton).not.toHaveAttribute("aria-disabled");
+    await user.click(confirmButton);
     await waitFor(() => expect(answers).toEqual([true]));
+  });
+
+  it("keeps the focus on a standard confirm's button while its content loads", async () => {
+    const late = lateContent();
+    const { answers, user } = await askLate({ details: late.node }, STANDARD);
+    expect(button("Regenerate key")).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(answers).toEqual([]);
+    await late.load();
+    expect(button("Regenerate key")).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(answers).toEqual([true]));
+  });
+
+  it("waits for all of its content to load", async () => {
+    const text = lateContent();
+    const details = lateContent();
+    await askLate({ description: text.node, details: details.node });
+    await text.load();
+    expect(button("Delete deployment")).toHaveAttribute("aria-disabled");
+    await details.load();
+    expect(button("Delete deployment")).not.toHaveAttribute("aria-disabled");
+  });
+
+  it.each([
+    ["Cancel", (user: UserEvent) => user.click(button("Cancel"))],
+    ["Escape", (user: UserEvent) => user.keyboard("{Escape}")],
+  ])("is dismissed by %s while its content loads", async (_path, dismiss) => {
+    const { user, answers } = await askLate({ details: lateContent().node });
+    await dismiss(user);
+    await waitFor(() => expect(answers).toEqual([false]));
+  });
+
+  it("lets a request be confirmed though the one before it was still loading", async () => {
+    const late = lateContent();
+    const { user, answers } = setup(
+      { ...DESTRUCTIVE, details: late.node },
+      SECOND,
+    );
+    await ask(user, button("Ask"), DESTRUCTIVE.title);
+    await user.click(button("Cancel"));
+    await shown(SECOND.title);
+    await user.click(button("Regenerate key"));
+    await waitFor(() => expect(answers).toEqual([false, true]));
   });
 
   it("returns focus to the opener after a confirm asked right after another", async () => {

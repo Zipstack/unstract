@@ -4,7 +4,14 @@ import { cn } from "@v1/lib/cn";
 import { STATUS_ICONS } from "@v1/lib/icons";
 import type { LucideIcon } from "lucide-react";
 import { Dialog as RadixDialog } from "radix-ui";
-import { type JSX, type ReactNode, Suspense, useState } from "react";
+import {
+  type JSX,
+  type ReactNode,
+  Suspense,
+  useLayoutEffect,
+  useReducer,
+  useState,
+} from "react";
 import type {
   BlockedConfirm,
   ConfirmOptions,
@@ -42,18 +49,43 @@ function IconChip({ icon: Icon, tone }: { icon: LucideIcon; tone: Tone }) {
   );
 }
 
+type Wait = (change: 1 | -1) => void;
+
+// Stands in for content that still loads, and counts as one wait while it does.
+function Waiting({ wait }: { wait: Wait }) {
+  useLayoutEffect(() => {
+    wait(1);
+    return () => wait(-1);
+  }, [wait]);
+  return null;
+}
+
+// How much content still loads; nothing is confirmed before all of it has been shown.
+const useWaits = () =>
+  useReducer((sum: number, change: 1 | -1) => sum + change, 0);
+
+// Without a boundary, content that suspends hides the page, and the host with it.
+function Late({ wait, children }: { wait: Wait; children: ReactNode }) {
+  return <Suspense fallback={<Waiting wait={wait} />}>{children}</Suspense>;
+}
+
 const ConsequenceIcon = STATUS_ICONS.warning;
 
 /** The text that describes the dialog: what happens, or why it cannot. */
-function ConfirmText({ options }: { options: ConfirmOptions }) {
+function ConfirmText({
+  options,
+  wait,
+}: {
+  options: ConfirmOptions;
+  wait: Wait;
+}) {
   const blocked = options.tone === "blocked";
   const consequence =
     options.tone === "destructive" ? options.consequence : null;
   return (
     <RadixDialog.Description asChild>
       <div className="ui:flex ui:flex-col ui:gap-3">
-        {/* Without a boundary, text that suspends hides the page, and the host with it. */}
-        <Suspense fallback={null}>
+        <Late wait={wait}>
           <div>{blocked ? options.reason : options.description}</div>
           {consequence ? (
             <div className="ui:flex ui:items-start ui:gap-2 ui:rounded-md ui:border ui:border-destructive/25 ui:bg-destructive/10 ui:px-3 ui:py-2 ui:text-body-small ui:text-destructive">
@@ -61,20 +93,20 @@ function ConfirmText({ options }: { options: ConfirmOptions }) {
               <div>{consequence}</div>
             </div>
           ) : null}
-        </Suspense>
+        </Late>
       </div>
     </RadixDialog.Description>
   );
 }
 
 // The panel under the text, e.g. the items a delete affects; it may load after the text.
-function Details({ children }: { children?: ReactNode }) {
+function Details({ wait, children }: { wait: Wait; children?: ReactNode }) {
   return children ? (
-    <Suspense fallback={null}>
+    <Late wait={wait}>
       <div className="ui:rounded-lg ui:bg-muted ui:px-4 ui:py-3 ui:text-body-small">
         {children}
       </div>
-    </Suspense>
+    </Late>
   ) : null;
 }
 
@@ -123,8 +155,12 @@ type Answer = Readonly<{
 function ConfirmActions({
   options,
   busy,
+  waiting,
   onConfirm,
-}: Answer & { options: StandardConfirm | DestructiveConfirm }) {
+}: Answer & {
+  options: StandardConfirm | DestructiveConfirm;
+  waiting: boolean;
+}) {
   const destructive = options.tone === "destructive";
   return (
     <>
@@ -135,7 +171,7 @@ function ConfirmActions({
         size="lg"
         variant={destructive ? "destructive" : "primary"}
         leadingIcon={options.confirmIcon}
-        loading={busy}
+        loading={busy || waiting}
         data-autofocus={destructive ? undefined : true}
         onClick={onConfirm}
       >
@@ -163,14 +199,17 @@ function BlockedActions({
   );
 }
 
+const iconOf = ({ icon, tone }: ConfirmOptions) =>
+  icon ?? (tone === "destructive" ? STATUS_ICONS.warning : undefined);
+
 function ConfirmParts({
   options,
   error,
   ...answer
 }: Answer & { options: ConfirmOptions; error?: ConfirmError }) {
+  const [waits, wait] = useWaits();
   const tone = options.tone ?? "standard";
-  const icon =
-    options.icon ?? (tone === "destructive" ? STATUS_ICONS.warning : undefined);
+  const icon = iconOf(options);
   return (
     <>
       <DialogHeader
@@ -180,14 +219,14 @@ function ConfirmParts({
       />
       <FailureAlert error={error} />
       <DialogBody>
-        <ConfirmText options={options} />
-        <Details>{options.details}</Details>
+        <ConfirmText options={options} wait={wait} />
+        <Details wait={wait}>{options.details}</Details>
       </DialogBody>
       <DialogFooter>
         {options.tone === "blocked" ? (
           <BlockedActions options={options} onLink={answer.onLink} />
         ) : (
-          <ConfirmActions options={options} {...answer} />
+          <ConfirmActions options={options} waiting={waits > 0} {...answer} />
         )}
       </DialogFooter>
     </>

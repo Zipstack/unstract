@@ -60,8 +60,9 @@ and focus return come from `@v1/components/ui/overlay` (P1-T08, UN-4315).
     Always resolves false.
 - Optional: `details` (a panel under the text), `icon` (the header chip;
   destructive defaults to the warning glyph), `confirmIcon`, `cancelLabel`.
-- The text and `details` may suspend: the dialog shows at once, and each fills
-  in when it loads.
+- `details` may suspend (a lazy part): the dialog shows at once, and the confirm
+  button waits, `loading`, until it has loaded. The text is read out when the
+  dialog opens, so pass it ready; if it suspends, the button waits for it too.
 - `action`: the dialog stays open and busy until it settles; true then means
   it already ran, so do not run it again. A throw keeps the dialog open, is
   logged and shows under the header as an `InlineAlert`, worded by
