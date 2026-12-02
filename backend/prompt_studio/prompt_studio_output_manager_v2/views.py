@@ -103,7 +103,7 @@ class PromptStudioOutputView(viewsets.ModelViewSet):
             is_single_pass_extract
         )
 
-        # Unfiltered, this listed every output in the organization.
+        # Only projects the caller can open.
         return PromptStudioOutputManager.objects.filter(
             tool_id__in=CustomTool.objects.for_user(self.request.user),
             **filter_args,
@@ -134,8 +134,7 @@ class PromptStudioOutputView(viewsets.ModelViewSet):
         # own, resolving the org through the same UserContext call
         # _required_organization() makes. Kept explicit because a raw .objects
         # query is not routed through filter_queryset(), so the view layer
-        # contributes nothing here and the manager pin would be the single
-        # point of failure. test_cross_org_isolation pins the manager
+        # contributes nothing here. test_cross_org_isolation pins the manager
         # independently, so removing these kwargs stays a safe follow-up.
         organization = _required_organization(tool_id)
         prompt_id_to_key = dict(
@@ -200,12 +199,7 @@ class PromptStudioOutputView(viewsets.ModelViewSet):
         # Defence in depth, as above: OrgAwareManager already pins this model
         # to tool_id__organization, and a raw .objects query gets nothing from
         # the view layer.
-        #
-        # No exception handling below: for a valid UUID that matches no row, or
-        # a tool in another organization, filter() returns empty rather than
-        # raising. Empty is also the correct result for a tool that simply has
-        # no prompts yet, the normal state of a newly created project — so that
-        # case stays a 200 with an empty body.
+        # A project with no prompts yet returns an empty 200.
         tool_studio_prompts = ToolStudioPrompt.objects.filter(
             tool_id=tool_id,
             tool_id__organization=organization,
