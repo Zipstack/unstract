@@ -152,7 +152,7 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
     # other. See run_ttl_cleanup.
     cleanup_failed_at = models.DateTimeField(null=True, blank=True)
     # Set once this job's stored files have been destroyed on purpose: by an
-    # explicit `DELETE /agent-kv/{job_id}` or by the TTL sweep. One-way, and
+    # explicit `DELETE /api/v1/agentic-extract/{job_id}` or by the TTL sweep. One-way, and
     # written UNCONDITIONALLY by both of those paths -- before the deletes are
     # attempted, and regardless of whether any individual delete succeeded.
     #
@@ -186,6 +186,43 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
     files_purged = models.BooleanField(default=False)
     tags = models.JSONField(default=list, blank=True)
     custom_data = models.JSONField(null=True, blank=True)
+    # The review queue the caller named at submit, empty when they named none.
+    #
+    # Stored rather than derived because it is part of the request and the
+    # push happens later, at terminalize -- and because it is what a caller
+    # needs back in order to call the approved-results endpoint, which is
+    # keyed on the queue name rather than on this job's id.
+    hitl_queue_name = models.CharField(max_length=50, blank=True, default="")
+    # The queue `class` the review app assigned this job's push, recorded
+    # because it is the `{class}` segment of the approved-results endpoint and
+    # the caller cannot derive it. Written only when a push succeeded, so an
+    # empty value means "nothing to read back", not "unknown".
+    hitl_queue_class = models.CharField(max_length=64, blank=True, default="")
+    # The rules that decided whether this job was pushed. Stored because the
+    # decision is made at finalize, long after the request, and a reviewer
+    # asking "why did this one come to me?" has nothing else to read.
+    hitl_rules = models.JSONField(null=True, blank=True)
+    # What those rules decided, in the words the evaluator used, e.g.
+    # `matched: invoice_total.qa_status eq 'failed'`.
+    #
+    # Written only for a job that CARRIED rules, so a caller who named a queue
+    # and no rules sees the response they saw before rules existed. How to
+    # read it is `docs/agent-kv-api.md` §3d -- the decision TEXT says which
+    # way it went, and field presence does not: a review app that returns no
+    # queue class pushes successfully and stores a decision alone.
+    #
+    # Bounded because its text is built from the caller's own rule values.
+    hitl_push_decision = models.CharField(max_length=512, blank=True, default="")
+
+    # The review-record lifetime that governed this job, resolved from the
+    # key's configuration at SUBMIT and stamped here. NULL means "whatever the
+    # review app's own default is", which this repo deliberately does not
+    # restate -- see `AgentKVHitlConfig.ttl_hours`.
+    #
+    # Stamped rather than looked up at finalize so the row explains itself: an
+    # administrator who raises the TTL tomorrow has not silently changed what
+    # the jobs running today were promised.
+    hitl_ttl_hours = models.PositiveIntegerField(null=True, blank=True)
     webhook_url = models.URLField(max_length=1024, blank=True, default="")
 
     class Meta:
@@ -206,6 +243,17 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
             # query removed the NULLS FIRST rather than adding a second index
             # with a non-default null order.
             models.Index(fields=["cleanup_failed_at", "expires_at"]),
+            # The rules screen's field-suggestion lookup: newest completed
+            # job for one key. `api_key` leads because it is the equality
+            # predicate that selects the fewest rows, `status` is the second
+            # equality, and `completed_at` serves the ORDER BY ... LIMIT 1 so
+            # Postgres can walk the index backwards instead of sorting every
+            # job the key has ever run. Without it that sort grows with the
+            # key's history -- the same class of defect as d95bfea05.
+            models.Index(
+                fields=["api_key", "status", "completed_at"],
+                name="agent_kv_job_key_status_done",
+            ),
         ]
 
     @classmethod
@@ -427,3 +475,105 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
             rows = rows.filter(**require)
         updated = rows.exclude(status__in=list(cls.TERMINAL)).update(**fields)
         return updated == 1
+
+
+class AgentKVHitlConfig(DefaultOrganizationMixin, BaseModel):
+    """Standing review configuration for the Agent-KV API, per key.
+
+    **Why not on the reserved workflow.** The review app keys its own
+    `RuleEngine` and `HITLSettings` on a `Workflow`, and this API has only the
+    one reserved row per organisation that exists to scope the queue. Reusing
+    those tables would have meant a reserved workflow per key -- and
+    `HITLQueue.workflow` is `on_delete=CASCADE`, so deleting a key would have
+    destroyed every review a human had not yet finished. It would also have
+    multiplied a pattern the review app's owners have not yet accepted. The
+    reserved workflow stays exactly as it is: one per organisation, scoping
+    only.
+
+    **A row with no key is the organisation's default**, and a row with one
+    overrides it for that key. That is why `key` is nullable rather than this
+    being two models, and it is what makes "set it once for the whole org, then
+    vary the noisy integration" possible without a second migration later.
+
+    **Precedence, widest to narrowest:** organisation default, then the key's
+    own row, then whatever the submit request itself carried.
+
+    The request wins for two reasons. `hitl_queue_name` is already a
+    documented submit field on `main`, so letting configuration override it
+    would change the behaviour of a published one. And an integration needs
+    to be able to ask for review of one batch without an administrator
+    editing configuration.
+
+    **The cost, stated rather than discovered:** a key holder can send
+    `{"percentage": 0}`, or name a queue of their own, and escape the
+    organisation's configured review. An organisation that wants its
+    configuration binding rather than default needs a lock flag here -- one
+    boolean, covering the queue name as well as the rules, deliberately not
+    guessed at now.
+    """
+
+    #: Where an approved result is sent. The review app's own
+    #: `SyncWithDestination` also offers `DB`, which means "the workflow's
+    #: destination connector" -- and the reserved workflow has no endpoints, so
+    #: there is nothing for it to name. Stored as a field rather than assumed,
+    #: because the moment a second destination exists (a webhook to the job's
+    #: own `webhook_url` is the obvious one) this becomes data rather than a
+    #: redesign.
+    SYNC_WITH_QUEUE = "Queue"
+    SYNC_WITH_CHOICES = [(SYNC_WITH_QUEUE, "Queue")]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    # NULL means "every key in this organisation that has no row of its own".
+    key = models.ForeignKey(
+        AgentKVKey,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="hitl_config",
+    )
+    # The queue a job from this key is pushed to when the request names none.
+    # Empty means the request must name one, which is the behaviour that
+    # shipped: naming a queue is the opt-in.
+    hitl_queue_name = models.CharField(max_length=50, blank=True, default="")
+    # The SAME document the submit request accepts, validated by the same
+    # `hitl_rules` validator. One schema and one evaluator whichever side it
+    # arrives from: a new metric or operator is added in one place, and a rule
+    # built on this screen can be pasted into a request unchanged.
+    hitl_rules = models.JSONField(null=True, blank=True)
+    sync_with = models.CharField(
+        max_length=50, choices=SYNC_WITH_CHOICES, default=SYNC_WITH_QUEUE
+    )
+    # NULL inherits the review app's own default rather than restating it here.
+    # Duplicating `2160` in this repo would let the two drift with nothing
+    # failing: the push would simply start stamping a different expiry.
+    ttl_hours = models.PositiveIntegerField(null=True, blank=True)
+    created_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, related_name="+"
+    )
+    modified_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, related_name="+"
+    )
+
+    class Meta:
+        db_table = "agent_kv_hitl_config"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organization", "key"],
+                name="unique_agent_kv_hitl_config_per_key",
+            ),
+            # Postgres treats NULLs as DISTINCT in a unique index, so the
+            # constraint above permits any number of rows with `key IS NULL` --
+            # it would not stop a second organisation default being created,
+            # and the resolver would then pick one of them arbitrarily. A
+            # partial index on the NULL case is what actually enforces "one
+            # default per organisation".
+            models.UniqueConstraint(
+                fields=["organization"],
+                condition=models.Q(key__isnull=True),
+                name="unique_agent_kv_hitl_config_org_default",
+            ),
+        ]
+
+    def __str__(self):
+        scope = self.key.name if self.key else "organization default"
+        return f"Agent-KV HITL config ({scope})"
