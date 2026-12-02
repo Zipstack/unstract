@@ -441,11 +441,13 @@ class CrossOrgIsolationTest(TestCase):
             {"tool_id": str(self.b.tool.tool_id), "prompt_keys": self.b.prompt.prompt_key},
         )
 
-        assert response.status_code == 200, response.data
-        assert response.data == {}
+        # Org B's tool is not in org A's for_user set, so it 404s like any
+        # project the caller cannot open.
+        assert response.status_code == 404, response.data
 
     def test_latest_outputs_by_keys_still_returns_own_output(self):
         """Without this, a query scoped to nothing would pass above."""
+        self._grant_owner(self.a.tool)
         response = self._output_view(
             "latest_outputs_by_keys",
             {"tool_id": str(self.a.tool.tool_id), "prompt_keys": self.a.prompt.prompt_key},
@@ -463,8 +465,7 @@ class CrossOrgIsolationTest(TestCase):
             },
         )
 
-        assert response.status_code == 200, response.data
-        assert response.data == {}
+        assert response.status_code == 404, response.data
 
     # --- the dead, state-changing-over-GET route is gone -------------------
 

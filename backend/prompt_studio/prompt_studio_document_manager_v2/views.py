@@ -1,8 +1,10 @@
 from django.db.models import QuerySet
-from rest_framework import viewsets
+from rest_framework import serializers, viewsets
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.versioning import URLPathVersioning
 from utils.filtering import FilterHelper
 
+from prompt_studio.prompt_studio_core_v2.models import CustomTool
 from prompt_studio.prompt_studio_document_manager_v2.serializers import (
     PromptStudioDocumentManagerSerializer,
 )
@@ -24,6 +26,28 @@ class PromptStudioDocumentManagerView(viewsets.ModelViewSet):
         )
         queryset = None
         if filter_args:
-            queryset = DocumentManager.objects.filter(**filter_args)
+            queryset = DocumentManager.objects.filter(
+                tool__in=CustomTool.objects.for_user(self.request.user),
+                **filter_args,
+            )
 
         return queryset
+
+    def _check_tool_access(self, serializer: serializers.Serializer) -> None:
+        # The tool comes from the payload, which no queryset scope covers.
+        tool = serializer.validated_data.get("tool")
+        if (
+            tool
+            and not CustomTool.objects.for_user(self.request.user)
+            .filter(pk=tool.pk)
+            .exists()
+        ):
+            raise PermissionDenied
+
+    def perform_create(self, serializer: serializers.Serializer) -> None:
+        self._check_tool_access(serializer)
+        super().perform_create(serializer)
+
+    def perform_update(self, serializer: serializers.Serializer) -> None:
+        self._check_tool_access(serializer)
+        super().perform_update(serializer)
