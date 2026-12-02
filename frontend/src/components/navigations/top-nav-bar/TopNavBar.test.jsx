@@ -254,3 +254,20 @@ describe("TopNavBar current org", () => {
     expect(axios).not.toHaveBeenCalled();
   });
 });
+
+describe("TopNavBar layout", () => {
+  it("sizes the right-hand group to its content on one row", () => {
+    renderTopNavBar();
+    const col = screen
+      .getByTestId("top-navbar-avatar-menu")
+      .closest(".ant-col");
+    expect(col.style.width).toBe("");
+    expect(col.closest(".topNav")).not.toHaveClass("flex-wrap");
+
+    // A fixed-span centre column would push the right group off the row.
+    const centre = document.querySelector(".top-nav-alert-col");
+    expect(centre.style.flex).toMatch(/^1 1 0(px)?$/);
+    expect(centre.style.width).toBe("");
+    expect(centre.className).not.toMatch(/ant-col-\d/);
+  });
+});

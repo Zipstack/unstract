@@ -30,6 +30,7 @@ from utils.hubspot_notify import notify_hubspot_event
 from utils.pagination import CustomPagination
 from workflow_manager.workflow_v2.dto import ExecutionResponse
 from workflow_manager.workflow_v2.enums import ExecutionStatus
+from workflow_manager.workflow_v2.exceptions import ExecutionDoesNotExistError
 from workflow_manager.workflow_v2.list_aggregate_serializers import (
     LIST_FILTER_ACTIONS,
     list_filters_from,
@@ -230,7 +231,19 @@ class DeploymentExecution(views.APIView):
             ApiExecution.INCLUDE_EXTRACTED_TEXT
         )
 
-        # Fetch execution status
+        # The API key authorizes one deployment, not an execution id, and the
+        # status fetch below acknowledges a completed result and drops it from
+        # cache. So scope the id to this deployment first; a foreign id must be
+        # indistinguishable from a missing one. Filter on pipeline_id (the
+        # deployment that started the run), not workflow_id: two deployments
+        # can share a workflow.
+        if not WorkflowExecution.objects.filter(
+            id=execution_id, pipeline_id=deployment_execution_dto.api.id
+        ).exists():
+            raise ExecutionDoesNotExistError(
+                f"Execution with ID '{execution_id}' does not exist."
+            )
+
         response: ExecutionResponse = DeploymentHelper.get_execution_status(execution_id)
 
         # Handle result already acknowledged
