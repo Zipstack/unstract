@@ -26,7 +26,6 @@ class TestWhatIsAccepted:
 
     @pytest.mark.parametrize("pct", [0, 10, 100])
     def test_percentage_is_refused(self, pct):
-        """Agent-KV review has no sampling: a job is pushed when its rules match."""
         with pytest.raises(RuleError, match="unknown hitl_rules fields"):
             validate_rules({"percentage": pct})
 
