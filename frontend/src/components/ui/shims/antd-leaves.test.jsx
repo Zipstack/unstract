@@ -115,6 +115,14 @@ describe("antd-compatible leaf shims (P1-06)", () => {
     expect(container.firstChild).toHaveClass("[&>svg]:size-3");
   });
 
+  // antd's Tag is `white-space: nowrap`; a long label must stay one chip.
+  it("keeps Tag text on one line", () => {
+    const { container } = render(
+      <Tag color="error">Left in trial: 9 days</Tag>,
+    );
+    expect(container.firstChild).toHaveClass("whitespace-nowrap");
+  });
+
   it("renders Alert message and description", () => {
     render(<Alert message="Heads up" description="More detail" />);
     expect(screen.getByText("Heads up")).toBeInTheDocument();

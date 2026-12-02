@@ -401,7 +401,13 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
   }, []);
 
   return (
-    <Row align="middle" className="topNav">
+    /*
+     * The right-hand group (trial badge, org name, avatar) is wider than a
+     * fixed 4/24 column, so it overflowed leftwards across the onboarding
+     * banner. It takes its content width instead, and the centre column
+     * absorbs the difference; `wrap={false}` keeps all three on one row.
+     */
+    <Row align="middle" className="topNav" wrap={false}>
       <Col span={6} className="platform-switch-container">
         {/* The cloud product switcher carries its own product mark. */}
         {PlatformDropdown ? (
@@ -428,9 +434,9 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
       </Col>
 
       {isSimpleLayout ? (
-        <Col span={14} />
+        <Col flex="1 1 0" />
       ) : (
-        <Col span={14} className="top-nav-alert-col">
+        <Col flex="1 1 0" className="top-nav-alert-col">
           {isUnstract && showOnboardBanner && (
             <Alert
               type="error"
@@ -450,7 +456,7 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
         </Col>
       )}
 
-      <Col span={4}>
+      <Col flex="none">
         <Row justify="end" align="middle">
           <Space size={6}>
             {topNavBarOptions}
