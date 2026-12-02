@@ -110,7 +110,7 @@ const SIZE_CLASS = {
 
 export type DialogSize = keyof typeof SIZE_CLASS;
 
-// Keeps the panel 16px inside the viewport; clicks on it fall through to the scrim.
+// Keeps the panel 16px inside the viewport and takes no presses, so one beside the panel is outside it.
 const FRAME =
   "ui:pointer-events-none ui:fixed ui:inset-0 ui:z-50 ui:flex ui:items-center ui:justify-center ui:p-4";
 

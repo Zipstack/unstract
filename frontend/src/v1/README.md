@@ -185,7 +185,7 @@ is convention.
 
 - Every dialog uses the shell in `components/ui/dialog/` (`Dialog`,
   `DialogContent`, `DialogHeader`, `DialogBody`, `DialogFooter`,
-  `DialogCancel`); its README lists every prop. Do not build another modal.
+  `DialogCancel`); its README has the rules. Do not build another modal.
 - Ask with `await confirm({ ... })` from `@v1/components/ui/dialog`, never
   `window.confirm`. It resolves true or false; `ConfirmHost`, beside each
   page, shows one at a time. A destructive confirm states the consequence;

@@ -361,6 +361,20 @@ it.each([
   expect(trigger).toHaveFocus();
 });
 
+it("stays open, with its error, when the save its guard awaits fails", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const save = vi.fn(() =>
+    LATER().then(() => Promise.reject(new Error("500"))),
+  );
+  const { user } = await openSample(<MutationForm save={save} />);
+  await user.keyboard("{Escape}");
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "This could not be closed. Try again.",
+  );
+  await act(LATER);
+  expect(screen.getByRole("dialog")).not.toHaveAttribute("aria-busy");
+});
+
 function RefusingForm() {
   const [saving, setSaving] = useState(false);
   const beforeClose = async () => {

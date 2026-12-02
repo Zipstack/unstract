@@ -4,7 +4,7 @@ import { cn } from "@v1/lib/cn";
 import { STATUS_ICONS } from "@v1/lib/icons";
 import type { LucideIcon } from "lucide-react";
 import { Dialog as RadixDialog } from "radix-ui";
-import { type JSX, type ReactNode, useState } from "react";
+import { type JSX, type ReactNode, Suspense, useState } from "react";
 import type {
   BlockedConfirm,
   ConfirmOptions,
@@ -52,24 +52,29 @@ function ConfirmText({ options }: { options: ConfirmOptions }) {
   return (
     <RadixDialog.Description asChild>
       <div className="ui:flex ui:flex-col ui:gap-3">
-        <div>{blocked ? options.reason : options.description}</div>
-        {consequence ? (
-          <div className="ui:flex ui:items-start ui:gap-2 ui:rounded-md ui:border ui:border-destructive/25 ui:bg-destructive/10 ui:px-3 ui:py-2 ui:text-body-small ui:text-destructive">
-            <ConsequenceIcon aria-hidden className="ui:mt-0.5 ui:size-4" />
-            <div>{consequence}</div>
-          </div>
-        ) : null}
+        {/* Without a boundary, text that suspends hides the page, and the host with it. */}
+        <Suspense fallback={null}>
+          <div>{blocked ? options.reason : options.description}</div>
+          {consequence ? (
+            <div className="ui:flex ui:items-start ui:gap-2 ui:rounded-md ui:border ui:border-destructive/25 ui:bg-destructive/10 ui:px-3 ui:py-2 ui:text-body-small ui:text-destructive">
+              <ConsequenceIcon aria-hidden className="ui:mt-0.5 ui:size-4" />
+              <div>{consequence}</div>
+            </div>
+          ) : null}
+        </Suspense>
       </div>
     </RadixDialog.Description>
   );
 }
 
-// The panel under the text, e.g. the items a delete affects.
+// The panel under the text, e.g. the items a delete affects; it may load after the text.
 function Details({ children }: { children?: ReactNode }) {
   return children ? (
-    <div className="ui:rounded-lg ui:bg-muted ui:px-4 ui:py-3 ui:text-body-small">
-      {children}
-    </div>
+    <Suspense fallback={null}>
+      <div className="ui:rounded-lg ui:bg-muted ui:px-4 ui:py-3 ui:text-body-small">
+        {children}
+      </div>
+    </Suspense>
   ) : null;
 }
 
@@ -200,12 +205,12 @@ export type ConfirmDialogProps = Partial<Pick<Answer, "busy">> &
     error?: ConfirmError;
   }>;
 
-// A dialog's name is announced when it opens, so a request that takes the place of the first needs a live region.
+// A dialog's name is announced when it opens, so a request that takes its place needs a live region; a new node announces a repeated title.
 function SwapNotice({ title, id }: { title?: string; id?: number }) {
   const [openedOn] = useState(id);
   return (
     <p aria-live="assertive" className="ui:sr-only">
-      {id === openedOn ? null : title}
+      {id === openedOn ? null : <span key={id}>{title}</span>}
     </p>
   );
 }

@@ -5,7 +5,9 @@ import { setNotifier } from "@v1/lib/notify";
 import { renderV1 } from "@v1/test";
 import {
   Fragment,
+  lazy,
   type ReactNode,
+  Suspense,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -593,6 +595,61 @@ describe("ConfirmHost", () => {
     // The same region, so the change of its text is announced.
     expect(live).toHaveTextContent(SECOND.title);
     expect(live).toBeInTheDocument();
+  });
+
+  it("announces a queued request again when its title repeats the last one's", async () => {
+    const { user, opener } = setup(STANDARD, SECOND, SECOND);
+    const dialog = await ask(user, opener, STANDARD.title);
+    const live = dialog.querySelector("[aria-live=assertive]");
+    await user.click(button("Regenerate key"));
+    await shown(SECOND.title);
+    const announced = live?.firstChild;
+    await user.click(button("Regenerate key"));
+    await shown(SECOND.title);
+    expect(live).toHaveTextContent(SECOND.title);
+    // A live region speaks a new node, not one left as it was.
+    expect(live?.firstChild).not.toBe(announced);
+  });
+
+  it.each([
+    ["details", (text: ReactNode) => ({ ...DESTRUCTIVE, details: text })],
+    [
+      "description",
+      (text: ReactNode) => ({ ...DESTRUCTIVE, description: text }),
+    ],
+    [
+      "consequence",
+      (text: ReactNode) => ({ ...DESTRUCTIVE, consequence: text }),
+    ],
+  ] as [
+    string,
+    (text: ReactNode) => ConfirmOptions,
+  ][])("shows at once, and stays, while its %s loads", async (_part, withText) => {
+    let load: (module: { default: () => ReactNode }) => void = () => undefined;
+    const Late = lazy(
+      () =>
+        new Promise<{ default: () => ReactNode }>((resolve) => {
+          load = resolve;
+        }),
+    );
+    const answers: boolean[] = [];
+    const onAsk = () =>
+      void confirm(withText(<Late />)).then((ok) => answers.push(ok));
+    // As in V1App, where the page's boundary holds the host too.
+    const { user } = renderV1(
+      <Suspense fallback={null}>
+        <Button onClick={onAsk}>Ask</Button>
+        <ConfirmHost />
+      </Suspense>,
+    );
+    const dialog = await ask(user, button("Ask"), DESTRUCTIVE.title);
+    expect(button("Cancel")).toHaveFocus();
+    await act(async () => load({ default: () => <b>Loaded text</b> }));
+    expect(within(dialog).getByText("Loaded text")).toBeVisible();
+    expect(button("Cancel")).toHaveFocus();
+    expect(answers).toEqual([]);
+    await user.click(button("Delete deployment"));
+    await waitFor(() => expect(answers).toEqual([true]));
   });
 
   it("returns focus to the opener after a confirm asked right after another", async () => {

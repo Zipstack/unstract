@@ -20,9 +20,11 @@ and focus return come from `@v1/components/ui/overlay` (P1-T08, UN-4315).
 - `beforeClose`: asked when Escape, an outside click, Close or Cancel would
   close the dialog; false keeps it open, and so does a throw, which is logged
   and shows under the header. A parent that sets `open={false}` is not asked.
-  A yes waits while the dialog is busy (a guard may save, with `busy` from its
-  mutation), and is dropped if the dialog has closed since. For unsaved
-  changes: `beforeClose={() => !dirty || confirm({ ... })}`.
+  A yes waits while the dialog is busy, and is dropped if the dialog has closed
+  since. A guard that saves awaits it (`await save.mutateAsync(values)`, with
+  `busy` from the mutation) and returns true only after: a yes that does not
+  wait closes the dialog even when the save fails. For unsaved changes:
+  `beforeClose={() => !dirty || confirm({ ... })}`.
 - Focus is trapped. It starts on the control marked `data-autofocus`, else the
   body's first control, else Close, skipping any that is hidden or disabled. On
   close it returns to the opener, or to its menu's trigger when a menu item
@@ -58,6 +60,8 @@ and focus return come from `@v1/components/ui/overlay` (P1-T08, UN-4315).
     Always resolves false.
 - Optional: `details` (a panel under the text), `icon` (the header chip;
   destructive defaults to the warning glyph), `confirmIcon`, `cancelLabel`.
+- The text and `details` may suspend: the dialog shows at once, and each fills
+  in when it loads.
 - `action`: the dialog stays open and busy until it settles; true then means
   it already ran, so do not run it again. A throw keeps the dialog open, is
   logged and shows under the header as an `InlineAlert`, worded by
