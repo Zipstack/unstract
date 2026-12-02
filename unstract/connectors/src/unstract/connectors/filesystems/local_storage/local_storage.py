@@ -3,19 +3,85 @@ import os
 from datetime import UTC, datetime
 from typing import Any
 
+from fsspec.implementations.dirfs import DirFileSystem
 from fsspec.implementations.local import LocalFileSystem
 
-from unstract.connectors.exceptions import ConnectorError
+from unstract.connectors.exceptions import ConnectorError, PathOutsideRootError
 from unstract.connectors.filesystems.unstract_file_system import UnstractFileSystem
 
 logger = logging.getLogger(__name__)
 
 
+def _is_within(root: str, path: str) -> bool:
+    return os.path.commonpath([root, path]) == root
+
+
+class RootedLocalFileSystem(DirFileSystem):
+    """A `LocalFileSystem` that cannot address anything outside `root`.
+
+    Relative paths resolve under the root, as with any `DirFileSystem`. An
+    absolute path is accepted only when it already lies under the root, so
+    callers that build full paths from the configured root keep working.
+    After joining, the real path (symlinks resolved) must still be under the
+    real root; anything else raises `PathOutsideRootError`.
+
+    The check resolves the path when it is joined, not when the file is
+    opened, so a symlink swapped in between is not caught. Doing that needs
+    write access inside the root on the backend host, which is outside what
+    this guards against: a caller-supplied path.
+
+    A listing still shows a symlink that points out of the root, with its
+    target's size and mtime. Reading, writing or deleting through it is
+    refused; hiding it would mean filtering every listing call for a
+    connector that is not registered today.
+    """
+
+    # fsspec caches instances by constructor arguments, but the root is
+    # resolved against the cwd and current symlinks: resolve it every time.
+    cachable = False
+
+    def __init__(self, root: str) -> None:
+        if not root:
+            raise ConnectorError("A root path is required for local storage.")
+        self.root = os.path.normpath(os.path.abspath(os.path.expanduser(root)))
+        self._real_root = os.path.realpath(self.root)
+        if self._real_root == os.sep:
+            raise ConnectorError("Local storage cannot be rooted at the filesystem root.")
+        super().__init__(path=self._real_root, fs=LocalFileSystem())
+
+    def _join(self, path):  # type: ignore[no-untyped-def]
+        if isinstance(path, os.PathLike):
+            path = os.fspath(path)
+        if not isinstance(path, str):
+            return super()._join(path)
+        if os.path.isabs(path):
+            path = self._relative_to_root(path)
+        try:
+            joined = super()._join(path)
+        except ValueError as error:  # fsspec's own `..` escape check
+            raise PathOutsideRootError(str(error)) from error
+        if not _is_within(self._real_root, os.path.realpath(joined)):
+            raise PathOutsideRootError(
+                f"Path {path!r} is outside the local storage root."
+            )
+        return joined
+
+    def _relative_to_root(self, path: str) -> str:
+        normalized = os.path.normpath(path)
+        for root in (self._real_root, self.root):
+            if _is_within(root, normalized):
+                relative = os.path.relpath(normalized, root)
+                return "" if relative == "." else relative
+        raise PathOutsideRootError(f"Path {path!r} is outside the local storage root.")
+
+
 class LocalStorageFS(UnstractFileSystem):
     def __init__(self, settings: dict | None = None):  # type:ignore
         super().__init__("LocalStorage")
-        self.path = settings["path"]  # type:ignore
-        self.local = LocalFileSystem()
+        self.local = RootedLocalFileSystem(settings["path"])  # type:ignore
+        # Absolute, so File Management's root default and confinement check
+        # compare like with like even when the setting was relative.
+        self.path = self.local.root
 
     @staticmethod
     def get_id() -> str:
@@ -130,7 +196,7 @@ class LocalStorageFS(UnstractFileSystem):
         """To test credentials for LocalStorage."""
         is_dir = False
         try:
-            is_dir = bool(self.get_fsspec_fs().isdir("/"))
+            is_dir = bool(self.get_fsspec_fs().isdir(""))
         except Exception as e:
             raise ConnectorError(
                 f"Error while connecting to local storage: {str(e)}"

@@ -65,3 +65,7 @@ class FileHashNotFound(ConnectorError):
     Args:
         ConnectorError (Class): Inherits class ConnectorError
     """
+
+
+class PathOutsideRootError(PermissionError):
+    """A filesystem path resolves outside the connector's configured root."""

@@ -9,8 +9,10 @@ DRF's request factory, so a gate that exists only in the queryset — and
 never reaches the route — is still caught.
 """
 
+import os
+import tempfile
 import unittest
-from unittest.mock import mock_open, patch
+from unittest.mock import MagicMock, mock_open, patch
 
 from connector_v2.models import ConnectorInstance
 from django.test import TestCase
@@ -20,8 +22,10 @@ from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.test import APIRequestFactory, force_authenticate
 
+from file_management.exceptions import InvalidFilePath, InvalidFileType
 from file_management.file_management_helper import FileManagerHelper
 from file_management.views import FileManagementViewSet
+from unstract.connectors.filesystems.local_storage.local_storage import LocalStorageFS
 from unstract.connectors.filesystems.minio.minio import MinioFS
 
 
@@ -99,3 +103,119 @@ class BucketScopedRootPathTest(unittest.TestCase):
         self.assertNotIn("team-a-data/team-a-data", called_path)
         self.assertTrue(called_path.startswith("team-a-data/"))
         self.assertTrue(called_path.endswith("report.pdf"))
+
+
+class PathConfinementTest(unittest.TestCase):
+    """UN-4715 / GHSA-hrwg-2h6w-m3rw: no File Management operation can
+    address a path outside the connector's root.
+
+    LocalStorage is not registered today, so the routes cannot reach it;
+    these call the helpers with a hypothetically activated connector over a
+    real temporary directory — the reporter's absolute and `../` requests.
+    """
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = os.path.realpath(tmp.name)
+        self.root = os.path.join(base, "root")
+        self.outside = os.path.join(base, "outside")
+        os.makedirs(self.root)
+        os.makedirs(self.outside)
+        with open(os.path.join(self.root, "inside.txt"), "w") as f:
+            f.write("inside")
+        with open(os.path.join(self.outside, "secret.txt"), "w") as f:
+            f.write("secret")
+        self.local = LocalStorageFS({"path": self.root})
+
+    def test_download_outside_root_is_refused(self) -> None:
+        for path in (
+            "/etc/passwd",
+            os.path.join(self.outside, "secret.txt"),
+            os.path.join(self.root, "..", "outside", "secret.txt"),
+            "../outside/secret.txt",
+        ):
+            with self.subTest(path=path), self.assertRaises(InvalidFilePath):
+                FileManagerHelper.download_file(self.local, path)
+
+    def test_download_inside_root_still_works(self) -> None:
+        response = FileManagerHelper.download_file(
+            self.local, os.path.join(self.root, "inside.txt")
+        )
+        self.assertEqual(b"".join(response.streaming_content), b"inside")
+
+    def test_list_outside_root_is_refused(self) -> None:
+        for path in ("/etc", self.outside, f"{self.root}/../outside"):
+            with self.subTest(path=path), self.assertRaises(InvalidFilePath):
+                FileManagerHelper.list_files(self.local, path)
+
+    def test_list_root_still_works(self) -> None:
+        names = [f.name for f in FileManagerHelper.list_files(self.local, "/")]
+        self.assertEqual(names, ["inside.txt"])
+
+    def test_upload_outside_root_is_refused(self) -> None:
+        for path, name in ((self.outside, "planted.txt"), ("", "../planted.txt")):
+            with self.subTest(path=path, name=name), self.assertRaises(InvalidFilePath):
+                FileManagerHelper.upload_file(self.local, path, b"x", name)
+        self.assertFalse(os.path.exists(os.path.join(self.outside, "planted.txt")))
+
+    def test_fetch_contents_outside_root_is_refused(self) -> None:
+        with self.assertRaises(InvalidFilePath):
+            FileManagerHelper.fetch_file_contents(
+                self.local, os.path.join(self.outside, "secret.txt"), []
+            )
+
+    def test_dot_dot_is_refused_for_any_connector(self) -> None:
+        # A bucket-scoped connector has no connector root to compare with,
+        # but a `..` segment is still refused before reaching its filesystem.
+        minio_fs = MinioFS({"bucket": "team-a-data", "key": "k", "secret": "s"})
+        with (
+            patch.object(minio_fs.s3, "info") as mock_info,
+            self.assertRaises(InvalidFilePath),
+        ):
+            FileManagerHelper.download_file(minio_fs, "a/../../other-bucket/x")
+        mock_info.assert_not_called()
+
+    def test_symlink_out_of_root_is_a_400(self) -> None:
+        # Relative and `..`-free, so only the connector's own realpath check
+        # can see the escape; it must still surface as the same 400.
+        os.symlink(self.outside, os.path.join(self.root, "link"))
+        with self.assertRaises(InvalidFilePath):
+            FileManagerHelper.download_file(self.local, "link/secret.txt")
+        with self.assertRaises(InvalidFilePath):
+            FileManagerHelper.list_files(self.local, "link")
+
+    def test_relative_connector_root_is_not_compared(self) -> None:
+        # Google Drive's root is the literal "root": comparing an absolute
+        # path with it raised ValueError (a 500) instead of reaching the fs.
+        file_system = MagicMock(path="root")
+        file_system.get_fsspec_fs.return_value.info.return_value = {
+            "name": "/My Drive",
+            "type": "directory",
+        }
+        with self.assertRaises(InvalidFileType):
+            FileManagerHelper.download_file(file_system, "/My Drive")
+
+    def test_delete_related_with_dot_dot_is_refused(self) -> None:
+        # MinIO: no connector-side `..` check, so only the helper can stop it.
+        minio_fs = MinioFS({"bucket": "team-a-data", "key": "k", "secret": "s"})
+        with (
+            patch.object(minio_fs.s3, "glob") as mock_glob,
+            self.assertRaises(InvalidFilePath),
+        ):
+            FileManagerHelper.delete_related_files(
+                minio_fs, "/", "../other/report.pdf", ["extract"]
+            )
+        mock_glob.assert_not_called()
+
+    def test_delete_of_a_symlink_out_of_root_is_a_400(self) -> None:
+        os.makedirs(os.path.join(self.root, "extract"))
+        os.symlink(
+            os.path.join(self.outside, "secret.txt"),
+            os.path.join(self.root, "extract", "report.txt"),
+        )
+        with self.assertRaises(InvalidFilePath):
+            FileManagerHelper.delete_related_files(
+                self.local, "/", "report.pdf", ["extract"]
+            )
+        self.assertTrue(os.path.exists(os.path.join(self.outside, "secret.txt")))
