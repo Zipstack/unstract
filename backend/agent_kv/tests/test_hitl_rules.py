@@ -24,12 +24,11 @@ class TestWhatIsAccepted:
     def test_a_condition_on_one_named_key(self):
         assert validate_rules(_conds(key="invoice_total"))
 
-    def test_percentage_alone(self):
-        assert validate_rules({"percentage": 10})
-
-    def test_the_boundaries_of_percentage(self):
-        assert validate_rules({"percentage": 0})
-        assert validate_rules({"percentage": 100})
+    @pytest.mark.parametrize("pct", [0, 10, 100])
+    def test_percentage_is_refused(self, pct):
+        """Agent-KV review has no sampling: a job is pushed when its rules match."""
+        with pytest.raises(RuleError, match="unknown hitl_rules fields"):
+            validate_rules({"percentage": pct})
 
     def test_a_raw_query_builder_tree(self):
         """The escape hatch: shape only, because the tree is the engine's."""
@@ -68,8 +67,7 @@ class TestWhatIsRefused:
     def test_a_rules_object_whose_only_field_is_EMPTY_says_nothing_either(self, empty):
         """`{}` is not `None`, so an identity test let `rule_json: {}` through.
 
-        The three branches have to agree on falsiness, except `percentage`,
-        where `0` is documented as exact and must stay an identity test.
+        Both branches have to agree on falsiness.
         """
         with pytest.raises(RuleError, match="must carry a non-empty"):
             validate_rules(empty)
@@ -77,8 +75,8 @@ class TestWhatIsRefused:
     @pytest.mark.parametrize(
         "doc",
         [
-            {"match": ["any"], "percentage": 10},
-            {"match": {"mode": "any"}, "percentage": 10},
+            {"match": ["any"], "conditions": [{"metric": "found", "op": "eq", "value": True}]},
+            {"match": {"mode": "any"}, "conditions": [{"metric": "found", "op": "eq", "value": True}]},
             {"conditions": [{"metric": ["confidence"], "op": "lt", "value": 80}]},
             {"conditions": [{"metric": "confidence", "op": ["lt"], "value": 80}]},
             {"conditions": [{"metric": {}, "op": "lt", "value": 80}]},
@@ -107,10 +105,6 @@ class TestWhatIsRefused:
         with pytest.raises(RuleError, match="rule_json must be an object"):
             validate_rules({"rule_json": bad})
 
-    def test_percentage_zero_is_still_a_complete_rule_set(self):
-        """The one branch that must NOT test falsiness."""
-        assert validate_rules({"percentage": 0})
-
     def test_an_unknown_metric_names_itself(self):
         with pytest.raises(RuleError, match="snr"):
             validate_rules(_conds(metric="snr"))
@@ -121,21 +115,11 @@ class TestWhatIsRefused:
 
     def test_an_unknown_top_level_field(self):
         with pytest.raises(RuleError, match="unknown hitl_rules fields"):
-            validate_rules({"percentage": 5, "mode": "fast"})
+            validate_rules({**_conds(), "mode": "fast"})
 
     def test_an_unknown_condition_field(self):
         with pytest.raises(RuleError, match="unknown fields"):
             validate_rules(_conds(**{"threshold": 1}))
-
-    @pytest.mark.parametrize("bad", [101, -1])
-    def test_percentage_outside_the_range(self, bad):
-        with pytest.raises(RuleError, match="between 0 and 100"):
-            validate_rules({"percentage": bad})
-
-    def test_a_boolean_percentage(self):
-        """`bool` is an `int` in Python, so `True` would read as 1%."""
-        with pytest.raises(RuleError, match="whole number"):
-            validate_rules({"percentage": True})
 
     def test_a_boolean_confidence(self):
         """Same trap one level down: `found: true` must not pass as 1."""
@@ -152,7 +136,7 @@ class TestWhatIsRefused:
 
     def test_a_bad_match_mode(self):
         with pytest.raises(RuleError, match="match must be"):
-            validate_rules({"match": "some", "percentage": 5})
+            validate_rules({**_conds(), "match": "some"})
 
     def test_conditions_that_are_not_a_list(self):
         with pytest.raises(RuleError, match="must be a list"):
@@ -242,7 +226,7 @@ class TestTheAcceptedVocabularyIsPinnedToLITERALS:
 
     @pytest.mark.parametrize("mode", ["any", "all"])
     def test_both_documented_match_modes_are_accepted(self, mode):
-        assert validate_rules({"match": mode, "percentage": 10})
+        assert validate_rules({**_conds(), "match": mode})
 
     def test_a_condition_with_no_key_defaults_to_the_wildcard(self):
         """`docs` calls the keyless form the common case, and two fixtures use it."""

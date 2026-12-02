@@ -505,8 +505,8 @@ class AgentKVHitlConfig(DefaultOrganizationMixin, BaseModel):
     editing configuration.
 
     **The cost, stated rather than discovered:** a key holder can send
-    `{"percentage": 0}`, or name a queue of their own, and escape the
-    organisation's configured review. An organisation that wants its
+    a `rule_json` that never matches, or name a queue of their own, and
+    escape the organisation's configured review. An organisation that wants its
     configuration binding rather than default needs a lock flag here -- one
     boolean, covering the queue name as well as the rules, deliberately not
     guessed at now.
