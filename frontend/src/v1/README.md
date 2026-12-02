@@ -102,6 +102,15 @@ is convention.
   its README has the props, colour ramp, marker rule and text alternative.
   Colours come from `--chart-1`…`--chart-5` and the semantic tokens only.
 
+## Tables
+
+- Every list is a `DataTable` from `components/ui/data-table/`; its README has
+  the column and prop contract. Do not build another table, sort header,
+  selection bar or row menu.
+- Columns carry a `priority` (1 to 4); the table drops them at the dev spec's
+  breakpoints (1024, 1280, 1440). Pages set priorities, never their own
+  breakpoints.
+
 ## Code and data
 
 - Code, JSON, diffs, Markdown, copy controls and code editors come from
@@ -113,6 +122,24 @@ is convention.
   `code-*` and `diff-*` tokens.
 - `CodeEditor` uses Monaco from its default CDN, as v0 does. Never call
   `loader.config()` in v1: the loader is shared with v0.
+
+## Selection inputs
+
+- Dropdowns, searchable pickers, chip inputs and segmented switches come
+  from `@v1/components/ui/select` (`Select`, `Combobox`, `MultiSelect`,
+  `SegmentedControl`, `Chip`); its README lists every prop and the keyboard.
+  Do not build another dropdown, picker or chip input.
+- Pick by list size: `Select` for a short, known list (under about 50
+  options; it renders every one), `Combobox` for a long or server-loaded
+  list (`loadOptions`), `MultiSelect` for several values, and
+  `SegmentedControl` for 2 to 5 always-visible options.
+- `Select`, `Combobox` and `MultiSelect` take `SelectOption`, and
+  `SegmentedControl` takes `SegmentedOption`; the folder README lists their
+  fields. A provider or connector logo goes in a `SelectOption`'s `leading`
+  as `<ProviderLogo decorative … />` from `@v1/components/ui/BrandMark`.
+- Inside `Field` they take its label, description, invalid and disabled
+  state (a `SegmentedControl` is named by `aria-labelledby` on the Field's
+  label); outside it, name them with `aria-label` or `aria-labelledby`.
 
 ## Toggles
 
@@ -147,7 +174,7 @@ is convention.
 
 - Drawers, popovers, hover cards and tooltips come from
   `components/ui/overlay/` (`Drawer`, `Popover`, `HoverCard`, `Tooltip`),
-  imported from `@v1/components/ui/overlay`; its README lists every prop.
+  imported from `@v1/components/ui/overlay`; its README has the rules.
 - A drawer traps focus and returns it; a popover takes focus without
   trapping it; a hover card and a tooltip never take it. Escape closes each.
 - A tooltip holds text only; anything a user must reach goes in a popover.
@@ -191,8 +218,10 @@ is convention.
   `services/`; `services/README.md` has the contract. `V1App` mounts the one
   QueryClient (`app/query.ts`), which reports every failure.
 - Render a read with `QueryView` (`components/patterns/`): skeleton, inline
-  error with Retry, then the data. Forms map field errors with
-  `mapFieldErrors()` from `@v1/services/errors`.
+  error with Retry, then the data. A `useAppForm` form passes a failed save
+  to `applyServerErrors()` (`components/patterns/form`), which maps it with
+  `mapFieldErrors()` onto the fields on screen; other forms call
+  `mapFieldErrors()` from `@v1/services/errors` directly.
 - `lint:v1` rejects a string or template starting `/api/` or `/deployment/`,
   any import of axios or `@v1/services/http`, and any call to `fetch`,
   `XMLHttpRequest` or `EventSource`, outside `services/`,

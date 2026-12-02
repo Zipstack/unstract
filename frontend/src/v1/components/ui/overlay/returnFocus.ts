@@ -1,96 +1,160 @@
-import { useCallback, useLayoutEffect, useRef } from "react";
+import { type RefObject, useCallback, useLayoutEffect, useRef } from "react";
 
 // Focus return for overlays built on a Radix Dialog: back to whatever opened them.
 
-const LAYER = "[role=menu], [role=dialog], [role=alertdialog]";
+const LAYER = "[role=menu], [role=listbox], [role=dialog], [role=alertdialog]";
 
-// The page control (outside any menu or dialog) that last took focus; cleared when it loses focus to nothing.
-let pageFocus: HTMLElement | null = null;
+// The openers focus came from when it first entered each layer.
+const enteredFrom = new WeakMap<Element, HTMLElement[]>();
 
-function trackPageFocus(doc: Document): void {
-  doc.addEventListener("focusin", (event) => {
-    const { target } = event;
-    if (target instanceof HTMLElement && !target.closest(LAYER)) {
-      pageFocus = target;
+// The openers of the element that last had focus; they outlive its removal.
+let trail: HTMLElement[] = [];
+
+/** The control that opened a menu, listbox, popover or dialog, when markup names it. */
+function controllerOf(layer: HTMLElement): HTMLElement | null {
+  const doc = layer.ownerDocument;
+  const controls = [...doc.querySelectorAll<HTMLElement>("[aria-controls]")];
+  const control = controls.find(
+    (element) => element.getAttribute("aria-controls") === layer.id,
+  );
+  // A menu with an id of its own is still labelled by its trigger.
+  const label = layer.matches("[role=menu]")
+    ? layer.getAttribute("aria-labelledby")
+    : null;
+  return control ?? doc.getElementById(label ?? "");
+}
+
+/** `element`; each layer around it, its control first; then where focus entered those layers from. */
+function openersOf(element: HTMLElement): HTMLElement[] {
+  const chain = new Set([element]);
+  const entries: HTMLElement[] = [];
+  const layers = new Set<HTMLElement>();
+  let layer = element.closest<HTMLElement>(LAYER);
+  while (layer && !layers.has(layer)) {
+    layers.add(layer);
+    const control = controllerOf(layer);
+    if (control) {
+      chain.add(control);
     }
-  });
-  doc.addEventListener("focusout", (event) => {
-    if (event.target === pageFocus && event.relatedTarget === null) {
-      pageFocus = null;
-    }
-  });
+    chain.add(layer);
+    entries.push(...(enteredFrom.get(layer) ?? []));
+    layer = control?.closest<HTMLElement>(LAYER) ?? null;
+  }
+  return [...new Set([...chain, ...entries])];
+}
+
+/** `element`'s openers; the trail, from when focus landed, if it is still there: a closing menu has lost its wiring. */
+function trailFrom(element: EventTarget | null): HTMLElement[] {
+  return element instanceof HTMLElement && element !== trail[0]
+    ? openersOf(element)
+    : trail;
+}
+
+function trackFocus({ target, relatedTarget }: FocusEvent): void {
+  if (!(target instanceof HTMLElement)) {
+    return;
+  }
+  const layer = target.closest(LAYER);
+  if (layer && !enteredFrom.has(layer)) {
+    // Closed layers are dropped, so a chain of overlays keeps no removed nodes.
+    enteredFrom.set(
+      layer,
+      trailFrom(relatedTarget).filter((element) => element.isConnected),
+    );
+  }
+  trail = openersOf(target);
+}
+
+/** A press on the page, plain rows included: only panels that stay open still count. */
+function forgetControls({ target }: Event): void {
+  if (target instanceof Element && !target.closest(LAYER)) {
+    trail = trail.filter((element) => element.matches(LAYER));
+  }
 }
 
 if (typeof document !== "undefined") {
-  trackPageFocus(document);
+  document.addEventListener("focusin", trackFocus);
+  document.addEventListener("pointerdown", forgetControls, true);
 }
 
-/** The control that opened the menu or popover `element` sits in. */
-function controllerOf(element: HTMLElement): HTMLElement | null {
-  const layer = element.closest<HTMLElement>(LAYER);
-  if (!layer) {
-    return null;
-  }
-  const doc = element.ownerDocument;
-  // A Radix menu is labelled by its trigger; a popover's trigger controls it.
-  const labelledBy = layer.getAttribute("aria-labelledby");
-  if (layer.getAttribute("role") === "menu" && labelledBy) {
-    return doc.getElementById(labelledBy);
-  }
-  const controls = doc.querySelectorAll<HTMLElement>("[aria-controls]");
-  return (
-    [...controls].find((c) => c.getAttribute("aria-controls") === layer.id) ??
-    null
-  );
+/** The focused element, unless it is the page or one of the panels Radix focuses by itself. */
+function placedFocus(panels: readonly HTMLElement[]): HTMLElement | null {
+  const { activeElement: active, body } = document;
+  const placed = active instanceof HTMLElement && active !== body;
+  const parked = placed && active.matches(LAYER) && panels.includes(active);
+  return placed && !parked ? active : null;
 }
 
-/** The focused element, each control that opened the layer it sits in, then the last focused page control. */
-function openersOf(doc: Document): HTMLElement[] {
-  const chain: HTMLElement[] = [];
-  let current = doc.activeElement;
-  while (
-    current instanceof HTMLElement &&
-    current !== doc.body &&
-    !chain.includes(current)
-  ) {
-    chain.push(current);
-    current = controllerOf(current);
-  }
-  // A removed control must never replace a live opener.
-  if (pageFocus?.isConnected && !chain.includes(pageFocus)) {
-    chain.push(pageFocus);
-  }
-  return chain;
+/** A popover's `onCloseAutoFocus`: after `own`, focus the user or page has moved elsewhere stays there. */
+export function keepPlacedFocus(
+  own?: (event: Event) => void,
+): (event: Event) => void {
+  return (event) => {
+    own?.(event);
+    const { target } = event;
+    const around = target instanceof Element ? enteredFrom.get(target) : [];
+    if (placedFocus(around ?? [])) {
+      event.preventDefault();
+    }
+  };
 }
 
-/** Takes the controlled `open`; returns an `onCloseAutoFocus` that refocuses the first opener still on the page. */
-export function useReturnFocus(open: boolean): (event: Event) => void {
+/** Focuses `element` unless it is behind a modal; false when it does not take focus (gone, disabled). */
+function takesFocus(element: HTMLElement): boolean {
+  if (element.closest('[aria-hidden="true"]')) {
+    return false;
+  }
+  element.focus();
+  return document.activeElement === element;
+}
+
+/** What a close tries, first to last: the trigger that asked to open, then where focus was. */
+function openersNow(
+  opener: HTMLElement | null | undefined,
+  kept: readonly HTMLElement[],
+): HTMLElement[] {
+  const active = placedFocus(kept);
+  // Reopened before its close finished (chained confirms): the first openers still count.
+  const before = active ? [] : kept;
+  const now = trailFrom(active);
+  return [...new Set([...(opener ? [opener] : []), ...before, ...now])];
+}
+
+/** Focuses the first opener that takes focus, unless the page has placed focus. */
+function refocus(event: Event, openers: readonly HTMLElement[]): void {
+  if (placedFocus(openers) || openers.some(takesFocus)) {
+    event.preventDefault();
+  }
+}
+
+/** Takes the overlay's `open`, and the trigger when it asked to open; returns an `onCloseAutoFocus` that refocuses the first opener that takes focus. */
+export function useReturnFocus(
+  open: boolean,
+  opener?: RefObject<HTMLElement | null>,
+): (event: Event) => void {
   const openers = useRef<HTMLElement[]>([]);
   const isOpen = useRef(open);
   // A layout effect runs before a menu or popover that opened the overlay unmounts.
   useLayoutEffect(() => {
     isOpen.current = open;
-    const next = open ? openersOf(document) : [];
-    // Reopened with focus on the page (chained confirms): keep the first opener.
-    if (next.length > 0) {
-      openers.current = next;
+    if (open) {
+      openers.current = openersNow(opener?.current, openers.current);
+    } else if (opener) {
+      opener.current = null;
     }
     // Unmounted while open: the close that follows is real.
     return () => {
       isOpen.current = false;
     };
-  }, [open]);
+  }, [open, opener]);
   return useCallback((event: Event) => {
     // A late close from before a reopen: the reopened overlay keeps focus.
     if (isOpen.current) {
       event.preventDefault();
       return;
     }
-    const target = openers.current.find((element) => element.isConnected);
+    const stored = openers.current;
     openers.current = [];
-    if (target) {
-      event.preventDefault();
-      target.focus();
-    }
+    refocus(event, stored);
   }, []);
 }

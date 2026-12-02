@@ -2,6 +2,7 @@ import { cn } from "@v1/lib/cn";
 import { getPortalContainer } from "@v1/lib/portal";
 import { HoverCard as RadixHoverCard } from "radix-ui";
 import type { ComponentProps, JSX } from "react";
+import { KeyboardFocus } from "./KeyboardFocus";
 import { POPOVER_SURFACE } from "./Popover";
 
 // Preview on hover or focus; it never takes focus, so it holds nothing a user must reach.
@@ -27,8 +28,19 @@ export type HoverCardTriggerProps = ComponentProps<
 >;
 
 /** What it previews. Pass `asChild` with a focusable element, such as a v1 `Link`. */
-export function HoverCardTrigger(props: HoverCardTriggerProps): JSX.Element {
-  return <RadixHoverCard.Trigger data-slot="hover-card-trigger" {...props} />;
+export function HoverCardTrigger({
+  asChild = false,
+  onFocus,
+  children,
+  ...props
+}: HoverCardTriggerProps): JSX.Element {
+  return (
+    <RadixHoverCard.Trigger data-slot="hover-card-trigger" {...props} asChild>
+      <KeyboardFocus asChild={asChild} ownFocus={onFocus}>
+        {children}
+      </KeyboardFocus>
+    </RadixHoverCard.Trigger>
+  );
 }
 
 export type HoverCardContentProps = Omit<
@@ -36,7 +48,7 @@ export type HoverCardContentProps = Omit<
   "asChild" | "forceMount"
 >;
 
-/** The card, portalled into the v1 portal container; it stays on screen. */
+/** The card, portalled into the v1 portal container. */
 export function HoverCardContent({
   sideOffset = 4,
   collisionPadding = 8,
