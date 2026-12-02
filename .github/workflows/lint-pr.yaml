@@ -1,7 +1,8 @@
 name: Lint PR
 
 # Every PR into main or a release branch needs a recognised `[TYPE]` title prefix, whatever its labels.
-# A PR into main also needs one label: backport/X.Y (the oldest release line that needs it) or main-only.
+# A [FIX], [HOT-FIX] or [MISC] PR into main also needs one label: patch/X.Y (the oldest release line that needs it),
+# security-update or main-only.
 # Release branches too: the release changelog is built from their PR titles.
 # The backport class is only printed here; Backport recomputes it at pick time.
 on:
@@ -109,7 +110,9 @@ jobs:
           summary.write(f"### Lint PR\n\nBackport class: `{cls}`\n")
           # Only a decided result is checked: a suggestion is the author's call.
           adv = lookup_advice(need_ga=False)
-          if adv and adv["result"] == "decided" and adv["label"] and adv["label"] not in labels:
+          # A type that may go unlabelled stays on main, so advice for a routing label is moot there.
+          optional = bool(gate) and relmgr.release_only_refusal(os.environ["BASE"], labels) is not None
+          if adv and adv["result"] == "decided" and adv["label"] and adv["label"] not in labels and not optional:
               warn = f"the advice is `{adv['label']}` ({adv['reason']}); this PR has {', '.join(labels) or 'no label'}"
               print(f"::warning title=Lint PR::{warn}")
               summary.write(f"\n⚠ {warn}\n")

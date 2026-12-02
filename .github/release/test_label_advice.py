@@ -130,7 +130,7 @@ class Owed(Repo):
         rows, held, _ = self.owed()
         self.assertEqual(
             [(r["pr"], r["why"]) for r in rows],
-            [("#11", "label backport/1.7"), ("#12", bp.UNCLASSIFIABLE)],
+            [("#11", "label patch/1.7"), ("#12", bp.UNCLASSIFIABLE)],
         )
         self.assertEqual(
             rows[0]["command"],
@@ -233,7 +233,6 @@ class Advise(unittest.TestCase):
                     "backport/rc",
                     "backport/0.186",
                     "patch/0.187",
-                    "security-update",
                     "bug",
                 )
             ],
@@ -245,9 +244,24 @@ class Advise(unittest.TestCase):
             "gh api -X DELETE repos/o/r/issues/7/labels/backport%2F0.186 && "
             "gh api -X DELETE repos/o/r/issues/7/labels/backport%2Frc && "
             "gh api -X DELETE repos/o/r/issues/7/labels/patch%2F0.187 && "
-            "gh api -X DELETE repos/o/r/issues/7/labels/security-update && "
             "gh api repos/o/r/issues/7/labels -f 'labels[]=main-only'",
         )  # `bug` stays
+
+    def test_an_equivalent_or_security_label_is_kept(self):
+        def pr(*names):
+            return {
+                "base": {"ref": "main"},
+                "head": {"ref": "x"},
+                "labels": [{"name": n} for n in names],
+            }
+
+        adv = {"result": "decided", "label": "patch/0.187", "reason": "r"}
+        with mock.patch.object(la, "advise", return_value=dict(adv)):
+            for have in (["backport/0.187"], ["security-update"], ["patch/0.187"]):
+                a = la.advise_pr("o/r", 7, pr=pr(*have), patches={"docs/a.md": ""})
+                self.assertIsNone(a.get("next"), have)
+            a = la.advise_pr("o/r", 7, pr=pr("backport/0.186"), patches={"docs/a.md": ""})
+            self.assertIn("labels/backport%2F0.186", a["next"])
 
     def test_release_base_is_release_branch_only(self):
         a = la.advise("release/0.186", ["backend/x.py"], [])

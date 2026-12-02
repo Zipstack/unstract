@@ -280,7 +280,7 @@ class Listing(unittest.TestCase):
                 pr(4, bad, "no prefix"),
                 {"number": 5, "title": "open", "labels": [], "mergeCommit": None},
             ]
-            classes = bp.classes_from_listing(listing)
+            classes = bp.classes_from_listing(listing, "o/r")
             self.assertEqual(classes[fix], ("0.1", "#1", "UN-1 [FIX] a"))
             self.assertEqual(classes[sec], ("0.2", "#2", "UN-2 [FIX] b"))
             self.assertEqual(classes[misc], (None, "#3", "UN-3 [MISC] c"))
@@ -625,13 +625,13 @@ class ListingUnlabelled(unittest.TestCase):
             "labels": [],
             "mergeCommit": {"oid": "s"},
         }
-        cls, ref, title = bp.classes_from_listing([pr])["s"]
+        cls, ref, title = bp.classes_from_listing([pr], "o/r")["s"]
         self.assertEqual((cls, ref), (bp.UNCLASSIFIABLE, "#8"))
         self.assertRegex(title, r"^UN-8 \[FIX\] x \(no backport label: ")
 
     def test_a_looked_up_pr_without_a_routing_label_keeps_its_number(self):
         pr = {"number": 8, "title": "UN-8 [FIX] x", "labels": []}
-        cls, ref, title = bp.pr_class(pr)
+        cls, ref, title = bp.pr_class(pr, "o/r")
         self.assertEqual((cls, ref), (bp.UNCLASSIFIABLE, "#8"))
         self.assertRegex(title, r"^UN-8 \[FIX\] x \(no backport label: ")
 
@@ -655,9 +655,16 @@ class ListingProxyLabels(unittest.TestCase):
 
         with mock.patch.object(bp, "gh", gh):
             out = bp.pr_class(
-                {"number": 8, "title": title, "labels": [{"name": n} for n in labels]}
+                {"number": 8, "title": title, "labels": [{"name": n} for n in labels]},
+                "o/r",
             )
         return out, calls
+
+    def test_security_update_reads_the_lines_of_the_repo_it_classes(self):
+        with mock.patch.dict(os.environ, clear=True):
+            (cls, _, _), calls = self.cls(["security-update"])
+        self.assertEqual(cls, "0.186")
+        self.assertIn("repos/o/r/git/matching-refs/heads/release/", calls[0])
 
     def test_patch_names_its_line(self):
         (cls, ref, _), calls = self.cls(["patch/0.187"])
@@ -911,7 +918,7 @@ class DispatchPatch(unittest.TestCase):
                     "#4",
                     "0.190",
                     "release/0.188",
-                    "failed: older than backport/0.190",
+                    "failed: older than patch/0.190",
                     "-",
                 ),
                 "release/0.190",
@@ -2505,8 +2512,8 @@ class StateCheck(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(
             out,
-            "::notice::ccccccc (#8, UN-2 [FIX] z) is labelled backport/0.191, but code it changes is also on "
-            "release/0.190: if release/0.190 needs the fix, relabel the PR backport/0.190\n",
+            "::notice::ccccccc (#8, UN-2 [FIX] z) is labelled patch/0.191, but code it changes is also on "
+            "release/0.190: if release/0.190 needs the fix, relabel the PR patch/0.190\n",
         )
 
 

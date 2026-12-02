@@ -1,4 +1,4 @@
-"""Which backport label a PR into main needs, decided by the script where it can be and asked where it cannot.
+"""Which routing label a [FIX], [HOT-FIX] or [MISC] PR into main needs, decided by the script where it can be and asked where it cannot.
 
 Usage (from a clone of this repo, with gh logged in):
   label_advice.py --pr N [--answer hotfix=yes|no | --answer line=X.Y|main-only] [--json]
@@ -370,7 +370,14 @@ def advise_pr(slug, n, hotfix=None, pr=None, patches=None, need_ga=True, line=No
     )
     adv = advise(base, paths, lines, hotfix, n, pr["head"]["ref"], picks, how, line)
     have = {l["name"] for l in pr.get("labels", [])}
-    if adv["label"] and adv["result"] != "ask" and adv["label"] not in have:
+    # An equivalent label (backport/X.Y for patch/X.Y) is already set; security-update is the developer's call.
+    advised = rm.line_labels([adv["label"]] if adv["label"] else [])
+    same = (
+        adv["label"] in have
+        or rm.SECURITY_UPDATE in have
+        or bool(advised and advised == rm.line_labels(have))
+    )
+    if adv["label"] and adv["result"] != "ask" and not same:
         others = sorted(
             l
             for l in have
@@ -455,9 +462,7 @@ def owed(slug, author):
                         "line": line,
                         "pr": pr,
                         "title": title,
-                        "why": f"label backport/{cls}"
-                        if cls != bp.UNCLASSIFIABLE
-                        else cls,
+                        "why": f"label patch/{cls}" if cls != bp.UNCLASSIFIABLE else cls,
                         "command": cmd.format(pr[1:]),
                     }
                 )

@@ -469,6 +469,12 @@ def pr_fix_class(title, labels=(), active=None, oldest=None):
             f"unknown label(s) {_ticks(bad)}: use `patch/X.Y`{_active(active)}, `{SECURITY_UPDATE}` or `{MAIN_ONLY}`"
         )
     sources = line_sources(labels, oldest)
+    named = [l for l in labels if LINE_LABEL_RE.fullmatch(l)]
+    # Once the oldest line retires, security-update names the next one, and a line label beside it becomes a second line.
+    if active is not None and SECURITY_UPDATE in labels and named:
+        raise ValueError(
+            f"`{SECURITY_UPDATE}` already reaches every active line: remove {_ticks(named)}"
+        )
     if len(sources) > 1:
         raise ValueError(
             f"more than one backport label ({_ticks(l for ls in sources.values() for l in ls)}): keep only the "
@@ -480,7 +486,7 @@ def pr_fix_class(title, labels=(), active=None, oldest=None):
             raise ValueError(
                 f"`{gone[0]}` names no active release line: use one of {_menu(active)}, or `{MAIN_ONLY}`"
             )
-    # The changelogs read the title, so no label excuses it. strip: GitHub keeps a leading space.
+    # The changelogs read the title, so no label excuses it.
     if not PR_TITLE_RE.match(_unrevert(title)):
         raise ValueError(f"no recognised '[TYPE]' or 'TICKET [TYPE]' prefix: {title!r}")
     if MAIN_ONLY in labels and sources:
@@ -491,6 +497,7 @@ def pr_fix_class(title, labels=(), active=None, oldest=None):
 
 
 def _unrevert(title):
+    # strip: GitHub keeps a leading space.
     inner = title.strip()
     while r := REVERT_RE.match(inner):
         inner = r.group(1).strip()
@@ -518,7 +525,7 @@ def main_fix_class(title, labels=(), oldest=None):
 def release_only_refusal(base, labels, title=None):
     """Label errors that depend on the base. Lint PR on every branch calls this by name, old workflow copies included.
     title: a PR into main whose type is not in LABEL_REQUIRED_TYPES may go without a label (it stays on main); None
-    requires one, as before.
+    requires one.
     """
     if "release-branch-only" in labels and not base.startswith("release/"):
         return (

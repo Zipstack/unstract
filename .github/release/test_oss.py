@@ -5195,6 +5195,16 @@ esac
             out,
         )
 
+    def test_an_unlabelled_type_that_needs_none_is_not_warned(self):
+        docs = [{"filename": "docs/x.md"}]
+        rc, out = self.classify("UN-1 [FEAT] x", [], "main", files=docs)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("::warning", out)
+        # A label it does carry still routes it, so it is checked.
+        rc, out = self.classify("UN-1 [FEAT] x", ["patch/0.186"], "main", files=docs)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("this PR has patch/0.186", out)
+
     def test_a_suggestion_is_never_checked(self):
         # The code is on release/0.186, so the advice only suggests backport/0.186: main-only is the author's call.
         rc, out = self.classify(
@@ -5298,6 +5308,7 @@ esac
                 "relmgr.pr_fix_class(title, labels, active)",
                 "relmgr.pr_fix_class(title, labels)",
                 'relmgr.release_only_refusal(os.environ["BASE"], labels, *gate)',
+                'relmgr.release_only_refusal(os.environ["BASE"], labels)',
             ],
         )
         # The title goes in only where main's relmgr takes it.
@@ -5347,7 +5358,8 @@ esac
         )
         self.assertEqual(rc, 1, out)
         self.assertIn(
-            "more than one backport label (`security-update`, `patch/0.188`)", out
+            "`security-update` already reaches every active line: remove `patch/0.188`",
+            out,
         )
         rc, out = self.classify("UN-1 [FIX] x", ["security-update"], "release/0.186")
         self.assertEqual(rc, 1, out)

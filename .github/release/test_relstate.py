@@ -1853,9 +1853,18 @@ class PrFixClass(unittest.TestCase):
         active = ["0.188", "0.187", "0.186"]  # newest first, as active_lines returns them
         self.assertEqual(c("UN-1 [FIX] x", ["security-update"], active), "0.186")
         self.assertEqual(c("UN-1 [FIX] x", ["security-update"], oldest="0.186"), "0.186")
-        # Said twice for the same line is one line.
+        # Numeric order, not string order.
+        self.assertEqual(c("UN-1 [FIX] x", ["security-update"], ["0.10", "0.9"]), "0.9")
+        # A line label beside it would become a second line once the oldest retires, so Lint refuses it.
+        with self.assertRaisesRegex(
+            ValueError,
+            r"`security-update` already reaches every active line: remove `patch/0.186`",
+        ):
+            c("UN-1 [FIX] x", ["security-update", "patch/0.186"], active)
+        # A merged PR that has both still classes while they name the same line.
         self.assertEqual(
-            c("UN-1 [FIX] x", ["security-update", "patch/0.186"], active), "0.186"
+            c("UN-1 [FIX] x", ["security-update", "patch/0.186"], oldest="0.186"),
+            "0.186",
         )
         # Without the release state it names no line; Backport refuses rather than dropping the fix.
         self.assertIsNone(c("UN-1 [FIX] x", ["security-update"]))
@@ -1872,7 +1881,7 @@ class PrFixClass(unittest.TestCase):
             ValueError,
             r"more than one backport label \(`security-update`, `patch/0.188`\): keep only the oldest",
         ):
-            c("UN-1 [FIX] x", ["patch/0.188", "security-update"], active)
+            c("UN-1 [FIX] x", ["patch/0.188", "security-update"], oldest="0.186")
         with self.assertRaisesRegex(
             ValueError, "conflicting labels `main-only`, `security-update`: keep one"
         ):

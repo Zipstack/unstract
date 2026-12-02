@@ -144,14 +144,16 @@ def fix_class(slug, sha, token=None):
     out = gh("api", f"repos/{slug}/commits/{sha}/pulls", token=token)
     prs = json.loads(out)
     pr = prs[0] if prs else _subject_pr(slug, sha, token)
-    return pr_class(pr) if pr else (None, "no PR", None)
+    return pr_class(pr, slug, token) if pr else (None, "no PR", None)
 
 
-def pr_class(pr):
+def pr_class(pr, slug, token=None):
     """A PR main_fix_class rejects is UNCLASSIFIABLE, keeping its #N; the error goes after its title."""
     try:
         return (
-            rm.main_fix_class(pr["title"], _labels(pr), _oldest_line(_labels(pr))),
+            rm.main_fix_class(
+                pr["title"], _labels(pr), _oldest_line(_labels(pr), slug, token)
+            ),
             f"#{pr['number']}",
             pr["title"],
         )
@@ -185,16 +187,15 @@ def _labels(pr):
 _OLDEST = {}
 
 
-def _oldest_line(labels):
+def _oldest_line(labels, slug, token=None):
     """The oldest active line, which `security-update` stands for; read only for a PR carrying it. None when it
     cannot be read, so main_fix_class refuses the PR rather than dropping the fix.
     """
     if rm.SECURITY_UPDATE not in labels:
         return None
-    slug = os.environ["GITHUB_REPOSITORY"]
     if slug not in _OLDEST:
         try:
-            _OLDEST[slug] = rm.active_lines(slug, gh)[-1]
+            _OLDEST[slug] = rm.active_lines(slug, lambda *a: gh(*a, token=token))[-1]
         except RuntimeError as e:
             print(f"::warning::could not list the active release lines: {e}")
             return None
@@ -423,12 +424,12 @@ def held_filter(commits, classes, trailers, branch):
     ]
 
 
-def classes_from_listing(prs):
+def classes_from_listing(prs, slug):
     out = {}
     for pr in prs:
         if not pr.get("mergeCommit"):
             continue
-        out[pr["mergeCommit"]["oid"]] = pr_class(pr)
+        out[pr["mergeCommit"]["oid"]] = pr_class(pr, slug)
     return out
 
 
@@ -457,7 +458,7 @@ def pr_classes(slug, since):
     except RuntimeError as e:  # safe: held() looks each commit up on its own
         print(f"::warning::PR listing failed, classing commit by commit: {e}")
         return {}
-    return classes_from_listing(json.loads(out))
+    return classes_from_listing(json.loads(out), slug)
 
 
 def held(slug, repo, branch, cache=None, token=None):
@@ -709,8 +710,8 @@ def state_check(state, others=(), slug=None, now=None):
             rows = []
         for sha, cls, pr, title in rows:
             print(
-                f"::notice::{sha[:7]} ({pr}, {title}) is labelled backport/{cls}, but code it changes is also on "
-                f"{b}: if {b} needs the fix, relabel the PR backport/{rm.line(b)}"
+                f"::notice::{sha[:7]} ({pr}, {title}) is labelled patch/{cls}, but code it changes is also on "
+                f"{b}: if {b} needs the fix, relabel the PR patch/{rm.line(b)}"
             )
     for e in errors:
         print(f"::error::{e}")
@@ -1046,7 +1047,7 @@ CONFLICTS_RE = re.compile(r"^Conflicts:\n\t", re.M)
 
 
 def fix_labels(slug, src):
-    """Lint PR classes a pick PR by its backport label too."""
+    """Lint PR classes a pick PR by its line label too. `security-update` is refused off main, so it is not copied."""
     if not re.fullmatch(r"#\d+", src):
         return []
     names = gh("api", f"repos/{slug}/pulls/{src[1:]}", "--jq", ".labels[].name").split(
@@ -1486,7 +1487,7 @@ def _dispatch_targets(targets, sha, cls, pr, confirm, listed):
 def _dispatch_commit(slug, targets, sha, confirm, listed, awaiting, named_pr=None):
     """Appends its held picks to awaiting. named_pr: the PR the dispatch named, already fetched."""
     try:
-        cls, pr, title = pr_class(named_pr) if named_pr else fix_class(slug, sha)
+        cls, pr, title = pr_class(named_pr, slug) if named_pr else fix_class(slug, sha)
     except ValueError as e:
         print(f"::error::{sha[:7]}: fix class: {e}")
         # A named commit nothing could pick fails the dispatch.
@@ -1509,9 +1510,9 @@ def _dispatch_commit(slug, targets, sha, confirm, listed, awaiting, named_pr=Non
     for b in others:
         if b in supported and not rm.owes(cls, b):
             print(
-                f"::error::{sha[:7]} (backport/{cls}, PR {pr}): {b} is older than its label; relabel the PR to pick it"
+                f"::error::{sha[:7]} (patch/{cls}, PR {pr}): {b} is older than its label; relabel the PR to pick it"
             )
-            rows.append((sha, pr, cls, b, f"failed: older than backport/{cls}", "-"))
+            rows.append((sha, pr, cls, b, f"failed: older than patch/{cls}", "-"))
             continue
         print(f"::error::{sha[:7]} ({cls}, PR {pr}): {b} is not a target, not picked")
         rows.append((sha, pr, cls, b, "failed: not a target", "-"))
