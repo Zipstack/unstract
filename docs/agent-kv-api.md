@@ -491,10 +491,31 @@ decides which ones — on the request, as below, or standing on the key (§3e):
 | Field | Notes |
 |---|---|
 | `conditions` | A list over the per-key audit entries the `kv` extractor returns. Each is `{key, metric, op, value}`. `key` defaults to `"*"`, meaning **any key in the result** — the common case, and the one piece of vocabulary that is not the rule engine's. **Not supported on `table`** — it returns no per-key entries, so `conditions` on a `table`-only submit is a 400 naming the field, not a silent ignore. `percentage` and `rule_json` stay allowed there. |
-| `metric` | `qa_status`, `challenge_status` (strings, `eq`/`ne`), `found` (boolean, `eq`/`ne`), `confidence` (number on a 0–100 scale, `lt`/`lte`/`gt`/`gte`/`eq`/`ne`). |
+| `metric` | `qa_status`, `challenge_status` (strings, `eq`/`ne`), `found` (boolean, `eq`/`ne`), `confidence` (number on a 0–100 scale, `lt`/`lte`/`gt`/`gte`/`eq`/`ne`), `has_confidence` (boolean, `eq`/`ne`: whether the key has a score at all, so `eq false` routes the keys no number can, since a `confidence` comparison skips an unscored key). |
 | `percentage` | A whole number `0`–`100` (`10.0` is a 400). A **per-job** decision, not a batch allocation: a hash of the job id, so it is deterministic for a given job and converges on the share over many jobs. Over five jobs it says nothing. `0` and `100` are exact. |
 | `rule_json` | A raw query-builder tree, handed to the platform's own rule engine verbatim — the whole HITL rules grammar: `filterByValue.<key>` and `jsonField.<key>` against the extracted values, `jsonConfidence.<key>` against the per-key scores, nested groups and negation. Use it for anything the simple form cannot say. For a per-key confidence threshold use `jsonConfidence.<key>`, or a `conditions` entry on the `confidence` metric; the engine's `confidence.<key>` field does **not** apply the operator you write, so a "less than" rule there means its own inverse. |
 | `match` | `any` (default) or `all`, across whichever of the three you sent. |
+
+**Keys inside an array.** A `kv` array such as `line_items` returns one entry
+for the array and one per cell, and both forms can address a cell:
+
+| You want | In `conditions` (`key`) | In `rule_json` (field) |
+|---|---|---|
+| One cell, rows counted from 0 | `line_items.0.total` | `filterByValue.line_items.0.total` |
+| That column in **any** row | `line_items[*].total`, or `line_items.*.total` | not expressible — use a condition |
+| The array itself (`qa_status`, `challenge_status`) | `line_items` | — |
+
+The tree has no "any row" form because the rule engine compares one value per
+rule. A row that does not exist is a key the result does not have: the
+condition does not match, and its decision text ends `(no such key)`.
+
+**How this relates to a workflow's review rules.** `rule_json` is the same
+grammar a workflow's review rules use, run by the same engine, and the review
+settings screen on an API key builds it the same way. `conditions` exist only
+here: they route on the per-key audit fields the `kv` extractor returns
+(`qa_status`, `challenge_status`, `found`, per-key and per-cell confidence),
+which a workflow's results do not carry. A workflow rule addresses a prompt's
+output as a whole, which is why it has no row wildcard either.
 
 At least one of `conditions`, `percentage` or `rule_json` is required — a rules
 object that says nothing is a 400 rather than a guess, because it could equally
@@ -502,9 +523,9 @@ mean "review everything" or "review nothing". **Every key, metric, operator and
 value in `conditions` is validated on the submit request**, so a typo there is
 a 400 naming it. A `key` is at most 256 characters and carries no control
 characters. `rule_json` is checked only for being an object and goes to
-the rule engine as-is, so a typo *inside it* is a rule that never matches
-rather than a 400 — the engine answers for its own input by reporting a
-non-match rather than raising, so the fail-open below does not cover it.
+the rule engine as-is, so a typo *inside it* — a field or value that names
+nothing — is a rule that never matches rather than a 400. A tree the engine
+cannot read at all takes the fail-open below.
 
 **`confidence` is compared on a 0–100 scale.** A value of 1.0 or less is read
 as a 0–1 score and scaled up before comparison, so `confidence lt 80` means the
