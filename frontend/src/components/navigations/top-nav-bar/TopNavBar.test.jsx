@@ -254,3 +254,19 @@ describe("TopNavBar current org", () => {
     expect(axios).not.toHaveBeenCalled();
   });
 });
+
+/*
+ * The right-hand group (trial badge, org name, avatar) outgrew a fixed 4/24
+ * column and spilled leftwards over the onboarding banner. It must size to its
+ * content, on a row that never wraps it onto a second line.
+ */
+describe("TopNavBar layout", () => {
+  it("sizes the right-hand group to its content on one row", () => {
+    renderTopNavBar();
+    const col = screen
+      .getByTestId("top-navbar-avatar-menu")
+      .closest(".ant-col");
+    expect(col.style.width).toBe("");
+    expect(col.closest(".topNav")).not.toHaveClass("flex-wrap");
+  });
+});
