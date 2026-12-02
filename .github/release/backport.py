@@ -1184,8 +1184,11 @@ def squash_message(sha):
     author = rm.git(REPO, "log", "-1", "--format=%an <%ae>", sha)
     if "[bot]" in author or f"Co-authored-by: {author}" in msg:
         return msg
-    # Its own paragraph: GitHub reads co-authors from the message's final trailer block.
-    return f"{msg.rstrip()}\n\nCo-authored-by: {author}"
+    # GitHub reads co-authors from the final trailer block only, so join one that already names a co-author.
+    msg = msg.rstrip()
+    joined = re.search(r"(?mi)^Co-authored-by: ", msg.rsplit("\n\n", 1)[-1])
+    sep = "\n" if joined else "\n\n"
+    return f"{msg}{sep}Co-authored-by: {author}"
 
 
 def _land(slug, branch, head, n, retried=False):

@@ -5311,7 +5311,6 @@ esac
                 'relmgr.release_only_refusal(os.environ["BASE"], labels)',
             ],
         )
-        # The title goes in only where main's relmgr takes it.
         self.assertIn(
             'gate = (title,) if "title" in inspect.signature(relmgr.release_only_refusal).parameters else ()',
             body,

@@ -1760,6 +1760,24 @@ class Pick(unittest.TestCase):
         self.g("fetch", "-q", "origin")
         self.assertEqual(self.squashed_message().count("Co-authored-by: Ann Dev"), 1)
 
+    def test_the_author_joins_an_existing_co_author_block(self):
+        self.g("checkout", "-q", "-B", "m", "origin/main")
+        self.write(self.d + "/w/c.txt", "c\n")
+        self.g("add", "c.txt")
+        self.g(
+            "commit",
+            "-q",
+            "-m",
+            "fix: c (#7)\n\nbody\n\nCo-authored-by: Bob Dev <bob@example.com>",
+            "--author=Ann Dev <ann@example.com>",
+        )
+        self.g("push", "-q", "origin", "HEAD:main")
+        self.fix = self.g("rev-parse", "HEAD")
+        self.g("fetch", "-q", "origin")
+        last = self.squashed_message().rstrip().rsplit("\n\n", 1)[-1]
+        self.assertIn("Co-authored-by: Bob Dev <bob@example.com>", last)
+        self.assertIn("Co-authored-by: Ann Dev <ann@example.com>", last)
+
     def test_clean_pick_carries_fix_labels(self):
         self.assertEqual(self.pick()[0], "merged")
         create = next(a for a in self.calls if a[:2] == ("pr", "create"))
