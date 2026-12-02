@@ -877,7 +877,7 @@ class TestEmptyReasonFallbacks:
         _gated(plugin, selected=True, reason="")
         with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
             assert (
-                hitl.push_completed_job(_job(hitl_rules={"percentage": 100}), {}) is True
+                hitl.push_completed_job(_job(hitl_rules={"rule_json": {"id": "r"}}), {}) is True
             )
 
         written = _rows.objects.filter.return_value.update.call_args.kwargs
@@ -888,7 +888,7 @@ class TestEmptyReasonFallbacks:
         _gated(plugin, selected=False, reason="")
         with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
             assert (
-                hitl.push_completed_job(_job(hitl_rules={"percentage": 0}), {}) is False
+                hitl.push_completed_job(_job(hitl_rules={"rule_json": {"id": "r"}}), {}) is False
             )
 
         written = _rows.objects.filter.return_value.update.call_args.kwargs
@@ -926,7 +926,7 @@ class TestSuppressionCeilings:
         ):
             for n in range(10):
                 plugin.should_push_record.side_effect = RuntimeError(f"fault {n}")
-                hitl.push_completed_job(_job(hitl_rules={"percentage": 100}), {})
+                hitl.push_completed_job(_job(hitl_rules={"rule_json": {"id": "r"}}), {})
 
         assert len(hitl._EVAL_FAILED_LOGGED) == 3
         assert len([r for r in caplog.records if r.levelno == logging.ERROR]) == 3
