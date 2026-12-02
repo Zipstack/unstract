@@ -21,6 +21,7 @@ from unstract.core.network.ssrf import (
     REFUSED_UNPARSEABLE,
     UNRESOLVABLE,
     _normalize_host,
+    checked_addresses,
     is_retryable_refusal,
     is_safe_webhook_url,
     safe_host,
@@ -436,7 +437,13 @@ class TestRetryabilityIsClassifiedOnce:
 
 @pytest.mark.parametrize("resolve", [True, False])
 @pytest.mark.parametrize(
-    "url", ["http://\x00/", "http://a\x00b/", "http://127.0.0.1\x00.example.com/", "http://a\x7fb/"]
+    "url",
+    [
+        "http://\x00/",
+        "http://a\x00b/",
+        "http://127.0.0.1\x00.example.com/",
+        "http://a\x7fb/",
+    ],
 )
 def test_control_character_in_host_is_unparseable_not_raised(url, resolve):
     # inet_aton raises on a NUL and the resolver truncates at one, so neither
@@ -445,3 +452,30 @@ def test_control_character_in_host_is_unparseable_not_raised(url, resolve):
     with patch("socket.getaddrinfo") as resolver:
         assert webhook_url_refusal(url, resolve=resolve) == REFUSED_UNPARSEABLE
     resolver.assert_not_called()
+
+
+def test_checked_addresses_returns_what_was_checked():
+    """A sink pins its connection to these, so they must be the checked ones."""
+    assert checked_addresses("https://example.com/hook") == (None, ("93.184.216.34",))
+    assert checked_addresses("http://10.0.0.5/") == (REFUSED_NON_PUBLIC, ())
+    assert checked_addresses("http://api.localhost/") == (REFUSED_INTERNAL_LITERAL, ())
+    assert checked_addresses("https://internal.corp/") == (REFUSED_NON_PUBLIC, ())
+    assert checked_addresses("https://rebind.test/") == (REFUSED_NON_PUBLIC, ())
+    assert checked_addresses("https://nowhere.test/") == (UNRESOLVABLE, ())
+    assert checked_addresses("ftp://example.com/") == (REFUSED_SCHEME, ())
+    assert checked_addresses("http://example.com/", allowed_schemes=("https",)) == (
+        REFUSED_SCHEME,
+        (),
+    )
+
+
+def test_checked_addresses_keeps_resolver_order_without_duplicates(monkeypatch):
+    answers = ["2606:4700::1", "93.184.216.34", "2606:4700::1"]
+    monkeypatch.setattr(
+        "unstract.core.network.ssrf.socket.getaddrinfo",
+        lambda *_a, **_k: [(None, None, None, "", (a, 0)) for a in answers],
+    )
+    assert checked_addresses("https://example.com/") == (
+        None,
+        ("2606:4700::1", "93.184.216.34"),
+    )

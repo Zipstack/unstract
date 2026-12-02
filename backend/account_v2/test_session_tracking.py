@@ -19,7 +19,8 @@ from django.contrib.sessions.models import Session
 from django.core.cache import cache, caches
 from django.db import connection, transaction
 from django.db.models.signals import post_save
-from django.test import SimpleTestCase, override_settings
+from django.http import HttpRequest
+from django.test import SimpleTestCase, TransactionTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import include, path
 from django.utils import timezone
@@ -34,6 +35,7 @@ from account_v2.session_tracking import (
     SessionTracker,
     _location_resolver,
     parse_user_agent,
+    sign_out,
 )
 from account_v2.session_views import _require_browser_session
 
@@ -582,6 +584,29 @@ class SessionEndpointsTest(APITestCase):
 
         self.assertFalse(SessionRecord.objects.filter(session_key=key).exists())
 
+    def test_logout_disconnects_only_that_sessions_sockets(self) -> None:
+        laptop = self._sign_in(self.user)
+        self._sign_in(self.user)
+        key = self._key(laptop)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            laptop.logout()
+
+        self.disconnected_sessions.assert_called_once_with(key)
+        # The per-user room is shared with the sessions that remain.
+        self.closed_rooms.assert_not_called()
+
+    def test_logout_socket_cleanup_waits_for_the_commit(self) -> None:
+        laptop = self._sign_in(self.user)
+
+        with self.captureOnCommitCallbacks(execute=False) as callbacks:
+            laptop.logout()
+            self.disconnected_sessions.assert_not_called()
+
+        for callback in callbacks:
+            callback()
+        self.disconnected_sessions.assert_called_once()
+
     def test_activity_is_refreshed_at_most_once_a_minute(self) -> None:
         laptop = self._sign_in(self.user)
         key = self._key(laptop)
@@ -950,7 +975,7 @@ class SessionEndpointsTest(APITestCase):
         ):
             laptop.delete(f"{SESSIONS_URL}{desktop_id}/")
 
-        remove_logs.assert_called_once_with(session_id=desktop_key)
+        remove_logs.assert_called_once_with(session_key=desktop_key)
 
     def test_sign_out_survives_a_failure_to_forget_the_session(self) -> None:
         laptop = self._sign_in(self.user)
@@ -1242,3 +1267,95 @@ class SocketAfterRevokeTest(APITestCase):
         Session.objects.filter(session_key=key).delete()
 
         self.assertIsNone(log_events._get_user_id("sid-1", key))
+
+
+class SignOutTest(TransactionTestCase):
+    """Sign-out with no enclosing transaction, as production runs it.
+
+    `APITestCase` wraps each test in a transaction that is rolled back, so
+    `on_commit` callbacks never run on their own and when cleanup runs is hidden.
+    """
+
+    def test_sockets_are_disconnected_only_after_the_session_is_gone(self) -> None:
+        user = User.objects.create_user(
+            username="erin@example.com",
+            email="erin@example.com",
+            password=secrets.token_urlsafe(),
+        )
+        client = APIClient()
+        client.force_login(user)
+        key = client.cookies[settings.SESSION_COOKIE_NAME].value
+        request = HttpRequest()
+        request.session = import_module(settings.SESSION_ENGINE).SessionStore(
+            session_key=key
+        )
+        request.user = user
+        # Whether the session row still existed when cleanup ran. While it does,
+        # a reconnecting socket passes the connect checks and joins after cleanup.
+        row_existed: list[bool] = []
+
+        with patch(
+            "account_v2.session_tracking._disconnect_session_sockets",
+            side_effect=lambda session_key: row_existed.append(
+                Session.objects.filter(session_key=session_key).exists()
+            ),
+        ):
+            sign_out(request)
+
+        self.assertEqual(row_existed, [False])
+
+    def test_sockets_are_disconnected_even_when_forgetting_the_record_fails(
+        self,
+    ) -> None:
+        user = User.objects.create_user(
+            username="gail@example.com",
+            email="gail@example.com",
+            password=secrets.token_urlsafe(),
+        )
+        client = APIClient()
+        client.force_login(user)
+        key = client.cookies[settings.SESSION_COOKIE_NAME].value
+        request = HttpRequest()
+        request.session = import_module(settings.SESSION_ENGINE).SessionStore(
+            session_key=key
+        )
+        request.user = user
+
+        with (
+            patch.object(SessionTracker, "forget", side_effect=RuntimeError("db")),
+            patch("account_v2.session_tracking._disconnect_session_sockets") as gone,
+        ):
+            sign_out(request)
+
+        gone.assert_called_once_with(key)
+
+    def test_the_refresh_window_closes_after_the_session_is_gone(self) -> None:
+        # A request that loaded the session between the flush and the commit
+        # re-caches it; only a closed window sends that copy to the row check.
+        user = User.objects.create_user(
+            username="finn@example.com",
+            email="finn@example.com",
+            password=secrets.token_urlsafe(),
+        )
+        client = APIClient()
+        client.force_login(user)
+        key = client.cookies[settings.SESSION_COOKIE_NAME].value
+        request = HttpRequest()
+        request.session = import_module(settings.SESSION_ENGINE).SessionStore(
+            session_key=key
+        )
+        request.user = user
+        row_existed: list[bool] = []
+
+        with (
+            patch("account_v2.session_tracking._disconnect_session_sockets"),
+            patch(
+                "account_v2.session_tracking._close_refresh_window",
+                side_effect=lambda session_key: row_existed.append(
+                    Session.objects.filter(session_key=session_key).exists()
+                ),
+            ),
+        ):
+            sign_out(request)
+
+        self.assertEqual(row_existed, [False])

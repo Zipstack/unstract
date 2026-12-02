@@ -26,7 +26,7 @@ class LogsHelperViewSet(viewsets.ModelViewSet):
 
         # Construct the Redis key pattern to match keys
         # associated with the session ID
-        redis_key = LogService.generate_redis_key(session_id=session_id)
+        redis_key = LogService.generate_redis_key(session_key=session_id)
 
         # Retrieve keys matching the pattern
         keys = CacheService.get_all_keys(f"{redis_key}*")
@@ -59,7 +59,7 @@ class LogsHelperViewSet(viewsets.ModelViewSet):
         log_data = json.loads(log)
         timestamp = datetime.now(UTC).timestamp()
 
-        redis_key = f"{LogService.generate_redis_key(session_id=session_id)}:{timestamp}"
+        redis_key = f"{LogService.generate_redis_key(session_key=session_id)}:{timestamp}"
 
         CacheService.set_key(redis_key, log_data, logs_expiry)
 
