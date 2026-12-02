@@ -55,6 +55,9 @@ put Retry or Undo in the drawer (an `InlineAlert`), not only on a toast.
   that, and failing that to the page control that last had focus (a command
   palette row returns to what had focus before the palette opened).
 - `busy`: Escape, a click outside and the close button do nothing.
+- Other props (`data-testid`, `id`, `ref`, `aria-*`, `onOpenAutoFocus`) go to
+  the panel. `onEscapeKeyDown` and `onInteractOutside` run first and may keep
+  it open. Not `onCloseAutoFocus`: the drawer returns focus itself.
 - Loading and error are the body's content: a `Skeleton`, or an
   `InlineAlert` with `onRetry`. A page passes its `QueryView` as the children.
 - `DrawerSection`: `title` (shown upper-case) and `meta` (a note at its
@@ -112,7 +115,8 @@ For overlays built on a Radix Dialog, the dialogs included; a popover uses
   named "Close" (disabled while `busy`). Inside a Radix Dialog only: it
   throws inside an `AlertDialog`, so a confirm is a `Dialog` with
   `role="alertdialog"`. Without a description, pass
-  `aria-describedby={undefined}` to the Content.
+  `aria-describedby={undefined}` to the Content. Other props go to its
+  wrapper.
 - `OverlayFooter`: the action bar; `align` `end` (default) or `start`.
 - `dismissGuards(busy, own)`: spread onto the Content. Escape first clears a
   filled `SearchField`; while `busy`, neither Escape nor a click outside

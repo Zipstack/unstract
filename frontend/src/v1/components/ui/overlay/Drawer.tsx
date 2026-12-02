@@ -26,23 +26,28 @@ const DRAWER_BODY =
 const DRAWER_SURFACE =
   "ui:fixed ui:inset-y-0 ui:right-0 ui:z-50 ui:flex ui:max-w-full ui:flex-col ui:border-l ui:border-border ui:bg-card ui:text-card-foreground ui:shadow-xl ui:outline-none";
 
-type PanelProps = Readonly<{
-  title: string;
-  description?: ReactNode;
-  /** A logo or icon before the title (C05). */
-  leading?: ReactNode;
-  /** A status chip after the title. */
-  badge?: ReactNode;
-  /** `md` 480 (default) or `lg` 640 wide, never wider than the screen. */
-  size?: keyof typeof SIZE;
-  /** Buttons for the bar at the bottom, primary first. */
-  actions?: ReactNode;
-  /** While true, Escape, a click outside and the close button do nothing. */
-  busy?: boolean;
-  /** The sections, a skeleton while loading, or an InlineAlert on error. */
-  children: ReactNode;
-  className?: string;
-}>;
+type ContentProps = ComponentProps<typeof RadixDialog.Content>;
+
+type PanelProps = Omit<
+  ContentProps,
+  "title" | "children" | "asChild" | "forceMount" | "onCloseAutoFocus"
+> &
+  Readonly<{
+    title: string;
+    description?: ReactNode;
+    /** A logo or icon before the title (C05). */
+    leading?: ReactNode;
+    /** A status chip after the title. */
+    badge?: ReactNode;
+    /** `md` 480 (default) or `lg` 640 wide, never wider than the screen. */
+    size?: keyof typeof SIZE;
+    /** Buttons for the bar at the bottom, primary first. */
+    actions?: ReactNode;
+    /** While true, Escape, a click outside and the close button do nothing. */
+    busy?: boolean;
+    /** The sections, a skeleton while loading, or an InlineAlert on error. */
+    children: ReactNode;
+  }>;
 
 export type DrawerProps = PanelProps &
   Readonly<{
@@ -53,7 +58,7 @@ export type DrawerProps = PanelProps &
     trigger?: ReactElement;
   }>;
 
-/** A right-hand drawer with a header, scrolling sections and an action bar. */
+/** A right-hand drawer with a header, scrolling sections and an action bar; other props reach its panel. */
 export function Drawer({
   open,
   defaultOpen,
@@ -74,14 +79,25 @@ export function Drawer({
       defaultOpen={defaultOpen}
       onOpenChange={handleOpenChange}
     >
-      {trigger ? (
-        <RadixDialog.Trigger asChild>{trigger}</RadixDialog.Trigger>
-      ) : null}
+      {trigger ? <DrawerTrigger panelId={panel.id} trigger={trigger} /> : null}
       <RadixDialog.Portal container={getPortalContainer()}>
         <div data-slot="drawer-scrim" className={OVERLAY_SCRIM} />
         <DrawerPanel {...panel} onCloseAutoFocus={onCloseAutoFocus} />
       </RadixDialog.Portal>
     </RadixDialog.Root>
+  );
+}
+
+function DrawerTrigger({
+  panelId,
+  trigger,
+}: Readonly<{ panelId?: string; trigger: ReactElement }>) {
+  // Radix names its own generated id, which a caller's id replaces on the panel.
+  const controls = panelId ? { "aria-controls": panelId } : {};
+  return (
+    <RadixDialog.Trigger asChild {...controls}>
+      {trigger}
+    </RadixDialog.Trigger>
   );
 }
 
@@ -95,14 +111,14 @@ function DrawerPanel({
   busy,
   children,
   className,
-  onCloseAutoFocus,
-}: PanelProps & Readonly<{ onCloseAutoFocus: (event: Event) => void }>) {
+  ...props
+}: PanelProps & Pick<ContentProps, "onCloseAutoFocus">) {
   return (
     <RadixDialog.Content
       data-slot="drawer"
       {...(description ? {} : { "aria-describedby": undefined })}
-      {...dismissGuards(busy)}
-      onCloseAutoFocus={onCloseAutoFocus}
+      {...props}
+      {...dismissGuards(busy, props)}
       className={cn(DRAWER_SURFACE, SIZE[size], className)}
     >
       <OverlayHeader {...{ title, description, leading, badge, busy }} />

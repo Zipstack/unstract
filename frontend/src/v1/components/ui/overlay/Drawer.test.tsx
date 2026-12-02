@@ -3,7 +3,7 @@ import { Button } from "@v1/components/ui/button";
 import { Toaster } from "@v1/components/ui/feedback";
 import { toast } from "@v1/lib/notify";
 import { renderV1, type V1Harness } from "@v1/test";
-import { useState } from "react";
+import { createRef, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { Drawer, type DrawerProps, DrawerSection } from "./Drawer";
 
@@ -86,10 +86,14 @@ function RowDetail({ open }: Readonly<{ open: boolean }>) {
 
 type User = V1Harness["user"];
 
-const scrim = () =>
-  document.querySelector<HTMLElement>(
-    "[data-slot=drawer-scrim]",
-  ) as HTMLElement;
+/** Throws when closed: user-event would click its last target for a null one. */
+function scrim(): HTMLElement {
+  const layer = document.querySelector<HTMLElement>("[data-slot=drawer-scrim]");
+  if (!layer) {
+    throw new Error("the drawer is closed");
+  }
+  return layer;
+}
 
 // A modal Radix dialog sets pointer-events: none on <body>; clicks outside still reach the document.
 const OUTSIDE = { userEventOptions: { pointerEventsCheck: 0 } } as const;
@@ -306,6 +310,76 @@ describe("Drawer", () => {
     const viewport = screen.getByText("Saved").closest("ol");
     // Radix leaves the older toast without pointer events; the list behind it takes them.
     expect(viewport).toHaveClass("ui:has-[li]:pointer-events-auto");
+  });
+
+  it("passes other props on to the panel", async () => {
+    const ref = createRef<HTMLDivElement>();
+    const { trigger } = await openDrawer({
+      "data-testid": "api-detail-drawer",
+      id: "api-detail",
+      "aria-busy": true,
+      ref,
+    } as Partial<DrawerProps>);
+    const drawer = screen.getByRole("dialog");
+    expect(screen.getByTestId("api-detail-drawer")).toBe(drawer);
+    expect(drawer).toHaveAttribute("aria-busy", "true");
+    expect(ref.current).toBe(drawer);
+    expect(drawer).toHaveAttribute("id", "api-detail");
+    expect(trigger).toHaveAttribute("aria-controls", "api-detail");
+  });
+
+  it("points the trigger at the panel when no id is given", async () => {
+    const { trigger } = await openDrawer();
+    expect(trigger).toHaveAttribute(
+      "aria-controls",
+      screen.getByRole("dialog").id,
+    );
+  });
+
+  it("lets onOpenAutoFocus pick the first focus", async () => {
+    await openDrawer({
+      onOpenAutoFocus: (event) => {
+        event.preventDefault();
+        screen.getByRole("button", { name: "View logs" }).focus();
+      },
+    });
+    expect(screen.getByRole("button", { name: "View logs" })).toHaveFocus();
+  });
+
+  it("runs the caller's dismiss handlers, which may keep it open", async () => {
+    const keep = vi.fn((event: Event) => event.preventDefault());
+    const { user } = await openDrawer({
+      onEscapeKeyDown: keep,
+      onInteractOutside: keep,
+    });
+    await user.keyboard("{Escape}");
+    expect(keep).toHaveBeenCalledOnce();
+    await user.click(scrim());
+    expect(keep.mock.calls.length).toBeGreaterThan(1);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("stays open while busy when the caller has dismiss handlers too", async () => {
+    const { user } = await openDrawer({
+      busy: true,
+      onEscapeKeyDown: () => undefined,
+      onInteractOutside: () => undefined,
+    });
+    await user.keyboard("{Escape}");
+    await user.click(scrim());
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("takes no asChild, forceMount or onCloseAutoFocus", () => {
+    const noop = () => undefined;
+    const base = { title: "x", children: "x" };
+    // @ts-expect-error the panel renders its own surface
+    const slotted = <Drawer {...base} asChild />;
+    // @ts-expect-error the panel renders through its own portal
+    const forced = <Drawer {...base} forceMount />;
+    // @ts-expect-error the drawer returns focus itself
+    const focus = <Drawer {...base} onCloseAutoFocus={noop} />;
+    expect([slotted, forced, focus]).toHaveLength(3);
   });
 
   it("takes text only as its title", () => {

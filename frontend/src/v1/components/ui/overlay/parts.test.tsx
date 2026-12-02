@@ -262,6 +262,20 @@ describe("OverlayHeader and OverlayFooter", () => {
     expect(screen.getByRole("button", { name: "Close" })).toBeDisabled();
   });
 
+  it("passes other props on to the header's wrapper", () => {
+    renderV1(
+      <RadixDialog.Root open>
+        <RadixDialog.Content aria-describedby={undefined}>
+          <OverlayHeader title="Keys" data-testid="header" id="keys-header" />
+        </RadixDialog.Content>
+      </RadixDialog.Root>,
+    );
+    const header = screen.getByTestId("header");
+    expect(header).toHaveAttribute("id", "keys-header");
+    expect(header).toHaveAttribute("data-slot", "overlay-header");
+    expect(header).toContainElement(screen.getByRole("heading"));
+  });
+
   it("aligns the footer to the end unless asked to start", () => {
     const { rerender } = renderV1(<OverlayFooter data-testid="footer" />);
     expect(screen.getByTestId("footer")).toHaveClass("ui:justify-end");

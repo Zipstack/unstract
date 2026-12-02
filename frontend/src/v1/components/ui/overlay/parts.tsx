@@ -15,46 +15,60 @@ const TITLE_SIZE = {
   section: "ui:text-section-title",
 } as const;
 
-export type OverlayHeaderProps = Readonly<{
-  title: string;
-  /** `page` 20 (default; drawers, form dialogs) or `section` 16 (confirm dialogs). */
-  titleSize?: keyof typeof TITLE_SIZE;
-  description?: ReactNode;
-  /** A logo or icon before the title. */
-  leading?: ReactNode;
-  /** A status chip after the title. */
-  badge?: ReactNode;
-  /** Disables the close button while the overlay's work runs. */
-  busy?: boolean;
-  className?: string;
-}>;
+export type OverlayHeaderProps = Omit<
+  ComponentProps<"div">,
+  "title" | "children"
+> &
+  Readonly<{
+    title: string;
+    /** `page` 20 (default; drawers, form dialogs) or `section` 16 (confirm dialogs). */
+    titleSize?: keyof typeof TITLE_SIZE;
+    description?: ReactNode;
+    /** A logo or icon before the title. */
+    leading?: ReactNode;
+    /** A status chip after the title. */
+    badge?: ReactNode;
+    /** Disables the close button while the overlay's work runs. */
+    busy?: boolean;
+  }>;
 
 /** Title, description and a "Close" button inside a Radix Dialog; it throws inside an AlertDialog, so a confirm is a Dialog with role="alertdialog". */
 export function OverlayHeader({
+  title,
+  titleSize,
+  description,
   leading,
+  badge,
   busy,
   className,
-  ...text
+  ...props
 }: OverlayHeaderProps): JSX.Element {
   return (
     <div
       data-slot="overlay-header"
+      {...props}
       className={cn(
         "ui:flex ui:shrink-0 ui:items-start ui:gap-3 ui:border-b ui:border-border ui:px-6 ui:py-5",
         className,
       )}
     >
       {leading ? <div className="ui:flex ui:shrink-0">{leading}</div> : null}
-      <HeaderText {...text} />
-      <RadixDialog.Close asChild>
-        <IconButton
-          aria-label="Close"
-          icon={ACTION_ICONS.close}
-          disabled={busy}
-          className="ui:-mt-1 ui:-mr-2"
-        />
-      </RadixDialog.Close>
+      <HeaderText {...{ title, titleSize, description, badge }} />
+      <HeaderClose busy={busy} />
     </div>
+  );
+}
+
+function HeaderClose({ busy }: Pick<OverlayHeaderProps, "busy">) {
+  return (
+    <RadixDialog.Close asChild>
+      <IconButton
+        aria-label="Close"
+        icon={ACTION_ICONS.close}
+        disabled={busy}
+        className="ui:-mt-1 ui:-mr-2"
+      />
+    </RadixDialog.Close>
   );
 }
 
