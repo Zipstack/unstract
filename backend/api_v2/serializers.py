@@ -36,7 +36,6 @@ from tenant_account_v2.sharing_helpers import (
 from utils.input_sanitizer import validate_name_field
 from utils.serializer.integrity_error_mixin import IntegrityErrorMixin
 from workflow_manager.endpoint_v2.models import WorkflowEndpoint
-from workflow_manager.workflow_v2.exceptions import ExecutionDoesNotExistError
 from workflow_manager.workflow_v2.list_aggregate_serializers import (
     FailingRowSerializer,
     ListAggregateSerializer,
@@ -551,22 +550,19 @@ class ExecutionQuerySerializer(Serializer):
     include_extracted_text = BooleanField(default=False)
 
     def validate_execution_id(self, value):
-        """Trim spaces, validate UUID format, and check if execution_id exists."""
+        """Trim spaces and validate UUID format.
+
+        Existence is checked by the caller against its own deployment: a
+        global lookup here would tell any API key whether another tenant's
+        execution id exists.
+        """
         value = value.strip()
 
-        # Validate UUID format
         try:
             uuid_obj = uuid.UUID(value)
         except ValueError:
             raise ValidationError(
                 f"Invalid execution_id '{value}'. Must be a valid UUID."
-            )
-
-        # Check if UUID exists in the database
-        exists = WorkflowExecution.objects.filter(id=uuid_obj).exists()
-        if not exists:
-            raise ExecutionDoesNotExistError(
-                f"Execution with ID '{value}' does not exist."
             )
 
         return str(uuid_obj)
