@@ -1773,7 +1773,6 @@ _ASSETFEED_API_BASE = "https://api.assetfeed.com/api/v1/models"
 class AssetFeedEmbeddingParameters(OpenAIEmbeddingParameters):
     """OpenAI-format embeddings from the AssetFeed models API."""
 
-    # Overridable default endpoint.
     api_base: str = _ASSETFEED_API_BASE
 
     @staticmethod

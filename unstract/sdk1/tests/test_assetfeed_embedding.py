@@ -87,7 +87,7 @@ class TestAssetFeedEmbeddingAdapter:
         assert "dimensions" not in result
 
     def test_validated_kwargs_accepted_by_litellm(self) -> None:
-        # Regression: a top-level `dimensions` raised UnsupportedParamsError.
+        # LiteLLM rejects top-level `dimensions` for unknown models.
         from litellm.utils import get_optional_params_embeddings
 
         result = AssetFeedEmbeddingAdapter.validate(
