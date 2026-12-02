@@ -201,9 +201,8 @@ def rules_gate_available() -> bool:
 
     Probed at submit rather than trusted, because `_rules_decision` fails
     OPEN: an absent gate pushes every rules-carrying job and ignores the
-    rules, turning a `percentage` of 1 into 100 with nothing but a log line
-    to say so. `hasattr(None, ...)` is False, so this also covers a
-    deployment with no review app at all.
+    rules, with nothing but a log line to say so. `hasattr(None, ...)` is
+    False, so this also covers a deployment with no review app at all.
     """
     return hasattr(_review_plugin(), "should_push_record")
 
