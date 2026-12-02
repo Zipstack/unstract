@@ -174,7 +174,7 @@ is convention.
 
 - Drawers, popovers, hover cards and tooltips come from
   `components/ui/overlay/` (`Drawer`, `Popover`, `HoverCard`, `Tooltip`),
-  imported from `@v1/components/ui/overlay`; its README lists every prop.
+  imported from `@v1/components/ui/overlay`; its README has the rules.
 - A drawer traps focus and returns it; a popover takes focus without
   trapping it; a hover card and a tooltip never take it. Escape closes each.
 - A tooltip holds text only; anything a user must reach goes in a popover.

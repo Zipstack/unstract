@@ -19,6 +19,7 @@ import {
   type ReactElement,
   type ReactNode,
   StrictMode,
+  useLayoutEffect,
   useState,
 } from "react";
 import { describe, expect, it } from "vitest";
@@ -172,24 +173,36 @@ function Reopened() {
   );
 }
 
-/** Two overlays; the first closes and the second opens in one task. */
-function TwoInARow() {
+/** Three overlays; each closes and opens the next in one task. */
+function Chain({
+  start = (open) => <Button onClick={open}>Start</Button>,
+}: Readonly<{ start?: (open: () => void) => ReactNode }>) {
   const [step, setStep] = useState(0);
-  const next = () => {
+  const go = (next: number) => () => {
     setStep(0);
-    void Promise.resolve().then(() => setStep(2));
+    void Promise.resolve().then(() => setStep(next));
   };
   return (
     <>
-      <Button onClick={() => setStep(1)}>Start</Button>
+      {start(() => setStep(1))}
       <Drawer open={step === 1} title="First">
-        <Button onClick={next}>Continue</Button>
+        <Button onClick={go(2)}>Continue</Button>
       </Drawer>
-      <Drawer open={step === 2} onOpenChange={() => setStep(0)} title="Inner">
+      <Drawer open={step === 2} title="Second">
+        <Button onClick={go(3)}>Go on</Button>
+      </Drawer>
+      <Drawer open={step === 3} onOpenChange={() => setStep(0)} title="Inner">
         x
       </Drawer>
     </>
   );
+}
+
+async function walkChain(user: User) {
+  await click(user, "Continue");
+  await screen.findByRole("dialog", { name: "Second" });
+  await click(user, "Go on");
+  await closeInner(user);
 }
 
 /** A confirm whose "Yes" removes the rows it names, its opener included or not. */
@@ -382,12 +395,31 @@ describe.each<[string, (ui: ReactNode) => ReactNode]>([
     expect(button("Start")).toHaveFocus();
   });
 
-  it("returns focus to the first opener of two overlays chained in one task", async () => {
-    const user = await setup(<TwoInARow />);
+  it("returns focus to the first opener of overlays chained in one task", async () => {
+    const user = await setup(<Chain />);
     await click(user, "Start");
-    await click(user, "Continue");
-    await closeInner(user);
+    await walkChain(user);
     expect(button("Start")).toHaveFocus();
+  });
+
+  it("returns focus to the menu that started a chain", async () => {
+    const user = await setup(
+      <Chain start={(open) => <MenuCase open={open} />} />,
+    );
+    await click(user, "Actions");
+    await choose(user, "menuitem", "Edit");
+    await walkChain(user);
+    expect(button("Actions")).toHaveFocus();
+  });
+
+  it("returns focus to the popover's trigger that started a chain", async () => {
+    const user = await setup(
+      <Chain start={(open) => <PopoverCase open={open} />} />,
+    );
+    await click(user, "Profile");
+    await click(user, "Close and edit");
+    await walkChain(user);
+    expect(button("Profile")).toHaveFocus();
   });
 
   it("returns focus to an opener that already had focus when pressed", async () => {
@@ -402,24 +434,22 @@ describe.each<[string, (ui: ReactNode) => ReactNode]>([
   });
 
   it("returns focus to the first opener of a chain it opened before", async () => {
-    const user = await setup(<TwoInARow />);
+    const user = await setup(<Chain />);
     for (const _round of [1, 2]) {
       await click(user, "Start");
-      await click(user, "Continue");
-      await closeInner(user);
+      await walkChain(user);
       expect(button("Start")).toHaveFocus();
     }
   });
 
   it("returns focus to the first opener of a chain a page control interrupted", async () => {
-    const user = await setup(<TwoInARow />);
+    const user = await setup(<Chain />);
     await click(user, "Start");
     const stray = document.createElement("button");
     document.body.append(stray);
     act(() => stray.focus());
     stray.remove();
-    await click(user, "Continue");
-    await closeInner(user);
+    await walkChain(user);
     expect(button("Start")).toHaveFocus();
   });
 
@@ -514,6 +544,221 @@ function PageAction({
   );
 }
 
+/** Rows that open one drawer; the page closes A's again before its panel mounts. */
+function CachedMiss() {
+  const [row, setRow] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    if (row === "A") {
+      setRow(null);
+    }
+  }, [row]);
+  return (
+    <>
+      <Button onClick={() => setRow("A")}>Row A</Button>
+      <Button onClick={() => setRow("B")}>Row B</Button>
+      <Drawer
+        open={row !== null}
+        onOpenChange={() => setRow(null)}
+        title="Inner"
+      >
+        x
+      </Drawer>
+    </>
+  );
+}
+
+/** A controlled drawer that its trigger or another button opens. */
+function TwoWays() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <input aria-label="Search" />
+      <Drawer
+        open={open}
+        onOpenChange={setOpen}
+        trigger={<Button onMouseDown={keepFocus}>Details</Button>}
+        title="Inner"
+      >
+        x
+      </Drawer>
+      <Button onClick={() => setOpen(true)}>Other</Button>
+    </>
+  );
+}
+
+/** A drawer whose action disables its trigger as it closes. */
+function DisablesTrigger() {
+  const [off, setOff] = useState(false);
+  return (
+    <Drawer
+      trigger={<Button disabled={off}>Edit</Button>}
+      title="Inner"
+      onEscapeKeyDown={() => setOff(true)}
+    >
+      x
+    </Drawer>
+  );
+}
+
+/** A drawer whose action closes it and shows a popover that holds only text. */
+function ShowsNote() {
+  const [open, setOpen] = useState(false);
+  const [note, setNote] = useState(false);
+  const save = () => {
+    setOpen(false);
+    setNote(true);
+  };
+  return (
+    <>
+      <Button onClick={() => setOpen(true)}>Edit</Button>
+      <Popover open={note} onOpenChange={setNote}>
+        <PopoverTrigger asChild>
+          <Button>Note</Button>
+        </PopoverTrigger>
+        <PopoverContent title="Saved">All set.</PopoverContent>
+      </Popover>
+      <Drawer open={open} onOpenChange={setOpen} title="Inner">
+        <Button onClick={save}>Save</Button>
+      </Drawer>
+    </>
+  );
+}
+
+describe("useReturnFocus and triggers", () => {
+  it("forgets an open that closed before its panel mounted", async () => {
+    const { user } = renderV1(<CachedMiss />);
+    await click(user, "Row A");
+    await settle();
+    await click(user, "Row B");
+    await closeInner(user);
+    expect(button("Row B")).toHaveFocus();
+  });
+
+  it("returns focus to the trigger that opened a controlled drawer without taking focus", async () => {
+    const { user } = renderV1(<TwoWays />);
+    await user.click(screen.getByRole("textbox", { name: "Search" }));
+    await click(user, "Details");
+    await closeInner(user);
+    expect(button("Details")).toHaveFocus();
+  });
+
+  it("returns focus to another control that opened a drawer with a trigger", async () => {
+    const { user } = renderV1(<TwoWays />);
+    await click(user, "Details");
+    await closeInner(user);
+    await click(user, "Other");
+    await closeInner(user);
+    expect(button("Other")).toHaveFocus();
+  });
+
+  it("returns focus to the outer drawer when the trigger was disabled", async () => {
+    const { user } = renderV1(
+      <Outer opened="by its trigger">
+        <DisablesTrigger />
+      </Outer>,
+    );
+    await click(user, "Details");
+    await click(user, "Edit");
+    await closeInner(user);
+    expect(outer()).toHaveFocus();
+  });
+
+  it("leaves a popover that holds only text open and focused", async () => {
+    const { user } = renderV1(<ShowsNote />);
+    await click(user, "Edit");
+    await click(user, "Save");
+    await settle();
+    expect(screen.getByRole("dialog", { name: "Saved" })).toHaveFocus();
+  });
+
+  it("leaves focus on a region of the page's own", async () => {
+    const focusRegion = () =>
+      void Promise.resolve().then(() =>
+        screen.getByRole("dialog", { name: "Keys" }).focus(),
+      );
+    const { user } = renderV1(
+      <PageAction act={focusRegion}>
+        <section role="dialog" aria-label="Keys" tabIndex={-1} />
+      </PageAction>,
+    );
+    await click(user, "Edit");
+    await click(user, "Yes");
+    await settle();
+    expect(screen.getByRole("dialog", { name: "Keys" })).toHaveFocus();
+  });
+
+  it("finds the trigger of a menu that has an id of its own", async () => {
+    const { user } = renderV1(
+      <>
+        <input aria-label="Search" />
+        <WithInner>
+          {(open) => (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <MenuButton>Actions</MenuButton>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent id="row-menu">
+                <DropdownMenuItem onSelect={open}>Edit</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+        </WithInner>
+      </>,
+    );
+    await user.click(screen.getByRole("textbox", { name: "Search" }));
+    await click(user, "Actions");
+    await choose(user, "menuitem", "Edit");
+    await closeInner(user);
+    expect(button("Actions")).toHaveFocus();
+  });
+
+  it("finds a closing popover's trigger when the overlay focuses a field", async () => {
+    const { user } = renderV1(
+      <WithInner
+        actions={() => (
+          // biome-ignore lint/a11y/noAutofocus: the case under test
+          <input aria-label="Name" autoFocus />
+        )}
+      >
+        {(open) => <PopoverCase open={open} />}
+      </WithInner>,
+    );
+    await click(user, "Profile");
+    await click(user, "Close and edit");
+    await closeInner(user);
+    expect(button("Profile")).toHaveFocus();
+  });
+});
+
+describe("PopoverContent on close", () => {
+  it("returns focus to its trigger over a panel Radix focused itself", async () => {
+    function Filter() {
+      const [open, setOpen] = useState(false);
+      return (
+        <Popover open={open} onOpenChange={setOpen}>
+          <PopoverTrigger asChild>
+            <Button>Filter</Button>
+          </PopoverTrigger>
+          <PopoverContent title="Filters">
+            <Button onClick={() => setOpen(false)}>Apply</Button>
+          </PopoverContent>
+        </Popover>
+      );
+    }
+    const { user } = renderV1(
+      <Outer opened="by its trigger">
+        <Filter />
+      </Outer>,
+    );
+    await click(user, "Details");
+    await click(user, "Filter");
+    fireEvent.click(button("Apply"));
+    act(() => outer().focus());
+    await settle();
+    expect(button("Filter")).toHaveFocus();
+  });
+});
+
 describe("useReturnFocus on close", () => {
   it("leaves focus where the page put it", async () => {
     const focusHeading = () =>
@@ -591,7 +836,12 @@ describe("useReturnFocus on close", () => {
             </PopoverContent>
           </Popover>
           {/* biome-ignore lint/a11y: a plain row that takes no focus */}
-          <p onClick={() => setOpen(true)}>Row</p>
+          <p
+            onClick={() => setOpen(true)}
+            onPointerDown={(event) => event.stopPropagation()}
+          >
+            Row
+          </p>
           <Drawer open={open} onOpenChange={setOpen} title="Inner">
             x
           </Drawer>
@@ -603,6 +853,68 @@ describe("useReturnFocus on close", () => {
     await user.click(screen.getByText("Row"));
     await closeInner(user);
     expect(button("Filter")).not.toHaveFocus();
+  });
+
+  /** A dialog of the page's own, with its control, whose button opens the overlay. */
+  function Filters({
+    onYes,
+    edit = true,
+  }: Readonly<{ onYes?: () => void; edit?: boolean }>) {
+    const [gone, setGone] = useState(false);
+    return (
+      <WithInner
+        actions={(close) => (
+          <Button
+            onClick={() => {
+              setGone(!edit);
+              close();
+              onYes?.();
+            }}
+          >
+            Yes
+          </Button>
+        )}
+      >
+        {(open) => (
+          <>
+            <Button aria-controls="filters" aria-expanded>
+              Filters
+            </Button>
+            <section
+              role="dialog"
+              aria-label="Filters"
+              id="filters"
+              tabIndex={-1}
+            >
+              {gone ? null : <Button onClick={open}>Edit</Button>}
+            </section>
+          </>
+        )}
+      </WithInner>
+    );
+  }
+
+  it("prefers a layer's control to the layer itself", async () => {
+    const { user } = renderV1(<Filters edit={false} />);
+    await click(user, "Edit");
+    await click(user, "Yes");
+    await settle();
+    expect(button("Filters")).toHaveFocus();
+  });
+
+  it("leaves focus the page put on a later opener", async () => {
+    const focusFilters = () =>
+      void Promise.resolve().then(() => button("Filters").focus());
+    const { user } = renderV1(
+      <Outer opened="by its trigger">
+        <Filters onYes={focusFilters} />
+      </Outer>,
+    );
+    await click(user, "Details");
+    await click(user, "Edit");
+    await click(user, "Yes");
+    await settle();
+    expect(button("Filters")).toHaveFocus();
   });
 
   it("returns focus from a layer whose own control names it", async () => {

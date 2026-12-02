@@ -116,7 +116,7 @@ it("pauses the timeout while the pointer is over the toasts", () => {
   expect(screen.queryByText("Read me")).toBeNull();
 });
 
-it("keeps a toast's buttons clickable while a modal turns pointer events off", () => {
+it("gives a toast's buttons pointer events of their own, which a modal turns off around them", () => {
   mount();
   act(() => {
     toast.error("Save failed", {

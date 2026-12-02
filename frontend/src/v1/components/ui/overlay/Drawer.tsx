@@ -6,6 +6,8 @@ import {
   type JSX,
   type ReactElement,
   type ReactNode,
+  type RefObject,
+  useRef,
   useState,
 } from "react";
 import {
@@ -13,6 +15,7 @@ import {
   OVERLAY_SCRIM,
   OverlayFooter,
   OverlayHeader,
+  withoutUnset,
 } from "./parts";
 import { useReturnFocus } from "./returnFocus";
 
@@ -68,38 +71,70 @@ export function Drawer({
   trigger,
   ...panel
 }: DrawerProps): JSX.Element {
-  const [shown, setShown] = useState(defaultOpen === true);
-  // Radix returns focus to an uncontrolled drawer's own trigger.
-  const onCloseAutoFocus = useReturnFocus(open ?? (!trigger && shown));
+  const drawer = useDrawerState({ open, defaultOpen, onOpenChange });
   // Radix drops the trigger's aria-controls while the panel is not on the page.
-  const panelId = (open ?? shown) ? panel.id : undefined;
-  const handleOpenChange = (next: boolean) => {
-    setShown(next);
-    onOpenChange?.(next);
-  };
+  const panelId = drawer.isOpen ? panel.id : undefined;
   return (
     <RadixDialog.Root
       open={open}
       defaultOpen={defaultOpen}
-      onOpenChange={handleOpenChange}
+      onOpenChange={drawer.onOpenChange}
     >
-      {trigger ? <DrawerTrigger panelId={panelId} trigger={trigger} /> : null}
+      {trigger ? (
+        <DrawerTrigger
+          panelId={panelId}
+          trigger={trigger}
+          triggerRef={drawer.triggerRef}
+        />
+      ) : null}
       <RadixDialog.Portal container={getPortalContainer()}>
         <div data-slot="drawer-scrim" className={OVERLAY_SCRIM} />
-        <DrawerPanel {...panel} onCloseAutoFocus={onCloseAutoFocus} />
+        <DrawerPanel {...panel} onCloseAutoFocus={drawer.onCloseAutoFocus} />
       </RadixDialog.Portal>
     </RadixDialog.Root>
   );
 }
 
+/** Its open state; focus returns to the trigger when that opened it, else to where focus was. */
+function useDrawerState({
+  open,
+  defaultOpen,
+  onOpenChange,
+}: Pick<DrawerProps, "open" | "defaultOpen" | "onOpenChange">) {
+  const [shown, setShown] = useState(defaultOpen === true);
+  const isOpen = open ?? shown;
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const opener = useRef<HTMLElement>(null);
+  const onCloseAutoFocus = useReturnFocus(isOpen, opener);
+  const handleOpenChange = (next: boolean) => {
+    // Only the trigger asks to open.
+    if (next) {
+      opener.current = triggerRef.current;
+    }
+    setShown(next);
+    onOpenChange?.(next);
+  };
+  return {
+    isOpen,
+    triggerRef,
+    onCloseAutoFocus,
+    onOpenChange: handleOpenChange,
+  };
+}
+
 function DrawerTrigger({
   panelId,
   trigger,
-}: Readonly<{ panelId?: string; trigger: ReactElement }>) {
+  triggerRef,
+}: Readonly<{
+  panelId?: string;
+  trigger: ReactElement;
+  triggerRef: RefObject<HTMLButtonElement | null>;
+}>) {
   // Radix names its own generated id, which a caller's id replaces on the panel.
   const controls = panelId ? { "aria-controls": panelId } : {};
   return (
-    <RadixDialog.Trigger asChild {...controls}>
+    <RadixDialog.Trigger asChild ref={triggerRef} {...controls}>
       {trigger}
     </RadixDialog.Trigger>
   );
@@ -120,7 +155,7 @@ function DrawerPanel({
   return (
     <RadixDialog.Content
       data-slot="drawer"
-      {...props}
+      {...withoutUnset(props)}
       {...dismissGuards(busy, props)}
       className={cn(DRAWER_SURFACE, SIZE[size], className)}
     >

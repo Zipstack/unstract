@@ -69,6 +69,38 @@ describe("HoverCard", () => {
     expect(screen.queryByText("OpenAI · 128k context")).toBeNull();
   });
 
+  it("does not open on focus the keyboard did not bring", () => {
+    const onFocus = vi.fn();
+    vi.useRealTimers();
+    vi.useFakeTimers();
+    renderV1(
+      <HoverCard>
+        <HoverCardTrigger asChild onFocus={onFocus}>
+          <Link href="#gpt-4o">gpt-4o</Link>
+        </HoverCardTrigger>
+        <HoverCardContent>OpenAI</HoverCardContent>
+      </HoverCard>,
+    );
+    const link = screen.getByRole("link", { name: "gpt-4o" });
+    vi.spyOn(link, "matches").mockReturnValue(false);
+    act(() => link.focus());
+    act(() => vi.advanceTimersByTime(1000));
+    expect(onFocus).toHaveBeenCalledOnce();
+    expect(screen.queryByText("OpenAI")).toBeNull();
+  });
+
+  it("renders a link of its own without asChild", () => {
+    renderV1(
+      <HoverCard>
+        <HoverCardTrigger href="#gpt-4o">gpt-4o</HoverCardTrigger>
+      </HoverCard>,
+    );
+    expect(screen.getByRole("link", { name: "gpt-4o" })).toHaveAttribute(
+      "href",
+      "#gpt-4o",
+    );
+  });
+
   it("opens on hover after the delay", async () => {
     const { user } = setup();
     await user.hover(screen.getByRole("link", { name: "gpt-4o" }));

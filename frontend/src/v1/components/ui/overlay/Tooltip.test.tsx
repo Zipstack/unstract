@@ -1,5 +1,11 @@
 import { act, fireEvent, screen } from "@testing-library/react";
 import { Button, IconButton } from "@v1/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@v1/components/ui/menu";
 import { ACTION_ICONS } from "@v1/lib/icons";
 import { renderV1 } from "@v1/test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -52,6 +58,23 @@ describe("Tooltip", () => {
     expect(matches).toHaveBeenCalledWith(":focus-visible");
     expect(onFocus).toHaveBeenCalledOnce();
     expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("leaves the wrapped control's own focus handling alone", () => {
+    renderV1(
+      <DropdownMenu defaultOpen>
+        <DropdownMenuTrigger>Actions</DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <Tooltip content="Change the name">
+            <DropdownMenuItem>Rename</DropdownMenuItem>
+          </Tooltip>
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    );
+    const item = screen.getByRole("menuitem", { name: "Rename" });
+    vi.spyOn(item, "matches").mockReturnValue(false);
+    act(() => item.focus());
+    expect(item).toHaveAttribute("data-highlighted");
   });
 
   it("shows on hover only after the delay", () => {

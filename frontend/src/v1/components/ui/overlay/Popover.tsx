@@ -2,7 +2,8 @@ import { cn } from "@v1/lib/cn";
 import { getPortalContainer } from "@v1/lib/portal";
 import { Popover as RadixPopover } from "radix-ui";
 import { type ComponentProps, type JSX, type ReactNode, useId } from "react";
-import { dismissGuards } from "./parts";
+import { dismissGuards, withoutUnset } from "./parts";
+import { keepPlacedFocus } from "./returnFocus";
 
 // Click-opened panel that may hold controls (C13); focus moves in but is not trapped.
 
@@ -65,8 +66,9 @@ export function PopoverContent({
         aria-describedby={description ? `${id}-description` : undefined}
         sideOffset={sideOffset}
         collisionPadding={collisionPadding}
-        {...props}
+        {...withoutUnset(props)}
         {...dismissGuards(busy, props)}
+        onCloseAutoFocus={keepPlacedFocus(props.onCloseAutoFocus)}
         className={cn(POPOVER_CONTENT, className)}
       >
         <PopoverHeading id={id} title={title} description={description} />

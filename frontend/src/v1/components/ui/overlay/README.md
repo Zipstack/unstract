@@ -8,7 +8,7 @@ follow the theme.
 | Component | Use it for | Focus | Closes with |
 | --- | --- | --- | --- |
 | `Drawer` | A record's detail at the right edge | Trapped; returns to the opener | Escape, the close button, a click on the dim layer |
-| `Popover` | A small panel that may hold controls | Moves in, not trapped; Tab loops inside | Escape, a click or focus outside |
+| `Popover` | A small panel that may hold controls | Moves in, not trapped (unless `modal`); Tab loops inside | Escape, a click or focus outside |
 | `HoverCard` | A preview of what its trigger names | Never taken | Escape, pointer leave, blur |
 | `Tooltip` | A short text label for a control | Never taken | Escape, pointer leave, blur |
 
@@ -18,8 +18,8 @@ where the user put it. Focus lands on the page when no opener is left:
 
 - the opener took no focus: a plain table row, or a clicked button in Safari
   for a drawer without `trigger`;
-- the page removed it, such as a drawer action that deletes its row (move
-  focus yourself there);
+- the page removed or disabled it, such as a drawer action that deletes its
+  row (move focus yourself there);
 - a context-menu item opened it from a row that never had focus.
 
 Toasts sit above every overlay (drawers and dialogs, and the popovers, menus
@@ -73,12 +73,14 @@ put Retry or Undo in the drawer (an `InlineAlert`), not only on a toast.
 ## Popover
 
 - `Popover`, `PopoverTrigger` (pass `asChild` with a v1 button) and
-  `PopoverContent`, as in Radix.
+  `PopoverContent`, as in Radix, except that `PopoverContent` takes no `id`.
 - `PopoverContent` needs a name: `title` (shown as its heading) or
   `aria-label`; the types require one. `description` adds a line under the
   title. `busy` keeps it open on Escape and a click outside; a click on its
   trigger still closes it.
 - It may hold buttons, links and fields.
+- Render a drawer or dialog it opens beside it, not inside `PopoverContent`:
+  inside, the popover stays open and covers it.
 
 ## HoverCard
 
@@ -104,33 +106,34 @@ put Retry or Undo in the drawer (an `InlineAlert`), not only on a toast.
 - Other props, including those a parent `asChild` passes, go to the trigger,
   so `<PopoverTrigger asChild><Tooltip>…</Tooltip></PopoverTrigger>` works.
 - Each tooltip carries its own Radix provider; pages need no setup.
-- A disabled button gets no pointer events, so its tooltip never shows.
 
 ## Shared parts
 
 For overlays built on a Radix Dialog, the dialogs included; a popover uses
-`dismissGuards` only.
+`dismissGuards` only, and leaves focus that has moved elsewhere where it is.
 
 - `OVERLAY_SCRIM`: the dim layer's classes.
 - `OverlayHeader`: `title` (text), description, `leading`, `badge`,
   `className`, `titleSize` (`page` 20, the default, or `section` 16 for a
   confirm) and a close button
-  named "Close" (disabled while `busy`). Inside a Radix Dialog only: it
+  named "Close" (`aria-disabled` while `busy`, so it keeps focus). Inside a Radix Dialog only: it
   does not work inside an `AlertDialog`, so a confirm is a `Dialog` with
   `role="alertdialog"`. Other props go to its wrapper.
 - `OverlayFooter`: the action bar; `align` `end` (default) or `start`.
 - `dismissGuards(busy, own)`: spread onto the Content. Escape first clears a
   filled `SearchField` or cancels an IME composition; while `busy`, neither Escape nor a click outside
   closes it. `own` handlers run first and may prevent the close themselves.
-- `useReturnFocus(open)`: pass the controlled `open` and the result as
-  `onCloseAutoFocus`. Focus goes back to what had it when the overlay opened,
+  A press outside that no pointer click completes (a scrollbar drag, a swipe)
+  is ignored.
+- `useReturnFocus(open, opener)`: pass the overlay's open state and the result
+  as `onCloseAutoFocus`. `opener`, optional, is a ref to its own trigger, set
+  when that asked to open; it is tried first. Focus goes back to what had it when the overlay opened,
   else to the control that opened the menu, listbox, popover or dialog it sat
   in, else to that layer itself, and so on outwards, then to where focus
   entered those layers from. A control that is gone, disabled or behind a
   modal is skipped, so an overlay opened inside a drawer returns focus inside
   it. Focus the page has already placed elsewhere stays there. An overlay that closes and reopens in one task keeps its first opener, and
-  unmounting while open counts as a close. An uncontrolled overlay opened
-  from its own trigger needs no open state: Radix returns focus there.
+  unmounting while open counts as a close.
 
 ## Tests
 

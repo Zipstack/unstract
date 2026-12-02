@@ -1,9 +1,9 @@
 import { IconButton } from "@v1/components/ui/button";
-import { isEscapeClearTarget } from "@v1/components/ui/form";
+import { isComposing, isEscapeClearTarget } from "@v1/components/ui/form";
 import { cn } from "@v1/lib/cn";
 import { ACTION_ICONS } from "@v1/lib/icons";
 import { Dialog as RadixDialog } from "radix-ui";
-import type { ComponentProps, JSX, ReactNode } from "react";
+import type { ComponentProps, JSX, ReactNode, SyntheticEvent } from "react";
 
 // Parts the drawer and dialogs share; the popover uses dismissGuards too.
 
@@ -28,7 +28,7 @@ export type OverlayHeaderProps = Omit<
     leading?: ReactNode;
     /** A status chip after the title. */
     badge?: ReactNode;
-    /** Disables the close button while the overlay's work runs. */
+    /** Turns the close button off while the overlay's work runs. */
     busy?: boolean;
   }>;
 
@@ -59,14 +59,20 @@ export function OverlayHeader({
   );
 }
 
+const preventDefault = (event: SyntheticEvent): void => event.preventDefault();
+
 function HeaderClose({ busy }: Pick<OverlayHeaderProps, "busy">) {
+  // Off without `disabled`, which would drop its focus out of the trap.
+  const off = busy
+    ? { "aria-disabled": true, onClick: preventDefault }
+    : undefined;
   return (
     <RadixDialog.Close asChild>
       <IconButton
         aria-label="Close"
         icon={ACTION_ICONS.close}
-        disabled={busy}
-        className="ui:-mt-1 ui:-mr-2"
+        {...off}
+        className="ui:-mt-1 ui:-mr-2 ui:aria-disabled:pointer-events-none ui:aria-disabled:opacity-50"
       />
     </RadixDialog.Close>
   );
@@ -131,9 +137,35 @@ export type DismissHandlers = Pick<
   "onEscapeKeyDown" | "onInteractOutside"
 >;
 
-/** Escape that cancels an IME composition; Safari reports it only as keyCode 229. */
-function isComposing(event: KeyboardEvent): boolean {
-  return event.isComposing || event.keyCode === 229;
+// The last click's presses: 0 for the keyboard's (Enter, an implicit submit).
+let lastClickPresses = 1;
+
+if (typeof document !== "undefined") {
+  document.addEventListener(
+    "click",
+    (event) => {
+      lastClickPresses = event.detail;
+    },
+    true,
+  );
+}
+
+type OutsideEvent = Parameters<
+  NonNullable<DismissHandlers["onInteractOutside"]>
+>[0];
+
+/** A press outside that became no click of its own (a scrollbar drag, a swipe): Radix waits for the next click, here the keyboard's. */
+function isStalePress({ detail: { originalEvent } }: OutsideEvent): boolean {
+  // Other buttons close at once, and a focus event has no button.
+  const waited = (originalEvent as PointerEvent).button === 0;
+  return waited && lastClickPresses === 0;
+}
+
+/** The caller's props without the unset ones, which would erase what Radix wires up. */
+export function withoutUnset<T extends object>(props: T): T {
+  return Object.fromEntries(
+    Object.entries(props).filter(([, value]) => value !== undefined),
+  ) as T;
 }
 
 /** Shared Escape and outside-click rules, spread onto a Radix Content; `own` handlers run first. */
@@ -149,6 +181,10 @@ export function dismissGuards(
       }
     },
     onInteractOutside: (event) => {
+      if (isStalePress(event)) {
+        event.preventDefault();
+        return;
+      }
       own.onInteractOutside?.(event);
       if (busy) {
         event.preventDefault();

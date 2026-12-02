@@ -174,7 +174,10 @@ describe("Drawer", () => {
     await user.keyboard("{Escape}");
     await user.click(scrim());
     expect(screen.getByRole("dialog")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Close" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Close" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
   });
 
   it("has no description when none is given", async () => {
@@ -383,6 +386,31 @@ describe("Drawer", () => {
       "aria-controls",
       screen.getByRole("dialog").id,
     );
+  });
+
+  it("keeps its id and name when the caller passes undefined ones", async () => {
+    const { trigger } = await openDrawer({
+      id: undefined,
+      "aria-labelledby": undefined,
+      "aria-describedby": undefined,
+    });
+    const drawer = screen.getByRole("dialog", {
+      name: "health-monitoring API",
+    });
+    expect(drawer).toHaveAccessibleDescription("API deployment · owner ritwik");
+    expect(drawer.id).not.toBe("");
+    expect(trigger).toHaveAttribute("aria-controls", drawer.id);
+  });
+
+  it("names its own id from a controlled trigger only while open", () => {
+    const controlled = (open: boolean) => (
+      <DetailDrawer open={open} id="api-detail" />
+    );
+    const { rerender } = renderV1(controlled(false));
+    const trigger = screen.getByText("Details");
+    expect(trigger).not.toHaveAttribute("aria-controls");
+    rerender(controlled(true));
+    expect(trigger).toHaveAttribute("aria-controls", "api-detail");
   });
 
   it("lets onOpenAutoFocus pick the first focus", async () => {
