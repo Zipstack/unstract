@@ -697,6 +697,11 @@ def test_llm_mantle_models_route_to_bedrock_mantle(model: str) -> None:
     [
         # Anthropic and Amazon foundation models are Converse-only.
         "anthropic.claude-3-haiku-20240307-v1:0",
+        # A Claude id LiteLLM's bundled registry *does* list under
+        # `bedrock_mantle/`. It still keeps the classic route: LiteLLM sends
+        # every `bedrock_mantle/` completion to chat-completions, which Mantle
+        # does not serve for Claude (UN-4722).
+        "anthropic.claude-haiku-4-5",
         "amazon.titan-text-express-v1",
         # Converse twin of a Mantle model -- the `-1:0` suffix is the whole
         # difference, which is why an exact match matters.
@@ -736,6 +741,35 @@ def test_llm_unknown_mantle_model_falls_back_to_standard_bedrock(
         _validate_llm(model="openai.gpt-5.6-terra")["model"]
         == "bedrock/openai.gpt-5.6-terra"
     )
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "anthropic.claude-opus-5",
+        # Region-qualified, as LiteLLM keys the GovCloud Mantle entries.
+        "us-gov-west-1/anthropic.claude-opus-5",
+    ],
+)
+def test_llm_claude_listed_on_mantle_keeps_standard_bedrock_route(
+    model: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Claude id stays on `bedrock/` whatever the loaded registry lists.
+
+    LiteLLM's remote registry -- the one production loads -- lists the Claude 5
+    family under `bedrock_mantle/`, which the bundled registry these tests pin
+    does not. The entry is added here so the assertion does not depend on which
+    registry is loaded; only its key matters to the routing lookup.
+    """
+    import litellm
+
+    monkeypatch.setitem(
+        litellm.model_cost,
+        f"bedrock_mantle/{model}",
+        {"litellm_provider": "bedrock_mantle", "mode": "chat"},
+    )
+
+    assert _validate_llm(model=model)["model"] == f"bedrock/{model}"
 
 
 @pytest.mark.parametrize(

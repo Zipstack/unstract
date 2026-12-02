@@ -119,6 +119,19 @@ def _converse_payload() -> dict[str, Any]:
     }
 
 
+def _invoke_payload() -> dict[str, Any]:
+    """Anthropic Messages response, as bedrock-runtime Invoke returns for Claude."""
+    return {
+        "id": "msg_test",
+        "type": "message",
+        "role": "assistant",
+        "model": "test",
+        "content": [{"type": "text", "text": "ok"}],
+        "stop_reason": "end_turn",
+        "usage": {"input_tokens": 1, "output_tokens": 1},
+    }
+
+
 def _complete(metadata: dict[str, Any]) -> dict[str, Any]:
     """Run adapter validation + litellm.completion against a patched transport.
 
@@ -141,6 +154,8 @@ def _complete(metadata: dict[str, Any]) -> dict[str, Any]:
             payload = _responses_payload()
         elif "/converse" in url:
             payload = _converse_payload()
+        elif "/invoke" in url:
+            payload = _invoke_payload()
         else:
             payload = _chat_completion_payload()
         return httpx.Response(200, json=payload, request=httpx.Request("POST", url))
@@ -260,6 +275,25 @@ def test_claude_still_routes_to_converse_with_guardrail() -> None:
     assert req["body"]["guardrailConfig"]["guardrailIdentifier"] == "ff6ujrregl1q"
     # Converse schema, not OpenAI.
     assert "messages" in req["body"]
+
+
+def test_claude_listed_on_mantle_still_goes_to_bedrock_runtime() -> None:
+    """A Claude id LiteLLM lists under `bedrock_mantle/` must not reach Mantle.
+
+    `bedrock_mantle/anthropic.claude-haiku-4-5` is in the bundled registry, so
+    a registry lookup alone sends this id to
+    `bedrock-mantle.../v1/chat/completions`. AWS rejects that for Claude with
+    "does not support the '/v1/chat/completions' API" (UN-4722).
+    """
+    req = _complete({**_BASE, "model": "anthropic.claude-haiku-4-5", "max_tokens": 64})
+
+    assert req["url"] == (
+        "https://bedrock-runtime.us-east-1.amazonaws.com/model/"
+        "anthropic.claude-haiku-4-5/invoke"
+    )
+    # Anthropic Messages schema, signed for bedrock-runtime.
+    assert "anthropic_version" in req["body"]
+    assert "/us-east-1/bedrock/aws4_request" in req["headers"]["Authorization"]
 
 
 def test_mantle_cost_is_resolvable() -> None:
