@@ -1976,21 +1976,29 @@ class FileCountIncrementAPIView(APIView):
             )
 
             if increment_type == "completed":
-                ExecutionCacheUtils.increment_completed_files(
+                incremented = ExecutionCacheUtils.increment_completed_files(
                     workflow_id=workflow_id, execution_id=execution_id
                 )
-                logger.info(f"Incremented completed files for execution {execution_id}")
             elif increment_type == "failed":
-                ExecutionCacheUtils.increment_failed_files(
+                incremented = ExecutionCacheUtils.increment_failed_files(
                     workflow_id=workflow_id, execution_id=execution_id
                 )
-                logger.info(f"Incremented failed files for execution {execution_id}")
             else:
                 return Response(
                     {
                         "error": f"Invalid increment_type: {increment_type}. Must be 'completed' or 'failed'"
                     },
                     status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            if incremented:
+                logger.info(
+                    f"Incremented {increment_type} files for execution {execution_id}"
+                )
+            else:
+                logger.info(
+                    f"Skipped {increment_type} files increment for execution "
+                    f"{execution_id}: execution cache entry is absent"
                 )
 
             return Response(
