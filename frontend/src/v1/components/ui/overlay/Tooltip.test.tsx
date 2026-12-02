@@ -38,6 +38,22 @@ describe("Tooltip", () => {
     expect(copyButton()).toHaveAccessibleDescription("Copy endpoint");
   });
 
+  it("does not show on focus the keyboard did not bring", () => {
+    const onFocus = vi.fn();
+    renderV1(
+      <Tooltip content="Copy endpoint" onFocus={onFocus}>
+        <IconButton aria-label="Copy" icon={ACTION_ICONS.copy} />
+      </Tooltip>,
+    );
+    // happy-dom matches :focus-visible on any focus; a browser does not after a mouse click.
+    const copy = copyButton();
+    const matches = vi.spyOn(copy, "matches").mockReturnValue(false);
+    act(() => copy.focus());
+    expect(matches).toHaveBeenCalledWith(":focus-visible");
+    expect(onFocus).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
   it("shows on hover only after the delay", () => {
     // A clock without wall time, so a slow runner cannot open it early.
     vi.useRealTimers();

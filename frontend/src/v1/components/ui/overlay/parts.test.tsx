@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { Button } from "@v1/components/ui/button";
 import { SearchField } from "@v1/components/ui/form";
 import {
@@ -265,7 +265,7 @@ describe("OverlayHeader and OverlayFooter", () => {
   it("passes other props on to the header's wrapper", () => {
     renderV1(
       <RadixDialog.Root open>
-        <RadixDialog.Content aria-describedby={undefined}>
+        <RadixDialog.Content>
           <OverlayHeader title="Keys" data-testid="header" id="keys-header" />
         </RadixDialog.Content>
       </RadixDialog.Root>,
@@ -315,6 +315,22 @@ describe("dismissGuards", () => {
     await user.keyboard("{Escape}");
     await user.click(screen.getByTestId("scrim"));
     expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["isComposing", { isComposing: true }],
+    ["keyCode 229", { keyCode: 229 }],
+  ])("keeps the overlay open on Escape in an IME composition (%s)", (_how, init) => {
+    renderV1(
+      <OpenedByButton>
+        <input aria-label="Name" />
+      </OpenedByButton>,
+    );
+    const field = screen.getByRole("textbox", { name: "Name" });
+    fireEvent.keyDown(field, { key: "Escape", ...init });
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    fireEvent.keyDown(field, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("lets the caller's handlers keep it open", async () => {

@@ -36,7 +36,7 @@ export type HoverCardContentProps = Omit<
   "asChild" | "forceMount"
 >;
 
-/** The card, portalled into the v1 portal container; it stays on screen. */
+/** The card, portalled into the v1 portal container. */
 export function HoverCardContent({
   sideOffset = 4,
   collisionPadding = 8,

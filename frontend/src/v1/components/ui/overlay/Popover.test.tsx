@@ -149,12 +149,14 @@ describe("Popover", () => {
     expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 
-  it("takes no asChild or forceMount on its content", () => {
+  it("takes no id, asChild or forceMount on its content", () => {
+    // @ts-expect-error the trigger controls the generated id
+    const named = <PopoverContent title="x" id="y" />;
     // @ts-expect-error the content always renders its heading and children
     const slotted = <PopoverContent title="x" asChild />;
     // @ts-expect-error the content renders through its own portal
     const forced = <PopoverContent title="x" forceMount />;
-    expect([slotted, forced]).toHaveLength(2);
+    expect([named, slotted, forced]).toHaveLength(3);
   });
 
   it("requires a name", () => {

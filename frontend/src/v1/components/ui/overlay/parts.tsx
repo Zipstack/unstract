@@ -32,7 +32,7 @@ export type OverlayHeaderProps = Omit<
     busy?: boolean;
   }>;
 
-/** Title, description and a "Close" button inside a Radix Dialog; it throws inside an AlertDialog, so a confirm is a Dialog with role="alertdialog". */
+/** Title, description and a "Close" button inside a Radix Dialog; it does not work inside an AlertDialog, so a confirm is a Dialog with role="alertdialog". */
 export function OverlayHeader({
   title,
   titleSize,
@@ -79,11 +79,11 @@ function HeaderText({
   badge,
 }: Pick<OverlayHeaderProps, "title" | "titleSize" | "description" | "badge">) {
   return (
-    <div className="ui:flex ui:min-w-0 ui:flex-1 ui:flex-col ui:gap-1">
+    <div className="ui:flex ui:min-w-0 ui:flex-1 ui:flex-col ui:gap-1 ui:break-words">
       <div className="ui:flex ui:flex-wrap ui:items-center ui:gap-x-2 ui:gap-y-1">
         <RadixDialog.Title
           className={cn(
-            "ui:m-0 ui:min-w-0 ui:break-words ui:text-foreground",
+            "ui:m-0 ui:min-w-0 ui:text-foreground",
             TITLE_SIZE[titleSize],
           )}
         >
@@ -131,6 +131,11 @@ export type DismissHandlers = Pick<
   "onEscapeKeyDown" | "onInteractOutside"
 >;
 
+/** Escape that cancels an IME composition; Safari reports it only as keyCode 229. */
+function isComposing(event: KeyboardEvent): boolean {
+  return event.isComposing || event.keyCode === 229;
+}
+
 /** Shared Escape and outside-click rules, spread onto a Radix Content; `own` handlers run first. */
 export function dismissGuards(
   busy = false,
@@ -139,7 +144,7 @@ export function dismissGuards(
   return {
     onEscapeKeyDown: (event) => {
       own.onEscapeKeyDown?.(event);
-      if (busy || isEscapeClearTarget(event)) {
+      if (busy || isComposing(event) || isEscapeClearTarget(event)) {
         event.preventDefault();
       }
     },
