@@ -4,7 +4,7 @@ import { cn } from "@v1/lib/cn";
 import { STATUS_ICONS } from "@v1/lib/icons";
 import type { LucideIcon } from "lucide-react";
 import { Dialog as RadixDialog } from "radix-ui";
-import type { JSX, ReactNode } from "react";
+import { type JSX, type ReactNode, useState } from "react";
 import type {
   BlockedConfirm,
   ConfirmOptions,
@@ -194,11 +194,21 @@ export type ConfirmDialogProps = Partial<Pick<Answer, "busy">> &
   Readonly<{
     /** The request on screen; null closes the dialog. */
     options: ConfirmOptions | null;
-    /** The request's id; another one starts with its own focus and scroll. */
+    /** The request's id; another one gets new nodes, so it starts unscrolled, and is announced. */
     id?: number;
     /** Why the last action failed, shown in the dialog (a modal hides toasts from keyboard users). */
     error?: ConfirmError;
   }>;
+
+// A dialog's name is announced when it opens, so a request that takes the place of the first needs a live region.
+function SwapNotice({ title, id }: { title?: string; id?: number }) {
+  const [openedOn] = useState(id);
+  return (
+    <p aria-live="assertive" className="ui:sr-only">
+      {id === openedOn ? null : title}
+    </p>
+  );
+}
 
 /** A confirm on the dialog shell: an alert dialog; a destructive one ignores outside clicks. */
 export function ConfirmDialog({
@@ -224,6 +234,7 @@ export function ConfirmDialog({
         {options ? (
           <ConfirmParts key={id} {...parts} options={options} busy={busy} />
         ) : null}
+        <SwapNotice id={id} title={options?.title} />
       </DialogContent>
     </Dialog>
   );

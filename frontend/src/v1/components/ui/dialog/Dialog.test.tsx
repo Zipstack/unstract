@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { Button } from "@v1/components/ui/button";
 import { Field, Input, SearchField } from "@v1/components/ui/form";
@@ -18,7 +18,12 @@ import {
 } from "@v1/components/ui/navigation";
 import { Radio, RadioGroup } from "@v1/components/ui/toggles/RadioGroup";
 import { renderV1 } from "@v1/test";
-import { type ReactNode, useState, useTransition } from "react";
+import {
+  type ReactNode,
+  type SyntheticEvent,
+  useState,
+  useTransition,
+} from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ANSWER_GUARD_MS, ConfirmHost } from "./ConfirmHost";
 import { confirm } from "./confirm";
@@ -67,20 +72,15 @@ async function openSample(ui: ReactNode) {
   return { ...result, trigger };
 }
 
-const scrim = () =>
-  document.querySelector<HTMLElement>("[data-slot=dialog-scrim]");
+// Where a press on the dim layer lands: the page takes no pointer events under a modal.
+const outside = () => document.documentElement;
 
 const CLOSE_PATHS: Record<string, (user: UserEvent) => Promise<void>> = {
   Escape: (user) => user.keyboard("{Escape}"),
   "the close button": (user) =>
     user.click(screen.getByRole("button", { name: "Close" })),
   Cancel: (user) => user.click(screen.getByRole("button", { name: "Cancel" })),
-  "an outside click": async (user) => {
-    const element = scrim();
-    if (element) {
-      await user.click(element);
-    }
-  },
+  "an outside click": (user) => user.click(outside()),
 };
 
 describe("Dialog", () => {
@@ -130,6 +130,39 @@ describe("Dialog", () => {
     beforeClose.mockReturnValue(true);
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("closes on an outside click under an ancestor that stops clicks", async () => {
+    const stop = (event: SyntheticEvent) => event.stopPropagation();
+    const { user } = await openSample(
+      // biome-ignore lint/a11y: stands in for a table's action cell
+      <div onClick={stop} onMouseDown={stop} onPointerUp={stop}>
+        <Sample />
+      </div>,
+    );
+    // The dim layer takes no press, so a press lands on <html>, outside that ancestor.
+    expect(document.body.style.pointerEvents).toBe("none");
+    const scrim = document.querySelector("[data-slot=dialog-scrim]");
+    expect(scrim?.className).not.toContain("pointer-events");
+    await user.click(outside());
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("lets a press outside move focus only while it is closed, and a press inside always", async () => {
+    const { user } = await openSample(<Sample />);
+    const press = (target: Element) => fireEvent.mouseDown(target);
+    expect(press(outside())).toBe(false);
+    expect(press(screen.getByRole("button", { name: "Create" }))).toBe(true);
+    await user.keyboard("{Escape}");
+    expect(press(outside())).toBe(true);
+  });
+
+  it("has a body the keyboard can reach to scroll it", async () => {
+    const { user } = await openSample(<Sample>Text</Sample>);
+    const body = screen.getByRole("region", { name: "Content" });
+    expect(screen.getByRole("button", { name: "Close" })).toHaveFocus();
+    await user.tab();
+    expect(body).toHaveFocus();
   });
 
   it("does not lock scrolling, so a popover opened from it can scroll", async () => {
@@ -380,8 +413,11 @@ describe("a dirty form guarded by confirm()", () => {
       ).toBeNull(),
     );
     const form = screen.getByRole("dialog", { name: "New API deployment" });
-    await waitFor(() =>
-      expect(form).toContainElement(document.activeElement as HTMLElement),
-    );
+    const focusInForm = () =>
+      expect(form).toContainElement(document.activeElement as HTMLElement);
+    await waitFor(focusInForm);
+    // The confirm that closed leaves the form's own rule in place.
+    await user.pointer({ keys: "[MouseLeft>]", target: outside() });
+    focusInForm();
   });
 });

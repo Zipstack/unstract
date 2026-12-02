@@ -20,6 +20,7 @@ import {
   type ReactNode,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useState,
 } from "react";
@@ -177,15 +178,23 @@ function guardsFor(
 
 // No Dialog.Overlay, as in Drawer: its scroll lock blocks the wheel in a popover opened from the dialog.
 function Scrim() {
-  return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: not a control; a press on it must not move focus out of the dialog
-    <div
-      role="presentation"
-      data-slot="dialog-scrim"
-      className={cn(OVERLAY_SCRIM, "ui:pointer-events-auto")}
-      onMouseDown={(event) => event.preventDefault()}
-    />
-  );
+  return <div data-slot="dialog-scrim" className={OVERLAY_SCRIM} />;
+}
+
+// While a modal is open the page takes no pointer events, so a press outside lands on <html>; it must not move focus out.
+function useKeepFocus(open: boolean): void {
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const keep = (event: MouseEvent) => {
+      if (event.target === document.documentElement) {
+        event.preventDefault();
+      }
+    };
+    document.addEventListener("mousedown", keep);
+    return () => document.removeEventListener("mousedown", keep);
+  }, [open]);
 }
 
 /** The panel: portal, scrim, size, dismiss rules and focus handling. */
@@ -199,6 +208,7 @@ export function DialogContent({
 }: DialogContentProps): JSX.Element {
   const state = useContext(DialogContext);
   const returnFocus = useReturnFocus(state.open);
+  useKeepFocus(state.open);
   return (
     <RadixDialog.Portal container={getPortalContainer()}>
       <Scrim />
@@ -232,26 +242,34 @@ export function DialogHeader(props: DialogHeaderProps): JSX.Element {
   );
 }
 
-/** An error under the header, in view however the body is scrolled. */
+/** An error under the header, in view however the body is scrolled; a long one scrolls, so the footer stays. */
 export function PinnedAlert(
   props: Pick<InlineAlertProps, "title" | "children">,
 ): JSX.Element {
-  return <InlineAlert {...props} className="ui:mx-6 ui:mt-5 ui:shrink-0" />;
+  return (
+    <InlineAlert
+      {...props}
+      className="ui:mx-6 ui:mt-5 ui:max-h-32 ui:overflow-y-auto ui:break-words"
+    />
+  );
 }
 
-/** The scrolling middle; its first control takes focus when the dialog opens. */
+const BODY =
+  "ui:flex ui:min-h-0 ui:flex-1 ui:flex-col ui:gap-4 ui:overflow-y-auto ui:px-6 ui:py-5 ui:text-body ui:text-foreground ui:focus-visible:focus-ring";
+
+/** The scrolling middle, a tab stop so the keyboard can scroll it; its first control takes focus when the dialog opens. */
 export function DialogBody({
   className,
   ...props
-}: ComponentProps<"div">): JSX.Element {
+}: ComponentProps<"section">): JSX.Element {
   return (
-    <div
+    <section
+      aria-label="Content"
       data-slot="dialog-body"
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrollable region must be focusable (WCAG 2.1.1)
+      tabIndex={0} // NOSONAR: a scrollable region must be focusable (WCAG 2.1.1)
       {...props}
-      className={cn(
-        "ui:flex ui:min-h-0 ui:flex-1 ui:flex-col ui:gap-4 ui:overflow-y-auto ui:px-6 ui:py-5 ui:text-body ui:text-foreground",
-        className,
-      )}
+      className={cn(BODY, className)}
     />
   );
 }

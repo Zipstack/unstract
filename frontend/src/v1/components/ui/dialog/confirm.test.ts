@@ -4,6 +4,7 @@ import {
   claimConfirms,
   confirm,
   currentConfirm,
+  dropConfirms,
   setConfirmRunning,
   settleConfirm,
   subscribeConfirm,
@@ -17,9 +18,13 @@ function mountHost(): ReturnType<typeof vi.fn> {
   return onChange;
 }
 
-afterEach(() => {
+// A host that unsubscribes drops its queue in the next task.
+const nextTask = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+afterEach(async () => {
   unsubscribe?.();
   unsubscribe = null;
+  await nextTask();
 });
 
 const DELETE = {
@@ -76,7 +81,9 @@ it("stops refusing once the host that ran the action unmounts", async () => {
   mountHost();
   void confirm(DELETE);
   const oldId = currentConfirm()?.id ?? -1;
+  claimConfirms("old");
   setConfirmRunning(oldId, true);
+  dropConfirms("old");
   unsubscribe?.();
   mountHost();
   const first = confirm(NEXT);
@@ -108,17 +115,31 @@ it("leaves a running request for its action to answer when its host unmounts", a
   setConfirmRunning(id, false);
 });
 
-it("drops the requests of the old scope and keeps one no commit had seen", async () => {
+it("drops only the requests of the owner that left", async () => {
   mountHost();
   const old = confirm(DELETE);
-  claimConfirms("/1");
+  claimConfirms("a /1");
   const unseen = confirm(NEXT);
-  claimConfirms("/2");
+  dropConfirms("a /1");
   await expect(old).resolves.toBe(false);
   expect(currentConfirm()?.options.title).toBe(NEXT.title);
-  claimConfirms("/2");
+  claimConfirms("a /2");
+  claimConfirms("b /1");
+  dropConfirms("b /1");
   settleConfirm(currentConfirm()?.id ?? -1, true);
   await expect(unseen).resolves.toBe(true);
+});
+
+it("keeps a request for the host that takes over in the same task", async () => {
+  mountHost();
+  const answer = confirm(NEXT);
+  claimConfirms("new");
+  unsubscribe?.();
+  mountHost();
+  await nextTask();
+  expect(currentConfirm()?.options.title).toBe(NEXT.title);
+  settleConfirm(currentConfirm()?.id ?? -1, true);
+  await expect(answer).resolves.toBe(true);
 });
 
 it("warns about a request its host never saw when the host unmounts, not about a seen one", async () => {

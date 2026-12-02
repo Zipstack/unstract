@@ -61,13 +61,17 @@ export type ConfirmOptions =
   | DestructiveConfirm
   | BlockedConfirm;
 
-export type ConfirmRequest = Readonly<{ id: number; options: ConfirmOptions }>;
+export type ConfirmRequest = Readonly<{
+  id: number;
+  options: ConfirmOptions;
+  /** The host and scope it belongs to; unset until a commit has seen it. */
+  owner?: string;
+}>;
 
-type Pending = ConfirmRequest &
-  Readonly<{ resolve: (ok: boolean) => void }> & {
-    /** What it belongs to; unset until a host's commit has seen it. */
-    scope?: string;
-  };
+type Pending = ConfirmRequest & {
+  readonly resolve: (ok: boolean) => void;
+  owner?: string;
+};
 
 let queue: readonly Pending[] = [];
 let listener: (() => void) | null = null;
@@ -96,8 +100,8 @@ function drop(dropped: readonly Pending[]): void {
     return;
   }
   setQueue(queue.filter((entry) => !dropped.includes(entry)));
-  for (const { id, options, scope, resolve } of dropped) {
-    if (scope === undefined) {
+  for (const { id, options, owner, resolve } of dropped) {
+    if (owner === undefined) {
       console.warn("[v1 confirm] no ConfirmHost mounted: %s", options.title);
     }
     if (!running.has(id)) {
@@ -106,12 +110,16 @@ function drop(dropped: readonly Pending[]): void {
   }
 }
 
-/** Gives the requests not seen before `scope`, and drops those of another scope. */
-export function claimConfirms(scope: string): void {
+/** Gives the requests no commit has seen to `owner`. */
+export function claimConfirms(owner: string): void {
   for (const entry of queue) {
-    entry.scope ??= scope;
+    entry.owner ??= owner;
   }
-  drop(queue.filter((entry) => entry.scope !== scope));
+}
+
+/** Drops the requests of `owner`, which has left the screen. */
+export function dropConfirms(owner: string): void {
+  drop(queue.filter((entry) => entry.owner === owner));
 }
 
 // A host that mounts in the same commit as the caller subscribes after its effects.
@@ -163,7 +171,7 @@ export function settleConfirm(id: number, ok: boolean): void {
   }
 }
 
-/** The host's subscription; when the current host unsubscribes, its queue is dropped. */
+/** The host's subscription; with no other host by the next task, the queue is dropped. */
 export function subscribeConfirm(onChange: () => void): () => void {
   listener = onChange;
   return () => {
@@ -171,6 +179,7 @@ export function subscribeConfirm(onChange: () => void): () => void {
       return;
     }
     listener = null;
-    drop(queue);
+    // The next page's host may subscribe in this commit, and its page may have asked already.
+    setTimeout(dropIfNoHost, 0);
   };
 }

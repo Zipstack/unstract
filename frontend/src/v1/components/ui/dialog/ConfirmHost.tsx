@@ -4,6 +4,7 @@ import {
   type JSX,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -14,6 +15,7 @@ import {
   type ConfirmRequest,
   claimConfirms,
   currentConfirm,
+  dropConfirms,
   openConfirms,
   setConfirmRunning,
   settleConfirm,
@@ -23,8 +25,18 @@ import {
 /** Answers this soon after a request shows are ignored: the second click of a double click. */
 export const ANSWER_GUARD_MS = 400;
 
-const useOpenConfirms = () =>
-  useSyncExternalStore(subscribeConfirm, openConfirms, openConfirms);
+/** The request to show. One asked with a change of scope belongs to the new scope; the old one's are dropped. */
+function useRequest(scope: string): ConfirmRequest | null {
+  const owner = `${useId()} ${scope}`;
+  const open = useSyncExternalStore(
+    subscribeConfirm,
+    openConfirms,
+    openConfirms,
+  );
+  useLayoutEffect(() => claimConfirms(owner));
+  useLayoutEffect(() => () => dropConfirms(owner), [owner]);
+  return open.find((r) => r.owner === undefined || r.owner === owner) ?? null;
+}
 
 // A queued request reuses the open dialog, so focus moves to its default button.
 function useFocusOnSwap(id: number | null): void {
@@ -122,7 +134,7 @@ function followLink({ id, options }: ConfirmRequest): void {
 export type ConfirmHostProps = Readonly<{
   /** Words a failed action's error; null shows nothing. The app passes the API error's message and request id. */
   describeError?: DescribeError;
-  /** What a request belongs to from the commit that first saw it; a change drops the rest. The app passes the path. */
+  /** What a request belongs to; a change drops the open ones. The app passes the path. */
   scope?: string;
 }>;
 
@@ -133,13 +145,11 @@ export function ConfirmHost({
   describeError = describeAnyError,
   scope = "",
 }: ConfirmHostProps): JSX.Element {
-  const request = useOpenConfirms()[0] ?? null;
+  const request = useRequest(scope);
   const id = request?.id ?? null;
   const { busyId, failure, run } = useConfirmAction(describeError);
   const answerable = useAnswerable(id);
   useFocusOnSwap(id);
-  // Every commit, so one asked together with a change of scope belongs to the new one.
-  useLayoutEffect(() => claimConfirms(scope));
   // Not straight after a request shows: that is the second click of a double click.
   const answer = (then: (request: ConfirmRequest) => void) => () => {
     if (request && answerable()) {

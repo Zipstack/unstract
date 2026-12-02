@@ -439,6 +439,41 @@ describe("VersionSwitch", () => {
     await waitFor(() => expect(answers).toEqual([false]));
   });
 
+  it("shows a confirm asked in the same tick as a move to another page", async () => {
+    const answers: boolean[] = [];
+    renderAt("/acme/v1-demo");
+    await screen.findByTestId("v1-demo");
+    act(() => {
+      navigate("/acme/v1-demo-review");
+      void confirm(DELETE).then((ok) => answers.push(ok));
+    });
+    expect(await screen.findByRole("alertdialog")).toBeTruthy();
+    await act(() => new Promise((done) => setTimeout(done, 5)));
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+    expect(screen.getByTestId("v1-demo-review")).toBeTruthy();
+    expect(answers).toEqual([]);
+  });
+
+  it("keeps the page when the open confirm's content cannot render on the new path", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    function QueueOnly() {
+      if (useLocation().pathname.endsWith("/details")) {
+        throw new Error("not on this path");
+      }
+      return null;
+    }
+    renderAt("/acme/v1-demo-review");
+    const page = await screen.findByTestId("v1-demo-review");
+    act(() => void confirm({ ...DELETE, details: <QueueOnly /> }));
+    await screen.findByRole("alertdialog");
+    act(() => {
+      navigate("/acme/v1-demo-review/details");
+    });
+    // The same node: the page's boundary would reset it, with its state.
+    expect(screen.getByTestId("v1-demo-review")).toBe(page);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
   it.each([
     ["subscription", true],
     ["client", false],

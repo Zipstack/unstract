@@ -3,7 +3,13 @@ import type { UserEvent } from "@testing-library/user-event";
 import { Button } from "@v1/components/ui/button";
 import { setNotifier } from "@v1/lib/notify";
 import { renderV1 } from "@v1/test";
-import { useEffect } from "react";
+import {
+  Fragment,
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+} from "react";
 import {
   afterEach,
   beforeEach,
@@ -127,10 +133,8 @@ async function ask(user: UserEvent, opener: HTMLElement, title: string) {
   return shown(title);
 }
 
-const scrim = () =>
-  document.querySelector<HTMLElement>(
-    "[data-slot=dialog-scrim]",
-  ) as HTMLElement;
+// Where a press on the dim layer lands: the page takes no pointer events under a modal.
+const outside = () => document.documentElement;
 const button = (name: string) => screen.getByRole("button", { name });
 
 describe("ConfirmHost", () => {
@@ -147,7 +151,7 @@ describe("ConfirmHost", () => {
   it.each([
     ["Cancel", (user: UserEvent) => user.click(button("Cancel"))],
     ["Escape", (user: UserEvent) => user.keyboard("{Escape}")],
-    ["an outside click", (user: UserEvent) => user.click(scrim())],
+    ["an outside click", (user: UserEvent) => user.click(outside())],
   ])("resolves false on %s", async (_path, close) => {
     const { user, opener, answers } = setup(STANDARD);
     await ask(user, opener, STANDARD.title);
@@ -174,7 +178,7 @@ describe("ConfirmHost", () => {
       "The endpoint stops responding immediately. This cannot be undone.",
     );
     expect(button("Cancel")).toHaveFocus();
-    await user.click(scrim());
+    await user.click(outside());
     expect(screen.getByRole("alertdialog")).toBeInTheDocument();
   });
 
@@ -349,6 +353,69 @@ describe("ConfirmHost", () => {
     await waitFor(() => expect(answers).toEqual([false, false]));
   });
 
+  // A page and its host, replaced together as the app replaces them on a move.
+  const page = (key: string, content: ReactNode = null, scope = `/${key}`) => (
+    <Fragment key={key}>
+      {content}
+      <ConfirmHost scope={scope} />
+    </Fragment>
+  );
+
+  it("shows a confirm asked in the same tick as a move to another page", async () => {
+    const answers: boolean[] = [];
+    const { rerender } = renderV1(page("1"));
+    act(() => {
+      rerender(page("2"));
+      void confirm(STANDARD).then((ok) => answers.push(ok));
+    });
+    await shown(STANDARD.title);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 5)));
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+    expect(answers).toEqual([]);
+  });
+
+  it("shows a confirm the next page asks in a layout effect", async () => {
+    function Asks() {
+      useLayoutEffect(() => void confirm(STANDARD), []);
+      return null;
+    }
+    const { rerender } = renderV1(page("1"));
+    rerender(page("2", <Asks />));
+    await shown(STANDARD.title);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 5)));
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["the next page", "/2"],
+    ["a page that replaces it at the same path", "/1"],
+  ])("never renders a request on %s, which keeps its own focus", async (_page, scope) => {
+    let next = false;
+    const renders: boolean[] = [];
+    function Details() {
+      renders.push(next);
+      return null;
+    }
+    function Heading() {
+      const ref = useRef<HTMLHeadingElement>(null);
+      useEffect(() => ref.current?.focus(), []);
+      return (
+        <h1 ref={ref} tabIndex={-1}>
+          Next
+        </h1>
+      );
+    }
+    const { rerender } = renderV1(page("1"));
+    act(() => void confirm({ ...STANDARD, details: <Details /> }));
+    await shown(STANDARD.title);
+    next = true;
+    rerender(page("2", <Heading />, scope));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 5)));
+    expect(renders).not.toContain(true);
+    expect(screen.getByRole("heading", { name: "Next" })).toHaveFocus();
+  });
+
   it("shows a confirm the page asks in its first effect", async () => {
     function Page() {
       useEffect(() => void confirm(STANDARD), []);
@@ -479,6 +546,18 @@ describe("ConfirmHost", () => {
     expect(document.querySelector("[data-slot=dialog-body]")).not.toBe(body);
   });
 
+  it("announces a queued request's question, not the first one's", async () => {
+    const { user, opener } = setup(STANDARD, SECOND);
+    const dialog = await ask(user, opener, STANDARD.title);
+    const live = dialog.querySelector("[aria-live=assertive]");
+    expect(live).toBeEmptyDOMElement();
+    await user.click(button("Regenerate key"));
+    await shown(SECOND.title);
+    // The same region, so the change of its text is announced.
+    expect(live).toHaveTextContent(SECOND.title);
+    expect(live).toBeInTheDocument();
+  });
+
   it("returns focus to the opener after a confirm asked right after another", async () => {
     const answers: boolean[] = [];
     const chain = async () => {
@@ -516,7 +595,7 @@ describe("ConfirmHost", () => {
       "the header Close",
       () => screen.getAllByRole("button", { name: "Close" })[0],
     ],
-    ["the dim layer", scrim],
+    ["the dim layer", outside],
   ])("lets a double click on %s answer only the request it started on", async (_target, target) => {
     const { user, opener, answers } = setup(STANDARD, SECOND);
     await ask(user, opener, STANDARD.title);
