@@ -76,7 +76,9 @@ jobs:
           except ValueError as e:
               errors.append(str(e))
           # Also when the title failed, so one run names every error.
-          if refusal := relmgr.release_only_refusal(os.environ["BASE"], labels):
+          import inspect  # main's relmgr may predate the title parameter
+          gate = (title,) if "title" in inspect.signature(relmgr.release_only_refusal).parameters else ()
+          if refusal := relmgr.release_only_refusal(os.environ["BASE"], labels, *gate):
               errors.append(refusal)
 
           def lookup_advice(**kw):  # advisory only: a failed lookup never fails or passes the PR
@@ -88,10 +90,12 @@ jobs:
           if errors:
               adv = lookup_advice()
               menu = "" if os.environ["BASE"].startswith("release/") else (
-                     "A PR into main needs exactly one of these labels; the title type does not choose it:\n"
-                     "- `backport/X.Y`: also copy it to release/X.Y and every newer active line. Name the oldest line that "
+                     "A [FIX], [HOT-FIX] or [MISC] PR into main needs one of these labels; other types stay on main "
+                     "without one. The label, not the type, decides where the change goes:\n"
+                     "- `patch/X.Y`: also copy it to release/X.Y and every newer active line. Name the oldest line that "
                      "needs the fix. Lines still in RC get it automatically; a released line gets it only when a Backport "
                      "run confirms it.\n"
+                     "- `security-update`: a security fix for every active line (same as `patch/<oldest line>`).\n"
                      "- `main-only`: keep it on main only.\n"
                      "A revert takes the label of the PR it reverts.\n")
               advice = f"Advice: {la.render(adv)}\n" if adv else ""

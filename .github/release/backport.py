@@ -151,7 +151,7 @@ def pr_class(pr):
     """A PR main_fix_class rejects is UNCLASSIFIABLE, keeping its #N; the error goes after its title."""
     try:
         return (
-            rm.main_fix_class(pr["title"], _labels(pr)),
+            rm.main_fix_class(pr["title"], _labels(pr), _oldest_line(_labels(pr))),
             f"#{pr['number']}",
             pr["title"],
         )
@@ -180,6 +180,25 @@ def _subject_pr(slug, sha, token=None):
 
 def _labels(pr):
     return [label["name"] for label in pr["labels"]]
+
+
+_OLDEST = {}
+
+
+def _oldest_line(labels):
+    """The oldest active line, which `security-update` stands for; read only for a PR carrying it. None when it
+    cannot be read, so main_fix_class refuses the PR rather than dropping the fix.
+    """
+    if rm.SECURITY_UPDATE not in labels:
+        return None
+    slug = os.environ["GITHUB_REPOSITORY"]
+    if slug not in _OLDEST:
+        try:
+            _OLDEST[slug] = rm.active_lines(slug, gh)[-1]
+        except RuntimeError as e:
+            print(f"::warning::could not list the active release lines: {e}")
+            return None
+    return _OLDEST[slug]
 
 
 def pr_body(sha, src, branch, head, files=()):
@@ -1148,11 +1167,24 @@ def finish_open(slug, branch, head):
             "backport-conflict, then resolve and merge it, or close it to decline"
         )
     try:
-        if not bm.squash(slug, pr, msg):
+        if not bm.squash(slug, pr, squash_message(pr["headRefOid"])):
             return "failed", f"#{pr['number']} merge pending check"
     except RuntimeError as e:
         return "failed", f"#{pr['number']} merge retry: {str(e).splitlines()[0]}"
     return _land(slug, branch, head, pr["number"], retried=True)
+
+
+def squash_message(sha):
+    """The pick's message with a Co-authored-by trailer for its author, since the bot authors the squash.
+    Known limit: blame still shows the bot. Rebase merges, which keep the author, are disabled on the repos and in the
+    release ruleset, and the merge API takes no author.
+    """
+    msg = rm.message(REPO, sha)
+    author = rm.git(REPO, "log", "-1", "--format=%an <%ae>", sha)
+    if "[bot]" in author or f"Co-authored-by: {author}" in msg:
+        return msg
+    # Its own paragraph: GitHub reads co-authors from the message's final trailer block.
+    return f"{msg.rstrip()}\n\nCo-authored-by: {author}"
 
 
 def _land(slug, branch, head, n, retried=False):
@@ -1228,7 +1260,7 @@ def _land_clean(slug, sha, branch, title, src, head, labels):
     n = int(url.rsplit("/", 1)[1])
     # False: a required check is pending; PR and head stay for the next run.
     if not bm.squash(
-        slug, {"number": n, "headRefOid": pick_sha}, rm.message(REPO, pick_sha)
+        slug, {"number": n, "headRefOid": pick_sha}, squash_message(pick_sha)
     ):
         return "failed", f"{url} opened, merge pending check"
     return _land(slug, branch, head, n)
@@ -1466,7 +1498,7 @@ def _dispatch_commit(slug, targets, sha, confirm, listed, awaiting, named_pr=Non
         print(f"::error::{sha[:7]}: no PR found, so it cannot be classed")
         return [(sha, pr, "error", "-", "failed: no PR found", "-")]
     if cls is None:
-        route = f"swap {pr}'s main-only label for a backport/X.Y label and rerun"
+        route = f"label {pr} `patch/X.Y` (in place of any `main-only`) and rerun"
         return [(sha, pr, "none", "-", f"skipped: not a fix; {route}", "-")]
     branches, held_picks = _dispatch_targets(targets, sha, cls, pr, confirm, listed)
     awaiting += held_picks

@@ -1614,7 +1614,20 @@ class SyncArgocdParameters(unittest.TestCase):
     REG = "l-docker.pkg.dev/p/rc"
     DEV = "d-docker.pkg.dev/p/dev"
 
-    def merge(self, current, tag="", cloud_rc="", revision="main"):
+    STABLE = "s-docker.pkg.dev/p/stable"
+
+    def merge(
+        self, current, tag="", cloud_rc="", revision="main", values="", env_file=""
+    ):
+        """Run the step; a test that passes the values file gh returns runs as staging."""
+        env_file = env_file or ("staging" if values else "")
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        with open(os.path.join(d, "values"), "w") as fh:
+            fh.write(values)
+        with open(os.path.join(d, "gh"), "w") as fh:
+            fh.write(f"#!/bin/sh\ncat {d}/values\n")
+        os.chmod(os.path.join(d, "gh"), 0o755)
         return subprocess.run(
             [
                 sys.executable,
@@ -1623,11 +1636,14 @@ class SyncArgocdParameters(unittest.TestCase):
             ],
             env={
                 **os.environ,
+                "PATH": f"{d}:{os.environ['PATH']}",
                 "CURRENT": json.dumps(current),
                 "IMAGE_TAG": tag,
                 "CLOUD_RC": cloud_rc,
                 "DEV_REGISTRY": self.DEV,
                 "TARGET_REVISION": revision,
+                "ENV_FILE": env_file,
+                "STABLE_REGISTRY": self.STABLE,
                 "APP_NAME": "dev-unstract-dev",
             },
             capture_output=True,
@@ -1769,6 +1785,94 @@ class SyncArgocdParameters(unittest.TestCase):
                 self.merged([self.OTHER], tag)["backend.image.registry"], self.DEV, tag
             )
 
+    def staging_values(self):
+        path = os.path.join(
+            HERE, "..", "..", "charts", "cloud-deployment-values", "staging.values.yaml"
+        )
+        with open(path) as fh:
+            text = fh.read()
+        reg = re.search(r"^    registry: (\S+)$", text, re.M).group(1)  # global.image
+        return text, reg
+
+    def test_an_rc_whose_values_name_cloud_rc_writes_no_registries(self):
+        values, reg = self.staging_values()
+        previous = [
+            {"name": n, "value": v}
+            for n, v in self.merged([self.OTHER], "v2.0.0-rc.1", reg).items()
+        ]
+        self.assertIn("backend.image.registry", {p["name"] for p in previous})
+        for current, kwargs in (
+            (previous, {"revision": "v1.1.0-rc.2"}),
+            ([self.OTHER], {"revision": "v1.1.0-rc.2"}),
+        ):
+            got = self.merged(current, cloud_rc=reg, values=values, **kwargs)
+            self.assertEqual(got, {"postgresql.enabled": "false"}, kwargs)
+        # an image tag still moves the sidecar tag with it
+        got = self.merged([self.OTHER], "v2.0.0-rc.1", reg, values=values)
+        self.assertEqual(
+            got,
+            {
+                "postgresql.enabled": "false",
+                "global.unstract.image.tag": "v2.0.0-rc.1",
+                "runner.configMap.TOOL_SIDECAR_IMAGE_TAG": "v2.0.0-rc.1",
+            },
+        )
+
+    def test_an_rc_whose_values_lack_cloud_rc_writes_the_registries(self):
+        values, _ = (
+            self.staging_values()
+        )  # names another registry, as an older tag's file names none
+        for v in (values, ""):
+            got = self.merged(
+                [self.OTHER], cloud_rc=self.REG, revision="v1.1.0-rc.2", values=v
+            )
+            self.assertEqual(got["backend.image.registry"], self.REG)
+            self.assertEqual(
+                got["runner.configMap.TOOL_SIDECAR_IMAGE_NAME"],
+                f"{self.REG}/tool-sidecar",
+            )
+
+    def test_only_global_image_registry_naming_cloud_rc_counts(self):
+        values, reg = self.staging_values()
+        line = f"    registry: {reg}"
+        for v in (
+            values.replace(line, f"{line}-old"),
+            values.replace(line, f"    # registry: {reg}"),
+            # another key names it, ahead of a global that does not
+            f"zid:\n  image:\n    registry: {reg}\n"
+            + values.replace(line, f"    registry: {self.STABLE}"),
+        ):
+            got = self.merged(
+                [self.OTHER], cloud_rc=reg, revision="v1.1.0-rc.2", values=v
+            )
+            self.assertEqual(got["backend.image.registry"], reg)
+
+    def test_staging_and_integration_point_other_tags_at_the_stable_registry(self):
+        values, reg = self.staging_values()
+        for tag, revision in (("v0.189.0", "main"), ("rc.457", "main"), ("", "main")):
+            got = self.merged(
+                [self.OTHER], tag, reg, revision, values=values, env_file="staging"
+            )
+            self.assertEqual(got["backend.image.registry"], self.STABLE, tag)
+            self.assertEqual(
+                got["runner.configMap.TOOL_SIDECAR_IMAGE_NAME"],
+                f"{self.STABLE}/tool-sidecar",
+            )
+            self.assertNotIn("runner.configMap.TOOL_SIDECAR_IMAGE_TAG", got)
+        # a dev app keeps the chart's registry
+        got = self.merged([self.OTHER], "v0.189.0", reg)
+        self.assertNotIn("backend.image.registry", got)
+
+    def test_stable_registry_is_the_cloud_default(self):
+        with open(os.path.join(HERE, "..", "workflows", "sync-argocd.yaml")) as fh:
+            stable = re.findall(r"\n +STABLE_REGISTRY: (.*)\n", fh.read())
+        self.assertEqual(stable, [cloud_registry()])
+
+    def test_values_naming_cloud_rc_leave_a_dev_tag_on_the_dev_registry(self):
+        values, reg = self.staging_values()
+        got = self.merged([self.OTHER], "snapshot.7", reg, values=values)
+        self.assertEqual(got["backend.image.registry"], self.DEV)
+
     def test_a_release_tag_after_a_dev_tag_drops_the_dev_registry(self):
         dev = [
             {"name": n, "value": v}
@@ -1793,6 +1897,20 @@ class SyncArgocdParameters(unittest.TestCase):
 
 RC = "projects/p/locations/l/repositories/rc"
 RC_HOST = "l-docker.pkg.dev/p/rc"
+
+
+def cloud_registry():
+    """cloud.values.yaml's global.image.registry, where every non-RC, non-dev tag's images are."""
+    path = os.path.join(
+        HERE, "..", "..", "charts", "cloud-deployment-values", "cloud.values.yaml"
+    )
+    with open(path) as fh:
+        m = re.search(
+            r"^global:\n(?:  .*\n|\n)*?  image:\n    registry: (\S+)$", fh.read(), re.M
+        )
+    return m.group(1)
+
+
 # The dev repositories, as the build workflows name them; read from there (only the cloud repo has them) to keep the
 # names out of this shared file, and pinned by hash in test_dev_repositories_are_pinned
 _dev = os.path.join(HERE, "..", "workflows", "cloud-backend-docker-build-push.yaml")
@@ -1812,8 +1930,8 @@ DEV_REPOS, DEV_REPOS_ON_PREM = (
     "the cloud repo's workflows",
 )
 class GuardSteps(unittest.TestCase):
-    """Workflow steps run as bash against stub curl, crane and docker; the stubs read and log files in self.d,
-    and img/<image> holds an image's digest.
+    """Workflow steps run as bash against stub curl, crane, docker and gh; the stubs read and log files in self.d,
+    and img/<image> holds an image's digest. gh serves the file values, or fails while it is absent.
     """
 
     APP = {
@@ -1864,7 +1982,15 @@ case "$1 $2 $3" in
   *) cat > /dev/null;;
 esac
 """)
-        for tool in ("crane", "docker"):
+        with open(os.path.join(d, "gh"), "w") as fh:
+            fh.write(f"""#!/bin/sh
+echo "$*" >> {d}/gh.log
+[ -e {d}/values ] || {{ echo "HTTP 404: Not Found" >&2; exit 1; }}
+cat {d}/values
+""")
+        with open(os.path.join(d, "values"), "w"):
+            pass  # an older tag's values file, which names no registry
+        for tool in ("crane", "docker", "gh"):
             os.chmod(os.path.join(d, tool), 0o755)
 
     def bash(self, script, **env):
@@ -1932,6 +2058,7 @@ esac
                 "IMAGE_TAG": "",
                 "CLOUD_RC": "",
                 "DEV_REGISTRY": DEV_REPOS,
+                "STABLE_REGISTRY": cloud_registry(),
                 "TRIGGERED_BY": "dev",
                 "ARGOCD_SERVER": "argocd",
                 "ARGOCD_TOKEN": "t",
@@ -2022,6 +2149,91 @@ esac
         near_miss = cloud_apps()["staging"].replace("staging", "prod")
         r, params = self.sync(pinned, APP_NAME=near_miss)
         self.assertEqual((r.returncode, params), (1, None))
+
+    def test_sync_reads_the_values_file_at_the_target_revision(self):
+        for env in ("staging", "integration"):
+            path = os.path.join(
+                HERE,
+                "..",
+                "..",
+                "charts",
+                "cloud-deployment-values",
+                f"{env}.values.yaml",
+            )
+            shutil.copy(path, os.path.join(self.d, "values"))
+            with open(path) as fh:
+                reg = re.search(r"^    registry: (\S+)$", fh.read(), re.M).group(1)
+            rc = "projects/{1}/locations/{0}/repositories/{2}".format(
+                *re.fullmatch(r"(.+)-docker\.pkg\.dev/(.+)/(.+)", reg).groups()
+            )
+            r, params = self.sync(
+                self.APP,
+                APP_NAME=cloud_apps()[env],
+                TARGET_REVISION="v1.7.1-rc.1",
+                CLOUD_RC=rc,
+                GITHUB_REPOSITORY="o/r",
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(params, {"postgresql.enabled": "false"}, env)
+            with open(os.path.join(self.d, "gh.log")) as fh:
+                self.assertIn(
+                    "repos/o/r/contents/charts/cloud-deployment-values/"
+                    f"{env}.values.yaml?ref=v1.7.1-rc.1",
+                    log := fh.read(),
+                )
+                self.assertIn("Accept: application/vnd.github.raw", log)
+            with open(os.path.join(self.d, "env")) as fh:
+                self.assertIn(
+                    f"IMAGE_REGISTRY_APPLIED={reg} (from the values file)", fh.read()
+                )
+        app = cloud_apps()["integration"]
+        os.remove(os.path.join(self.d, "values"))
+        r, params = self.sync(
+            self.APP, APP_NAME=app, TARGET_REVISION="v1.7.1-rc.1", CLOUD_RC=rc
+        )
+        # an unreadable file deploys as an older tag does
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(params["backend.image.registry"], reg)
+        self.assertIn(
+            "Could not read charts/cloud-deployment-values/integration.values.yaml",
+            r.stderr,
+        )
+        os.remove(os.path.join(self.d, "gh.log"))
+        r, _ = self.sync(self.APP, IMAGE_TAG="snapshot.7")  # a dev app reads nothing
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.d, "gh.log")))
+
+    def test_a_non_rc_staging_sync_takes_the_stable_registry_unread(self):
+        values = os.path.join(
+            HERE, "..", "..", "charts", "cloud-deployment-values", "staging.values.yaml"
+        )
+        shutil.copy(values, os.path.join(self.d, "values"))
+        app = cloud_apps()["staging"]
+        for tag in ("rc.457", "v0.189.0"):
+            r, params = self.sync(self.APP, APP_NAME=app, IMAGE_TAG=tag, CLOUD_RC=RC)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(params["backend.image.registry"], cloud_registry(), tag)
+            self.assertEqual(
+                params["runner.configMap.TOOL_SIDECAR_IMAGE_NAME"],
+                f"{cloud_registry()}/tool-sidecar",
+            )
+            self.assertNotIn("runner.configMap.TOOL_SIDECAR_IMAGE_TAG", params)
+            self.assertFalse(os.path.exists(os.path.join(self.d, "gh.log")), tag)
+        # a release-line RC tag kept on the app is still read for
+        kept = {
+            "spec": {
+                "source": {
+                    "helm": {
+                        "parameters": [
+                            {"name": "global.unstract.image.tag", "value": "v1.7.0-rc.2"}
+                        ]
+                    }
+                }
+            }
+        }
+        r, params = self.sync(kept, APP_NAME=app, TARGET_REVISION="main", CLOUD_RC=RC)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(os.path.exists(os.path.join(self.d, "gh.log")))
 
     def test_sync_of_an_app_with_no_parameters(self):
         r, params = self.sync({"spec": {"source": {}}}, IMAGE_TAG="v1.2.0")
@@ -5004,7 +5216,7 @@ esac
             self.assertEqual(rc, 1, out)
             self.assertIn(
                 f"::error title=Lint PR::`{old}` is no longer used: label the oldest release line that needs the "
-                "fix, as `backport/X.Y` (active: `backport/0.188`, `backport/0.187`, `backport/0.186`)",
+                "fix, as `patch/X.Y` (active: `patch/0.188`, `patch/0.187`, `patch/0.186`)",
                 out,
             )
 
@@ -5021,8 +5233,8 @@ esac
         rc, out = self.classify("UN-1 [FIX] x", ["backport/0.186"], "main", heads=heads)
         self.assertEqual(rc, 1, out)
         self.assertIn(
-            "::error title=Lint PR::`backport/0.186` names no active release line: use one of `backport/0.188`, "
-            "`backport/0.187`, or `main-only`",
+            "::error title=Lint PR::`backport/0.186` names no active release line: use one of `patch/0.188`, "
+            "`patch/0.187`, or `main-only`",
             out,
         )
         rc, out = self.classify("UN-1 [FIX] x", ["backport/0.187"], "main", heads=heads)
@@ -5064,7 +5276,7 @@ esac
         rc, out = self.classify("fix: x", [], "release/0.186")
         self.assertEqual(rc, 1, out)
         self.assertIn("no recognised '[TYPE]'", out)
-        self.assertNotIn("A PR into main needs", out)
+        self.assertNotIn("PR into main needs", out)
         self.assertIn("Title: `[TYPE] text`", out)
 
     def test_a_main_pr_needs_a_backport_label(self):
@@ -5085,8 +5297,13 @@ esac
                 "relmgr.active_lines(slug, gh)",
                 "relmgr.pr_fix_class(title, labels, active)",
                 "relmgr.pr_fix_class(title, labels)",
-                'relmgr.release_only_refusal(os.environ["BASE"], labels)',
+                'relmgr.release_only_refusal(os.environ["BASE"], labels, *gate)',
             ],
+        )
+        # The title goes in only where main's relmgr takes it.
+        self.assertIn(
+            'gate = (title,) if "title" in inspect.signature(relmgr.release_only_refusal).parameters else ()',
+            body,
         )
         # The newer calls run only with a relmgr that has active_lines; without one, the two-argument call.
         self.assertLess(
@@ -5105,6 +5322,36 @@ esac
         rc, out = self.classify("UN-1 [FIX] x", ["main-only"], "release/0.186")
         self.assertEqual(rc, 1, out)
         self.assertIn("label `main-only` is for PRs into main", out)
+
+    def test_only_fix_hotfix_and_misc_need_a_label(self):
+        for t in ("FIX", "HOT-FIX", "MISC"):
+            rc, out = self.classify(f"UN-1 [{t}] x", [], "main")
+            self.assertEqual(rc, 1, (t, out))
+            self.assertIn(
+                "::error title=Lint PR::no backport label: add `patch/X.Y`", out
+            )
+            self.assertIn("`security-update`: a security fix for every active line", out)
+        for t in ("FEAT", "GATED-FEAT", "DOCS", "DEPS", "DEV", "WIP"):
+            rc, out = self.classify(f"UN-1 [{t}] x", [], "main")
+            self.assertEqual(rc, 0, (t, out))
+            self.assertTrue(out.startswith("class=none\n"), (t, out))
+
+    def test_patch_and_security_update_class_on_main(self):
+        heads = ("0.188", "0.187", "0.186")
+        for labels, cls in ((["patch/0.187"], "0.187"), (["security-update"], "0.186")):
+            rc, out = self.classify("UN-1 [FIX] x", labels, "main", heads=heads)
+            self.assertEqual(rc, 0, (labels, out))
+            self.assertTrue(out.startswith(f"class={cls}\n"), (labels, out))
+        rc, out = self.classify(
+            "UN-1 [FIX] x", ["patch/0.188", "security-update"], "main", heads=heads
+        )
+        self.assertEqual(rc, 1, out)
+        self.assertIn(
+            "more than one backport label (`security-update`, `patch/0.188`)", out
+        )
+        rc, out = self.classify("UN-1 [FIX] x", ["security-update"], "release/0.186")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("label `security-update` is for PRs into main", out)
 
     def test_one_run_names_a_bad_title_and_a_missing_label(self):
         rc, out = self.classify("fix: x", [], "main")

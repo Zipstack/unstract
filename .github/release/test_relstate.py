@@ -1654,10 +1654,23 @@ class PrFixClass(unittest.TestCase):
             ["fix-class/security"],
             ["Fix/security"],
             ["fixclass"],
+            ["patch-0.188"],
+            ["Patch/0.188"],
+            ["patch/x"],
+            ["patches/0.188"],
+            ["patch_0.188"],
+            ["Security-Update"],
+            ["security_update"],
+            ["security-updates"],
         ):
             with self.assertRaisesRegex(ValueError, "unknown label", msg=labels) as e:
                 c("UN-1 [FIX] x", labels)
-            self.assertIn("use `backport/X.Y` or `main-only`", str(e.exception))
+            self.assertIn(
+                "use `patch/X.Y`, `security-update` or `main-only`", str(e.exception)
+            )
+        # Ordinary labels that only start like one stay unknown-but-harmless.
+        for x in ("patch-notes", "security", "security-review"):
+            self.assertIsNone(c("UN-1 [FIX] x", ["main-only", x]))
         with self.assertRaisesRegex(
             ValueError, "more than one backport label .*: keep only the oldest"
         ):
@@ -1680,7 +1693,7 @@ class PrFixClass(unittest.TestCase):
             self.assertEqual(c("UN-1 [FIX] x", [old, "backport/0.186"]), "0.186")
         with self.assertRaises(ValueError) as e:
             rm.pr_fix_class("UN-1 [FIX] x", ["backport/rc"], ["0.188", "0.187"])
-        self.assertIn("(active: `backport/0.188`, `backport/0.187`)", str(e.exception))
+        self.assertIn("(active: `patch/0.188`, `patch/0.187`)", str(e.exception))
 
     def test_active_lines_gate_new_labels(self):
         c = rm.pr_fix_class
@@ -1692,12 +1705,12 @@ class PrFixClass(unittest.TestCase):
         self.assertEqual(c("UN-1 [FIX] x", ["backport/0.186"], active), "0.186")
         with self.assertRaisesRegex(
             ValueError,
-            r"`backport/0.185` names no active release line: use one of `backport/0.188`, `backport/0.187`, "
-            r"`backport/0.186`, or `main-only`",
+            r"`backport/0.185` names no active release line: use one of `patch/0.188`, `patch/0.187`, "
+            r"`patch/0.186`, or `main-only`",
         ):
             c("UN-1 [FIX] x", ["backport/0.185"], active)
         with self.assertRaisesRegex(
-            ValueError, r"unknown label.*\(active: `backport/0.188`"
+            ValueError, r"unknown label.*\(active: `patch/0.188`"
         ):
             c("UN-1 [FIX] x", ["backport/latest"], active)
         # Without active lines (Backport reading a merged PR) a since-retired line still classes.
@@ -1742,25 +1755,31 @@ class PrFixClass(unittest.TestCase):
 
         calls = []
         self.assertEqual(
-            rm.line_label("o/r", "0.189", gh), "label `backport/0.189` created in o/r"
+            rm.line_label("o/r", "0.189", gh),
+            "label `backport/0.189` created in o/r; label `patch/0.189` created in o/r; "
+            "label `security-update` created in o/r",
         )
-        self.assertIn("name=backport/0.189", calls[-1])
-        # Retire keeps the label; a re-cut of the same minor finds it and makes it active again.
+        self.assertIn("name=security-update", calls[-1])
+        self.assertIn("Fix for release/0.189", labels["repos/o/r/labels/patch%2F0.189"])
+        self.assertIn("same as patch/0.189", labels["repos/o/r/labels/backport%2F0.189"])
+        self.assertIn("Security fix", labels["repos/o/r/labels/security-update"])
+        # Retire keeps both labels; a re-cut of the same minor finds them and makes them active again.
         self.assertEqual(
             rm.line_label("o/r", "0.189", gh, retired="abandoned"),
-            "label `backport/0.189` marked retired in o/r",
+            "label `backport/0.189` marked retired in o/r; label `patch/0.189` marked retired in o/r",
         )
+        for n in ("backport%2F0.189", "patch%2F0.189"):
+            self.assertIn("Retired", labels[f"repos/o/r/labels/{n}"])
+        self.assertIn("Security fix", labels["repos/o/r/labels/security-update"])
         self.assertEqual(
-            calls[-1][:4], ("api", "-X", "PATCH", "repos/o/r/labels/backport%2F0.189")
+            rm.line_label("o/r", "0.189", gh),
+            "label `backport/0.189` updated in o/r; label `patch/0.189` updated in o/r; "
+            "label `security-update` updated in o/r",
         )
-        self.assertIn("Retired", labels["repos/o/r/labels/backport%2F0.189"])
-        self.assertEqual(
-            rm.line_label("o/r", "0.189", gh), "label `backport/0.189` updated in o/r"
-        )
-        self.assertIn("Also copy", labels["repos/o/r/labels/backport%2F0.189"])
+        self.assertIn("Fix for release/0.189", labels["repos/o/r/labels/patch%2F0.189"])
         self.assertEqual(
             rm.line_label("o/r", "0.185", gh, retired="past end of support"),
-            "no label `backport/0.185` in o/r to mark retired",
+            "no label `backport/0.185` in o/r to mark retired; no label `patch/0.185` in o/r to mark retired",
         )
         self.assertNotIn("DELETE", [x for c in calls for x in c])
 
@@ -1788,7 +1807,8 @@ class PrFixClass(unittest.TestCase):
             for labels in ([], ["bug"]):
                 with self.assertRaisesRegex(
                     ValueError,
-                    r"no backport label: add `backport/X.Y` \(the oldest release line that needs the fix\) or `main-only`",
+                    r"no backport label: add `patch/X.Y` \(the oldest release line that needs the fix\), "
+                    r"`security-update` or `main-only`",
                 ):
                     c(title, labels)
                 self.assertIsNone(rm.pr_fix_class(title, labels))
@@ -1800,6 +1820,103 @@ class PrFixClass(unittest.TestCase):
             c("UN-1 [MISC] x", ["main-only", "backport/0.187"])
         with self.assertRaisesRegex(ValueError, "no recognised"):
             c("no prefix", [])  # the title error wins over the missing label
+
+    def test_patch_is_backport(self):
+        c = rm.pr_fix_class
+        active = ["0.188", "0.187", "0.186"]
+        for f in (lambda l: c("UN-1 [FIX] x", l), lambda l: c("UN-1 [FIX] x", l, active)):
+            self.assertEqual(f(["patch/0.187"]), "0.187")
+            self.assertEqual(
+                f(["patch/0.187", "backport/0.187"]), "0.187"
+            )  # one line, said twice
+        self.assertEqual(rm.main_fix_class("UN-1 [FIX] x", ["patch/0.187"]), "0.187")
+        with self.assertRaisesRegex(
+            ValueError,
+            r"more than one backport label \(`patch/0.186`, `backport/0.187`\)",
+        ):
+            c("UN-1 [FIX] x", ["backport/0.187", "patch/0.186"])
+        with self.assertRaisesRegex(
+            ValueError,
+            "`patch/0.185` names no active release line: use one of `patch/0.188`",
+        ):
+            c("UN-1 [FIX] x", ["patch/0.185"], active)
+        with self.assertRaisesRegex(
+            ValueError, "conflicting labels `main-only`, `patch/0.187`: keep one"
+        ):
+            c("UN-1 [FIX] x", ["main-only", "patch/0.187"])
+        self.assertEqual(
+            rm.line_labels(["patch/0.10", "backport/0.9", "bug"]), ["0.9", "0.10"]
+        )
+
+    def test_security_update_is_the_oldest_active_line(self):
+        c = rm.pr_fix_class
+        active = ["0.188", "0.187", "0.186"]  # newest first, as active_lines returns them
+        self.assertEqual(c("UN-1 [FIX] x", ["security-update"], active), "0.186")
+        self.assertEqual(c("UN-1 [FIX] x", ["security-update"], oldest="0.186"), "0.186")
+        # Said twice for the same line is one line.
+        self.assertEqual(
+            c("UN-1 [FIX] x", ["security-update", "patch/0.186"], active), "0.186"
+        )
+        # Without the release state it names no line; Backport refuses rather than dropping the fix.
+        self.assertIsNone(c("UN-1 [FIX] x", ["security-update"]))
+        with self.assertRaisesRegex(
+            ValueError, "`security-update` needs the active release lines"
+        ):
+            rm.main_fix_class("UN-1 [FIX] x", ["security-update"])
+        self.assertEqual(
+            rm.main_fix_class("UN-1 [FIX] x", ["security-update"], oldest="0.186"),
+            "0.186",
+        )
+        # The error names the labels the developer set, not the line they stand for.
+        with self.assertRaisesRegex(
+            ValueError,
+            r"more than one backport label \(`security-update`, `patch/0.188`\): keep only the oldest",
+        ):
+            c("UN-1 [FIX] x", ["patch/0.188", "security-update"], active)
+        with self.assertRaisesRegex(
+            ValueError, "conflicting labels `main-only`, `security-update`: keep one"
+        ):
+            c("UN-1 [FIX] x", ["main-only", "security-update"], active)
+        self.assertIsNone(
+            rm.release_only_refusal("main", ["security-update"], "UN-1 [FIX] x")
+        )
+        self.assertIn(
+            "`security-update` is for PRs into main",
+            rm.release_only_refusal("release/0.186", ["security-update"]),
+        )
+
+    def test_title_type_decides_only_whether_a_label_is_required(self):
+        f = rm.release_only_refusal
+        for t in ("FIX", "HOT-FIX", "MISC"):
+            title = f"UN-1 [{t}] x"
+            self.assertIn("no backport label", f("main", [], title), t)
+            self.assertIn("no backport label", f("main", ["bug"], title), t)
+            for labels in (
+                ["main-only"],
+                ["patch/0.187"],
+                ["backport/0.187"],
+                ["security-update"],
+            ):
+                self.assertIsNone(f("main", labels, title), (t, labels))
+        for t in ("FEAT", "GATED-FEAT", "DOCS", "DEPS", "DEV", "WIP"):
+            title = f"UN-1 [{t}] x"
+            self.assertIsNone(f("main", [], title), t)
+            self.assertIsNone(f("main", ["main-only"], title), t)
+            self.assertEqual(rm.main_fix_class(title, []), None)
+            # A label still routes it: the type never does.
+            self.assertEqual(rm.main_fix_class(title, ["patch/0.187"]), "0.187")
+        # A revert is judged by the type of the PR it reverts.
+        self.assertIn("no backport label", f("main", [], 'Revert "UN-1 [FIX] x"'))
+        self.assertIsNone(f("main", [], 'Revert "Revert "UN-1 [FEAT] x""'))
+        # A title with no type, or no title at all (an older caller), still needs a label.
+        self.assertIn("no backport label", f("main", [], "fix: x"))
+        self.assertIn("no backport label", f("main", []))
+        # Pick and conflict PRs into a release line need none, whatever the type.
+        for t in ("FIX", "MISC", "FEAT"):
+            self.assertIsNone(f("release/0.186", [], f"UN-1 [{t}] x"))
+            self.assertIsNone(
+                f("release/0.186", ["patch/0.186", "backport-conflict"], f"UN-1 [{t}] x")
+            )
 
     def test_a_release_pr_needs_no_routing_label(self):
         f = rm.release_only_refusal
