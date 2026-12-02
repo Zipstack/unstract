@@ -6,16 +6,24 @@ without this file the argument mapping from tool kwargs into
 would pass every other test and fail on the first real extraction. The
 ``assert_called_once_with`` below is the point of these tests.
 
-Mocked at the ``DeploymentHelper`` boundary so no database or Celery is needed.
+Mocked at the ``DeploymentHelper`` boundary so no database or Celery is needed,
+except for the not-found test at the end.
 """
 
 from __future__ import annotations
 
+import uuid
 from unittest.mock import patch
 
-from django.test import SimpleTestCase
+from account_v2.models import Organization
+from api_v2.models import APIDeployment
+from django.test import SimpleTestCase, TestCase
 from rest_framework.exceptions import ValidationError
+from utils.user_context import UserContext
 from workflow_manager.workflow_v2.dto import ExecutionResponse
+from workflow_manager.workflow_v2.enums import ExecutionStatus
+from workflow_manager.workflow_v2.models.execution import WorkflowExecution
+from workflow_manager.workflow_v2.models.workflow import Workflow
 
 from mcp_server.context import MCPContext
 from mcp_server.exceptions import MCPToolError
@@ -467,3 +475,47 @@ class GetExecutionStatusTest(SimpleTestCase):
                 get_execution_status(self.context, execution_id="nope")
 
         assert "execution_id" in str(caught.exception)
+
+
+class GetExecutionStatusNotFoundTest(TestCase):
+    """The not-found path end to end, serializer included.
+
+    The serializer must leave existence to the tool: a global lookup there
+    would raise its own exception for an unknown id instead of this message,
+    and tell any key whether another tenant's execution exists. Needs a live
+    DB (integration tier).
+    """
+
+    def setUp(self) -> None:
+        org_id = "org-mcp-status"
+        Organization.objects.create(
+            name=org_id, display_name="Org MCP", organization_id=org_id
+        )
+        UserContext.set_organization_identifier(org_id)
+        workflow = Workflow.objects.create(workflow_name="wf-mcp", is_active=True)
+        self.api_a = APIDeployment.objects.create(api_name="mcp-a", workflow=workflow)
+        api_b = APIDeployment.objects.create(api_name="mcp-b", workflow=workflow)
+        self.foreign = WorkflowExecution.objects.create(
+            workflow=workflow,
+            pipeline_id=api_b.id,
+            execution_mode=WorkflowExecution.Mode.QUEUE,
+            execution_method=WorkflowExecution.Method.DIRECT,
+            execution_type=WorkflowExecution.Type.COMPLETE,
+            status=ExecutionStatus.COMPLETED.value,
+        )
+        self.context = MCPContext(api=self.api_a, api_key="test-key", org_name=org_id)
+
+    def _assert_not_found(self, execution_id: str) -> None:
+        with patch(
+            "mcp_server.tools.execution.DeploymentHelper.get_execution_status"
+        ) as fetch:
+            with self.assertRaises(MCPToolError) as raised:
+                get_execution_status(self.context, execution_id=execution_id)
+        assert "for this deployment" in str(raised.exception)
+        fetch.assert_not_called()
+
+    def test_nonexistent_execution_is_not_found(self) -> None:
+        self._assert_not_found(str(uuid.uuid4()))
+
+    def test_another_deployments_execution_is_not_found(self) -> None:
+        self._assert_not_found(str(self.foreign.id))
