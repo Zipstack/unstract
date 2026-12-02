@@ -38,7 +38,6 @@ export function useLoads(onLoaded?: () => void) {
 
 type LateContentProps = Readonly<{ onLoad: OnLoad; children: ReactNode }>;
 
-// Stands in for content that still loads, and counts as one wait while it does.
 function Waiting({ onLoad }: Pick<LateContentProps, "onLoad">) {
   useLayoutEffect(() => {
     onLoad("start");

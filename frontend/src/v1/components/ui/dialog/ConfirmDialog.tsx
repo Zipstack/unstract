@@ -74,7 +74,6 @@ function ConfirmText({
   );
 }
 
-// The panel under the text, e.g. the items a delete affects.
 function Details({
   onLoad,
   children,
