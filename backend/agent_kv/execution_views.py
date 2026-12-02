@@ -10,7 +10,12 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from agent_kv.constants import STAGE_NAMES_BY_EXTRACTOR
+from agent_kv.constants import (
+    LLM_WHISPERER_ADAPTER_ID,
+    STAGE_NAMES_BY_EXTRACTOR,
+    TABLE_EXTRACTOR_NAME,
+    V1_EXTRACTOR_NAME,
+)
 from agent_kv.dispatch import DispatchError, dispatch_cancelled_webhook, dispatch_job
 from agent_kv.exceptions import (
     EngineUnavailable,
@@ -18,8 +23,13 @@ from agent_kv.exceptions import (
     RateLimited,
     SubscriptionGateUnavailable,
 )
-from agent_kv.execution_serializers import _ADAPTERS_SERIALIZERS, SubmitSerializer
+from agent_kv.execution_serializers import (
+    _ADAPTERS_SERIALIZERS,
+    SubmitSerializer,
+    _never_selects_on_table,
+)
 from agent_kv.execution_views_result import result_payload
+from agent_kv.hitl_config import resolve as resolve_hitl
 from agent_kv.key_validator import AgentKVKeyValidator
 from agent_kv.models import AgentKVJob, JobStatus
 from agent_kv.rate_limiter import AgentKVConcurrencyLimiter, check_key_rate
@@ -93,6 +103,27 @@ def _status_document(job) -> dict:
         "completed_at": job.completed_at.isoformat() if job.completed_at else None,
         "pages_total": job.pages_total,
     }
+    # Echoed back because `custom_data` was accepted-and-ignored before this: a
+    # caller had no way to confirm the API had received what they sent, let
+    # alone that it had been substituted into the instructions. Omitted
+    # entirely for a job that sent none, so a caller who does not use the
+    # feature sees the document they saw before it existed.
+    if job.custom_data:
+        doc["custom_data"] = job.custom_data
+
+    # Only when a queue was named: its absence is the honest statement that
+    # this job has nothing to do with review.
+    if job.hitl_queue_name:
+        doc["hitl_queue_name"] = job.hitl_queue_name
+    # Only once a push has actually landed: it is the `{class}` the
+    # approved-results endpoint needs, and before that there is nothing to read.
+    if job.hitl_queue_class:
+        doc["hitl_queue_class"] = job.hitl_queue_class
+    # Only for a job that carried rules, so naming a queue alone gives the
+    # document it gave before rules existed. Its text says which way the
+    # decision went -- see `docs/agent-kv-api.md` §3d.
+    if job.hitl_push_decision:
+        doc["hitl_push_decision"] = job.hitl_push_decision
     if job.status == JobStatus.FAILED:
         doc["error"] = job.error
     return doc
@@ -238,6 +269,7 @@ def _dispatch_or_fail(job, org_id: str, entry: dict, options: dict) -> Response 
             schema=entry["keys"],
             options=options,
             adapters=entry.get("adapters") or {},
+            custom_data=job.custom_data,
         )
     except DispatchError:
         logger.exception("agent-kv dispatch failed for job %s", job.id)
@@ -262,7 +294,7 @@ def _sync_wait_response(job, wait: float) -> Response | None:
     while time.monotonic() < deadline:
         job.refresh_from_db()
         if job.status in AgentKVJob.TERMINAL:
-            # A concurrent `DELETE /agent-kv/{job_id}` while this request is
+            # A concurrent `DELETE /api/v1/agentic-extract/{job_id}` while this request is
             # still waiting purges the job, and this is the second reader of a
             # stored result -- so it owes the same answer `JobResultView` gives
             # a purged job, for the same reason. Without it, the one caller who
@@ -512,6 +544,31 @@ def _resolved_adapters(entry: dict, agent_kv_key) -> dict:
                     )
                 }
             )
+        # Highlight data comes from LLMWhisperer's line metadata and from
+        # nowhere else: `enable_highlight` on that adapter sets both
+        # `ADD_LINE_NOS` and `INCLUDE_LINE_CONFIDENCE` and then fetches
+        # `get_highlight_data` (`sdk1/.../llm_whisperer_v2/src/helper.py`). No
+        # other x2text adapter has that path, so highlight on one of them would
+        # return an empty block on a job the caller asked for it on.
+        #
+        # Refused at submit, naming the adapter, for the same reason every
+        # other gate in this function is: before staging, before a slot, before
+        # anything is billed. Same rule Prompt Studio states as
+        # "LLMWhisperer only".
+        if (
+            role == "x2text"
+            and (entry.get("options") or {}).get("enable_highlight")
+            and adapter.adapter_id != LLM_WHISPERER_ADAPTER_ID
+        ):
+            raise ValidationError(
+                {
+                    "options": (
+                        "enable_highlight requires an LLMWhisperer x2text "
+                        f"adapter; '{adapter.adapter_name}' cannot produce "
+                        "highlight or confidence data"
+                    )
+                }
+            )
         # Deprecated: removed from the SDK registry, so resolving it raises
         # `InValidAdapterId` (adapter_processor.py:120) deep inside the engine
         # and surfaces to the caller as a mid-run extraction failure on a job
@@ -565,6 +622,63 @@ class SubmitView(APIView):
             v["extractors"][0], agent_kv_key
         )
 
+        # The request is only the narrowest of three sources; the key's own
+        # review configuration and the organisation default stand behind it.
+        # Resolved HERE rather than at finalize so the row records what
+        # governed it, and an administrator changing configuration tomorrow
+        # does not retroactively change a job running today.
+        hitl = resolve_hitl(
+            agent_kv_key,
+            requested_queue_name=v.get("hitl_queue_name", ""),
+            requested_rules=v.get("hitl_rules"),
+        )
+        # Rules that can reach no queue are refused. This cannot live in the
+        # submit serializer any more: a queue may come from configuration the
+        # serializer cannot see, so a request carrying rules and no queue name
+        # is legitimate and only the resolver knows whether it resolves.
+        #
+        # Reachable only for rules the REQUEST carried -- `resolve` drops
+        # config-sourced rules that reach no queue and logs instead, because
+        # 400ing a caller for an administrator's misconfiguration was the
+        # worst defect the first review of this feature found.
+        if hitl.rules and not hitl.queue_name:
+            # Keyed on the field, not a bare string: `drf_standardized_errors`
+            # renders a bare one with `attr: null`, which leaves a
+            # form-mapping caller nothing to attach the message to. Every
+            # other 400 on this endpoint carries its field name.
+            raise ValidationError(
+                {
+                    "hitl_rules": (
+                        "hitl_rules needs a review queue: name one as "
+                        "hitl_queue_name, or set a default queue on this key's "
+                        "review configuration"
+                    )
+                }
+            )
+        # `conditions` address per-key audit entries that `table` does not
+        # produce, so on a `table`-only job they can never match. The submit
+        # serializer refuses that for rules the REQUEST carried; rules that
+        # came from configuration bypass it, because the serializer never saw
+        # them. Re-applied here, against the RESOLVED rules, which is the
+        # first point where both the rules and the extractor are known.
+        #
+        # Without this, an organisation default carrying conditions silently
+        # turns review off for every `table` key in the org -- the outcome
+        # `hitl_rules`' own module docstring says submit-time validation
+        # exists to prevent.
+        if hitl.rules and _never_selects_on_table(hitl.rules):
+            named = {e.get("name") for e in v.get("extractors") or []}
+            if TABLE_EXTRACTOR_NAME in named and V1_EXTRACTOR_NAME not in named:
+                raise ValidationError(
+                    {
+                        "hitl_rules": (
+                            f"the review rules configured for this key use "
+                            f"'conditions', which '{TABLE_EXTRACTOR_NAME}' "
+                            f"cannot match: it returns no per-key entries"
+                        )
+                    }
+                )
+
         job = AgentKVJob(
             api_key=agent_kv_key,
             organization_id=agent_kv_key.organization_id,
@@ -577,6 +691,9 @@ class SubmitView(APIView):
             pages_total=serializer.pages_total,
             tags=v["tags"],
             custom_data=v["custom_data"],
+            hitl_queue_name=hitl.queue_name,
+            hitl_rules=hitl.rules,
+            hitl_ttl_hours=hitl.ttl_hours,
             webhook_url=v["webhook_url"],
             expires_at=timezone.now() + timedelta(days=settings.AGENT_KV_RESULT_TTL_DAYS),
         )
