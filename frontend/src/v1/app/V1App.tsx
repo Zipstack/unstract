@@ -31,16 +31,19 @@ export type V1AppProps = Readonly<{ entry: RegistryEntry }>;
 /** One cache for the v1 tree, kept across v1 pages; exported so tests can clear it. */
 export const v1QueryClient = createQueryClient();
 
-// A failed confirm action shows its message and request id; nothing for a cancel or a 401, as reportApiError toasts neither.
+// A failed confirm action shows what reportApiError would toast: nothing for a cancel or an expired session.
 const describeError = (error: unknown): ConfirmError | null => {
   if (isCancelled(error)) {
     return null;
   }
   const { kind, message, requestId } = toApiError(error);
-  return kind === "unauthenticated" ? null : { title: message, requestId };
+  const persistent = kind === "subscription";
+  return kind === "unauthenticated"
+    ? null
+    : { title: message, requestId, persistent };
 };
 
-// One per page: a move to another of its paths closes the confirms open on the last.
+// One per page: a move to another of its paths closes the confirms of the last.
 function PageConfirmHost(): JSX.Element {
   const { pathname } = useLocation();
   return <ConfirmHost describeError={describeError} scope={pathname} />;

@@ -1,6 +1,5 @@
 import { Button } from "@v1/components/ui/button";
 import { InlineCode } from "@v1/components/ui/code";
-import { InlineAlert } from "@v1/components/ui/feedback";
 import { cn } from "@v1/lib/cn";
 import { STATUS_ICONS } from "@v1/lib/icons";
 import type { LucideIcon } from "lucide-react";
@@ -19,6 +18,7 @@ import {
   DialogContent,
   DialogFooter,
   DialogHeader,
+  PinnedAlert,
 } from "./Dialog";
 
 type Tone = NonNullable<ConfirmOptions["tone"]>;
@@ -74,18 +74,22 @@ function Details({ children }: { children?: ReactNode }) {
 }
 
 /** Why the last action failed, and the failed request's id for support. */
-export type ConfirmError = Readonly<{ title: string; requestId?: string }>;
+export type ConfirmError = Readonly<{
+  title: string;
+  requestId?: string;
+  /** Shown as a toast, it stays until dismissed. */
+  persistent?: boolean;
+}>;
 
-// Above the text, so a long details list cannot push it out of view.
 function FailureAlert({ error }: { error?: ConfirmError }) {
   return error ? (
-    <InlineAlert title={error.title}>
+    <PinnedAlert title={error.title}>
       {error.requestId ? (
         <>
           Request ID <InlineCode variant="plain">{error.requestId}</InlineCode>
         </>
       ) : null}
-    </InlineAlert>
+    </PinnedAlert>
   ) : null;
 }
 
@@ -169,8 +173,8 @@ function ConfirmParts({
         titleSize="section"
         leading={icon ? <IconChip icon={icon} tone={tone} /> : undefined}
       />
+      <FailureAlert error={error} />
       <DialogBody>
-        <FailureAlert error={error} />
         <ConfirmText options={options} />
         <Details>{options.details}</Details>
       </DialogBody>
@@ -190,6 +194,8 @@ export type ConfirmDialogProps = Partial<Pick<Answer, "busy">> &
   Readonly<{
     /** The request on screen; null closes the dialog. */
     options: ConfirmOptions | null;
+    /** The request's id; another one starts with its own focus and scroll. */
+    id?: number;
     /** Why the last action failed, shown in the dialog (a modal hides toasts from keyboard users). */
     error?: ConfirmError;
   }>;
@@ -197,16 +203,16 @@ export type ConfirmDialogProps = Partial<Pick<Answer, "busy">> &
 /** A confirm on the dialog shell: an alert dialog; a destructive one ignores outside clicks. */
 export function ConfirmDialog({
   options,
+  id,
   busy = false,
-  error,
-  ...answer
+  ...parts
 }: ConfirmDialogProps): JSX.Element {
   return (
     <Dialog
       open={options !== null}
       busy={busy}
       dismissible={options?.tone !== "destructive"}
-      onOpenChange={(open) => open || answer.onDismiss()}
+      onOpenChange={(open) => open || parts.onDismiss()}
     >
       <DialogContent
         size="sm"
@@ -216,12 +222,7 @@ export function ConfirmDialog({
         onEscapeKeyDown={ignoreHeldKey}
       >
         {options ? (
-          <ConfirmParts
-            options={options}
-            busy={busy}
-            error={error}
-            {...answer}
-          />
+          <ConfirmParts key={id} {...parts} options={options} busy={busy} />
         ) : null}
       </DialogContent>
     </Dialog>

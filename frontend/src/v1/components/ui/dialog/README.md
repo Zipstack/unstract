@@ -19,9 +19,9 @@ and focus return come from `@v1/components/ui/overlay` (P1-T08, UN-4315).
 - `beforeClose`: asked when Escape, an outside click, Close or Cancel would
   close the dialog; false keeps it open, and so does a throw, which is logged
   and shows under the header. A parent that sets `open={false}` is not asked.
-  A yes is dropped if the dialog has closed since, or is still busy when the
-  yes lands (a guard may set `busy` while it saves). For unsaved changes:
-  `beforeClose={() => !dirty || confirm({ ... })}`.
+  A yes waits while the dialog is busy (a guard may save, with `busy` from its
+  mutation), and is dropped if the dialog has closed since. For unsaved
+  changes: `beforeClose={() => !dirty || confirm({ ... })}`.
 - Focus is trapped. It starts on the control marked `data-autofocus`, else the
   body's first control, else Close, skipping any that is hidden or disabled. On
   close it returns to the opener, or to its menu's trigger when a menu item
@@ -35,6 +35,9 @@ and focus return come from `@v1/components/ui/overlay` (P1-T08, UN-4315).
 - A form wraps the body and footer: `<form className="ui:contents">`.
 - Footer buttons are `lg` (36), as drawn; `DialogCancel` defaults to it.
 - A filled `SearchField` clears on Escape before the dialog closes.
+- The page behind is not scroll-locked, as with a drawer: Radix's
+  `Dialog.Overlay`, left out, also stops the wheel in a popover or search menu
+  opened from the dialog.
 
 ## confirm()
 
@@ -54,7 +57,7 @@ and focus return come from `@v1/components/ui/overlay` (P1-T08, UN-4315).
   destructive defaults to the warning glyph), `confirmIcon`, `cancelLabel`.
 - `action`: the dialog stays open and busy until it settles; true then means
   it already ran, so do not run it again. A throw keeps the dialog open, is
-  logged and shows at the top of the dialog as an `InlineAlert`, worded by
+  logged and shows under the header as an `InlineAlert`, worded by
   `ConfirmHost`'s `describeError` (v1's host shows the API error's message and
   request id, and nothing for a cancel or an expired session). Pass
   `meta: { notify: false }` to a mutation the action runs: the dialog shows
@@ -62,9 +65,11 @@ and focus return come from `@v1/components/ui/overlay` (P1-T08, UN-4315).
 - While the dialog on screen runs its `action`, every `confirm()` resolves
   false and logs, wherever it is called from. Never call it from an `action`.
 - Leaving the page, or moving to another path on it (`ConfirmHost`'s `scope`),
-  closes the open confirms and answers them false. One whose `action` runs
-  still answers when the action settles: true, or false with the error as a
-  toast.
+  closes the open confirms and answers them false. One asked in the same tick
+  as a move on the page belongs to the new path. One whose `action` runs still
+  answers when the action settles, so its caller may be off screen by then:
+  true, or false with the error as a toast that names the confirm (only logged
+  once no v1 page is on screen).
 - One confirm at a time; the next waits and takes focus when it shows. An
   answer in the first 400 ms after a request shows (the second click of a
   double click) is ignored, and a held Enter or Escape answers only once.

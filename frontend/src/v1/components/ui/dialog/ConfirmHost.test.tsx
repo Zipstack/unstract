@@ -3,6 +3,7 @@ import type { UserEvent } from "@testing-library/user-event";
 import { Button } from "@v1/components/ui/button";
 import { setNotifier } from "@v1/lib/notify";
 import { renderV1 } from "@v1/test";
+import { useEffect } from "react";
 import {
   afterEach,
   beforeEach,
@@ -286,7 +287,11 @@ describe("ConfirmHost", () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const toasts = spyOnToasts();
     const host = setupRunning({
-      describeError: () => ({ title: "It is in use.", requestId: "req-9" }),
+      describeError: () => ({
+        title: "It is in use.",
+        requestId: "req-9",
+        persistent: true,
+      }),
     });
     await ask(host.user, button("Ask"), DESTRUCTIVE.title);
     await host.user.click(button("Delete deployment"));
@@ -294,7 +299,15 @@ describe("ConfirmHost", () => {
     await host.fail(new Error("409"));
     expect(host.answers).toEqual([false]);
     expect(toasts.mock.calls).toEqual([
-      [{ kind: "error", title: "It is in use.", requestId: "req-9" }],
+      [
+        {
+          kind: "error",
+          title: "It is in use.",
+          description: DESTRUCTIVE.title,
+          requestId: "req-9",
+          persistent: true,
+        },
+      ],
     ]);
   });
 
@@ -320,10 +333,43 @@ describe("ConfirmHost", () => {
     expect(screen.queryByRole("alertdialog")).toBeNull();
     await waitFor(() => expect(answers).toEqual([false]));
     await waitFor(() => expect(opener).toHaveFocus());
+    // And back: one asked on the second scope closes too.
+    await ask(user, opener, DESTRUCTIVE.title);
+    move("/1");
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    await waitFor(() => expect(answers).toEqual([false, false]));
   });
 
-  it("stays busy for its own action when one left behind settles", async () => {
-    const { user, move, finish, answers } = setupRunning();
+  it("closes every queued confirm when the scope changes", async () => {
+    const { user, move, answers } = setupRunning();
+    await ask(user, button("Ask"), DESTRUCTIVE.title);
+    act(() => void confirm(SECOND).then((ok) => answers.push(ok)));
+    move("/2");
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    await waitFor(() => expect(answers).toEqual([false, false]));
+  });
+
+  it("shows a confirm the page asks in its first effect", async () => {
+    function Page() {
+      useEffect(() => void confirm(STANDARD), []);
+      return null;
+    }
+    renderV1(
+      <>
+        <Page />
+        <ConfirmHost scope="/1" />
+      </>,
+    );
+    await shown(STANDARD.title);
+  });
+
+  it.each([
+    ["succeeds", "finish", true],
+    ["fails", "fail", false],
+  ] as const)("stays busy for its own action when one left behind %s", async (_how, end, answer) => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const toasts = spyOnToasts();
+    const { user, move, answers, ...settle } = setupRunning();
     await ask(user, button("Ask"), DESTRUCTIVE.title);
     await user.click(button("Delete deployment"));
     move("/2");
@@ -335,8 +381,10 @@ describe("ConfirmHost", () => {
     act(() => void confirm({ ...STANDARD, action }));
     await shown(STANDARD.title);
     await user.click(button("Regenerate key"));
-    await finish();
-    expect(answers).toEqual([true]);
+    await settle[end](new Error("409"));
+    expect(answers).toEqual([answer]);
+    expect(toasts).toHaveBeenCalledTimes(answer ? 0 : 1);
+    expect(screen.queryByRole("alert")).toBeNull();
     expect(button("Regenerate key")).toHaveAttribute("aria-busy", "true");
     await act(async () => done());
     expect(screen.queryByRole("alertdialog")).toBeNull();
@@ -368,8 +416,8 @@ describe("ConfirmHost", () => {
     await user.click(button("Delete deployment"));
     const alert = await within(dialog).findByRole("alert");
     expect(alert).toHaveTextContent("Not deleted: 409Request ID req-9");
-    // First in the body, so a long details list cannot push it out of view.
-    expect(alert.parentElement?.firstElementChild).toBe(alert);
+    // Outside the scrolling body, so it is in view wherever the body is scrolled.
+    expect(alert.closest("[data-slot=dialog-body]")).toBeNull();
     await user.click(button("Delete deployment"));
     expect(button("Delete deployment")).toHaveAttribute("aria-busy", "true");
     expect(within(dialog).queryByRole("alert")).toBeNull();
@@ -403,6 +451,32 @@ describe("ConfirmHost", () => {
     await user.click(button("Cancel"));
     await waitFor(() => expect(answers).toEqual([true, false]));
     await waitFor(() => expect(opener).toHaveFocus());
+  });
+
+  it.each([
+    ["standard", STANDARD, SECOND, "Regenerate key"],
+    [
+      "destructive",
+      DESTRUCTIVE,
+      { ...DESTRUCTIVE, title: "Delete “ETL API”?" },
+      "Cancel",
+    ],
+  ] as const)("starts a queued %s confirm afresh: its own default button takes focus", async (_tone, first, second, target) => {
+    const { user, opener } = setup(first, second);
+    await ask(user, opener, first.title);
+    const body = document.querySelector("[data-slot=dialog-body]");
+    const before = button(target);
+    const focused: EventTarget[] = [];
+    const track = ({ target: node }: FocusEvent) => node && focused.push(node);
+    document.addEventListener("focusin", track);
+    onTestFinished(() => document.removeEventListener("focusin", track));
+    await user.keyboard("{Enter}");
+    await shown(second.title);
+    await waitFor(() => expect(button(target)).toHaveFocus());
+    expect(button(target)).not.toBe(before);
+    expect(focused).toContain(button(target));
+    // A new body starts at the top.
+    expect(document.querySelector("[data-slot=dialog-body]")).not.toBe(body);
   });
 
   it("returns focus to the opener after a confirm asked right after another", async () => {

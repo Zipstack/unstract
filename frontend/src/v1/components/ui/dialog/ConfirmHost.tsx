@@ -12,8 +12,9 @@ import {
 import { ConfirmDialog, type ConfirmError } from "./ConfirmDialog";
 import {
   type ConfirmRequest,
+  claimConfirms,
   currentConfirm,
-  dropConfirms,
+  openConfirms,
   setConfirmRunning,
   settleConfirm,
   subscribeConfirm,
@@ -22,8 +23,8 @@ import {
 /** Answers this soon after a request shows are ignored: the second click of a double click. */
 export const ANSWER_GUARD_MS = 400;
 
-const useCurrentConfirm = () =>
-  useSyncExternalStore(subscribeConfirm, currentConfirm, currentConfirm);
+const useOpenConfirms = () =>
+  useSyncExternalStore(subscribeConfirm, openConfirms, openConfirms);
 
 // A queued request reuses the open dialog, so focus moves to its default button.
 function useFocusOnSwap(id: number | null): void {
@@ -101,7 +102,9 @@ function useConfirmAction(describeError: DescribeError) {
       if (error && failed?.onScreen) {
         setFailure({ id, error });
       } else if (error) {
-        notify({ kind: "error", ...error });
+        const { title, requestId, persistent } = error;
+        const description = request.options.title;
+        notify({ kind: "error", title, description, requestId, persistent });
       }
     },
     [describeError],
@@ -119,34 +122,24 @@ function followLink({ id, options }: ConfirmRequest): void {
 export type ConfirmHostProps = Readonly<{
   /** Words a failed action's error; null shows nothing. The app passes the API error's message and request id. */
   describeError?: DescribeError;
-  /** What the open requests belong to; a change closes them, answered false. The app passes the path. */
+  /** What a request belongs to from the commit that first saw it; a change drops the rest. The app passes the path. */
   scope?: string;
 }>;
-
-// Not on unmount: the subscription drops the queue then, unless another host took it over.
-function useDropOnChange(scope: string | undefined): void {
-  const shown = useRef(scope);
-  useLayoutEffect(() => {
-    if (shown.current !== scope) {
-      shown.current = scope;
-      dropConfirms();
-    }
-  }, [scope]);
-}
 
 const describeAnyError = (): ConfirmError => ({ title: FAILED_MESSAGE });
 
 /** Shows the `confirm()` queue, one request at a time. Mounted beside each v1 page. */
 export function ConfirmHost({
   describeError = describeAnyError,
-  scope,
+  scope = "",
 }: ConfirmHostProps): JSX.Element {
-  const request = useCurrentConfirm();
+  const request = useOpenConfirms()[0] ?? null;
   const id = request?.id ?? null;
   const { busyId, failure, run } = useConfirmAction(describeError);
   const answerable = useAnswerable(id);
   useFocusOnSwap(id);
-  useDropOnChange(scope);
+  // Every commit, so one asked together with a change of scope belongs to the new one.
+  useLayoutEffect(() => claimConfirms(scope));
   // Not straight after a request shows: that is the second click of a double click.
   const answer = (then: (request: ConfirmRequest) => void) => () => {
     if (request && answerable()) {
@@ -156,6 +149,7 @@ export function ConfirmHost({
   return (
     <ConfirmDialog
       options={request?.options ?? null}
+      id={request?.id}
       busy={id !== null && busyId === id}
       error={failure?.id === id ? failure.error : undefined}
       onConfirm={answer((head) => void run(head))}

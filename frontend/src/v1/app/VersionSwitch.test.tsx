@@ -12,7 +12,7 @@ import { setOldVersion } from "@v1/app/api";
 import { DEMO_PAGES } from "@v1/app/registry/entries";
 import { buildLiveRegistry, type LiveRegistry } from "@v1/app/registry/live";
 import { confirm } from "@v1/components/ui/dialog";
-import { toast } from "@v1/lib/notify";
+import { setNotifier, toast } from "@v1/lib/notify";
 import { oldVersionStorageKey } from "@v1/lib/oldVersion";
 import { useSession } from "@v1/lib/session";
 import { ApiError } from "@v1/services/errors";
@@ -415,6 +415,61 @@ describe("VersionSwitch", () => {
     });
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Reload" })).toBeTruthy();
+  });
+
+  it.each([
+    ["in a handler", async () => undefined],
+    ["after a request", () => new Promise((done) => setTimeout(done, 10))],
+  ])("shows a confirm asked in the same tick as a move on the page, %s", async (_when, before) => {
+    const answers: boolean[] = [];
+    renderAt("/acme/v1-demo-review");
+    await screen.findByTestId("v1-demo-review");
+    await act(async () => {
+      await before();
+      navigate("/acme/v1-demo-review/details");
+      void confirm(DELETE).then((ok) => answers.push(ok));
+    });
+    expect(await screen.findByRole("alertdialog")).toBeTruthy();
+    expect(where()).toBe("/acme/v1-demo-review/details");
+    expect(answers).toEqual([]);
+    // It belongs to the new path, so leaving that closes it.
+    act(() => {
+      navigate("/acme/v1-demo-review");
+    });
+    await waitFor(() => expect(answers).toEqual([false]));
+  });
+
+  it.each([
+    ["subscription", true],
+    ["client", false],
+  ] as const)("shows a late %s failure as a toast, persistent: %s", async (kind, persistent) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const user = userEvent.setup();
+    let fail: (error: Error) => void = () => undefined;
+    const action = () =>
+      new Promise<void>((_, reject) => {
+        fail = reject;
+      });
+    renderAt("/acme/v1-demo-review");
+    await screen.findByTestId("v1-demo-review");
+    act(() => void confirm({ ...DELETE, action }));
+    const dialog = await screen.findByRole("alertdialog");
+    vi.setSystemTime(Date.now() + 60_000);
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    act(() => {
+      navigate("/acme/v1-demo-review/details");
+    });
+    const show = vi.fn(() => "toast");
+    const restore = setNotifier({ show, dismiss: () => undefined });
+    await act(async () =>
+      fail(new ApiError({ kind, message: "Not deleted." })),
+    );
+    restore();
+    expect(show).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Not deleted.", persistent }),
+    );
+    vi.useRealTimers();
   });
 
   it("clears a v1 failure when the user moves to another URL of the same page", async () => {

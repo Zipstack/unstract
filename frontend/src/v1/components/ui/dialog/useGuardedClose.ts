@@ -43,24 +43,18 @@ function useAskState(open: boolean) {
   return { pending, failed, setFailed };
 }
 
-/** A yes closes when it commits (never after unmount), unless the dialog is busy or closed by then. */
+/** A yes closes in a commit (never after unmount), once the dialog is not busy; a close before that drops it. */
 function useCloseOnYes(
   pending: RefObject<object | null>,
   busy: boolean,
   onOpenChange: (open: boolean) => void,
 ): (token: object) => void {
   const [yes, setYes] = useState<object | null>(null);
-  // It commits with the guard's own updates, so a busy the guard set and cleared reads false.
+  // A mutation's isPending clears after the guard's answer, so a yes waits for busy to end.
   useLayoutEffect(() => {
-    if (yes === null) {
-      return;
-    }
-    setYes(null);
-    if (yes === pending.current) {
+    if (yes !== null && yes === pending.current && !busy) {
       pending.current = null;
-      if (!busy) {
-        onOpenChange(false);
-      }
+      onOpenChange(false);
     }
   }, [yes, busy, onOpenChange, pending]);
   return setYes;

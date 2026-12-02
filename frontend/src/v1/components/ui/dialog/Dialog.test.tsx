@@ -1,3 +1,4 @@
+import { useMutation } from "@tanstack/react-query";
 import { screen, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { Button } from "@v1/components/ui/button";
@@ -17,7 +18,7 @@ import {
 } from "@v1/components/ui/navigation";
 import { Radio, RadioGroup } from "@v1/components/ui/toggles/RadioGroup";
 import { renderV1 } from "@v1/test";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useState, useTransition } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ANSWER_GUARD_MS, ConfirmHost } from "./ConfirmHost";
 import { confirm } from "./confirm";
@@ -131,6 +132,11 @@ describe("Dialog", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("does not lock scrolling, so a popover opened from it can scroll", async () => {
+    await openSample(<Sample />);
+    expect(document.body).not.toHaveAttribute("data-scroll-locked");
+  });
+
   it("says so under the header when beforeClose throws, until it closes", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const beforeClose = vi.fn().mockRejectedValueOnce(new Error("save failed"));
@@ -228,8 +234,31 @@ describe("Dialog", () => {
   });
 });
 
-// A form whose guard saves before it says yes, showing busy meanwhile.
-function SavingForm({ save }: Readonly<{ save: () => Promise<void> }>) {
+type SaveProps = Readonly<{ save: () => Promise<void> }>;
+
+// Forms whose guard saves before it says yes, showing busy meanwhile: from a mutation, a transition and a state.
+function MutationForm({ save }: SaveProps) {
+  const { isPending, mutateAsync } = useMutation({ mutationFn: save });
+  const beforeClose = async () => {
+    await mutateAsync();
+    return true;
+  };
+  return <Sample busy={isPending} beforeClose={beforeClose} />;
+}
+
+function TransitionForm({ save }: SaveProps) {
+  const [saving, startTransition] = useTransition();
+  const beforeClose = () =>
+    new Promise<boolean>((resolve) => {
+      startTransition(async () => {
+        await save();
+        resolve(true);
+      });
+    });
+  return <Sample busy={saving} beforeClose={beforeClose} />;
+}
+
+function SavingForm({ save }: SaveProps) {
   const [saving, setSaving] = useState(false);
   const beforeClose = async () => {
     setSaving(true);
@@ -243,13 +272,22 @@ function SavingForm({ save }: Readonly<{ save: () => Promise<void> }>) {
   return <Sample busy={saving} beforeClose={beforeClose} />;
 }
 
+const AT_ONCE = () => Promise.resolve();
+const LATER = () => new Promise<void>((done) => setTimeout(done, 20));
+
 it.each([
-  ["at once", () => Promise.resolve()],
-  ["after a delay", () => new Promise<void>((done) => setTimeout(done, 20))],
-])("closes when a guard that sets busy itself saves %s and says yes", async (_, save) => {
-  const { user, trigger } = await openSample(<SavingForm save={save} />);
+  ["a state", "at once", SavingForm, AT_ONCE],
+  ["a state", "later", SavingForm, LATER],
+  ["a mutation", "at once", MutationForm, AT_ONCE],
+  ["a mutation", "later", MutationForm, LATER],
+  ["a transition", "at once", TransitionForm, AT_ONCE],
+  ["a transition", "later", TransitionForm, LATER],
+])("saves once and closes when its guard, busy from %s, says yes %s", async (_from, _when, Form, work) => {
+  const save = vi.fn(work);
+  const { user, trigger } = await openSample(<Form save={save} />);
   await user.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(save).toHaveBeenCalledOnce();
   expect(trigger).toHaveFocus();
 });
 
@@ -304,14 +342,18 @@ describe("a dirty form guarded by confirm()", () => {
       confirmLabel: "Discard",
     });
 
-  async function openGuarded() {
+  async function openGuarded(path = "Escape") {
     const opened = await openSample(
       <>
-        <Sample beforeClose={discard} />
+        <Sample beforeClose={discard}>
+          <Field id="g-name" label="Display name">
+            <Input />
+          </Field>
+        </Sample>
         <ConfirmHost />
       </>,
     );
-    await opened.user.keyboard("{Escape}");
+    await CLOSE_PATHS[path]?.(opened.user);
     await screen.findByRole("alertdialog", {
       name: "Discard unsaved changes?",
     });
@@ -327,16 +369,19 @@ describe("a dirty form guarded by confirm()", () => {
     await waitFor(() => expect(trigger).toHaveFocus());
   });
 
-  it("keeps the form open on Cancel", async () => {
-    const { user } = await openGuarded();
+  it.each(
+    Object.keys(CLOSE_PATHS),
+  )("keeps the form open, with focus inside it, on Cancel after %s", async (path) => {
+    const { user } = await openGuarded(path);
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     await waitFor(() =>
       expect(
         screen.queryByRole("alertdialog", { name: "Discard unsaved changes?" }),
       ).toBeNull(),
     );
-    expect(
-      screen.getByRole("dialog", { name: "New API deployment" }),
-    ).toBeInTheDocument();
+    const form = screen.getByRole("dialog", { name: "New API deployment" });
+    await waitFor(() =>
+      expect(form).toContainElement(document.activeElement as HTMLElement),
+    );
   });
 });

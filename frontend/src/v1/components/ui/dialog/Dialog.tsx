@@ -1,5 +1,5 @@
 import { Button, type ButtonProps } from "@v1/components/ui/button";
-import { InlineAlert } from "@v1/components/ui/feedback";
+import { InlineAlert, type InlineAlertProps } from "@v1/components/ui/feedback";
 import {
   type DismissHandlers,
   dismissGuards,
@@ -175,6 +175,19 @@ function guardsFor(
   });
 }
 
+// No Dialog.Overlay, as in Drawer: its scroll lock blocks the wheel in a popover opened from the dialog.
+function Scrim() {
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: not a control; a press on it must not move focus out of the dialog
+    <div
+      role="presentation"
+      data-slot="dialog-scrim"
+      className={cn(OVERLAY_SCRIM, "ui:pointer-events-auto")}
+      onMouseDown={(event) => event.preventDefault()}
+    />
+  );
+}
+
 /** The panel: portal, scrim, size, dismiss rules and focus handling. */
 export function DialogContent({
   size = "md",
@@ -188,7 +201,7 @@ export function DialogContent({
   const returnFocus = useReturnFocus(state.open);
   return (
     <RadixDialog.Portal container={getPortalContainer()}>
-      <RadixDialog.Overlay data-slot="dialog-scrim" className={OVERLAY_SCRIM} />
+      <Scrim />
       <div className={FRAME}>
         <RadixDialog.Content
           {...props}
@@ -213,13 +226,17 @@ export function DialogHeader(props: DialogHeaderProps): JSX.Element {
     <>
       <OverlayHeader {...props} busy={busy} />
       {closeFailed ? (
-        <InlineAlert
-          title="This could not be closed. Try again."
-          className="ui:mx-6 ui:mt-5 ui:shrink-0"
-        />
+        <PinnedAlert title="This could not be closed. Try again." />
       ) : null}
     </>
   );
+}
+
+/** An error under the header, in view however the body is scrolled. */
+export function PinnedAlert(
+  props: Pick<InlineAlertProps, "title" | "children">,
+): JSX.Element {
+  return <InlineAlert {...props} className="ui:mx-6 ui:mt-5 ui:shrink-0" />;
 }
 
 /** The scrolling middle; its first control takes focus when the dialog opens. */

@@ -15,8 +15,6 @@ import {
   DialogTrigger,
 } from "./Dialog";
 
-// Every size, state and confirm variant, each open, for the component gallery.
-
 export type GalleryEntry = Readonly<{ name: string; element: ReactElement }>;
 
 const noop = (): void => undefined;

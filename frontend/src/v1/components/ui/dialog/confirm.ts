@@ -1,8 +1,6 @@
 import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
-// The one way to confirm: one request on screen at a time.
-
 /** Text that must render: no null, undefined or boolean. */
 type Text = Exclude<ReactNode, null | undefined | boolean>;
 
@@ -65,7 +63,11 @@ export type ConfirmOptions =
 
 export type ConfirmRequest = Readonly<{ id: number; options: ConfirmOptions }>;
 
-type Pending = ConfirmRequest & Readonly<{ resolve: (ok: boolean) => void }>;
+type Pending = ConfirmRequest &
+  Readonly<{ resolve: (ok: boolean) => void }> & {
+    /** What it belongs to; unset until a host's commit has seen it. */
+    scope?: string;
+  };
 
 let queue: readonly Pending[] = [];
 let listener: (() => void) | null = null;
@@ -88,30 +90,34 @@ export function setConfirmRunning(id: number, value: boolean): void {
   }
 }
 
-/** Clears the queue, answering false; a request whose action runs waits for it to settle. */
-export function dropConfirms(): void {
-  const dropped = queue;
-  setQueue([]);
-  for (const entry of dropped) {
-    if (!running.has(entry.id)) {
-      entry.resolve(false);
+// Answers false, with a warning if no host saw it; a request whose action runs waits for it to settle.
+function drop(dropped: readonly Pending[]): void {
+  if (dropped.length === 0) {
+    return;
+  }
+  setQueue(queue.filter((entry) => !dropped.includes(entry)));
+  for (const { id, options, scope, resolve } of dropped) {
+    if (scope === undefined) {
+      console.warn("[v1 confirm] no ConfirmHost mounted: %s", options.title);
+    }
+    if (!running.has(id)) {
+      resolve(false);
     }
   }
 }
 
+/** Gives the requests not seen before `scope`, and drops those of another scope. */
+export function claimConfirms(scope: string): void {
+  for (const entry of queue) {
+    entry.scope ??= scope;
+  }
+  drop(queue.filter((entry) => entry.scope !== scope));
+}
+
 // A host that mounts in the same commit as the caller subscribes after its effects.
 function dropIfNoHost(): void {
-  if (listener) {
-    return;
-  }
-  const pending = queue;
-  queue = [];
-  for (const entry of pending) {
-    console.warn(
-      "[v1 confirm] no ConfirmHost mounted: %s",
-      entry.options.title,
-    );
-    entry.resolve(false);
+  if (!listener) {
+    drop(queue);
   }
 }
 
@@ -137,6 +143,11 @@ export function confirm(options: ConfirmOptions): Promise<boolean> {
   });
 }
 
+/** Every open request; the first is on screen. */
+export function openConfirms(): readonly ConfirmRequest[] {
+  return queue;
+}
+
 /** The request on screen, or null. */
 export function currentConfirm(): ConfirmRequest | null {
   return queue[0] ?? null;
@@ -160,6 +171,6 @@ export function subscribeConfirm(onChange: () => void): () => void {
       return;
     }
     listener = null;
-    dropConfirms();
+    drop(queue);
   };
 }

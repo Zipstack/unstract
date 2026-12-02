@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import {
   type ConfirmOptions,
+  claimConfirms,
   confirm,
   currentConfirm,
   setConfirmRunning,
@@ -105,6 +106,33 @@ it("leaves a running request for its action to answer when its host unmounts", a
   settleConfirm(id, true);
   await expect(ran).resolves.toBe(true);
   setConfirmRunning(id, false);
+});
+
+it("drops the requests of the old scope and keeps one no commit had seen", async () => {
+  mountHost();
+  const old = confirm(DELETE);
+  claimConfirms("/1");
+  const unseen = confirm(NEXT);
+  claimConfirms("/2");
+  await expect(old).resolves.toBe(false);
+  expect(currentConfirm()?.options.title).toBe(NEXT.title);
+  claimConfirms("/2");
+  settleConfirm(currentConfirm()?.id ?? -1, true);
+  await expect(unseen).resolves.toBe(true);
+});
+
+it("warns about a request its host never saw when the host unmounts, not about a seen one", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  mountHost();
+  const seen = confirm(DELETE);
+  claimConfirms("/1");
+  const unseen = confirm(NEXT);
+  unsubscribe?.();
+  unsubscribe = null;
+  await expect(Promise.all([seen, unseen])).resolves.toEqual([false, false]);
+  expect(warn.mock.calls).toEqual([
+    ["[v1 confirm] no ConfirmHost mounted: %s", NEXT.title],
+  ]);
 });
 
 it("shows one request at a time and answers them in order", async () => {

@@ -78,7 +78,7 @@ it("stays open, logs and asks again after the guard throws", async () => {
   expect(onOpenChange).toHaveBeenCalledWith(false);
 });
 
-it("ignores a yes that comes after the dialog turned busy", async () => {
+it("keeps a yes that lands while busy until busy ends", async () => {
   const { beforeClose, answers } = pendingGuard();
   const { request, rerender, onOpenChange } = setup({ beforeClose });
   request(false);
@@ -86,6 +86,22 @@ it("ignores a yes that comes after the dialog turned busy", async () => {
   await act(async () => answers[0]?.(true));
   expect(onOpenChange).not.toHaveBeenCalled();
   rerender({ beforeClose });
+  expect(onOpenChange.mock.calls).toEqual([[false]]);
+  expect(beforeClose).toHaveBeenCalledTimes(1);
+  // A parent that stayed open can be asked to close again.
+  request(false);
+  expect(beforeClose).toHaveBeenCalledTimes(2);
+});
+
+it("drops a yes that waits for busy when the dialog closes first", async () => {
+  const { beforeClose, answers } = pendingGuard();
+  const { request, rerender, onOpenChange } = setup({ beforeClose });
+  request(false);
+  rerender({ beforeClose, busy: true });
+  await act(async () => answers[0]?.(true));
+  rerender({ beforeClose, busy: true, open: false });
+  rerender({ beforeClose, open: true });
+  expect(onOpenChange).not.toHaveBeenCalled();
   request(false);
   expect(beforeClose).toHaveBeenCalledTimes(2);
 });
