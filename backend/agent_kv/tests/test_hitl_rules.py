@@ -113,8 +113,9 @@ class TestWhatIsRefused:
             validate_rules(_conds(metric="qa_status", op="lt", value="passed"))
 
     def test_an_unknown_top_level_field(self):
+        doc = {**_conds(), "mode": "fast"}
         with pytest.raises(RuleError, match="unknown hitl_rules fields"):
-            validate_rules({**_conds(), "mode": "fast"})
+            validate_rules(doc)
 
     def test_an_unknown_condition_field(self):
         with pytest.raises(RuleError, match="unknown fields"):
@@ -134,8 +135,9 @@ class TestWhatIsRefused:
             validate_rules(_conds(key=""))
 
     def test_a_bad_match_mode(self):
+        doc = {**_conds(), "match": "some"}
         with pytest.raises(RuleError, match="match must be"):
-            validate_rules({**_conds(), "match": "some"})
+            validate_rules(doc)
 
     def test_conditions_that_are_not_a_list(self):
         with pytest.raises(RuleError, match="must be a list"):

@@ -71,8 +71,7 @@ class AgentKVHitlConfigSerializer(serializers.ModelSerializer):
         # evaluate rules. The review app merges from another repository, so a
         # build can carry the push entry point without the gate -- and
         # `_rules_decision` fails OPEN, pushing every rules-carrying job and
-        # ignoring the rules, which is the opposite of what the administrator
-        # configured.
+        # ignoring the rules.
         #
         # The submit serializer refuses request-carried rules for exactly
         # this. Configured rules reach the same evaluator by the same route,
