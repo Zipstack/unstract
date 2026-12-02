@@ -345,6 +345,8 @@ describe("signOutEverywhereAndLeave", () => {
       url: "/api/v1/unstract/org_1/users/sessions/revoke-all/",
     });
     expect(sent[0].headers?.["X-CSRFToken"]).toBe("tok123");
+    // A stalled request must throw so the dialog can offer a retry.
+    expect(sent[0].timeout).toBe(30_000);
     expect(reset).toHaveBeenCalledTimes(1);
     expect(
       window.localStorage.getItem("dashboard_metrics_overview"),

@@ -54,6 +54,8 @@ export type SessionLoad =
   | Readonly<{ kind: "access-removed" }>
   | Readonly<{ kind: "no-organization" }>;
 
+const SIGN_OUT_EVERYWHERE_TIMEOUT_MS = 30_000;
+
 const GUEST: SessionLoad = { kind: "guest" };
 const ACCESS_REMOVED: SessionLoad = { kind: "access-removed" };
 
@@ -270,6 +272,9 @@ export async function signOutAndLeave(): Promise<void> {
 export async function signOutEverywhereAndLeave(): Promise<void> {
   const { data } = await http.post<{ redirect_url?: unknown }>(
     orgPath("/users/sessions/revoke-all/"),
+    undefined,
+    // A stalled request must throw, or the dialog stays busy with no retry.
+    { timeout: SIGN_OUT_EVERYWHERE_TIMEOUT_MS },
   );
   let destination: string;
   try {

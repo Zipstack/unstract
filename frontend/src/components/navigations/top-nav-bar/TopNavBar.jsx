@@ -34,6 +34,8 @@ import { useExceptionHandler } from "../../../hooks/useExceptionHandler.jsx";
 import { useAlertStore } from "../../../store/alert-store.js";
 import { openConfirm } from "../../widgets/confirm-modal/confirmStore.js";
 
+const SIGN_OUT_EVERYWHERE_TIMEOUT_MS = 30_000;
+
 let TrialDaysInfo;
 try {
   const mod = await import(
@@ -257,10 +259,10 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
     }
   }, []);
 
-  // Sign out of all devices (CASA 2.2.2): ends every session on the server,
-  // this one included, then leaves for the identity provider's logout.
+  // CASA 2.2.2: ends every session on the server, this one included, then
+  // leaves for the identity provider's logout.
   const signOutEverywhere = useCallback(() => {
-    openConfirm({
+    void openConfirm({
       title: "Sign out of all devices?",
       content: "This signs you out everywhere, including this browser.",
       okText: "Sign out everywhere",
@@ -274,6 +276,8 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
             method: "POST",
             url: `/api/v1/unstract/${currentOrgId}/users/sessions/revoke-all/`,
             headers: { "X-CSRFToken": csrfToken },
+            // A stalled request must end in the error below, not a dead menu.
+            timeout: SIGN_OUT_EVERYWHERE_TIMEOUT_MS,
           });
           logout(response?.data?.redirect_url);
         } catch (err) {
@@ -413,12 +417,13 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
           </Button>
         ),
       },
-      // Sign out of all devices
+      // On the item, not the Button: Radix turns Enter/Space into a click on
+      // the item itself, which never reaches the Button's own handler.
       isLoggedIn && {
         key: "9",
+        onClick: signOutEverywhere,
         label: (
           <Button
-            onClick={signOutEverywhere}
             icon={<MonitorSmartphone />}
             className="logout-button"
             type="text"

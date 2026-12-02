@@ -46,10 +46,11 @@ function Item({ children, href }: { children: ReactNode; href: string }) {
 }
 
 /**
- * Confirms "Sign out of all devices" (CASA 2.2.2), then signs out everywhere.
  * Stays open on failure: nothing confirms the other devices were signed out.
  */
-function SignOutEverywhereDialog({ onClose }: { onClose: () => void }) {
+function SignOutEverywhereDialog({
+  onClose,
+}: Readonly<{ onClose: () => void }>) {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
 

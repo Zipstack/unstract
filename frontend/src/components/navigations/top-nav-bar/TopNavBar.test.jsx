@@ -300,8 +300,39 @@ describe("TopNavBar sign out of all devices", () => {
       method: "POST",
       url: "/api/v1/unstract/org-a/users/sessions/revoke-all/",
       headers: { "X-CSRFToken": "csrf" },
+      timeout: 30_000,
     });
     expect(logout).toHaveBeenCalledWith("https://id.example/v2/logout");
+  });
+
+  it("asks to confirm when a keyboard user picks it", async () => {
+    const user = userEvent.setup();
+    renderTopNavBar();
+    await user.click(screen.getByTestId("top-navbar-avatar-menu"));
+    const item = (await screen.findAllByRole("menuitem")).find(
+      (el) => el.textContent === "Sign out of all devices",
+    );
+
+    item.focus();
+    await user.keyboard("{Enter}");
+
+    expect(
+      await screen.findByText(
+        "This signs you out everywhere, including this browser.",
+      ),
+    ).toBeInTheDocument();
+    expect(axios).not.toHaveBeenCalled();
+  });
+
+  it("a mouse click opens one confirmation", async () => {
+    const user = userEvent.setup();
+    await chooseIt(user);
+
+    expect(
+      screen.getAllByText(
+        "This signs you out everywhere, including this browser.",
+      ),
+    ).toHaveLength(1);
   });
 
   it("cancel signs nobody out", async () => {
