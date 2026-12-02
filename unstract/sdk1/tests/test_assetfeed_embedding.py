@@ -79,7 +79,27 @@ class TestAssetFeedEmbeddingAdapter:
             }
         )
         assert result["api_base"] == "https://example.test/v1"
-        assert result["dimensions"] == 512
+        assert result["extra_body"] == {"dimensions": 512}
+        assert "dimensions" not in result
+
+    def test_validate_without_dimensions_has_no_extra_body(self) -> None:
+        result = AssetFeedEmbeddingAdapter.validate({"model": "m", "api_key": "k"})
+        assert "extra_body" not in result
+        assert "dimensions" not in result
+
+    def test_validated_kwargs_accepted_by_litellm(self) -> None:
+        # Regression: a top-level `dimensions` raised UnsupportedParamsError.
+        from litellm.utils import get_optional_params_embeddings
+
+        result = AssetFeedEmbeddingAdapter.validate(
+            {"model": "assetfeed/assetfeed-embed-v1", "api_key": "k", "dimensions": 256}
+        )
+        get_optional_params_embeddings(
+            model="assetfeed/assetfeed-embed-v1",
+            custom_llm_provider="openai",
+            encoding_format=result["encoding_format"],
+            extra_body=result["extra_body"],
+        )
 
     def test_validate_requires_api_key(self) -> None:
         with pytest.raises(ValidationError):

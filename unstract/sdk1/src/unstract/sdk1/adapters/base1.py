@@ -1786,7 +1786,13 @@ class AssetFeedEmbeddingParameters(OpenAIEmbeddingParameters):
         adapter_metadata["model"] = AssetFeedEmbeddingParameters.validate_model(
             adapter_metadata
         )
-        return OpenAIEmbeddingParameters(**adapter_metadata).model_dump()
+        result = OpenAIEmbeddingParameters(**adapter_metadata).model_dump()
+        # LiteLLM rejects a top-level `dimensions` for models it does not know;
+        # extra_body sends it in the request unchanged.
+        dimensions = result.pop("dimensions", None)
+        if dimensions is not None:
+            result["extra_body"] = {"dimensions": dimensions}
+        return result
 
     @staticmethod
     def validate_model(adapter_metadata: dict[str, "Any"]) -> str:
