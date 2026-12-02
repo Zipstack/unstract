@@ -7,6 +7,7 @@ admin see the project's rows; any other member sees none of them.
 """
 
 import secrets
+import uuid
 from unittest.mock import patch
 
 import pytest
@@ -185,20 +186,27 @@ class ToolAccessScopingTest(TestCase):
 
     # --- document create --------------------------------------------------
 
-    def _create_document(self, user):
+    def _create_document(self, user, tool_id=None):
         return self._call(
             PromptStudioDocumentManagerView,
             {"post": "create"},
             "post",
             user,
-            {"tool": str(self.a.tool.tool_id)},
+            {"tool": str(tool_id or self.a.tool.tool_id)},
         )
 
     def test_outsider_cannot_create_document_in_project(self):
         response = self._create_document(self.outsider)
 
-        assert response.status_code == 403, response.data
+        assert response.status_code == 404, response.data
         assert DocumentManager.objects.filter(tool=self.a.tool).count() == 1
+
+    def test_unshared_and_nonexistent_tools_answer_alike(self):
+        unshared = self._create_document(self.outsider)
+        missing = self._create_document(self.outsider, tool_id=uuid.uuid4())
+
+        assert missing.status_code == unshared.status_code == 404
+        assert missing.data == unshared.data
 
     def test_shared_user_can_create_document(self):
         response = self._create_document(self.shared)
