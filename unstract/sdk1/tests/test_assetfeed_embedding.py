@@ -2,7 +2,6 @@ import json
 
 import pytest
 from pydantic import ValidationError
-
 from unstract.sdk1.adapters.embedding1.assetfeed import AssetFeedEmbeddingAdapter
 from unstract.sdk1.adapters.enums import AdapterTypes
 
