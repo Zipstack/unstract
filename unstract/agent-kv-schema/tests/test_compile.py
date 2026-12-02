@@ -490,3 +490,32 @@ def test_compiled_specs_are_frozen():
         compiled.key_specs[0].format = "number"
     with pytest.raises(FrozenInstanceError):
         compiled.array_specs[0].key_column = "total"
+
+
+class TestASchemaMustNameSomething:
+    """A schema with nothing in it must not compile.
+
+    It used to, and both callers believed it -- the validate endpoint called it
+    valid and submit accepted it -- so the job was billed before failing. The
+    boundary cases are what counts as "nothing": `_constraints` alone is empty,
+    one array alone is not.
+    """
+
+    def test_an_empty_schema_is_refused(self):
+        with pytest.raises(SchemaError, match="no keys to extract"):
+            compile_schema({})
+
+    def test_a_schema_of_only_constraints_is_refused(self):
+        """`_constraints` is stripped before the walk, so this is also empty --
+        and it names nothing to constrain.
+        """
+        with pytest.raises(SchemaError, match="no keys to extract"):
+            compile_schema({"_constraints": []})
+
+    def test_one_key_is_enough(self):
+        assert len(compile_schema({"a": {"description": "x"}}).key_specs) == 1
+
+    def test_an_array_alone_is_enough(self):
+        """A table-only schema declares no scalar leaf and is still a schema."""
+        compiled = compile_schema({"rows": {"_array": {"sku": {"description": "s"}}}})
+        assert not compiled.key_specs and len(compiled.array_specs) == 1
