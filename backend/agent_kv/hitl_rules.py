@@ -109,7 +109,7 @@ def validate_rules(value):
     if not isinstance(value, dict):
         raise RuleError("hitl_rules must be an object")
 
-    allowed = {"match", "conditions", "percentage", "rule_json"}
+    allowed = {"match", "conditions", "rule_json"}
     unknown = set(value) - allowed
     if unknown:
         raise RuleError(f"unknown hitl_rules fields: {sorted(unknown)}")
@@ -122,14 +122,6 @@ def validate_rules(value):
     # 400 naming the field.
     if not isinstance(match, str) or match not in MATCH_MODES:
         raise RuleError(f"hitl_rules.match must be one of {sorted(MATCH_MODES)}")
-
-    percentage = value.get("percentage")
-    if percentage is not None:
-        # `bool` is an `int` in Python, and `True` would otherwise read as 1%.
-        if isinstance(percentage, bool) or not isinstance(percentage, int):
-            raise RuleError("hitl_rules.percentage must be a whole number")
-        if not 0 <= percentage <= 100:
-            raise RuleError("hitl_rules.percentage must be between 0 and 100")
 
     conditions = value.get("conditions")
     if conditions is not None:
@@ -149,10 +141,9 @@ def validate_rules(value):
     # A rule object that says nothing is refused rather than guessed at: it
     # could equally mean "review everything" or "review nothing", and the
     # caller gets to say which by omitting the field or naming a condition.
-    if not conditions and percentage is None and not rule_json:
+    if not conditions and not rule_json:
         raise RuleError(
-            "hitl_rules must carry a non-empty conditions, percentage or "
-            "rule_json; "
+            "hitl_rules must carry a non-empty conditions or rule_json; "
             "omit hitl_rules entirely to push every completed job"
         )
     return value
