@@ -255,11 +255,6 @@ describe("TopNavBar current org", () => {
   });
 });
 
-/*
- * The right-hand group (trial badge, org name, avatar) outgrew a fixed 4/24
- * column and spilled leftwards over the onboarding banner. It must size to its
- * content, on a row that never wraps it onto a second line.
- */
 describe("TopNavBar layout", () => {
   it("sizes the right-hand group to its content on one row", () => {
     renderTopNavBar();
@@ -268,5 +263,11 @@ describe("TopNavBar layout", () => {
       .closest(".ant-col");
     expect(col.style.width).toBe("");
     expect(col.closest(".topNav")).not.toHaveClass("flex-wrap");
+
+    // A fixed-span centre column would push the right group off the row.
+    const centre = document.querySelector(".top-nav-alert-col");
+    expect(centre.style.flex).toMatch(/^1 1 0(px)?$/);
+    expect(centre.style.width).toBe("");
+    expect(centre.className).not.toMatch(/ant-col-\d/);
   });
 });

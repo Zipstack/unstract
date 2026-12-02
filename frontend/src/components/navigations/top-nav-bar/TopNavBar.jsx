@@ -402,10 +402,8 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
 
   return (
     /*
-     * The right-hand group (trial badge, org name, avatar) is wider than a
-     * fixed 4/24 column, so it overflowed leftwards across the onboarding
-     * banner. It takes its content width instead, and the centre column
-     * absorbs the difference; `wrap={false}` keeps all three on one row.
+     * Right group sizes to its content and the centre absorbs the rest;
+     * `wrap={false}` keeps all three on one row.
      */
     <Row align="middle" className="topNav" wrap={false}>
       <Col span={6} className="platform-switch-container">

@@ -88,7 +88,7 @@
 .top-nav-alert-col {
   display: flex;
   justify-content: center;
-  /* Keeps the banner off the trial badge now the columns sit flush. */
+  /* Keeps the banner off the trial badge in the flush right group. */
   padding-inline: 8px;
 }
 
