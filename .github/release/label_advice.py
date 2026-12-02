@@ -370,7 +370,7 @@ def advise_pr(slug, n, hotfix=None, pr=None, patches=None, need_ga=True, line=No
     )
     adv = advise(base, paths, lines, hotfix, n, pr["head"]["ref"], picks, how, line)
     have = {l["name"] for l in pr.get("labels", [])}
-    # An equivalent label (backport/X.Y for patch/X.Y) is already set; security-update is the developer's call.
+    # Preserve the author's routing choice.
     advised = rm.line_labels([adv["label"]] if adv["label"] else [])
     same = (
         adv["label"] in have
