@@ -80,6 +80,15 @@ METRICS: dict[str, tuple[frozenset[str], object, object, str]] = {
         f"one of {sorted(_STATUSES)}",
     ),
     "found": (_DISCRETE_OPS, bool, lambda _v: True, "true or false"),
+    # Whether the entry carries a confidence AT ALL, which no numeric
+    # comparison can ask: every `confidence` comparison skips an unscored key,
+    # `lt 100` included, so an unscored key was unroutable.
+    #
+    # A separate metric rather than letting a missing score satisfy `lt`,
+    # because treating absent as low would change what every existing
+    # `confidence` rule means. Pair it with `found` under `match: "all"` to
+    # ask only about keys that were actually extracted.
+    "has_confidence": (_DISCRETE_OPS, bool, lambda _v: True, "true or false"),
 }
 
 MATCH_MODES = frozenset({"any", "all"})
