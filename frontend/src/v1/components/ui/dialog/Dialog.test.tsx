@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { Button } from "@v1/components/ui/button";
 import { Field, Input, SearchField } from "@v1/components/ui/form";
@@ -109,13 +109,16 @@ describe("Dialog", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("ignores every close path while busy and disables Close and Cancel", async () => {
+  it("ignores every close path while busy and turns Close and Cancel off", async () => {
     const { user } = await openSample(<Sample busy />);
     for (const close of Object.values(CLOSE_PATHS)) {
       await close(user);
     }
     expect(screen.getByRole("dialog")).toHaveAttribute("aria-busy", "true");
-    expect(screen.getByRole("button", { name: "Close" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Close" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
     expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
   });
 
@@ -397,6 +400,37 @@ describe("a dirty form guarded by confirm()", () => {
     vi.setSystemTime(Date.now() + ANSWER_GUARD_MS);
     return opened;
   }
+
+  it("keeps focus in the form when the error it was on gives way to the confirm", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    let asked = 0;
+    const beforeClose = () => {
+      asked += 1;
+      if (asked === 1) {
+        throw new Error("check failed");
+      }
+      return discard();
+    };
+    const { user } = await openSample(
+      <>
+        <Sample beforeClose={beforeClose} />
+        <ConfirmHost />
+      </>,
+    );
+    await user.keyboard("{Escape}");
+    const alert = await screen.findByRole("alert");
+    act(() => alert.focus());
+    await user.keyboard("{Escape}");
+    await screen.findByRole("alertdialog");
+    vi.setSystemTime(Date.now() + ANSWER_GUARD_MS);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    await waitFor(() =>
+      expect(screen.getByRole("dialog")).toContainElement(
+        document.activeElement as HTMLElement,
+      ),
+    );
+  });
 
   it("closes both and returns focus to the trigger on Discard", async () => {
     const { user, trigger } = await openGuarded();

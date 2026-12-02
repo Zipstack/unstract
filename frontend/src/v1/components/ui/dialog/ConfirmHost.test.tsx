@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { Button } from "@v1/components/ui/button";
 import { setNotifier } from "@v1/lib/notify";
@@ -414,6 +414,43 @@ describe("ConfirmHost", () => {
     await act(() => new Promise((resolve) => setTimeout(resolve, 5)));
     expect(renders).not.toContain(true);
     expect(screen.getByRole("heading", { name: "Next" })).toHaveFocus();
+  });
+
+  it.each([
+    ["before its host mounts", null],
+    ["in the page's first layout effect", useLayoutEffect],
+    ["in the page's first effect", useEffect],
+  ])("keeps a confirm asked %s under StrictMode, which repeats the mount", async (_when, useHook) => {
+    const answers: boolean[] = [];
+    let mounts = 0;
+    const asks = () => void confirm(STANDARD).then((ok) => answers.push(ok));
+    function Page() {
+      useHook?.(asks, []);
+      useEffect(() => {
+        mounts += 1;
+      }, []);
+      return null;
+    }
+    if (!useHook) {
+      asks();
+    }
+    // At the root, as in the app: React repeats effects only there.
+    render(page("1", <Page />), { reactStrictMode: true });
+    expect(mounts).toBe(2);
+    await shown(STANDARD.title);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 5)));
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+    expect(answers).toEqual([]);
+  });
+
+  it("closes a confirm when its page leaves under StrictMode", async () => {
+    const { rerender } = render(page("1"), { reactStrictMode: true });
+    const answers: boolean[] = [];
+    act(() => void confirm(STANDARD).then((ok) => answers.push(ok)));
+    await shown(STANDARD.title);
+    rerender(page("2"));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    await waitFor(() => expect(answers).toEqual([false]));
   });
 
   it("shows a confirm the page asks in its first effect", async () => {

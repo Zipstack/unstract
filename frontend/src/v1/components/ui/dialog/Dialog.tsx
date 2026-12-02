@@ -229,7 +229,7 @@ export function DialogContent({
 
 export type DialogHeaderProps = Omit<OverlayHeaderProps, "busy">;
 
-/** Title, optional description and the close button, disabled while busy; a failed `beforeClose` shows under it. */
+/** Title, optional description and the close button, off while busy; a failed `beforeClose` shows under it. */
 export function DialogHeader(props: DialogHeaderProps): JSX.Element {
   const { busy, closeFailed } = useContext(DialogContext);
   return (

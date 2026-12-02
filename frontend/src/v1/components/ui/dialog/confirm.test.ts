@@ -130,6 +130,26 @@ it("drops only the requests of the owner that left", async () => {
   await expect(unseen).resolves.toBe(true);
 });
 
+it("gives an owner back, first, what it left in this task, and answers the rest false", async () => {
+  mountHost();
+  const mine = confirm(DELETE);
+  claimConfirms("a");
+  const later = confirm(NEXT);
+  dropConfirms("a");
+  expect(currentConfirm()?.options.title).toBe(NEXT.title);
+  claimConfirms("b");
+  expect(currentConfirm()?.options.title).toBe(NEXT.title);
+  claimConfirms("a");
+  expect(currentConfirm()?.options.title).toBe(DELETE.title);
+  await nextTask();
+  settleConfirm(currentConfirm()?.id ?? -1, true);
+  await expect(mine).resolves.toBe(true);
+  dropConfirms("b");
+  await expect(later).resolves.toBe(false);
+  claimConfirms("b");
+  expect(currentConfirm()).toBeNull();
+});
+
 it("keeps a request for the host that takes over in the same task", async () => {
   mountHost();
   const answer = confirm(NEXT);

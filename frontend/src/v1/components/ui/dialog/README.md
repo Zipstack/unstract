@@ -13,8 +13,8 @@ and focus return come from `@v1/components/ui/overlay` (P1-T08, UN-4315).
   stop (named "Content", or pass `aria-label`) so the keyboard can scroll it;
   the header and footer stay.
 - `open`, `defaultOpen` and `onOpenChange` work as in Radix.
-- `busy`: Escape, outside click, Close and Cancel do nothing, and Close and
-  Cancel are disabled. Give the primary button `loading`.
+- `busy`: Escape, outside click, Close and Cancel do nothing; Close is off but
+  keeps focus, and Cancel is disabled. Give the primary button `loading`.
 - `dismissible` (default true): false keeps the dialog open on an outside
   click; Escape still closes it.
 - `beforeClose`: asked when Escape, an outside click, Close or Cancel would
@@ -36,6 +36,8 @@ and focus return come from `@v1/components/ui/overlay` (P1-T08, UN-4315).
 - A form wraps the body and footer: `<form className="ui:contents">`.
 - Footer buttons are `lg` (36), as drawn; `DialogCancel` defaults to it.
 - A filled `SearchField` clears on Escape before the dialog closes.
+- A dialog a popover opens is rendered beside it, not inside `PopoverContent`
+  (see Popover in `components/ui/overlay/README.md`).
 - The page behind is not scroll-locked, as with a drawer: Radix's
   `Dialog.Overlay`, left out, also stops the wheel in a popover or search menu
   opened from the dialog.

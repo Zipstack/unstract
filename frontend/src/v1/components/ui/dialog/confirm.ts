@@ -77,6 +77,8 @@ let queue: readonly Pending[] = [];
 let listener: (() => void) | null = null;
 // Requests whose action runs; one that leaves the screen is still answered when it settles.
 const running = new Map<number, Pending>();
+// Taken out of the queue when their owner left, not answered yet.
+let left: readonly Pending[] = [];
 let nextId = 1;
 
 function setQueue(next: readonly Pending[]): void {
@@ -95,11 +97,7 @@ export function setConfirmRunning(id: number, value: boolean): void {
 }
 
 // Answers false, with a warning if no host saw it; a request whose action runs waits for it to settle.
-function drop(dropped: readonly Pending[]): void {
-  if (dropped.length === 0) {
-    return;
-  }
-  setQueue(queue.filter((entry) => !dropped.includes(entry)));
+function answerFalse(dropped: readonly Pending[]): void {
   for (const { id, options, owner, resolve } of dropped) {
     if (owner === undefined) {
       console.warn("[v1 confirm] no ConfirmHost mounted: %s", options.title);
@@ -110,22 +108,39 @@ function drop(dropped: readonly Pending[]): void {
   }
 }
 
-/** Gives the requests no commit has seen to `owner`. */
+/** Gives the requests no commit has seen to `owner`, and back those it left in this task. */
 export function claimConfirms(owner: string): void {
+  const back = left.filter((entry) => entry.owner === owner);
+  if (back.length > 0) {
+    left = left.filter((entry) => entry.owner !== owner);
+    setQueue([...back, ...queue]);
+  }
   for (const entry of queue) {
     entry.owner ??= owner;
   }
 }
 
-/** Drops the requests of `owner`, which has left the screen. */
+/** Drops the requests of `owner`, which left the screen; StrictMode's repeated mount claims them back first. */
 export function dropConfirms(owner: string): void {
-  drop(queue.filter((entry) => entry.owner === owner));
+  const gone = queue.filter((entry) => entry.owner === owner);
+  if (gone.length === 0) {
+    return;
+  }
+  setQueue(queue.filter((entry) => entry.owner !== owner));
+  left = [...left, ...gone];
+  queueMicrotask(() => {
+    const unclaimed = gone.filter((entry) => left.includes(entry));
+    left = left.filter((entry) => !unclaimed.includes(entry));
+    answerFalse(unclaimed);
+  });
 }
 
 // A host that mounts in the same commit as the caller subscribes after its effects.
 function dropIfNoHost(): void {
   if (!listener) {
-    drop(queue);
+    const dropped = queue;
+    setQueue([]);
+    answerFalse(dropped);
   }
 }
 
