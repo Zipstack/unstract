@@ -1349,7 +1349,7 @@ def main():
 
 
 def dispatch(slug, targets, commits, listed):
-    # Commas or spaces: State's patch-lines list pastes as is.
+    # Commas or spaces: State's missed-picks list pastes as is.
     items = [c for c in re.split(r"[,\s]+", commits) if c]
     prs = {}
     shas = [resolve(slug, c, prs) for c in items]

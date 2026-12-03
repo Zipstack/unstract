@@ -2528,8 +2528,12 @@ class FailureAlert(unittest.TestCase):
                         guard = cond[1].removeprefix("failure()")
                         self.assertIn(guard, ("", f" && github.workflow == '{title}'"))
                         self.assertEqual(guard != "", "workflow_call:" in text)
-                    else:
-                        self.assertIn("        if: failure()\n", step)
+                    else:  # Retire's run after a Cut has nobody watching it: it alerts when cancelled too
+                        extra = " || cancelled() && github.event_name == 'workflow_run'"
+                        self.assertIn(
+                            f"        if: failure(){extra if name == 'retire' else ''}\n",
+                            step,
+                        )
 
 
 class WorkflowSteps(unittest.TestCase):

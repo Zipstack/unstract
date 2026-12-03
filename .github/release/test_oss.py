@@ -4152,6 +4152,36 @@ class InputSteps(unittest.TestCase):
         self.assertIs(gh_expr(job_value("retire.yaml", "DRY_RUN"), **dispatch), True)
         self.assertEqual(gh_expr(job_value("retire.yaml", "ACTION"), **dispatch), ONE)
 
+    def test_the_run_after_a_cut_has_its_own_group_and_alerts_when_cancelled(self):
+        with open(os.path.join(HERE, "..", "workflows", "retire.yaml")) as fh:
+            head, jobs = fh.read().split("\njobs:\n", 1)
+        self.assertNotIn("concurrency:", head)  # on the job: a skipped run joins no group
+        group = re.search(r"^      group: retire-\$\{\{(.*)\}\}$", jobs, re.M).group(1)
+        for event, dry, want in (
+            ("workflow_run", "", "after-cut"),
+            ("workflow_dispatch", False, "real"),
+            ("workflow_dispatch", True, "dry-run"),
+        ):
+            ctx = {"github.event_name": event, "inputs.dry_run": dry}
+            self.assertEqual(gh_expr(group, **ctx), want, event)
+        cond = jobs.split("      - name: Alert Slack\n", 1)[1]
+        cond = re.search(r"^        if: (.*)$", cond, re.M).group(1)
+        for event, failed, cancelled, want in (
+            ("workflow_run", True, False, True),
+            ("workflow_run", False, True, True),  # a timeout cancels the job
+            ("workflow_dispatch", True, False, True),
+            ("workflow_dispatch", False, True, False),
+            ("workflow_run", False, False, False),
+        ):
+            expr = cond.replace("failure()", str(failed)).replace(
+                "cancelled()", str(cancelled)
+            )
+            self.assertEqual(
+                bool(gh_expr(expr, **{"github.event_name": event})),
+                want,
+                (event, failed, cancelled),
+            )
+
     def test_cut_run_name(self):
         ctx = {"inputs.line": "1.8", "inputs.cloud": True, "inputs.on-prem": True}
         for retire_past_eos, want in (
