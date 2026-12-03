@@ -1014,6 +1014,9 @@ completed, failed and cancelled — so a client branches on one key. They descri
 the job; each extractor keeps its own `success` inside its own block.
 `usage_summary.total` is the billing figure; `by_extractor` exists so a
 multi-extractor job can be attributed. With one extractor they are the same numbers.
+In `cost_summary.agents`, keys that QA or the challenger re-extract are counted
+under `kv_qa_reextract`, `kv_challenger_reextract` and
+`kv_array_challenger_reextract`, not under `kv_extractor`.
 Note the **failed** and **cancelled** payloads above are NOT extractor-keyed: a
 failure belongs to the job, not to one extractor.
 
@@ -1131,6 +1134,7 @@ rather than always present.
 
 | Marker | Type | Present when | What it means for the field it qualifies |
 | --- | --- | --- | --- |
+| `extraction_dropped_detail` | `object[]` | alongside `extraction_dropped` | One entry per drop: `code` (an `extraction_dropped` value), `stage` (which call lost it), and `page` or `array_path` when known. An array whose response could not be read even after one retry comes back with zero rows and `qa_status: failed`, `challenge_status: failed`, so a `qa_status` rule on it routes the job to review. |
 | `qa_unchecked` | `true` | the `kv_qa` stage did not run — absent from the graph, skipped by the ceiling, or it raised | `qa_passed` is **absent** — read its absence as "not checked", per the rule stated above this table. No format check, no grounding check and no re-extraction ran. |
 | `challenge_unchecked` | `true` | at least one key's **final** value was never challenged | `challenge_passed: true` means "nothing was found wrong about the values that WERE judged", which is not the same as a clean challenge of the record you are reading. |
 | `budget_exhausted` | `true` | the per-job token ceiling bit anywhere | Some work the job was asked to do did not happen. |
