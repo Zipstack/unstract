@@ -538,9 +538,10 @@ def _set_states(rows, now):
             tt["state"] = target_state(t, name, rows, now)
         row["enabled"] = sorted(row["targets"])
         # No enabled target (cut, nothing built yet) is stabilizing: every line builds cloud by default.
-        # The line's first GA, for any target, ends its auto-picks: a target with no GA yet then counts as stabilized,
-        # so a fix reaches it only by a confirmed Backport. Its own state stays stabilizing: it keeps its target
-        # supported and blocks that target's Promote on newer lines; Retire needs force for it only when it is late.
+        # The line's first GA, for any target, makes the line stabilized: a target with no GA yet then counts as
+        # stabilized, so the line leaves the RC cap and its environment, and Backport still picks onto it. Its own
+        # state stays stabilizing: it keeps its target supported and blocks that target's Promote on newer lines;
+        # Retire needs force for it only when it is late.
         any_ga = any(tt["ga"] for tt in row["targets"].values())
         row["state"] = _line_state(
             {
@@ -563,10 +564,7 @@ def _sets(ordered):
         "backport_targets": {
             "rc": [r["branch"] for r in ordered if r["state"] == "stabilizing"],
             "ga": [
-                {
-                    "branch": r["branch"],
-                    "needs_rm_confirmation": r["state"] == "stabilized",
-                }
+                {"branch": r["branch"]}
                 for r in ordered
                 if r["state"] in ("stabilizing", "stabilized")
             ],

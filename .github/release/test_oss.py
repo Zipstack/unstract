@@ -783,16 +783,31 @@ def run_name(workflow, **ctx):
                 lambda line: line.startswith("  "), lines[i + 1 :]
             )
         )
-    expr = re.fullmatch(r"\$\{\{(.*)\}\}", expr).group(1)
+    return gh_expr(re.fullmatch(r"\$\{\{(.*)\}\}", expr).group(1), **ctx)
+
+
+def gh_expr(expr, **ctx):
+    """An expression evaluated as Actions does, ctx and operators as run_name takes them."""
     py = re.sub(
         r"\b(?:inputs|github)\.[\w.-]+", lambda m: f"ctx.get({m.group(0)!r}, '')", expr
     )
     py = py.replace("&&", " and ").replace("||", " or ")
+    py = re.sub(r"!(?!=)", " not ", py)
     fns = {
         "format": lambda f, *a: f.format(*a),
         "startsWith": lambda v, p: str(v).lower().startswith(p.lower()),
+        "endsWith": lambda v, p: str(v).lower().endswith(p.lower()),
     }
     return eval(py, fns, {"ctx": ctx})
+
+
+def job_value(workflow, key):
+    """The expression of a job-level `key:` line (an env value, or the job's if)."""
+    with open(os.path.join(HERE, "..", "workflows", workflow)) as fh:
+        m = re.search(
+            rf"^      {key}: \$\{{\{{(.*)\}}\}}$|^    {key}: (.*)$", fh.read(), re.M
+        )
+    return m.group(1) or m.group(2)
 
 
 def dispatch_inputs(workflow):
@@ -1183,7 +1198,10 @@ class RetireWorkflow(Workflow):
         self.assertFalse(os.path.exists(os.path.join(self.d, "ar.log")))
 
     def test_a_failed_run_list_refuses(self):
-        self.line("1.7")
+        self.line("1.6", "v1.6.0-rc.1", "v1.6.0")
+        self.line(
+            "1.7", "v1.7.0-rc.1", "v1.7.0"
+        )  # 1.6 is past end of support: the runs are listed
         self.write("runsfail", "")
         r = self.run_step(
             inline("retire.yaml", "Derive and retire"),
@@ -1477,6 +1495,23 @@ class RetireWorkflow(Workflow):
             REASON="x",
             FORCE="true",
         )
+
+    def test_nothing_past_end_of_support_is_quiet(self):
+        self.line("1.7", "v1.7.0-rc.1", "v1.7.0")  # the only line: in support
+        tags = rm.git(self.repos["cloud"][0], "tag", "-l")
+        self.retire()
+        self.assertEqual(
+            self.read("summary").split("\n")[1:], ["Nothing past end of support.", ""]
+        )
+        self.assertEqual(rm.git(self.repos["cloud"][0], "tag", "-l"), tags)
+        self.assertFalse(os.path.exists(os.path.join(self.d, "gh.log")))
+
+    def test_nothing_past_end_of_support_ignores_other_runs(self):
+        self.line("1.7", "v1.7.0-rc.1", "v1.7.0")
+        self.write("runs-promote.yaml", "https://example.test/runs/9\n")
+        self.retire()  # real, with a Promote unfinished: nothing to write, so nothing to wait for
+        self.assertIn("Nothing past end of support.", self.read("summary"))
+        self.assertFalse(os.path.exists(os.path.join(self.d, "gh.log")))
 
     def test_an_omitted_action_retires_past_end_of_support(self):
         self.line("1.6", "v1.6.0-rc.1", "v1.6.0")
@@ -3304,7 +3339,7 @@ class PendingPicksWorkflow(Workflow):
         self.blocked(r, "::error::pending picks")
         self.assertRegex(
             r.stdout,
-            rf"::error::[0-9a-f]{{7}} \(1.7, PR {re.escape(oss.OSS)}#9\) held for release/1\.7",
+            rf"::error::[0-9a-f]{{7}} \(1.7, PR {re.escape(oss.OSS)}#9\) owed on release/1\.7, not yet picked",
         )
         self.assertNotRegex(
             r.stdout, r"\(1.7, PR #9\)"
@@ -3330,7 +3365,7 @@ class PendingPicksWorkflow(Workflow):
             )
         dev_git(
             self.cloud, "commit", "-q", "--allow-empty", "-m", "[FIX] x (#9)"
-        )  # on main only: held for 1.7
+        )  # on main only: owed on 1.7
         dev_git(self.cloud, "push", "-q", "origin", "main")
         self.write(
             "pulls.json",
@@ -3341,7 +3376,8 @@ class PendingPicksWorkflow(Workflow):
         r = self.promote("v1.7.1-rc.1")
         self.blocked(r, "::error::pending picks")
         self.assertRegex(
-            r.stdout, r"::error::[0-9a-f]{7} \(1.7, PR #9\) held for release/1\.7"
+            r.stdout,
+            r"::error::[0-9a-f]{7} \(1.7, PR #9\) owed on release/1\.7, not yet picked",
         )
         self.assertNotIn(
             f"oss-token api repos/{oss.OSS}/", self.read("gh.log")
@@ -3363,7 +3399,7 @@ class PendingPicksWorkflow(Workflow):
         self.assertEqual(
             len(
                 re.findall(
-                    r"::error::[0-9a-f]{7} \(1.7, PR #9\) held for release/1\.7",
+                    r"::error::[0-9a-f]{7} \(1.7, PR #9\) owed on release/1\.7, not yet picked",
                     r.stdout,
                 )
             ),
@@ -3371,14 +3407,14 @@ class PendingPicksWorkflow(Workflow):
         )
         self.assertRegex(
             r.stdout,
-            rf"::error::[0-9a-f]{{7}} \(1.7, PR {re.escape(oss.OSS)}#9\) held for release/1\.7",
+            rf"::error::[0-9a-f]{{7}} \(1.7, PR {re.escape(oss.OSS)}#9\) owed on release/1\.7, not yet picked",
         )
         take = self.run_step(
             inline("take-rc-build.yaml", "Plan checks"),
             BRANCH="release/1.7",
             TARGETS="cloud",
         )  # Take RC lists the OSS-held fix too, and never blocks on it
-        held = f"Held for confirmation on {oss.OSS} [`release/1.7`](https://github.com/{oss.OSS}/tree/release/1.7)"
+        held = f"⚠ Owed, not yet picked on {oss.OSS} [`release/1.7`](https://github.com/{oss.OSS}/tree/release/1.7)"
         self.assertIn(held, self.read("notes.md"), take.stdout + take.stderr)
         self.assertIn(held, self.read("summary"))
         self.assertIn(f"backport.yaml -R {oss.OSS} -f commits=#9", self.read("summary"))
@@ -3392,12 +3428,12 @@ class PendingPicksWorkflow(Workflow):
         )
         self.assertEqual(take.returncode, 0, take.stdout + take.stderr)
         self.assertIn(
-            "::warning::⚠ Could not list held fixes on Zipstack/unstract-cloud",
+            "::warning::⚠ Could not list owed fixes on Zipstack/unstract-cloud",
             take.stdout,
         )
         self.blocked(
             self.promote("v1.7.1-rc.1", FORCE="true", REASON="x"),
-            "::error::cannot list held fixes",
+            "::error::cannot list owed fixes",
         )
         self.assertIn("rerun Promote once GitHub answers", self.read("summary"))
 
@@ -3464,7 +3500,7 @@ class PendingPicksWorkflow(Workflow):
 
 
 class LateTargetWorkflow(Workflow):
-    """On-prem enabled after the cloud GA: built from the tip, and owed main fixes never block or reach the line."""
+    """On-prem enabled after the cloud GA: built from the tip; a fix owed on the line blocks its on-prem RC unless forced."""
 
     def setUp(self):
         super().setUp()
@@ -3528,13 +3564,10 @@ class LateTargetWorkflow(Workflow):
     def test_unchanged_tip_reuses_its_rc_and_promotes_onto_the_cloud_ga(self):
         notes, out = self.take_rc()
         self.assertIn(
-            "| [#5](https://github.com/Zipstack/unstract-cloud/pull/5) | [FIX] y | 1.7 |",
+            "- Zipstack/unstract-cloud#5 [FIX] y: pick it with `gh workflow run backport.yaml -R "
+            "Zipstack/unstract-cloud -f commits=#5 -f lines=1.7`, or decline it on release/1.7",
             notes,
-        )  # owed, shown
-        self.assertIn(
-            "dispatch Backport with its commit, `patch_released_lines=true` and `lines=1.7`",
-            notes,
-        )
+        )  # owed, shown with its pick
         self.assertEqual(
             out,
             "tag=v1.7.0-rc.3\nbump=false\ntargets=on-prem\nwant=on-prem\nchart=true\n",
@@ -3549,7 +3582,7 @@ class LateTargetWorkflow(Workflow):
         # A fix whose label covers the released line holds its Promote; one labelled for a newer line does not.
         r = promote()
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("(1.7, PR #5) held for release/1.7", r.stdout)
+        self.assertIn("(1.7, PR #5) owed on release/1.7, not yet picked", r.stdout)
         self.label("backport/1.8")
         r = promote()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -3574,7 +3607,7 @@ class LateTargetWorkflow(Workflow):
         )
         cmd = (
             "- Zipstack/unstract-cloud#5 [FIX] y: pick it with `gh workflow run backport.yaml -R "
-            "Zipstack/unstract-cloud -f commits=#5 -f lines=1.7 -f patch_released_lines=true`, or decline it on "
+            "Zipstack/unstract-cloud -f commits=#5 -f lines=1.7`, or decline it on "
             "release/1.7"
         )
         for name in ("backport/1.7", "backport/1.6"):  # this line, or an older one
@@ -3582,7 +3615,7 @@ class LateTargetWorkflow(Workflow):
             r = checks(TARGETS="on-prem")
             self.blocked(
                 r,
-                "::error::held fixes not yet on release/1.7, which the on-prem RC needs",
+                "::error::owed fixes not yet on release/1.7, which the on-prem RC needs",
             )
             self.assertIn(cmd, self.read("summary"))
             self.assertIn(
@@ -3594,7 +3627,7 @@ class LateTargetWorkflow(Workflow):
         self.label("backport/1.8")  # owed from a newer line only
         r = checks(TARGETS="on-prem")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertNotIn("held fixes not yet on", r.stdout)
+        self.assertNotIn("owed fixes not yet on", r.stdout)
         self.label("backport/1.7")
         # The OSS line it pins counts too, read with the OSS token.
         oss_work = self.repos["oss"][1]
@@ -3603,7 +3636,7 @@ class LateTargetWorkflow(Workflow):
         dev_git(oss_work, "push", "-q", "origin", "main")
         dev_git(oss_work, "fetch", "-q", "origin")
         self.blocked(
-            checks(TARGETS="on-prem"), "::error::held fixes not yet on release/1.7"
+            checks(TARGETS="on-prem"), "::error::owed fixes not yet on release/1.7"
         )
         self.assertIn(
             f"- {oss.OSS}#5 [FIX] y: pick it with `gh workflow run backport.yaml -R {oss.OSS} ",
@@ -3632,7 +3665,7 @@ class LateTargetWorkflow(Workflow):
             dev_git(work, "fetch", "-q", "origin")
         r = checks(TARGETS="on-prem")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertNotIn("held fixes not yet on", r.stdout)
+        self.assertNotIn("owed fixes not yet on", r.stdout)
 
     def test_on_prem_rc_fails_closed_when_held_fixes_cannot_be_listed(self):
         self.built("v1.7.0-rc.3")
@@ -3644,14 +3677,14 @@ class LateTargetWorkflow(Workflow):
             **env,
         )
         self.blocked(
-            checks(), "::error::cannot list held fixes (Zipstack/unstract-cloud: "
+            checks(), "::error::cannot list owed fixes (Zipstack/unstract-cloud: "
         )
         self.assertIn(
             "**Next:** retry Take RC build once GitHub answers", self.read("summary")
         )
         r = checks(FORCE="true", REASON="gh down")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("⚠ Held fixes: unchecked, the listing failed", r.stdout)
+        self.assertIn("⚠ Owed fixes: unchecked, the listing failed", r.stdout)
         self.assertIn("Forced: gh down", self.read("notes.md"))
 
     def blocked(self, r, msg):
@@ -3685,27 +3718,12 @@ class TakeRcVersion(Workflow):
             inline("take-rc-build.yaml", "Plan checks"), BRANCH="release/1.7", **env
         )
 
-    def test_late_target_on_a_stabilized_line_is_refused_unless_forced(self):
+    def test_late_target_on_a_stabilized_line_needs_no_force(self):
+        # Backport picks onto a stabilized line, so the late target has missed no fix.
         self.line("1.7", "v1.7.0-rc.1", "v1.7.0")  # cloud GA: stabilized
         r = self.checks(TARGETS="cloud,on-prem")
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn(
-            "::error::release/1.7 is stabilized: adding on-prem here skips every main fix merged while the line was "
-            "stabilized (none were picked). Cut the next line (release/1.8)",
-            r.stdout,
-        )
-        r = self.checks(TARGETS="cloud,on-prem", FORCE="true", REASON="customer ask")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn(
-            "::warning::Forced late target on-prem on release/1.7 (stabilized): customer ask",
-            r.stdout,
-        )
-
-    def test_new_target_while_stabilizing_is_not_late(self):
-        self.line("1.7", "v1.7.0-rc.1")
-        r = self.checks(TARGETS="cloud,on-prem")
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertNotIn("Forced late target", r.stdout)
+        self.assertNotIn("::error::", r.stdout)
 
     def test_a_stabilizing_line_never_waits_on_held_fixes(self):
         # Backport picks onto a line in RC by itself, so an unpicked fix is not held there.
@@ -3720,7 +3738,7 @@ class TakeRcVersion(Workflow):
         )
         r = self.checks(TARGETS="on-prem")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertNotIn("held fixes", r.stdout)
+        self.assertNotIn("owed fixes", r.stdout)
 
     def test_allocates_past_a_registry_rc(self):
         # An earlier run pushed the cloud artifact of v1.7.0-rc.1, then its tag push failed and the tip moved.
@@ -4094,6 +4112,87 @@ class InputSteps(unittest.TestCase):
             self.assertNotIn(f"inputs.{gone}", text)
         self.assertIn("\n      FORCE: ${{ inputs.force }}\n", text)
 
+    def test_retire_follows_each_successful_cut(self):
+        with open(os.path.join(HERE, "..", "workflows", "cut.yaml")) as fh:
+            cut = re.search(r"^name: (.+)$", fh.read(), re.M).group(1)
+        with open(os.path.join(HERE, "..", "workflows", "retire.yaml")) as fh:
+            self.assertIn(
+                f'  workflow_run:\n    workflows: ["{cut}"]\n    types: [completed]\n    branches: [main]\n',
+                fh.read(),
+            )
+        run = {"github.event_name": "workflow_run"}
+        cut_inputs = {"inputs.line": "1.8", "inputs.cloud": True}
+        for conclusion, retire_past_eos, runs in (
+            ("success", True, True),
+            ("success", False, False),
+            ("failure", True, False),
+            ("cancelled", True, False),
+        ):
+            title = run_name(
+                "cut.yaml", **cut_inputs, **{"inputs.retire_past_eos": retire_past_eos}
+            )
+            ctx = {
+                **run,
+                "github.event.workflow_run.conclusion": conclusion,
+                "github.event.workflow_run.display_title": title,
+            }
+            self.assertEqual(
+                bool(gh_expr(job_value("retire.yaml", "if"), **ctx)),
+                runs,
+                (conclusion, title),
+            )
+        self.assertEqual(gh_expr(job_value("retire.yaml", "DRY_RUN"), **run), "false")
+        self.assertEqual(gh_expr(job_value("retire.yaml", "ACTION"), **run), PAST_EOS)
+        dispatch = {
+            "github.event_name": "workflow_dispatch",
+            "inputs.dry_run": True,
+            "inputs.action": ONE,
+        }
+        self.assertTrue(gh_expr(job_value("retire.yaml", "if"), **dispatch))
+        self.assertIs(gh_expr(job_value("retire.yaml", "DRY_RUN"), **dispatch), True)
+        self.assertEqual(gh_expr(job_value("retire.yaml", "ACTION"), **dispatch), ONE)
+
+    def test_cut_run_name(self):
+        ctx = {"inputs.line": "1.8", "inputs.cloud": True, "inputs.on-prem": True}
+        for retire_past_eos, want in (
+            (True, "Cut 1.8 · cloud + on-prem"),
+            (False, "Cut 1.8 · cloud + on-prem (no retire)"),
+            (
+                "",
+                "Cut 1.8 · cloud + on-prem (no retire)",
+            ),  # empty reads as off: skipping deletes nothing
+        ):
+            self.assertEqual(
+                run_name(
+                    "cut.yaml", **ctx, **{"inputs.retire_past_eos": retire_past_eos}
+                ),
+                want,
+            )
+        self.assertEqual(
+            dispatch_inputs("cut.yaml")["retire_past_eos"][1:3],
+            ["type: boolean", "default: true"],
+        )
+
+    def test_the_alert_names_the_cut_it_followed(self):
+        with open(os.path.join(HERE, "..", "workflows", "retire.yaml")) as fh:
+            alert = fh.read().split("      - name: Alert Slack\n", 1)[1]
+        text = re.search(r'"text": \$\{\{ toJSON\((.*)\) \}\},', alert).group(1)
+        ctx = {
+            "github.event_name": "workflow_run",
+            "github.workflow": "Retire release branches",
+            "github.ref_name": "main",
+            "github.event.workflow_run.html_url": "https://example.test/runs/7",
+        }
+        self.assertEqual(
+            gh_expr(text, **ctx),
+            "❌ Retire release branches failed on main"
+            " (the automatic run after Cut https://example.test/runs/7)",
+        )
+        ctx["github.event_name"] = "workflow_dispatch"
+        self.assertEqual(
+            gh_expr(text, **ctx), "❌ Retire release branches failed on main"
+        )
+
     def test_retire_run_name(self):
         for action, line, dry, want in (
             (PAST_EOS, "", True, "Retire past end of support (dry run)"),
@@ -4171,7 +4270,7 @@ class InputSteps(unittest.TestCase):
 
     def test_backport_form(self):
         form = dispatch_inputs("backport.yaml")
-        self.assertEqual(list(form), ["commits", "patch_released_lines", "lines"])
+        self.assertEqual(list(form), ["commits", "lines"])
         self.assertIn("required: true", form["commits"])
         with open(os.path.join(HERE, "..", "workflows", "backport.yaml")) as fh:
             text = fh.read()
