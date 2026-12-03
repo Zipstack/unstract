@@ -280,7 +280,7 @@ class Listing(unittest.TestCase):
                 pr(4, bad, "no prefix"),
                 {"number": 5, "title": "open", "labels": [], "mergeCommit": None},
             ]
-            classes = bp.classes_from_listing(listing)
+            classes = bp.classes_from_listing(listing, "o/r")
             self.assertEqual(classes[fix], ("0.1", "#1", "UN-1 [FIX] a"))
             self.assertEqual(classes[sec], ("0.2", "#2", "UN-2 [FIX] b"))
             self.assertEqual(classes[misc], (None, "#3", "UN-3 [MISC] c"))
@@ -578,7 +578,7 @@ class DispatchNonFix(unittest.TestCase):
                     "#250",
                     "none",
                     "-",
-                    "skipped: not a fix; swap #250's main-only label for a backport/X.Y label and rerun",
+                    "skipped: not a fix; label #250 `patch/X.Y` (in place of any `main-only`) and rerun",
                     "-",
                 ),
                 (b, "no PR", "error", "-", "failed: no PR found", "-"),
@@ -625,15 +625,76 @@ class ListingUnlabelled(unittest.TestCase):
             "labels": [],
             "mergeCommit": {"oid": "s"},
         }
-        cls, ref, title = bp.classes_from_listing([pr])["s"]
+        cls, ref, title = bp.classes_from_listing([pr], "o/r")["s"]
         self.assertEqual((cls, ref), (bp.UNCLASSIFIABLE, "#8"))
         self.assertRegex(title, r"^UN-8 \[FIX\] x \(no backport label: ")
 
     def test_a_looked_up_pr_without_a_routing_label_keeps_its_number(self):
         pr = {"number": 8, "title": "UN-8 [FIX] x", "labels": []}
-        cls, ref, title = bp.pr_class(pr)
+        cls, ref, title = bp.pr_class(pr, "o/r")
         self.assertEqual((cls, ref), (bp.UNCLASSIFIABLE, "#8"))
         self.assertRegex(title, r"^UN-8 \[FIX\] x \(no backport label: ")
+
+
+class ListingProxyLabels(unittest.TestCase):
+    """patch/X.Y and security-update class a merged PR as backport/X.Y does."""
+
+    def setUp(self):
+        bp._OLDEST.clear()
+        self.addCleanup(bp._OLDEST.clear)
+
+    def cls(self, labels, title="UN-8 [FIX] x", heads=("0.188", "0.187", "0.186")):
+        calls = []
+        refs = "\n".join(f"refs/heads/release/{h}" for h in heads)
+
+        def gh(*a, **kw):
+            calls.append(a)
+            if not heads:
+                raise RuntimeError("HTTP 502")
+            return refs
+
+        with mock.patch.object(bp, "gh", gh):
+            out = bp.pr_class(
+                {"number": 8, "title": title, "labels": [{"name": n} for n in labels]},
+                "o/r",
+            )
+        return out, calls
+
+    def test_security_update_reads_the_lines_of_the_repo_it_classes(self):
+        with mock.patch.dict(os.environ, clear=True):
+            (cls, _, _), calls = self.cls(["security-update"])
+        self.assertEqual(cls, "0.186")
+        self.assertIn("repos/o/r/git/matching-refs/heads/release/", calls[0])
+
+    def test_patch_names_its_line(self):
+        (cls, ref, _), calls = self.cls(["patch/0.187"])
+        self.assertEqual((cls, ref), ("0.187", "#8"))
+        self.assertEqual(calls, [])  # the release lines are read only for security-update
+
+    def test_security_update_names_the_oldest_active_line(self):
+        (cls, _, _), calls = self.cls(["security-update"])
+        self.assertEqual(cls, "0.186")
+        self.assertEqual(len(calls), 1)
+        (cls, _, _), calls = self.cls(["security-update"])
+        self.assertEqual((cls, calls), ("0.186", []))  # read once per run
+
+    def test_security_update_without_the_release_lines_is_unclassifiable(self):
+        with mock.patch("builtins.print"):
+            (cls, _, title), _ = self.cls(["security-update"], heads=())
+        self.assertEqual(cls, bp.UNCLASSIFIABLE)
+        self.assertIn("`security-update` needs the active release lines", title)
+
+    def test_a_conflict_is_unclassifiable_and_names_the_labels(self):
+        (cls, _, title), _ = self.cls(["patch/0.188", "security-update"])
+        self.assertEqual(cls, bp.UNCLASSIFIABLE)
+        self.assertIn("(`security-update`, `patch/0.188`)", title)
+
+    def test_an_unlabelled_feat_stays_on_main(self):
+        for t in ("FEAT", "DOCS", "DEPS"):
+            (cls, _, _), _ = self.cls([], title=f"UN-8 [{t}] x")
+            self.assertIsNone(cls, t)
+        (cls, _, _), _ = self.cls([], title="UN-8 [MISC] x")
+        self.assertEqual(cls, bp.UNCLASSIFIABLE)
 
 
 class FixClassSubject(unittest.TestCase):
@@ -716,7 +777,7 @@ class DispatchNamedPr(unittest.TestCase):
                     "#1946",
                     "none",
                     "-",
-                    "skipped: not a fix; swap #1946's main-only label for a backport/X.Y label and rerun",
+                    "skipped: not a fix; label #1946 `patch/X.Y` (in place of any `main-only`) and rerun",
                     "-",
                 )
             ],
@@ -857,7 +918,7 @@ class DispatchPatch(unittest.TestCase):
                     "#4",
                     "0.190",
                     "release/0.188",
-                    "failed: older than backport/0.190",
+                    "failed: older than patch/0.190",
                     "-",
                 ),
                 "release/0.190",
@@ -1396,7 +1457,12 @@ class FinishOpen(unittest.TestCase):
         out = self.finish()
         self.assertEqual(out[0], "merged")
         self.assertEqual(self.merged[0][0], 4)
-        self.assertIn("(cherry picked from commit " + "a" * 40 + ")", self.merged[0][1])
+        self.assertTrue(
+            self.merged[0][1].endswith(
+                "(cherry picked from commit " + "a" * 40 + ")\n\nCo-authored-by: t <t@t>"
+            ),
+            self.merged[0][1],
+        )
         # The push summary parses this detail: a format change must not drop the row from it.
         row = ("a" * 40, "#1", "rc", "release/1.0", " ".join(out), "-")
         self.assertEqual(len(bp.this_run([row])), 1)
@@ -1611,7 +1677,7 @@ class Pick(unittest.TestCase):
         g("commit", "-q", "-m", "base")
         g("push", "-q", "origin", "HEAD:main", "HEAD:release/1.0")
         self.write(d + "/w/a.txt", "y\n")
-        g("commit", "-q", "-am", "fix: y (#5)")
+        g("commit", "-q", "-am", "fix: y (#5)", "--author=Ann Dev <ann@example.com>")
         g("push", "-q", "origin", "HEAD:main")
         self.fix = g("rev-parse", "HEAD")
         g("fetch", "-q", "origin")
@@ -1639,6 +1705,78 @@ class Pick(unittest.TestCase):
             mock.patch.object(bp, "soft", return_value=None),
         ):
             return bp.pick("o/r", self.fix, "release/1.0", "UN-1 [FIX] y", "#5")
+
+    def squashed_message(self):
+        with (
+            mock.patch.object(bp, "gh", self.gh),
+            mock.patch.object(bp.bm, "squash", return_value=True) as squash,
+            mock.patch.object(bp, "soft", return_value=None),
+        ):
+            self.assertEqual(
+                bp.pick("o/r", self.fix, "release/1.0", "UN-1 [FIX] y", "#5")[0], "merged"
+            )
+        return squash.call_args.args[2]
+
+    def test_clean_pick_credits_the_fix_author(self):
+        # The bot authors the squash; the trailer credits the fix's author (blame still shows the bot).
+        msg = self.squashed_message()
+        self.assertEqual(msg.split("\n")[0], "fix: y (#5)")
+        self.assertTrue(
+            msg.endswith(
+                f"(cherry picked from commit {self.fix})\n\nCo-authored-by: Ann Dev <ann@example.com>"
+            ),
+            msg,
+        )
+
+    def test_a_bot_fix_gets_no_co_author(self):
+        self.g("checkout", "-q", "-B", "m", "origin/main")
+        self.write(self.d + "/w/b.txt", "b\n")
+        self.g("add", "b.txt")
+        self.g(
+            "commit",
+            "-q",
+            "-m",
+            "fix: b (#6)",
+            "--author=bot[bot] <1+bot[bot]@users.noreply.github.com>",
+        )
+        self.g("push", "-q", "origin", "HEAD:main")
+        self.fix = self.g("rev-parse", "HEAD")
+        self.g("fetch", "-q", "origin")
+        self.assertNotIn("Co-authored-by", self.squashed_message())
+
+    def test_an_existing_co_author_trailer_is_not_repeated(self):
+        self.g("checkout", "-q", "-B", "m", "origin/main")
+        self.write(self.d + "/w/c.txt", "c\n")
+        self.g("add", "c.txt")
+        self.g(
+            "commit",
+            "-q",
+            "-m",
+            "fix: c (#7)\n\nCo-authored-by: Ann Dev <ann@example.com>",
+            "--author=Ann Dev <ann@example.com>",
+        )
+        self.g("push", "-q", "origin", "HEAD:main")
+        self.fix = self.g("rev-parse", "HEAD")
+        self.g("fetch", "-q", "origin")
+        self.assertEqual(self.squashed_message().count("Co-authored-by: Ann Dev"), 1)
+
+    def test_the_author_joins_an_existing_co_author_block(self):
+        self.g("checkout", "-q", "-B", "m", "origin/main")
+        self.write(self.d + "/w/c.txt", "c\n")
+        self.g("add", "c.txt")
+        self.g(
+            "commit",
+            "-q",
+            "-m",
+            "fix: c (#7)\n\nbody\n\nCo-authored-by: Bob Dev <bob@example.com>",
+            "--author=Ann Dev <ann@example.com>",
+        )
+        self.g("push", "-q", "origin", "HEAD:main")
+        self.fix = self.g("rev-parse", "HEAD")
+        self.g("fetch", "-q", "origin")
+        last = self.squashed_message().rstrip().rsplit("\n\n", 1)[-1]
+        self.assertIn("Co-authored-by: Bob Dev <bob@example.com>", last)
+        self.assertIn("Co-authored-by: Ann Dev <ann@example.com>", last)
 
     def test_clean_pick_carries_fix_labels(self):
         self.assertEqual(self.pick()[0], "merged")
@@ -2392,8 +2530,8 @@ class StateCheck(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(
             out,
-            "::notice::ccccccc (#8, UN-2 [FIX] z) is labelled backport/0.191, but code it changes is also on "
-            "release/0.190: if release/0.190 needs the fix, relabel the PR backport/0.190\n",
+            "::notice::ccccccc (#8, UN-2 [FIX] z) is labelled patch/0.191, but code it changes is also on "
+            "release/0.190: if release/0.190 needs the fix, relabel the PR patch/0.190\n",
         )
 
 
