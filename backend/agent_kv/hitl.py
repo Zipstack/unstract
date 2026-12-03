@@ -191,6 +191,17 @@ def _ttl_kwarg(job) -> dict:
     return {"ttl_seconds": int(hours) * 3600}
 
 
+#: The review header's reason for a job pushed with no rules to match.
+NO_RULES_REASON = "review queue named with no rules: every job is reviewed"
+
+
+def _reason_kwarg(decision: str) -> dict:
+    """`{"hitl_reason": ...}`, shown in the review header, when the app takes it."""
+    if not _push_accepts("hitl_reason"):
+        return {}
+    return {"hitl_reason": decision or NO_RULES_REASON}
+
+
 def rules_gate_available() -> bool:
     """Whether this deployment can actually evaluate review rules.
 
@@ -392,6 +403,7 @@ def push_completed_job(job, result: dict | None) -> bool:
     try:
         pushed = plugin.enqueue_api_record(
             **_ttl_kwarg(job),
+            **_reason_kwarg(decision),
             organization_id=job.organization.organization_id,
             hitl_queue_name=queue,
             # The approved-results reader REQUIRES `file` and `status`, and
