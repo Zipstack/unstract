@@ -14,6 +14,9 @@ logger = logging.getLogger(__name__)
 
 
 class HttpFS(UnstractFileSystem):
+    # Only base_url is checked. fsspec's HTTPFileSystem fetches a path that is
+    # an absolute URL as it is, ignoring base_url, so this connector must not
+    # be re-enabled for tenants without refusing absolute paths first.
     DESTINATIONS = {
         "base_url": DestinationKind.URL,
     }

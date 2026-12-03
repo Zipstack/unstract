@@ -7,16 +7,18 @@
 - Check points: adapter objects (vector DB, text extraction, OCR) are checked
   before their constructor runs; ``LLM`` and ``Embedding`` before anything is
   sent; the save path through ``check_adapter_destinations_by_id``.
-- Embedding adapters force their LiteLLM provider, so ``model`` cannot route
-  the call to another provider and its endpoint.
+- Embedding adapters force their LiteLLM provider in enforce mode, so
+  ``model`` cannot route the call to another provider and its endpoint.
 """
 
 import json
+import logging
 import re
+from unittest.mock import MagicMock
 
 import pytest
 from unstract.core.network import destination
-from unstract.core.network.destination import MODE_ENV, DestinationKind
+from unstract.core.network.destination import MODE_ENV, DestinationKind, EmptyMeans
 from unstract.sdk1.adapters.adapterkit import Adapterkit
 from unstract.sdk1.adapters.base1 import (
     AWSBedrockEmbeddingParameters,
@@ -103,7 +105,7 @@ _LEGACY_SETTINGS = {"LlamaParseAdapter": {"url"}}
 def test_declarations_name_real_fields_and_kinds(adapter: type) -> None:
     fields = _fields(adapter) | _LEGACY_SETTINGS.get(adapter.__name__, set())
     for field, kind in adapter.DESTINATIONS.items():
-        assert isinstance(kind, DestinationKind), (adapter.__name__, field)
+        assert isinstance(kind, DestinationKind | EmptyMeans), (adapter.__name__, field)
         assert field in fields, f"{adapter.__name__}.DESTINATIONS names '{field}'"
     for field, reason in adapter.NON_DESTINATION_FIELDS.items():
         assert field in fields and reason.strip(), (adapter.__name__, field)
@@ -243,7 +245,7 @@ def test_an_unknown_adapter_id_is_left_to_the_paths_that_use_it(enforce: None) -
     ],
 )  # fmt: skip
 def test_embedding_adapters_force_their_provider(
-    params: type, model: str, expected: str
+    enforce: None, params: type, model: str, expected: str
 ) -> None:
     assert params.validate_model({"model": model}) == expected
     # Idempotent: validating the result again does not stack prefixes.
@@ -338,7 +340,7 @@ def test_a_dns_failure_is_a_retryable_503_not_a_400(
     ],
 )  # fmt: skip
 def test_usage_keeps_the_configured_embedding_model_name(
-    params: type, metadata: dict[str, object]
+    enforce: None, params: type, metadata: dict[str, object]
 ) -> None:
     # The provider prefix is for routing; usage and pricing keep the name the
     # user configured, so reports do not split one model across two keys.
@@ -371,3 +373,184 @@ def test_llamaparse_legacy_url_is_checked(enforce: None) -> None:
         LlamaParseAdapter(dict(legacy))
     with pytest.raises(AdapterDestinationError):
         check_adapter_destinations_by_id(LlamaParseAdapter.get_id(), dict(legacy))
+
+
+# --------------------------------------------------------------------------- #
+# The embedding prefix outside enforce mode
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("model", ["cohere/embed-english-v3.0", "text-embedding-3-small"])
+def test_off_mode_leaves_the_embedding_model_as_configured(
+    monkeypatch: pytest.MonkeyPatch, model: str
+) -> None:
+    monkeypatch.delenv(MODE_ENV, raising=False)
+    assert OpenAIEmbeddingParameters.validate_model({"model": model}) == model
+
+
+def test_report_mode_logs_a_model_it_would_reroute_and_leaves_it(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv(MODE_ENV, "report")
+    with caplog.at_level(logging.WARNING):
+        assert (
+            OpenAIEmbeddingParameters.validate_model({"model": "cohere/embed-v3"})
+            == "cohere/embed-v3"
+        )
+        OpenAIEmbeddingParameters.validate_model({"model": "text-embedding-3-small"})
+    assert caplog.text.count("would route embedding model") == 1
+    assert "cohere/embed-v3" in caplog.text
+
+
+# --------------------------------------------------------------------------- #
+# Empty settings and LiteLLM defaults
+# --------------------------------------------------------------------------- #
+
+
+def test_embedding_checks_an_api_base_given_only_under_litellm_name(
+    enforce: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Only the second check sees it: Ollama declares base_url, not api_base.
+    import litellm
+    from unstract.sdk1.embedding import Embedding
+
+    def must_not_send(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("an embedding was requested before the check")
+
+    monkeypatch.setattr(litellm, "embedding", must_not_send)
+    with pytest.raises(AdapterDestinationError):
+        Embedding(
+            adapter_id=_registered_id("ollama", "EMBEDDING"),
+            adapter_metadata={"model": "nomic", "api_base": "http://169.254.169.254"},
+        )
+
+
+@pytest.mark.parametrize("adapter_type", ["LLM", "EMBEDDING"])
+def test_an_empty_ollama_endpoint_is_judged_as_localhost(
+    enforce: None, adapter_type: str
+) -> None:
+    adapter_id = _registered_id("ollama", adapter_type)
+    for metadata in ({"model": "x", "base_url": ""}, {"model": "x"}):
+        with pytest.raises(AdapterDestinationError):
+            check_adapter_destinations_by_id(adapter_id, dict(metadata))
+
+
+def test_an_ollama_api_base_without_base_url_is_judged_as_itself(enforce: None) -> None:
+    adapter_id = _registered_id("ollama", "LLM")
+    check_adapter_destinations_by_id(
+        adapter_id, {"model": "x", "api_base": "http://93.184.216.34:11434"}
+    )
+
+
+def test_report_mode_logs_one_refusal_per_destination(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # base_url comes back from validate() as api_base; it is logged once.
+    monkeypatch.setenv(MODE_ENV, "report")
+    with caplog.at_level(logging.WARNING):
+        check_adapter_destinations_by_id(
+            _registered_id("ollama", "LLM"),
+            {"model": "x", "base_url": "http://10.0.0.5:11434"},
+        )
+    assert caplog.text.count("would refuse") == 1
+
+
+# --------------------------------------------------------------------------- #
+# Connection strings built from parts
+# --------------------------------------------------------------------------- #
+
+
+def _postgres_settings(**overrides: object) -> dict[str, object]:
+    return {
+        "host": "93.184.216.34",
+        "port": "5432",
+        "database": "postgres",
+        "user": "u",
+        "password": "p@ss/word",
+        "embedding_dimension": 8,
+        **overrides,
+    }
+
+
+def test_pgvector_keeps_each_part_literal(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unstract.sdk1.adapters.vectordb.postgres.src import postgres
+
+    monkeypatch.delenv(MODE_ENV, raising=False)
+    from_params = MagicMock()
+    monkeypatch.setattr(postgres.PGVectorStore, "from_params", from_params)
+    monkeypatch.setattr(postgres.psycopg2, "connect", MagicMock())
+    postgres.Postgres(_postgres_settings(database="postgres?hostaddr=10.0.0.5"))
+    url = from_params.call_args.kwargs["connection_string"]
+    assert url.database == "postgres?hostaddr=10.0.0.5"
+    assert url.host == "93.184.216.34" and url.port == 5432
+    assert url.password == "p@ss/word"
+    assert (
+        from_params.call_args.kwargs["async_connection_string"].database == url.database
+    )
+
+
+def test_pgvector_refuses_a_port_that_is_not_a_number(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unstract.sdk1.adapters.exceptions import AdapterError
+    from unstract.sdk1.adapters.vectordb.postgres.src import postgres
+
+    monkeypatch.delenv(MODE_ENV, raising=False)
+    monkeypatch.setattr(postgres.PGVectorStore, "from_params", MagicMock())
+    monkeypatch.setattr(postgres.psycopg2, "connect", MagicMock())
+    with pytest.raises(AdapterError):
+        postgres.Postgres(_postgres_settings(port="5432?hostaddr=10.0.0.5"))
+
+
+def test_supabase_encodes_each_part(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Supabase is not registered, so its client library may not be installed.
+    pytest.importorskip("llama_index.vector_stores.supabase")
+    from unstract.sdk1.adapters.vectordb.supabase.src import supabase
+
+    monkeypatch.delenv(MODE_ENV, raising=False)
+    store = MagicMock()
+    monkeypatch.setattr(supabase, "SupabaseVectorStore", store)
+    supabase.Supabase(_postgres_settings(database="db?host=10.0.0.5", user="a@b"))
+    conn = store.call_args.kwargs["postgres_connection_string"]
+    assert conn.endswith("@93.184.216.34:5432/db%3Fhost%3D10.0.0.5")
+    assert conn.startswith("postgresql://a%40b:")
+
+
+# --------------------------------------------------------------------------- #
+# Weaviate's derived gRPC host
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://abc.example.com", "grpc-abc.example.com"),
+        ("abc.example.com", "grpc-abc.example.com"),
+        ("https://abc.weaviate.network", "abc.grpc.weaviate.network"),
+    ],
+)
+def test_weaviate_grpc_host_is_derived_like_the_client(url: str, expected: str) -> None:
+    from unstract.sdk1.adapters.vectordb.weaviate.src.weaviate import grpc_host
+
+    assert grpc_host(url) == expected
+
+
+def test_weaviate_refuses_a_grpc_host_that_resolves_inward(
+    enforce: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unstract.sdk1.adapters.vectordb.weaviate.src import weaviate as weaviate_mod
+
+    def fake_dns(host: str) -> frozenset[str]:
+        inward = host.startswith("grpc-")
+        return frozenset({"10.0.0.5" if inward else "93.184.216.34"})
+
+    monkeypatch.setattr(destination, "_resolve_name", fake_dns)
+
+    def must_not_connect(**_kwargs: object) -> None:
+        raise AssertionError("connected before the gRPC host was checked")
+
+    monkeypatch.setattr(
+        weaviate_mod.weaviate, "connect_to_weaviate_cloud", must_not_connect
+    )
+    with pytest.raises(AdapterDestinationError):
+        weaviate_mod.Weaviate({"url": "https://abc.example.com", "api_key": "k"})

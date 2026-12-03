@@ -10,8 +10,8 @@ from llama_index.core.embeddings import BaseEmbedding
 from pydantic import ValidationError
 from unstract.sdk1.adapters.constants import Common
 from unstract.sdk1.adapters.destinations import (
-    LITELLM_DESTINATIONS,
     check_adapter_destinations,
+    check_validated_destinations,
 )
 from unstract.sdk1.adapters.embedding1 import adapters
 from unstract.sdk1.constants import Common as SdkCommon
@@ -126,10 +126,10 @@ class Embedding:
 
         # Again on what LiteLLM will be given, which can name the destination
         # under LiteLLM's own keys.
-        check_adapter_destinations(
+        check_validated_destinations(
             self.adapter,
+            self._adapter_metadata,
             self.kwargs,
-            declarations=LITELLM_DESTINATIONS,
             adapter_instance_id=self._adapter_instance_id,
         )
 

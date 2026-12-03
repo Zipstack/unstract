@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import os
 from typing import TYPE_CHECKING, ClassVar
-from urllib.parse import quote_plus
+from urllib.parse import quote, quote_plus
 
 from llama_index.vector_stores.supabase import SupabaseVectorStore
-from unstract.core.network.destination import DestinationKind
+from unstract.core.network.destination import Declaration, DestinationKind, EmptyMeans
 from unstract.sdk1.adapters.exceptions import AdapterError
 from unstract.sdk1.adapters.vectordb.constants import VectorDbConstants
 from unstract.sdk1.adapters.vectordb.helper import VectorDBHelper
@@ -28,8 +28,9 @@ class Constants:
 
 
 class Supabase(VectorDBAdapter):
-    DESTINATIONS: ClassVar[Mapping[str, DestinationKind]] = {
-        "host": DestinationKind.HOST,
+    DESTINATIONS: ClassVar[Mapping[str, Declaration]] = {
+        # libpq uses the local socket when host is empty.
+        "host": EmptyMeans(DestinationKind.HOST, "localhost"),
     }
 
     def __init__(self, settings: dict[str, object]) -> None:
@@ -79,15 +80,20 @@ class Supabase(VectorDBAdapter):
                     dimension,
                 ),
             )
-            user = str(self._config.get(Constants.USER))
-            password = str(self._config.get(Constants.PASSWORD))
-            encoded_password = quote_plus(str(password))
+            # Every part is encoded, and the port must be a number, so none of
+            # them can add a host or a query (``db?hostaddr=10.0.0.5``) to the
+            # URL that the guard did not check.
+            user = quote(str(self._config.get(Constants.USER)), safe="")
+            password = quote_plus(str(self._config.get(Constants.PASSWORD)))
             host = str(self._config.get(Constants.HOST))
-            port = str(self._config.get(Constants.PORT))
-            db_name = str(self._config.get(Constants.DATABASE))
+            try:
+                port = int(str(self._config.get(Constants.PORT)).strip())
+            except ValueError as e:
+                raise AdapterError("The port must be a number.") from e
+            db_name = quote(str(self._config.get(Constants.DATABASE)), safe="")
 
             postgres_connection_string = (
-                f"postgresql://{user}:{encoded_password}@{host}:{port}/{db_name}"
+                f"postgresql://{user}:{password}@{host}:{port}/{db_name}"
             )
             vector_db: VectorStore = SupabaseVectorStore(
                 postgres_connection_string=postgres_connection_string,

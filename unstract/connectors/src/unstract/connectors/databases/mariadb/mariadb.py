@@ -12,12 +12,13 @@ from unstract.connectors.databases.sql_safety import (
 )
 from unstract.connectors.databases.unstract_db import UnstractDB
 from unstract.connectors.exceptions import ConnectorError
-from unstract.core.network.destination import DestinationKind
+from unstract.core.network.destination import DestinationKind, EmptyMeans
 
 
 class MariaDB(UnstractDB, MysqlHandler):
     DESTINATIONS = {
-        "host": DestinationKind.HOST,
+        # PyMySQL dials localhost when host is empty.
+        "host": EmptyMeans(DestinationKind.HOST, "localhost"),
     }
 
     def __init__(self, settings: dict[str, Any]):

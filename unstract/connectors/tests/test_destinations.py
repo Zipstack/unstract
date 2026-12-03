@@ -2,11 +2,12 @@
 
 Two kinds of test:
 
-- Coverage: every connector's JSON schema field that looks like a destination
-  is either declared in ``DESTINATIONS`` or exempted, with a reason, in
-  ``NON_DESTINATION_FIELDS``. Inactive connectors are included: switching one
-  on should not need anyone to remember its destinations. A new destination
-  field therefore fails CI until someone decides how it is checked.
+- Coverage: every connector's JSON schema field whose name looks like a
+  destination is either declared in ``DESTINATIONS`` or exempted, with a
+  reason, in ``NON_DESTINATION_FIELDS``. Inactive connectors are included:
+  switching one on should not need anyone to remember its destinations. It
+  only sees schema fields with such names, so a setting the constructor reads
+  but the schema omits, or one named like ``database``, needs a review.
 - Hook: ``UnstractConnector`` checks the settings before a connector's own
   ``__init__`` runs, so a constructor that connects (SFTP) never gets to.
 """
@@ -26,7 +27,7 @@ from unstract.connectors.connectorkit import Connectorkit
 from unstract.connectors.constants import Common
 from unstract.connectors.exceptions import ConnectorError, DestinationNotAllowedError
 from unstract.core.network import destination
-from unstract.core.network.destination import MODE_ENV, DestinationKind
+from unstract.core.network.destination import MODE_ENV, DestinationKind, EmptyMeans
 
 # Field names that suggest a host, a URL, or something spliced into one. Broad
 # on purpose: a false match costs one NON_DESTINATION_FIELDS line with a
@@ -90,10 +91,11 @@ def _fields(connector: type[UnstractConnector]) -> set[str]:
     fields: set[str] = set()
     for cls in connector.__mro__:
         if isinstance(cls, type) and issubclass(cls, UnstractConnector):
-            try:
-                schema = cls.get_json_schema()
-            except Exception:
+            if getattr(cls.get_json_schema, "__isabstractmethod__", False):
                 continue
+            # Not wrapped: a schema that fails to load must fail the test,
+            # not pass it with no fields to check.
+            schema = cls.get_json_schema()
             if schema:
                 _schema_fields(json.loads(schema), fields)
     return fields
@@ -124,7 +126,7 @@ def test_declarations_name_real_fields_and_kinds(module_name):
     connector = _connector_class(module_name)
     fields = _fields(connector)
     for field, kind in connector.DESTINATIONS.items():
-        assert isinstance(kind, DestinationKind), (connector.__name__, field)
+        assert isinstance(kind, DestinationKind | EmptyMeans), (connector.__name__, field)
         assert field in fields, f"{connector.__name__}.DESTINATIONS names '{field}'"
     for field, reason in connector.NON_DESTINATION_FIELDS.items():
         assert field in fields and reason.strip(), (connector.__name__, field)
@@ -295,3 +297,16 @@ def test_a_dns_failure_is_a_retryable_503_not_a_400(enforce, monkeypatch):
     with pytest.raises(DestinationNotAllowedError) as exc:
         _Dialler({"host": "flaky.example"})
     assert exc.value.retryable and exc.value.status_code == 503
+
+
+@pytest.mark.parametrize("host", ["", "   ", None])
+def test_an_empty_mysql_host_is_judged_as_localhost(enforce, host):
+    # PyMySQL dials localhost on the tenant's port when host is empty.
+    from unstract.connectors.databases.mysql.mysql import MySQL
+    from unstract.connectors.destinations import check_connector_destinations
+
+    settings = {"port": "6379", "user": "u", "password": "p"}
+    if host is not None:
+        settings["host"] = host
+    with pytest.raises(DestinationNotAllowedError):
+        check_connector_destinations(MySQL, settings)

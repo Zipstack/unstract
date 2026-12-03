@@ -13,12 +13,13 @@ from unstract.connectors.databases.sql_safety import (
     validate_identifier,
 )
 from unstract.connectors.databases.unstract_db import UnstractDB
-from unstract.core.network.destination import DestinationKind
+from unstract.core.network.destination import DestinationKind, EmptyMeans
 
 
 class Redshift(UnstractDB, PsycoPgHandler):
     DESTINATIONS = {
-        "host": DestinationKind.HOST,
+        # libpq uses the local socket when host is empty.
+        "host": EmptyMeans(DestinationKind.HOST, "localhost"),
     }
 
     def __init__(self, settings: dict[str, Any]):

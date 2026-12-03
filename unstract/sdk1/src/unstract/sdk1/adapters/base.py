@@ -3,7 +3,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from typing import ClassVar
 
-from unstract.core.network.destination import DestinationKind
+from unstract.core.network.destination import Declaration
 from unstract.sdk1.adapters.constants import AdapterDocs
 from unstract.sdk1.adapters.destinations import guarded_init
 from unstract.sdk1.adapters.enums import AdapterTypes
@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 class Adapter(ABC):
     # Settings that name a host this adapter connects to, and in what form.
     # Checked by the destination guard before __init__ runs.
-    DESTINATIONS: ClassVar[Mapping[str, DestinationKind]] = {}
+    DESTINATIONS: ClassVar[Mapping[str, Declaration]] = {}
     # Schema fields that look like destinations but are not dialled, with why.
     NON_DESTINATION_FIELDS: ClassVar[Mapping[str, str]] = {}
 

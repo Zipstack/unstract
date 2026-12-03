@@ -23,8 +23,8 @@ class OracleDB(UnstractDB):
         "dsn": DestinationKind.ORACLE_DSN,
     }
     NON_DESTINATION_FIELDS = {
-        "config_dir": "A directory on the worker, not a network destination (UN-4717).",
-        "wallet_location": "A directory on the worker, not a network destination (UN-4717).",
+        "config_dir": "A directory on the worker, not a network destination.",
+        "wallet_location": "A directory on the worker, not a network destination.",
     }
 
     def __init__(self, settings: dict[str, Any]):

@@ -2,15 +2,18 @@ import logging
 import os
 from collections.abc import Mapping
 from typing import ClassVar
+from urllib.parse import urlparse
 
 import weaviate
 from llama_index.core.vector_stores.types import BasePydanticVectorStore
 from llama_index.vector_stores.weaviate import WeaviateVectorStore
 from unstract.core.network.destination import DestinationKind
+from unstract.sdk1.adapters.destinations import check_adapter_destinations
 from unstract.sdk1.adapters.exceptions import AdapterError
 from unstract.sdk1.adapters.vectordb.constants import VectorDbConstants
 from unstract.sdk1.adapters.vectordb.helper import VectorDBHelper
 from unstract.sdk1.adapters.vectordb.vectordb_adapter import VectorDBAdapter
+from unstract.sdk1.exceptions import AdapterDestinationError
 from weaviate.classes.init import Auth
 from weaviate.exceptions import UnexpectedStatusCodeException
 
@@ -20,6 +23,19 @@ logger = logging.getLogger(__name__)
 class Constants:
     URL = "url"
     API_KEY = "api_key"
+
+
+def grpc_host(cluster_url: str) -> str:
+    """The gRPC host the Weaviate cloud client derives from a cluster URL.
+
+    ``weaviate.connect_to_weaviate_cloud`` dials it as well as the URL's own
+    host; this derives it the way that function does.
+    """
+    host = urlparse(cluster_url).netloc if cluster_url.startswith("http") else cluster_url
+    if host.endswith(".weaviate.network"):
+        ident, domain = host.split(".", 1)
+        return f"{ident}.grpc.{domain}"
+    return f"grpc-{host}"
 
 
 class Weaviate(VectorDBAdapter):
@@ -75,8 +91,16 @@ class Weaviate(VectorDBAdapter):
             # LLama-index throws the error if not capitalised while using
             # Weaviate
             self._collection_name = collection_name.capitalize()
+            cluster_url = str(self._config.get(Constants.URL))
+            # The client also dials a gRPC host it derives from the URL, which
+            # the tenant's DNS can point elsewhere than the URL's host.
+            check_adapter_destinations(
+                type(self),
+                {"url": grpc_host(cluster_url)},
+                declarations={"url": DestinationKind.HOST},
+            )
             self._client = weaviate.connect_to_weaviate_cloud(
-                cluster_url=str(self._config.get(Constants.URL)),
+                cluster_url=cluster_url,
                 auth_credentials=Auth.api_key(str(self._config.get(Constants.API_KEY))),
             )
 
@@ -100,6 +124,8 @@ class Weaviate(VectorDBAdapter):
                 index_name=self._collection_name,
             )
             return vector_db
+        except AdapterDestinationError:
+            raise
         except Exception as e:
             raise AdapterError(str(e)) from e
 

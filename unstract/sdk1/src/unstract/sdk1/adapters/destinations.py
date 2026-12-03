@@ -26,8 +26,9 @@ trusts the platform's endpoints by host and port instead (see
 its port.
 
 Run-time checks pass no tenant, so the per-tenant DNS lookup cap applies only
-on the save path. At run time only the overall cap applies; it is per process,
-and a worker or tool process runs a handful of tasks at once.
+on the save path. At run time they share the guard's bucket for unattributed
+lookups, which is capped on its own and per process; a worker or tool process
+runs a handful of tasks at once.
 """
 
 from __future__ import annotations
@@ -38,8 +39,10 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from unstract.core.network.destination import (
+    Declaration,
     DestinationKind,
     DestinationRefusedError,
+    EmptyMeans,
     guard_destinations,
 )
 from unstract.sdk1.exceptions import AdapterDestinationError
@@ -56,12 +59,32 @@ LITELLM_DESTINATIONS: Mapping[str, DestinationKind] = {
     "aws_region_name": DestinationKind.HOST_FRAGMENT,
 }
 
+# LiteLLM's default endpoint, for providers whose default is this machine: an
+# empty api_base sends an Ollama call to localhost:11434.
+_LOCAL_DEFAULT_API_BASE = {"ollama": "http://localhost:11434"}
+
+
+def litellm_declarations(adapter_class: type) -> Mapping[str, Declaration]:
+    """LiteLLM's destination keys for ``adapter_class``.
+
+    :data:`LITELLM_DESTINATIONS`, with the local default for providers whose
+    LiteLLM default endpoint is this machine.
+    """
+    default = _LOCAL_DEFAULT_API_BASE.get(adapter_class.get_id().split("|", 1)[0])
+    if default is None:
+        return LITELLM_DESTINATIONS
+    return {**LITELLM_DESTINATIONS, "api_base": EmptyMeans(DestinationKind.URL, default)}
+
+
+def _kind(declaration: Declaration) -> DestinationKind:
+    return declaration.kind if isinstance(declaration, EmptyMeans) else declaration
+
 
 def check_adapter_destinations(
     adapter_class: type,
     settings: Mapping[str, Any],
     *,
-    declarations: Mapping[str, DestinationKind] | None = None,
+    declarations: Mapping[str, Declaration] | None = None,
     adapter_instance_id: str = "",
     tenant: str = "",
 ) -> None:
@@ -93,6 +116,41 @@ def check_adapter_destinations(
         raise AdapterDestinationError(str(e), retryable=e.retryable) from e
 
 
+def check_validated_destinations(
+    adapter_class: type,
+    settings: Mapping[str, Any],
+    validated: Mapping[str, Any],
+    *,
+    adapter_instance_id: str = "",
+    tenant: str = "",
+) -> None:
+    """Check what a validated LiteLLM config will send, under LiteLLM's names.
+
+    A value already checked under the adapter's own declarations, as the same
+    kind, is skipped (Ollama's ``base_url`` comes back as ``api_base``), so
+    report mode logs each refusal once.
+    """
+    declared = getattr(adapter_class, "DESTINATIONS", None) or {}
+    checked = {
+        (settings.get(field), _kind(declaration))
+        for field, declaration in declared.items()
+        if isinstance(settings.get(field), str) and settings.get(field).strip()
+    }
+    declarations = {
+        key: declaration
+        for key, declaration in litellm_declarations(adapter_class).items()
+        if (validated.get(key), _kind(declaration)) not in checked
+    }
+    if declarations:
+        check_adapter_destinations(
+            adapter_class,
+            validated,
+            declarations=declarations,
+            adapter_instance_id=adapter_instance_id,
+            tenant=tenant,
+        )
+
+
 def check_adapter_destinations_by_id(
     adapter_id: str, settings: Mapping[str, Any], *, tenant: str = ""
 ) -> None:
@@ -116,9 +174,7 @@ def check_adapter_destinations_by_id(
             validated = adapter_class.validate(copy.deepcopy(dict(settings)))
         except Exception:
             return  # invalid metadata fails when the adapter is used
-        check_adapter_destinations(
-            adapter_class, validated, declarations=LITELLM_DESTINATIONS, tenant=tenant
-        )
+        check_validated_destinations(adapter_class, settings, validated, tenant=tenant)
 
 
 def destinations_unchanged(

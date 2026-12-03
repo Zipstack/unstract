@@ -13,7 +13,7 @@ from tenant_account_v2.sharing_helpers import (
     serialize_group_refs,
     serialize_owner_refs,
 )
-from utils.exceptions import DestinationCheckUnavailable
+from utils.exceptions import DestinationCheckUnavailable, InvalidEncryptionKey
 from utils.input_sanitizer import validate_name_field, validate_no_html_tags
 from utils.user_context import UserContext
 
@@ -28,6 +28,7 @@ from adapter_processor_v2.exceptions import InValidAdapterId
 from adapter_processor_v2.image_output_gating import validate_image_output_allowed
 from backend.constants import FieldLengthConstants as FLC
 from backend.serializers import AuditSerializer
+from unstract.core.network.destination import Mode, current_mode
 from unstract.sdk1.adapters.destinations import (
     check_adapter_destinations_by_id,
     destinations_unchanged,
@@ -126,13 +127,26 @@ class AdapterInstanceSerializer(BaseAdapterSerializer):
         # the stored metadata, so check it as that class.
         instance = self.instance
         if (
-            instance is not None
+            current_mode() is not Mode.OFF
+            and instance is not None
             and adapter_id
             and adapter_id != instance.adapter_id
             and AdapterKeys.ADAPTER_METADATA_B not in attrs
         ):
-            self._check_destinations(adapter_id, instance.metadata or {})
+            stored = self._stored_metadata(instance)
+            if stored is not None:  # unreadable metadata fails when used
+                self._check_destinations(adapter_id, stored)
         return attrs
+
+    @staticmethod
+    def _stored_metadata(instance: AdapterInstance) -> dict[str, Any] | None:
+        """The stored metadata, or None when it cannot be decrypted (encrypted
+        under an older key), so a save of fresh metadata can still repair it.
+        """
+        try:
+            return instance.metadata or {}
+        except InvalidEncryptionKey:
+            return None
 
     @staticmethod
     def _check_destinations(adapter_id: str, metadata: dict[str, Any]) -> None:
@@ -191,18 +205,22 @@ class AdapterInstanceSerializer(BaseAdapterSerializer):
             # Refuse an internal destination before it is stored.
             # An edit that resubmits the stored metadata unchanged (a rename)
             # is not re-checked, as for connectors; the run-time check applies.
-            instance = self.instance
-            unchanged = (
-                instance is not None
-                and adapter_id == instance.adapter_id
-                and destinations_unchanged(
-                    adapter_id,
-                    data[AdapterKeys.ADAPTER_METADATA],
-                    instance.metadata or {},
+            # With the guard off nothing is read, so metadata that cannot be
+            # decrypted can still be replaced.
+            if adapter_id and current_mode() is not Mode.OFF:
+                instance = self.instance
+                stored = (
+                    self._stored_metadata(instance)
+                    if instance is not None and adapter_id == instance.adapter_id
+                    else None
                 )
-            )
-            if adapter_id and not unchanged:
-                self._check_destinations(adapter_id, data[AdapterKeys.ADAPTER_METADATA])
+                unchanged = stored is not None and destinations_unchanged(
+                    adapter_id, data[AdapterKeys.ADAPTER_METADATA], stored
+                )
+                if not unchanged:
+                    self._check_destinations(
+                        adapter_id, data[AdapterKeys.ADAPTER_METADATA]
+                    )
             encryption_secret: str = settings.ENCRYPTION_KEY
             f: Fernet = Fernet(encryption_secret.encode("utf-8"))
             json_string: str = json.dumps(data.pop(AdapterKeys.ADAPTER_METADATA))

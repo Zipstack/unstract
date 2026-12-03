@@ -5,7 +5,7 @@ from typing import Any, ClassVar
 
 from unstract.connectors.destinations import guarded_init
 from unstract.connectors.enums import ConnectorMode
-from unstract.core.network.destination import DestinationKind
+from unstract.core.network.destination import Declaration
 
 
 class UnstractConnector(ABC):
@@ -16,7 +16,7 @@ class UnstractConnector(ABC):
 
     # Settings that name a host this connector connects to, and in what form.
     # Checked by the destination guard before __init__ runs.
-    DESTINATIONS: ClassVar[Mapping[str, DestinationKind]] = {}
+    DESTINATIONS: ClassVar[Mapping[str, Declaration]] = {}
     # Schema fields that look like destinations but are not dialled, with why.
     NON_DESTINATION_FIELDS: ClassVar[Mapping[str, str]] = {}
 

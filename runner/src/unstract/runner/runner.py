@@ -1,5 +1,6 @@
 import ast
 import json
+import logging
 import os
 import shlex
 from datetime import UTC, datetime
@@ -45,6 +46,18 @@ def destination_guard_envs() -> dict[str, str]:
     return {
         name: os.environ[name] for name in DESTINATION_GUARD_ENVS if name in os.environ
     }
+
+
+def log_destination_guard_settings(log: logging.Logger) -> None:
+    """Log the guard mode tool containers will get, so a runner left without
+    it, while backend and workers enforce, shows in its startup log.
+    """
+    envs = destination_guard_envs()
+    log.info(
+        "Destination guard for tool containers: mode=%s, allowed hosts=%s",
+        envs.get("DESTINATION_GUARD_MODE") or "off (unset on the runner)",
+        envs.get("DESTINATION_GUARD_ALLOWED_HOSTS") or "none",
+    )
 
 
 class UnstractRunner:
