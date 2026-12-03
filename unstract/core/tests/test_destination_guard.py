@@ -18,6 +18,7 @@ from unstract.core.network import destination
 from unstract.core.network.destination import (
     ALLOWED_HOSTS_ENV,
     MODE_ENV,
+    REFUSED_CREDENTIAL_TYPE,
     REFUSED_DNS_FAILURE,
     REFUSED_DNS_TIMEOUT,
     REFUSED_HOST_FRAGMENT,
@@ -293,12 +294,43 @@ def test_host_fragment_refused(value):
 # --------------------------------------------------------------------------- #
 
 
-def test_gcp_credentials_are_declared_but_not_checked_in_phase_1():
-    creds = json.dumps({"type": "external_account", "token_url": "http://10.0.0.5"})
+@pytest.mark.parametrize(
+    "creds",
+    [
+        {"type": "external_account", "credential_source": {"url": "http://10.0.0.5"}},
+        {"type": "impersonated_service_account"},
+        {"type": "authorized_user", "refresh_token": "x"},
+    ],
+)
+def test_gcp_credentials_other_than_a_service_account_key_are_refused(creds):
+    for value in (json.dumps(creds), creds):
+        assert reasons(
+            {"json_credentials": value}, {"json_credentials": K.GCP_CREDENTIALS}
+        ) == [("json_credentials", REFUSED_CREDENTIAL_TYPE)]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        # A key's token_uri is phase 2 (UN-4717).
+        json.dumps({"type": "service_account", "token_uri": "http://10.0.0.5"}),
+        "not json",
+        json.dumps({"client_email": "x"}),
+    ],
+)
+def test_service_account_keys_and_unloadable_values_are_not_refused(value):
     assert (
-        reasons({"json_credentials": creds}, {"json_credentials": K.GCP_CREDENTIALS})
+        reasons({"json_credentials": value}, {"json_credentials": K.GCP_CREDENTIALS})
         == []
     )
+
+
+def test_a_refused_credential_type_says_so(monkeypatch):
+    monkeypatch.setenv(MODE_ENV, "enforce")
+    creds = json.dumps({"type": "external_account"})
+    with pytest.raises(DestinationRefusedError) as exc:
+        guard_destinations({"c": creds}, {"c": K.GCP_CREDENTIALS}, subject="s")
+    assert "service account key" in str(exc.value)
 
 
 @pytest.mark.parametrize("value", [None, "", "   ", True, False])
@@ -1200,3 +1232,17 @@ def test_a_test_resolver_can_report_a_failed_lookup():
         {"url": "http://api.example.com"}, {"url": K.URL}, resolver=servfail
     )
     assert [r.reason for r in refusals] == [REFUSED_DNS_FAILURE]
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "unix:/var/run/milvus.sock",
+        "unix:///var/run/milvus.sock",
+        "UNIX:/tmp/x.sock",
+        "unix-abstract:milvus",
+        "http+unix://%2Fvar%2Frun%2Fdocker.sock/info",
+    ],
+)
+def test_unix_socket_urls_are_refused(uri):
+    assert reasons({"uri": uri}, {"uri": K.URL}) == [("uri", REFUSED_UNIX_SOCKET)]

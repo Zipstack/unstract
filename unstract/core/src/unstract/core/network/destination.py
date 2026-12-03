@@ -142,6 +142,7 @@ REFUSED_HOST_FRAGMENT = "invalid-host-fragment"
 REFUSED_UNSUPPORTED_TRANSPORT = "unsupported-transport"
 REFUSED_DNS_TIMEOUT = "dns-timeout"
 REFUSED_DNS_FAILURE = "dns-failure"
+REFUSED_CREDENTIAL_TYPE = "unsupported-credential-type"
 # Reasons that say the check could not be completed, not that the destination
 # is wrong. A retry may pass, so the user is told to retry, not to change it.
 TRANSIENT_REASONS = frozenset({REFUSED_DNS_TIMEOUT, REFUSED_DNS_FAILURE})
@@ -190,6 +191,16 @@ _ORACLE_DESCRIPTOR_PROTOCOL_RE = re.compile(
 )
 _ORACLE_NETWORK_PROTOCOLS = frozenset({"tcp", "tcps"})
 _URL_SCHEME_RE = re.compile(r"\A[a-z][a-z0-9+.-]*://", re.IGNORECASE)
+# A Unix-socket URL, with or without ``//``: ``unix:/path`` (gRPC, pymilvus),
+# ``unix-abstract:name``, ``http+unix://``.
+_UNIX_URL_RE = re.compile(
+    r"\A(?:[a-z0-9.-]+\+)?unix(?:-abstract)?(?:\+[a-z0-9.-]+)?:", re.IGNORECASE
+)
+# The only Google credential type accepted. The others make google-auth fetch
+# a URL or read a file the JSON names (external_account's credential_source,
+# impersonated_service_account's source credentials), or are a person's
+# refresh token rather than a service's key.
+_GCP_CREDENTIAL_TYPES = frozenset({"service_account"})
 # MSSQL protocol prefixes. tcp: and admin: still name a TCP host; np: (named
 # pipes over SMB) and lpc: (shared memory) do not, and are refused.
 _MSSQL_TCP_PREFIXES = ("tcp:", "admin:")
@@ -231,8 +242,10 @@ class DestinationKind(StrEnum):
     """A label run the library splices into its own hostname (region, account).
     It must not be able to end that hostname, so only the syntax is checked."""
     GCP_CREDENTIALS = "gcp_credentials"
-    """Service-account JSON with its own ``token_uri``. Declared so the coverage
-    table is complete; checked in phase 2 (UN-4717), not here."""
+    """Google credentials JSON. Only a service-account key is accepted: the
+    other types (``external_account``, ``impersonated_service_account``,
+    ``authorized_user``) make google-auth fetch URLs or read files the JSON
+    names. A key's own ``token_uri`` is checked in phase 2 (UN-4717)."""
 
 
 @dataclass(frozen=True)
@@ -277,6 +290,11 @@ class DestinationRefusedError(ValueError):
             message = (
                 f"The destination in '{fields}' is not allowed. Adapters and "
                 "connectors must point at a public address."
+            )
+        elif any(r.reason == REFUSED_CREDENTIAL_TYPE for r in refusals):
+            message = (
+                f"The credentials in '{fields}' are not supported. Use a service "
+                "account key."
             )
         elif self.retryable:
             message = (
@@ -639,6 +657,8 @@ def _url_endpoints(value: str) -> list[_Endpoint]:
     the host dialled, so the URL is refused.
     """
     v = value.strip()
+    if _UNIX_URL_RE.match(v):
+        raise _Unparseable(REFUSED_UNIX_SOCKET)
     scheme = _URL_SCHEME_RE.match(v)
     if scheme and scheme.group().lower().removesuffix("://").endswith("+srv"):
         # The driver finds the real hosts in SRV/TXT records, not this name.
@@ -863,6 +883,25 @@ _ENDPOINT_PARSERS: dict[DestinationKind, Callable[[str], list[_Endpoint]]] = {
 # --------------------------------------------------------------------------- #
 
 
+def _gcp_credentials_refusal(value: Any) -> str | None:
+    """Why a Google credentials value is refused, or None.
+
+    A value that is not JSON, or names no type, is not something google-auth
+    loads either, so it fails at use and is not judged here.
+    """
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return None
+    if not isinstance(value, Mapping):
+        return None
+    cred_type = value.get("type")
+    if cred_type is None or cred_type in _GCP_CREDENTIAL_TYPES:
+        return None
+    return REFUSED_CREDENTIAL_TYPE
+
+
 def _is_valid_host(host: str) -> bool:
     if any(ord(c) < 0x20 or ord(c) == 0x7F for c in host):
         # Checked first: ``inet_aton`` raises rather than answers on a NUL.
@@ -962,6 +1001,11 @@ def find_refusals(
             value = default
         if value is None or isinstance(value, bool):
             continue
+        if kind is DestinationKind.GCP_CREDENTIALS:
+            reason = _gcp_credentials_refusal(value)
+            if reason is not None:
+                refusals.append(DestinationRefusal(field, kind, reason))
+            continue
         if isinstance(value, int | float):
             # A number is a destination too: 167772165 is 10.0.0.5 to the
             # resolver once a driver formats it into a string.
@@ -974,8 +1018,6 @@ def find_refusals(
         if not value.strip():
             continue
 
-        if kind is DestinationKind.GCP_CREDENTIALS:
-            continue
         if kind is DestinationKind.HOST_FRAGMENT:
             v = value.strip()
             if len(v) > _HOST_FRAGMENT_MAX or not _HOST_FRAGMENT_RE.match(v):
@@ -1062,6 +1104,7 @@ __all__ = [
     "ALLOWED_HOSTS_ENV",
     "MODE_ENV",
     "PLATFORM_CONFIG_ENVS",
+    "REFUSED_CREDENTIAL_TYPE",
     "REFUSED_DNS_FAILURE",
     "REFUSED_DNS_TIMEOUT",
     "REFUSED_HOST_FRAGMENT",
