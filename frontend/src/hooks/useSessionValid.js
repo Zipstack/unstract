@@ -185,7 +185,6 @@ function useSessionValid() {
         const response = JSON.parse(err.request.response);
         const domainName = response.domain;
         const code = response.code;
-        // The backend signed the session out; this ends the identity provider's.
         await followRefusalLogout(response);
         window.location.href = `/error?code=${code}&domain=${domainName}`;
       }

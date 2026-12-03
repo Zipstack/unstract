@@ -33,12 +33,16 @@ describe("followRefusalLogout", () => {
       `${window.location.origin}${LOGOUT_PATH}?${LOGOUT_QUERY}`,
     ],
   ])("requests a logout given as %s", async (_, logoutUrl) => {
+    const logged = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
     const queries = serveLogout();
 
     await followRefusalLogout({ code: "INS", logout_url: logoutUrl });
 
     // Once, and not on to /landing: that is unmocked, which fails the test.
     expect(queries).toEqual([LOGOUT_QUERY]);
+    expect(logged).not.toHaveBeenCalled();
   });
 
   it("skips a logout on another origin", async () => {
@@ -68,6 +72,19 @@ describe("followRefusalLogout", () => {
     await followRefusalLogout({ logout_url: LOGOUT_PATH });
 
     expect(logged).toHaveBeenCalledOnce();
+  });
+
+  it("logs a logout that Unstract ID refuses, and resolves", async () => {
+    const logged = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    serveLogout(() => new HttpResponse("Logout refused", { status: 400 }));
+
+    await followRefusalLogout({ logout_url: LOGOUT_PATH });
+
+    expect(logged).toHaveBeenCalledExactlyOnceWith(
+      "Logout after a refused sign-in answered 400",
+    );
   });
 
   it("gives up on a logout that does not answer", async () => {

@@ -62,11 +62,19 @@ export async function followRefusalLogout(
   try {
     // Unstract ID ends its session before it redirects, and the redirect goes
     // to the sign-in page or another provider's logout, so it is not followed.
-    await fetch(url, {
+    const response = await fetch(url, {
       credentials: "same-origin",
       redirect: "manual",
       signal: controller.signal,
     });
+    // The redirect arrives as an opaque response with status 0. A 4xx or 5xx
+    // means the logout was refused (Unstract ID answers 400) and its session
+    // survives.
+    if (response.status >= 400) {
+      console.error(
+        `Logout after a refused sign-in answered ${response.status}`,
+      );
+    }
   } catch (error) {
     // Timed out or offline. Its session survives until the next sign-in.
     console.error("Logout after a refused sign-in failed", error);

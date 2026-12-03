@@ -170,7 +170,6 @@ async function listOrEnd(signal?: AbortSignal) {
     return await listOrganizations({ signal });
   } catch (error) {
     if (error instanceof OrganizationError) {
-      // The backend signed the session out; this ends the identity provider's.
       await followRefusalLogout(error.body);
       return { kind: "ended", body: error.body } as const;
     }
