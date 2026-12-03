@@ -594,6 +594,7 @@ def _execute_structure_tool_impl(params: dict) -> dict:
             # tools exported before the setting existed, which keeps the default engine.
             "extraction_engine": at_settings.get("extraction_engine"),
             "enable_raw_extraction": at_settings.get("enable_raw_extraction", False),
+            "persist_page_images": at_settings.get("persist_page_images", False),
             # Set on the output at export by prompt_studio_registry_helper.py
             # when a lookup is assigned; None otherwise.
             "lookup_config": at_output.get("lookup_config"),
