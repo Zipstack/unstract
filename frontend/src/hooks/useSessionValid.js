@@ -1,3 +1,4 @@
+import { followRefusalLogout } from "@v1";
 import axios from "axios";
 import Cookies from "js-cookie";
 import { useNavigate } from "react-router-dom";
@@ -184,8 +185,9 @@ function useSessionValid() {
         const response = JSON.parse(err.request.response);
         const domainName = response.domain;
         const code = response.code;
+        // The backend signed the session out; this ends the identity provider's.
+        await followRefusalLogout(response);
         window.location.href = `/error?code=${code}&domain=${domainName}`;
-        // May be need a logout button there or auto logout
       }
       setAlertDetails(handleException(err));
     } finally {
