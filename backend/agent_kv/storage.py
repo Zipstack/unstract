@@ -67,6 +67,10 @@ def read_result(result_ref: str) -> dict:
     return _fs().json_load(path=result_ref)
 
 
+def read_input(input_ref: str) -> bytes:
+    return _fs().read(path=input_ref, mode="rb")
+
+
 def delete_job_files(job) -> list[str]:
     """Delete the job's staged input and result, returning the ref FIELD names
     that are now confirmed to point at nothing.

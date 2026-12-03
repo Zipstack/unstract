@@ -22,7 +22,7 @@ on:
         type: string
         required: false
       patch_released_lines:
-        description: "Also pick onto released lines the fix's label covers (backport/X.Y and newer); a line older than the label is never picked: relabel the PR instead"
+        description: "Also pick onto released lines the fix's label covers (patch/X.Y and newer); a line older than the label is never picked: relabel the PR instead"
         type: boolean
         default: false
       lines:

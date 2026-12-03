@@ -3,7 +3,7 @@ import uuid
 from typing import Any
 
 from django.conf import settings
-from django.contrib.auth import authenticate, login, logout
+from django.contrib.auth import authenticate, login
 from django.contrib.auth.hashers import make_password
 from django.http import HttpRequest
 from django.shortcuts import redirect, render
@@ -29,6 +29,7 @@ from account_v2.enums import UserRole
 from account_v2.models import Organization, User
 from account_v2.organization import OrganizationService
 from account_v2.serializer import LoginRequestSerializer
+from account_v2.session_tracking import sign_out
 
 logger = logging.getLogger(__name__)
 
@@ -465,7 +466,7 @@ class AuthenticationService:
         Returns:
             Response: The redirect response to the web app origin URL.
         """
-        logout(request)
+        sign_out(request)
         return redirect(settings.WEB_APP_ORIGIN_URL)
 
     def get_organization_members_by_org_id(

@@ -20,7 +20,7 @@ export {
   type HelperTextProps,
 } from "./HelperText";
 export { Input, type InputProps } from "./Input";
-export { isEscapeClearTarget } from "./keyboard";
+export { isComposing, isEscapeClearTarget } from "./keyboard";
 export { LABEL_CLASS, Label, type LabelProps } from "./Label";
 export { PromptTextarea, type PromptTextareaProps } from "./PromptTextarea";
 export { SearchField, type SearchFieldProps } from "./SearchField";

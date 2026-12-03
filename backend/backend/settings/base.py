@@ -393,6 +393,13 @@ AGENT_KV_CALCULATIONS_ENABLED = (
 AGENT_KV_MAX_CUSTOM_DATA_BYTES = int(
     os.environ.get("AGENT_KV_MAX_CUSTOM_DATA_BYTES", 20_000)
 )
+# Byte cap on the submit `hitl_rules` object, for the same reason as the two
+# caps above: it is stored on the job row for the life of the job, and the
+# decision text derived from it is stored and echoed as well. Without a cap the
+# only ceiling is Django's request-body limit, which is 2.5 MB.
+AGENT_KV_MAX_HITL_RULES_BYTES = int(
+    os.environ.get("AGENT_KV_MAX_HITL_RULES_BYTES", 20_000)
+)
 # Gates `enable_highlight` / `enable_word_confidence`. Off ships the behaviour
 # unchanged: no highlight block in the result.
 #

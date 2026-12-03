@@ -102,6 +102,15 @@ is convention.
   its README has the props, colour ramp, marker rule and text alternative.
   Colours come from `--chart-1`…`--chart-5` and the semantic tokens only.
 
+## Tables
+
+- Every list is a `DataTable` from `components/ui/data-table/`; its README has
+  the column and prop contract. Do not build another table, sort header,
+  selection bar or row menu.
+- Columns carry a `priority` (1 to 4); the table drops them at the dev spec's
+  breakpoints (1024, 1280, 1440). Pages set priorities, never their own
+  breakpoints.
+
 ## Code and data
 
 - Code, JSON, diffs, Markdown, copy controls and code editors come from
@@ -160,6 +169,30 @@ is convention.
   require one.
 - A loading `Button` keeps focus and ignores activation; do not swap it for a
   disabled one while work runs.
+
+## Overlays
+
+- Drawers, popovers, hover cards and tooltips come from
+  `components/ui/overlay/` (`Drawer`, `Popover`, `HoverCard`, `Tooltip`),
+  imported from `@v1/components/ui/overlay`; its README has the rules.
+- A drawer traps focus and returns it; a popover takes focus without
+  trapping it; a hover card and a tooltip never take it. Escape closes each.
+- A tooltip holds text only; anything a user must reach goes in a popover.
+- A new overlay (a dialog) builds on the shared parts there: the dim layer,
+  `OverlayHeader`, `OverlayFooter`, `dismissGuards` and `useReturnFocus`.
+
+## Dialogs
+
+- Every dialog uses the shell in `components/ui/dialog/` (`Dialog`,
+  `DialogContent`, `DialogHeader`, `DialogBody`, `DialogFooter`,
+  `DialogCancel`); its README has the rules. Do not build another modal.
+- Ask with `await confirm({ ... })` from `@v1/components/ui/dialog`, never
+  `window.confirm`. It resolves true or false; `ConfirmHost`, beside each
+  page, shows one at a time. A destructive confirm states the consequence;
+  a blocked one states why and resolves false.
+- Escape closes unless busy; an outside click closes unless busy or
+  `dismissible={false}` (a destructive confirm). `beforeClose` guards unsaved
+  changes. Focus returns to the opener.
 
 ## Text inputs
 

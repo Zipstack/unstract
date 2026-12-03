@@ -130,7 +130,7 @@ class Owed(Repo):
         rows, held, _ = self.owed()
         self.assertEqual(
             [(r["pr"], r["why"]) for r in rows],
-            [("#11", "label backport/1.7"), ("#12", bp.UNCLASSIFIABLE)],
+            [("#11", "label patch/1.7"), ("#12", bp.UNCLASSIFIABLE)],
         )
         self.assertEqual(
             rows[0]["command"],
@@ -227,7 +227,15 @@ class Advise(unittest.TestCase):
         pr = {
             "base": {"ref": "main"},
             "head": {"ref": "docs-x"},
-            "labels": [{"name": n} for n in ("backport/rc", "backport/0.186", "bug")],
+            "labels": [
+                {"name": n}
+                for n in (
+                    "backport/rc",
+                    "backport/0.186",
+                    "patch/0.187",
+                    "bug",
+                )
+            ],
         }
         a = la.advise_pr("o/r", 7, pr=pr, patches={"docs/a.md": "@@ -1 +1 @@"})
         self.assertEqual((a["result"], a["label"]), ("decided", "main-only"))
@@ -235,8 +243,25 @@ class Advise(unittest.TestCase):
             a["next"],
             "gh api -X DELETE repos/o/r/issues/7/labels/backport%2F0.186 && "
             "gh api -X DELETE repos/o/r/issues/7/labels/backport%2Frc && "
+            "gh api -X DELETE repos/o/r/issues/7/labels/patch%2F0.187 && "
             "gh api repos/o/r/issues/7/labels -f 'labels[]=main-only'",
         )  # `bug` stays
+
+    def test_an_equivalent_or_security_label_is_kept(self):
+        def pr(*names):
+            return {
+                "base": {"ref": "main"},
+                "head": {"ref": "x"},
+                "labels": [{"name": n} for n in names],
+            }
+
+        adv = {"result": "decided", "label": "patch/0.187", "reason": "r"}
+        with mock.patch.object(la, "advise", return_value=dict(adv)):
+            for have in (["backport/0.187"], ["security-update"], ["patch/0.187"]):
+                a = la.advise_pr("o/r", 7, pr=pr(*have), patches={"docs/a.md": ""})
+                self.assertIsNone(a.get("next"), have)
+            a = la.advise_pr("o/r", 7, pr=pr("backport/0.186"), patches={"docs/a.md": ""})
+            self.assertIn("labels/backport%2F0.186", a["next"])
 
     def test_release_base_is_release_branch_only(self):
         a = la.advise("release/0.186", ["backend/x.py"], [])
@@ -286,7 +311,7 @@ class Advise(unittest.TestCase):
             [line("0.188"), line("0.186", present=False)],
         )
         self.assertEqual(
-            (a["result"], a["label"], a["info"]), ("suggest", "backport/0.188", [])
+            (a["result"], a["label"], a["info"]), ("suggest", "patch/0.188", [])
         )
 
     def test_released_line_asks_the_hotfix_question(self):
@@ -300,7 +325,7 @@ class Advise(unittest.TestCase):
             "on-prem RC still needs?",
         )
         self.assertEqual(
-            a["question"]["answers"], {"yes": "backport/0.186", "no": "backport/0.188"}
+            a["question"]["answers"], {"yes": "patch/0.186", "no": "patch/0.188"}
         )
         # One runnable command per answer: no `yes|no` for a shell to read as a pipe.
         self.assertEqual(
@@ -312,7 +337,7 @@ class Advise(unittest.TestCase):
         )
         self.assertEqual(
             la.advise("main", ["backend/x.py"], lines, hotfix=True)["label"],
-            "backport/0.186",
+            "patch/0.186",
         )
 
     def test_not_a_hotfix_on_released_lines_only_is_main_only(self):
@@ -332,14 +357,14 @@ class Advise(unittest.TestCase):
         self.assertEqual(q["key"], "line")
         self.assertEqual(
             list(q["answers"]),
-            ["backport/0.188", "backport/0.187", "backport/0.186", "main-only"],
+            ["patch/0.188", "patch/0.187", "patch/0.186", "main-only"],
         )
         self.assertIn(
             "cannot tell whether the changed code is on release/0.188", a["reason"]
         )
-        self.assertTrue(a["next"]["backport/0.187"].endswith("--answer line=0.187"))
+        self.assertTrue(a["next"]["patch/0.187"].endswith("--answer line=0.187"))
         self.assertTrue(a["next"]["main-only"].endswith("--answer line=main-only"))
-        for ans, label in (("0.186", "backport/0.186"), ("main-only", "main-only")):
+        for ans, label in (("0.186", "patch/0.186"), ("main-only", "main-only")):
             b = la.advise("main", ["backend/x.py"], lines, pr=7, line=ans)
             self.assertEqual((b["result"], b["label"]), ("suggest", label))
         with self.assertRaisesRegex(la.Usage, "line=0.185 is not a live release line"):
@@ -362,20 +387,20 @@ class Advise(unittest.TestCase):
 
         how = "blame: 2 commit(s) behind the changed lines"
         a = la.advise("main", ["backend/x.py"], lines("0.188"), pr=7, how=how)
-        self.assertEqual((a["result"], a["label"]), ("suggest", "backport/0.188"))
+        self.assertEqual((a["result"], a["label"]), ("suggest", "patch/0.188"))
         self.assertIn(how, a["reason"])
         a = la.advise("main", ["backend/x.py"], lines("0.188", "0.187"), pr=7, how=how)
-        self.assertEqual((a["result"], a["label"]), ("suggest", "backport/0.187"))
+        self.assertEqual((a["result"], a["label"]), ("suggest", "patch/0.187"))
         self.assertIn("release/0.187", a["reason"])
         self.assertIn(how, a["reason"])
         every = lines("0.188", "0.187", "0.186")
         a = la.advise("main", ["backend/x.py"], every, pr=7, how=how)
         self.assertEqual(a["result"], "ask")
         self.assertEqual(
-            a["question"]["answers"], {"yes": "backport/0.186", "no": "backport/0.187"}
+            a["question"]["answers"], {"yes": "patch/0.186", "no": "patch/0.187"}
         )
         self.assertIn(how, a["reason"])
-        for hotfix, want in ((True, "backport/0.186"), (False, "backport/0.187")):
+        for hotfix, want in ((True, "patch/0.186"), (False, "patch/0.187")):
             a = la.advise("main", ["backend/x.py"], every, hotfix=hotfix, how=how)
             self.assertEqual((a["result"], a["label"]), ("suggest", want), hotfix)
             self.assertIn(how, a["reason"])
@@ -389,7 +414,7 @@ class Advise(unittest.TestCase):
         ]
         b = la.advise("main", ["backend/x.py"], two, pr=7, how=how)
         self.assertEqual(
-            b["question"]["answers"], {"yes": "backport/0.186", "no": "backport/0.188"}
+            b["question"]["answers"], {"yes": "patch/0.186", "no": "patch/0.188"}
         )
         self.assertIn(how, b["reason"])
 

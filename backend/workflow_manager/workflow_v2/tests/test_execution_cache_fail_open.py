@@ -24,12 +24,14 @@ from django_redis.exceptions import ConnectionInterrupted
 from redis.exceptions import ConnectionError as RedisConnectionError
 from utils.models.base_model import BaseModel
 
+from workflow_manager.workflow_v2.dto import ExecutionResponse
 from workflow_manager.workflow_v2.enums import ExecutionStatus
 from workflow_manager.workflow_v2.models.execution import WorkflowExecution
 from workflow_manager.workflow_v2.models.workflow import Workflow
-from workflow_manager.workflow_v2.workflow_helper import WorkflowHelper
+from workflow_manager.workflow_v2.workflow_helper import SyncWaitCache, WorkflowHelper
 
 _RAW = "utils.cache_service.redis_cache"
+_HELPER = "workflow_manager.workflow_v2.workflow_helper"
 
 
 def _refused() -> ConnectionInterrupted:
@@ -150,22 +152,22 @@ class TestSaveFailsOpen:
         django_cache.delete.assert_not_called()
 
 
+def _row(status: ExecutionStatus) -> WorkflowExecution:
+    # A real (unsaved) instance, not a mock: a mock answers any attribute, which
+    # once hid the fallback reading a field the model does not have.
+    return WorkflowExecution(
+        id=uuid.uuid4(),
+        workflow=Workflow(id=uuid.uuid4()),
+        status=status.value,
+        total_files=2,
+    )
+
+
 class TestSyncWaitReadFailsOpen:
     @pytest.fixture
     def row(self):
-        with patch(
-            "workflow_manager.workflow_v2.workflow_helper.WorkflowExecution"
-        ) as model:
-            # A real (unsaved) instance, not a mock: a mock answers any attribute,
-            # which hid the fallback reading a field the model does not have.
-            model.objects.get.return_value = WorkflowExecution(
-                id=uuid.uuid4(),
-                workflow=Workflow(id=uuid.uuid4()),
-                status=ExecutionStatus.COMPLETED.value,
-                total_files=2,
-                successful_files=1,
-                failed_files=None,
-            )
+        with patch(f"{_HELPER}.WorkflowExecution") as model:
+            model.objects.get.return_value = _row(ExecutionStatus.COMPLETED)
             yield model
 
     def test_an_unreachable_cache_reads_the_row(self, row, cache):
@@ -178,35 +180,6 @@ class TestSyncWaitReadFailsOpen:
 
         assert status == ExecutionStatus.COMPLETED
         row.objects.get.assert_called_once()
-        # A second call to a dead node would add another socket timeout per poll.
-        raw.hset.assert_not_called()
-
-    def test_a_cache_miss_repopulates_from_the_row(self, row, cache):
-        _, raw = cache
-        raw.hgetall.return_value = {}
-
-        WorkflowHelper._get_execution_status(
-            workflow_id=str(uuid.uuid4()), execution_id=str(uuid.uuid4())
-        )
-
-        raw.hset.assert_called_once()
-        mapping = raw.hset.call_args.kwargs["mapping"]
-        assert mapping["status"] == "COMPLETED"
-        assert mapping["total_files"] == 2
-        assert mapping["completed_files"] == 1
-        assert mapping["failed_files"] == 0
-
-    def test_a_failed_repopulate_still_returns_the_row_status(self, row, cache):
-        """The read can succeed (a miss) and the write-back still fail."""
-        _, raw = cache
-        raw.hgetall.return_value = {}
-        raw.hset.side_effect = RedisConnectionError("Connection reset")
-
-        status = WorkflowHelper._get_execution_status(
-            workflow_id=str(uuid.uuid4()), execution_id=str(uuid.uuid4())
-        )
-
-        assert status == ExecutionStatus.COMPLETED
 
     def test_a_bug_in_the_read_is_not_swallowed(self, row, cache):
         _, raw = cache
@@ -233,3 +206,104 @@ class TestSyncWaitReadFailsOpen:
 
         assert status == ExecutionStatus.EXECUTING
         row.objects.get.assert_not_called()
+
+
+class TestOneFailedReadPerWait:
+    """Each failed read against an unresponsive node costs a socket timeout the
+    wait's 2s-per-poll budget does not count, so a wait stops asking Redis after
+    its first failure rather than paying that on every poll.
+    """
+
+    def test_a_failed_read_turns_the_cache_off_for_the_rest_of_the_wait(self, cache):
+        _, raw = cache
+        raw.hgetall.side_effect = RedisConnectionError("Connection reset")
+        wait = SyncWaitCache()
+
+        with patch(f"{_HELPER}.WorkflowExecution") as model:
+            model.objects.get.return_value = _row(ExecutionStatus.EXECUTING)
+            for _ in range(3):
+                WorkflowHelper._get_execution_status(
+                    workflow_id="wf-1", execution_id="exec-1", wait=wait
+                )
+
+        assert raw.hgetall.call_count == 1
+        assert model.objects.get.call_count == 3
+        assert wait.use_cache is False
+
+    def test_a_healthy_cache_stays_on(self, cache):
+        _, raw = cache
+        raw.hgetall.return_value = {
+            b"workflow_id": b"wf-1",
+            b"execution_id": b"exec-1",
+            b"status": ExecutionStatus.EXECUTING.value.encode(),
+        }
+        wait = SyncWaitCache()
+
+        for _ in range(3):
+            WorkflowHelper._get_execution_status(
+                workflow_id="wf-1", execution_id="exec-1", wait=wait
+            )
+
+        assert raw.hgetall.call_count == 3
+        assert wait.use_cache is True
+
+    def test_wait_for_execution_asks_redis_once(self, cache):
+        _, raw = cache
+        raw.hgetall.side_effect = RedisConnectionError("Connection reset")
+        statuses = [ExecutionStatus.EXECUTING] * 3 + [ExecutionStatus.COMPLETED]
+
+        with (
+            patch(f"{_HELPER}.time"),
+            patch(f"{_HELPER}.connections") as conns,
+            patch(f"{_HELPER}.WorkflowExecution") as model,
+        ):
+            conns.all.return_value = []
+            model.objects.get.side_effect = [_row(s) for s in statuses]
+            result = WorkflowHelper.wait_for_execution(
+                ExecutionResponse(
+                    workflow_id="wf-1",
+                    execution_id="exec-1",
+                    execution_status=ExecutionStatus.EXECUTING.value,
+                ),
+                timeout=20,
+            )
+
+        assert result.execution_status == ExecutionStatus.COMPLETED
+        assert raw.hgetall.call_count == 1
+        assert model.objects.get.call_count == 4
+
+    def test_the_api_sync_wait_asks_redis_once(self, cache):
+        """Same property through execute_workflow_async, the API deployment path."""
+        _, raw = cache
+        raw.hgetall.side_effect = RedisConnectionError("Connection reset")
+        rows = [_row(ExecutionStatus.EXECUTING)] * 4 + [_row(ExecutionStatus.COMPLETED)]
+
+        with (
+            patch(f"{_HELPER}.UserContext") as user_ctx,
+            patch(f"{_HELPER}.StateStore") as state_store,
+            patch(f"{_HELPER}.time"),
+            patch(f"{_HELPER}.connections") as conns,
+            patch(f"{_HELPER}.WorkflowExecution") as model,
+            patch(f"{_HELPER}.ResultCacheUtils") as result_cache,
+            patch(f"{_HELPER}.WorkflowExecutionServiceHelper"),
+            patch.object(WorkflowHelper, "_dispatch_orchestrator_task", return_value="1"),
+            patch.object(WorkflowHelper, "_record_dispatch_handle"),
+            patch.object(WorkflowHelper, "set_result_acknowledge"),
+        ):
+            user_ctx.get_organization_identifier.return_value = "org1"
+            state_store.get.return_value = None
+            conns.all.return_value = []
+            # Dispatch-time read, three polls on the row, the poll that sees
+            # COMPLETED, then the final fetch.
+            model.objects.get.side_effect = rows + [_row(ExecutionStatus.COMPLETED)]
+            result_cache.get_api_results.return_value = [{"ok": True}]
+
+            response = WorkflowHelper.execute_workflow_async(
+                workflow_id="wf-1",
+                execution_id="exec-1",
+                hash_values_of_files={},
+                timeout=20,
+            )
+
+        assert response.execution_status == ExecutionStatus.COMPLETED
+        assert raw.hgetall.call_count == 1
