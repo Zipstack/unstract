@@ -83,7 +83,7 @@ describe("Manage Users kebab menu", () => {
   it("sends the clicked row to the edit page", async () => {
     fireEvent.click(await openRowMenu("grace@example.com", "Edit"));
 
-    expect(navigate).toHaveBeenCalledWith("/my-org/users/edit", {
+    expect(navigate).toHaveBeenCalledWith("edit", {
       state: expect.objectContaining({
         email: "grace@example.com",
         role: "unstract_user",
@@ -94,7 +94,7 @@ describe("Manage Users kebab menu", () => {
   it("edits the row whose kebab was opened, not the first one", async () => {
     fireEvent.click(await openRowMenu("ada@example.com", "Edit"));
 
-    expect(navigate).toHaveBeenCalledWith("/my-org/users/edit", {
+    expect(navigate).toHaveBeenCalledWith("edit", {
       state: expect.objectContaining({ email: "ada@example.com" }),
     });
   });
