@@ -3726,7 +3726,6 @@ class TakeRcVersion(Workflow):
         self.assertNotIn("::error::", r.stdout)
 
     def test_a_stabilizing_line_never_waits_on_held_fixes(self):
-        # Backport picks onto a line in RC by itself, so an unpicked fix is not held there.
         self.line("1.7", "v1.7.0-rc.1")
         dev_git(self.cloud, "commit", "-q", "--allow-empty", "-m", "[FIX] y (#5)")
         dev_git(self.cloud, "push", "-q", "origin", "main")

@@ -1381,7 +1381,6 @@ def _dispatch_commit(slug, targets, sha, listed, named_pr=None):
     if cls is None:
         route = f"label {pr} `patch/X.Y` (in place of any `main-only`) and rerun"
         return [(sha, pr, "none", "-", f"skipped: not a fix; {route}", "-")]
-    # Every supported line the label covers, stabilized ones included.
     branches = [t["branch"] for t in targets["ga"] if rm.owes(cls, t["branch"])]
     rows = []
     branches, others = only_listed(branches, listed)

@@ -1953,6 +1953,10 @@ class PickStep(unittest.TestCase):
             {u for u in used if not re.search(rf"^\s+{u}:", inputs, re.M)}, set()
         )
 
+    def test_released_lines_need_no_dispatch_input(self):
+        self.assertNotIn("patch_released_lines", self.yaml)
+        self.assertNotIn("--patch-released-lines", self.help)
+
     def test_every_variable_its_script_reads_is_set(self):
         env = self.run_.split("run: |", 1)[0]
         used = set(re.findall(r"\$\{?([A-Z_]+)", self.run_.split("run: |", 1)[1]))
@@ -2076,6 +2080,40 @@ class Unsettled(unittest.TestCase):
             )
         with mock.patch.object(bp.rm, "git", lambda *a: ""):
             self.assertEqual(bp.backport_heads(), set())
+
+
+class MainRescan(unittest.TestCase):
+    """The push run: main() wires rescan() into the status table."""
+
+    def test_a_stabilized_line_gets_a_status_row(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        state = os.path.join(tmp.name, "state.json")
+        branches = [
+            {"branch": "release/0.191", "state": "stabilizing"},
+            {"branch": "release/0.190", "state": "stabilized"},
+        ]
+        with open(state, "w") as f:
+            json.dump({"branches": branches, "backport_targets": TARGETS}, f)
+        missing = {"release/0.191": 0, "release/0.190": 1}
+        picked = [("a" * 40, "#7", "0.190", "release/0.190", "merged bbbbbbb (#9)", "-")]
+        argv = ["backport.py", "--state", state, "--rescan"]
+        env = {k: v for k, v in os.environ.items() if k != "GITHUB_STEP_SUMMARY"}
+        env["GITHUB_SHA"] = "f" * 40
+        with (
+            mock.patch("sys.argv", argv),
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(bp, "rescan", lambda slug, t, ls: (picked, missing, {})),
+            mock.patch.object(bp, "latest_tag", lambda repo, b: ("v0.190.1", 0)),
+            mock.patch.object(bp, "push_title", lambda slug, sha: "UN-1 [FIX] x"),
+            mock.patch.object(bp, "backport_heads", lambda: set()),
+            mock.patch.object(bp, "conflict_prs", lambda slug: []),
+            mock.patch("sys.stdout", new_callable=io.StringIO) as out,
+        ):
+            code = bp.main()
+        self.assertEqual(code, 0, out.getvalue())
+        row = [ln for ln in out.getvalue().splitlines() if "release/0.190" in ln]
+        self.assertTrue(row and "stabilized" in row[0], out.getvalue())
 
 
 class MainLeftUndone(unittest.TestCase):
@@ -2541,6 +2579,11 @@ class WorkflowSteps(unittest.TestCase):
         here = os.path.dirname(os.path.abspath(__file__))
         with open(os.path.join(here, "..", "workflows", name)) as f:
             return f.read()
+
+    def test_state_calls_only_backport_functions_that_exist(self):
+        called = set(re.findall(r"\bbackport\.(\w+)\(", self.read("state.yaml")))
+        self.assertIn("missed_picks", called)
+        self.assertEqual({c for c in called if not hasattr(bp, c)}, set())
 
     def test_state_runs_daily_and_fails_through_the_check(self):
         text = self.read("state.yaml")

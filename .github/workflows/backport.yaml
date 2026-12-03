@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       commits:
-        description: "Fixes to pick: PR numbers or SHAs, comma or space separated. Push runs pick owed fixes; dispatch only to re-pick. A line older than the fix's label is never picked: relabel the PR instead"
+        description: "Fixes to pick: PR numbers or SHAs, comma or space separated. Push runs pick owed fixes; dispatch only to retry a fix a push run left owed. A line older than the fix's label is never picked: relabel the PR instead"
         type: string
         required: false
       lines:
@@ -35,7 +35,7 @@ jobs:
       contents: read
     concurrency:
       # Each dispatch has its own group: in the rescan group a newer pending run would replace it and drop the commits
-      # it names. The next push rescan catches up.
+      # it names.
       # Known limit: concurrent runs race on a pick head and can open a duplicate PR.
       group: backport-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'rescan' }}
     env:
