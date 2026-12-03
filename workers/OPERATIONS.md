@@ -135,7 +135,7 @@ celery -A backend flower --port=5555
 
 2. **Verify API access:**
    ```bash
-   curl -H "X-API-Key: $INTERNAL_SERVICE_API_KEY" \
+   curl -H "Authorization: Bearer $INTERNAL_SERVICE_API_KEY" \
         $INTERNAL_API_BASE_URL/v1/health/
    ```
 
