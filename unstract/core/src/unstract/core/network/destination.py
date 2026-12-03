@@ -8,9 +8,11 @@ platform into a proxy into its own network. This module decides, per declared
 field, whether a configured destination may be dialled.
 
 Each adapter and connector type declares which of its settings are
-destinations and of what kind (:class:`DestinationKind`); the check points call
-:func:`guard_destinations` with the settings and those declarations. The
-host-level rules are ``ssrf.host_refusal``, shared with the webhook guard.
+destinations and of what kind (:class:`DestinationKind`), and, where the driver
+dials a default when the setting is empty, what that default is
+(:class:`EmptyMeans`). The check points call :func:`guard_destinations` with
+the settings and those declarations. The host-level rules are
+``ssrf.host_refusal``, shared with the webhook guard.
 
 Settings, read from the environment:
 
@@ -21,7 +23,8 @@ Settings, read from the environment:
     ``report``: every refusal is logged and nothing is blocked, not even by an
     error in the guard itself; the rollout step that shows what enforcement
     would break. It does the same lookups as ``enforce``, so it adds the same
-    latency (bounded as below) to the calls it guards. ``enforce``: a refusal raises :class:`DestinationRefusedError`.
+    latency (bounded as below) to the calls it guards. ``enforce``: a refusal
+    raises :class:`DestinationRefusedError`.
     Any other value is treated as ``report`` and logged once as an error, so a
     typo neither breaks tenants nor goes unseen.
 
@@ -44,22 +47,39 @@ through the platform adapter.
 Each kind is parsed the way its driver parses it (libpq's URL and key=value
 rules, not ``urlparse``'s), and a host that is neither an address nor a valid
 name is refused: a string the guard cannot read is not one it can vouch for.
-Local transports (Unix sockets, MSSQL named pipes and shared memory, Oracle
-IPC) and DNS-discovery URL schemes (``*+srv``) are refused outright.
+So is any text after a host that is not a valid port, which a driver may read
+as another host or option. Local transports (Unix sockets, MSSQL named pipes
+and shared memory, Oracle IPC) and DNS-discovery URL schemes (``*+srv``) are
+refused outright. A host that is not ASCII is refused for every kind except a
+URL: drivers that hand a text host to the socket module encode it differently
+from the guard (IDNA 2003 against 2008, so ``faß`` is dialled as ``fass``),
+and no database host needs one.
 
 DNS: a lookup that times out or fails (SERVFAIL, an unreachable resolver) is
 refused, so a resolver the tenant can slow down or break cannot be used to skip
 the check, and one check waits on DNS for at most
-``DNS_CHECK_BUDGET_SECONDS`` in total however many hosts it names. Lookups are
-capped per tenant, so one tenant flooding the resolver only slows its own
-checks. A name that does not exist is not refused: the connection fails on its
-own. A refusal caused by the lookup itself, not the destination, raises an
-error marked ``retryable`` whose message asks the user to try again.
+``DNS_CHECK_BUDGET_SECONDS`` in total however many hosts it names. A name that
+does not exist is not refused: the connection fails on its own. A refusal
+caused by the lookup itself, not the destination, raises an error marked
+``retryable`` whose message asks the user to try again.
+
+Lookups in flight are capped per tenant and overall, per process (one gunicorn
+worker or Celery child). One tenant flooding the resolver only slows its own
+checks; enough tenants doing it together can fill the overall cap, and then
+every uncached lookup in that process is refused as a timeout until theirs
+expire. That fails closed. Answers are shared across tenants and cached for
+``DNS_CACHE_TTL_SECONDS``, so one public answer approves a name for every check
+in the process for that long.
 
 Ceilings: the check resolves a name and the client library resolves it again
 when it connects, and LiteLLM and the OpenAI SDK follow redirects. Neither a
 name re-resolved inward in between nor a redirect to an internal address is
-caught here; the control for both is an egress NetworkPolicy on the pods.
+caught here, and nothing in OSS or on-prem deployments closes either. For the
+platform's own HTTP calls the fix is to connect to the addresses that were
+checked (``ssrf.checked_addresses``; extending it to these sinks is UN-4719).
+Redirects inside LiteLLM or the OpenAI SDK, and the lookups database drivers do
+when they connect, remain a known gap. Unstract Cloud adds an egress
+NetworkPolicy as a backstop for them, not as the control.
 """
 
 from __future__ import annotations
@@ -72,7 +92,7 @@ import socket
 import threading
 import time
 from collections import Counter, OrderedDict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import lru_cache
@@ -143,6 +163,7 @@ DNS_CACHE_TTL_SECONDS = 60.0
 DNS_FAILURE_TTL_SECONDS = 10.0
 _DNS_MAX_INFLIGHT = 1024
 _DNS_MAX_INFLIGHT_PER_TENANT = 32
+_DNS_MAX_INFLIGHT_UNATTRIBUTED = 64
 _DNS_CACHE_MAX = 4096
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
@@ -212,6 +233,22 @@ class DestinationKind(StrEnum):
     GCP_CREDENTIALS = "gcp_credentials"
     """Service-account JSON with its own ``token_uri``. Declared so the coverage
     table is complete; checked in phase 2 (UN-4717), not here."""
+
+
+@dataclass(frozen=True)
+class EmptyMeans:
+    """A declaration for a setting whose driver dials ``default`` when it is
+    empty or unset, as PyMySQL dials ``localhost`` for an empty ``host``.
+
+    An empty value is then judged as ``default`` instead of being skipped, so a
+    tenant cannot reach the driver's local default by leaving the field blank.
+    """
+
+    kind: DestinationKind
+    default: str
+
+
+Declaration = DestinationKind | EmptyMeans
 
 
 @dataclass(frozen=True)
@@ -388,6 +425,7 @@ class _Pending:
 
     def __init__(self, tenant: str) -> None:
         self.tenant = tenant
+        self.started = time.monotonic()
         self.done = threading.Event()
         self.result: _LookupResult = REFUSED_DNS_FAILURE
 
@@ -436,7 +474,9 @@ def _run_lookup(host: str, pending: _Pending) -> None:
         with _dns_lock:
             _cache(host, pending.result)
             _release(host, pending)
-        pending.done.set()
+            # Inside the lock, so a waiter that timed out and takes the lock
+            # next sees the answer instead of caching a timeout over it.
+            pending.done.set()
 
 
 def _release(host: str, pending: _Pending) -> None:
@@ -455,20 +495,20 @@ def _lookup(host: str, timeout: float, tenant: str) -> _LookupResult:
     gives up, and in a pool those would pile up and starve every other check.
     Concurrent requests for one host share a lookup. Past the per-tenant or
     overall cap on lookups in flight, a lookup counts as timed out, so a flood
-    of never-answering names is refused rather than waved through, and only
-    the tenant sending it is slowed. Without a tenant only the overall cap
-    applies, so unattributed callers do not share one tenant's small budget.
+    of never-answering names is refused rather than waved through. Callers
+    without a tenant share one bucket with a cap of its own.
     """
+    start = False
     with _dns_lock:
         hit = _dns_cache.get(host)
         if hit and hit[0] > time.monotonic():
             return hit[1]
         pending = _dns_inflight.get(host)
         if pending is None:
-            over_tenant_cap = (
-                bool(tenant)
-                and _dns_inflight_by_tenant[tenant] >= _DNS_MAX_INFLIGHT_PER_TENANT
+            tenant_cap = (
+                _DNS_MAX_INFLIGHT_PER_TENANT if tenant else _DNS_MAX_INFLIGHT_UNATTRIBUTED
             )
+            over_tenant_cap = _dns_inflight_by_tenant[tenant] >= tenant_cap
             if len(_dns_inflight) >= _DNS_MAX_INFLIGHT or over_tenant_cap:
                 logger.warning(
                     "Destination guard: too many DNS lookups in flight (tenant=%s)",
@@ -477,27 +517,38 @@ def _lookup(host: str, timeout: float, tenant: str) -> _LookupResult:
                 return REFUSED_DNS_TIMEOUT
             pending = _dns_inflight[host] = _Pending(tenant)
             _dns_inflight_by_tenant[tenant] += 1
-            try:
-                threading.Thread(
-                    target=_run_lookup,
-                    args=(host, pending),
-                    name="destination-guard-dns",
-                    daemon=True,
-                ).start()
-            except RuntimeError:
-                # No thread means nothing will ever free this slot or answer
-                # it. Still under the lock, so nobody else is waiting on it yet.
+            start = True
+    if start:
+        # Started outside the lock: under gevent, starting a thread can yield,
+        # and it must not do so while holding the process-wide lock.
+        try:
+            threading.Thread(
+                target=_run_lookup,
+                args=(host, pending),
+                name="destination-guard-dns",
+                daemon=True,
+            ).start()
+        except Exception:
+            # No thread means nothing will ever free this slot or answer it.
+            # Answer it as failed, so callers who joined it meanwhile stop too.
+            logger.warning("Destination guard: could not start a DNS lookup thread")
+            with _dns_lock:
                 _release(host, pending)
-                logger.warning("Destination guard: could not start a DNS lookup thread")
-                return REFUSED_DNS_FAILURE
+                pending.done.set()
+            return REFUSED_DNS_FAILURE
     if pending.done.wait(max(timeout, 0.0)):
         return pending.result
     with _dns_lock:
         if pending.done.is_set():  # finished between the wait and the lock
             return pending.result
-        # Until the lookup finishes and caches its real answer, remember the
-        # timeout, so callers in the meantime do not each wait again.
-        if host not in _dns_cache or _dns_cache[host][0] <= time.monotonic():
+        # Once the lookup itself has run past its timeout, remember that, so
+        # callers in the meantime do not each wait again. A caller whose own
+        # budget was shorter caches nothing: its short wait says nothing about
+        # the name, and caching it would refuse everyone else at once.
+        expired = time.monotonic() - pending.started >= DNS_TIMEOUT_SECONDS
+        if expired and (
+            host not in _dns_cache or _dns_cache[host][0] <= time.monotonic()
+        ):
             _cache(host, REFUSED_DNS_TIMEOUT)
     logger.warning("Destination guard: DNS lookup timed out (host=%s)", host)
     return REFUSED_DNS_TIMEOUT
@@ -516,6 +567,21 @@ def _as_port(value: Any) -> int | None:
     return port if 0 < port < 65536 else None
 
 
+def _port_part(text: str) -> int | None:
+    """The port in the text after a host, or None when there is none.
+
+    Anything else there is refused, not dropped: a driver may read it as a
+    second host or an option (``db:x,10.0.0.5`` is a libpq host list), so
+    ignoring it would approve a value that dials somewhere unchecked.
+    """
+    if not text.strip():
+        return None
+    port = _as_port(text)
+    if port is None:
+        raise _Unparseable(REFUSED_UNPARSEABLE)
+    return port
+
+
 def _with_port(endpoints: list[_Endpoint], port: int | None) -> list[_Endpoint]:
     return [e if e.port is not None else _Endpoint(e.host, port) for e in endpoints]
 
@@ -527,10 +593,10 @@ def _host_and_port(value: str) -> _Endpoint:
         inner, _, rest = v[1:].partition("]")
         if rest and not rest.startswith(":"):
             raise _Unparseable(REFUSED_UNPARSEABLE)
-        return _Endpoint(inner, _as_port(rest[1:]))
+        return _Endpoint(inner, _port_part(rest[1:]))
     if v.count(":") == 1:
         host, _, port_part = v.partition(":")
-        return _Endpoint(host, _as_port(port_part))
+        return _Endpoint(host, _port_part(port_part))
     return _Endpoint(v, None)
 
 
@@ -558,7 +624,7 @@ def _mssql_endpoints(value: str) -> list[_Endpoint]:
     port = None
     if "," in v:  # host,1433
         v, _, port_part = v.partition(",")
-        port = _as_port(port_part)
+        port = _port_part(port_part)
     if "\\" in v:  # named instance: host\INSTANCE
         v = v.split("\\", 1)[0]
     endpoint = _host_and_port(v)
@@ -690,7 +756,7 @@ def _pg_endpoints(value: str) -> list[_Endpoint]:
         # directory, exactly like a host that is a path.
         if host.startswith(("/", "@")) or (not host and not addr):
             raise _Unparseable(REFUSED_UNIX_SOCKET)
-        endpoints.extend(_Endpoint(t, _as_port(port)) for t in (host, addr) if t)
+        endpoints.extend(_Endpoint(t, _port_part(port)) for t in (host, addr) if t)
     return endpoints
 
 
@@ -763,16 +829,23 @@ def _oracle_endpoints(value: str) -> list[_Endpoint]:
         # alias (dotted or not) to a host the guard never sees.
         raise _Unparseable(REFUSED_ORACLE_ALIAS)
     endpoints = [_host_and_port(p) for p in re.split(r"[;,]", address) if p.strip()]
+    if not endpoints:
+        # No database host: python-oracledb would try a local (BEQ) connection.
+        raise _Unparseable(REFUSED_EMPTY_HOST)
     # Easy Connect Plus parameters: an HTTPS proxy is dialled instead of the
-    # database, so it is a destination too.
-    params: dict[str, str] = {}
+    # database, so it is a destination too. python-oracledb also accepts each
+    # parameter with a ``pyo.`` prefix, in any case, so every spelling counts.
+    proxies: list[str] = []
+    proxy_port = ""
     for pair in (query or rest.partition("?")[2]).split("&"):
         key, _, val = pair.partition("=")
-        if key.strip():
-            params[key.strip().lower()] = unquote(val).strip()
-    if params.get("https_proxy"):
-        port = _as_port(params.get("https_proxy_port"))
-        endpoints.append(_Endpoint(params["https_proxy"], port))
+        key = key.strip().lower().removeprefix("pyo.")
+        if key == "https_proxy" and val.strip():
+            proxies.append(unquote(val).strip())
+        elif key == "https_proxy_port":
+            proxy_port = unquote(val)
+    port = _port_part(proxy_port)
+    endpoints.extend(_Endpoint(proxy, port) for proxy in proxies)
     return endpoints
 
 
@@ -808,10 +881,15 @@ def _is_trusted(endpoint: _Endpoint, trusted: frozenset[_Endpoint]) -> bool:
     )
 
 
+# A stand-in for the lookup: a name's addresses (empty if it does not exist), or
+# the reason the lookup failed, exactly as ``_lookup`` answers.
+_Resolver = Callable[[str], "Iterable[str] | str"]
+
+
 class _Check:
     """State shared by every endpoint of one ``find_refusals`` call."""
 
-    def __init__(self, resolver: Callable[[str], set[str]] | None, tenant: str) -> None:
+    def __init__(self, resolver: _Resolver | None, tenant: str) -> None:
         self.allowed = _allowed_hosts()
         self.trusted = _trusted_endpoints()
         self.resolver = resolver
@@ -826,42 +904,62 @@ class _Check:
             return REFUSED_UNPARSEABLE
         if host in self.allowed or _is_trusted(endpoint, self.trusted):
             return None
-        resolver = self.resolver
+        addresses: Iterable[str] | None = None
         loopback_name = host == "localhost" or host.endswith(".localhost")
-        if resolver is None and _as_ip(host) is None and not loopback_name:
+        if _as_ip(host) is None and not loopback_name:
             # Look up here rather than inside host_refusal, so a failed or
             # timed-out lookup can be told apart from a name that does not exist.
             remaining = min(DNS_TIMEOUT_SECONDS, self.deadline - time.monotonic())
             if remaining <= 0:
                 return REFUSED_DNS_TIMEOUT
-            result = _lookup(host, remaining, self.tenant)
+            if self.resolver is not None:
+                result = self.resolver(host)
+            else:
+                result = _lookup(host, remaining, self.tenant)
             if isinstance(result, str):
                 return result
-            resolver = lambda _h, _a=result: set(_a)  # noqa: E731
-        reason = host_refusal(host, resolver=resolver)
+            addresses = result
+        reason = host_refusal(host, addresses=addresses)
         return None if reason == UNRESOLVABLE else reason
 
 
 def find_refusals(
     settings: Mapping[str, Any],
-    declarations: Mapping[str, DestinationKind],
-    resolver: Callable[[str], set[str]] | None = None,
+    declarations: Mapping[str, Declaration],
+    *,
+    resolver: _Resolver | None = None,
     tenant: str = "",
 ) -> list[DestinationRefusal]:
     """Every declared destination in ``settings`` that may not be dialled.
 
-    Only fields present with a non-empty string value are judged; a field left
-    unset uses the library's default destination, which is not tenant-chosen.
-    ``resolver`` replaces the bounded, cached lookup (tests use it). ``tenant``
-    keys the per-tenant cap on DNS lookups in flight.
+    Only fields present with a non-empty value are judged; a field left unset
+    uses the library's default destination, which is not tenant-chosen, unless
+    the declaration says what that default is (:class:`EmptyMeans`).
+    ``resolver`` replaces the bounded, cached lookup and is for tests only: it
+    answers as ``_lookup`` does, a reason string when the lookup failed.
+    ``tenant`` keys the per-tenant cap on DNS lookups in flight.
     """
     check = _Check(resolver, tenant)
-    sibling_port = _as_port(settings.get("port"))
+    raw_port = settings.get("port")
+    sibling_port = _as_port(raw_port)
+    # A sibling port that is set but is not a port is spliced into the
+    # driver's connection string as it is (``5432?hostaddr=...``).
+    bad_sibling_port = (
+        raw_port is not None and str(raw_port).strip() != "" and sibling_port is None
+    )
     refusals: list[DestinationRefusal] = []
 
-    for field, kind in declarations.items():
-        kind = DestinationKind(kind)
+    for field, declared in declarations.items():
+        default = None
+        if isinstance(declared, EmptyMeans):
+            kind, default = DestinationKind(declared.kind), declared.default
+        else:
+            kind = DestinationKind(declared)
         value = settings.get(field)
+        if default is not None and (
+            value is None or (isinstance(value, str) and not value.strip())
+        ):
+            value = default
         if value is None or isinstance(value, bool):
             continue
         if isinstance(value, int | float):
@@ -890,13 +988,19 @@ def find_refusals(
             refusals.append(DestinationRefusal(field, kind, e.reason))
             continue
         if kind in (DestinationKind.HOST, DestinationKind.MSSQL_SERVER):
+            if bad_sibling_port:
+                refusals.append(DestinationRefusal(field, kind, REFUSED_UNPARSEABLE))
+                continue
             endpoints = _with_port(endpoints, sibling_port)
         if not endpoints:
             refusals.append(DestinationRefusal(field, kind, REFUSED_EMPTY_HOST))
             continue
 
         for endpoint in endpoints:
-            reason = check.refusal(endpoint)
+            if kind is not DestinationKind.URL and not endpoint.host.isascii():
+                reason: str | None = REFUSED_UNPARSEABLE
+            else:
+                reason = check.refusal(endpoint)
             if reason is not None:
                 # Only a host that parsed as one is logged; anything else could
                 # be a pasted secret or carry a line break into the logs.
@@ -909,7 +1013,7 @@ def find_refusals(
 
 def guard_destinations(
     settings: Mapping[str, Any],
-    declarations: Mapping[str, DestinationKind],
+    declarations: Mapping[str, Declaration],
     *,
     subject: str,
     tenant: str = "",
@@ -969,6 +1073,7 @@ __all__ = [
     "DestinationKind",
     "DestinationRefusal",
     "DestinationRefusedError",
+    "EmptyMeans",
     "Mode",
     "current_mode",
     "find_refusals",

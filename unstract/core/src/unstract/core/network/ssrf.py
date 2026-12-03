@@ -339,7 +339,6 @@ def _host_check(
     return None, addrs
 
 
-
 def is_safe_webhook_url(
     url: str | None,
     allowed_schemes: tuple[str, ...] = DEFAULT_ALLOWED_SCHEMES,

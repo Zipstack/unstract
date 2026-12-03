@@ -26,6 +26,7 @@ from unstract.core.network.destination import (
     REFUSED_UNSUPPORTED_TRANSPORT,
     DestinationKind,
     DestinationRefusedError,
+    EmptyMeans,
     Mode,
     current_mode,
     find_refusals,
@@ -46,6 +47,11 @@ _FAKE_DNS = {
     "db.example.com": {"93.184.216.35"},
     "internal.corp": {"10.0.0.5"},
     "rebind.test": {"93.184.216.34", "127.0.0.1"},
+    "v6.example.com": {"2606:4700:4700::1111"},
+    "ula.test": {"fd00::5"},
+    "mapped.test": {"::ffff:10.0.0.5"},
+    "nat64.test": {"64:ff9b::a00:5"},
+    "doc6.test": {"2001:db8::1"},
     "platform-db.internal": {"10.20.0.3"},
     "unstract-platform-minio": {"10.30.0.9"},
 }
@@ -153,18 +159,18 @@ def test_host_allowed(host):
 
 
 @pytest.mark.parametrize(
-    "host",
+    ("host", "reason"),
     [
-        "internal.corp",
-        "10.0.0.5:5432",
-        "[::1]:5432",
-        "localhost",
+        ("internal.corp", REFUSED_NON_PUBLIC),
+        ("10.0.0.5:5432", REFUSED_NON_PUBLIC),
+        ("[::1]:5432", REFUSED_NON_PUBLIC),
+        ("localhost", REFUSED_INTERNAL_LITERAL),
         # A URL pasted into a host field is judged by its host.
-        "postgres://internal.corp:5432",
+        ("postgres://internal.corp:5432", REFUSED_NON_PUBLIC),
     ],
 )
-def test_host_refused(host):
-    assert reasons({"server": host}, {"server": K.HOST}) != []
+def test_host_refused(host, reason):
+    assert reasons({"server": host}, {"server": K.HOST}) == [("server", reason)]
 
 
 # --------------------------------------------------------------------------- #
@@ -502,6 +508,30 @@ def test_lookups_past_the_in_flight_cap_are_refused(monkeypatch):
     ]
 
 
+def test_a_waiter_with_a_short_budget_does_not_cache_a_timeout(monkeypatch):
+    # Its few milliseconds say nothing about the name; caching them would turn
+    # every other tenant away at once until the real answer came in.
+    _slow_dns(monkeypatch, delay=0.2)
+    monkeypatch.setattr(destination, "DNS_TIMEOUT_SECONDS", 1.0)
+    assert destination._lookup("short.example", 0.01, "a") == REFUSED_DNS_TIMEOUT
+    assert "short.example" not in destination._dns_cache
+    assert destination._lookup("short.example", 1.0, "b") == frozenset({"10.0.0.5"})
+
+
+def test_a_lookup_past_its_own_timeout_is_cached_as_one(monkeypatch):
+    _slow_dns(monkeypatch)
+    assert destination._lookup("slow.example", 0.05, "a") == REFUSED_DNS_TIMEOUT
+    assert destination._dns_cache["slow.example"][1] == REFUSED_DNS_TIMEOUT
+
+
+def test_an_exhausted_check_budget_refuses_without_a_lookup(monkeypatch, stub_dns):
+    monkeypatch.setattr(destination, "DNS_CHECK_BUDGET_SECONDS", -1.0)
+    assert reasons({"url": "http://api.example.com"}, {"url": K.URL}) == [
+        ("url", REFUSED_DNS_TIMEOUT)
+    ]
+    assert stub_dns == []
+
+
 def test_one_tenant_filling_its_dns_slots_does_not_block_another(monkeypatch, stub_dns):
     _slow_dns(monkeypatch)
     monkeypatch.setattr(destination, "_DNS_MAX_INFLIGHT_PER_TENANT", 2)
@@ -536,9 +566,10 @@ def test_one_check_waits_on_dns_for_a_bounded_total(monkeypatch):
     assert elapsed < 0.6  # the budget, not 20 lookups
 
 
-def test_a_thread_that_cannot_start_frees_its_slot(monkeypatch):
+@pytest.mark.parametrize("error", [RuntimeError, MemoryError])
+def test_a_thread_that_cannot_start_frees_its_slot(monkeypatch, error):
     def cannot_start(self):
-        raise RuntimeError("can't start new thread")
+        raise error("can't start new thread")
 
     # Scoped: undoing the whole monkeypatch would also undo the DNS stub.
     with monkeypatch.context() as patch:
@@ -546,7 +577,7 @@ def test_a_thread_that_cannot_start_frees_its_slot(monkeypatch):
         assert destination._lookup("a.example", 0.05, "org") == REFUSED_DNS_FAILURE
     assert destination._dns_inflight == {}
     assert destination._dns_inflight_by_tenant == {}
-    # Once threads can start again, the same host gets a real lookup.
+    # Once threads can start again, lookups run normally.
     assert destination._lookup("db.example.com", 1.0, "org") == frozenset(
         {"93.184.216.35"}
     )
@@ -657,7 +688,9 @@ def test_invalid_mode_is_logged_once(monkeypatch, caplog):
     ],
 )
 def test_pg_url_is_parsed_the_way_libpq_parses_it(dsn):
-    assert reasons({"connection_url": dsn}, {"connection_url": K.PG_DSN}) != []
+    assert reasons({"connection_url": dsn}, {"connection_url": K.PG_DSN}) == [
+        ("connection_url", REFUSED_NON_PUBLIC)
+    ]
 
 
 def test_pg_encoded_colon_is_part_of_the_host_not_a_port():
@@ -812,8 +845,10 @@ def test_report_mode_survives_a_guard_error(monkeypatch, caplog):
 
 def test_enforce_mode_does_not_swallow_a_guard_error(monkeypatch):
     monkeypatch.setenv(MODE_ENV, "enforce")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError) as exc:
         guard_destinations(PRIVATE, {"api_base": "hostname-typo"}, subject="adapter x")
+    # The guard's own error, not a refusal (which is a ValueError too).
+    assert type(exc.value) is ValueError
 
 
 def test_unreadable_platform_config_does_not_break_the_guard(monkeypatch):
@@ -915,12 +950,19 @@ def test_oracle_directory_and_config_provider_dsns_are_refused(dsn):
     ]
 
 
-def test_without_a_tenant_only_the_overall_dns_cap_applies(monkeypatch):
+def test_callers_without_a_tenant_share_a_capped_bucket(monkeypatch):
     _slow_dns(monkeypatch)
     monkeypatch.setattr(destination, "_DNS_MAX_INFLIGHT_PER_TENANT", 1)
+    monkeypatch.setattr(destination, "_DNS_MAX_INFLIGHT_UNATTRIBUTED", 2)
     destination._lookup("a.example", 0.05, "")
     destination._lookup("b.example", 0.05, "")
     assert set(destination._dns_inflight) == {"a.example", "b.example"}
+    # The bucket is full, so a third unattributed lookup is turned away...
+    assert destination._lookup("c.example", 0.05, "") == REFUSED_DNS_TIMEOUT
+    assert "c.example" not in destination._dns_inflight
+    # ...while a tenant still gets one.
+    destination._lookup("d.example", 0.05, "org")
+    assert "d.example" in destination._dns_inflight
 
 
 # --------------------------------------------------------------------------- #
@@ -929,7 +971,7 @@ def test_without_a_tenant_only_the_overall_dns_cap_applies(monkeypatch):
 
 
 def test_internal_literals_are_refused_whatever_resolver_is_passed():
-    # A caller's resolver may know nothing of literals; it must not be asked.
+    # A test resolver may know nothing of literals; it must not be asked.
     def knows_nothing(_host):
         return set()
 
@@ -975,3 +1017,186 @@ def test_the_message_matches_what_is_wrong(monkeypatch, settings, declarations, 
     with pytest.raises(DestinationRefusedError) as exc:
         guard_destinations(settings, declarations, subject="s")
     assert expected in str(exc.value)
+
+
+# --------------------------------------------------------------------------- #
+# Text after a host that is not a port
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("settings", "declarations"),
+    [
+        # libpq reads a host list and connects to 10.0.0.5.
+        ({"host": "db.example.com:x,10.0.0.5"}, {"host": K.HOST}),
+        # pgvector splices this into its URL, where hostaddr wins.
+        ({"host": "db.example.com:5432/db?hostaddr=10.0.0.1&x="}, {"host": K.HOST}),
+        ({"host": "[2606:4700:4700::1111]:x"}, {"host": K.HOST}),
+        (
+            {"server": "tcp:db.example.com,1433;Address=10.0.0.1"},
+            {"server": K.MSSQL_SERVER},
+        ),
+        ({"dsn": "db.example.com:1521/svc?https_proxy_port=x"}, {"dsn": K.ORACLE_DSN}),
+        (
+            {"connection_url": "host=db.example.com port=5432x"},
+            {"connection_url": K.PG_DSN},
+        ),
+        # A sibling port is spliced into the connection string as it is.
+        ({"host": "db.example.com", "port": "5432?hostaddr=10.0.0.1"}, {"host": K.HOST}),
+        ({"server": "db.example.com", "port": "1433;x"}, {"server": K.MSSQL_SERVER}),
+    ],
+)
+def test_text_after_a_host_that_is_not_a_port_is_refused(settings, declarations):
+    field = next(iter(declarations))
+    assert reasons(settings, declarations) == [(field, REFUSED_UNPARSEABLE)]
+
+
+@pytest.mark.parametrize("port", [5432, "5432", " 5432 ", "", None])
+def test_a_valid_or_empty_sibling_port_is_accepted(port):
+    assert reasons({"host": "db.example.com", "port": port}, {"host": K.HOST}) == []
+
+
+def test_a_trusted_platform_host_does_not_carry_trailing_text(monkeypatch):
+    _platform_vdb(monkeypatch)
+    for host in (
+        "platform-db.internal:5432/db?hostaddr=10.0.0.1",
+        "platform-db.internal:5432x",
+    ):
+        assert reasons({"host": host}, {"host": K.HOST}) == [
+            ("host", REFUSED_UNPARSEABLE)
+        ]
+
+
+def test_a_query_port_override_is_what_platform_trust_matches(monkeypatch):
+    _platform_vdb(monkeypatch)
+    trusted = "postgresql://u@platform-db.internal:5432/db"
+    assert reasons({"c": trusted}, {"c": K.PG_DSN}) == []
+    assert reasons({"c": f"{trusted}?port=6379"}, {"c": K.PG_DSN}) == [
+        ("c", REFUSED_NON_PUBLIC)
+    ]
+
+
+def test_the_mssql_comma_port_is_what_platform_trust_matches(monkeypatch):
+    _platform_vdb(monkeypatch, port=1433)
+    server = "tcp:platform-db.internal,{}"
+    assert reasons({"s": server.format(1433)}, {"s": K.MSSQL_SERVER}) == []
+    assert reasons({"s": server.format(1434)}, {"s": K.MSSQL_SERVER}) == [
+        ("s", REFUSED_NON_PUBLIC)
+    ]
+
+
+# --------------------------------------------------------------------------- #
+# Oracle proxies in every spelling python-oracledb accepts
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        "db.example.com:1521/svc?pyo.https_proxy=10.0.0.5&pyo.https_proxy_port=80",
+        "db.example.com:1521/svc?PYO.HTTPS_PROXY=10.0.0.5",
+        # Two spellings: the driver keeps the last, and each one is checked.
+        "db.example.com:1521/svc?https_proxy=api.example.com&pyo.https_proxy=10.0.0.5",
+    ],
+)
+def test_oracle_prefixed_proxies_are_checked(dsn):
+    assert reasons({"dsn": dsn}, {"dsn": K.ORACLE_DSN}) == [("dsn", REFUSED_NON_PUBLIC)]
+
+
+def test_oracle_easy_connect_without_a_host_is_refused_even_with_a_proxy():
+    dsn = "/svc?https_proxy=api.example.com"
+    assert reasons({"dsn": dsn}, {"dsn": K.ORACLE_DSN}) == [("dsn", REFUSED_EMPTY_HOST)]
+
+
+# --------------------------------------------------------------------------- #
+# Host encodings
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("settings", "declarations"),
+    [
+        ({"host": "\udcff"}, {"host": K.HOST}),
+        ({"url": "http://\udcff/"}, {"url": K.URL}),
+        ({"server": "\udcff,1433"}, {"server": K.MSSQL_SERVER}),
+    ],
+)
+def test_a_lone_surrogate_host_is_refused_not_raised(monkeypatch, settings, declarations):
+    monkeypatch.setenv(MODE_ENV, "enforce")
+    with pytest.raises(DestinationRefusedError):
+        guard_destinations(settings, declarations, subject="s")
+
+
+@pytest.mark.parametrize(
+    ("settings", "declarations"),
+    [
+        ({"host": "faß.example.com"}, {"host": K.HOST}),
+        ({"server": "faß.example.com,1433"}, {"server": K.MSSQL_SERVER}),
+        ({"dsn": "faß.example.com:1521/svc"}, {"dsn": K.ORACLE_DSN}),
+        ({"c": "postgresql://u@faß.example.com/db"}, {"c": K.PG_DSN}),
+    ],
+)
+def test_non_ascii_hosts_are_refused_outside_urls(settings, declarations):
+    field = next(iter(declarations))
+    assert reasons(settings, declarations) == [(field, REFUSED_UNPARSEABLE)]
+
+
+def test_non_ascii_url_hosts_are_still_judged_by_address():
+    # HTTP clients encode a URL host the way the guard does.
+    assert reasons({"url": "https://faß.example.com/v1"}, {"url": K.URL}) == []
+
+
+def test_trailing_text_after_an_address_is_not_read_as_the_address():
+    # inet_aton stops at whitespace, so "8.8.8.8 x" read as 8.8.8.8.
+    assert reasons({"host": "8.8.8.8 x"}, {"host": K.HOST}) == [
+        ("host", REFUSED_UNPARSEABLE)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("host", "reason"),
+    [
+        ("fec0::1", REFUSED_NON_PUBLIC),  # deprecated site-local
+        ("::ffff:0:a00:5", REFUSED_NON_PUBLIC),  # IPv4-translated 10.0.0.5
+        ("ula.test", REFUSED_NON_PUBLIC),
+        ("mapped.test", REFUSED_NON_PUBLIC),
+        ("nat64.test", REFUSED_NON_PUBLIC),
+        ("doc6.test", REFUSED_NON_PUBLIC),
+        ("v6.example.com", None),
+    ],
+)
+def test_ipv6_answers_and_literals(host, reason):
+    expected = [] if reason is None else [("host", reason)]
+    assert reasons({"host": host}, {"host": K.HOST}) == expected
+
+
+# --------------------------------------------------------------------------- #
+# Empty settings whose driver dials a local default
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("value", [None, "", "   "])
+def test_an_empty_value_is_judged_as_the_declared_default(value):
+    declarations = {"host": EmptyMeans(K.HOST, "localhost")}
+    settings = {} if value is None else {"host": value}
+    assert reasons({**settings, "port": "6379"}, declarations) == [
+        ("host", REFUSED_INTERNAL_LITERAL)
+    ]
+
+
+def test_a_set_value_is_judged_as_itself_not_as_the_default():
+    declarations = {"base_url": EmptyMeans(K.URL, "http://localhost:11434")}
+    assert reasons({"base_url": "https://api.example.com"}, declarations) == []
+    assert reasons({"base_url": ""}, declarations) == [
+        ("base_url", REFUSED_INTERNAL_LITERAL)
+    ]
+
+
+def test_a_test_resolver_can_report_a_failed_lookup():
+    def servfail(_host):
+        return REFUSED_DNS_FAILURE
+
+    refusals = find_refusals(
+        {"url": "http://api.example.com"}, {"url": K.URL}, resolver=servfail
+    )
+    assert [r.reason for r in refusals] == [REFUSED_DNS_FAILURE]
