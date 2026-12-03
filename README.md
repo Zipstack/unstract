@@ -1,6 +1,6 @@
 <div align="center">
   <img src="docs/assets/unstract_u_logo.png" style="height: 120px">
-  <h1>Unstract</h1>
+  <h1>Unstract Document Studio</h1>
   <h2>Turn Unstructured Documents into Structured Data</h2>
   <p>
     <a href="https://docs.unstract.com">Documentation</a> |
@@ -29,15 +29,15 @@
   </p>
 </div>
 
-## What is Unstract?
+## What is Document Studio?
 
-Unstract uses LLMs to extract structured JSON from documents — PDFs, images, scans, you name it. Define what you want to extract using natural language prompts, and deploy as an API or ETL pipeline.
+Unstract Document Studio uses LLMs to extract structured JSON from documents — PDFs, images, scans, you name it. Define what you want to extract using natural language prompts, and deploy as an API or ETL pipeline.
 
 Built for teams in **finance**, **insurance**, **healthcare**, **KYC/compliance**, and much more.
 
-## Current State vs. Unstract
+## Current State vs. Document Studio
 
-| Task | Without Unstract | With Unstract |
+| Task | Without Document Studio | With Document Studio |
 |------|------------------|---------------|
 | Schema definition | Write regex, build templates per vendor | Write a prompt once, handles variations |
 | New document type | Days of development | Minutes in Prompt Studio |
@@ -45,7 +45,7 @@ Built for teams in **finance**, **insurance**, **healthcare**, **KYC/compliance*
 | Deployment | Custom infrastructure | `./run-platform.sh` or managed cloud |
 | Output | Unstructured text blobs | Clean JSON, ready for your database |
 
-> ⭐ If Unstract helps you, star this repo!
+> ⭐ If Document Studio helps you, star this repo!
 >
 > ![Star Unstract](docs/assets/github_star.gif)
 
