@@ -50,13 +50,15 @@ from unstract.sdk1.exceptions import AdapterDestinationError
 # LiteLLM keyword arguments a validated LLM or embedding config can carry a
 # destination in, whatever the tenant-facing field was called: validate() maps
 # azure_endpoint and Ollama's base_url to api_base, location to
-# vertex_location and region_name to aws_region_name, and it also accepts those
-# LiteLLM names directly. Checking validate()'s output covers every alias.
+# vertex_location, region_name to aws_region_name and json_credentials to
+# vertex_credentials, and it also accepts those LiteLLM names directly.
+# Checking validate()'s output covers every alias.
 LITELLM_DESTINATIONS: Mapping[str, DestinationKind] = {
     "api_base": DestinationKind.URL,
     "base_url": DestinationKind.URL,
     "vertex_location": DestinationKind.HOST_FRAGMENT,
     "aws_region_name": DestinationKind.HOST_FRAGMENT,
+    "vertex_credentials": DestinationKind.GCP_CREDENTIALS,
 }
 
 # LiteLLM's default endpoint, for providers whose default is this machine: an

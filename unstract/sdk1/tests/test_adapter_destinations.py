@@ -270,6 +270,10 @@ def test_embedding_adapters_force_their_provider(
         ("vertexai", {"model": "gemini-1.5-pro", "project": "p",
                       "json_credentials": "{}", "location": "us-central1",
                       "vertex_location": "x@10.0.0.5/"}),
+        # vertex_credentials wins over json_credentials.
+        ("vertexai", {"model": "gemini-1.5-pro", "project": "p",
+                      "location": "us-central1",
+                      "vertex_credentials": json.dumps({"type": "external_account"})}),
         # aws_region_name wins over region_name.
         ("bedrock", {"model": "m", "region_name": "", "aws_region_name": "x@10.0.0.5/",
                      "aws_access_key_id": "a", "aws_secret_access_key": "s"}),
