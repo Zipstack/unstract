@@ -480,7 +480,10 @@ and is deleted with the review record, not with this API's staged input.
 
 `hitl_queue_name` on its own pushes **every** completed job. With
 `hitl_rules` as well, a job is pushed only when its rules match. There is no
-percentage sampling. Rules go on the request, as below, or stand on the key
+percentage sampling. A job whose extraction lost output (`extraction_degraded:
+true`) is pushed whatever its rules say, with the reason `extraction lost output
+(<codes>)`: a lost key reads `found: false`, so rules cannot distinguish lost
+keys from genuinely absent ones. Rules go on the request, as below, or stand on the key
 (§3e):
 
 ```json
