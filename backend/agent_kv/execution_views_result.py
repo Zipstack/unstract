@@ -182,4 +182,7 @@ def result_payload(job) -> dict:
         payload["hitl_queue_class"] = job.hitl_queue_class
     if job.hitl_push_decision:
         payload["hitl_push_decision"] = job.hitl_push_decision
+    # Whether the job is in its review queue; absent until a push was tried.
+    if job.hitl_pushed is not None:
+        payload["hitl_pushed"] = job.hitl_pushed
     return payload

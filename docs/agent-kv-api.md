@@ -542,6 +542,14 @@ which fields are present** — it says which way the decision went:
 | absent | No rules governed this job — you sent none and none were configured — or the push failed, which is in the server logs. |
 | anything else | The evaluator reported something this table does not cover. Treat it as "pushed" if `hitl_queue_class` is present and as unknown otherwise, rather than as a decline — the two prefixes above are the only decline signal. |
 
+**`hitl_pushed`** says it directly: `true` once the job is in its review queue,
+`false` when the rules declined it or the push failed, and absent until a push
+was tried. `hitl_queue_name` is the queue that governed the job and is present
+either way, so do not read it as "waiting for review". A `rule_json` match names
+what met each condition, e.g.
+`matched: rule_json (headerInfo.batchId confidence 94.95 < 100 AND testResults.4.result confidence 94.3 < 100)`;
+a `jsonConfidence` sub-path of `[*].<column>` reads that column in every row.
+
 Do **not** read an absent `hitl_queue_class` as "declined". A review app older
 than this feature can push successfully and return no class, and only the
 decision text distinguishes the two. Both fields are written **after** the job
@@ -699,7 +707,7 @@ configuration tomorrow has not retroactively changed a job running today.
 
 **What this means for response stability.** Once a configuration row exists,
 a caller who sends neither field can start seeing **`hitl_queue_name`,
-`hitl_queue_class` and `hitl_push_decision`** on the status document and the
+`hitl_queue_class`, `hitl_push_decision` and `hitl_pushed`** on the status document and the
 terminal result. Nothing that was present disappears.
 
 Two things do change meaning, and both are about absence rather than presence:
@@ -797,7 +805,9 @@ curl https://api.unstract.example/api/v1/agentic-extract/5b6e9b0a-... \
 
 The status document names the stage a job is in. The log says what happened
 inside it: each engine step starting and finishing, each LLM call that is
-retried and why, work the engine had to drop, and how the job ended. Poll it
+retried and why, each key QA re-extracted and whether it then passed
+(`QA re-extracted headerInfo.batchId 3 time(s): failed`), work the engine had to
+drop, and how the job ended. The QA lines are written when the job ends. Poll it
 while a job runs, passing the last `seq` you saw as `after` to get only the new
 lines.
 
@@ -1103,7 +1113,8 @@ array entry's `rows` — gains up to four fields:
   "highlight": [[0, 38, 12, 792, {"offset": 0, "width": 612, "page_width": 612}]],
   "confidence": 0.93,
   "confidence_lines": 1,
-  "word_confidence": [{"text": "1,240.00", "confidence": 0.74}]
+  "word_confidence": [{"text": "1,240.00", "confidence": 0.74}],
+  "word_confidence_by_line": {"12": 0.74}
 }
 ```
 
@@ -1112,7 +1123,8 @@ array entry's `rows` — gains up to four fields:
 | `highlight` | One entry per line the value spans, each `[page, y, height, 792, {offset, width, page_width}]`. Page is **0-indexed**. Coordinates are scaled into a 792x612 box: a viewer places the overlay with `top = (y - height) / 792 * 100`. This is the same convention the Prompt Studio document viewer and the `table` extractor use. |
 | `confidence` | Mean OCR line confidence across the value's lines, rounded to 4 places. Lines the OCR reported no confidence for are excluded from the mean rather than counted as zero. **Read it with `confidence_lines`, not alone.** The scale is whatever your OCR reports and is not normalised — do not assume 0–1 without checking your adapter. |
 | `confidence_lines` | How many lines of `line_start`..`line_end` actually carried a confidence and so contributed to `confidence`. Present whenever `confidence` is. It is the denominator that makes `confidence` safe to read: because unmeasured lines are excluded rather than averaged in as zero, a value spanning twenty lines of which one scored 0.99 reports `confidence: 0.99` with `confidence_lines: 1`. A caller gating auto-acceptance on `confidence >= 0.95` without this will accept values that were barely measured. |
-| `word_confidence` | Only with `enable_word_confidence`. The OCR's per-word entries for those lines, as reported — not averaged, since `confidence` is already the single number. |
+| `word_confidence` | Only with `enable_word_confidence`. The OCR's entries for the value's own words that it scored low, on those lines, with `confidence` as a number. Other words the OCR flagged on the same lines are left out. A word counts as the value's when it equals one of the value's words or, past two characters, shares most of its characters with the value, so an OCR misread such as `114/251` for `114/25I` still counts. |
+| `word_confidence_by_line` | Only with `enable_word_confidence`. The lowest score among those words, per line: `{"<line>": score}`. A line where none of the value's words was flagged scores 1.0. The review screen shows the lower of this and `confidence`, so word confidence never makes a value look more certain than its line. |
 
 Each is omitted individually. A key that was not found has no line citation, so
 it gets none of them; a found key always gets `line_start`/`line_end` as before.
