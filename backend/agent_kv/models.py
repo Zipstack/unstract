@@ -213,6 +213,10 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
     #
     # Bounded because its text is built from the caller's own rule values.
     hitl_push_decision = models.CharField(max_length=512, blank=True, default="")
+    # Whether the push put this job in its review queue. NULL until a push
+    # was attempted, so a job that named no queue reads as it did before.
+    # A queue name alone does not say it: rules can decline the job.
+    hitl_pushed = models.BooleanField(null=True, default=None)
 
     # The review-record lifetime that governed this job, resolved from the
     # key's configuration at SUBMIT and stamped here. NULL means "whatever the
