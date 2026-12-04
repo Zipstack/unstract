@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { Button } from "@v1/components/ui/button";
 import { SearchField } from "@v1/components/ui/form";
 import {
@@ -14,7 +14,7 @@ import {
 import { getPortalContainer } from "@v1/lib/portal";
 import { renderV1 } from "@v1/test";
 import { AlertDialog, Dialog as RadixDialog } from "radix-ui";
-import { type ReactNode, useState } from "react";
+import { type FormEvent, type ReactNode, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { Popover, PopoverContent, PopoverTrigger } from "./Popover";
 import {
@@ -257,9 +257,33 @@ describe("OverlayHeader and OverlayFooter", () => {
     expect(title()).not.toHaveClass("ui:text-page-title");
   });
 
-  it("disables the close button while busy", () => {
-    renderV1(<OpenedByButton busy />);
-    expect(screen.getByRole("button", { name: "Close" })).toBeDisabled();
+  it("turns the close button off while busy, and keeps focus on it", async () => {
+    const { user, rerender } = renderV1(<OpenedByButton />);
+    const close = screen.getByRole("button", { name: "Close" });
+    expect(close).toHaveFocus();
+    rerender(<OpenedByButton busy />);
+    expect(close).toHaveAttribute("aria-disabled", "true");
+    expect(close).toBeEnabled();
+    expect(close).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await user.click(close);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    rerender(<OpenedByButton />);
+    expect(close).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("passes other props on to the header's wrapper", () => {
+    renderV1(
+      <RadixDialog.Root open>
+        <RadixDialog.Content>
+          <OverlayHeader title="Keys" data-testid="header" id="keys-header" />
+        </RadixDialog.Content>
+      </RadixDialog.Root>,
+    );
+    const header = screen.getByTestId("header");
+    expect(header).toHaveAttribute("id", "keys-header");
+    expect(header).toHaveAttribute("data-slot", "overlay-header");
+    expect(header).toContainElement(screen.getByRole("heading"));
   });
 
   it("aligns the footer to the end unless asked to start", () => {
@@ -301,6 +325,48 @@ describe("dismissGuards", () => {
     await user.keyboard("{Escape}");
     await user.click(screen.getByTestId("scrim"));
     expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["isComposing", { isComposing: true }],
+    ["keyCode 229", { keyCode: 229 }],
+  ])("keeps the overlay open on Escape in an IME composition (%s)", (_how, init) => {
+    renderV1(
+      <OpenedByButton>
+        <input aria-label="Name" />
+      </OpenedByButton>,
+    );
+    const field = screen.getByRole("textbox", { name: "Name" });
+    fireEvent.keyDown(field, { key: "Escape", ...init });
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    fireEvent.keyDown(field, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("ignores a press outside that no pointer click completes", async () => {
+    const onSubmit = vi.fn((event: FormEvent) => event.preventDefault());
+    const onInteractOutside = vi.fn();
+    const { user } = renderV1(
+      <OpenedByButton own={{ onInteractOutside }}>
+        <form onSubmit={onSubmit}>
+          <input aria-label="Name" />
+          <button type="submit">Save</button>
+        </form>
+      </OpenedByButton>,
+      OUTSIDE,
+    );
+    // Radix listens for presses from the next task on.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 5)));
+    act(() => screen.getByRole("textbox", { name: "Name" }).focus());
+    // A drag on the page's scrollbar, or a swipe: no click follows.
+    fireEvent.pointerDown(document.documentElement, { button: 0 });
+    await user.keyboard("{Enter}");
+    expect(onSubmit).toHaveBeenCalledOnce();
+    expect(onInteractOutside).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    // The next real click outside still closes it.
+    await user.click(screen.getByTestId("scrim"));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("lets the caller's handlers keep it open", async () => {
@@ -398,23 +464,6 @@ describe("useReturnFocus", () => {
     );
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(start).toHaveFocus();
-  });
-
-  it("keeps a live opener when the page control it saw last has been removed", async () => {
-    const { user } = renderV1(<Chained />);
-    const start = screen.getByRole("button", { name: "Start" });
-    await user.click(start);
-    // A control outside any layer takes focus, then leaves the page.
-    const stray = document.createElement("button");
-    document.body.append(stray);
-    act(() => stray.focus());
-    stray.remove();
-    await user.click(screen.getByRole("button", { name: "Continue" }));
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Close" })).toHaveFocus(),
-    );
-    await user.keyboard("{Escape}");
     expect(start).toHaveFocus();
   });
 

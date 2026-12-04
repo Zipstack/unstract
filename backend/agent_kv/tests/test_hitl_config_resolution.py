@@ -20,8 +20,8 @@ if not apps.ready:
 from agent_kv import hitl_config  # noqa: E402
 
 _ORG_RULES = {"conditions": [{"metric": "found", "op": "eq", "value": False}]}
-_KEY_RULES = {"percentage": 10}
-_REQ_RULES = {"percentage": 100}
+_KEY_RULES = {"rule_json": {"id": "key"}}
+_REQ_RULES = {"rule_json": {"id": "request"}}
 
 
 class _Key:
@@ -124,8 +124,8 @@ class TestRuleSetsAreNeverBlended:
     def test_a_narrower_rule_set_replaces_the_wider_one_whole(self, rows):
         """Half of one rule set and half of another is nobody's configuration.
 
-        The org rule says "review anything not found"; the key says "sample
-        10%". The key's row wins entirely -- a merged `{conditions, percentage}`
+        The org rule says "review anything not found"; the key carries its own
+        tree. The key's row wins entirely -- a merged `{conditions, rule_json}`
         would be a third rule nobody wrote, and under `match: any` it would
         push strictly more than either.
         """

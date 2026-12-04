@@ -130,7 +130,7 @@ export function Toaster({
   }, [commit, container]);
 
   // z-1600 keeps toasts above every overlay: drawers and dialogs (z-50) and the popper wrappers v0 pins at 1500.
-  // has-[li] keeps clicks on an older toast from reaching an overlay under it.
+  // has-[li] keeps clicks on an older toast from reaching an overlay under it; its buttons still take them.
   const viewport = (
     <RadixToast.Viewport
       ref={viewportRef}
@@ -209,7 +209,7 @@ function ToastItem({ entry, onClose }: ToastItemProps): JSX.Element {
           <RadixToast.Action
             altText={entry.action.label}
             onClick={() => entry.action?.onSelect()}
-            className="ui:mt-1 ui:cursor-pointer ui:self-start ui:rounded-sm ui:border-0 ui:bg-transparent ui:p-0 ui:text-body-small ui:font-medium ui:text-primary ui:hover:underline ui:focus-visible:focus-ring"
+            className="ui:pointer-events-auto ui:mt-1 ui:cursor-pointer ui:self-start ui:rounded-sm ui:border-0 ui:bg-transparent ui:p-0 ui:text-body-small ui:font-medium ui:text-primary ui:hover:underline ui:focus-visible:focus-ring"
           >
             {entry.action.label}
           </RadixToast.Action>
@@ -217,7 +217,7 @@ function ToastItem({ entry, onClose }: ToastItemProps): JSX.Element {
       </div>
       <RadixToast.Close
         aria-label="Dismiss notification"
-        className="ui:inline-flex ui:size-6 ui:shrink-0 ui:cursor-pointer ui:items-center ui:justify-center ui:rounded-sm ui:border-0 ui:bg-transparent ui:p-0 ui:text-muted-foreground ui:hover:bg-accent ui:hover:text-foreground ui:focus-visible:focus-ring"
+        className="ui:pointer-events-auto ui:inline-flex ui:size-6 ui:shrink-0 ui:cursor-pointer ui:items-center ui:justify-center ui:rounded-sm ui:border-0 ui:bg-transparent ui:p-0 ui:text-muted-foreground ui:hover:bg-accent ui:hover:text-foreground ui:focus-visible:focus-ring"
       >
         <X aria-hidden className="ui:size-3.5" />
       </RadixToast.Close>

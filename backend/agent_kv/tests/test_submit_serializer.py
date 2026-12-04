@@ -1253,15 +1253,14 @@ def test_conditions_on_a_table_submit_are_refused(settings):
 @pytest.mark.parametrize(
     "rules",
     [
-        {"percentage": 10},
         {"rule_json": {"properties": {"field": "filterByValue.total"}}},
         # `conditions` alone is the refused shape; alongside a selector that
         # does work on `table`, under the default `match: "any"`, the request
         # selects jobs as written and is not refused.
         {"conditions": [{"metric": "qa_status", "op": "eq", "value": "failed"}],
-         "percentage": 10},
+         "rule_json": {"properties": {"field": "filterByValue.total"}}},
     ],
-    ids=["percentage", "rule_json", "conditions-with-a-working-selector"],
+    ids=["rule_json", "conditions-with-a-working-selector"],
 )
 def test_forms_that_stay_allowed_on_table(settings, rules):
     """Only `conditions` as the SOLE selector are kv-only."""
@@ -1278,18 +1277,11 @@ def test_forms_that_stay_allowed_on_table(settings, rules):
         # there, because both have to pass and a condition never can.
         {
             "match": "all",
-            "percentage": 10,
-            "conditions": [{"metric": "qa_status", "op": "eq", "value": "failed"}],
-        },
-        # `percentage: 0` is not a rescuer: it selects nothing either, so the
-        # document still pushes nothing forever. An `is not None` test here
-        # instead of a truthy one survived the suite without this case.
-        {
-            "percentage": 0,
+            "rule_json": {"properties": {"field": "filterByValue.total"}},
             "conditions": [{"metric": "qa_status", "op": "eq", "value": "failed"}],
         },
     ],
-    ids=["match-all", "percentage-zero"],
+    ids=["match-all"],
 )
 def test_conditions_are_still_refused_when_nothing_else_can_select(settings, rules):
     settings.AGENT_KV_HITL_ENABLED = True
@@ -1363,7 +1355,7 @@ def test_rules_are_refused_when_the_evaluator_is_absent(settings):
     settings.AGENT_KV_HITL_ENABLED = True
     with mock.patch("agent_kv.hitl.rules_gate_available", return_value=False):
         s = SubmitSerializer(
-            data=_data(hitl_rules={"percentage": 10}, hitl_queue_name="invoices")
+            data=_data(hitl_rules={"rule_json": {"id": "r"}}, hitl_queue_name="invoices")
         )
         assert not s.is_valid()
         assert "not available" in str(s.errors["hitl_rules"])
@@ -1372,14 +1364,13 @@ def test_rules_are_refused_when_the_evaluator_is_absent(settings):
 @pytest.mark.parametrize(
     "raw,expected",
     [
-        ('{"percentage": 1e400}', "Infinity or NaN"),
-        ('{"percentage": -1e400}', "Infinity or NaN"),
+        ('{"rule_json": {"v": -1e400}}', "Infinity or NaN"),
         ('{"rule_json": {"v": 1e400}}', "Infinity or NaN"),
         ('{"conditions": [{"key": "\\ud800", "metric": "found", "op": "eq", "value": true}]}',
          "unpaired surrogates"),
         ('{"rule_json": {"v": "\\ud800"}}', "unpaired surrogates"),
     ],
-    ids=["inf", "-inf", "inf-in-rule-json", "surrogate-in-key", "surrogate-in-rule-json"],
+    ids=["-inf-in-rule-json", "inf-in-rule-json", "surrogate-in-key", "surrogate-in-rule-json"],
 )
 def test_values_postgres_cannot_store_are_a_400_not_a_500(settings, raw, expected):
     """`json.loads` accepts all of these; the `jsonb` column stores none.

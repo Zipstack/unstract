@@ -235,16 +235,15 @@ def _never_selects_on_table(rules: dict) -> bool:
 
     `conditions` address the per-key audit entries, which only `kv` returns,
     so on a `table` job every condition finds nothing. Under `match: "all"`
-    that sinks the whole document. Under the default `match: "any"` another
-    selector can still carry it -- a positive `percentage`, or a `rule_json`
-    tree -- and then the request works exactly as written, so it is not
-    refused. `percentage: 0` is not a rescuer: it selects nothing either.
+    that sinks the whole document. Under the default `match: "any"` a
+    `rule_json` tree can still carry it, and then the request works exactly as
+    written, so it is not refused.
     """
     if not rules.get("conditions"):
         return False
     if rules.get("match") == "all":
         return True
-    return not (rules.get("percentage") or rules.get("rule_json"))
+    return not rules.get("rule_json")
 
 
 class DepthGuardedJSONField(serializers.JSONField):

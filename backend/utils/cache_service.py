@@ -7,13 +7,31 @@ from django.conf import settings
 from django.core.cache import cache
 from django_redis import get_redis_connection
 from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import RedisError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from unstract.core.cache.redis_client import create_redis_client
 
 redis_cache = get_redis_connection("default")
 
+# HINCRBY that never creates the hash: 1 if incremented, 0 if the key is absent.
+_HINCRBY_IF_EXISTS = """
+if redis.call('EXISTS', KEYS[1]) == 1 then
+    redis.call('HINCRBY', KEYS[1], ARGV[1], ARGV[2])
+    return 1
+end
+return 0
+"""
+
 logger = logging.getLogger(__name__)
+
+# What an unreachable or misbehaving Redis raises through CacheService: redis-py's
+# own errors, from both paths. The raw connection (hset, hgetall) raises them
+# directly, and django-redis's omit_exception re-raises the cause of its
+# ConnectionInterrupted wrapper on the Django-cache path (has_key, delete), so
+# the wrapper only shows up as the inner exception in a traceback. Not bare
+# Exception: a TypeError or a bug in a caller must still surface.
+CACHE_UNAVAILABLE_ERRORS = (RedisError,)
 
 
 class CacheService:
@@ -224,6 +242,19 @@ class CacheService:
     def hincrby(key: str, field: str, increment: int) -> None:
         """Increment a value in a Redis hash."""
         redis_cache.hincrby(key, field, increment)
+
+    @staticmethod
+    def hincrby_if_exists(key: str, field: str, increment: int) -> bool:
+        """Increment a value in a Redis hash only if the hash already exists.
+
+        A plain HINCRBY on an expired or deleted key recreates it holding that
+        field alone, with no TTL. The check and the increment run in one Lua
+        script, so the key cannot expire between them.
+
+        Returns:
+            bool: True if the hash existed and was incremented.
+        """
+        return redis_cache.eval(_HINCRBY_IF_EXISTS, 1, key, field, increment) == 1
 
     @staticmethod
     def exists(key: str) -> bool:

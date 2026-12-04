@@ -462,6 +462,30 @@ class TestRulesDecideWhetherThePushHappens:
 
         plugin.enqueue_api_record.assert_called_once()
 
+    def test_the_review_header_gets_the_reason(self):
+        plugin = _gated(_plugin(), selected=True, reason="matched: a.found eq False")
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            hitl.push_completed_job(_job(hitl_rules=_RULES), {})
+
+        kw = plugin.enqueue_api_record.call_args.kwargs
+        assert kw["hitl_reason"] == "matched: a.found eq False"
+
+    def test_a_job_with_no_rules_says_so_in_the_header(self):
+        plugin = _plugin()
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            hitl.push_completed_job(_job(), {})
+
+        kw = plugin.enqueue_api_record.call_args.kwargs
+        assert kw["hitl_reason"] == hitl.NO_RULES_REASON
+
+    def test_an_older_review_app_gets_no_reason(self):
+        older = mock.MagicMock()
+        older.enqueue_api_record = _without_ttl_seconds()
+        with mock.patch.object(hitl, "_review_plugin", return_value=older):
+            assert hitl.push_completed_job(_job(), {}) is True
+
+        assert "hitl_reason" not in older.enqueue_api_record.call_args.kwargs
+
     def test_rules_that_decline_the_job_enqueue_NOTHING(self):
         """The whole point: a job the rules passed over reaches no reviewer."""
         plugin = _gated(_plugin(), selected=False, reason="no match: *.found eq False")
@@ -877,7 +901,7 @@ class TestEmptyReasonFallbacks:
         _gated(plugin, selected=True, reason="")
         with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
             assert (
-                hitl.push_completed_job(_job(hitl_rules={"percentage": 100}), {}) is True
+                hitl.push_completed_job(_job(hitl_rules={"rule_json": {"id": "r"}}), {}) is True
             )
 
         written = _rows.objects.filter.return_value.update.call_args.kwargs
@@ -888,7 +912,7 @@ class TestEmptyReasonFallbacks:
         _gated(plugin, selected=False, reason="")
         with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
             assert (
-                hitl.push_completed_job(_job(hitl_rules={"percentage": 0}), {}) is False
+                hitl.push_completed_job(_job(hitl_rules={"rule_json": {"id": "r"}}), {}) is False
             )
 
         written = _rows.objects.filter.return_value.update.call_args.kwargs
@@ -926,7 +950,7 @@ class TestSuppressionCeilings:
         ):
             for n in range(10):
                 plugin.should_push_record.side_effect = RuntimeError(f"fault {n}")
-                hitl.push_completed_job(_job(hitl_rules={"percentage": 100}), {})
+                hitl.push_completed_job(_job(hitl_rules={"rule_json": {"id": "r"}}), {})
 
         assert len(hitl._EVAL_FAILED_LOGGED) == 3
         assert len([r for r in caplog.records if r.levelno == logging.ERROR]) == 3

@@ -9,11 +9,10 @@ mock can't literally execute against a database:
 
 * "non-expired jobs untouched" -- proven by asserting the exact
   ``expires_at__lt`` filter kwarg the candidate query is built with.
-* "blank-ref rows excluded / a second run over the same set is a no-op" --
-  proven by asserting the exact ``Q(input_ref__gt="") | Q(result_ref__gt="")``
-  filter the candidate query is built with: a row TTLCleanupView just
-  blanked no longer satisfies that predicate, so it drops out of the next
-  call's candidate set.
+* "cleaned rows excluded / a second run over the same set is a no-op" --
+  proven by asserting the exact candidate ``Q`` (a non-blank ref, or not yet
+  ``files_purged``): a row TTLCleanupView just cleaned is blank and purged,
+  so it drops out of the next call's candidate set.
 
 These tests exercise the two-phase sweep and TTL-cleanup logic through the
 (now-thin) ``SweepView``/``TTLCleanupView`` -- the logic itself lives in
@@ -428,7 +427,9 @@ def test_ttl_cleanup_queries_expired_jobs_with_a_nonblank_ref(m_objects, m_delet
         m_objects.filter.return_value.filter.return_value.filter.call_args
     )
     assert q_kwargs == {}
-    assert q_arg == (Q(input_ref__gt="") | Q(result_ref__gt=""))
+    assert q_arg == (
+        Q(input_ref__gt="") | Q(result_ref__gt="") | Q(files_purged=False)
+    )
     # Two lanes off that one narrowed set: retries first, then new expirations.
     assert lanes.filter_kwargs == [
         {"cleanup_failed_at__isnull": False},

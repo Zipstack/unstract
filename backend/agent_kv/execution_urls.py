@@ -25,6 +25,7 @@ from django.urls import path
 
 from agent_kv.execution_views import (
     JobCancelView,
+    JobLogsView,
     JobResultView,
     JobStatusView,
     SubmitView,
@@ -57,4 +58,5 @@ urlpatterns = [
     path("<uuid:job_id>", JobStatusView.as_view(), name="agent_kv_status"),
     path("<uuid:job_id>/result", JobResultView.as_view(), name="agent_kv_result"),
     path("<uuid:job_id>/cancel", JobCancelView.as_view(), name="agent_kv_cancel"),
+    path("<uuid:job_id>/logs", JobLogsView.as_view(), name="agent_kv_logs"),
 ]

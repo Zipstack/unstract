@@ -124,10 +124,10 @@ A schema node is one of three shapes, decided structurally:
   | Attribute | Required | Meaning |
   |---|---|---|
   | `description` | **yes** | Prompted to the extractor; also fed to the breadcrumb-prefixed `effective_description`. |
-  | `format` | no (default `string`) | `string` \| `number` \| `currency` \| `date` \| `enum:v1,v2,…` \| `regex:<pattern>` \| any other free-text hint. `number`/`currency` parse via a strip-then-`float()` check; `date` accepts a fixed set of common formats; `enum` matches case-insensitively; `regex` is `re.fullmatch`. |
+  | `format` | no (default `string`) | `string` \| `number` \| `currency` \| `date` \| `enum:v1,v2,…` \| `regex:<pattern>` \| any other free-text hint. `number`/`currency` parse via a strip-then-`float()` check; `date` accepts a fixed set of common formats; `enum` matches case-insensitively, and an `enum:true,false` key comes back in `record` and `normalized_record` as a JSON boolean (`true`/`false`; a blank value stays `""`); `regex` is `re.fullmatch`. |
   | `required` | no (default `false`) | Completeness is checked separately from format. |
   | `aliases` | no (default `[]`) | Alternate names/labels to help the extractor recognize the field. |
-  | `multivalued` | no (default `false`) | Value is a comma-separated string; each element is format-checked independently. |
+  | `multivalued` | no (default `false`) | Value is a comma-separated string, also when the model answers with a list (`["Moisture", "Ash"]` comes back as `"Moisture, Ash"`); each element is format-checked independently. |
 
   A node mixing object values and scalar attributes is a **compile-time error**
   ("mixes object children and scalar attributes"), as is a leaf with unknown attribute
@@ -451,13 +451,20 @@ keyed on the queue rather than on this job's id —
 `GET /mr/api/{org}/approved/result/{class}/?hitl_queue_name=<name>`. **Both
 coordinates are echoed to you**: pass the `hitl_queue_class` from your result
 payload as `{class}`, and the `hitl_queue_name` as the query parameter.
+**`hitl_queue_name` is required here**: every review queue of an
+organization's jobs shares one `hitl_queue_class`, so a pull without it would
+take, and remove, approved records from all of them, and is refused with a 400.
 `hitl_queue_class` appears only once the push has landed, which is also exactly
-when there is something to read.
+when there is something to read. Each record you read back names its own
+`hitl_queue_name`, and its `execution_id` is this job's id (`file_execution_id`
+is empty: a job is not a workflow file execution).
 
 The review record carries the document itself, for the reviewer's preview,
 and for the `kv` extractor the extracted values only: `normalized_record`,
 with each key's `highlight` attached so a reviewer can click a value to find it
-on the page. Highlights appear only for jobs submitted with
+on the page, and its confidence, shown on hover and coloured when below 100%.
+The review header shows `hitl_push_decision`, the reason the job was sent.
+Highlights and confidence appear only for jobs submitted with
 `enable_highlight=true`. The approved results you read back have the same
 `normalized_record` shape, carrying the reviewer's edits.
 
@@ -474,13 +481,17 @@ and is deleted with the review record, not with this API's staged input.
 
 ### 3d. `hitl_rules` — review only the jobs worth reviewing
 
-`hitl_queue_name` on its own pushes **every** completed job. `hitl_rules`
-decides which ones — on the request, as below, or standing on the key (§3e):
+`hitl_queue_name` on its own pushes **every** completed job. With
+`hitl_rules` as well, a job is pushed only when its rules match. There is no
+percentage sampling. A job whose extraction lost output (`extraction_degraded:
+true`) is pushed whatever its rules say, with the reason `extraction lost output
+(<codes>)`: a lost key reads `found: false`, so rules cannot distinguish lost
+keys from genuinely absent ones. Rules go on the request, as below, or stand on the key
+(§3e):
 
 ```json
 {
   "match": "any",
-  "percentage": 10,
   "conditions": [
     {"key": "invoice_total", "metric": "qa_status", "op": "eq", "value": "failed"},
     {"key": "*", "metric": "found", "op": "eq", "value": false}
@@ -490,13 +501,12 @@ decides which ones — on the request, as below, or standing on the key (§3e):
 
 | Field | Notes |
 |---|---|
-| `conditions` | A list over the per-key audit entries the `kv` extractor returns. Each is `{key, metric, op, value}`. `key` defaults to `"*"`, meaning **any key in the result** — the common case, and the one piece of vocabulary that is not the rule engine's. **Not supported on `table`** — it returns no per-key entries, so `conditions` on a `table`-only submit is a 400 naming the field, not a silent ignore. `percentage` and `rule_json` stay allowed there. |
+| `conditions` | A list over the per-key audit entries the `kv` extractor returns. Each is `{key, metric, op, value}`. `key` defaults to `"*"`, meaning **any key in the result** — the common case, and the one piece of vocabulary that is not the rule engine's. **Not supported on `table`** — it returns no per-key entries, so `conditions` on a `table`-only submit is a 400 naming the field, not a silent ignore. `rule_json` stays allowed there. |
 | `metric` | `qa_status`, `challenge_status` (strings, `eq`/`ne`), `found` (boolean, `eq`/`ne`), `confidence` (number on a 0–100 scale, `lt`/`lte`/`gt`/`gte`/`eq`/`ne`). |
-| `percentage` | A whole number `0`–`100` (`10.0` is a 400). A **per-job** decision, not a batch allocation: a hash of the job id, so it is deterministic for a given job and converges on the share over many jobs. Over five jobs it says nothing. `0` and `100` are exact. |
-| `rule_json` | A raw query-builder tree, handed to the platform's own rule engine verbatim — the whole HITL rules grammar: `filterByValue.<key>` and `jsonField.<key>` against the extracted values, `jsonConfidence.<key>` against the per-key scores, nested groups and negation. Use it for anything the simple form cannot say. For a per-key confidence threshold use `jsonConfidence.<key>`, or a `conditions` entry on the `confidence` metric; the engine's `confidence.<key>` field does **not** apply the operator you write, so a "less than" rule there means its own inverse. |
-| `match` | `any` (default) or `all`, across whichever of the three you sent. |
+| `rule_json` | A raw query-builder tree, handed to the platform's own rule engine verbatim — the whole HITL rules grammar: `filterByValue.<key>` and `jsonField.<key>` against the extracted values, `jsonConfidence.<key>` against the per-key scores, nested groups and negation. Use it for anything the simple form cannot say. `jsonField.<key>` and `jsonConfidence.<key>` take a two-part value, `[path, value]` (saved by the review settings screen as `[[path, value]]`, which is also accepted): `jsonField.address` with `["city", "Pune"]` and `equal` compares `address.city`; `jsonConfidence.total` with `["", 80]` and `json_path_confidence_less` selects a key scoring below 80. The path is optional: on a key holding an object it names a sub-key (`jsonConfidence.statement_period` with `["from", 80]`), and empty it compares every sub-key. `confidence.<key>` compares the key's score with the operator you write. Both accept the `conditions` operator names (`lt`, `gte`, …) too. |
+| `match` | `any` (default) or `all`, across the `conditions` and `rule_json` you sent. Under `all`, two or more conditions on the same array's `[*]` column are answered **row by row**: they match only when one row satisfies all of them. |
 
-At least one of `conditions`, `percentage` or `rule_json` is required — a rules
+At least one of `conditions` or `rule_json` is required. `percentage` is a 400. A rules
 object that says nothing is a 400 rather than a guess, because it could equally
 mean "review everything" or "review nothing". **Every key, metric, operator and
 value in `conditions` is validated on the submit request**, so a typo there is
@@ -677,9 +687,9 @@ caller who cannot see it.
 
 **Rules are refused where the deployment cannot evaluate them.** A deployment
 can have human review without the rules evaluator, and the push then ignores
-the rules and sends every completed job -- so a configured `percentage` of 1
-would push 100% of them. Both these endpoints and the submit request refuse
-`hitl_rules` there, rather than accept a sampling rule that will not sample.
+the rules and sends every completed job. Both these endpoints and the submit
+request refuse `hitl_rules` there, rather than accept rules that will not
+apply.
 A queue name alone is still accepted: it predates the rules and means "push
 every completed job" by design.
 
@@ -780,6 +790,47 @@ sample ("Verbose, agent-centric, stage-level").
 
 ```bash
 curl https://api.unstract.example/api/v1/agentic-extract/5b6e9b0a-... \
+  -H "Authorization: Bearer 5c9e2c9e-1234-4a5b-9c6d-abcdef012345"
+```
+
+### 4a. Execution log — `GET /api/v1/agentic-extract/{job_id}/logs`
+
+The status document names the stage a job is in. The log says what happened
+inside it: each engine step starting and finishing, each LLM call that is
+retried and why, work the engine had to drop, and how the job ended. Poll it
+while a job runs, passing the last `seq` you saw as `after` to get only the new
+lines.
+
+| Query parameter | Default | Meaning |
+|---|---|---|
+| `after` | `0` | Return lines with `seq` above this. |
+| `level` | all | Minimum level: `INFO`, `WARN` or `ERROR`. |
+| `limit` | `200` | At most this many lines, 1–1000. |
+
+```json
+{
+  "job_id": "5b6e9b0a-...",
+  "status": "running",
+  "logs": [
+    {"seq": 41, "time": "2026-12-04T05:12:03.481Z", "level": "INFO", "stage": "extraction", "message": "key_extractor started"},
+    {"seq": 42, "time": "2026-12-04T05:12:31.020Z", "level": "WARN", "stage": "extraction", "message": "LLM call on the advanced adapter failed (status 429); retrying in 2s (attempt 2 of 8)"}
+  ],
+  "next_after": 42
+}
+```
+
+- A line carries step names, reason codes, counts and timings, **never document
+  content**.
+- Only the `kv` extractor writes a log today; a `table` job's log is empty.
+- A job keeps at most 5,000 lines; past that, later lines are dropped.
+- The log lives as long as the result: past `expires_at`, or after a `DELETE`, it is
+  deleted with the job's files and this endpoint returns 404. An unknown job id, or
+  another organization's, is also a 404.
+- `400` for an `after` or `limit` that is not a whole number in range, or an
+  unknown `level`.
+
+```bash
+curl "https://api.unstract.example/api/v1/agentic-extract/5b6e9b0a-.../logs?after=40&level=WARN" \
   -H "Authorization: Bearer 5c9e2c9e-1234-4a5b-9c6d-abcdef012345"
 ```
 
@@ -1010,6 +1061,9 @@ completed, failed and cancelled — so a client branches on one key. They descri
 the job; each extractor keeps its own `success` inside its own block.
 `usage_summary.total` is the billing figure; `by_extractor` exists so a
 multi-extractor job can be attributed. With one extractor they are the same numbers.
+In `cost_summary.agents`, keys that QA or the challenger re-extract are counted
+under `kv_qa_reextract`, `kv_challenger_reextract` and
+`kv_array_challenger_reextract`, not under `kv_extractor`.
 Note the **failed** and **cancelled** payloads above are NOT extractor-keyed: a
 failure belongs to the job, not to one extractor.
 
@@ -1127,6 +1181,7 @@ rather than always present.
 
 | Marker | Type | Present when | What it means for the field it qualifies |
 | --- | --- | --- | --- |
+| `extraction_dropped_detail` | `object[]` | alongside `extraction_dropped` | One entry per drop: `code` (an `extraction_dropped` value), `stage` (which call lost it), and `page` or `array_path` when known. An array whose response could not be read even after one retry comes back with zero rows and `qa_status: failed`, `challenge_status: failed`, so a `qa_status` rule on it routes the job to review. |
 | `qa_unchecked` | `true` | the `kv_qa` stage did not run — absent from the graph, skipped by the ceiling, or it raised | `qa_passed` is **absent** — read its absence as "not checked", per the rule stated above this table. No format check, no grounding check and no re-extraction ran. |
 | `challenge_unchecked` | `true` | at least one key's **final** value was never challenged | `challenge_passed: true` means "nothing was found wrong about the values that WERE judged", which is not the same as a clean challenge of the record you are reading. |
 | `budget_exhausted` | `true` | the per-job token ceiling bit anywhere | Some work the job was asked to do did not happen. |
@@ -1397,9 +1452,9 @@ curl -X POST https://api.unstract.example/api/v1/agentic-extract/5b6e9b0a-.../ca
 ## 7. Delete — `DELETE /api/v1/agentic-extract/{job_id}`
 
 Deletes the result and any residual staged input immediately, blanks the refs whose
-objects are confirmed gone, and marks the job `files_purged` (`204`, no body). The job
-row itself is retained (audit trail); a later `result` fetch 404s, and status still
-works.
+objects are confirmed gone, marks the job `files_purged` and deletes its execution
+log (`204`, no body). The job row itself is retained (audit trail); a later `result`
+or `logs` fetch 404s, and status still works.
 
 A few details that matter if you are changing this endpoint:
 
@@ -1559,6 +1614,10 @@ production.
   ([§6](#6-cancel--post-apiv1agentic-extractjob_idcancel)) leaves the input alone. A cancelled
   job's staged input is therefore cleaned up the ordinary way: by the TTL sweep once
   `expires_at` passes, or by an explicit `DELETE /api/v1/agentic-extract/{job_id}`.
+- **The execution log goes with the files.** `AgentKVJob.mark_files_purged`, which
+  both TTL cleanup and `DELETE` call, deletes the job's log lines under the same row
+  lock that sets `files_purged`, and the internal log endpoint takes that lock too, so
+  no line can land on a purged job.
 - **Result retention**: `AGENT_KV_RESULT_TTL_DAYS` (default **7** days, D10's
   engineering default) — results are re-readable until then, then swept by the
   internal `ttl-cleanup` endpoint ([§6](#11-deploy-checklist)), which blanks

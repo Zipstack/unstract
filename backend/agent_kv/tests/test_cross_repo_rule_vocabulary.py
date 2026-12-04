@@ -34,7 +34,17 @@ from agent_kv.hitl import DECISION_PREFIXES  # noqa: E402
 from agent_kv.hitl_rules import METRICS, MATCH_MODES, _STATUSES  # noqa: E402
 
 #: What `agentic_extract_rules._evaluate_condition` reads off a `keys[]` entry.
-_CLOUD_METRICS = {"confidence", "qa_status", "challenge_status", "found"}
+_CLOUD_METRICS = {
+    "confidence",
+    "qa_status",
+    "challenge_status",
+    "found",
+    # DERIVED on the cloud side rather than read off the entry: it answers
+    # whether `confidence` is present, so the engine computes it instead of
+    # subscripting a field of that name. A metric accepted here and not
+    # derived there is the silent 202 this lock exists to catch.
+    "has_confidence",
+}
 
 #: What `agentic_extract_rules._COMPARISONS` maps.
 _CLOUD_OPERATORS = {"lt", "lte", "gt", "gte", "eq", "ne"}

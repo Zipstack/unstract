@@ -1,5 +1,11 @@
 import { act, fireEvent, screen, within } from "@testing-library/react";
 import { Button, IconButton } from "@v1/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@v1/components/ui/menu";
 import { ACTION_ICONS } from "@v1/lib/icons";
 import { renderV1 } from "@v1/test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -36,6 +42,39 @@ describe("Tooltip", () => {
     expect(copyButton()).toHaveFocus();
     expect(screen.getByRole("tooltip")).toHaveTextContent("Copy endpoint");
     expect(copyButton()).toHaveAccessibleDescription("Copy endpoint");
+  });
+
+  it("does not show on focus the keyboard did not bring", () => {
+    const onFocus = vi.fn();
+    renderV1(
+      <Tooltip content="Copy endpoint" onFocus={onFocus}>
+        <IconButton aria-label="Copy" icon={ACTION_ICONS.copy} />
+      </Tooltip>,
+    );
+    // happy-dom matches :focus-visible on any focus; a browser does not after a mouse click.
+    const copy = copyButton();
+    const matches = vi.spyOn(copy, "matches").mockReturnValue(false);
+    act(() => copy.focus());
+    expect(matches).toHaveBeenCalledWith(":focus-visible");
+    expect(onFocus).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("leaves the wrapped control's own focus handling alone", () => {
+    renderV1(
+      <DropdownMenu defaultOpen>
+        <DropdownMenuTrigger>Actions</DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <Tooltip content="Change the name">
+            <DropdownMenuItem>Rename</DropdownMenuItem>
+          </Tooltip>
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    );
+    const item = screen.getByRole("menuitem", { name: "Rename" });
+    vi.spyOn(item, "matches").mockReturnValue(false);
+    act(() => item.focus());
+    expect(item).toHaveAttribute("data-highlighted");
   });
 
   it("shows on hover only after the delay", () => {

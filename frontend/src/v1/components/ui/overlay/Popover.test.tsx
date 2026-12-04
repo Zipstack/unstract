@@ -1,8 +1,9 @@
-import { act, screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { Button, IconButton } from "@v1/components/ui/button";
 import { SearchField } from "@v1/components/ui/form";
 import { STATUS_ICONS } from "@v1/lib/icons";
 import { renderV1 } from "@v1/test";
+import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { Popover, PopoverContent, PopoverTrigger } from "./Popover";
 
@@ -149,12 +150,78 @@ describe("Popover", () => {
     expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 
-  it("takes no asChild or forceMount on its content", () => {
+  it("leaves focus in a field the user moved to while it was busy", async () => {
+    const onCloseAutoFocus = vi.fn();
+    function Applies() {
+      const [open, setOpen] = useState(true);
+      return (
+        <>
+          <Popover open={open} onOpenChange={setOpen}>
+            <PopoverTrigger asChild>
+              <Button>Columns</Button>
+            </PopoverTrigger>
+            <PopoverContent title="Columns" busy {...{ onCloseAutoFocus }}>
+              <Button>Apply</Button>
+            </PopoverContent>
+          </Popover>
+          <input aria-label="Name" />
+          <input aria-label="Saved" onFocus={() => setOpen(false)} />
+        </>
+      );
+    }
+    const { user } = renderV1(<Applies />);
+    await user.click(screen.getByRole("textbox", { name: "Name" }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    const saved = screen.getByRole("textbox", { name: "Saved" });
+    await user.click(saved);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(saved).toHaveFocus();
+    expect(onCloseAutoFocus).toHaveBeenCalledOnce();
+  });
+
+  it("keeps its name when the caller passes an undefined one", () => {
+    renderV1(
+      <Popover defaultOpen>
+        <PopoverContent title="Columns" aria-labelledby={undefined}>
+          x
+        </PopoverContent>
+      </Popover>,
+    );
+    expect(screen.getByRole("dialog", { name: "Columns" })).toBeInTheDocument();
+  });
+
+  it.each<[string, (field: HTMLElement) => void]>([
+    ["focus", (field) => field.focus()],
+    ["a right press", (field) => fireEvent.pointerDown(field, { button: 2 })],
+  ])("closes on %s outside after it was opened by keyboard", async (_how, leave) => {
+    const { user } = renderV1(
+      <>
+        <Popover>
+          <PopoverTrigger asChild>
+            <Button>Columns</Button>
+          </PopoverTrigger>
+          <PopoverContent title="Columns">x</PopoverContent>
+        </Popover>
+        <input aria-label="Name" />
+      </>,
+    );
+    await user.tab();
+    await user.keyboard("{Enter}");
+    await act(() => new Promise((resolve) => setTimeout(resolve, 5)));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    act(() => leave(screen.getByRole("textbox", { name: "Name" })));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("takes no id, asChild or forceMount on its content", () => {
+    // @ts-expect-error the trigger controls the generated id
+    const named = <PopoverContent title="x" id="y" />;
     // @ts-expect-error the content always renders its heading and children
     const slotted = <PopoverContent title="x" asChild />;
     // @ts-expect-error the content renders through its own portal
     const forced = <PopoverContent title="x" forceMount />;
-    expect([slotted, forced]).toHaveLength(2);
+    expect([named, slotted, forced]).toHaveLength(3);
   });
 
   it("requires a name", () => {

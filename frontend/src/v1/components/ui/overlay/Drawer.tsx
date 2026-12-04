@@ -6,6 +6,8 @@ import {
   type JSX,
   type ReactElement,
   type ReactNode,
+  type RefObject,
+  useRef,
   useState,
 } from "react";
 import {
@@ -13,6 +15,7 @@ import {
   OVERLAY_SCRIM,
   OverlayFooter,
   OverlayHeader,
+  withoutUnset,
 } from "./parts";
 import { useReturnFocus } from "./returnFocus";
 
@@ -21,28 +24,35 @@ import { useReturnFocus } from "./returnFocus";
 const SIZE = { md: "ui:w-120", lg: "ui:w-160" } as const;
 
 const DRAWER_BODY =
-  "ui:flex ui:min-h-0 ui:flex-1 ui:flex-col ui:overflow-y-auto ui:px-6 ui:py-5";
+  "ui:flex ui:min-h-0 ui:flex-1 ui:flex-col ui:overflow-y-auto ui:px-6 ui:py-5 ui:focus-visible:focus-ring";
 
 const DRAWER_SURFACE =
   "ui:fixed ui:inset-y-0 ui:right-0 ui:z-50 ui:flex ui:max-w-full ui:flex-col ui:border-l ui:border-border ui:bg-card ui:text-card-foreground ui:shadow-xl ui:outline-none";
 
-type PanelProps = Readonly<{
-  title: string;
-  description?: ReactNode;
-  /** A logo or icon before the title (C05). */
-  leading?: ReactNode;
-  /** A status chip after the title. */
-  badge?: ReactNode;
-  /** `md` 480 (default) or `lg` 640 wide, never wider than the screen. */
-  size?: keyof typeof SIZE;
-  /** Buttons for the bar at the bottom, primary first. */
-  actions?: ReactNode;
-  /** While true, Escape, a click outside and the close button do nothing. */
-  busy?: boolean;
-  /** The sections, a skeleton while loading, or an InlineAlert on error. */
-  children: ReactNode;
-  className?: string;
-}>;
+type ContentProps = ComponentProps<typeof RadixDialog.Content>;
+
+type PanelProps = Omit<
+  ContentProps,
+  "title" | "children" | "asChild" | "forceMount" | "onCloseAutoFocus"
+> &
+  Readonly<{
+    title: string;
+    /** The title names the drawer. */
+    "aria-label"?: never;
+    description?: ReactNode;
+    /** A logo or icon before the title (C05). */
+    leading?: ReactNode;
+    /** A status chip after the title. */
+    badge?: ReactNode;
+    /** `md` 480 (default) or `lg` 640 wide, never wider than the screen. */
+    size?: keyof typeof SIZE;
+    /** Buttons for the bar at the bottom, primary first. */
+    actions?: ReactNode;
+    /** While true, Escape, a click outside and the close button do nothing. */
+    busy?: boolean;
+    /** The sections, a skeleton while loading, or an InlineAlert on error. */
+    children: ReactNode;
+  }>;
 
 export type DrawerProps = PanelProps &
   Readonly<{
@@ -53,7 +63,7 @@ export type DrawerProps = PanelProps &
     trigger?: ReactElement;
   }>;
 
-/** A right-hand drawer with a header, scrolling sections and an action bar. */
+/** A right-hand drawer with a header, scrolling sections and an action bar; other props reach its panel. */
 export function Drawer({
   open,
   defaultOpen,
@@ -61,27 +71,72 @@ export function Drawer({
   trigger,
   ...panel
 }: DrawerProps): JSX.Element {
-  const [shown, setShown] = useState(defaultOpen === true);
-  // Radix returns focus to an uncontrolled drawer's own trigger.
-  const onCloseAutoFocus = useReturnFocus(open ?? (!trigger && shown));
-  const handleOpenChange = (next: boolean) => {
-    setShown(next);
-    onOpenChange?.(next);
-  };
+  const drawer = useDrawerState({ open, defaultOpen, onOpenChange });
+  // Radix drops the trigger's aria-controls while the panel is not on the page.
+  const panelId = drawer.isOpen ? panel.id : undefined;
   return (
     <RadixDialog.Root
       open={open}
       defaultOpen={defaultOpen}
-      onOpenChange={handleOpenChange}
+      onOpenChange={drawer.onOpenChange}
     >
       {trigger ? (
-        <RadixDialog.Trigger asChild>{trigger}</RadixDialog.Trigger>
+        <DrawerTrigger
+          panelId={panelId}
+          trigger={trigger}
+          triggerRef={drawer.triggerRef}
+        />
       ) : null}
       <RadixDialog.Portal container={getPortalContainer()}>
         <div data-slot="drawer-scrim" className={OVERLAY_SCRIM} />
-        <DrawerPanel {...panel} onCloseAutoFocus={onCloseAutoFocus} />
+        <DrawerPanel {...panel} onCloseAutoFocus={drawer.onCloseAutoFocus} />
       </RadixDialog.Portal>
     </RadixDialog.Root>
+  );
+}
+
+/** Its open state; focus returns to the trigger when that opened it, else to where focus was. */
+function useDrawerState({
+  open,
+  defaultOpen,
+  onOpenChange,
+}: Pick<DrawerProps, "open" | "defaultOpen" | "onOpenChange">) {
+  const [shown, setShown] = useState(defaultOpen === true);
+  const isOpen = open ?? shown;
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const opener = useRef<HTMLElement>(null);
+  const onCloseAutoFocus = useReturnFocus(isOpen, opener);
+  const handleOpenChange = (next: boolean) => {
+    // Only the trigger asks to open.
+    if (next) {
+      opener.current = triggerRef.current;
+    }
+    setShown(next);
+    onOpenChange?.(next);
+  };
+  return {
+    isOpen,
+    triggerRef,
+    onCloseAutoFocus,
+    onOpenChange: handleOpenChange,
+  };
+}
+
+function DrawerTrigger({
+  panelId,
+  trigger,
+  triggerRef,
+}: Readonly<{
+  panelId?: string;
+  trigger: ReactElement;
+  triggerRef: RefObject<HTMLButtonElement | null>;
+}>) {
+  // Radix names its own generated id, which a caller's id replaces on the panel.
+  const controls = panelId ? { "aria-controls": panelId } : {};
+  return (
+    <RadixDialog.Trigger asChild ref={triggerRef} {...controls}>
+      {trigger}
+    </RadixDialog.Trigger>
   );
 }
 
@@ -95,32 +150,48 @@ function DrawerPanel({
   busy,
   children,
   className,
-  onCloseAutoFocus,
-}: PanelProps & Readonly<{ onCloseAutoFocus: (event: Event) => void }>) {
+  ...props
+}: PanelProps & Pick<ContentProps, "onCloseAutoFocus">) {
   return (
     <RadixDialog.Content
       data-slot="drawer"
-      {...(description ? {} : { "aria-describedby": undefined })}
-      {...dismissGuards(busy)}
-      onCloseAutoFocus={onCloseAutoFocus}
+      {...withoutUnset(props)}
+      {...dismissGuards(busy, props)}
       className={cn(DRAWER_SURFACE, SIZE[size], className)}
     >
       <OverlayHeader {...{ title, description, leading, badge, busy }} />
-      <div data-slot="drawer-body" className={DRAWER_BODY}>
-        {children}
-      </div>
+      <DrawerBody label={title}>{children}</DrawerBody>
       {actions ? <OverlayFooter align="start">{actions}</OverlayFooter> : null}
     </RadixDialog.Content>
   );
 }
 
+function DrawerBody({
+  label,
+  children,
+}: Readonly<{ label: string; children: ReactNode }>) {
+  return (
+    <section
+      aria-label={label}
+      data-slot="drawer-body"
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrollable region must be focusable (WCAG 2.1.1)
+      tabIndex={0} // NOSONAR: a scrollable region must be focusable (WCAG 2.1.1)
+      className={DRAWER_BODY}
+    >
+      {children}
+    </section>
+  );
+}
+
+type SectionHeadingProps = Readonly<{
+  /** Shown small and upper-case above the content. */
+  title: string;
+  /** A short note at the right of the title, e.g. "11 workflows". */
+  meta?: ReactNode;
+}>;
+
 export type DrawerSectionProps = Omit<ComponentProps<"section">, "title"> &
-  Readonly<{
-    /** Shown small and upper-case above the content. */
-    title?: string;
-    /** A short note at the right of the title, e.g. "11 workflows". */
-    meta?: ReactNode;
-  }>;
+  (SectionHeadingProps | Readonly<{ title?: undefined; meta?: never }>);
 
 /** One part of a drawer's body; a rule separates sections. */
 export function DrawerSection({
@@ -145,10 +216,7 @@ export function DrawerSection({
   );
 }
 
-function SectionHeading({
-  title,
-  meta,
-}: Readonly<{ title: string; meta?: ReactNode }>) {
+function SectionHeading({ title, meta }: SectionHeadingProps) {
   return (
     <div className="ui:flex ui:items-baseline ui:justify-between ui:gap-3">
       <h3 className="ui:m-0 ui:text-overline ui:tracking-wide ui:text-muted-foreground ui:uppercase">

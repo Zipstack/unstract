@@ -80,6 +80,15 @@ METRICS: dict[str, tuple[frozenset[str], object, object, str]] = {
         f"one of {sorted(_STATUSES)}",
     ),
     "found": (_DISCRETE_OPS, bool, lambda _v: True, "true or false"),
+    # Whether the entry carries a confidence AT ALL, which no numeric
+    # comparison can ask: every `confidence` comparison skips an unscored key,
+    # `lt 100` included, so an unscored key was unroutable.
+    #
+    # A separate metric rather than letting a missing score satisfy `lt`,
+    # because treating absent as low would change what every existing
+    # `confidence` rule means. Pair it with `found` under `match: "all"` to
+    # ask only about keys that were actually extracted.
+    "has_confidence": (_DISCRETE_OPS, bool, lambda _v: True, "true or false"),
 }
 
 MATCH_MODES = frozenset({"any", "all"})
@@ -100,7 +109,7 @@ def validate_rules(value):
     if not isinstance(value, dict):
         raise RuleError("hitl_rules must be an object")
 
-    allowed = {"match", "conditions", "percentage", "rule_json"}
+    allowed = {"match", "conditions", "rule_json"}
     unknown = set(value) - allowed
     if unknown:
         raise RuleError(f"unknown hitl_rules fields: {sorted(unknown)}")
@@ -113,14 +122,6 @@ def validate_rules(value):
     # 400 naming the field.
     if not isinstance(match, str) or match not in MATCH_MODES:
         raise RuleError(f"hitl_rules.match must be one of {sorted(MATCH_MODES)}")
-
-    percentage = value.get("percentage")
-    if percentage is not None:
-        # `bool` is an `int` in Python, and `True` would otherwise read as 1%.
-        if isinstance(percentage, bool) or not isinstance(percentage, int):
-            raise RuleError("hitl_rules.percentage must be a whole number")
-        if not 0 <= percentage <= 100:
-            raise RuleError("hitl_rules.percentage must be between 0 and 100")
 
     conditions = value.get("conditions")
     if conditions is not None:
@@ -140,10 +141,9 @@ def validate_rules(value):
     # A rule object that says nothing is refused rather than guessed at: it
     # could equally mean "review everything" or "review nothing", and the
     # caller gets to say which by omitting the field or naming a condition.
-    if not conditions and percentage is None and not rule_json:
+    if not conditions and not rule_json:
         raise RuleError(
-            "hitl_rules must carry a non-empty conditions, percentage or "
-            "rule_json; "
+            "hitl_rules must carry a non-empty conditions or rule_json; "
             "omit hitl_rules entirely to push every completed job"
         )
     return value

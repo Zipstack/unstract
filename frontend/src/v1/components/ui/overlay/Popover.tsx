@@ -2,13 +2,14 @@ import { cn } from "@v1/lib/cn";
 import { getPortalContainer } from "@v1/lib/portal";
 import { Popover as RadixPopover } from "radix-ui";
 import { type ComponentProps, type JSX, type ReactNode, useId } from "react";
-import { dismissGuards } from "./parts";
+import { dismissGuards, withoutUnset } from "./parts";
+import { keepPlacedFocus } from "./returnFocus";
 
 // Click-opened panel that may hold controls (C13); focus moves in but is not trapped.
 
 /** The surface every popover and hover card shares. */
 export const POPOVER_SURFACE =
-  "ui:z-50 ui:w-72 ui:max-w-(--radix-popper-available-width) ui:rounded-lg ui:border ui:border-border ui:bg-popover ui:p-4 ui:text-popover-foreground ui:shadow-lg ui:outline-none";
+  "ui:z-50 ui:w-72 ui:max-w-(--radix-popper-available-width) ui:rounded-lg ui:border ui:border-border ui:bg-popover ui:p-4 ui:text-popover-foreground ui:break-words ui:shadow-lg ui:outline-none";
 
 const POPOVER_CONTENT = cn(
   POPOVER_SURFACE,
@@ -35,7 +36,7 @@ type PopoverName =
 
 export type PopoverContentProps = Omit<
   ComponentProps<typeof RadixPopover.Content>,
-  "title" | "aria-label" | "asChild" | "forceMount"
+  "title" | "aria-label" | "id" | "asChild" | "forceMount"
 > &
   PopoverName &
   Readonly<{
@@ -50,8 +51,8 @@ export function PopoverContent({
   title,
   description,
   busy,
-  onEscapeKeyDown,
-  onInteractOutside,
+  sideOffset = 4,
+  collisionPadding = 8,
   className,
   children,
   ...props
@@ -63,10 +64,11 @@ export function PopoverContent({
         data-slot="popover"
         aria-labelledby={title ? `${id}-title` : undefined}
         aria-describedby={description ? `${id}-description` : undefined}
-        sideOffset={4}
-        collisionPadding={8}
-        {...props}
-        {...dismissGuards(busy, { onEscapeKeyDown, onInteractOutside })}
+        sideOffset={sideOffset}
+        collisionPadding={collisionPadding}
+        {...withoutUnset(props)}
+        {...dismissGuards(busy, props)}
+        onCloseAutoFocus={keepPlacedFocus(props.onCloseAutoFocus)}
         className={cn(POPOVER_CONTENT, className)}
       >
         <PopoverHeading id={id} title={title} description={description} />
