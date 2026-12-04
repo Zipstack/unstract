@@ -269,7 +269,8 @@ def _record(job, **fields) -> None:
     would lose the customer's webhook permanently rather than merely losing a
     read-back coordinate.
     """
-    fields = {k: v for k, v in fields.items() if v}
+    # `hitl_pushed=False` is an outcome; only an empty value means "nothing".
+    fields = {k: v for k, v in fields.items() if v not in ("", None)}
     if not fields:
         return
     try:
@@ -366,6 +367,7 @@ def push_completed_job(job, result: dict | None) -> bool:
             job.id,
             queue,
         )
+        _record(job, hitl_pushed=False)
         return False
 
     plugin = _review_plugin()
@@ -379,6 +381,7 @@ def push_completed_job(job, result: dict | None) -> bool:
                 "the flag is on and the app is absent. Logged once per process.",
                 queue,
             )
+        _record(job, hitl_pushed=False)
         return False
 
     selected, decision = _rules_decision(plugin, job, result)
@@ -397,7 +400,7 @@ def push_completed_job(job, result: dict | None) -> bool:
         # reason in that case. An empty one would be dropped by `_record`'s
         # falsy filter and read as "no rules were sent", which is why the
         # guarantee is made there rather than patched here.
-        _record(job, hitl_push_decision=decision)
+        _record(job, hitl_push_decision=decision, hitl_pushed=False)
         return False
 
     try:
@@ -444,6 +447,7 @@ def push_completed_job(job, result: dict | None) -> bool:
             job.id,
             queue,
         )
+        _record(job, hitl_pushed=False)
         return False
 
     # One UPDATE for both: the queue class is the coordinate a caller reads the
@@ -483,6 +487,7 @@ def push_completed_job(job, result: dict | None) -> bool:
         # exactly that. The empty-reason fallback belongs where "rules were
         # carried" is known, which is `_rules_decision`.
         hitl_push_decision=decision,
+        hitl_pushed=True,
     )
 
     logger.info(
