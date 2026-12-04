@@ -17,7 +17,7 @@ from unittest.mock import patch
 from django.conf import settings
 from django.contrib.sessions.models import Session
 from django.core.cache import cache, caches
-from django.db import connection, transaction
+from django.db import DatabaseError, connection, transaction
 from django.db.models.signals import post_save
 from django.http import HttpRequest, HttpResponseRedirect
 from django.test import SimpleTestCase, TransactionTestCase, override_settings
@@ -509,6 +509,41 @@ class SessionEndpointsTest(APITestCase):
 
         self.user.refresh_from_db()
         self.assertEqual(self.user.session_generation, 5)
+        self.assertEqual(loaded_earlier.session_generation, 0)
+
+    def test_update_fields_listing_the_columns_keeps_a_concurrent_revoke(
+        self,
+    ) -> None:
+        loaded_earlier = User.objects.get(pk=self.user.pk)
+        revoked_at = timezone.now()
+        User.objects.filter(pk=self.user.pk).update(
+            session_generation=5, sessions_revoked_at=revoked_at
+        )
+
+        loaded_earlier.first_name = "Alice"
+        loaded_earlier.save(
+            update_fields=["first_name", "session_generation", "sessions_revoked_at"]
+        )
+
+        self.user.refresh_from_db()
+        self.assertEqual(
+            (
+                self.user.first_name,
+                self.user.session_generation,
+                self.user.sessions_revoked_at,
+            ),
+            ("Alice", 5, revoked_at),
+        )
+        self.assertEqual(loaded_earlier.session_generation, 0)
+
+    def test_full_save_of_a_deleted_user_raises_database_error(self) -> None:
+        loaded_earlier = User.objects.get(pk=self.user.pk)
+        User.objects.filter(pk=self.user.pk).delete()
+
+        with self.assertRaises(DatabaseError), transaction.atomic():
+            loaded_earlier.save()
+
+        self.assertFalse(User.objects.filter(pk=self.user.pk).exists())
         self.assertEqual(loaded_earlier.session_generation, 0)
 
     def test_revoke_all_completes_when_clearing_logs_fails(self) -> None:

@@ -216,30 +216,38 @@ class User(AbstractUser):
         using: str | None = None,
         update_fields: Any = None,
     ) -> None:
-        # Sign out everywhere sets these with a bare UPDATE. A full save of a
-        # User loaded before it would write the old values back: an old
-        # generation revives the revoked sessions it could not delete (those with
-        # no record), and an old revoked-at lets a stale identity provider
-        # session sign straight back in. So a full save writes each column to
-        # itself instead: a no-op in the database, and otherwise Django's own
-        # full save (update_fields stays None for receivers and deferred fields).
+        # Sign out everywhere sets these with a bare UPDATE. A save of a User
+        # loaded before it would write the old values back: an old generation
+        # revives the revoked sessions it could not delete (those with no
+        # record), and an old revoked-at lets a stale identity provider session
+        # sign straight back in. So any save that would write one of them writes
+        # it to itself instead: a no-op in the database, and otherwise Django's
+        # own save (update_fields stays None for receivers and deferred fields).
+        # bulk_update() bypasses this and must never list them. While
+        # super().save() runs the instance holds the F()s, so signal receivers
+        # must not read these fields.
+        if update_fields is not None:
+            update_fields = frozenset(update_fields)
         protected = (
             []
-            if update_fields is not None
-            or force_insert
-            or self._state.adding
-            or self.pk is None
+            if force_insert or self._state.adding or self.pk is None
             else [
                 name
                 for name in _REVOCATION_FIELDS
                 if name not in self.get_deferred_fields()
+                and (update_fields is None or name in update_fields)
             ]
         )
         loaded = {name: getattr(self, name) for name in protected}
         for name in protected:
             setattr(self, name, models.F(name))
         try:
-            super().save(force_insert, force_update, using, update_fields)
+            # A row deleted since it was loaded must raise DatabaseError: without
+            # force_update, Django falls back to an INSERT, which cannot insert
+            # the F()s.
+            super().save(
+                force_insert, force_update or bool(protected), using, update_fields
+            )
         finally:
             for name, value in loaded.items():
                 setattr(self, name, value)
