@@ -565,6 +565,7 @@ def _execute_structure_tool_impl(params: dict) -> dict:
     agentic_results: dict[str, Any] = {}
     agentic_raw_data: dict[str, Any] = {}
     agentic_highlight_data: dict[str, Any] = {}
+    agentic_page_image_paths: dict[int, str] = {}
     agentic_metrics: dict[str, Any] = {}
     for at_output in agentic_table_outputs:
         at_settings = at_output.get("agentic_table_settings") or {}
@@ -626,6 +627,9 @@ def _execute_structure_tool_impl(params: dict) -> dict:
         hl_data = at_output_data.get("_highlight_data")
         if hl_data is not None:
             agentic_highlight_data[at_output[_SK.NAME]] = hl_data
+        pip_data = at_output_data.get("page_image_paths")
+        if pip_data:
+            agentic_page_image_paths.update(pip_data)
         # The executor runs its own X2Text, so its metrics carry an extraction
         # duration the legacy pipeline's timer never sees. Same result shape the
         # non-agentic table plugin uses (LegacyExecutor._run_table_extraction).
@@ -684,6 +688,10 @@ def _execute_structure_tool_impl(params: dict) -> dict:
             structured_output.setdefault("metadata", {}).setdefault(
                 "highlight_data", {}
             ).update(agentic_highlight_data)
+        if agentic_page_image_paths:
+            structured_output.setdefault("output", {})[
+                "page_image_paths"
+            ] = agentic_page_image_paths
         _merge_agentic_metrics(structured_output, agentic_metrics)
     else:
         # All-agentic case: skip the legacy pipeline entirely. The metrics
@@ -692,6 +700,8 @@ def _execute_structure_tool_impl(params: dict) -> dict:
         agentic_output: dict[str, Any] = dict(agentic_results)
         if agentic_raw_data:
             agentic_output["_raw_data"] = agentic_raw_data
+        if agentic_page_image_paths:
+            agentic_output["page_image_paths"] = agentic_page_image_paths
         metadata_dict: dict[str, Any] = {"agentic_only": True}
         if agentic_highlight_data:
             metadata_dict["highlight_data"] = agentic_highlight_data
