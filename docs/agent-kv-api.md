@@ -124,10 +124,10 @@ A schema node is one of three shapes, decided structurally:
   | Attribute | Required | Meaning |
   |---|---|---|
   | `description` | **yes** | Prompted to the extractor; also fed to the breadcrumb-prefixed `effective_description`. |
-  | `format` | no (default `string`) | `string` \| `number` \| `currency` \| `date` \| `enum:v1,v2,…` \| `regex:<pattern>` \| any other free-text hint. `number`/`currency` parse via a strip-then-`float()` check; `date` accepts a fixed set of common formats; `enum` matches case-insensitively; `regex` is `re.fullmatch`. |
+  | `format` | no (default `string`) | `string` \| `number` \| `currency` \| `date` \| `enum:v1,v2,…` \| `regex:<pattern>` \| any other free-text hint. `number`/`currency` parse via a strip-then-`float()` check; `date` accepts a fixed set of common formats; `enum` matches case-insensitively, and an `enum:true,false` key comes back in `record` and `normalized_record` as a JSON boolean (`true`/`false`; a blank value stays `""`); `regex` is `re.fullmatch`. |
   | `required` | no (default `false`) | Completeness is checked separately from format. |
   | `aliases` | no (default `[]`) | Alternate names/labels to help the extractor recognize the field. |
-  | `multivalued` | no (default `false`) | Value is a comma-separated string; each element is format-checked independently. |
+  | `multivalued` | no (default `false`) | Value is a comma-separated string, also when the model answers with a list (`["Moisture", "Ash"]` comes back as `"Moisture, Ash"`); each element is format-checked independently. |
 
   A node mixing object values and scalar attributes is a **compile-time error**
   ("mixes object children and scalar attributes"), as is a leaf with unknown attribute
@@ -451,6 +451,9 @@ keyed on the queue rather than on this job's id —
 `GET /mr/api/{org}/approved/result/{class}/?hitl_queue_name=<name>`. **Both
 coordinates are echoed to you**: pass the `hitl_queue_class` from your result
 payload as `{class}`, and the `hitl_queue_name` as the query parameter.
+**`hitl_queue_name` is required here**: every review queue of an
+organization's jobs shares one `hitl_queue_class`, so a pull without it would
+take, and remove, approved records from all of them, and is refused with a 400.
 `hitl_queue_class` appears only once the push has landed, which is also exactly
 when there is something to read. Each record you read back names its own
 `hitl_queue_name`, and its `execution_id` is this job's id (`file_execution_id`
