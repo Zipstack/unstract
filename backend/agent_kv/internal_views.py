@@ -237,7 +237,8 @@ class JobLogReportView(APIView):
             try:
                 kept = job_log.append(job, body.get("lines"))
             except job_log.LogLineError as exc:
-                return Response({"detail": str(exc)}, status=400)
+                logger.warning("agent-kv log report for job %s refused: %s", job_id, exc)
+                return Response({"detail": "invalid log lines"}, status=400)
         return Response({"ok": True, "kept": kept})
 
 

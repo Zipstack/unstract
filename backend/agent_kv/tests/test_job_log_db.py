@@ -116,7 +116,7 @@ class TestTheReportEndpoint(_Rows):
         resp = self._report([_line(), _line(level="DEBUG")])
 
         assert resp.status_code == 400
-        assert "lines[1].level" in resp.data["detail"]
+        assert resp.data == {"detail": "invalid log lines"}
         assert not AgentKVJobLog.objects.filter(job=self.job).exists()
 
     def test_another_orgs_job_is_a_noop(self):
@@ -138,6 +138,35 @@ class TestTheReportEndpoint(_Rows):
 
 
 class TestThePurge(_Rows):
+    def test_ttl_cleanup_purges_an_expired_job_with_no_files_left(self):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from agent_kv.maintenance import run_ttl_cleanup
+
+        AgentKVJob.objects.filter(id=self.job.id).update(
+            status=JobStatus.FAILED,
+            input_ref="",
+            result_ref="",
+            expires_at=timezone.now() - timedelta(days=1),
+        )
+        job_log.append(self.job, [_line()])
+
+        with (
+            mock.patch("agent_kv.maintenance.sweep_document_cache") as sweep,
+            mock.patch(
+                "agent_kv.maintenance.delete_job_files",
+                return_value=["input_ref", "result_ref"],
+            ),
+        ):
+            sweep.return_value = (0, 0)
+            run_ttl_cleanup()
+
+        assert not AgentKVJobLog.objects.filter(job=self.job).exists()
+        self.job.refresh_from_db()
+        assert self.job.files_purged is True
+
     def test_purging_the_files_deletes_the_log(self):
         job_log.append(self.job, [_line(), _line()])
 

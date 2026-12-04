@@ -13,7 +13,6 @@ from django.utils.dateparse import parse_datetime
 
 from agent_kv.models import AgentKVJob, AgentKVJobLog, JobLogLevel
 
-#: Lines accepted in one report.
 MAX_LINES_PER_REPORT = 200
 #: Lines kept per job. Past this a report is accepted and dropped, so a noisy
 #: run cannot grow its log without bound.
@@ -34,7 +33,10 @@ class LogLineError(ValueError):
 def _parse_time(raw) -> datetime:
     if raw in (None, ""):
         return timezone.now()
-    parsed = parse_datetime(raw) if isinstance(raw, str) else None
+    try:
+        parsed = parse_datetime(raw) if isinstance(raw, str) else None
+    except ValueError:
+        parsed = None
     if parsed is None:
         raise LogLineError("time must be an ISO 8601 timestamp")
     if timezone.is_naive(parsed):
@@ -47,7 +49,7 @@ def _clean_line(job_id, index: int, line) -> AgentKVJobLog:
     if not isinstance(line, dict):
         raise LogLineError(f"{where} must be an object")
     level = line.get("level")
-    if level not in _LEVELS:
+    if not isinstance(level, str) or level not in _LEVELS:
         raise LogLineError(f"{where}.level must be one of {sorted(_LEVELS)}")
     message = line.get("message")
     if not isinstance(message, str) or not message:

@@ -48,10 +48,12 @@ class TestLineValidation:
         [
             ("text", "lines[0] must be an object"),
             (_line(level="DEBUG"), "lines[0].level must be one of"),
+            (_line(level=[]), "lines[0].level must be one of"),
             (_line(message=""), "lines[0].message must be a non-empty string"),
             (_line(message=3), "lines[0].message must be a non-empty string"),
             (_line(stage=7), "lines[0].stage must be a string"),
             (_line(time="yesterday"), "lines[0].time must be an ISO 8601"),
+            (_line(time="2026-02-30T10:00:00"), "lines[0].time must be an ISO 8601"),
         ],
     )
     def test_a_bad_line_is_refused_by_index(self, line, error):
