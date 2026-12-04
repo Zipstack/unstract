@@ -6,8 +6,7 @@ import { describe, expect, it, vi } from "vitest";
  * Manage Users is mounted by two products: Unstract under `/:orgName/users`
  * and LLMWhisperer under `/llm-whisperer/:orgName/users`. Every hop between
  * the list, invite and edit pages has to stay inside the product it started
- * in. These pages used to build absolute `/${orgName}/users/...` URLs, which
- * threw an LLMWhisperer admin back into the Unstract app.
+ * in.
  *
  * Unlike Users.test.jsx this runs the real router, so the assertions are on
  * the URL the navigation resolves to, not on the arguments it was given.

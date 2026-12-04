@@ -10,9 +10,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
  * `pointer-events: none` on <body> for as long as it is open, so the click
  * that would have followed never lands and the handler never runs. Edit
  * therefore navigated to /users/edit carrying `state: undefined`, and
- * InviteEditUser bounced a stateless edit straight to the dashboard (it now
- * returns to the users list): the Edit action looked like it did nothing but
- * throw you off the page. Delete's
+ * InviteEditUser bounced a stateless edit straight to the dashboard: the Edit
+ * action looked like it did nothing but throw you off the page. Delete's
  * confirmation named no user at all.
  *
  * jsdom does no hit-testing, so it would dispatch that swallowed click
