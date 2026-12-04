@@ -452,12 +452,16 @@ keyed on the queue rather than on this job's id —
 coordinates are echoed to you**: pass the `hitl_queue_class` from your result
 payload as `{class}`, and the `hitl_queue_name` as the query parameter.
 `hitl_queue_class` appears only once the push has landed, which is also exactly
-when there is something to read.
+when there is something to read. Each record you read back names its own
+`hitl_queue_name`, and its `execution_id` is this job's id (`file_execution_id`
+is empty: a job is not a workflow file execution).
 
 The review record carries the document itself, for the reviewer's preview,
 and for the `kv` extractor the extracted values only: `normalized_record`,
 with each key's `highlight` attached so a reviewer can click a value to find it
-on the page. Highlights appear only for jobs submitted with
+on the page, and its confidence, shown on hover and coloured when below 100%.
+The review header shows `hitl_push_decision`, the reason the job was sent.
+Highlights and confidence appear only for jobs submitted with
 `enable_highlight=true`. The approved results you read back have the same
 `normalized_record` shape, carrying the reviewer's edits.
 
@@ -493,8 +497,8 @@ percentage sampling. Rules go on the request, as below, or stand on the key
 |---|---|
 | `conditions` | A list over the per-key audit entries the `kv` extractor returns. Each is `{key, metric, op, value}`. `key` defaults to `"*"`, meaning **any key in the result** — the common case, and the one piece of vocabulary that is not the rule engine's. **Not supported on `table`** — it returns no per-key entries, so `conditions` on a `table`-only submit is a 400 naming the field, not a silent ignore. `rule_json` stays allowed there. |
 | `metric` | `qa_status`, `challenge_status` (strings, `eq`/`ne`), `found` (boolean, `eq`/`ne`), `confidence` (number on a 0–100 scale, `lt`/`lte`/`gt`/`gte`/`eq`/`ne`). |
-| `rule_json` | A raw query-builder tree, handed to the platform's own rule engine verbatim — the whole HITL rules grammar: `filterByValue.<key>` and `jsonField.<key>` against the extracted values, `jsonConfidence.<key>` against the per-key scores, nested groups and negation. Use it for anything the simple form cannot say. `jsonField.<key>` and `jsonConfidence.<key>` take a two-part value, `[path, value]` (saved by the review settings screen as `[[path, value]]`, which is also accepted): `jsonField.address` with `["city", "Pune"]` and `equal` compares `address.city`; `jsonConfidence.total` with `["", 80]` and `json_path_confidence_less` selects a key scoring below 80 (the path is not used). For a per-key confidence threshold use `jsonConfidence.<key>`, or a `conditions` entry on the `confidence` metric; the engine's `confidence.<key>` field does **not** apply the operator you write, so a "less than" rule there means its own inverse. |
-| `match` | `any` (default) or `all`, across the `conditions` and `rule_json` you sent. |
+| `rule_json` | A raw query-builder tree, handed to the platform's own rule engine verbatim — the whole HITL rules grammar: `filterByValue.<key>` and `jsonField.<key>` against the extracted values, `jsonConfidence.<key>` against the per-key scores, nested groups and negation. Use it for anything the simple form cannot say. `jsonField.<key>` and `jsonConfidence.<key>` take a two-part value, `[path, value]` (saved by the review settings screen as `[[path, value]]`, which is also accepted): `jsonField.address` with `["city", "Pune"]` and `equal` compares `address.city`; `jsonConfidence.total` with `["", 80]` and `json_path_confidence_less` selects a key scoring below 80. The path is optional: on a key holding an object it names a sub-key (`jsonConfidence.statement_period` with `["from", 80]`), and empty it compares every sub-key. `confidence.<key>` compares the key's score with the operator you write. Both accept the `conditions` operator names (`lt`, `gte`, …) too. |
+| `match` | `any` (default) or `all`, across the `conditions` and `rule_json` you sent. Under `all`, two or more conditions on the same array's `[*]` column are answered **row by row**: they match only when one row satisfies all of them. |
 
 At least one of `conditions` or `rule_json` is required. `percentage` is a 400. A rules
 object that says nothing is a 400 rather than a guess, because it could equally
@@ -1010,6 +1014,9 @@ completed, failed and cancelled — so a client branches on one key. They descri
 the job; each extractor keeps its own `success` inside its own block.
 `usage_summary.total` is the billing figure; `by_extractor` exists so a
 multi-extractor job can be attributed. With one extractor they are the same numbers.
+In `cost_summary.agents`, keys that QA or the challenger re-extract are counted
+under `kv_qa_reextract`, `kv_challenger_reextract` and
+`kv_array_challenger_reextract`, not under `kv_extractor`.
 Note the **failed** and **cancelled** payloads above are NOT extractor-keyed: a
 failure belongs to the job, not to one extractor.
 
@@ -1127,6 +1134,7 @@ rather than always present.
 
 | Marker | Type | Present when | What it means for the field it qualifies |
 | --- | --- | --- | --- |
+| `extraction_dropped_detail` | `object[]` | alongside `extraction_dropped` | One entry per drop: `code` (an `extraction_dropped` value), `stage` (which call lost it), and `page` or `array_path` when known. An array whose response could not be read even after one retry comes back with zero rows and `qa_status: failed`, `challenge_status: failed`, so a `qa_status` rule on it routes the job to review. |
 | `qa_unchecked` | `true` | the `kv_qa` stage did not run — absent from the graph, skipped by the ceiling, or it raised | `qa_passed` is **absent** — read its absence as "not checked", per the rule stated above this table. No format check, no grounding check and no re-extraction ran. |
 | `challenge_unchecked` | `true` | at least one key's **final** value was never challenged | `challenge_passed: true` means "nothing was found wrong about the values that WERE judged", which is not the same as a clean challenge of the record you are reading. |
 | `budget_exhausted` | `true` | the per-job token ceiling bit anywhere | Some work the job was asked to do did not happen. |
