@@ -616,7 +616,7 @@ def test_a_thread_that_cannot_start_frees_its_slot(monkeypatch, error):
 
 
 # --------------------------------------------------------------------------- #
-# Round-three confusions
+# libpq escapes, local Oracle transports, platform trust and DNS state
 # --------------------------------------------------------------------------- #
 
 
@@ -650,6 +650,27 @@ def test_oracle_local_transports_are_refused():
     assert reasons({"dsn": dsn}, {"dsn": K.ORACLE_DSN}) == [
         ("dsn", REFUSED_UNSUPPORTED_TRANSPORT)
     ]
+
+
+@pytest.mark.parametrize("key", ["HOST", "HTTPS_PROXY", "PROTOCOL"])
+def test_a_long_unclosed_oracle_descriptor_is_parsed_in_linear_time(key):
+    # Whitespace matched on both sides of a lazy capture made this take
+    # seconds per thousand characters, on a value any tenant can save.
+    dsn = f"(DESCRIPTION=(ADDRESS=({key}=" + " " * 100_000 + "x"
+    start = time.monotonic()
+    reasons({"dsn": dsn}, {"dsn": K.ORACLE_DSN})
+    assert time.monotonic() - start < 1
+
+
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        "(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=\t10.0.0.5\n)(PORT=1521)))",
+        "(DESCRIPTION=(ADDRESS=(PROTOCOL= ' tcp ' )(HOST = '10.0.0.5' )))",
+    ],
+)
+def test_oracle_descriptor_values_are_trimmed_of_whitespace_and_quotes(dsn):
+    assert reasons({"dsn": dsn}, {"dsn": K.ORACLE_DSN}) == [("dsn", REFUSED_NON_PUBLIC)]
 
 
 @pytest.mark.parametrize("url", ["mongodb+srv://cluster.example.com/db", "X+SRV://h/x"])
@@ -894,7 +915,7 @@ def test_unreadable_platform_config_does_not_break_the_guard(monkeypatch):
 
 
 # --------------------------------------------------------------------------- #
-# Round-four confusions
+# PostgreSQL host lists, failure reporting and the shared DNS bucket
 # --------------------------------------------------------------------------- #
 
 
@@ -998,7 +1019,7 @@ def test_callers_without_a_tenant_share_a_capped_bucket(monkeypatch):
 
 
 # --------------------------------------------------------------------------- #
-# Round-five confusions
+# Resolvers, the DNS cache, messages, ports, proxies, hosts and defaults
 # --------------------------------------------------------------------------- #
 
 

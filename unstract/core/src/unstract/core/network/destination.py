@@ -182,13 +182,11 @@ _HOST_NAME_RE = re.compile(r"\A[a-z0-9_](?:[a-z0-9_-]*)(?:\.[a-z0-9_-]+)*\Z")
 
 _PG_URL_RE = re.compile(r"\Apostgres(?:ql)?://", re.IGNORECASE)
 # Every address an Oracle descriptor makes the driver dial: the database hosts,
-# and the HTTPS proxy it connects through instead when one is named.
-_ORACLE_ADDRESS_RE = re.compile(
-    r"\(\s*(HOST|HTTPS_PROXY)\s*=\s*([^()]*?)\s*\)", re.IGNORECASE
-)
-_ORACLE_DESCRIPTOR_PROTOCOL_RE = re.compile(
-    r"\(\s*PROTOCOL\s*=\s*([^()]*?)\s*\)", re.IGNORECASE
-)
+# and the HTTPS proxy it connects through instead when one is named. The value
+# is captured whole and trimmed by the caller: whitespace patterns on both sides
+# of a lazy capture backtrack polynomially on a long unclosed run of spaces.
+_ORACLE_ADDRESS_RE = re.compile(r"\(\s*(HOST|HTTPS_PROXY)\s*=([^()]*)\)", re.IGNORECASE)
+_ORACLE_DESCRIPTOR_PROTOCOL_RE = re.compile(r"\(\s*PROTOCOL\s*=([^()]*)\)", re.IGNORECASE)
 _ORACLE_NETWORK_PROTOCOLS = frozenset({"tcp", "tcps"})
 _URL_SCHEME_RE = re.compile(r"\A[a-z][a-z0-9+.-]*://", re.IGNORECASE)
 # A Unix-socket URL, with or without ``//``: ``unix:/path`` (gRPC, pymilvus),
@@ -823,12 +821,13 @@ def _oracle_endpoints(value: str) -> list[_Endpoint]:
     v = v.rpartition("@")[2].strip()
     if v.startswith("("):
         protocols = {
-            p.strip("\"' ").lower() for p in _ORACLE_DESCRIPTOR_PROTOCOL_RE.findall(v)
+            p.strip().strip("\"' ").lower()
+            for p in _ORACLE_DESCRIPTOR_PROTOCOL_RE.findall(v)
         }
         if protocols - _ORACLE_NETWORK_PROTOCOLS:
             # IPC, BEQ and the like reach local endpoints, not a host.
             raise _Unparseable(REFUSED_UNSUPPORTED_TRANSPORT)
-        hosts = [h.strip("\"' ") for _, h in _ORACLE_ADDRESS_RE.findall(v)]
+        hosts = [h.strip().strip("\"' ") for _, h in _ORACLE_ADDRESS_RE.findall(v)]
         if not hosts:
             raise _Unparseable(REFUSED_EMPTY_HOST)
         return [_Endpoint(h, None) for h in hosts]
