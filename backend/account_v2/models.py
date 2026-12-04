@@ -248,9 +248,15 @@ class User(AbstractUser):
             super().save(
                 force_insert, force_update or bool(protected), using, update_fields
             )
-        finally:
+        except BaseException:
             for name, value in loaded.items():
                 setattr(self, name, value)
+            raise
+        if protected:
+            # A concurrent sign out everywhere may have changed them. Read back
+            # the values the save kept, so a later update_session_auth_hash()
+            # stores the hash the next request will compute.
+            self.refresh_from_db(using=self._state.db, fields=protected)
 
     class Meta:
         verbose_name = "User"

@@ -509,7 +509,10 @@ class SessionEndpointsTest(APITestCase):
 
         self.user.refresh_from_db()
         self.assertEqual(self.user.session_generation, 5)
-        self.assertEqual(loaded_earlier.session_generation, 0)
+        self.assertEqual(loaded_earlier.session_generation, 5)
+        self.assertEqual(
+            loaded_earlier.get_session_auth_hash(), self.user.get_session_auth_hash()
+        )
 
     def test_update_fields_listing_the_columns_keeps_a_concurrent_revoke(
         self,
@@ -534,7 +537,10 @@ class SessionEndpointsTest(APITestCase):
             ),
             ("Alice", 5, revoked_at),
         )
-        self.assertEqual(loaded_earlier.session_generation, 0)
+        self.assertEqual(
+            (loaded_earlier.session_generation, loaded_earlier.sessions_revoked_at),
+            (5, revoked_at),
+        )
 
     def test_full_save_of_a_deleted_user_raises_database_error(self) -> None:
         loaded_earlier = User.objects.get(pk=self.user.pk)
