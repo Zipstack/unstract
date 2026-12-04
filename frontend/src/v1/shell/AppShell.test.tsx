@@ -3,6 +3,7 @@ import { Button } from "@v1/components/ui/button";
 import { useRailStore } from "@v1/stores/rail";
 import { makeSession, mockMatchMedia, renderV1 } from "@v1/test";
 import { StrictMode, useState } from "react";
+import { Link } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppShell } from "./AppShell";
 import { ContextBar, TabBar } from "./bars";
@@ -111,6 +112,10 @@ describe("AppShell", () => {
       "ui:text-sidebar-foreground",
     );
     expect(screen.getByText("BUILD")).toHaveClass(
+      "ui:text-sidebar-muted-foreground",
+    );
+    // Plain subtitle text takes its colour from the wrapper.
+    expect(screen.getByText("6 prompts").parentElement).toHaveClass(
       "ui:text-sidebar-muted-foreground",
     );
     expect(screen.getByRole("link", { name: "Workflows" })).toHaveClass(
@@ -337,6 +342,22 @@ describe("AppShell", () => {
         !element.closest('[data-slot="rail"]'),
     );
     expect(scrollers).toEqual([main]);
+  });
+
+  it("starts a new path at the top of main, and keeps the place within a path", async () => {
+    const { user } = renderV1(
+      <Shell>
+        <Link to="/acme/workflows">Next page</Link>
+        <Link to="?tab=logs">Same page</Link>
+      </Shell>,
+      { route: "/acme/tools" },
+    );
+    const main = screen.getByRole("main");
+    main.scrollTop = 400;
+    await user.click(screen.getByRole("link", { name: "Same page" }));
+    expect(main.scrollTop).toBe(400);
+    await user.click(screen.getByRole("link", { name: "Next page" }));
+    expect(main.scrollTop).toBe(0);
   });
 
   it("moves focus to main from the skip link", async () => {

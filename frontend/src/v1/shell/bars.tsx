@@ -164,7 +164,7 @@ export function ContextBar({
           {title}
         </h1>
         {subtitle && (
-          <div className="ui:flex ui:shrink-0 ui:items-center ui:gap-2.5">
+          <div className="ui:flex ui:shrink-0 ui:items-center ui:gap-2.5 ui:text-sidebar-muted-foreground">
             {subtitle}
           </div>
         )}

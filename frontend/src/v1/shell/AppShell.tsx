@@ -4,9 +4,12 @@ import {
   type JSX,
   type MouseEvent,
   type ReactNode,
+  useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
+import { useLocation } from "react-router-dom";
 import { CONTEXT_BAR_SLOT_CLASS, ShellBarsProvider } from "./bars";
 import {
   type ShellProduct,
@@ -63,6 +66,15 @@ export function AppShell({
   const [contextBar, setContextBar] = useState<HTMLElement | null>(null);
   const [tabBar, setTabBar] = useState<HTMLElement | null>(null);
   const slots = useMemo(() => ({ contextBar, tabBar }), [contextBar, tabBar]);
+  // Main outlives the page, so a new path starts at the top, not where the last was left.
+  const main = useRef<HTMLElement>(null);
+  const { pathname } = useLocation();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the path is the trigger
+  useEffect(() => {
+    if (main.current) {
+      main.current.scrollTop = 0;
+    }
+  }, [pathname]);
 
   return (
     <div
@@ -96,6 +108,7 @@ export function AppShell({
           <div ref={setTabBar} data-slot="tab-bar-slot" />
           <ShellBarsProvider slots={slots}>
             <main
+              ref={main}
               id={MAIN_ID}
               tabIndex={-1}
               className="ui:flex ui:min-h-0 ui:flex-1 ui:flex-col ui:overflow-y-auto ui:px-8 ui:py-6 ui:outline-none"
