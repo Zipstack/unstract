@@ -806,7 +806,7 @@ lines.
   "job_id": "5b6e9b0a-...",
   "status": "running",
   "logs": [
-    {"seq": 41, "time": "2026-12-04T05:12:03.481Z", "level": "INFO", "stage": "extraction", "message": "kv_key_extractor started"},
+    {"seq": 41, "time": "2026-12-04T05:12:03.481Z", "level": "INFO", "stage": "extraction", "message": "key_extractor started"},
     {"seq": 42, "time": "2026-12-04T05:12:31.020Z", "level": "WARN", "stage": "extraction", "message": "LLM call on the advanced adapter failed (status 429); retrying in 2s (attempt 2 of 8)"}
   ],
   "next_after": 42
