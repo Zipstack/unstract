@@ -787,6 +787,47 @@ curl https://api.unstract.example/api/v1/agentic-extract/5b6e9b0a-... \
   -H "Authorization: Bearer 5c9e2c9e-1234-4a5b-9c6d-abcdef012345"
 ```
 
+### 4a. Execution log — `GET /api/v1/agentic-extract/{job_id}/logs`
+
+The status document names the stage a job is in. The log says what happened
+inside it: each engine step starting and finishing, each LLM call that is
+retried and why, work the engine had to drop, and how the job ended. Poll it
+while a job runs, passing the last `seq` you saw as `after` to get only the new
+lines.
+
+| Query parameter | Default | Meaning |
+|---|---|---|
+| `after` | `0` | Return lines with `seq` above this. |
+| `level` | all | Minimum level: `INFO`, `WARN` or `ERROR`. |
+| `limit` | `200` | At most this many lines, 1–1000. |
+
+```json
+{
+  "job_id": "5b6e9b0a-...",
+  "status": "running",
+  "logs": [
+    {"seq": 41, "time": "2026-12-04T05:12:03.481Z", "level": "INFO", "stage": "extraction", "message": "key_extractor started"},
+    {"seq": 42, "time": "2026-12-04T05:12:31.020Z", "level": "WARN", "stage": "extraction", "message": "LLM call on the advanced adapter failed (status 429); retrying in 2s (attempt 2 of 8)"}
+  ],
+  "next_after": 42
+}
+```
+
+- A line carries step names, reason codes, counts and timings, **never document
+  content**.
+- Only the `kv` extractor writes a log today; a `table` job's log is empty.
+- A job keeps at most 5,000 lines; past that, later lines are dropped.
+- The log lives as long as the result: past `expires_at`, or after a `DELETE`, it is
+  deleted with the job's files and this endpoint returns 404. An unknown job id, or
+  another organization's, is also a 404.
+- `400` for an `after` or `limit` that is not a whole number in range, or an
+  unknown `level`.
+
+```bash
+curl "https://api.unstract.example/api/v1/agentic-extract/5b6e9b0a-.../logs?after=40&level=WARN" \
+  -H "Authorization: Bearer 5c9e2c9e-1234-4a5b-9c6d-abcdef012345"
+```
+
 ## 5. Result — `GET /api/v1/agentic-extract/{job_id}/result`
 
 Re-readable until `expires_at` (D11), plus explicit `DELETE`.
@@ -1405,9 +1446,9 @@ curl -X POST https://api.unstract.example/api/v1/agentic-extract/5b6e9b0a-.../ca
 ## 7. Delete — `DELETE /api/v1/agentic-extract/{job_id}`
 
 Deletes the result and any residual staged input immediately, blanks the refs whose
-objects are confirmed gone, and marks the job `files_purged` (`204`, no body). The job
-row itself is retained (audit trail); a later `result` fetch 404s, and status still
-works.
+objects are confirmed gone, marks the job `files_purged` and deletes its execution
+log (`204`, no body). The job row itself is retained (audit trail); a later `result`
+or `logs` fetch 404s, and status still works.
 
 A few details that matter if you are changing this endpoint:
 
@@ -1567,6 +1608,10 @@ production.
   ([§6](#6-cancel--post-apiv1agentic-extractjob_idcancel)) leaves the input alone. A cancelled
   job's staged input is therefore cleaned up the ordinary way: by the TTL sweep once
   `expires_at` passes, or by an explicit `DELETE /api/v1/agentic-extract/{job_id}`.
+- **The execution log goes with the files.** `AgentKVJob.mark_files_purged`, which
+  both TTL cleanup and `DELETE` call, deletes the job's log lines under the same row
+  lock that sets `files_purged`, and the internal log endpoint takes that lock too, so
+  no line can land on a purged job.
 - **Result retention**: `AGENT_KV_RESULT_TTL_DAYS` (default **7** days, D10's
   engineering default) — results are re-readable until then, then swept by the
   internal `ttl-cleanup` endpoint ([§6](#11-deploy-checklist)), which blanks

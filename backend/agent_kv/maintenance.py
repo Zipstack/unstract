@@ -343,9 +343,9 @@ def run_ttl_cleanup() -> dict:
     paths are dropped, once nothing can read them any more (the status/
     result endpoints already 404 past ``expires_at`` -- Task 9). Blanking a ref
     after its file is deleted is what makes a repeat call a no-op: the filters
-    below only match rows still carrying a non-blank ref, so a job already
-    cleaned (or one that never staged an input/produced a result) drops out of
-    the candidate set on the next pass.
+    below only match rows still carrying a non-blank ref or not yet marked
+    ``files_purged``, so a job already cleaned drops out of the candidate set
+    on the next pass.
 
     Platform-wide by design, same as :func:`run_sweep`.
 
@@ -390,7 +390,10 @@ def run_ttl_cleanup() -> dict:
     expired = (
         AgentKVJob.objects.filter(expires_at__lt=now)
         .filter(status__in=list(AgentKVJob.TERMINAL))
-        .filter(Q(input_ref__gt="") | Q(result_ref__gt=""))
+        # `files_purged=False` as well: a failed job can have both refs blank
+        # already (no result, input dropped at finalize) and still hold its
+        # execution log, which `mark_files_purged` below deletes.
+        .filter(Q(input_ref__gt="") | Q(result_ref__gt="") | Q(files_purged=False))
     )
 
     # Retries first, capped at the reserve so they cannot crowd out fresh work.
