@@ -1,6 +1,6 @@
 <div align="center">
   <img src="docs/assets/unstract_u_logo.png" style="height: 120px">
-  <h1>Unstract</h1>
+  <h1>Unstract Document Studio</h1>
   <h2>Turn Unstructured Documents into Structured Data</h2>
   <p>
     <a href="https://docs.unstract.com">Documentation</a> |
@@ -29,15 +29,15 @@
   </p>
 </div>
 
-## What is Unstract?
+## What is Document Studio?
 
-Unstract uses LLMs to extract structured JSON from documents — PDFs, images, scans, you name it. Define what you want to extract using natural language prompts, and deploy as an API or ETL pipeline.
+Unstract Document Studio uses LLMs to extract structured JSON from documents — PDFs, images, scans, you name it. Define what you want to extract using natural language prompts, and deploy as an API or ETL pipeline.
 
 Built for teams in **finance**, **insurance**, **healthcare**, **KYC/compliance**, and much more.
 
-## Current State vs. Unstract
+## Current State vs. Document Studio
 
-| Task | Without Unstract | With Unstract |
+| Task | Without Document Studio | With Document Studio |
 |------|------------------|---------------|
 | Schema definition | Write regex, build templates per vendor | Write a prompt once, handles variations |
 | New document type | Days of development | Minutes in Prompt Studio |
@@ -45,7 +45,7 @@ Built for teams in **finance**, **insurance**, **healthcare**, **KYC/compliance*
 | Deployment | Custom infrastructure | `./run-platform.sh` or managed cloud |
 | Output | Unstructured text blobs | Clean JSON, ready for your database |
 
-> ⭐ If Unstract helps you, star this repo!
+> ⭐ If Document Studio helps you, star this repo!
 >
 > ![Star Unstract](docs/assets/github_star.gif)
 
@@ -94,16 +94,16 @@ That's it!
 ### Docker Compose
 
 ```bash
-# Pull and run entire Unstract platform with default env config.
+# Pull and run entire Document Studio platform with default env config.
 ./run-platform.sh
 
 # Pull and run docker containers with a specific version tag.
 ./run-platform.sh -v v0.1.0
 
-# Upgrade existing Unstract platform setup by pulling the latest available version.
+# Upgrade existing Document Studio platform setup by pulling the latest available version.
 ./run-platform.sh -u
 
-# Upgrade existing Unstract platform setup by pulling a specific version.
+# Upgrade existing Document Studio platform setup by pulling a specific version.
 ./run-platform.sh -u -v v0.2.0
 
 # Build docker images locally as a specific version tag.
@@ -124,7 +124,7 @@ That's it!
 # Only do docker images pull by building locally with a specific version tag.
 ./run-platform.sh -p -b -v v0.1.0
 
-# Upgrade existing Unstract platform setup with docker images built locally from working branch as `current` version tag.
+# Upgrade existing Document Studio platform setup with docker images built locally from working branch as `current` version tag.
 ./run-platform.sh -u -b -v current
 
 # Pull and run docker containers in detached mode.
@@ -138,11 +138,11 @@ That's it!
 
 Copy the value of `ENCRYPTION_KEY` from `backend/.env` or `platform-service/.env` to a secure location.
 
-## 🏗️ Unstract Architecture
+## 🏗️ Document Studio Architecture
 
 ```text
 ┌────────────────────────────────────────────────────────────┐
-│                          Unstract                          │
+│                  Unstract Document Studio                  │
 ├─────────────┬─────────────┬─────────────┬──────────────────┤
 │  Frontend   │   Backend   │   Worker    │ Platform Service │
 │  (React)    │  (Django)   │  (Celery)   │   (FastAPI)      │
@@ -267,11 +267,11 @@ Join the LLM-powered document automation community:
 
 ## 📊 A Note on Analytics
 
-Unstract integrates Posthog to track minimal usage analytics. Disable by setting `REACT_APP_ENABLE_POSTHOG=false` in the frontend's `.env` file.
+Document Studio integrates Posthog to track minimal usage analytics. Disable by setting `REACT_APP_ENABLE_POSTHOG=false` in the frontend's `.env` file.
 
 ## 📜 License
 
-Unstract is released under the [AGPL-3.0 License](LICENSE).
+Unstract Document Studio is released under the [AGPL-3.0 License](LICENSE).
 
 ---
 

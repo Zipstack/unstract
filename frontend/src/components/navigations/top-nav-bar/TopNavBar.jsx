@@ -15,8 +15,7 @@ import { Col, Row, Space } from "@/components/ui/shims/antd-layout";
 import { Alert, Image } from "@/components/ui/shims/antd-leaves";
 import { Dropdown } from "@/components/ui/shims/antd-overlays";
 import { Typography } from "@/components/ui/shims/antd-typography";
-
-import { UnstractBlackLogo, UnstractLogo } from "../../../assets/index.js";
+import documentStudioMark from "../../../assets/document-studio.svg";
 import {
   getBaseUrl,
   homePagePath,
@@ -108,6 +107,25 @@ const CustomLogo = ({ onClick, className, Logo }) => {
   }
   return <Logo className={className} onClick={onClick} />;
 };
+
+/*
+ * The product's own mark with its name as plain text: one mark that suits
+ * both the light and the dark bar, so it needs no theme pick.
+ */
+const DocumentStudioLogo = ({ onClick, className }) => (
+  <button
+    type="button"
+    className={`${className} document-studio-logo`}
+    onClick={onClick}
+  >
+    <img
+      src={documentStudioMark}
+      alt=""
+      className="document-studio-logo-mark"
+    />
+    <span className="document-studio-logo-name">Unstract Document Studio</span>
+  </button>
+);
 // `APIHubLogo`/`WhispererLogo` are the WHITE-ink marks (named for the dark bar
 // they were drawn for); `APIHubDarkLogo`/`LlmWhispererLogo` are the dark-ink
 // ones. Both are pulled so the bar can pick by theme.
@@ -197,7 +215,6 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
   // theme (App.jsx only mirrors it onto next-themes), so the mark follows it.
   // In OSS the two plugin logos are undefined either way; the render guards.
   const isDarkTheme = sessionDetails?.currentTheme === THEME.DARK;
-  const ProductLogo = isDarkTheme ? UnstractLogo : UnstractBlackLogo;
   const APIHubBarLogo = isDarkTheme ? APIHubLogo : APIHubDarkLogo;
   const WhispererBarLogo = isDarkTheme ? WhispererLogo : WhispererDarkLogo;
 
@@ -409,7 +426,7 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
         ) : isUnstract ? (
           <CustomLogo
             className="topbar-logo cursor-pointer"
-            Logo={ProductLogo}
+            Logo={DocumentStudioLogo}
             onClick={() =>
               navigate(`/${sessionDetails?.orgName}/${homePagePath}`)
             }
@@ -440,7 +457,7 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
                     Your setup process is incomplete. Now, that&apos;s a bummer!
                   </span>
                   <a href={onBoardUrl} className="top-nav-alert-link">
-                    Complete it to start using Unstract
+                    Complete it to start using Document Studio
                   </a>
                 </>
               }
@@ -508,6 +525,11 @@ CustomLogo.propTypes = {
   onClick: PropTypes.func.isRequired,
   className: PropTypes.string.isRequired,
   Logo: PropTypes.elementType.isRequired,
+};
+
+DocumentStudioLogo.propTypes = {
+  onClick: PropTypes.func.isRequired,
+  className: PropTypes.string.isRequired,
 };
 
 export { TopNavBar };
