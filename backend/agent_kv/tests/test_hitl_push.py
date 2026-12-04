@@ -396,7 +396,6 @@ class TestTheReadBackCoordinateIsRecorded:
         with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
             assert hitl.push_completed_job(_job(), {}) is True
 
-        # Only that it went: no class is invented.
         _rows.objects.filter.return_value.update.assert_called_once_with(hitl_pushed=True)
 
     def test_a_push_that_failed_records_no_class(self, _rows):
