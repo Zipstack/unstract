@@ -80,6 +80,9 @@ _MODEL_ID_FIELDS: tuple[str, ...] = ("model", "model_id")
 # The membership list is not hardcoded — see `_is_bedrock_mantle_model`.
 _BEDROCK_PREFIX = "bedrock/"
 _BEDROCK_MANTLE_PREFIX = "bedrock_mantle/"
+# Vendor prefix of every Anthropic foundation-model id on Bedrock. These never
+# take the Mantle route automatically — see `_is_bedrock_mantle_model`.
+_BEDROCK_ANTHROPIC_ID_PREFIX = "anthropic."
 # Default effort used when reasoning is switched on for a model that takes
 # `reasoning_effort` rather than Anthropic's `thinking` block.
 _DEFAULT_REASONING_EFFORT = "medium"
@@ -1150,14 +1153,27 @@ def _is_bedrock_mantle_model(model: str) -> bool:
     routing by typing the fully-qualified model id.
 
     Anything LiteLLM does not list as a Mantle model keeps the classic route:
-    Claude, Titan, Nova, ARNs, and the ``us.``/``global.`` cross-Region
-    inference profile ids that belong to ``bedrock-runtime``. Note that set is
-    not closed — it also contains any genuine Mantle model missing from the
+    Titan, Nova, ARNs, and the ``us.``/``global.`` cross-Region inference
+    profile ids that belong to ``bedrock-runtime``. Note that set is not
+    closed — it also contains any genuine Mantle model missing from the
     registry this process loaded, which routes to ``bedrock/`` and fails there.
+
+    Anthropic ids are the one exception to the registry lookup: an unprefixed
+    Claude id always keeps the classic route, even when LiteLLM lists it under
+    ``bedrock_mantle/`` (it does for ``anthropic.claude-haiku-4-5`` in the
+    bundled registry, and for the Claude 5 family in the remote one). Mantle
+    serves Claude only through the Anthropic Messages API, while
+    ``litellm.completion()`` sends every ``bedrock_mantle/`` model to
+    ``/v1/chat/completions``, which AWS rejects with "does not support the
+    '/v1/chat/completions' API".
     """
     if model.startswith(_BEDROCK_MANTLE_PREFIX):
         return True
     if model.startswith(_BEDROCK_PREFIX):
+        return False
+    # Last path segment, so a region-qualified id such as
+    # `us-gov-west-1/anthropic.claude-opus-5` is recognised too.
+    if model.rsplit("/", 1)[-1].startswith(_BEDROCK_ANTHROPIC_ID_PREFIX):
         return False
     # Imported lazily: base1 is imported during adapter discovery, and litellm
     # is a heavy import we do not want on that path unless it is needed.
@@ -1383,9 +1399,9 @@ class AWSBedrockLLMParameters(BaseChatCompletionParameters):
 
         Models on the OpenAI-compatible Bedrock Mantle endpoint (OpenAI
         GPT-5.x, Google Gemma 4, xAI Grok) must be routed as
-        ``bedrock_mantle/<model>``; everything else keeps the classic
-        ``bedrock/<model>`` Converse/Invoke route. Idempotent: an already
-        prefixed id is returned untouched, which matters because
+        ``bedrock_mantle/<model>``; everything else, Claude included, keeps
+        the classic ``bedrock/<model>`` Converse/Invoke route. Idempotent: an
+        already prefixed id is returned untouched, which matters because
         ``LLM.complete()`` re-validates the kwargs on every call.
         """
         model = adapter_metadata.get("model", "")
