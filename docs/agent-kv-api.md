@@ -528,6 +528,11 @@ cannot distinguish them from high ones.
 **How the score itself is computed is [§5a](#5a-highlight-and-confidence-data)**
 — read it there, and read it with `confidence_lines`. It is deliberately not
 restated here: a second statement of it is a second thing to keep in step.
+With `enable_word_confidence`, rules compare the score the review screen shows:
+per line, the lower of `confidence` and `word_confidence_by_line`, averaged over
+the value's lines. A value whose line scored 1.0 but whose own word scored
+0.866 is compared as 86.6. A key with only word scores counts for
+`has_confidence`.
 
 **What you get back.** `hitl_push_decision` is echoed on the status document and
 the terminal result for a job that carried rules, in the evaluator's own words
