@@ -244,7 +244,7 @@ The request is **extractor-scoped**: a per-extractor schema and its knobs live i
 ### 3a. `adapters` — you supply the models and the OCR credentials
 
 Both extractors run on **your own platform adapters**, named by id. Create
-them once in Unstract (Settings → Adapters, or the adapter API) and pass their ids
+them once in Document Studio (Settings → Adapters, or the adapter API) and pass their ids
 on every submit:
 
 | Role | Adapter type | What it does |

@@ -1,6 +1,6 @@
-# Unstract Workers - Operations Guide
+# Unstract Document Studio Workers - Operations Guide
 
-This guide consolidates deployment, monitoring, and troubleshooting information for Unstract workers.
+This guide consolidates deployment, monitoring, and troubleshooting information for Document Studio workers.
 
 ## Deployment
 
