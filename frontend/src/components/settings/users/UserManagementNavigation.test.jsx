@@ -41,8 +41,10 @@ vi.mock("../../../hooks/usePostHogEvents.js", () => ({
   default: () => ({ setPostHogCustomEvent: () => undefined }),
 }));
 
+const setAlertDetails = vi.fn();
+
 vi.mock("../../../store/alert-store", () => ({
-  useAlertStore: () => ({ setAlertDetails: () => undefined }),
+  useAlertStore: () => ({ setAlertDetails }),
 }));
 
 vi.mock("../../../store/session-store", () => ({
@@ -127,9 +129,13 @@ describe.each([
   });
 
   it("sends an edit page opened without a user back to the list", async () => {
+    setAlertDetails.mockClear();
     renderAt(`${usersPath}/edit`);
 
     await screen.findByText("grace@example.com");
     expect(path()).toBe(usersPath);
+    // The redirect must not leave a role lookup behind: it reads the missing
+    // user's role and raised "Failed to load user roles" over the list.
+    expect(setAlertDetails).not.toHaveBeenCalled();
   });
 });

@@ -152,7 +152,11 @@ function InviteEditUser() {
 
   useEffect(() => {
     if (!isInvite && !location.state) {
+      // No user to edit. Leave before loading roles: that lookup reads
+      // location.state.role and would raise a "Failed to load user roles"
+      // alert over the list this redirect lands on.
       navigate(USERS_LIST_PATH, { relative: "path" });
+      return;
     }
     getUserRoles();
   }, []);
