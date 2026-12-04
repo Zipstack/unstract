@@ -10,6 +10,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from agent_kv import job_log
 from agent_kv.constants import (
     LLM_WHISPERER_ADAPTER_ID,
     STAGE_NAMES_BY_EXTRACTOR,
@@ -31,7 +32,7 @@ from agent_kv.execution_serializers import (
 from agent_kv.execution_views_result import result_payload
 from agent_kv.hitl_config import resolve as resolve_hitl
 from agent_kv.key_validator import AgentKVKeyValidator
-from agent_kv.models import AgentKVJob, JobStatus
+from agent_kv.models import AgentKVJob, AgentKVJobLog, JobStatus
 from agent_kv.rate_limiter import AgentKVConcurrencyLimiter, check_key_rate
 from agent_kv.storage import delete_job_files, stage_input
 from unstract.agent_kv_schema.compile import SchemaError, compile_schema
@@ -976,6 +977,56 @@ class JobResultView(APIView):
         ):
             raise JobNotFound()
         return Response(result_payload(job), status=200)
+
+
+def _int_param(request, name: str, default: int, lo: int, hi: int) -> int:
+    raw = request.query_params.get(name)
+    if raw in (None, ""):
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValidationError({name: "must be an integer"}) from None
+    if not lo <= value <= hi:
+        raise ValidationError({name: f"must be between {lo} and {hi}"})
+    return value
+
+
+class JobLogsView(APIView):
+    """GET a job's execution log, oldest first.
+
+    `after` is the last `seq` already seen, so a caller polling a running job
+    asks only for what is new. Served for as long as the job's result is: past
+    `expires_at`, or after a DELETE, the log is gone with the files.
+    """
+
+    authentication_classes: list = []
+    permission_classes: list = []
+
+    @AgentKVKeyValidator.validate_api_key
+    def get(self, request, *args, job_id=None, agent_kv_key=None, **kwargs):
+        job = _get_job(agent_kv_key, job_id)
+        if job.files_purged or (job.expires_at and job.expires_at < timezone.now()):
+            raise JobNotFound()
+        after = _int_param(request, "after", 0, 0, 2**63 - 1)
+        limit = _int_param(request, "limit", job_log.DEFAULT_PAGE, 1, job_log.MAX_PAGE)
+        level = request.query_params.get("level") or None
+        if level is not None:
+            level = level.upper()
+            if level not in AgentKVJobLog.LEVEL_ORDER:
+                raise ValidationError(
+                    {"level": f"must be one of {list(AgentKVJobLog.LEVEL_ORDER)}"}
+                )
+        lines = job_log.read(job, after=after, min_level=level, limit=limit)
+        return Response(
+            {
+                "job_id": str(job.id),
+                "status": job.status.lower(),
+                "logs": lines,
+                "next_after": lines[-1]["seq"] if lines else after,
+            },
+            status=200,
+        )
 
 
 class JobCancelView(APIView):

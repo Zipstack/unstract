@@ -10,11 +10,13 @@ one job belonging to one org); the two maintenance views, ``SweepView`` and
 
 import logging
 
+from django.db import transaction
 from django.db.models import F, JSONField, Value
 from django.db.models.expressions import CombinedExpression
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from agent_kv import job_log
 from agent_kv.dispatch import dispatch_terminal_webhook
 from agent_kv.hitl import push_completed_job
 from agent_kv.maintenance import run_sweep, run_ttl_cleanup
@@ -199,6 +201,44 @@ class StageReportView(APIView):
         # UPDATE's WHERE clause, this becomes a silent no-op too.
         job_qs.update(**updates)
         return Response({"ok": True})
+
+
+class JobLogReportView(APIView):
+    """Append lines to a job's execution log (`agent_kv.job_log`).
+
+    Accepted for a job in any state, so the lines that explain a failure or a
+    cancel still land; refused as a no-op once the job's files are purged,
+    since its log was purged with them.
+    """
+
+    authentication_classes: list = []
+    permission_classes: list = []
+
+    def post(self, request, *args, job_id=None, **kwargs):
+        body = request.data
+        org_id = body.get("org_id")
+        if not org_id:
+            return Response({"detail": "org_id is required"}, status=400)
+        # The row lock `AgentKVJob.mark_files_purged` takes, so a purge and
+        # this append cannot interleave and leave lines on a purged job.
+        with transaction.atomic():
+            job = (
+                AgentKVJob.objects.select_for_update()
+                .filter(id=job_id, organization_id=org_id)
+                .first()
+            )
+            if job is None:
+                logger.warning(
+                    "agent-kv log report for unknown job %s (org=%s)", job_id, org_id
+                )
+                return Response({"ok": True, "noop": True, "reason": "unknown_job"})
+            if job.files_purged:
+                return Response({"ok": True, "noop": True, "reason": "purged"})
+            try:
+                kept = job_log.append(job, body.get("lines"))
+            except job_log.LogLineError as exc:
+                return Response({"detail": str(exc)}, status=400)
+        return Response({"ok": True, "kept": kept})
 
 
 class FinalizeView(APIView):
