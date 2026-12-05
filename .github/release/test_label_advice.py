@@ -134,7 +134,7 @@ class Owed(Repo):
         )
         self.assertEqual(
             rows[0]["command"],
-            "gh workflow run backport.yaml -R o/r -f commits=11 -f lines=1.7 -f patch_released_lines=true",
+            "gh workflow run backport.yaml -R o/r -f commits=11 -f lines=1.7",
         )
         held.assert_called_once()
         self.assertEqual(held.call_args.args[2], "release/1.7")
