@@ -54,7 +54,7 @@ from account_v2.serializer import (
     OrganizationSerializer,
     SetOrganizationsResponseSerializer,
 )
-from account_v2.session_tracking import sign_out
+from account_v2.session_tracking import SessionTracker, sign_out
 from account_v2.user import UserService
 from account_v2.user_profile import with_profile_overrides
 
@@ -347,6 +347,34 @@ class AuthenticationController:
                 user_id=user_id, organization_id=organization_id
             )
         sign_out(request)
+        return response
+
+    def sign_out_everywhere(self, request: Request) -> Response:
+        """End every session of the caller, then return the provider's logout.
+
+        The logout response is built first, while the session still holds what
+        a plugin reads to build it (the Unstract ID plugin reads its SSO session
+        id), and `revoke_all` flushes the current session last. Plugins' logout
+        does not flush the session; `user_logout` does that after them.
+        """
+        organization_id = UserSessionUtils.get_organization_id(request)
+        user_id = UserSessionUtils.get_user_id(request)
+        response = self.auth_service.user_logout(request=request)
+        # Ends the current session too, and clears each session's logs.
+        SessionTracker.revoke_all(request)
+        if organization_id:
+            try:
+                OrganizationMemberService.remove_user_membership_in_organization_cache(
+                    user_id=user_id, organization_id=organization_id
+                )
+            except Exception:
+                # Every session is already over; an unreachable cache must not
+                # turn that into an error the browser would read as a failure.
+                logger.warning(
+                    "Failed to clear the membership cache of user %s",
+                    user_id,
+                    exc_info=True,
+                )
         return response
 
     def get_organization_members_by_org_id(

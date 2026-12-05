@@ -16,7 +16,11 @@ function useLogout() {
     Cookies.remove("csrftoken");
   };
 
-  return () => {
+  // `redirectUrl`: where a sign-out the caller already ran on the server sends
+  // the browser (sign out everywhere's identity provider logout). Anything but
+  // an http(s) URL, such as the click event when this is an onClick handler,
+  // falls back to the GET logout.
+  return (redirectUrl) => {
     setLogoutLoading(true);
     setSessionDetails(getSessionData(null));
     posthog.reset();
@@ -25,8 +29,23 @@ function useLogout() {
     // A page navigation, not a request: the backend redirects to the identity
     // provider's logout, which answers no CORS request from this origin, and
     // the provider sends the browser on to /landing.
-    window.location.href = `${getBaseUrl()}/api/v1/logout`;
+    window.location.href =
+      httpUrl(redirectUrl) ?? `${getBaseUrl()}/api/v1/logout`;
   };
+}
+
+function httpUrl(value) {
+  if (typeof value !== "string" || value === "") {
+    return null;
+  }
+  try {
+    const url = new URL(value, window.location.origin);
+    return url.protocol === "https:" || url.protocol === "http:"
+      ? url.href
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 export default useLogout;

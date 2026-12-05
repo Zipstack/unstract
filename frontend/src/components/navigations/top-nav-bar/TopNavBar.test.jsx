@@ -36,6 +36,11 @@ vi.mock("../../../helpers/orgSwitchLogin.js", () => ({
   switchOrgViaLogin: vi.fn(),
 }));
 
+// Leaving the page would end the test; what it leaves for is covered in
+// hooks/useLogout.test.js.
+const { logout } = vi.hoisted(() => ({ logout: vi.fn() }));
+vi.mock("../../../hooks/useLogout.js", () => ({ default: () => logout }));
+
 const { TopNavBar } = await import("./TopNavBar.jsx");
 const { switchOrgViaLogin } = await import(
   "../../../helpers/orgSwitchLogin.js"
@@ -252,5 +257,122 @@ describe("TopNavBar current org", () => {
       screen.queryByText("Want to switch to Org A?"),
     ).not.toBeInTheDocument();
     expect(axios).not.toHaveBeenCalled();
+  });
+});
+
+describe("TopNavBar sign out of all devices", () => {
+  async function chooseIt(user) {
+    renderTopNavBar();
+    await user.click(screen.getByTestId("top-navbar-avatar-menu"));
+    await user.click(
+      await screen.findByRole("button", { name: "Sign out of all devices" }),
+    );
+    expect(
+      await screen.findByText(
+        "This signs you out everywhere, including this browser.",
+      ),
+    ).toBeInTheDocument();
+  }
+
+  it("sits under Logout", async () => {
+    const user = userEvent.setup();
+    renderTopNavBar();
+    await user.click(screen.getByTestId("top-navbar-avatar-menu"));
+    const items = (await screen.findAllByRole("menuitem")).map(
+      (item) => item.textContent,
+    );
+    expect(items.slice(-2)).toEqual(["Logout", "Sign out of all devices"]);
+  });
+
+  it("revokes every session after confirming, then logs out to the provider", async () => {
+    axios.mockResolvedValue({
+      data: { redirect_url: "https://id.example/v2/logout" },
+    });
+    const user = userEvent.setup();
+    await chooseIt(user);
+    expect(axios).not.toHaveBeenCalled();
+
+    await user.click(
+      screen.getByRole("button", { name: "Sign out everywhere" }),
+    );
+
+    expect(axios).toHaveBeenCalledWith({
+      method: "POST",
+      url: "/api/v1/unstract/org-a/users/sessions/revoke-all/",
+      headers: { "X-CSRFToken": "csrf" },
+      timeout: 30_000,
+    });
+    expect(logout).toHaveBeenCalledWith("https://id.example/v2/logout");
+  });
+
+  it("asks to confirm when a keyboard user picks it", async () => {
+    const user = userEvent.setup();
+    renderTopNavBar();
+    await user.click(screen.getByTestId("top-navbar-avatar-menu"));
+    const item = (await screen.findAllByRole("menuitem")).find(
+      (el) => el.textContent === "Sign out of all devices",
+    );
+
+    item.focus();
+    await user.keyboard("{Enter}");
+
+    expect(
+      await screen.findByText(
+        "This signs you out everywhere, including this browser.",
+      ),
+    ).toBeInTheDocument();
+    expect(axios).not.toHaveBeenCalled();
+  });
+
+  it("a mouse click opens one confirmation", async () => {
+    const user = userEvent.setup();
+    await chooseIt(user);
+
+    expect(
+      screen.getAllByText(
+        "This signs you out everywhere, including this browser.",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("cancel signs nobody out", async () => {
+    const user = userEvent.setup();
+    await chooseIt(user);
+
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+    expect(axios).not.toHaveBeenCalled();
+    expect(logout).not.toHaveBeenCalled();
+  });
+
+  it("a failed revoke stays signed in and says so", async () => {
+    axios.mockRejectedValue(new Error("down"));
+    const user = userEvent.setup();
+    await chooseIt(user);
+
+    await user.click(
+      screen.getByRole("button", { name: "Sign out everywhere" }),
+    );
+
+    await vi.waitFor(() =>
+      expect(useAlertStore.getState().alertDetails.type).toBe("error"),
+    );
+    expect(logout).not.toHaveBeenCalled();
+  });
+
+  it("is not offered when signed out", async () => {
+    useSessionStore.setState({
+      sessionDetails: {
+        ...useSessionStore.getState().sessionDetails,
+        isLoggedIn: false,
+      },
+    });
+    const user = userEvent.setup();
+    renderTopNavBar();
+    await user.click(screen.getByTestId("top-navbar-avatar-menu"));
+    await screen.findByRole("button", { name: "Login" });
+    expect(
+      screen.queryByRole("button", { name: "Sign out of all devices" }),
+    ).not.toBeInTheDocument();
   });
 });

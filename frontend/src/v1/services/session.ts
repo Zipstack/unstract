@@ -54,6 +54,8 @@ export type SessionLoad =
   | Readonly<{ kind: "access-removed" }>
   | Readonly<{ kind: "no-organization" }>;
 
+const SIGN_OUT_EVERYWHERE_TIMEOUT_MS = 30_000;
+
 const GUEST: SessionLoad = { kind: "guest" };
 const ACCESS_REMOVED: SessionLoad = { kind: "access-removed" };
 
@@ -212,10 +214,15 @@ export async function signOut({ signal }: SignalOnly = {}): Promise<string> {
     undefined,
     { signal },
   );
-  if (typeof data?.redirect_url !== "string" || data.redirect_url === "") {
+  return redirectTarget(data?.redirect_url);
+}
+
+/** The absolute http(s) URL a sign-out reply names; throws on anything else. */
+function redirectTarget(value: unknown): string {
+  if (typeof value !== "string" || value === "") {
     throw new Error("Sign-out reply carried no redirect URL");
   }
-  const url = new URL(data.redirect_url, window.location.origin);
+  const url = new URL(value, window.location.origin);
   if (url.protocol !== "https:" && url.protocol !== "http:") {
     throw new Error("Sign-out reply carried a non-http redirect URL");
   }
@@ -247,6 +254,34 @@ export async function signOutAndLeave(): Promise<void> {
     // move with it.
     console.error("Sign-out POST failed; falling back to GET", error);
     // The GET logout ends the session too and redirects itself (v0's path).
+    destination = LOGOUT_PATH;
+  }
+  posthog.reset();
+  clearBrowserStorage();
+  window.location.assign(destination);
+}
+
+/**
+ * Signs out of every device, this browser included, and leaves the app.
+ *
+ * Throws when the POST fails, without leaving: nothing confirms the other
+ * devices were signed out, so the caller says so and the user can retry. Once
+ * it succeeds this browser's session is gone too, so a reply without a usable
+ * URL still leaves, through the GET logout, which ends the identity
+ * provider's session.
+ */
+export async function signOutEverywhereAndLeave(): Promise<void> {
+  const { data } = await http.post<{ redirect_url?: unknown }>(
+    orgPath("/users/sessions/revoke-all/"),
+    undefined,
+    // A stalled request must throw, or the dialog stays busy with no retry.
+    { timeout: SIGN_OUT_EVERYWHERE_TIMEOUT_MS },
+  );
+  let destination: string;
+  try {
+    destination = redirectTarget(data?.redirect_url);
+  } catch (error) {
+    console.error("Sign out everywhere: falling back to the GET logout", error);
     destination = LOGOUT_PATH;
   }
   posthog.reset();

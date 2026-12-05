@@ -3,6 +3,7 @@ import {
   ChevronDown,
   LogIn,
   LogOut,
+  MonitorSmartphone,
   Settings,
   User,
   UserRoundCog,
@@ -32,6 +33,8 @@ import config from "../../../config";
 import { useExceptionHandler } from "../../../hooks/useExceptionHandler.jsx";
 import { useAlertStore } from "../../../store/alert-store.js";
 import { openConfirm } from "../../widgets/confirm-modal/confirmStore.js";
+
+const SIGN_OUT_EVERYWHERE_TIMEOUT_MS = 30_000;
 
 let TrialDaysInfo;
 try {
@@ -256,6 +259,40 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
     }
   }, []);
 
+  // CASA 2.2.2: ends every session on the server, this one included, then
+  // leaves for the identity provider's logout.
+  const signOutEverywhere = useCallback(() => {
+    void openConfirm({
+      title: "Sign out of all devices?",
+      content: "This signs you out everywhere, including this browser.",
+      okText: "Sign out everywhere",
+      cancelText: "Cancel",
+      danger: true,
+      onOk: async () => {
+        const { orgId: currentOrgId, csrfToken } =
+          useSessionStore.getState().sessionDetails ?? {};
+        try {
+          const response = await axios({
+            method: "POST",
+            url: `/api/v1/unstract/${currentOrgId}/users/sessions/revoke-all/`,
+            headers: { "X-CSRFToken": csrfToken },
+            // A stalled request must end in the error below, not a dead menu.
+            timeout: SIGN_OUT_EVERYWHERE_TIMEOUT_MS,
+          });
+          logout(response?.data?.redirect_url);
+        } catch (err) {
+          // Nothing confirms the other devices were signed out: stay and say so.
+          setAlertDetails(
+            handleException(
+              err,
+              "Could not sign out of all devices. Try again.",
+            ),
+          );
+        }
+      },
+    });
+  }, [logout, setAlertDetails, handleException]);
+
   // Prepare org list for switching
   const cascadeOptions = useMemo(() => {
     return allOrganization?.map((org) => {
@@ -380,6 +417,21 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
           </Button>
         ),
       },
+      // On the item, not the Button: Radix turns Enter/Space into a click on
+      // the item itself, which never reaches the Button's own handler.
+      isLoggedIn && {
+        key: "9",
+        onClick: signOutEverywhere,
+        label: (
+          <Button
+            icon={<MonitorSmartphone />}
+            className="logout-button"
+            type="text"
+          >
+            Sign out of all devices
+          </Button>
+        ),
+      },
     ].filter(Boolean);
   }, [
     isUnstract,
@@ -389,6 +441,8 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
     orgName,
     orgId,
     shouldDisableRouting,
+    isLoggedIn,
+    signOutEverywhere,
   ]);
 
   // Function to get the initials from the user name
