@@ -13,6 +13,7 @@ from s3fs.core import S3FileSystem
 
 from unstract.connectors.exceptions import ConnectorError
 from unstract.connectors.filesystems.unstract_file_system import UnstractFileSystem
+from unstract.core.network.destination import DestinationKind
 
 # sdk1 is already a runtime dependency here via `unstract.filesystem`. Importing
 # storage_compat also re-adds Content-MD5 on DeleteObjects (UN-4224).
@@ -142,6 +143,11 @@ class _AccessFilteredS3FileSystem(S3FileSystem):  # type: ignore[misc]
 
 
 class MinioFS(UnstractFileSystem):
+    DESTINATIONS = {
+        "endpoint_url": DestinationKind.URL,
+        "region_name": DestinationKind.HOST_FRAGMENT,
+    }
+
     # Override with plain S3FileSystem in a subclass when the credentials are
     # known to have full access to every bucket they list, so the per-bucket
     # access probe in _AccessFilteredS3FileSystem can be skipped.
