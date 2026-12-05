@@ -793,6 +793,30 @@ def test_a_brief_resolver_error_is_retried_once(monkeypatch):
     assert reasons({"u": "http://flaky.example"}, {"u": K.URL}) == []
 
 
+def test_a_slow_resolver_error_is_not_retried(monkeypatch):
+    # A slow failure is the OS resolver's own timeout; retrying it would hold
+    # the lookup slot that long again after the caller has given up.
+    calls = []
+
+    def stalls(host, *_a, **_k):
+        calls.append(host)
+        time.sleep(0.05)
+        raise socket.gaierror(socket.EAI_AGAIN, "x")
+
+    monkeypatch.setattr("unstract.core.network.ssrf.socket.getaddrinfo", stalls)
+    monkeypatch.setattr(destination, "_DNS_RETRY_WITHIN_SECONDS", 0.01)
+    assert destination._lookup("stall.example", 1.0, "") == REFUSED_DNS_FAILURE
+    assert calls == ["stall.example"]
+
+
+def test_a_failed_lookup_is_cached_for_the_short_ttl():
+    destination._cache("servfail.example", "a", REFUSED_DNS_FAILURE)
+    expiry, _ = destination._dns_cache[("a", "servfail.example")]
+    remaining = expiry - time.monotonic()
+    assert destination.DNS_FAILURE_TTL_SECONDS - 1 < remaining
+    assert remaining <= destination.DNS_FAILURE_TTL_SECONDS
+
+
 def test_lookup_answers_keep_the_resolver_order(monkeypatch):
     def ordered(host, *_a, **_k):
         return [
@@ -1348,6 +1372,24 @@ def test_more_distinct_hosts_than_the_cap_are_refused():
     ]
     within = ",".join(hosts.split(",")[:MAX_HOSTS_PER_FIELD])
     assert reasons({"c": f"host={within}"}, {"c": K.PG_DSN}) == []
+
+
+def test_too_many_hosts_has_its_own_message(monkeypatch):
+    monkeypatch.setenv(MODE_ENV, "enforce")
+    hosts = ",".join(f"8.8.{i // 256}.{i % 256}" for i in range(MAX_HOSTS_PER_FIELD + 1))
+    with pytest.raises(DestinationRefusedError) as exc:
+        guard_destinations({"c": f"host={hosts}"}, {"c": K.PG_DSN}, subject="s")
+    assert "too many hosts" in str(exc.value) and not exc.value.retryable
+
+
+def test_a_name_not_found_next_to_a_timeout_names_each_field(monkeypatch):
+    monkeypatch.setenv(MODE_ENV, "enforce")
+    settings = {"a": "http://nope.example", "b": "http://servfail.example"}
+    with pytest.raises(DestinationRefusedError) as exc:
+        guard_destinations(settings, {"a": K.URL, "b": K.URL}, subject="s")
+    message = str(exc.value)
+    assert "'a' could not be found" in message
+    assert "'b' could not be verified right now" in message
 
 
 def test_trailing_text_after_an_address_is_not_read_as_the_address():

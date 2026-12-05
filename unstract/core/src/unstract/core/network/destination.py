@@ -53,15 +53,16 @@ and shared memory, Oracle IPC) and DNS-discovery URL schemes (``*+srv``) are
 refused outright. A host that is not ASCII is refused for every kind:
 clients encode one differently from the guard (IDNA 2003 against 2008, so
 ``faß`` is dialled as ``fass``), and its ``xn--`` form is accepted instead.
-A field naming more than ``MAX_HOSTS_PER_FIELD`` distinct hosts is refused, so
-one value cannot make a check do unbounded work.
+A field naming more than ``MAX_HOSTS_PER_FIELD`` distinct host and port pairs
+is refused, so one value cannot make a check do unbounded work.
 
 DNS: a lookup that times out or fails (SERVFAIL, an unreachable resolver) is
 refused, so a resolver the tenant can slow down or break cannot be used to skip
 the check, and one check waits on DNS for at most
 ``DNS_CHECK_BUDGET_SECONDS`` in total however many hosts it names. A failed
-lookup is retried once inside that budget, which absorbs a brief resolver
-error but not a server that always fails. A name with no addresses (NXDOMAIN,
+lookup that failed quickly is retried once, which absorbs a brief resolver
+error but not a server that always fails; one that failed slowly is not, so a
+stalling nameserver does not hold a lookup slot for two full resolver timeouts. A name with no addresses (NXDOMAIN,
 NODATA) is refused too: a tenant who runs the zone could answer that to the
 guard and an internal address to the driver, and with no address checked there
 is nothing to pin the connection to. A refusal caused by the lookup itself,
@@ -177,10 +178,15 @@ _DNS_MAX_INFLIGHT = 1024
 _DNS_MAX_INFLIGHT_PER_TENANT = 32
 _DNS_MAX_INFLIGHT_UNATTRIBUTED = 64
 _DNS_CACHE_MAX = 4096
-# Distinct hosts one field may name. Real host lists (a libpq failover list, an
+# Distinct (host, port) pairs one field may name; counting pairs, not hosts,
+# keeps one host with many ports from costing a check each. Real host lists (a libpq failover list, an
 # Oracle ADDRESS_LIST) name a handful; each host costs a check, and an address
 # literal costs CPU without touching the DNS budget.
 MAX_HOSTS_PER_FIELD = 32
+# A failed lookup is retried only if it failed within this long: a resolver
+# error that quick is likely brief, while a slow one is the OS resolver's own
+# timeout, and retrying it would hold the slot that long again.
+_DNS_RETRY_WITHIN_SECONDS = 0.5
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
@@ -242,7 +248,10 @@ class DestinationKind(StrEnum):
     (``np:``) and shared memory (``lpc:``) are refused."""
     PG_DSN = "pg_dsn"
     """A libpq connection string: a ``postgres://`` URL (several hosts allowed)
-    or ``key=value`` pairs. ``host`` and ``hostaddr`` are both checked."""
+    or ``key=value`` pairs. Each entry's ``hostaddr`` is checked when it has one,
+    and its ``host`` otherwise, which is how libpq picks the address it dials.
+    Only for values read by libpq (psycopg2): asyncpg and pg8000 ignore
+    ``hostaddr`` and dial ``host``, so they must not use this kind."""
     ORACLE_DSN = "oracle_dsn"
     """An Oracle connect descriptor ``(DESCRIPTION=...(HOST=...)...)`` or Easy
     Connect ``[tcp[s]://][//]host[,host|;host][:port][/service][?params]``,
@@ -313,8 +322,23 @@ class DestinationRefusedError(ValueError):
                 "account key."
             )
         elif any(r.reason == REFUSED_NONEXISTENT for r in refusals):
+            missing = {r.field for r in refusals if r.reason == REFUSED_NONEXISTENT}
             message = (
-                f"The destination in '{fields}' could not be found. Check the host name."
+                f"The destination in '{', '.join(sorted(missing))}' could not be "
+                "found. Check the host name."
+            )
+            unverified = sorted(
+                {r.field for r in refusals if r.reason in TRANSIENT_REASONS} - missing
+            )
+            if unverified:
+                message += (
+                    f" The destination in '{', '.join(unverified)}' could not be "
+                    "verified right now."
+                )
+        elif any(r.reason == REFUSED_TOO_MANY_HOSTS for r in refusals):
+            message = (
+                f"The destination in '{fields}' lists too many hosts. Use at most "
+                f"{MAX_HOSTS_PER_FIELD} host and port pairs."
             )
         elif self.retryable:
             message = (
@@ -461,10 +485,15 @@ def _resolve_name(host: str) -> _LookupResult:
 
 def _resolve_with_retry(host: str) -> _LookupResult:
     # One retry absorbs a brief resolver error (EAI_AGAIN). A server that
-    # always fails still fails, so this cannot be used to skip the check; the
-    # caller's wait bounds how long the two attempts can take.
+    # always fails still fails, so this cannot be used to skip the check. Only
+    # a quick failure is retried: this runs in the lookup thread, which keeps
+    # its slot after the caller stops waiting.
+    start = time.monotonic()
     result = _resolve_name(host)
-    if result == REFUSED_DNS_FAILURE:
+    if (
+        result == REFUSED_DNS_FAILURE
+        and time.monotonic() - start < _DNS_RETRY_WITHIN_SECONDS
+    ):
         result = _resolve_name(host)
     return result
 
@@ -822,9 +851,10 @@ def _pg_endpoints(value: str) -> list[_Endpoint]:
         if host.startswith(("/", "@")) or (not host and not addr):
             raise _Unparseable(REFUSED_UNIX_SOCKET)
         if addr:
-            # libpq connects to hostaddr and never looks host up; host is then
-            # only checked against the server's certificate. hostaddr must be
-            # a numeric address, as libpq requires.
+            # libpq connects to hostaddr and never looks host up for the
+            # connection; host is still used for the certificate check, GSSAPI
+            # and .pgpass, none of which picks the address. hostaddr must be a
+            # numeric address, as libpq requires.
             if _as_ip(addr) is None:
                 raise _Unparseable(REFUSED_UNPARSEABLE)
             endpoints.append(_Endpoint(addr, _port_part(port)))
