@@ -589,7 +589,7 @@ def test_a_waiter_with_a_short_budget_does_not_cache_a_timeout(monkeypatch):
     _slow_dns(monkeypatch, delay=0.2)
     monkeypatch.setattr(destination, "DNS_TIMEOUT_SECONDS", 1.0)
     assert destination._lookup("short.example", 0.01, "a") == REFUSED_DNS_TIMEOUT
-    assert "short.example" not in destination._dns_cache
+    assert ("a", "short.example") not in destination._dns_cache
     assert destination._lookup("short.example", 1.0, "b") == ("10.0.0.5",)
 
 
@@ -1037,6 +1037,29 @@ def test_pg_query_host_replaces_the_url_hosts():
 def test_pg_hostaddr_fills_an_empty_host_entry():
     dsn = "host=db.example.com, hostaddr=93.184.216.35,93.184.216.34 dbname=x"
     assert reasons({"connection_url": dsn}, {"connection_url": K.PG_DSN}) == []
+
+
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        "host=nope.example hostaddr=93.184.216.35 sslmode=verify-full",
+        "postgresql://u@nope.example/db?hostaddr=93.184.216.35",
+    ],
+)
+def test_pg_hostaddr_is_the_destination_not_the_host_name(dsn):
+    # libpq dials hostaddr; host is only matched against the certificate.
+    assert reasons({"c": dsn}, {"c": K.PG_DSN}) == []
+
+
+@pytest.mark.parametrize(
+    ("dsn", "reason"),
+    [
+        ("host=db.example.com hostaddr=10.0.0.5", REFUSED_NON_PUBLIC),
+        ("host=db.example.com hostaddr=db.example.com", REFUSED_UNPARSEABLE),
+    ],
+)
+def test_pg_hostaddr_is_checked_and_must_be_numeric(dsn, reason):
+    assert reasons({"c": dsn}, {"c": K.PG_DSN}) == [("c", reason)]
 
 
 def test_pg_mismatched_lists_are_refused():

@@ -821,7 +821,15 @@ def _pg_endpoints(value: str) -> list[_Endpoint]:
         # directory, exactly like a host that is a path.
         if host.startswith(("/", "@")) or (not host and not addr):
             raise _Unparseable(REFUSED_UNIX_SOCKET)
-        endpoints.extend(_Endpoint(t, _port_part(port)) for t in (host, addr) if t)
+        if addr:
+            # libpq connects to hostaddr and never looks host up; host is then
+            # only checked against the server's certificate. hostaddr must be
+            # a numeric address, as libpq requires.
+            if _as_ip(addr) is None:
+                raise _Unparseable(REFUSED_UNPARSEABLE)
+            endpoints.append(_Endpoint(addr, _port_part(port)))
+        else:
+            endpoints.append(_Endpoint(host, _port_part(port)))
     return endpoints
 
 
