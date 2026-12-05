@@ -74,28 +74,37 @@ class Postgres(VectorDBAdapter):
     def get_vector_db_instance(self) -> BasePydanticVectorStore:
         return self._vector_db_instance
 
-    def _connection_urls(self) -> tuple[URL, URL]:
+    def _connection_urls(self) -> tuple[str, str]:
         """The sync and async SQLAlchemy URLs, built from their parts.
 
-        Passed as URL objects, so ``user``, ``database`` and ``port`` stay the
-        values they are. Formatted into a string, ``database`` could carry a
-        query (``db?hostaddr=10.0.0.5``) that libpq would dial instead of the
-        host the guard checked.
+        llama-index turns the URL into a string before using it, so it is
+        rendered here with the real password (``str(URL)`` masks it as
+        ``***``). ``user`` and ``password`` are escaped by the rendering, but
+        ``database`` is not: a ``?`` in it would become a query
+        (``db?hostaddr=10.0.0.5``) that libpq dials instead of the host the
+        guard checked, so it is refused.
         """
         try:
             port = int(str(self._config.get(Constants.PORT)).strip())
         except ValueError as e:
             raise AdapterError("The port must be a number.") from e
+        database = self._config.get(Constants.DATABASE)
+        if database is not None and "?" in str(database):
+            raise AdapterError("The database name must not contain '?'.")
         parts = {
             "username": self._config.get(Constants.USER),
             "password": self._config.get(Constants.PASSWORD),
             "host": self._config.get(Constants.HOST),
             "port": port,
-            "database": self._config.get(Constants.DATABASE),
+            "database": database,
         }
         return (
-            URL.create("postgresql+psycopg2", **parts),
-            URL.create("postgresql+asyncpg", **parts),
+            URL.create("postgresql+psycopg2", **parts).render_as_string(
+                hide_password=False
+            ),
+            URL.create("postgresql+asyncpg", **parts).render_as_string(
+                hide_password=False
+            ),
         )
 
     def _get_vector_db_instance(self) -> BasePydanticVectorStore:

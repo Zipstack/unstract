@@ -78,3 +78,23 @@ def test_the_runner_logs_the_mode_tools_get(monkeypatch, caplog):
     with caplog.at_level(logging.INFO):
         log_destination_guard_settings(logging.getLogger("test"))
     assert "mode=off (unset on the runner)" in caplog.text
+
+
+def test_the_runner_logs_the_mode_applied_not_the_raw_value(monkeypatch, caplog):
+    monkeypatch.setenv("DESTINATION_GUARD_MODE", "enforced")
+    with caplog.at_level(logging.INFO):
+        log_destination_guard_settings(logging.getLogger("test"))
+    assert "mode=report" in caplog.text
+    assert "mode=enforced" not in caplog.text
+    errors = [
+        r for r in caplog.records if r.name == "test" and r.levelno == logging.ERROR
+    ]
+    assert errors and "'enforced'" in errors[0].getMessage()
+
+
+def test_the_runner_logs_a_known_mode_without_an_error(monkeypatch, caplog):
+    monkeypatch.setenv("DESTINATION_GUARD_MODE", " Enforce ")
+    with caplog.at_level(logging.INFO):
+        log_destination_guard_settings(logging.getLogger("test"))
+    assert "mode=enforce," in caplog.text
+    assert not [r for r in caplog.records if r.levelno == logging.ERROR]

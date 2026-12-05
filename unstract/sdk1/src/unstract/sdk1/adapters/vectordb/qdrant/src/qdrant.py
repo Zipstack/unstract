@@ -7,7 +7,7 @@ from llama_index.core.vector_stores.types import BasePydanticVectorStore
 from llama_index.vector_stores.qdrant import QdrantVectorStore
 from qdrant_client import QdrantClient
 from qdrant_client.http.exceptions import UnexpectedResponse
-from unstract.core.network.destination import DestinationKind
+from unstract.core.network.destination import Declaration, DestinationKind, EmptyMeans
 from unstract.sdk1.adapters.vectordb.constants import VectorDbConstants
 from unstract.sdk1.adapters.vectordb.helper import VectorDBHelper
 from unstract.sdk1.adapters.vectordb.vectordb_adapter import VectorDBAdapter
@@ -22,8 +22,9 @@ class Constants:
 
 
 class Qdrant(VectorDBAdapter):
-    DESTINATIONS: ClassVar[Mapping[str, DestinationKind]] = {
-        "url": DestinationKind.URL,
+    DESTINATIONS: ClassVar[Mapping[str, Declaration]] = {
+        # QdrantClient dials localhost:6333 when url is empty or unset.
+        "url": EmptyMeans(DestinationKind.URL, "http://localhost:6333"),
     }
 
     def __init__(self, settings: dict[str, object]) -> None:

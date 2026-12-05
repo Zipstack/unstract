@@ -439,6 +439,15 @@ def test_an_empty_ollama_endpoint_is_judged_as_localhost(
             check_adapter_destinations_by_id(adapter_id, dict(metadata))
 
 
+def test_an_empty_qdrant_url_is_judged_as_localhost(
+    enforce: None, qdrant_clients: list[str]
+) -> None:
+    for settings in ({"url": ""}, {}):
+        with pytest.raises(AdapterDestinationError):
+            qdrant.Qdrant({**settings, "collection_name": "c"})
+    assert qdrant_clients == []
+
+
 def test_an_ollama_api_base_without_base_url_is_judged_as_itself(enforce: None) -> None:
     adapter_id = _registered_id("ollama", "LLM")
     check_adapter_destinations_by_id(
@@ -476,21 +485,39 @@ def _postgres_settings(**overrides: object) -> dict[str, object]:
     }
 
 
-def test_pgvector_keeps_each_part_literal(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_pgvector_store_gets_the_real_password_and_literal_parts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The real from_params: it turns the URLs into strings, which once masked
+    # the password as "***".
+    from sqlalchemy.engine import make_url
+    from unstract.sdk1.adapters.vectordb.postgres.src import postgres
+
+    monkeypatch.delenv(MODE_ENV, raising=False)
+    monkeypatch.setattr(postgres.psycopg2, "connect", MagicMock())
+    adapter = postgres.Postgres(_postgres_settings(user="a@b/c", database="db#1"))
+    store = adapter.get_vector_db_instance()
+    for conn in (store.connection_string, store.async_connection_string):
+        url = make_url(conn)
+        assert url.password == "p@ss/word"
+        assert url.username == "a@b/c"
+        assert url.host == "93.184.216.34" and url.port == 5432
+        assert url.database == "db#1" and not url.query
+
+
+def test_pgvector_refuses_a_database_that_would_add_a_query(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unstract.sdk1.adapters.exceptions import AdapterError
     from unstract.sdk1.adapters.vectordb.postgres.src import postgres
 
     monkeypatch.delenv(MODE_ENV, raising=False)
     from_params = MagicMock()
     monkeypatch.setattr(postgres.PGVectorStore, "from_params", from_params)
     monkeypatch.setattr(postgres.psycopg2, "connect", MagicMock())
-    postgres.Postgres(_postgres_settings(database="postgres?hostaddr=10.0.0.5"))
-    url = from_params.call_args.kwargs["connection_string"]
-    assert url.database == "postgres?hostaddr=10.0.0.5"
-    assert url.host == "93.184.216.34" and url.port == 5432
-    assert url.password == "p@ss/word"
-    assert (
-        from_params.call_args.kwargs["async_connection_string"].database == url.database
-    )
+    with pytest.raises(AdapterError):
+        postgres.Postgres(_postgres_settings(database="postgres?host=10.0.0.5"))
+    from_params.assert_not_called()
 
 
 def test_pgvector_refuses_a_port_that_is_not_a_number(
