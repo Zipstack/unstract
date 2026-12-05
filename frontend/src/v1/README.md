@@ -291,6 +291,75 @@ a login.
 - Permissions come from `lib/permissions.ts`. A page removes what the user
   may not do; it never shows it disabled.
 
+## Shell
+
+`shell/` is the v1 app shell (UN-4274): the top bar, the rail, the context bar
+(Nav 2), the tab bar (Nav 3) and `<main>`, the only part that scrolls.
+
+- **What mounts it.** `RouteGate` wraps a signed-in page in `AppShell` when
+  `V1App`'s `usesShell(entry)` says so: the entry is not `guest` and every
+  `v1Routes` pattern starts with `/:orgName/`. A guest page, or one outside
+  an organisation, renders without it. The shell sits inside the gates, so a
+  gate that withholds the page (cloud's entitlement screen, no permission)
+  shows without the shell; the page's error boundary and loading state sit
+  inside it, so a page error keeps the rail. `VersionSwitch` does not key the
+  v1 tree by page, so the shell stays mounted (the same rail element) from
+  one v1 page to the next; the page itself starts clean because
+  its component changes, and a new pathname clears an error.
+- **Two bars or three.** A page shows its title in a `ContextBar` (two bars:
+  top bar and context bar) and, if it has tabs, adds a `TabBar` (three bars).
+  The context bar keeps its 52 even when no page fills it; the tab bar takes
+  room only while one is mounted.
+- **`ContextBar`** (`title`, optional `back: { to, label }`, `subtitle`,
+  `actions`) renders the page's `<h1>`, so a page in the shell has no `<h1>`
+  of its own. **`TabBar`** (`label`, `tabs`, `value`, `onValueChange`) only
+  draws the tabs; the page renders the selected tab's content and, where a
+  tab is a route, drives `value` from the URL and navigates on change (see
+  `pages/demo/`). Mount either anywhere in the page's tree; both portal into
+  the shell's bars and leave them empty when the page unmounts. Inside the
+  shell the last mounted `ContextBar` or `TabBar` wins; when it unmounts the
+  one mounted before it shows again. Outside a shell (a page's own unit test)
+  they render in place. While the next page's chunk loads after a move
+  between two v1 pages, the rail and top bar stay, main shows the page's
+  loading state, and the previous page's context bar and tab bar keep
+  showing until the new page mounts its own: React hides the previous
+  page's elements while the new one suspends, but not what it portalled
+  into the bars (`app/VersionSwitch.test.tsx` pins this).
+- **Sidebar tokens on the bars.** Anything drawn on a `ui:bg-sidebar`
+  surface (the top bar, the rail, the context bar, the tab bar) uses
+  `ui:text-sidebar-foreground`, `ui:text-sidebar-muted-foreground`,
+  `ui:hover:bg-sidebar-accent` and `ui:border-sidebar-border`. The page
+  tokens (`ui:text-foreground`, `ui:text-muted-foreground`,
+  `ui:hover:bg-accent`, `ui:border-border`) are for `ui:bg-background` and
+  `ui:bg-card` surfaces: the Unstract theme's bars are navy, so page tokens
+  fail contrast there. A component whose defaults are page tokens needs an
+  override on a bar, as the tabs get `TAB_ON_SIDEBAR_CLASS` in
+  `shell/bars.tsx` and the bars' icon buttons `SIDEBAR_ICON_BUTTON_CLASS`
+  from `shell/sidebar.ts`. A self-contained chip with its own fill (the
+  organisation pill on `ui:bg-card`, Back on `ui:bg-muted`) keeps the
+  tokens of that fill.
+- **`UnsupportedWidth`** (`min`, default 1024) wraps a page's content and,
+  below that width, shows a notice asking for a wider window instead.
+- **The page owns no `<main>`.** Its outer element is a `<div>`; the shell
+  pads main (`ui:px-8 ui:py-6`).
+- **A page going live in the rail.** The page task adds
+  `page: { key, pattern }` (its page key and v1 pattern, e.g.
+  `{ key: "UN05", pattern: "/:orgName/workflows" }`) to its destination in
+  `shell/destinations.ts`, or to its row in a flyout's `menu` (the Platform
+  rows). The rail then links to the v1 URL through `resolveUrl`, which
+  gives the mapped v0 URL while the page is not live (and the destination's
+  or row's `v0Path` if the page is not declared). If the v1 pattern is not
+  under its `v0Path`, add it to `activeOn` so the item shows as active
+  there; for a row, that also makes the flyout's rail item (Platform)
+  active.
+- **Search and notifications (R3).** The top bar shows its search and
+  notification triggers only when `AppShell` gets `onOpenSearch` /
+  `onOpenNotifications`. Nothing passes them until P2-T10 and P2-T11, so
+  neither shows yet: a control that does nothing is not shown.
+- **Plugin routes (R6).** `pluginRoutes()` stays unmounted: no plugin
+  declares a route yet, and mounting them means teaching `VersionSwitch` to
+  match them. The first plugin route's task does that.
+
 ## Folders and what each may import
 
 Every folder may import from itself. Test files (`*.test.ts(x)`,
@@ -315,10 +384,11 @@ Every folder may import from itself. Test files (`*.test.ts(x)`,
 
 ## Plugins
 
-`lib/plugins/` is the extension-point contract. Pages and the shell import `Slot` from `@v1/lib/plugins`. `plugins/index.ts` builds the registry from the manifests and exports `PluginSlot` and `pluginRoutes()`. `V1App` wraps the v1 tree in `PluginProvider` with `PluginSlot`; nothing adds `pluginRoutes()` to the v1 router yet (the v1 shell). With no provider, as in unit tests, every slot shows its fallback.
+`lib/plugins/` is the extension-point contract. Pages and the shell import `Slot` from `@v1/lib/plugins`. `plugins/index.ts` builds the registry from the manifests and exports `PluginSlot` and `pluginRoutes()`. `V1App` wraps the v1 tree in `PluginProvider` with `PluginSlot`; the shell takes `registry.rail`. Nothing adds `pluginRoutes()` to the v1 router yet: the first plugin route's task does (R6, see Shell). With no provider, as in unit tests, every slot shows its fallback.
 
 - `types.ts` names every slot and its props. Adding a slot is one line there.
 - A plugin is `plugins/<id>/manifest.ts` exporting `manifest` (`satisfies PluginManifest`), with `distributions` (`cloud`, `onprem`) and lazy `slots` and `routes`. The folder name is the id. A manifest may only `import type`: the build check loads it without bundling.
+- A manifest's optional `rail` lists the left-rail destinations it provides (ids from `RAIL_DESTINATIONS` in `lib/rail.ts`). The registry's `rail` is their union over this distribution's plugins; the shell shows a plugin-only destination (Agentic Studio, Human Review) only when it is there. The check fails on an unknown id or one two plugins declare, and `plugin-matrix.json` lists each plugin's `rail`.
 - `<Slot id props fallback />` shows the fallback when no plugin fills the slot, silently. While a filler loads it shows `loading` if given, else the fallback; a route gate passes `loading` so the page does not show before the gate decides. A filler that fails to load or render shows `failed` if given, else the fallback (a route gate passes `failed`, so it never fails open), and is logged; outside a route gate, which shows its own alert, it also raises an error notification; each slot has its own error boundary. A failed load is reported once per slot until a load succeeds, and the slot waits 30 seconds (`SLOT_RETRY_MS`) before fetching the chunk again. A render error is reported each time a boundary catches one.
 - `VITE_DISTRIBUTION` (`oss`, the default, `cloud` or `onprem`) picks the plugins the build offers. The frontend Dockerfile takes it as a build arg in both the `development` and `builder` stages, and `vite build` fails on any other value.
 - Every build runs `scripts/v1-plugins.mjs`. It fails on a slot filled twice, two routes the router would match for the same URL (by two plugins, or by a plugin and a page in the v1 route registry, demo pages included; params, case and a final `*` count, via the registry's `patternsOverlap`) or a plugin with no distribution in any distribution, naming both owners. It writes `plugin-matrix.json` to the build output: the build's `distribution` and the plugins this build carries. The cloud overlay removes plugins outside the target distribution first, so the matrix of an OSS image is empty. `node scripts/v1-plugins.mjs` prints the matrix.
