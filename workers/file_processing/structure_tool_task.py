@@ -692,9 +692,9 @@ def _execute_structure_tool_impl(params: dict) -> dict:
                 "highlight_data", {}
             ).update(agentic_highlight_data)
         if agentic_page_image_paths:
-            structured_output.setdefault("output", {})[
-                "page_image_paths"
-            ] = agentic_page_image_paths
+            structured_output.setdefault("output", {})["page_image_paths"] = (
+                agentic_page_image_paths
+            )
         _merge_agentic_metrics(structured_output, agentic_metrics)
     else:
         # All-agentic case: skip the legacy pipeline entirely. The metrics
