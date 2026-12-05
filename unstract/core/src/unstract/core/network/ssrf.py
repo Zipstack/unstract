@@ -12,10 +12,15 @@ the host-level half on its own, for callers that hold a host rather than a
 URL; ``destination.py`` builds the adapter and connector guard on it.
 
 Note the ceiling: resolve-then-connect cannot cover a name that is re-resolved
-to an internal address between the check and the socket. A sink that returns
-the response to the requester should close it by connecting to an address
-``checked_addresses`` returned; otherwise the control is an egress policy on
-the worker pods.
+to an internal address between the check and the socket, and nothing else
+closes that in OSS or on-prem deployments. A sink must close it itself by
+connecting to an address ``checked_addresses`` returned, above all one that
+returns the response to the requester. Unstract Cloud can add an egress
+NetworkPolicy as a backstop (off by default in the chart); it is not the
+control. The same holds for a name that has no addresses when it is checked
+and gains one before the connection: there is no checked address to connect
+to, so a sink must refuse it rather than dial the name (``destination.py``
+does).
 """
 
 import ipaddress

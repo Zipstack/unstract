@@ -17,12 +17,16 @@ import pytest
 from unstract.core.network import destination
 from unstract.core.network.destination import (
     ALLOWED_HOSTS_ENV,
+    MAX_HOSTS_PER_FIELD,
     MODE_ENV,
+    REFUSED_CREDENTIAL_FORMAT,
     REFUSED_CREDENTIAL_TYPE,
     REFUSED_DNS_FAILURE,
     REFUSED_DNS_TIMEOUT,
     REFUSED_HOST_FRAGMENT,
+    REFUSED_NONEXISTENT,
     REFUSED_ORACLE_ALIAS,
+    REFUSED_TOO_MANY_HOSTS,
     REFUSED_UNIX_SOCKET,
     REFUSED_UNSUPPORTED_TRANSPORT,
     DestinationKind,
@@ -46,6 +50,7 @@ K = DestinationKind
 _FAKE_DNS = {
     "api.example.com": {"93.184.216.34"},
     "db.example.com": {"93.184.216.35"},
+    "admin": {"93.184.216.36"},
     "internal.corp": {"10.0.0.5"},
     "rebind.test": {"93.184.216.34", "127.0.0.1"},
     "v6.example.com": {"2606:4700:4700::1111"},
@@ -111,8 +116,6 @@ def reasons(settings, declarations):
         "s3://api.example.com",
         # No scheme: read as host[:port].
         "api.example.com:6333",
-        # Unresolvable is not refused; the connection fails on its own.
-        "https://does-not-exist.example",
     ],
 )
 def test_url_allowed(url):
@@ -314,15 +317,45 @@ def test_gcp_credentials_other_than_a_service_account_key_are_refused(creds):
     [
         # A key's token_uri is phase 2 (UN-4717).
         json.dumps({"type": "service_account", "token_uri": "http://10.0.0.5"}),
-        "not json",
-        json.dumps({"client_email": "x"}),
+        {"type": "service_account"},
+        "",
+        "   ",
     ],
 )
-def test_service_account_keys_and_unloadable_values_are_not_refused(value):
+def test_service_account_keys_and_empty_values_are_not_refused(value):
     assert (
         reasons({"json_credentials": value}, {"json_credentials": K.GCP_CREDENTIALS})
         == []
     )
+
+
+@pytest.mark.parametrize(
+    ("value", "reason"),
+    [
+        # LiteLLM opens a string that is not JSON as a file path.
+        ("/var/secrets/google/key.json", REFUSED_CREDENTIAL_FORMAT),
+        ("not json", REFUSED_CREDENTIAL_FORMAT),
+        ('["service_account"]', REFUSED_CREDENTIAL_FORMAT),
+        ("42", REFUSED_CREDENTIAL_FORMAT),
+        (["service_account"], REFUSED_CREDENTIAL_FORMAT),
+        # LiteLLM treats a key with no type as a service account.
+        (json.dumps({"client_email": "x"}), REFUSED_CREDENTIAL_TYPE),
+        # An unhashable type is refused, not raised as a TypeError.
+        (json.dumps({"type": ["service_account"]}), REFUSED_CREDENTIAL_TYPE),
+        ({"type": {"a": 1}}, REFUSED_CREDENTIAL_TYPE),
+    ],
+)
+def test_credentials_that_are_not_a_typed_key_are_refused(value, reason):
+    assert reasons(
+        {"json_credentials": value}, {"json_credentials": K.GCP_CREDENTIALS}
+    ) == [("json_credentials", reason)]
+
+
+def test_a_credentials_path_says_to_use_a_key(monkeypatch):
+    monkeypatch.setenv(MODE_ENV, "enforce")
+    with pytest.raises(DestinationRefusedError) as exc:
+        guard_destinations({"c": "/k.json"}, {"c": K.GCP_CREDENTIALS}, subject="s")
+    assert "service account key" in str(exc.value)
 
 
 def test_a_refused_credential_type_says_so(monkeypatch):
@@ -333,9 +366,19 @@ def test_a_refused_credential_type_says_so(monkeypatch):
     assert "service account key" in str(exc.value)
 
 
-@pytest.mark.parametrize("value", [None, "", "   ", True, False])
+@pytest.mark.parametrize("value", [None, "", "   ", False])
 def test_unset_values_are_skipped(value):
     assert reasons({"url": value}, {"url": K.URL}) == []
+
+
+def test_true_where_a_destination_belongs_is_refused():
+    assert reasons({"url": True}, {"url": K.URL}) == [("url", REFUSED_UNPARSEABLE)]
+
+
+def test_false_is_judged_as_the_declared_default():
+    # PyMySQL reads host=False as unset and connects to localhost.
+    declarations = {"host": EmptyMeans(K.HOST, "localhost")}
+    assert reasons({"host": False}, declarations) == [("host", REFUSED_INTERNAL_LITERAL)]
 
 
 @pytest.mark.parametrize(
@@ -494,7 +537,7 @@ def _slow_dns(monkeypatch, delay=0.5):
     def slow(host):
         calls.append(host)
         time.sleep(delay)
-        return frozenset({"10.0.0.5"})
+        return ("10.0.0.5",)
 
     monkeypatch.setattr(destination, "_resolve_name", slow)
     return calls
@@ -547,13 +590,13 @@ def test_a_waiter_with_a_short_budget_does_not_cache_a_timeout(monkeypatch):
     monkeypatch.setattr(destination, "DNS_TIMEOUT_SECONDS", 1.0)
     assert destination._lookup("short.example", 0.01, "a") == REFUSED_DNS_TIMEOUT
     assert "short.example" not in destination._dns_cache
-    assert destination._lookup("short.example", 1.0, "b") == frozenset({"10.0.0.5"})
+    assert destination._lookup("short.example", 1.0, "b") == ("10.0.0.5",)
 
 
 def test_a_lookup_past_its_own_timeout_is_cached_as_one(monkeypatch):
     _slow_dns(monkeypatch)
     assert destination._lookup("slow.example", 0.05, "a") == REFUSED_DNS_TIMEOUT
-    assert destination._dns_cache["slow.example"][1] == REFUSED_DNS_TIMEOUT
+    assert destination._dns_cache[("a", "slow.example")][1] == REFUSED_DNS_TIMEOUT
 
 
 def test_an_exhausted_check_budget_refuses_without_a_lookup(monkeypatch, stub_dns):
@@ -583,7 +626,7 @@ def test_one_check_waits_on_dns_for_a_bounded_total(monkeypatch):
     # only the shared budget can stop the check: 20 x 0.05s is 1s without it.
     def slow_but_public(host):
         time.sleep(0.05)
-        return frozenset({"93.184.216.34"})
+        return ("93.184.216.34",)
 
     monkeypatch.setattr(destination, "_resolve_name", slow_but_public)
     monkeypatch.setattr(destination, "DNS_TIMEOUT_SECONDS", 0.5)
@@ -610,9 +653,7 @@ def test_a_thread_that_cannot_start_frees_its_slot(monkeypatch, error):
     assert destination._dns_inflight == {}
     assert destination._dns_inflight_by_tenant == {}
     # Once threads can start again, lookups run normally.
-    assert destination._lookup("db.example.com", 1.0, "org") == frozenset(
-        {"93.184.216.35"}
-    )
+    assert destination._lookup("db.example.com", 1.0, "org") == ("93.184.216.35",)
 
 
 # --------------------------------------------------------------------------- #
@@ -702,16 +743,68 @@ def test_platform_config_non_destination_fields_are_not_trusted(monkeypatch):
 
 
 def test_fork_resets_dns_state():
-    destination._dns_cache["x"] = (time.monotonic() + 60, frozenset({"1.1.1.1"}))
+    destination._dns_cache["x"] = (time.monotonic() + 60, ("1.1.1.1",))
     destination._dns_inflight["y"] = destination._Pending("")
     destination._reset_after_fork()
     assert destination._dns_cache == {} and destination._dns_inflight == {}
 
 
-def test_nonexistent_name_is_cached_briefly(monkeypatch, stub_dns):
+def test_a_name_with_no_addresses_is_refused_and_cached_briefly(stub_dns):
+    # A tenant's zone could answer NXDOMAIN to the guard and an internal
+    # address to the driver, and there would be no checked address to pin to.
     for _ in range(2):
-        assert reasons({"url": "http://nope.example"}, {"url": K.URL}) == []
+        assert reasons({"url": "http://nope.example"}, {"url": K.URL}) == [
+            ("url", REFUSED_NONEXISTENT)
+        ]
     assert stub_dns.count("nope.example") == 1
+
+
+def test_a_name_with_no_addresses_says_so(monkeypatch):
+    monkeypatch.setenv(MODE_ENV, "enforce")
+    with pytest.raises(DestinationRefusedError) as exc:
+        guard_destinations({"u": "http://nope.example"}, {"u": K.URL}, subject="s")
+    assert "could not be found" in str(exc.value) and not exc.value.retryable
+
+
+def test_one_tenants_failed_lookup_is_not_served_to_another(monkeypatch, stub_dns):
+    destination._lookup("servfail.example", 1.0, "a")
+    destination._lookup("servfail.example", 1.0, "a")
+    assert stub_dns.count("servfail.example") == 2  # one call and its retry
+    destination._lookup("servfail.example", 1.0, "b")
+    assert stub_dns.count("servfail.example") == 4
+
+
+def test_addresses_are_shared_across_tenants(stub_dns):
+    destination._lookup("db.example.com", 1.0, "a")
+    destination._lookup("db.example.com", 1.0, "b")
+    assert stub_dns.count("db.example.com") == 1
+
+
+def test_a_brief_resolver_error_is_retried_once(monkeypatch):
+    answers = iter([socket.gaierror(socket.EAI_AGAIN, "x"), None])
+
+    def flaky(host, *_a, **_k):
+        error = next(answers)
+        if error:
+            raise error
+        return [(None, None, None, "", ("93.184.216.34", 0))]
+
+    monkeypatch.setattr("unstract.core.network.ssrf.socket.getaddrinfo", flaky)
+    assert reasons({"u": "http://flaky.example"}, {"u": K.URL}) == []
+
+
+def test_lookup_answers_keep_the_resolver_order(monkeypatch):
+    def ordered(host, *_a, **_k):
+        return [
+            (None, None, None, "", (a, 0))
+            for a in ("93.184.216.36", "93.184.216.34", "93.184.216.36")
+        ]
+
+    monkeypatch.setattr("unstract.core.network.ssrf.socket.getaddrinfo", ordered)
+    assert destination._lookup("o.example", 1.0, "") == (
+        "93.184.216.36",
+        "93.184.216.34",
+    )
 
 
 def test_invalid_mode_is_logged_once(monkeypatch, caplog):
@@ -1041,15 +1134,15 @@ def test_internal_literals_are_refused_whatever_resolver_is_passed():
 def test_a_full_dns_cache_evicts_oldest_not_everything(monkeypatch):
     monkeypatch.setattr(destination, "_DNS_CACHE_MAX", 3)
     for name in ("a.example", "b.example", "c.example", "d.example"):
-        destination._cache(name, frozenset({"93.184.216.34"}))
+        destination._cache(name, "", ("93.184.216.34",))
     assert list(destination._dns_cache) == ["b.example", "c.example", "d.example"]
 
 
 def test_expired_entries_are_evicted_before_live_ones(monkeypatch):
     monkeypatch.setattr(destination, "_DNS_CACHE_MAX", 2)
-    destination._cache("live.example", frozenset({"93.184.216.34"}))
-    destination._dns_cache["stale.example"] = (0.0, frozenset())
-    destination._cache("new.example", frozenset({"93.184.216.34"}))
+    destination._cache("live.example", "", ("93.184.216.34",))
+    destination._dns_cache["stale.example"] = (0.0, ())
+    destination._cache("new.example", "", ("93.184.216.34",))
     assert set(destination._dns_cache) == {"live.example", "new.example"}
 
 
@@ -1150,6 +1243,8 @@ def test_the_mssql_comma_port_is_what_platform_trust_matches(monkeypatch):
         "db.example.com:1521/svc?PYO.HTTPS_PROXY=10.0.0.5",
         # Two spellings: the driver keeps the last, and each one is checked.
         "db.example.com:1521/svc?https_proxy=api.example.com&pyo.https_proxy=10.0.0.5",
+        "db.example.com:1521/svc?pyo.https_proxy=10.0.0.5&https_proxy=api.example.com",
+        "db.example.com:1521/svc?https_proxy=10.0.0.5&https_proxy=api.example.com",
     ],
 )
 def test_oracle_prefixed_proxies_are_checked(dsn):
@@ -1194,9 +1289,42 @@ def test_non_ascii_hosts_are_refused_outside_urls(settings, declarations):
     assert reasons(settings, declarations) == [(field, REFUSED_UNPARSEABLE)]
 
 
-def test_non_ascii_url_hosts_are_still_judged_by_address():
-    # HTTP clients encode a URL host the way the guard does.
-    assert reasons({"url": "https://faß.example.com/v1"}, {"url": K.URL}) == []
+@pytest.mark.parametrize(
+    "url", ["https://faß.example.com/v1", "http://faß.example.com:19530"]
+)
+def test_non_ascii_url_hosts_are_refused_too(url):
+    # pymilvus hands a URL host to gRPC, which encodes it its own way.
+    assert reasons({"url": url}, {"url": K.URL}) == [("url", REFUSED_UNPARSEABLE)]
+
+
+def test_the_xn_form_of_a_non_ascii_host_is_accepted(monkeypatch):
+    monkeypatch.setitem(_FAKE_DNS, "xn--fa-hia.example.com", {"93.184.216.34"})
+    assert reasons({"url": "https://xn--fa-hia.example.com/v1"}, {"url": K.URL}) == []
+
+
+@pytest.mark.parametrize(
+    ("settings", "declarations"),
+    [
+        ({"c": "host=" + ",".join(["8.8.8.8"] * 40_000)}, {"c": K.PG_DSN}),
+        (
+            {"d": "(DESCRIPTION=" + "(ADDRESS=(HOST=8.8.8.8))" * 40_000 + ")"},
+            {"d": K.ORACLE_DSN},
+        ),
+    ],
+)
+def test_a_repeated_host_is_checked_once(settings, declarations):
+    start = time.monotonic()
+    assert reasons(settings, declarations) == []
+    assert time.monotonic() - start < 2
+
+
+def test_more_distinct_hosts_than_the_cap_are_refused():
+    hosts = ",".join(f"8.8.{i // 256}.{i % 256}" for i in range(MAX_HOSTS_PER_FIELD + 1))
+    assert reasons({"c": f"host={hosts}"}, {"c": K.PG_DSN}) == [
+        ("c", REFUSED_TOO_MANY_HOSTS)
+    ]
+    within = ",".join(hosts.split(",")[:MAX_HOSTS_PER_FIELD])
+    assert reasons({"c": f"host={within}"}, {"c": K.PG_DSN}) == []
 
 
 def test_trailing_text_after_an_address_is_not_read_as_the_address():

@@ -50,18 +50,23 @@ name is refused: a string the guard cannot read is not one it can vouch for.
 So is any text after a host that is not a valid port, which a driver may read
 as another host or option. Local transports (Unix sockets, MSSQL named pipes
 and shared memory, Oracle IPC) and DNS-discovery URL schemes (``*+srv``) are
-refused outright. A host that is not ASCII is refused for every kind except a
-URL: drivers that hand a text host to the socket module encode it differently
-from the guard (IDNA 2003 against 2008, so ``faß`` is dialled as ``fass``),
-and no database host needs one.
+refused outright. A host that is not ASCII is refused for every kind:
+clients encode one differently from the guard (IDNA 2003 against 2008, so
+``faß`` is dialled as ``fass``), and its ``xn--`` form is accepted instead.
+A field naming more than ``MAX_HOSTS_PER_FIELD`` distinct hosts is refused, so
+one value cannot make a check do unbounded work.
 
 DNS: a lookup that times out or fails (SERVFAIL, an unreachable resolver) is
 refused, so a resolver the tenant can slow down or break cannot be used to skip
 the check, and one check waits on DNS for at most
-``DNS_CHECK_BUDGET_SECONDS`` in total however many hosts it names. A name that
-does not exist is not refused: the connection fails on its own. A refusal
-caused by the lookup itself, not the destination, raises an error marked
-``retryable`` whose message asks the user to try again.
+``DNS_CHECK_BUDGET_SECONDS`` in total however many hosts it names. A failed
+lookup is retried once inside that budget, which absorbs a brief resolver
+error but not a server that always fails. A name with no addresses (NXDOMAIN,
+NODATA) is refused too: a tenant who runs the zone could answer that to the
+guard and an internal address to the driver, and with no address checked there
+is nothing to pin the connection to. A refusal caused by the lookup itself,
+not the destination, raises an error marked ``retryable`` whose message asks
+the user to try again.
 
 Lookups in flight are capped per tenant and overall, per process (one gunicorn
 worker or Celery child). One tenant flooding the resolver only slows its own
@@ -69,7 +74,9 @@ checks; enough tenants doing it together can fill the overall cap, and then
 every uncached lookup in that process is refused as a timeout until theirs
 expire. That fails closed. Answers are shared across tenants and cached for
 ``DNS_CACHE_TTL_SECONDS``, so one public answer approves a name for every check
-in the process for that long.
+in the process for that long. Failures, timeouts and names with no addresses
+are cached per tenant, so one tenant's broken zone does not refuse a name for
+the others.
 
 Ceilings: the check resolves a name and the client library resolves it again
 when it connects, and LiteLLM and the OpenAI SDK follow redirects. Neither a
@@ -78,8 +85,9 @@ caught here, and nothing in OSS or on-prem deployments closes either. For the
 platform's own HTTP calls the fix is to connect to the addresses that were
 checked (``ssrf.checked_addresses``; extending it to these sinks is UN-4719).
 Redirects inside LiteLLM or the OpenAI SDK, and the lookups database drivers do
-when they connect, remain a known gap. Unstract Cloud adds an egress
-NetworkPolicy as a backstop for them, not as the control.
+when they connect, remain a known gap. Unstract Cloud can add an egress
+NetworkPolicy as a backstop for them (off by default in the chart); it is not
+the control, and OSS and on-prem deployments do not have it.
 """
 
 from __future__ import annotations
@@ -143,6 +151,9 @@ REFUSED_UNSUPPORTED_TRANSPORT = "unsupported-transport"
 REFUSED_DNS_TIMEOUT = "dns-timeout"
 REFUSED_DNS_FAILURE = "dns-failure"
 REFUSED_CREDENTIAL_TYPE = "unsupported-credential-type"
+REFUSED_CREDENTIAL_FORMAT = "unsupported-credential-format"
+REFUSED_NONEXISTENT = "nonexistent-name"
+REFUSED_TOO_MANY_HOSTS = "too-many-hosts"
 # Reasons that say the check could not be completed, not that the destination
 # is wrong. A retry may pass, so the user is told to retry, not to change it.
 TRANSIENT_REASONS = frozenset({REFUSED_DNS_TIMEOUT, REFUSED_DNS_FAILURE})
@@ -166,6 +177,10 @@ _DNS_MAX_INFLIGHT = 1024
 _DNS_MAX_INFLIGHT_PER_TENANT = 32
 _DNS_MAX_INFLIGHT_UNATTRIBUTED = 64
 _DNS_CACHE_MAX = 4096
+# Distinct hosts one field may name. Real host lists (a libpq failover list, an
+# Oracle ADDRESS_LIST) name a handful; each host costs a check, and an address
+# literal costs CPU without touching the DNS budget.
+MAX_HOSTS_PER_FIELD = 32
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
@@ -289,10 +304,17 @@ class DestinationRefusedError(ValueError):
                 f"The destination in '{fields}' is not allowed. Adapters and "
                 "connectors must point at a public address."
             )
-        elif any(r.reason == REFUSED_CREDENTIAL_TYPE for r in refusals):
+        elif any(
+            r.reason in (REFUSED_CREDENTIAL_TYPE, REFUSED_CREDENTIAL_FORMAT)
+            for r in refusals
+        ):
             message = (
                 f"The credentials in '{fields}' are not supported. Use a service "
                 "account key."
+            )
+        elif any(r.reason == REFUSED_NONEXISTENT for r in refusals):
+            message = (
+                f"The destination in '{fields}' could not be found. Check the host name."
             )
         elif self.retryable:
             message = (
@@ -412,9 +434,10 @@ def _endpoints_in(env: str, metadata: Mapping[str, Any]) -> set[_Endpoint]:
 # --------------------------------------------------------------------------- #
 
 
-# What a lookup produced: the addresses (empty when the name does not exist),
-# or the reason the lookup itself failed.
-_LookupResult = frozenset[str] | str
+# What a lookup produced: the addresses in the resolver's order (empty when the
+# name does not exist), or the reason the lookup itself failed. The order is
+# kept for pinning (UN-4719), which connects to them in that order.
+_LookupResult = tuple[str, ...] | str
 
 # getaddrinfo errors that mean the name has no addresses. Anything else
 # (SERVFAIL, a refused or unreachable resolver) is a failure of the lookup,
@@ -430,10 +453,20 @@ def _resolve_name(host: str) -> _LookupResult:
     try:
         infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
     except socket.gaierror as e:
-        return frozenset() if e.errno in _NONEXISTENT_ERRORS else REFUSED_DNS_FAILURE
+        return () if e.errno in _NONEXISTENT_ERRORS else REFUSED_DNS_FAILURE
     except (OSError, UnicodeError):
         return REFUSED_DNS_FAILURE
-    return frozenset(sockaddr[0] for *_, sockaddr in infos)
+    return tuple(dict.fromkeys(sockaddr[0] for *_, sockaddr in infos))
+
+
+def _resolve_with_retry(host: str) -> _LookupResult:
+    # One retry absorbs a brief resolver error (EAI_AGAIN). A server that
+    # always fails still fails, so this cannot be used to skip the check; the
+    # caller's wait bounds how long the two attempts can take.
+    result = _resolve_name(host)
+    if result == REFUSED_DNS_FAILURE:
+        result = _resolve_name(host)
+    return result
 
 
 class _Pending:
@@ -447,8 +480,10 @@ class _Pending:
 
 
 _dns_lock = threading.Lock()
-# host -> (expiry, lookup result), oldest first so it is evicted first.
-_dns_cache: OrderedDict[str, tuple[float, _LookupResult]] = OrderedDict()
+# Oldest first, so it is evicted first. Addresses are keyed by host and shared;
+# anything else (a failure, a timeout, no addresses) by ``(tenant, host)``.
+_CacheKey = str | tuple[str, str]
+_dns_cache: OrderedDict[_CacheKey, tuple[float, _LookupResult]] = OrderedDict()
 _dns_inflight: dict[str, _Pending] = {}
 _dns_inflight_by_tenant: Counter[str] = Counter()
 
@@ -467,28 +502,42 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_reset_after_fork)
 
 
-def _cache(host: str, result: _LookupResult) -> None:
-    found = isinstance(result, frozenset) and result
-    ttl = DNS_CACHE_TTL_SECONDS if found else DNS_FAILURE_TTL_SECONDS
+def _cache_key(host: str, tenant: str, result: _LookupResult) -> _CacheKey:
+    return host if isinstance(result, tuple) and result else (tenant, host)
+
+
+def _cached(host: str, tenant: str) -> _LookupResult | None:
+    """A live cached answer for ``host`` as ``tenant`` sees it, or None."""
     now = time.monotonic()
-    _dns_cache.pop(host, None)
+    for key in (host, (tenant, host)):
+        hit = _dns_cache.get(key)
+        if hit and hit[0] > now:
+            return hit[1]
+    return None
+
+
+def _cache(host: str, tenant: str, result: _LookupResult) -> None:
+    key = _cache_key(host, tenant, result)
+    ttl = DNS_CACHE_TTL_SECONDS if isinstance(key, str) else DNS_FAILURE_TTL_SECONDS
+    now = time.monotonic()
+    _dns_cache.pop(key, None)
     if len(_dns_cache) >= _DNS_CACHE_MAX:
         # Drop what has expired, then the oldest. Never clear the lot: a
         # tenant cycling through fresh names would otherwise flush every
         # other tenant's answers with it.
-        for key in [k for k, (expiry, _) in _dns_cache.items() if expiry <= now]:
-            del _dns_cache[key]
+        for stale in [k for k, (expiry, _) in _dns_cache.items() if expiry <= now]:
+            del _dns_cache[stale]
         while len(_dns_cache) >= _DNS_CACHE_MAX:
             _dns_cache.popitem(last=False)
-    _dns_cache[host] = (now + ttl, result)
+    _dns_cache[key] = (now + ttl, result)
 
 
 def _run_lookup(host: str, pending: _Pending) -> None:
     try:
-        pending.result = _resolve_name(host)
+        pending.result = _resolve_with_retry(host)
     finally:
         with _dns_lock:
-            _cache(host, pending.result)
+            _cache(host, pending.tenant, pending.result)
             _release(host, pending)
             # Inside the lock, so a waiter that timed out and takes the lock
             # next sees the answer instead of caching a timeout over it.
@@ -516,9 +565,9 @@ def _lookup(host: str, timeout: float, tenant: str) -> _LookupResult:
     """
     start = False
     with _dns_lock:
-        hit = _dns_cache.get(host)
-        if hit and hit[0] > time.monotonic():
-            return hit[1]
+        hit = _cached(host, tenant)
+        if hit is not None:
+            return hit
         pending = _dns_inflight.get(host)
         if pending is None:
             tenant_cap = (
@@ -562,10 +611,8 @@ def _lookup(host: str, timeout: float, tenant: str) -> _LookupResult:
         # budget was shorter caches nothing: its short wait says nothing about
         # the name, and caching it would refuse everyone else at once.
         expired = time.monotonic() - pending.started >= DNS_TIMEOUT_SECONDS
-        if expired and (
-            host not in _dns_cache or _dns_cache[host][0] <= time.monotonic()
-        ):
-            _cache(host, REFUSED_DNS_TIMEOUT)
+        if expired and _cached(host, tenant) is None:
+            _cache(host, tenant, REFUSED_DNS_TIMEOUT)
     logger.warning("Destination guard: DNS lookup timed out (host=%s)", host)
     return REFUSED_DNS_TIMEOUT
 
@@ -885,18 +932,21 @@ _ENDPOINT_PARSERS: dict[DestinationKind, Callable[[str], list[_Endpoint]]] = {
 def _gcp_credentials_refusal(value: Any) -> str | None:
     """Why a Google credentials value is refused, or None.
 
-    A value that is not JSON, or names no type, is not something google-auth
-    loads either, so it fails at use and is not judged here.
+    Only a service account key, as a JSON object or a mapping, is accepted.
+    Anything else is refused rather than left to fail at use: LiteLLM opens a
+    string that is not JSON as a file path, so a tenant could name any
+    credentials file on the pod, and it treats a key with no ``type`` as a
+    service account.
     """
     if isinstance(value, str):
         try:
             value = json.loads(value)
         except ValueError:
-            return None
+            return REFUSED_CREDENTIAL_FORMAT
     if not isinstance(value, Mapping):
-        return None
+        return REFUSED_CREDENTIAL_FORMAT
     cred_type = value.get("type")
-    if cred_type is None or cred_type in _GCP_CREDENTIAL_TYPES:
+    if isinstance(cred_type, str) and cred_type in _GCP_CREDENTIAL_TYPES:
         return None
     return REFUSED_CREDENTIAL_TYPE
 
@@ -956,9 +1006,14 @@ class _Check:
                 result = _lookup(host, remaining, self.tenant)
             if isinstance(result, str):
                 return result
-            addresses = result
+            addresses = tuple(result)
+            if not addresses:
+                return REFUSED_NONEXISTENT
         reason = host_refusal(host, addresses=addresses)
-        return None if reason == UNRESOLVABLE else reason
+        # host_refusal reports a name it could not resolve as UNRESOLVABLE,
+        # which ``ssrf`` treats as retryable. Every name it sees here has
+        # addresses, so this is only reached if that changes; refuse it.
+        return REFUSED_DNS_FAILURE if reason == UNRESOLVABLE else reason
 
 
 def find_refusals(
@@ -994,13 +1049,22 @@ def find_refusals(
         else:
             kind = DestinationKind(declared)
         value = settings.get(field)
+        if value is True:
+            # A JSON ``true`` where a destination belongs is not one a driver
+            # can dial as given, nor one the guard can read.
+            refusals.append(DestinationRefusal(field, kind, REFUSED_UNPARSEABLE))
+            continue
+        # ``false`` is empty to a driver (``host or "localhost"``), like "".
+        empty = value is None or value is False
         if default is not None and (
-            value is None or (isinstance(value, str) and not value.strip())
+            empty or (isinstance(value, str) and not value.strip())
         ):
             value = default
-        if value is None or isinstance(value, bool):
+        elif empty:
             continue
         if kind is DestinationKind.GCP_CREDENTIALS:
+            if isinstance(value, str) and not value.strip():
+                continue
             reason = _gcp_credentials_refusal(value)
             if reason is not None:
                 refusals.append(DestinationRefusal(field, kind, reason))
@@ -1036,9 +1100,14 @@ def find_refusals(
         if not endpoints:
             refusals.append(DestinationRefusal(field, kind, REFUSED_EMPTY_HOST))
             continue
+        # A repeated host is checked once; past the cap the value is refused.
+        endpoints = list(dict.fromkeys(endpoints))
+        if len(endpoints) > MAX_HOSTS_PER_FIELD:
+            refusals.append(DestinationRefusal(field, kind, REFUSED_TOO_MANY_HOSTS))
+            continue
 
         for endpoint in endpoints:
-            if kind is not DestinationKind.URL and not endpoint.host.isascii():
+            if not endpoint.host.isascii():
                 reason: str | None = REFUSED_UNPARSEABLE
             else:
                 reason = check.refusal(endpoint)
@@ -1103,12 +1172,16 @@ __all__ = [
     "ALLOWED_HOSTS_ENV",
     "MODE_ENV",
     "PLATFORM_CONFIG_ENVS",
+    "MAX_HOSTS_PER_FIELD",
+    "REFUSED_CREDENTIAL_FORMAT",
     "REFUSED_CREDENTIAL_TYPE",
     "REFUSED_DNS_FAILURE",
     "REFUSED_DNS_TIMEOUT",
     "REFUSED_HOST_FRAGMENT",
     "REFUSED_INTERNAL_LITERAL",
+    "REFUSED_NONEXISTENT",
     "REFUSED_ORACLE_ALIAS",
+    "REFUSED_TOO_MANY_HOSTS",
     "REFUSED_UNIX_SOCKET",
     "REFUSED_UNSUPPORTED_TRANSPORT",
     "TRANSIENT_REASONS",
