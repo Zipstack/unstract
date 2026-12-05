@@ -692,7 +692,7 @@ def _execute_structure_tool_impl(params: dict) -> dict:
                 "highlight_data", {}
             ).update(agentic_highlight_data)
         if agentic_page_image_paths:
-            structured_output.setdefault("output", {})["page_image_paths"] = (
+            structured_output.setdefault("output", {})["_page_image_paths"] = (
                 agentic_page_image_paths
             )
         _merge_agentic_metrics(structured_output, agentic_metrics)
@@ -704,7 +704,7 @@ def _execute_structure_tool_impl(params: dict) -> dict:
         if agentic_raw_data:
             agentic_output["_raw_data"] = agentic_raw_data
         if agentic_page_image_paths:
-            agentic_output["page_image_paths"] = agentic_page_image_paths
+            agentic_output["_page_image_paths"] = agentic_page_image_paths
         metadata_dict: dict[str, Any] = {"agentic_only": True}
         if agentic_highlight_data:
             metadata_dict["highlight_data"] = agentic_highlight_data
