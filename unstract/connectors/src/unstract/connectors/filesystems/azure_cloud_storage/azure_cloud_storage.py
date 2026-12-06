@@ -12,6 +12,7 @@ from unstract.connectors.filesystems.azure_cloud_storage.exceptions import (
     parse_azure_error,
 )
 from unstract.connectors.filesystems.unstract_file_system import UnstractFileSystem
+from unstract.core.network.destination import DestinationKind
 from unstract.filesystem import FileStorageType, FileSystem
 
 # Suppress verbose Azure SDK HTTP request/response logging
@@ -29,6 +30,10 @@ logger = logging.getLogger(__name__)
 
 
 class AzureCloudStorageFS(UnstractFileSystem):
+    DESTINATIONS = {
+        "account_name": DestinationKind.HOST_FRAGMENT,
+    }
+
     class AzureFsError:
         INVALID_PATH = "The specifed resource name contains invalid characters."
 

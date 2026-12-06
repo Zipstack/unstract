@@ -3895,6 +3895,7 @@ dependencies = [
     { name = "s3fs" },
     { name = "singleton-decorator" },
     { name = "snowflake-connector-python", extra = ["pandas"] },
+    { name = "unstract-core" },
 ]
 
 [package.metadata]
@@ -3918,6 +3919,7 @@ requires-dist = [
     { name = "s3fs", specifier = "==2026.9.0" },
     { name = "singleton-decorator", specifier = "~=1.0.0" },
     { name = "snowflake-connector-python", extras = ["pandas"], specifier = "~=4.6.0" },
+    { name = "unstract-core", editable = "../unstract/core" },
 ]
 
 [package.metadata.requires-dev]
