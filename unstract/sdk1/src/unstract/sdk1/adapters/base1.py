@@ -1645,6 +1645,7 @@ class OllamaLLMParameters(BaseChatCompletionParameters):
     """See https://docs.litellm.ai/docs/providers/ollama."""
 
     api_base: str
+    num_ctx: int | None = None
     json_mode: bool | None = False  # Enable JSON mode for structured output
 
     @staticmethod
@@ -1657,8 +1658,13 @@ class OllamaLLMParameters(BaseChatCompletionParameters):
         # Handle JSON mode - convert to response_format
         result_metadata = adapter_metadata.copy()
         json_mode = result_metadata.pop("json_mode", False)
+        context_window = result_metadata.pop("context_window", None)
+        if result_metadata.get("num_ctx") is None and context_window is not None:
+            result_metadata["num_ctx"] = context_window
 
         validated = OllamaLLMParameters(**result_metadata).model_dump()
+        if validated.get("num_ctx") is None:
+            validated.pop("num_ctx", None)
 
         # Re-insert response_format after model_dump() since
         # OllamaLLMParameters doesn't declare the field and Pydantic drops it.
