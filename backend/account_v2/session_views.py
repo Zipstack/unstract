@@ -109,7 +109,8 @@ def revoke_all_sessions(request: Request) -> Response:
         response.url if isinstance(response, HttpResponseRedirectBase) else None
     )
     payload = Response({"redirect_url": redirect_url}, status=status.HTTP_200_OK)
-    payload.cookies.update(response.cookies)
+    if response is not None:
+        payload.cookies.update(response.cookies)
     return payload
 
 

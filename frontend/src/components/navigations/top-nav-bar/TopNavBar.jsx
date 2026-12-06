@@ -279,7 +279,9 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
             // A stalled request must end in the error below, not a dead menu.
             timeout: SIGN_OUT_EVERYWHERE_TIMEOUT_MS,
           });
-          logout(response?.data?.redirect_url);
+          // The session is already gone, so with no provider logout to open
+          // the browser goes to the landing page, not the GET logout.
+          logout(response?.data?.redirect_url, "/landing");
         } catch (err) {
           // Nothing confirms the other devices were signed out: stay and say so.
           setAlertDetails(

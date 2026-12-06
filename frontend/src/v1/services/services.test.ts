@@ -362,14 +362,14 @@ describe("signOutEverywhereAndLeave", () => {
     expect(reset).not.toHaveBeenCalled();
   });
 
-  // The session is already gone; the GET logout still ends the provider's.
-  test("a reply without a usable URL still leaves, through the GET logout", async () => {
+  // The session is already gone, so the GET logout could not end the provider's.
+  test("a reply without a usable URL still leaves, for the sign-in page", async () => {
     const logged = vi
       .spyOn(console, "error")
       .mockImplementation(() => undefined);
     reply.data = { redirect_url: "javascript:alert(1)" };
     await signOutEverywhereAndLeave();
-    expect(assign).toHaveBeenCalledWith("/api/v1/logout");
+    expect(assign).toHaveBeenCalledWith("/landing");
     logged.mockRestore();
   });
 });

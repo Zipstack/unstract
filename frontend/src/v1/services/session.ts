@@ -1,4 +1,5 @@
 import { clearBrowserStorage } from "@v1/lib/browserStorage";
+import { SIGN_IN_PATH } from "@v1/lib/organizations";
 import type { Session } from "@v1/lib/session";
 import posthog from "posthog-js";
 import { ApiError } from "./errors";
@@ -266,8 +267,8 @@ export async function signOutAndLeave(): Promise<void> {
  * Throws when the POST fails, without leaving: nothing confirms the other
  * devices were signed out, so the caller says so and the user can retry. Once
  * it succeeds this browser's session is gone too, so a reply without a usable
- * URL still leaves, through the GET logout, which ends the identity
- * provider's session.
+ * URL still leaves, for the sign-in page. The GET logout could not end the
+ * identity provider's session either, having no session left to read it from.
  */
 export async function signOutEverywhereAndLeave(): Promise<void> {
   const { data } = await http.post<{ redirect_url?: unknown }>(
@@ -280,8 +281,8 @@ export async function signOutEverywhereAndLeave(): Promise<void> {
   try {
     destination = redirectTarget(data?.redirect_url);
   } catch (error) {
-    console.error("Sign out everywhere: falling back to the GET logout", error);
-    destination = LOGOUT_PATH;
+    console.error("Sign out everywhere: leaving for the sign-in page", error);
+    destination = SIGN_IN_PATH;
   }
   posthog.reset();
   clearBrowserStorage();

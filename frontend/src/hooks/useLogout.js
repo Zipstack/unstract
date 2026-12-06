@@ -19,8 +19,10 @@ function useLogout() {
   // `redirectUrl`: where a sign-out the caller already ran on the server sends
   // the browser (sign out everywhere's identity provider logout). Anything but
   // an http(s) URL, such as the click event when this is an onClick handler,
-  // falls back to the GET logout.
-  return (redirectUrl) => {
+  // falls back to `fallbackPath`, or to the GET logout when none is given.
+  // A caller whose sign-out already ended the session passes a fallback: the
+  // GET logout could no longer read what it needs to end the provider's.
+  return (redirectUrl, fallbackPath) => {
     setLogoutLoading(true);
     setSessionDetails(getSessionData(null));
     posthog.reset();
@@ -30,7 +32,10 @@ function useLogout() {
     // provider's logout, which answers no CORS request from this origin, and
     // the provider sends the browser on to /landing.
     window.location.href =
-      httpUrl(redirectUrl) ?? `${getBaseUrl()}/api/v1/logout`;
+      httpUrl(redirectUrl) ??
+      (typeof fallbackPath === "string"
+        ? fallbackPath
+        : `${getBaseUrl()}/api/v1/logout`);
   };
 }
 

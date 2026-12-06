@@ -1188,6 +1188,23 @@ class IdentityProviderSessionTest(APITestCase):
         self.assertEqual(self.plugin.logout_saw.get("z_session"), "token")
         self.assertEqual(laptop.get(SESSIONS_URL).status_code, 401)
 
+    def test_revoke_all_signs_everyone_out_when_the_provider_logout_fails(
+        self,
+    ) -> None:
+        laptop = self._sign_in()
+        desktop = self._sign_in()
+
+        with patch.object(
+            self.plugin, "user_logout", side_effect=RuntimeError("no SSO session")
+        ):
+            response = laptop.post(REVOKE_ALL_URL)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"redirect_url": None})
+        self.assertEqual(response.cookies[settings.SESSION_COOKIE_NAME].value, "")
+        self.assertEqual(desktop.get(SESSIONS_URL).status_code, 401)
+        self.assertEqual(laptop.get(SESSIONS_URL).status_code, 401)
+
     def test_provider_failures_do_not_fail_the_request(self) -> None:
         laptop = self._sign_in()
         desktop = self._sign_in()
