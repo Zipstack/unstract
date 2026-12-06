@@ -378,7 +378,7 @@ class TestTheReadBackCoordinateIsRecorded:
         # copy, so a full save would write its other fields back.
         _rows.objects.filter.assert_called_once_with(id=job.id)
         _rows.objects.filter.return_value.update.assert_called_once_with(
-            hitl_queue_class=_RESERVED_CLASS
+            hitl_queue_class=_RESERVED_CLASS, hitl_pushed=True
         )
         # Also on the instance, so the response built from it in this same
         # request can echo the coordinate rather than waiting for a reload.
@@ -396,7 +396,7 @@ class TestTheReadBackCoordinateIsRecorded:
         with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
             assert hitl.push_completed_job(_job(), {}) is True
 
-        _rows.objects.filter.assert_not_called()
+        _rows.objects.filter.return_value.update.assert_called_once_with(hitl_pushed=True)
 
     def test_a_push_that_failed_records_no_class(self, _rows):
         plugin = _plugin()
@@ -404,7 +404,9 @@ class TestTheReadBackCoordinateIsRecorded:
         with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
             assert hitl.push_completed_job(_job(), {}) is False
 
-        _rows.objects.filter.assert_not_called()
+        _rows.objects.filter.return_value.update.assert_called_once_with(
+            hitl_pushed=False
+        )
 
     def test_a_failing_class_write_does_not_escape_and_still_reports_success(
         self, _rows, caplog
@@ -462,6 +464,30 @@ class TestRulesDecideWhetherThePushHappens:
 
         plugin.enqueue_api_record.assert_called_once()
 
+    def test_the_review_header_gets_the_reason(self):
+        plugin = _gated(_plugin(), selected=True, reason="matched: a.found eq False")
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            hitl.push_completed_job(_job(hitl_rules=_RULES), {})
+
+        kw = plugin.enqueue_api_record.call_args.kwargs
+        assert kw["hitl_reason"] == "matched: a.found eq False"
+
+    def test_a_job_with_no_rules_says_so_in_the_header(self):
+        plugin = _plugin()
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            hitl.push_completed_job(_job(), {})
+
+        kw = plugin.enqueue_api_record.call_args.kwargs
+        assert kw["hitl_reason"] == hitl.NO_RULES_REASON
+
+    def test_an_older_review_app_gets_no_reason(self):
+        older = mock.MagicMock()
+        older.enqueue_api_record = _without_ttl_seconds()
+        with mock.patch.object(hitl, "_review_plugin", return_value=older):
+            assert hitl.push_completed_job(_job(), {}) is True
+
+        assert "hitl_reason" not in older.enqueue_api_record.call_args.kwargs
+
     def test_rules_that_decline_the_job_enqueue_NOTHING(self):
         """The whole point: a job the rules passed over reaches no reviewer."""
         plugin = _gated(_plugin(), selected=False, reason="no match: *.found eq False")
@@ -517,7 +543,7 @@ class TestTheDecisionIsRecorded:
             hitl.push_completed_job(job, {})
 
         _rows.objects.filter.return_value.update.assert_called_once_with(
-            hitl_push_decision="no match: *.found eq False"
+            hitl_push_decision="no match: *.found eq False", hitl_pushed=False
         )
         assert job.hitl_push_decision == "no match: *.found eq False"
 
@@ -542,6 +568,7 @@ class TestTheDecisionIsRecorded:
         _rows.objects.filter.return_value.update.assert_called_once_with(
             hitl_queue_class=_RESERVED_CLASS,
             hitl_push_decision="matched: a.found eq False",
+            hitl_pushed=True,
         )
 
     def test_a_job_with_no_rules_records_no_decision(self, _rows):
@@ -550,7 +577,7 @@ class TestTheDecisionIsRecorded:
             hitl.push_completed_job(_job(), {})
 
         _rows.objects.filter.return_value.update.assert_called_once_with(
-            hitl_queue_class=_RESERVED_CLASS
+            hitl_queue_class=_RESERVED_CLASS, hitl_pushed=True
         )
 
     def test_the_truncation_tracks_the_column_not_a_constant(self):
@@ -877,7 +904,8 @@ class TestEmptyReasonFallbacks:
         _gated(plugin, selected=True, reason="")
         with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
             assert (
-                hitl.push_completed_job(_job(hitl_rules={"rule_json": {"id": "r"}}), {}) is True
+                hitl.push_completed_job(_job(hitl_rules={"rule_json": {"id": "r"}}), {})
+                is True
             )
 
         written = _rows.objects.filter.return_value.update.call_args.kwargs
@@ -888,7 +916,8 @@ class TestEmptyReasonFallbacks:
         _gated(plugin, selected=False, reason="")
         with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
             assert (
-                hitl.push_completed_job(_job(hitl_rules={"rule_json": {"id": "r"}}), {}) is False
+                hitl.push_completed_job(_job(hitl_rules={"rule_json": {"id": "r"}}), {})
+                is False
             )
 
         written = _rows.objects.filter.return_value.update.call_args.kwargs
