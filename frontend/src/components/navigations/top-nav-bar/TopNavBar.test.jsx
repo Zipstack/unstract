@@ -302,7 +302,10 @@ describe("TopNavBar sign out of all devices", () => {
       headers: { "X-CSRFToken": "csrf" },
       timeout: 30_000,
     });
-    expect(logout).toHaveBeenCalledWith("https://id.example/v2/logout");
+    expect(logout).toHaveBeenCalledWith(
+      "https://id.example/v2/logout",
+      "/landing",
+    );
   });
 
   it("asks to confirm when a keyboard user picks it", async () => {
