@@ -869,11 +869,13 @@ Re-readable until `expires_at` (D11), plus explicit `DELETE`.
 - **`FAILED`**: `200` with
   `{"success": false, "status": "failed", "error": "<user-safe message>"}` —
   **plus `extraction_salvaged: true` and an `extractors` block when the run
-  failed only after its extraction had finished.** Today that is one case: a
-  `calculations` run that failed. The extraction succeeded and its OCR and LLM
-  spend was already flushed, so destroying it billed the customer for an answer
-  and then threw it away; the executor hands the record over on that path and
-  the backend now stores it (`FinalizeView._fail`).
+  failed only after its extraction had finished.** Today that is two cases: a
+  `calculations` run that failed, and an LLM response cut off at `max_tokens`
+  after the retry at the model's output ceiling. In both the extraction
+  succeeded and its OCR and LLM spend was already flushed, so destroying it
+  billed the customer for an answer and then threw it away; the executor hands
+  the record over on those paths and the backend stores it
+  (`FinalizeView._fail`).
 
   `success` stays `false`, deliberately, and this is where the two salvage
   paths differ. The job *did* fail — the caller asked for calculations and did
@@ -1002,12 +1004,11 @@ fully billed job with no log at any level.
 So `calculation_rows` on a `success: true` job is complete: there is no truncation flag
 to check, because there is no truncated success.
 
-**On a failed calculation the extraction is retained inside the executor but does NOT
-reach you**, and the error strings say so rather than implying otherwise. They went
-through two wrong wordings first, both worth knowing because a consumer may have been
-written against either: `"the extraction is in \`data\`"` pointed at a field no caller
-can reach, and `"the extraction was kept"` made the same promise one step vaguer
-instead of retracting it. They now say **"the extraction could not be returned"**.
+**On a failed calculation the extraction is retained and reaches you**, in the
+`FAILED` body described above, under `extraction_salvaged: true`. The error strings
+still read `"the extraction could not be returned"`, which now understates what
+happens; they are a user-safe summary of why the job failed, not a statement about
+the body, and a consumer should read `extraction_salvaged` rather than parse them.
 
 What is retained, and where: the document's `record`, `normalized_record` and `keys`
 survive the failure rather than being discarded, because the job was billed for them —
@@ -1016,14 +1017,10 @@ and the markers that qualify them (`extraction_degraded`, `extraction_dropped`,
 `budget_exhausted`, `budget_skipped_stages`, `document_class`) travel with them, so a
 salvaged record can never read as fully validated.
 
-**They now reach you.** Both hops this paragraph once described as dropping them are
-wired: the callback forwards the salvage as `result` on the failure arm, and the
-finalize view writes it alongside the error. So a `FAILED` job may carry a partial
-record, and a consumer must read `success`/`status` rather than inferring from the
-presence of a result that the extraction completed. Two cases produce one today — a
-failed `calculations` run, and an LLM response cut off at `max_tokens` after the
-retry at the model's output ceiling — and both are failures whose extraction was
-already paid for.
+They reach you through two hops this paragraph once described as dropping them: the
+callback forwards the salvage as `result` on the failure arm, and the finalize view
+writes it alongside the error. **A consumer must therefore read `success`/`status`,
+and never infer from the presence of a result that the extraction completed.**
 
 An ordinary failure still carries nothing: the salvage is populated only when the
 engine actually produced a record, so an early failure returns an empty payload
