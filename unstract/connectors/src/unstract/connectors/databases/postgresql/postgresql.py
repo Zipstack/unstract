@@ -17,6 +17,7 @@ from unstract.connectors.databases.sql_safety import (
 )
 from unstract.connectors.databases.unstract_db import UnstractDB
 from unstract.connectors.exceptions import ConnectorError
+from unstract.core.network.destination import DestinationKind
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +29,11 @@ CONNECT_FAILED_MESSAGE = (
 
 
 class PostgreSQL(UnstractDB, PsycoPgHandler):
+    DESTINATIONS = {
+        "connection_url": DestinationKind.PG_DSN,
+        "host": DestinationKind.HOST,
+    }
+
     # Connection timeout settings (in seconds)
     CONNECT_TIMEOUT = 30  # Time to establish connection
     STATEMENT_TIMEOUT = 300  # Time for query execution (5 minutes)
