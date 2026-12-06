@@ -928,8 +928,9 @@ engine's standard result object:
   meaning. The AST gate is a separate, fail-closed, server-side control re-run inside
   the sandbox worker (the engine's client-side copy is never trusted), and a gate
   rejection is **never** visible here: it makes the whole job **fail**, so the result is
-  the `FAILED` body above — which carries no `execution` block and no
-  `codegen_validation_passed` at all.
+  the `FAILED` body above, which never carries `codegen_validation_passed`. It may
+  carry a salvaged `execution` block, since the extraction itself succeeded; that is
+  the retained record described under the failure body, not a codegen signal.
 
   **In the shipped worker image this field is `false` on every calculations job that
   ran codegen** (i.e. wherever `calculations_applied` is `true`; on a budget-skipped job
@@ -948,8 +949,9 @@ engine's standard result object:
   not come back. Present only when `calculations_applied` is `true`.
 - `calculation_rows: [...]` — an array of computed JSONL rows. Present on any
   `COMPLETED` result for a job that supplied `calculations`, including a budget-skipped
-  one, where it is `[]`. A `FAILED` body carries no engine blob, so the key is
-  absent there. A `CANCELLED` body carries it **whenever it carries an `extractors`
+  one, where it is `[]`. The key is absent from a `FAILED` body: the rows are not
+  part of the salvage a failure retains, so even a failed job that carries a partial
+  record carries no `calculation_rows`. A `CANCELLED` body carries it **whenever it carries an `extractors`
   block** — the raced-cancel case in the status bullets above, where the extraction
   finished before the cancel landed and the stored result is served. Those are exactly
   the cancelled jobs that were billed for the work, so a consumer that skips
@@ -1008,17 +1010,24 @@ can reach, and `"the extraction was kept"` made the same promise one step vaguer
 instead of retracting it. They now say **"the extraction could not be returned"**.
 
 What is retained, and where: the document's `record`, `normalized_record` and `keys`
-survive the failure inside the executor's own result object rather than being
-discarded, because the job was billed for them — and the markers that qualify them
-(`extraction_degraded`, `extraction_dropped`, `qa_passed`, `qa_unchecked`,
-`qa_partial`, `challenge_passed`, `challenge_unchecked`, `budget_exhausted`,
-`budget_skipped_stages`, `document_class`) travel with them, so a salvaged record can
-never read as fully validated. They are all dropped before the API: the callback
-forwards no `data` on the failure arm, and the finalize view writes only the error. So
-a `FAILED` body still carries no engine blob, exactly as the status bullets above say.
-The retention exists so that wiring it through is a change to those two hops rather
-than a re-extraction; until then, do not write a consumer that expects a partial
-record on a failed job.
+survive the failure rather than being discarded, because the job was billed for them —
+and the markers that qualify them (`extraction_degraded`, `extraction_dropped`,
+`qa_passed`, `qa_unchecked`, `qa_partial`, `challenge_passed`, `challenge_unchecked`,
+`budget_exhausted`, `budget_skipped_stages`, `document_class`) travel with them, so a
+salvaged record can never read as fully validated.
+
+**They now reach you.** Both hops this paragraph once described as dropping them are
+wired: the callback forwards the salvage as `result` on the failure arm, and the
+finalize view writes it alongside the error. So a `FAILED` job may carry a partial
+record, and a consumer must read `success`/`status` rather than inferring from the
+presence of a result that the extraction completed. Two cases produce one today — a
+failed `calculations` run, and an LLM response cut off at `max_tokens` after the
+retry at the model's output ceiling — and both are failures whose extraction was
+already paid for.
+
+An ordinary failure still carries nothing: the salvage is populated only when the
+engine actually produced a record, so an early failure returns an empty payload
+rather than a misleading partial one.
 
 **Drift from the spec:** §7.3 sketches the failed-job body as
 `{success: false, error, timing}`. The shipped body
