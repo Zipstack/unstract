@@ -279,8 +279,7 @@ def _record(job, **fields) -> None:
             setattr(job, name, value)
     except Exception:
         logger.exception(
-            "agentic-extract: job %s could not record %s; the push outcome "
-            "itself stands",
+            "agentic-extract: job %s could not record %s; the push outcome itself stands",
             job.id,
             sorted(fields),
         )
