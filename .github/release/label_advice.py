@@ -1,4 +1,4 @@
-"""Which backport label a PR into main needs, decided by the script where it can be and asked where it cannot.
+"""Which routing label a [FIX], [HOT-FIX] or [MISC] PR into main needs, decided by the script where it can be and asked where it cannot.
 
 Usage (from a clone of this repo, with gh logged in):
   label_advice.py --pr N [--answer hotfix=yes|no | --answer line=X.Y|main-only] [--json]
@@ -28,7 +28,7 @@ MAIN_ONLY = rm.MAIN_ONLY
 SELF = "python3 .github/release/label_advice.py"
 # Paths that never ship in a release image: docs, tests and repo tooling. A PR touching only these
 # is decided main-only by design, though a release line may want a test or CI fix: the developer
-# labels it backport/X.Y instead, which Lint PR only warns on. Below the root, .md/.mdx/.rst other
+# labels it patch/X.Y instead, which Lint PR only warns on. Below the root, .md/.mdx/.rst other
 # than README.md can be a runtime prompt, so it counts as shipping.
 NONCODE = re.compile(
     r"^[^/]*\.(md|mdx|rst)$|(^|/)README\.md$|^docs/|(^|/)tests?/|(^|/)test_[^/]*\.py$|_test\.py$|\.(test|spec)\.[jt]sx?$"
@@ -81,7 +81,7 @@ def advise(
             raise Usage(
                 f"line={line} is not a live release line ({', '.join(l['line'] for l in lines) or 'none'})"
             )
-        label = MAIN_ONLY if line == MAIN_ONLY else f"backport/{line}"
+        label = MAIN_ONLY if line == MAIN_ONLY else f"patch/{line}"
         return {
             **out,
             "result": "suggest",
@@ -90,7 +90,7 @@ def advise(
         }
     unknown = [l["line"] for l in lines if l["present"] is None]
     if unknown:
-        options = [*(f"backport/{l['line']}" for l in lines), MAIN_ONLY]
+        options = [*(f"patch/{l['line']}" for l in lines), MAIN_ONLY]
         return {
             **out,
             "result": "ask",
@@ -101,7 +101,7 @@ def advise(
                 "answers": {o: o for o in options},
             },
             "next": {
-                o: f"{SELF} {_target(pr)} --answer line={o.removeprefix('backport/')}"
+                o: f"{SELF} {_target(pr)} --answer line={o.removeprefix('patch/')}"
                 for o in options
             },
         }
@@ -115,8 +115,8 @@ def advise(
     rc = [l["line"] for l in live if not l["ga"]]
     ga = [l["line"] for l in live if l["ga"]]
     # Fixes flow forward, so the label names the oldest line; lines come newest first.
-    no = f"backport/{rc[-1]}" if rc else MAIN_ONLY
-    yes = f"backport/{ga[-1]}" if ga else None
+    no = f"patch/{rc[-1]}" if rc else MAIN_ONLY
+    yes = f"patch/{ga[-1]}" if ga else None
     if ga and hotfix is None:
         return {
             **out,
@@ -370,11 +370,19 @@ def advise_pr(slug, n, hotfix=None, pr=None, patches=None, need_ga=True, line=No
     )
     adv = advise(base, paths, lines, hotfix, n, pr["head"]["ref"], picks, how, line)
     have = {l["name"] for l in pr.get("labels", [])}
-    if adv["label"] and adv["result"] != "ask" and adv["label"] not in have:
+    # Preserve the author's routing choice.
+    advised = rm.line_labels([adv["label"]] if adv["label"] else [])
+    same = (
+        adv["label"] in have
+        or rm.SECURITY_UPDATE in have
+        or bool(advised and advised == rm.line_labels(have))
+    )
+    if adv["label"] and adv["result"] != "ask" and not same:
         others = sorted(
             l
             for l in have
-            if l in (MAIN_ONLY, RBO, *rm.RETIRED_LABELS) or rm.LINE_LABEL_RE.fullmatch(l)
+            if l in (MAIN_ONLY, RBO, rm.SECURITY_UPDATE, *rm.RETIRED_LABELS)
+            or rm.LINE_LABEL_RE.fullmatch(l)
         )
         cmds = [
             f"gh api -X DELETE repos/{slug}/issues/{n}/labels/{urllib.parse.quote(o, safe='')}"
@@ -454,9 +462,7 @@ def owed(slug, author):
                         "line": line,
                         "pr": pr,
                         "title": title,
-                        "why": f"label backport/{cls}"
-                        if cls != bp.UNCLASSIFIABLE
-                        else cls,
+                        "why": f"label patch/{cls}" if cls != bp.UNCLASSIFIABLE else cls,
                         "command": cmd.format(pr[1:]),
                     }
                 )

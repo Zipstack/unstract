@@ -886,11 +886,18 @@ class TestSentinelModeAgreesWithCore:
             assert options[where]["ssl_ca_certs"] == "/etc/ssl/ca.pem", where
 
     def test_no_tls_configured_adds_no_tls_keys(self):
-        """Flag off must leave the Sentinel cache byte-identical to before."""
+        """Flag off adds no TLS key to either connection kind.
+
+        Still exact equality: since UN-4706 the discovery kwargs always carry the
+        socket timeouts (TestCacheSocketTimeouts), and nothing else.
+        """
         options = _derive(REDIS_SENTINEL_MODE="true", REDIS_HOST="sent")["CACHES"][
             "default"
         ]["OPTIONS"]
-        assert options["SENTINEL_KWARGS"] == {}
+        assert options["SENTINEL_KWARGS"] == {
+            "socket_connect_timeout": 5,
+            "socket_timeout": 5,
+        }
         assert options["CONNECTION_POOL_KWARGS"] == {}
 
 
@@ -966,3 +973,56 @@ class TestSentinelTlsPlanesDifferCorrectly:
             assert derived["CONNECTION_POOL_KWARGS"]["ssl_check_hostname"] == expected, (
                 raw
             )
+
+
+class TestCacheSocketTimeouts:
+    """UN-4706: every cache mode bounds connect and command time.
+
+    Without the timeouts redis-py waits on the OS, so a Redis node that vanished
+    without a RST stalls each request instead of failing it. Asserted in every
+    branch, and through django-redis itself, because a key it does not read (a
+    misspelling, or a 0, which it ignores) would leave these OPTIONS looking
+    right while the connections stay unbounded.
+    """
+
+    _MODES = {
+        "discrete": {"REDIS_HOST": "unstract-redis", "REDIS_PORT": "6379"},
+        "url": {"REDIS_URL": "redis://unstract-redis:6379/0"},
+        "sentinel": {"REDIS_SENTINEL_MODE": "true", "REDIS_HOST": "sent"},
+    }
+
+    @pytest.mark.parametrize("mode", sorted(_MODES))
+    def test_every_mode_sets_both_timeouts(self, mode):
+        options = _derive(**self._MODES[mode])["CACHES"]["default"]["OPTIONS"]
+        assert options["SOCKET_CONNECT_TIMEOUT"] == 5
+        assert options["SOCKET_TIMEOUT"] == 5
+
+    @pytest.mark.parametrize("mode", sorted(_MODES))
+    def test_django_redis_passes_them_to_redis_py(self, mode):
+        from django_redis.pool import ConnectionFactory
+
+        options = dict(_derive(**self._MODES[mode])["CACHES"]["default"]["OPTIONS"])
+        params = ConnectionFactory(options).make_connection_params(
+            "redis://unstract-redis:6379/0"
+        )
+        assert params["socket_connect_timeout"] == 5
+        assert params["socket_timeout"] == 5
+
+    def test_sentinel_discovery_and_master_connections_get_them(self):
+        """Sentinel mode builds two kinds of connection: the discovery ones from
+        SENTINEL_KWARGS and the master pool from OPTIONS. Built here through
+        django-redis's own SentinelConnectionFactory; nothing connects.
+        """
+        from django_redis.pool import SentinelConnectionFactory
+
+        options = dict(
+            _derive(**self._MODES["sentinel"])["CACHES"]["default"]["OPTIONS"]
+        )
+        factory = SentinelConnectionFactory(options)
+
+        discovery = factory._sentinel.sentinels[0].connection_pool.connection_kwargs
+        assert discovery["socket_connect_timeout"] == 5
+        assert discovery["socket_timeout"] == 5
+        master = factory._sentinel.connection_kwargs
+        assert master["socket_connect_timeout"] == 5
+        assert master["socket_timeout"] == 5

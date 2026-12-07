@@ -65,3 +65,21 @@ class FileHashNotFound(ConnectorError):
     Args:
         ConnectorError (Class): Inherits class ConnectorError
     """
+
+
+class DestinationNotAllowedError(ConnectorError):
+    """A connector setting names a destination tenants may not point at.
+
+    Carries the destination guard's fixed message, which names the field and
+    nothing learnt from resolving it, so it is safe to show to the user. A
+    refusal caused only by a failed DNS lookup is ``retryable`` and a 503; any
+    other is a 400 the user has to fix.
+    """
+
+    def __init__(self, message: str, retryable: bool = False) -> None:
+        super().__init__(
+            message,
+            treat_as_user_message=True,
+            status_code=503 if retryable else 400,
+        )
+        self.retryable = retryable

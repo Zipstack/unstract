@@ -4,10 +4,10 @@ from contextlib import nullcontext
 from typing import Any
 
 from django.conf import settings
-from django.contrib.auth import logout as django_logout
 from django.db import connection, transaction
 from django.db.utils import IntegrityError
 from django.http import HttpRequest
+from django.http.response import HttpResponseRedirectBase
 from django.middleware import csrf
 from django.shortcuts import redirect
 from logs_helper.log_service import LogService
@@ -54,6 +54,7 @@ from account_v2.serializer import (
     OrganizationSerializer,
     SetOrganizationsResponseSerializer,
 )
+from account_v2.session_tracking import sign_out
 from account_v2.user import UserService
 from account_v2.user_profile import with_profile_overrides
 
@@ -124,8 +125,7 @@ class AuthenticationController:
         try:
             organizations = self.auth_service.user_organizations(request)
         except Exception as ex:
-            #
-            self.user_logout(request)
+            signed_out = self.user_logout(request)
 
             response = Response(
                 status=status.HTTP_412_PRECONDITION_FAILED,
@@ -138,6 +138,13 @@ class AuthenticationController:
                 AuthorizationErrorCode.INS,
             }:  # type: ignore
                 response.data = {"domain": ex.data.get("domain"), "code": ex.code}
+                if isinstance(signed_out, HttpResponseRedirectBase):
+                    # The frontend's XHR gets this 412, not the redirect, so the
+                    # sign-out stops short of where it would send the browser.
+                    # Behind Unstract ID that is Unstract ID's logout, on this
+                    # origin, and its session outlives the refusal unless the
+                    # frontend requests it; the next sign-in would reuse it.
+                    response.data["logout_url"] = signed_out.url
                 return response
             # Return in case even if missed unknown exception in
             # self.auth_service.user_organizations(request)
@@ -331,7 +338,7 @@ class AuthenticationController:
 
     def user_logout(self, request: Request) -> Response:
         session_id: str = UserSessionUtils.get_session_id(request=request)
-        LogService.remove_logs_on_logout(session_id=session_id)
+        LogService.remove_logs_on_logout(session_key=session_id)
         response = self.auth_service.user_logout(request=request)
         organization_id = UserSessionUtils.get_organization_id(request)
         user_id = UserSessionUtils.get_user_id(request)
@@ -339,7 +346,7 @@ class AuthenticationController:
             OrganizationMemberService.remove_user_membership_in_organization_cache(
                 user_id=user_id, organization_id=organization_id
             )
-        django_logout(request)
+        sign_out(request)
         return response
 
     def get_organization_members_by_org_id(

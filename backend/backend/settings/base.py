@@ -385,6 +385,40 @@ AGENT_KV_ABANDONED_SLOT_GRACE_SECONDS = int(
 AGENT_KV_CALCULATIONS_ENABLED = (
     os.environ.get("AGENT_KV_CALCULATIONS_ENABLED", "false").lower() == "true"
 )
+# Byte cap on the submit `custom_data` object. Mirrors
+# AGENT_KV_MAX_CALCULATIONS_BYTES rather than api_v2's `validate_custom_data`,
+# which checks only that the value is a JSON object and caps nothing -- this
+# value is stored on the job row, echoed in every status and result response,
+# and substituted into prompt text, so an uncapped one is three problems.
+AGENT_KV_MAX_CUSTOM_DATA_BYTES = int(
+    os.environ.get("AGENT_KV_MAX_CUSTOM_DATA_BYTES", 20_000)
+)
+# Byte cap on the submit `hitl_rules` object, for the same reason as the two
+# caps above: it is stored on the job row for the life of the job, and the
+# decision text derived from it is stored and echoed as well. Without a cap the
+# only ceiling is Django's request-body limit, which is 2.5 MB.
+AGENT_KV_MAX_HITL_RULES_BYTES = int(
+    os.environ.get("AGENT_KV_MAX_HITL_RULES_BYTES", 20_000)
+)
+# Gates `enable_highlight` / `enable_word_confidence`. Off ships the behaviour
+# unchanged: no highlight block in the result.
+#
+# Neither option costs an OCR or an LLM call on either extractor, so this gate
+# holds the RESULT SHAPE stable rather than holding spend down. Both engines
+# already request the OCR's line metadata on the PDF/image path -- `kv` because
+# grounding needs the line numbers -- so the fetch happens either way and these
+# options stop the result being discarded. (An earlier version of this comment
+# said `table` paid a per-page LLM call for its highlight validator. The
+# validator is real and is one LLM call per page, but it runs only when
+# `RunnerConfig.highlight_validator` is set, and the blind API's binding never
+# constructs one -- it is a Prompt Studio stage.)
+AGENT_KV_HIGHLIGHT_ENABLED = (
+    os.environ.get("AGENT_KV_HIGHLIGHT_ENABLED", "false").lower() == "true"
+)
+# Gates `hitl_queue_name`. Off refuses the field at submit rather than
+# accepting it and dropping the push, which is the failure mode `custom_data`
+# itself shipped with.
+AGENT_KV_HITL_ENABLED = os.environ.get("AGENT_KV_HITL_ENABLED", "false").lower() == "true"
 AGENT_KV_STRUCTURED_OUTPUT_ENABLED = (
     os.environ.get("AGENT_KV_STRUCTURED_OUTPUT_ENABLED", "false").lower() == "true"
 )
@@ -822,6 +856,14 @@ REDIS_SENTINEL_MODE = (
 
 REDIS_SENTINEL_MASTER_NAME = os.environ.get("REDIS_SENTINEL_MASTER_NAME", "mymaster")
 
+# Socket timeouts (seconds) for the Django cache's connections, in both modes
+# below. Without them redis-py waits on the OS: a refused connection fails fast,
+# but a node that vanished without a RST stalls the request until the kernel
+# gives up. django-redis 5.4.0 reads both keys from OPTIONS and ignores a 0.
+# Same values as the workers (shared/constants/cache.py). The backend runs no
+# blocking commands on this pool, so 5s only limits a dead connection.
+_REDIS_CACHE_SOCKET_TIMEOUTS = {"SOCKET_CONNECT_TIMEOUT": 5, "SOCKET_TIMEOUT": 5}
+
 if REDIS_SENTINEL_MODE:
     # This branch used to hold four divergences from create_redis_client, all
     # pre-existing. They are closed here because "the cache and the client reach
@@ -843,7 +885,12 @@ if REDIS_SENTINEL_MODE:
     # sentinels. The chart always sets it, which is why this stayed hidden.
     REDIS_PORT = parse_port(os.environ.get("REDIS_PORT"), "REDIS_PORT", 26379)
 
-    _sentinel_kwargs = {}
+    # The discovery connections take their own kwargs, not OPTIONS, so they need
+    # the timeouts too or a silent Sentinel stalls master lookup.
+    _sentinel_kwargs = {
+        "socket_connect_timeout": _REDIS_CACHE_SOCKET_TIMEOUTS["SOCKET_CONNECT_TIMEOUT"],
+        "socket_timeout": _REDIS_CACHE_SOCKET_TIMEOUTS["SOCKET_TIMEOUT"],
+    }
     if REDIS_PASSWORD:
         _sentinel_kwargs["password"] = REDIS_PASSWORD
     if _sentinel_username:
@@ -910,6 +957,7 @@ if REDIS_SENTINEL_MODE:
                 "DB": _redis_db,
                 "PASSWORD": REDIS_PASSWORD,
                 "SERIALIZER": "django_redis.serializers.json.JSONSerializer",
+                **_REDIS_CACHE_SOCKET_TIMEOUTS,
             },
             "KEY_FUNCTION": "utils.redis_cache.custom_key_function",
         }
@@ -980,6 +1028,7 @@ else:
     _cache_options = {
         "CLIENT_CLASS": "django_redis.client.DefaultClient",
         "SERIALIZER": "django_redis.serializers.json.JSONSerializer",
+        **_REDIS_CACHE_SOCKET_TIMEOUTS,
     }
     _cache_username = url_username_from_env()
     if not _redis_url:

@@ -60,6 +60,8 @@ If working out these three fields fails, the list is returned without them and t
 
 If the organizations can't be listed at all, the response is `412` and the session is logged out. For a known authorization error the body is `{"domain": ..., "code": ...}` with `code` one of `USF`, `USR`, `INE001`, `INE002` or `INS`; otherwise the body is empty.
 
+When that sign-out ends in a redirect, the known-error body also carries `logout_url`, the redirect's target. The caller is an XHR that gets the `412`, so the browser never follows that redirect. Behind Unstract ID, the target is Unstract ID's logout on the app's own origin. Unless the frontend requests it, Unstract ID's session outlives the refusal, and the next sign-in reuses that login instead of asking the identity provider again. The frontend requests `logout_url` in the background only when it is on the page's origin, then shows the error page. A logout on another origin is skipped: a background request can't complete it, and a page navigation would hide the error.
+
 ## Last-used product preference
 
 Each user has one last-used product, shared by all their organisations

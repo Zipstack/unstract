@@ -2,15 +2,18 @@ from __future__ import annotations
 
 import asyncio
 import os
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 from llama_index.vector_stores.milvus import MilvusVectorStore
+from unstract.core.network.destination import DestinationKind
 from unstract.sdk1.adapters.exceptions import AdapterError
 from unstract.sdk1.adapters.vectordb.constants import VectorDbConstants
 from unstract.sdk1.adapters.vectordb.helper import VectorDBHelper
 from unstract.sdk1.adapters.vectordb.vectordb_adapter import VectorDBAdapter
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from llama_index.core.vector_stores.types import VectorStore
     from pymilvus import MilvusClient
 
@@ -22,6 +25,10 @@ class Constants:
 
 
 class Milvus(VectorDBAdapter):
+    DESTINATIONS: ClassVar[Mapping[str, DestinationKind]] = {
+        "uri": DestinationKind.URL,
+    }
+
     def __init__(self, settings: dict[str, object]) -> None:
         """Initialize Milvus adapter.
 
