@@ -5,7 +5,6 @@
  * Empty until the version switch (UN-4271) mounts v1 through it.
  */
 <<<<<<< HEAD
-export {};
 =======
 
 export {
@@ -24,4 +23,5 @@ export {
   clearUserLocalStorage,
   signOutWhenSignedOutElsewhere,
 } from "@v1/lib/browserStorage";
+
 >>>>>>> cf33fd75c ([FIX] Clear browser storage on logout (#2491))
