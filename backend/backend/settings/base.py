@@ -856,6 +856,14 @@ REDIS_SENTINEL_MODE = (
 
 REDIS_SENTINEL_MASTER_NAME = os.environ.get("REDIS_SENTINEL_MASTER_NAME", "mymaster")
 
+# Socket timeouts (seconds) for the Django cache's connections, in both modes
+# below. Without them redis-py waits on the OS: a refused connection fails fast,
+# but a node that vanished without a RST stalls the request until the kernel
+# gives up. django-redis 5.4.0 reads both keys from OPTIONS and ignores a 0.
+# Same values as the workers (shared/constants/cache.py). The backend runs no
+# blocking commands on this pool, so 5s only limits a dead connection.
+_REDIS_CACHE_SOCKET_TIMEOUTS = {"SOCKET_CONNECT_TIMEOUT": 5, "SOCKET_TIMEOUT": 5}
+
 if REDIS_SENTINEL_MODE:
     # This branch used to hold four divergences from create_redis_client, all
     # pre-existing. They are closed here because "the cache and the client reach
@@ -877,7 +885,12 @@ if REDIS_SENTINEL_MODE:
     # sentinels. The chart always sets it, which is why this stayed hidden.
     REDIS_PORT = parse_port(os.environ.get("REDIS_PORT"), "REDIS_PORT", 26379)
 
-    _sentinel_kwargs = {}
+    # The discovery connections take their own kwargs, not OPTIONS, so they need
+    # the timeouts too or a silent Sentinel stalls master lookup.
+    _sentinel_kwargs = {
+        "socket_connect_timeout": _REDIS_CACHE_SOCKET_TIMEOUTS["SOCKET_CONNECT_TIMEOUT"],
+        "socket_timeout": _REDIS_CACHE_SOCKET_TIMEOUTS["SOCKET_TIMEOUT"],
+    }
     if REDIS_PASSWORD:
         _sentinel_kwargs["password"] = REDIS_PASSWORD
     if _sentinel_username:
@@ -944,6 +957,7 @@ if REDIS_SENTINEL_MODE:
                 "DB": _redis_db,
                 "PASSWORD": REDIS_PASSWORD,
                 "SERIALIZER": "django_redis.serializers.json.JSONSerializer",
+                **_REDIS_CACHE_SOCKET_TIMEOUTS,
             },
             "KEY_FUNCTION": "utils.redis_cache.custom_key_function",
         }
@@ -1014,6 +1028,7 @@ else:
     _cache_options = {
         "CLIENT_CLASS": "django_redis.client.DefaultClient",
         "SERIALIZER": "django_redis.serializers.json.JSONSerializer",
+        **_REDIS_CACHE_SOCKET_TIMEOUTS,
     }
     _cache_username = url_username_from_env()
     if not _redis_url:

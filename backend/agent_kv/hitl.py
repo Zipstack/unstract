@@ -191,6 +191,17 @@ def _ttl_kwarg(job) -> dict:
     return {"ttl_seconds": int(hours) * 3600}
 
 
+#: The review header's reason for a job pushed with no rules to match.
+NO_RULES_REASON = "review queue named with no rules: every job is reviewed"
+
+
+def _reason_kwarg(decision: str) -> dict:
+    """`{"hitl_reason": ...}`, shown in the review header, when the app takes it."""
+    if not _push_accepts("hitl_reason"):
+        return {}
+    return {"hitl_reason": decision or NO_RULES_REASON}
+
+
 def rules_gate_available() -> bool:
     """Whether this deployment can actually evaluate review rules.
 
@@ -201,9 +212,8 @@ def rules_gate_available() -> bool:
 
     Probed at submit rather than trusted, because `_rules_decision` fails
     OPEN: an absent gate pushes every rules-carrying job and ignores the
-    rules, turning a `percentage` of 1 into 100 with nothing but a log line
-    to say so. `hasattr(None, ...)` is False, so this also covers a
-    deployment with no review app at all.
+    rules, with nothing but a log line to say so. `hasattr(None, ...)` is
+    False, so this also covers a deployment with no review app at all.
     """
     return hasattr(_review_plugin(), "should_push_record")
 
@@ -259,7 +269,8 @@ def _record(job, **fields) -> None:
     would lose the customer's webhook permanently rather than merely losing a
     read-back coordinate.
     """
-    fields = {k: v for k, v in fields.items() if v}
+    # `hitl_pushed=False` is an outcome; only an empty value means "nothing".
+    fields = {k: v for k, v in fields.items() if v not in ("", None)}
     if not fields:
         return
     try:
@@ -356,6 +367,7 @@ def push_completed_job(job, result: dict | None) -> bool:
             job.id,
             queue,
         )
+        _record(job, hitl_pushed=False)
         return False
 
     plugin = _review_plugin()
@@ -369,6 +381,7 @@ def push_completed_job(job, result: dict | None) -> bool:
                 "the flag is on and the app is absent. Logged once per process.",
                 queue,
             )
+        _record(job, hitl_pushed=False)
         return False
 
     selected, decision = _rules_decision(plugin, job, result)
@@ -387,12 +400,13 @@ def push_completed_job(job, result: dict | None) -> bool:
         # reason in that case. An empty one would be dropped by `_record`'s
         # falsy filter and read as "no rules were sent", which is why the
         # guarantee is made there rather than patched here.
-        _record(job, hitl_push_decision=decision)
+        _record(job, hitl_push_decision=decision, hitl_pushed=False)
         return False
 
     try:
         pushed = plugin.enqueue_api_record(
             **_ttl_kwarg(job),
+            **_reason_kwarg(decision),
             organization_id=job.organization.organization_id,
             hitl_queue_name=queue,
             # The approved-results reader REQUIRES `file` and `status`, and
@@ -433,6 +447,7 @@ def push_completed_job(job, result: dict | None) -> bool:
             job.id,
             queue,
         )
+        _record(job, hitl_pushed=False)
         return False
 
     # One UPDATE for both: the queue class is the coordinate a caller reads the
@@ -472,6 +487,7 @@ def push_completed_job(job, result: dict | None) -> bool:
         # exactly that. The empty-reason fallback belongs where "rules were
         # carried" is known, which is `_rules_decision`.
         hitl_push_decision=decision,
+        hitl_pushed=True,
     )
 
     logger.info(

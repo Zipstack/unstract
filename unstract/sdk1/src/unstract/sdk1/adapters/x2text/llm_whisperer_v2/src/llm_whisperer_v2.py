@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
+from unstract.core.network.destination import DestinationKind
 from unstract.sdk1.adapters.exceptions import ExtractorError
 from unstract.sdk1.adapters.x2text.constants import (
     ImageOutputConstants,
@@ -27,12 +28,18 @@ from unstract.sdk1.adapters.x2text.x2text_adapter import X2TextAdapter
 from unstract.sdk1.file_storage import FileStorage, FileStorageProvider
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from unstract.sdk1.utils.image_limits.policy import ImageModePolicy
 
 logger = logging.getLogger(__name__)
 
 
 class LLMWhispererV2(X2TextAdapter):
+    DESTINATIONS: ClassVar[Mapping[str, DestinationKind]] = {
+        "url": DestinationKind.URL,
+    }
+
     def __init__(self, settings: dict[str, Any]) -> None:
         """Initialize the LLMWhispererV2 text extraction adapter.
 

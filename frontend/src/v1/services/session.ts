@@ -3,7 +3,7 @@ import type { Session } from "@v1/lib/session";
 import posthog from "posthog-js";
 import { ApiError } from "./errors";
 import { createHttpClient, http, orgPath, type RequestOptions } from "./http";
-import { LOGOUT_PATH } from "./logout";
+import { followRefusalLogout, LOGOUT_PATH } from "./logout";
 import {
   listOrganizations,
   type Organization,
@@ -170,6 +170,7 @@ async function listOrEnd(signal?: AbortSignal) {
     return await listOrganizations({ signal });
   } catch (error) {
     if (error instanceof OrganizationError) {
+      await followRefusalLogout(error.body);
       return { kind: "ended", body: error.body } as const;
     }
     throw error;

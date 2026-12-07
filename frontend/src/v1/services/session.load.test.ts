@@ -202,6 +202,23 @@ describe("loadSession", () => {
     expect(await loadSession()).toEqual({ kind: "ended", body });
   });
 
+  it("ends the identity provider's session before reporting the refusal", async () => {
+    const body = { code: "INS", domain: "", logout_url: "/id/logout/?c=1" };
+    const loggedOut: string[] = [];
+    mockApi(
+      http.get("/api/v1/organization", () =>
+        HttpResponse.json(body, { status: 412 }),
+      ),
+      http.get("/id/logout/", ({ request }) => {
+        loggedOut.push(new URL(request.url).search);
+        return new HttpResponse(null, { status: 302 });
+      }),
+      ...sessionHandlers(DEFAULT_SESSION),
+    );
+    expect(await loadSession()).toEqual({ kind: "ended", body });
+    expect(loggedOut).toEqual(["?c=1"]);
+  });
+
   it.each([
     ["the session", "/api/v1/session", { html: true }],
     ["the profile", "/api/v1/unstract/:org/users/profile/", {}],
