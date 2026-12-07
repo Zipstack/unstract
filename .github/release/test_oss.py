@@ -3725,6 +3725,26 @@ class TakeRcVersion(Workflow):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("::error::", r.stdout)
 
+    def test_late_target_on_a_past_eos_line_is_refused_unless_forced(self):
+        # Backport skips a past-eos line, so a target added there has missed every fix since.
+        self.line("1.7", "v1.7.0-rc.1", "v1.7.0")
+        dev_git(self.cloud, "commit", "-q", "--allow-empty", "-m", "next")
+        dev_git(self.cloud, "push", "-q", "origin", "main")
+        # A cloud GA on a newer line makes 1.7 past-eos.
+        self.line("1.8", "v1.8.0-rc.1", "v1.8.0")
+        r = self.checks(TARGETS="on-prem")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(
+            "::error::release/1.7 is past-eos: adding on-prem here skips every main fix",
+            r.stdout,
+        )
+        r = self.checks(TARGETS="on-prem", FORCE="true", REASON="customer ask")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(
+            "::warning::Forced late target on-prem on release/1.7 (past-eos): customer ask",
+            r.stdout,
+        )
+
     def test_a_stabilizing_line_never_waits_on_held_fixes(self):
         self.line("1.7", "v1.7.0-rc.1")
         dev_git(self.cloud, "commit", "-q", "--allow-empty", "-m", "[FIX] y (#5)")

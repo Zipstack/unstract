@@ -670,9 +670,7 @@ def state_check(state, others=(), slug=None, now=None):
 
 
 def warn_held(slug, repo, branch, annotate="warning", token=None):
-    """For Take RC / Promote on a stabilized branch: fixes owed there, not yet picked. Promote blocks on them unless
-    forced.
-    """
+    """Fixes owed on a stabilized branch, not yet picked; Promote blocks on them unless forced."""
     rows = held(slug, repo, branch, token=token)
     other = slug if token else None  # a token means another repo: name it
     for s, cls, pr, title in rows:

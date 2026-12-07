@@ -172,8 +172,7 @@ class Scenario(unittest.TestCase):
         )
 
     def test_cloud_ga_stabilizes_a_line_with_onprem_pending(self):
-        # The live case: on-prem RCs from before cloud GA, no on-prem GA. The first GA stabilizes the line; Backport
-        # still picks onto it (Promote's block on owed fixes not yet picked: test_oss.test_promote_held_fixes).
+        # The live case: on-prem RCs from before cloud GA, no on-prem GA.
         self.onprem_rc()
         st = self.state()
         self.assertEqual(

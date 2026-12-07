@@ -538,10 +538,9 @@ def _set_states(rows, now):
             tt["state"] = target_state(t, name, rows, now)
         row["enabled"] = sorted(row["targets"])
         # No enabled target (cut, nothing built yet) is stabilizing: every line builds cloud by default.
-        # The line's first GA, for any target, makes the line stabilized: a target with no GA yet then counts as
-        # stabilized, so the line leaves the RC cap and its environment, and Backport still picks onto it. Its own
-        # state stays stabilizing: it keeps its target supported and blocks that target's Promote on newer lines;
-        # Retire needs force for it only when it is late.
+        # The line's first GA, for any target, makes the line stabilized: it leaves the RC cap and its environment.
+        # A target with no GA yet stays stabilizing: supported, it blocks that target's Promote on newer lines; Retire
+        # needs force for it only when it is late.
         any_ga = any(tt["ga"] for tt in row["targets"].values())
         row["state"] = _line_state(
             {
