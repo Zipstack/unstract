@@ -1,6 +1,6 @@
 /*
  * Builds small PDFs in memory for the document viewer's gallery and its
- * browser tests (UN-4645), so neither needs a binary fixture or a backend.
+ * browser tests, so neither needs a binary fixture or a backend.
  * Each page carries its number and, optionally, filled rectangles at known
  * positions: a highlight placed at the same fractions must cover one exactly,
  * at any zoom.

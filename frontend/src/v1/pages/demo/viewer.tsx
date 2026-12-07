@@ -1,9 +1,8 @@
 /*
- * Development-only gallery of the document viewer (UN-4645): every entry of
+ * Development-only gallery of the document viewer: every entry of
  * VIEWER_GALLERY, PDFs included, in a real browser. Reachable only with
  * VITE_V1_DEV_ROUTES=true, like the other demo pages; the browser tests in
- * tests/e2e/ui-v1/specs/P1-T21.spec.ts run on it. Stands in until the
- * component gallery (P1-T01) can host these entries.
+ * tests/e2e/ui-v1/specs/P1-T21.spec.ts run on it.
  */
 
 import { VIEWER_GALLERY } from "@v1/components/patterns/document-viewer/document-viewer.gallery";

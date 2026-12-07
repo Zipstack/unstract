@@ -14,13 +14,9 @@ import { ViewerStatus, type ViewerStatusState } from "./ViewerStatus";
 import { ViewerToolbar, type ViewerToolbarProps } from "./ViewerToolbar";
 
 /*
- * Every view and state of the document viewer, for the component gallery
- * (P1-T01, not merged yet: register these there, where each entry is shown in
- * Light, Dark and Unstract). Until then the development-only demo page
- * `/:orgName/v1-demo-viewer` shows them all, and the browser tests
- * (tests/e2e/ui-v1/specs/P1-T21.spec.ts) run on it. markup.test.tsx snapshots
- * the markup of every entry that renders without a real browser; the PDF
- * entries need pdf.js and a canvas, so only the browser tests cover them.
+ * Every view and state of the document viewer. markup.test.tsx snapshots
+ * every entry that renders without a real browser; the PDF entries need
+ * pdf.js and a canvas, so only the browser tests cover them.
  */
 
 export type GalleryEntry = Readonly<{
