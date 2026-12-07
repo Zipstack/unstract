@@ -3,7 +3,7 @@
  * `height: 100%; overflow: hidden`, so a child that does not claim a bounded
  * height grows past the clip and simply disappears -- no scrollbar, and the
  * pager (a SIBLING of the scroll container inside `.ant-table-wrapper`) goes
- * with it. That is exactly what happened here.
+ * with it.
  *
  * `min-height: 0` on every link matters as much as `flex: 1`: a flex item's
  * default `min-height: auto` refuses to shrink below its content, so one

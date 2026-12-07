@@ -200,11 +200,10 @@ describe("AgentKvJobLogs", () => {
      * so nothing here can observe a scrollbar.
      *
      * It is still worth pinning. The parent `.file-log-layout` is
-     * `height: 100%; overflow: hidden`, so a table that is not inside a
-     * `flex: 1; min-height: 0` container grows past the clip: no scrollbar,
-     * and the pager -- a sibling of the scroll box inside `.ant-table-wrapper`
-     * -- is clipped away with it. That is the bug this replaced, and it looks
-     * like "pagination is missing" rather than like a layout fault.
+     * `height: 100%; overflow: hidden`, so without the bounded container the
+     * table grows past the clip and the pager -- a sibling of the scroll box
+     * inside `.ant-table-wrapper` -- is clipped with it, which presents as
+     * "pagination is missing" rather than as a layout fault.
      */
     reply({
       job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
@@ -220,10 +219,9 @@ describe("AgentKvJobLogs", () => {
 
   it("shows the pager even when the log fits on one page", async () => {
     /**
-     * antd's `hideOnSinglePage` defaults to false and the shared DataTable
-     * keeps that, so a short log still gets a footer. Asserted because the
-     * reported symptom was a missing pager, and "there is only one page" is
-     * the explanation that would make this look fine when it is not.
+     * Keep the pager visible for a single page: antd's `hideOnSinglePage`
+     * defaults to false and the shared DataTable keeps that, so a short log
+     * still gets a footer.
      */
     reply({
       job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
