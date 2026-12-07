@@ -38,7 +38,15 @@ it("reads malformed storage as nothing", () => {
   expect(readRecent(KEY)).toEqual([]);
   localStorage.setItem(KEY, JSON.stringify({ a: 1 }));
   expect(readRecent(KEY)).toEqual([]);
-  localStorage.setItem(KEY, JSON.stringify([{ id: "x" }, item("1")]));
+  localStorage.setItem(
+    KEY,
+    JSON.stringify([
+      { id: "x" },
+      { ...item("2"), route: { params: { id: "2" } } },
+      { ...item("3"), route: { key: "workflow.detail" } },
+      item("1"),
+    ]),
+  );
   expect(readRecent(KEY).map((r) => r.id)).toEqual(["1"]);
 });
 

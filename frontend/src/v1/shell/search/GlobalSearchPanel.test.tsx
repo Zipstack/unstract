@@ -109,7 +109,8 @@ function mockSearch(
 }
 
 function Location(): JSX.Element {
-  return <p data-testid="location">{useLocation().pathname}</p>;
+  const { pathname, search } = useLocation();
+  return <p data-testid="location">{`${pathname}${search}`}</p>;
 }
 
 type HarnessProps = Partial<GlobalSearchPanelProps> &
@@ -304,8 +305,30 @@ describe("results", () => {
     ).not.toBeInTheDocument();
     await user.click(more);
     expect(screen.getByTestId("location")).toHaveTextContent(
-      `/${ORG_NAME}/tools`,
+      `/${ORG_NAME}/tools?q=inv`,
     );
+  });
+
+  it("filters More by the query its group answered while the next one loads", async () => {
+    mockSearch(async (url) => {
+      const q = url.searchParams.get("q") ?? "";
+      if (q === "invo") {
+        await delay("infinite");
+      }
+      return HttpResponse.json({ ...RESPONSE, query: q });
+    });
+    const { user } = await searchFor("inv", {
+      source: { ...UNSTRACT_SEARCH_SOURCE, listSearchParam: "q" },
+    });
+    await screen.findByRole("option", { name: "More Prompt Studio projects" });
+    await user.type(input(), "o");
+    await user.click(
+      screen.getByRole("option", { name: "More Prompt Studio projects" }),
+    );
+    expect(screen.getByTestId("location")).toHaveTextContent(
+      `/${ORG_NAME}/tools?q=inv`,
+    );
+    expect(screen.getByTestId("location")).not.toHaveTextContent("invo");
   });
 
   it("passes the accessibility scan with results", async () => {
@@ -333,6 +356,21 @@ describe("states", () => {
     );
     await searchFor("zzqx");
     expect(await shown().findByText("Nothing matches “zzqx”")).toBeVisible();
+  });
+
+  it("does not call the next query empty before its answer arrives", async () => {
+    mockSearch(async (url) => {
+      const q = url.searchParams.get("q") ?? "";
+      if (q === "zzqxa") {
+        await delay("infinite");
+      }
+      return HttpResponse.json({ query: q, groups: [], failed_types: [] });
+    });
+    const { user } = await searchFor("zzqx");
+    await shown().findByText("Nothing matches “zzqx”");
+    await user.type(input(), "a");
+    expect(await screen.findByText("Searching")).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing matches/)).not.toBeInTheDocument();
   });
 
   it("offers Try again when the search is unavailable, and retries", async () => {
@@ -423,6 +461,8 @@ describe("states", () => {
     expect(
       await shown().findByText("Search terms can be at most 100 characters."),
     ).toBeVisible();
+    // Let the debounce settle, so a request it would start has started.
+    await delay(50);
     expect(seen).toHaveLength(0);
     harness.unmount();
   });
@@ -435,6 +475,17 @@ describe("closing", () => {
     await user.keyboard("{Escape}");
     expect(onOpenChange).toHaveBeenLastCalledWith(false);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("sends nothing while closed, even when its search goes stale", async () => {
+    const seen = mockSearch();
+    const { user, queryClient } = await searchFor("inv");
+    await screen.findByRole("option", { name: /Invoice parser/ });
+    await user.keyboard("{Escape}");
+    const before = seen.length;
+    await queryClient.invalidateQueries();
+    await delay(50);
+    expect(seen).toHaveLength(before);
   });
 
   it("closes with the top-right X", async () => {

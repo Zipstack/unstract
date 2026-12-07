@@ -190,14 +190,16 @@ export function GlobalSearchPanel({
         }))
       : [];
 
-  const resultGroup = (group: SearchGroup): CommandGroup => {
+  // `query` is the one the response answered, which lags the input while
+  // the next search loads.
+  const resultGroup = (group: SearchGroup, query: string): CommandGroup => {
     const items = group.results.map((result) =>
       resultItem(result, group.label),
     );
     const more = group.has_more
       ? moreUrl(
           group.type,
-          debounced,
+          query,
           organization.name,
           source.lists,
           resolveUrl,
@@ -241,13 +243,12 @@ export function GlobalSearchPanel({
     });
   }
   for (const group of data?.groups ?? []) {
-    groups.push(resultGroup(group));
+    groups.push(resultGroup(group, data?.query ?? ""));
   }
   const hasRows = groups.some((group) => group.items.length > 0);
 
   const notice = noticeFor({
     trimmed,
-    debounced,
     tooLong,
     searching,
     search,
@@ -299,13 +300,14 @@ type Notice = Readonly<{
 
 type NoticeInput = Readonly<{
   trimmed: string;
-  debounced: string;
   tooLong: boolean;
   searching: boolean;
   search: Readonly<{
     data: SearchResponse | undefined;
     error: Error | null;
     isPending: boolean;
+    /** The data is the previous query's, kept while this one loads. */
+    isPlaceholderData: boolean;
     refetch: () => unknown;
   }>;
   labels: Readonly<Record<string, string>>;
@@ -322,13 +324,12 @@ function Hint({ children }: Readonly<{ children: ReactNode }>): JSX.Element {
 /** What to show besides the rows, for each state of the panel. */
 function noticeFor({
   trimmed,
-  debounced,
   tooLong,
   searching,
   search,
   labels,
 }: NoticeInput): Notice {
-  const { data, error, isPending, refetch } = search;
+  const { data, error, isPending, isPlaceholderData, refetch } = search;
   const retry = () => {
     refetch();
   };
@@ -372,7 +373,8 @@ function noticeFor({
       ),
     };
   }
-  if (isPending || !data) {
+  // A previous query's empty answer says nothing about this one.
+  if (isPending || !data || (isPlaceholderData && data.groups.length === 0)) {
     return {
       text: "Searching…",
       content: (
@@ -389,7 +391,7 @@ function noticeFor({
     const names = data.failed_types.map((type) => labels[type] ?? type);
     const title =
       data.groups.length === 0
-        ? `No results for “${debounced}”, but some types couldn't be searched`
+        ? `No results for “${data.query}”, but some types couldn't be searched`
         : "Some results may be missing";
     const detail = `${names.join(", ")} couldn't be searched.`;
     return {
@@ -409,7 +411,7 @@ function noticeFor({
       ),
     };
   }
-  const text = `Nothing matches “${debounced}”`;
+  const text = `Nothing matches “${data.query}”`;
   return {
     text,
     content: (

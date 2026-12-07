@@ -704,6 +704,19 @@ describe("Command: Home/End, inputEnd, banner and emptyContent", () => {
     expect(screen.getByText("Nothing here")).toHaveClass("ui:sr-only");
   });
 
+  it("shows the loading text, not emptyContent, while loading", () => {
+    render(
+      <Command
+        label="Search"
+        items={[]}
+        loading
+        emptyContent={<p>Rich empty state</p>}
+      />,
+    );
+    expect(screen.queryByText("Rich empty state")).not.toBeInTheDocument();
+    expect(screen.getByText("Loading…")).not.toHaveClass("ui:sr-only");
+  });
+
   it("hides emptyContent while rows exist", () => {
     render(
       <Command
