@@ -5,6 +5,7 @@ import os
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from unstract.core.network.destination import DestinationKind
+
 from unstract.sdk1.adapters.exceptions import ExtractorError
 from unstract.sdk1.adapters.x2text.constants import (
     ImageOutputConstants,

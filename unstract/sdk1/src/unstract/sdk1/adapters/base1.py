@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from unstract.core.network.destination import Declaration, Mode, current_mode
+
 from unstract.sdk1.adapters.constants import AdapterDocs, Common
 from unstract.sdk1.adapters.enums import AdapterTypes
 
@@ -426,10 +427,8 @@ def _is_openai_reasoning_model(model: str) -> bool:
     """
     if not model:
         return False
-    if model.startswith(_CUSTOM_OPENAI_PROVIDER_PREFIX):
-        model = model[len(_CUSTOM_OPENAI_PROVIDER_PREFIX) :]
-    if model.startswith(_OPENAI_PROVIDER_PREFIX):
-        model = model[len(_OPENAI_PROVIDER_PREFIX) :]
+    model = model.removeprefix(_CUSTOM_OPENAI_PROVIDER_PREFIX)
+    model = model.removeprefix(_OPENAI_PROVIDER_PREFIX)
     return bool(_OPENAI_REASONING_MODEL_PATTERN.match(model.lower()))
 
 
@@ -1736,8 +1735,7 @@ def _force_provider_prefix(model: object, prefix: str) -> object:
         return f"{prefix}{model}"
     if mode is Mode.REPORT and _names_another_provider(model):
         logger.warning(
-            "Destination guard would route embedding model %r through %s "
-            "(report-only)",
+            "Destination guard would route embedding model %r through %s (report-only)",
             model,
             prefix,
         )

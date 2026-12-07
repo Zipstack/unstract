@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, ClassVar
 
 from llama_index.vector_stores.milvus import MilvusVectorStore
 from unstract.core.network.destination import DestinationKind
+
 from unstract.sdk1.adapters.exceptions import AdapterError
 from unstract.sdk1.adapters.vectordb.constants import VectorDbConstants
 from unstract.sdk1.adapters.vectordb.helper import VectorDBHelper

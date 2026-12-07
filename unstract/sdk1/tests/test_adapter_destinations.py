@@ -19,6 +19,7 @@ from unittest.mock import MagicMock
 import pytest
 from unstract.core.network import destination
 from unstract.core.network.destination import MODE_ENV, DestinationKind, EmptyMeans
+
 from unstract.sdk1.adapters.adapterkit import Adapterkit
 from unstract.sdk1.adapters.base1 import (
     AWSBedrockEmbeddingParameters,
@@ -188,6 +189,7 @@ def test_embedding_is_refused_before_its_test_call(
     enforce: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import litellm
+
     from unstract.sdk1.embedding import Embedding
 
     def must_not_send(*_args: object, **_kwargs: object) -> None:
@@ -416,6 +418,7 @@ def test_embedding_checks_an_api_base_given_only_under_litellm_name(
 ) -> None:
     # Only the second check sees it: Ollama declares base_url, not api_base.
     import litellm
+
     from unstract.sdk1.embedding import Embedding
 
     def must_not_send(*_args: object, **_kwargs: object) -> None:
@@ -491,6 +494,7 @@ def test_pgvector_store_gets_the_real_password_and_literal_parts(
     # The real from_params: it turns the URLs into strings, which once masked
     # the password as "***".
     from sqlalchemy.engine import make_url
+
     from unstract.sdk1.adapters.vectordb.postgres.src import postgres
 
     monkeypatch.delenv(MODE_ENV, raising=False)
