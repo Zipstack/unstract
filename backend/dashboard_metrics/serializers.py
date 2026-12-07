@@ -86,8 +86,8 @@ class DeploymentUsageQuerySerializer(MetricsQuerySerializer):
     # Without max_range_days the range is trimmed to 30 days, as before. A
     # caller may opt in to up to 90 (UN-4563), now that the query groups in
     # SQL instead of loading every run in the range.
-    DEFAULT_MAX_RANGE_DAYS = 30
-    MAX_RANGE_DAYS = 90
+    RANGE_DAYS_DEFAULT = 30
+    RANGE_DAYS_LIMIT = 90
 
     deployment_type = serializers.ChoiceField(
         choices=DEPLOYMENT_TYPE_CHOICES,
@@ -96,13 +96,13 @@ class DeploymentUsageQuerySerializer(MetricsQuerySerializer):
     )
     max_range_days = serializers.IntegerField(
         required=False,
-        default=DEFAULT_MAX_RANGE_DAYS,
+        default=RANGE_DAYS_DEFAULT,
         min_value=1,
-        max_value=MAX_RANGE_DAYS,
+        max_value=RANGE_DAYS_LIMIT,
         help_text=(
             "Longest range to serve, in days, at most "
-            f"{MAX_RANGE_DAYS}. A longer range is trimmed to end at end_date "
-            f"and range_truncated is set. Default {DEFAULT_MAX_RANGE_DAYS}."
+            f"{RANGE_DAYS_LIMIT}. A longer range is trimmed to end at end_date "
+            f"and range_truncated is set. Default {RANGE_DAYS_DEFAULT}."
         ),
     )
 

@@ -35,6 +35,57 @@ from unstract.core.data_models import ExecutionStatus
 PAGE_USAGE_CLOCK_SLACK = timedelta(days=1)
 
 
+# Usage by deployment (UN-4563). Static SQL: every value is a bound parameter.
+# usage.execution_id and page_usage.run_id are varchar, so they are matched to
+# the uuid primary keys as text, as the ORM lookups they replace did.
+_PIPELINE_LLM_USAGE_SQL = """
+    SELECT we.pipeline_id, SUM(u.total_tokens), SUM(u.cost_in_dollars), COUNT(u.id)
+    FROM usage u
+    JOIN workflow_execution we ON u.execution_id = we.id::text
+    WHERE we.created_at >= %(start)s AND we.created_at <= %(end)s
+      AND we.pipeline_id = ANY(%(dep_ids)s::uuid[])
+      AND u.organization_id = %(org_pk)s
+      AND u.usage_type = 'llm'
+      AND u.created_at >= %(start)s AND u.created_at <= %(end)s
+    GROUP BY we.pipeline_id
+"""
+_WF_LLM_USAGE_SQL = """
+    SELECT we.workflow_id, SUM(u.total_tokens), SUM(u.cost_in_dollars), COUNT(u.id)
+    FROM usage u
+    JOIN workflow_execution we ON u.execution_id = we.id::text
+    WHERE we.created_at >= %(start)s AND we.created_at <= %(end)s
+      AND we.pipeline_id IS NULL
+      AND we.workflow_id = ANY(%(dep_ids)s::uuid[])
+      AND u.organization_id = %(org_pk)s
+      AND u.usage_type = 'llm'
+      AND u.created_at >= %(start)s AND u.created_at <= %(end)s
+    GROUP BY we.workflow_id
+"""
+_PIPELINE_PAGES_SQL = """
+    SELECT we.pipeline_id, SUM(pu.pages_processed)
+    FROM page_usage pu
+    JOIN workflow_file_execution wfe ON pu.run_id = wfe.id::text
+    JOIN workflow_execution we ON wfe.workflow_execution_id = we.id
+    WHERE we.created_at >= %(start)s AND we.created_at <= %(end)s
+      AND we.pipeline_id = ANY(%(dep_ids)s::uuid[])
+      AND pu.organization_id = %(org_identifier)s
+      AND pu.created_at >= %(pages_from)s
+    GROUP BY we.pipeline_id
+"""
+_WF_PAGES_SQL = """
+    SELECT we.workflow_id, SUM(pu.pages_processed)
+    FROM page_usage pu
+    JOIN workflow_file_execution wfe ON pu.run_id = wfe.id::text
+    JOIN workflow_execution we ON wfe.workflow_execution_id = we.id
+    WHERE we.created_at >= %(start)s AND we.created_at <= %(end)s
+      AND we.pipeline_id IS NULL
+      AND we.workflow_id = ANY(%(dep_ids)s::uuid[])
+      AND pu.organization_id = %(org_identifier)s
+      AND pu.created_at >= %(pages_from)s
+    GROUP BY we.workflow_id
+"""
+
+
 def _get_hitl_queue_model():
     """Get HITLQueue model if available (cloud-only).
 
@@ -951,32 +1002,17 @@ class MetricsQueryService:
         }
 
     @staticmethod
-    def _deployment_runs_sql(
+    def _run_queries(
         deployment_type: str,
-        dep_ids: list[str],
-        start_date: datetime,
-        end_date: datetime,
-    ) -> tuple[str, str, list[Any]]:
-        """WHERE clause for the runs of a deployment type, for the raw queries.
+    ) -> tuple[str, str]:
+        """The LLM-usage and pages queries for a deployment type.
 
-        Returns the deployment column, the clause (on alias ``we``) and its
-        parameters. Mirrors the filter ``_get_deployment_names`` builds.
+        Workflow runs are the ones with no pipeline, grouped by workflow; the
+        other types group by pipeline. Mirrors ``_get_deployment_names``.
         """
-        we = WorkflowExecution._meta
-        created_col = we.get_field("created_at").column
-        pipeline_col = we.get_field("pipeline_id").column
-        workflow_col = we.get_field("workflow").column
         if deployment_type == ExecutionEntity.WORKFLOW.value:
-            dep_col = workflow_col
-            extra = f" AND we.{pipeline_col} IS NULL"
-        else:
-            dep_col = pipeline_col
-            extra = ""
-        where = (
-            f"we.{created_col} >= %s AND we.{created_col} <= %s"
-            f" AND we.{dep_col} = ANY(%s::uuid[]){extra}"
-        )
-        return dep_col, where, [start_date, end_date, dep_ids]
+            return _WF_LLM_USAGE_SQL, _WF_PAGES_SQL
+        return _PIPELINE_LLM_USAGE_SQL, _PIPELINE_PAGES_SQL
 
     @staticmethod
     def _get_llm_usage_by_deployment(
@@ -993,35 +1029,13 @@ class MetricsQueryService:
         The organization condition on ``usage`` lets the planner read only this
         organization's rows (``idx_usage_org_created``). PostgreSQL only.
         """
-        dep_col, runs_where, runs_params = MetricsQueryService._deployment_runs_sql(
-            deployment_type, dep_ids, start_date, end_date
-        )
-        qn = connection.ops.quote_name
-        u = Usage._meta
-        col = {
-            f: u.get_field(f).column
-            for f in (
-                "execution_id",
-                "organization",
-                "usage_type",
-                "created_at",
-                "total_tokens",
-                "cost_in_dollars",
-            )
+        sql, _ = MetricsQueryService._run_queries(deployment_type)
+        params = {
+            "start": start_date,
+            "end": end_date,
+            "dep_ids": dep_ids,
+            "org_pk": organization.pk,
         }
-        sql = (
-            f"SELECT we.{dep_col}, SUM(u.{col['total_tokens']}),"
-            f" SUM(u.{col['cost_in_dollars']}), COUNT(u.{u.pk.column})"
-            f" FROM {qn(u.db_table)} u"
-            f" JOIN {qn(WorkflowExecution._meta.db_table)} we"
-            f" ON u.{col['execution_id']} = we.{WorkflowExecution._meta.pk.column}::text"
-            f" WHERE {runs_where}"
-            f" AND u.{col['organization']} = %s"
-            f" AND u.{col['usage_type']} = %s"
-            f" AND u.{col['created_at']} >= %s AND u.{col['created_at']} <= %s"
-            f" GROUP BY we.{dep_col}"
-        )
-        params = [*runs_params, organization.pk, "llm", start_date, end_date]
         with connection.cursor() as cursor:
             cursor.execute(sql, params)
             rows = cursor.fetchall()
@@ -1054,30 +1068,14 @@ class MetricsQueryService:
         the range decides which pages count. ``page_usage.organization_id``
         holds the string identifier, not the primary key. PostgreSQL only.
         """
-        dep_col, runs_where, runs_params = MetricsQueryService._deployment_runs_sql(
-            deployment_type, dep_ids, start_date, end_date
-        )
-        qn = connection.ops.quote_name
-        pu = PageUsage._meta
-        wfe = WorkflowFileExecution._meta
-        we = WorkflowExecution._meta
-        sql = (
-            f"SELECT we.{dep_col}, SUM(pu.{pu.get_field('pages_processed').column})"
-            f" FROM {qn(pu.db_table)} pu"
-            f" JOIN {qn(wfe.db_table)} wfe"
-            f" ON pu.{pu.get_field('run_id').column} = wfe.{wfe.pk.column}::text"
-            f" JOIN {qn(we.db_table)} we"
-            f" ON wfe.{wfe.get_field('workflow_execution').column} = we.{we.pk.column}"
-            f" WHERE {runs_where}"
-            f" AND pu.{pu.get_field('organization_id').column} = %s"
-            f" AND pu.{pu.get_field('created_at').column} >= %s"
-            f" GROUP BY we.{dep_col}"
-        )
-        params = [
-            *runs_params,
-            organization.organization_id,
-            start_date - PAGE_USAGE_CLOCK_SLACK,
-        ]
+        _, sql = MetricsQueryService._run_queries(deployment_type)
+        params = {
+            "start": start_date,
+            "end": end_date,
+            "dep_ids": dep_ids,
+            "org_identifier": organization.organization_id,
+            "pages_from": start_date - PAGE_USAGE_CLOCK_SLACK,
+        }
         with connection.cursor() as cursor:
             cursor.execute(sql, params)
             rows = cursor.fetchall()
