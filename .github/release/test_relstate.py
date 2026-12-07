@@ -167,13 +167,12 @@ class Scenario(unittest.TestCase):
             st["backport_targets"],
             {
                 "rc": [],
-                "ga": [{"branch": "release/1.5", "needs_rm_confirmation": True}],
+                "ga": [{"branch": "release/1.5"}],
             },
         )
 
     def test_cloud_ga_stabilizes_a_line_with_onprem_pending(self):
-        # The live case: on-prem RCs from before cloud GA, no on-prem GA. The first GA ends auto-picks; security fixes
-        # and fixes labelled for this line or an older one wait for confirmation (Promote's block on them: test_oss.test_promote_held_fixes).
+        # The live case: on-prem RCs from before cloud GA, no on-prem GA.
         self.onprem_rc()
         st = self.state()
         self.assertEqual(
@@ -195,7 +194,7 @@ class Scenario(unittest.TestCase):
             st["backport_targets"],
             {
                 "rc": [],
-                "ga": [{"branch": "release/1.5", "needs_rm_confirmation": True}],
+                "ga": [{"branch": "release/1.5"}],
             },
         )
         self.assertEqual(st["supported"]["on-prem"], ["release/1.5"])
@@ -263,7 +262,7 @@ class Scenario(unittest.TestCase):
             st["backport_targets"],
             {
                 "rc": [],
-                "ga": [{"branch": "release/1.5", "needs_rm_confirmation": True}],
+                "ga": [{"branch": "release/1.5"}],
             },
         )
         self.assertEqual(st["supported"]["on-prem"], ["release/1.5"])

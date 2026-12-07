@@ -137,8 +137,8 @@ def advise(
             **out,
             "result": "suggest",
             "label": yes,
-            "reason": f"released line(s) {_rel(ga)} need it (a hotfix, or a fix for their on-prem RC); each pick there "
-            f"is confirmed before Promote{why}",
+            "reason": f"released line(s) {_rel(ga)} need it (a hotfix, or a fix for their on-prem RC); Backport picks "
+            f"it onto each after the merge{why}",
         }
     reason = (
         f"the changed code is on {_rel(rc)}, still awaiting GA; the oldest is release/{rc[-1]}{why}"
@@ -442,7 +442,7 @@ def owed(slug, author):
         }
         if not mine:
             continue
-        cmd = f"gh workflow run backport.yaml -R {slug} -f commits={{}} -f lines={line} -f patch_released_lines=true"
+        cmd = f"gh workflow run backport.yaml -R {slug} -f commits={{}} -f lines={line}"
         # Backport's `held:` count: a developer reading the answer cannot act on it, but can on a warning.
         log = sys.stderr if os.environ.get("GITHUB_ACTIONS") else io.StringIO()
         try:
