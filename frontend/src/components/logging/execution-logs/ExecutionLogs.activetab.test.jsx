@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 /**
@@ -18,7 +18,20 @@ vi.mock("react-router-dom", async () => {
     ...actual,
     useParams: () => params,
     useNavigate: () => vi.fn(),
-    useLocation: () => ({ pathname: "/org_test/logs", state: null, key: "k" }),
+    // Derived from `params`, not fixed to the list path. Pinning it to
+    // `/org_test/logs` while `params.id` was set described a state the
+    // `logs/:type/:id` route cannot produce: `currentPath` came out false, the
+    // component ran the LIST fetch a real drill-down never performs, and that
+    // fetch threw on the stub response and was swallowed into the mocked alert
+    // store -- in three of the four tests, all of them green.
+    // `key: "default"` is what a cold load actually looks like.
+    useLocation: () => ({
+      pathname: params.id
+        ? `/org_test/logs/${params.type}/${params.id}`
+        : "/org_test/logs",
+      state: null,
+      key: "default",
+    }),
   };
 });
 
@@ -33,8 +46,13 @@ vi.mock("../agent-kv-job-logs/AgentKvJobLogs", () => ({
 vi.mock("../detailed-logs/DetailedLogs", () => ({
   DetailedLogs: () => <div data-testid="detailed-logs" />,
 }));
+// Module-level, so the request is assertable and the stub is a shape the list
+// endpoint actually returns. A fresh `vi.fn()` per render made both impossible.
+const get = vi.fn().mockResolvedValue({
+  data: { count: 0, results: [] },
+});
 vi.mock("../../../hooks/useAxiosPrivate", () => ({
-  useAxiosPrivate: () => ({ get: vi.fn().mockResolvedValue({ data: {} }) }),
+  useAxiosPrivate: () => ({ get }),
 }));
 vi.mock("../../../hooks/useExceptionHandler", () => ({
   useExceptionHandler: () => (_err, fallback) => ({ content: fallback }),
@@ -82,12 +100,24 @@ describe("ExecutionLogs active tab on a cold drill-down load", () => {
     expect(selected().join(" ")).not.toContain("ETL");
   });
 
-  it("falls back to ETL for a route with no type", async () => {
+  it("falls back to ETL for a route with no type, and lists ETL executions", async () => {
+    /**
+     * The highlight alone passed against the pre-change `useState("ETL")` AND
+     * against the plausible wrong fix `useState(type ?? "ETL")`, so it guarded
+     * nothing. The request it drives is the part that distinguishes them.
+     */
     params.id = undefined;
     params.type = undefined;
     render(<ExecutionLogs />);
 
     await waitFor(() => expect(selected().join(" ")).toContain("ETL"));
+    await waitFor(() =>
+      expect(
+        get.mock.calls.some(
+          ([, config]) => config?.params?.execution_entity === "ETL",
+        ),
+      ).toBe(true),
+    );
   });
 
   it("falls back to ETL rather than highlighting nothing on a junk type", async () => {
@@ -96,5 +126,29 @@ describe("ExecutionLogs active tab on a cold drill-down load", () => {
     render(<ExecutionLogs />);
 
     await waitFor(() => expect(selected().join(" ")).toContain("ETL"));
+  });
+
+  it("follows a :type change that happens without a remount", async () => {
+    /**
+     * The initialiser runs once per mount, and `type` can change without one:
+     * the two routes that render this screen are siblings at the same depth, so
+     * React reconciles rather than remounts. Seeding alone therefore left the
+     * strip highlighting whichever tab was picked last, which is how the back
+     * arrow landed on the wrong list.
+     */
+    params.id = JOB_ID;
+    params.type = "AGENT_KV";
+    const { rerender } = render(<ExecutionLogs />);
+    await waitFor(() =>
+      expect(selected().join(" ")).toContain("Agentic Extraction"),
+    );
+
+    params.type = "API";
+    await act(async () => {
+      rerender(<ExecutionLogs />);
+    });
+
+    expect(selected().join(" ")).toContain("API");
+    expect(selected().join(" ")).not.toContain("Agentic Extraction");
   });
 });

@@ -30,9 +30,19 @@ import { ToolNavBar } from "../../navigations/tool-nav-bar/ToolNavBar";
 // vocabulary's ERROR/STOPPED. `AgentKVJob.TERMINAL` is the backend's list.
 const TERMINAL_JOB_STATES = new Set(["COMPLETED", "FAILED", "CANCELLED"]);
 
-// The tab keys, which are also the `:type` segment of the `logs/:type/:id`
-// drill-down route -- every tab navigates to `${activeTab}/${id}`.
-const TAB_KEYS = new Set(["ETL", "API", "WF", "TASK", AGENT_KV_TAB]);
+// The tabs, declared once. A key is also the `:type` segment of the
+// `logs/:type/:id` drill-down route, since every tab navigates to
+// `${activeTab}/${id}` -- so `TAB_KEYS` must derive from this list rather than
+// restate it. A sixth tab added to one copy and not the other would fall back
+// to ETL silently, which is the fault this seeding was added to fix.
+const TABS = [
+  { key: "ETL", label: "ETL Executions", Icon: ETLIcon },
+  { key: "API", label: "API Executions", Icon: ApiDeployments },
+  { key: "WF", label: "Workflow Executions", Icon: Workflows },
+  { key: "TASK", label: "Task Executions", Icon: Task },
+  { key: AGENT_KV_TAB, label: "Agentic Extraction", Icon: ScanText },
+];
+const TAB_KEYS = new Set(TABS.map((tab) => tab.key));
 
 function ExecutionLogs() {
   const { RangePicker } = DatePicker;
@@ -72,55 +82,13 @@ function ExecutionLogs() {
     `/${sessionDetails?.orgName}/logs`,
   );
 
-  const items = [
-    {
-      key: "ETL",
-      label: "ETL Executions",
-      icon: (
-        <ETLIcon
-          className={`log-tab-icon ${activeTab === "ETL" ? "active" : ""}`}
-        />
-      ),
-    },
-    {
-      key: "API",
-      label: "API Executions",
-      icon: (
-        <ApiDeployments
-          className={`log-tab-icon ${activeTab === "API" ? "active" : ""}`}
-        />
-      ),
-    },
-    {
-      key: "WF",
-      label: "Workflow Executions",
-      icon: (
-        <Workflows
-          className={`log-tab-icon ${activeTab === "WF" ? "active" : ""}`}
-        />
-      ),
-    },
-    {
-      key: "TASK",
-      label: "Task Executions",
-      icon: (
-        <Task
-          className={`log-tab-icon ${activeTab === "TASK" ? "active" : ""}`}
-        />
-      ),
-    },
-    {
-      key: AGENT_KV_TAB,
-      label: "Agentic Extraction",
-      icon: (
-        <ScanText
-          className={`log-tab-icon ${
-            activeTab === AGENT_KV_TAB ? "active" : ""
-          }`}
-        />
-      ),
-    },
-  ];
+  const items = TABS.map(({ key, label, Icon }) => ({
+    key,
+    label,
+    icon: (
+      <Icon className={`log-tab-icon ${activeTab === key ? "active" : ""}`} />
+    ),
+  }));
   const onChange = (key) => {
     navigate(`/${sessionDetails?.orgName}/logs`);
     setPagination((prev) => ({ ...prev, current: 1 }));
@@ -288,6 +256,17 @@ function ExecutionLogs() {
   useEffect(() => {
     setAutoRefresh(false);
   }, [activeTab]);
+
+  // Keep the tab in step with the route AFTER mount as well. The initialiser
+  // above runs once, and `type` can change without a remount: the two routes
+  // that render this screen are siblings, so React reconciles rather than
+  // remounts. Without this, going back to a drill-down left the strip
+  // highlighting whichever tab was picked last.
+  useEffect(() => {
+    if (TAB_KEYS.has(type)) {
+      setActiveTab(type);
+    }
+  }, [type]);
 
   return (
     <>

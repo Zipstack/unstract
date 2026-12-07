@@ -56,11 +56,64 @@ function reply({ job = {}, lines = [], count = null } = {}) {
   });
 }
 
-/** The logs route refusing with 404, which is how retention presents. */
+/**
+ * The logs route refusing on RETENTION: a 404 carrying `assert_logs_retained`'s
+ * `code`. A bare 404 is deliberately not this -- a page past the end and a
+ * malformed id both produce one, and those must stay loud.
+ */
 function replyLogsGone({ job = {} } = {}) {
   get.mockImplementation((url) => {
     if (url.endsWith("/logs/")) {
-      return Promise.reject({ response: { status: 404 } });
+      return Promise.reject({
+        response: {
+          status: 404,
+          data: { errors: [{ code: "log_not_retained" }] },
+        },
+      });
+    }
+    return Promise.resolve({ data: { count: 1, results: [job] } });
+  });
+}
+
+/**
+ * Hold every `/logs/` request open so the test decides the order they land in.
+ * Returns the pending list; each entry carries the page and level it was asked
+ * for, plus `resolve`/`reject`.
+ */
+function deferLogs({ job = {} } = {}) {
+  const pending = [];
+  get.mockImplementation((url, config) => {
+    if (url.endsWith("/logs/")) {
+      let resolve;
+      let reject;
+      const promise = new Promise((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      pending.push({
+        page: config?.params?.page,
+        level: config?.params?.level,
+        resolve: (lines, count) =>
+          resolve({ data: { count: count ?? lines.length, results: lines } }),
+        reject,
+      });
+      return promise;
+    }
+    return Promise.resolve({ data: { count: 1, results: [job] } });
+  });
+  return pending;
+}
+
+/** A 404 that is NOT retention -- DRF's out-of-range page. */
+function replyBarePageNotFound({ job = {} } = {}) {
+  get.mockImplementation((url) => {
+    if (url.endsWith("/logs/")) {
+      return Promise.reject({
+        response: {
+          status: 404,
+          data: { errors: [{ code: "not_found", detail: "Invalid page." }] },
+        },
+      });
     }
     return Promise.resolve({ data: { count: 1, results: [job] } });
   });
@@ -304,26 +357,10 @@ describe("AgentKvJobLogs", () => {
 
     expect(
       await screen.findByText(
-        "This job's files have been removed, and its execution log with them",
+        "No log is available for this job: its retention window has passed, or its files were deleted",
       ),
     ).toBeInTheDocument();
     expect(setAlertDetails).not.toHaveBeenCalled();
-  });
-
-  it("does not claim a purged log once existed", async () => {
-    /**
-     * `files_purged` records that the files were destroyed on purpose; it says
-     * nothing about whether a log was ever written. A job older than the log
-     * feature never had one, so "no longer available" is a false statement
-     * about it.
-     */
-    replyLogsGone({
-      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
-    });
-    render(<AgentKvJobLogs />);
-
-    await screen.findByText(/files have been removed/);
-    expect(screen.queryByText(/no longer available/i)).toBeNull();
   });
 
   it("prefers the table-extractor explanation over the retention one", async () => {
@@ -342,7 +379,7 @@ describe("AgentKvJobLogs", () => {
         "The table extractor does not write an execution log",
       ),
     ).toBeInTheDocument();
-    expect(screen.queryByText(/files have been removed/)).toBeNull();
+    expect(screen.queryByText(/No log is available for this job/)).toBeNull();
   });
 
   it("still alerts on a real failure", async () => {
@@ -361,7 +398,7 @@ describe("AgentKvJobLogs", () => {
     render(<AgentKvJobLogs />);
 
     await waitFor(() => expect(setAlertDetails).toHaveBeenCalled());
-    expect(screen.queryByText(/files have been removed/)).toBeNull();
+    expect(screen.queryByText(/No log is available for this job/)).toBeNull();
   });
 
   it("turns auto-refresh on by itself for a job that is still running", async () => {
@@ -433,10 +470,237 @@ describe("AgentKvJobLogs", () => {
     await waitFor(() =>
       expect(logCalls().at(-1)[1]?.params?.level).toBe("WARN"),
     );
+    // The level branch of the empty state, which this change moved from first
+    // to third. Deleting it outright left the suite green, so a filtered empty
+    // log would have read "No log lines for this job" -- "this job logged
+    // nothing" rather than "nothing at this level".
+    expect(
+      await screen.findByText("No WARN or worse lines for this job"),
+    ).toBeInTheDocument();
 
     pickLevel(container, "All levels");
     // Null, not the sentinel: "ALL" is not a level the endpoint knows, and it
     // validates the term rather than ignoring it.
     await waitFor(() => expect(logCalls().at(-1)[1]?.params?.level).toBeNull());
+  });
+
+  it("keeps a bare 404 loud, because only retention identifies itself", async () => {
+    /**
+     * DRF's pagination 404s a page past the end, a malformed id misses the
+     * `<uuid:pk>` converter, and an unserved route 404s too. Keying on the
+     * status alone reported all three to the reader as deleted files, with the
+     * alert suppressed so nothing recorded the real fault.
+     */
+    replyBarePageNotFound({
+      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+    });
+    render(<AgentKvJobLogs />);
+
+    await waitFor(() => expect(setAlertDetails).toHaveBeenCalled());
+    expect(screen.queryByText(/No log is available for this job/)).toBeNull();
+  });
+
+  it("clears the rows when retention lands after a page has already loaded", async () => {
+    /**
+     * Every other retention test 404s the FIRST request, so `lines` is already
+     * empty and the clearing half of that branch never runs -- a mutation run
+     * showed both `setLines([])` and the total reset could be deleted with the
+     * suite still green. Without them the reader studies a log that no longer
+     * exists: `emptyText` only renders for an empty table, so the retention
+     * message would never appear at all.
+     */
+    reply({
+      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+      lines: [line(1, "a line that is about to expire")],
+      count: 120,
+    });
+    render(<AgentKvJobLogs />);
+    await screen.findByText("a line that is about to expire");
+
+    replyLogsGone({
+      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /refresh/i }));
+
+    expect(
+      await screen.findByText(/No log is available for this job/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("a line that is about to expire")).toBeNull();
+  });
+
+  it("stops asserting retention once a later fetch succeeds", async () => {
+    /** The success-path reset, which the same mutation run showed was untested. */
+    replyLogsGone({
+      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+    });
+    render(<AgentKvJobLogs />);
+    await screen.findByText(/No log is available for this job/);
+
+    reply({
+      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+      lines: [],
+    });
+    fireEvent.click(screen.getByRole("button", { name: /refresh/i }));
+
+    expect(
+      await screen.findByText("No log lines for this job"),
+    ).toBeInTheDocument();
+  });
+
+  it("stops polling when the job reaches a terminal state", async () => {
+    /**
+     * This is now the ONLY thing that ends the 30s double-fetch, because the
+     * arming effect turns it on unasked. Nothing failed if it broke: the other
+     * auto-refresh tests each assert one settled status and none drives a
+     * running job TO terminal.
+     */
+    reply({ job: { id: JOB_ID, status: "RUNNING", extractor: "kv" } });
+    render(<AgentKvJobLogs />);
+    const toggle = screen.getByRole("switch");
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "true"));
+
+    reply({ job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" } });
+    fireEvent.click(screen.getByRole("button", { name: /refresh/i }));
+    await screen.findByText("COMPLETED");
+    await settle();
+
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+  });
+
+  it("gives up polling after a run of failures instead of one alert per tick", async () => {
+    /**
+     * The alert store keys every entry uniquely, so nothing dedups: a failing
+     * logs route produced a fresh red toast every 30s for as long as the tab
+     * stayed open, on a poll the reader never switched on.
+     */
+    get.mockImplementation((url) =>
+      url.endsWith("/logs/")
+        ? Promise.reject({ response: { status: 500 } })
+        : Promise.resolve({
+            data: {
+              count: 1,
+              results: [{ id: JOB_ID, status: "RUNNING", extractor: "kv" }],
+            },
+          }),
+    );
+    render(<AgentKvJobLogs />);
+    const toggle = screen.getByRole("switch");
+    await waitFor(() => expect(setAlertDetails).toHaveBeenCalled());
+
+    for (let i = 0; i < 4; i++) {
+      fireEvent.click(screen.getByRole("button", { name: /refresh/i }));
+      await settle();
+    }
+
+    // One alert for the streak, not one per attempt.
+    expect(setAlertDetails).toHaveBeenCalledTimes(1);
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+  });
+
+  it("ignores a slow response that a newer request has superseded", async () => {
+    /**
+     * Several `fetchLines` are routinely in flight -- the poll, the filter
+     * effect and the pager -- and before the request-id guard every resolution
+     * wrote rows and the page number unconditionally. So the older response
+     * landing last showed rows that disagreed with the level picker, and left a
+     * page number the filter could not support, which the next poll then
+     * re-requested and got a 404 for.
+     */
+    const pending = deferLogs({
+      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+    });
+    const { container } = render(<AgentKvJobLogs />);
+    await waitFor(() => expect(pending.length).toBe(1));
+
+    // The reader filters while the first request is still open.
+    pickLevel(container, "ERROR");
+    await waitFor(() => expect(pending.length).toBe(2));
+
+    // The NEWER (filtered) response lands first...
+    await act(async () => {
+      pending[1].resolve([line(9, "an ERROR line")], 1);
+    });
+    // ...and the stale unfiltered one lands after it.
+    await act(async () => {
+      pending[0].resolve([line(1, "a stale INFO line")], 120);
+    });
+
+    expect(screen.getByText("an ERROR line")).toBeInTheDocument();
+    expect(screen.queryByText("a stale INFO line")).toBeNull();
+  });
+
+  it("ignores a slow FAILURE that a newer request has superseded", async () => {
+    /**
+     * The guard has to hold on the reject path too. Without it a late 404 ran
+     * `setLines([])` and wiped rows a newer, successful request had already
+     * put on screen -- and, having suppressed the alert, said nothing.
+     */
+    const pending = deferLogs({
+      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+    });
+    const { container } = render(<AgentKvJobLogs />);
+    await waitFor(() => expect(pending.length).toBe(1));
+
+    pickLevel(container, "WARN");
+    await waitFor(() => expect(pending.length).toBe(2));
+
+    await act(async () => {
+      pending[1].resolve([line(7, "a WARN line")], 1);
+    });
+    await act(async () => {
+      pending[0].reject({
+        response: {
+          status: 404,
+          data: { errors: [{ code: "log_not_retained" }] },
+        },
+      });
+    });
+
+    expect(screen.getByText("a WARN line")).toBeInTheDocument();
+    expect(screen.queryByText(/No log is available for this job/)).toBeNull();
+  });
+
+  it("stops polling once the log is out of retention", async () => {
+    /** It will not come back, so re-requesting it every 30s is pure noise. */
+    reply({ job: { id: JOB_ID, status: "RUNNING", extractor: "kv" } });
+    render(<AgentKvJobLogs />);
+    const toggle = screen.getByRole("switch");
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "true"));
+
+    replyLogsGone({ job: { id: JOB_ID, status: "RUNNING", extractor: "kv" } });
+    fireEvent.click(screen.getByRole("button", { name: /refresh/i }));
+    await screen.findByText(/No log is available for this job/);
+    await settle();
+
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+  });
+
+  it("drops the retention message when a later failure is something else", async () => {
+    /**
+     * Two statements about one failure is the confusion the 404 branch was
+     * added to remove, so it must not reappear in the other direction: a
+     * retention 404 followed by a 500 left the table asserting retention
+     * underneath a toast about an unrelated fault.
+     */
+    replyLogsGone({
+      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+    });
+    render(<AgentKvJobLogs />);
+    await screen.findByText(/No log is available for this job/);
+
+    get.mockImplementation((url) =>
+      url.endsWith("/logs/")
+        ? Promise.reject({ response: { status: 500 } })
+        : Promise.resolve({
+            data: {
+              count: 1,
+              results: [{ id: JOB_ID, status: "COMPLETED", extractor: "kv" }],
+            },
+          }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /refresh/i }));
+    await waitFor(() => expect(setAlertDetails).toHaveBeenCalled());
+
+    expect(screen.queryByText(/No log is available for this job/)).toBeNull();
   });
 });
