@@ -83,19 +83,34 @@ class DeploymentUsageQuerySerializer(MetricsQuerySerializer):
     """Serializer for deployment usage query parameters."""
 
     DEPLOYMENT_TYPE_CHOICES = [(e.value, e.name) for e in ExecutionEntity]
+    # Without max_range_days the range is trimmed to 30 days, as before. A
+    # caller may opt in to up to 90 (UN-4563), now that the query groups in
+    # SQL instead of loading every run in the range.
+    DEFAULT_MAX_RANGE_DAYS = 30
+    MAX_RANGE_DAYS = 90
 
     deployment_type = serializers.ChoiceField(
         choices=DEPLOYMENT_TYPE_CHOICES,
         default=ExecutionEntity.API.value,
         help_text="Deployment type filter: API, ETL, TASK, or WF.",
     )
+    max_range_days = serializers.IntegerField(
+        required=False,
+        default=DEFAULT_MAX_RANGE_DAYS,
+        min_value=1,
+        max_value=MAX_RANGE_DAYS,
+        help_text=(
+            "Longest range to serve, in days, at most "
+            f"{MAX_RANGE_DAYS}. A longer range is trimmed to end at end_date "
+            f"and range_truncated is set. Default {DEFAULT_MAX_RANGE_DAYS}."
+        ),
+    )
 
     def validate(self, attrs):
-        """Validate and enforce 30-day max range for deployment queries."""
+        """Validate and trim the range to max_range_days."""
         attrs = super().validate(attrs)
 
-        # Enforce 30-day max range for deployment usage queries
-        max_range = timedelta(days=30)
+        max_range = timedelta(days=attrs["max_range_days"])
         if attrs["end_date"] - attrs["start_date"] > max_range:
             attrs["start_date"] = attrs["end_date"] - max_range
             attrs["range_truncated"] = True
