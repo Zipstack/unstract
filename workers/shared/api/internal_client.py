@@ -1725,6 +1725,25 @@ class InternalAPIClient(CachedAPIClientMixin):
             organization_id=org_id,
         )
 
+    def agent_kv_job_log(
+        self, job_id: str, org_id: str, lines: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        """Append lines to an Agent-KV job's execution log.
+
+        Each line is ``{"level": "INFO"|"WARN"|"ERROR", "message": str}``,
+        optionally with ``"stage"`` and an ISO 8601 ``"time"``. At most 200
+        lines per call (``agent_kv.job_log.MAX_LINES_PER_REPORT``).
+
+        Returns:
+            ``{"ok": True, "kept": n}``, or ``{"ok": True, "noop": True}`` once
+            the job's files and log have been purged.
+        """
+        return self.post(
+            f"v1/agent-kv/jobs/{job_id}/logs/",
+            data={"org_id": org_id, "lines": lines},
+            organization_id=org_id,
+        )
+
     def agent_kv_sweep(self) -> dict[str, Any]:
         """Trigger the Agent-KV maintenance sweep via the internal endpoint
         (spec §5.4, Fix 5/Fix 8).

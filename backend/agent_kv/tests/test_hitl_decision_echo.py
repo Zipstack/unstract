@@ -98,3 +98,27 @@ class TestTheTerminalResult:
     def test_a_job_that_sent_no_rules_sees_no_new_key(self, _stored_result):
         payload = result_payload(_job(hitl_queue_name="invoices"))
         assert "hitl_push_decision" not in payload
+
+
+class TestWhetherTheJobWasPushed:
+    """Reported from staging: a declined job still carried its queue name."""
+
+    def test_a_declined_job_says_it_was_not_pushed(self):
+        doc = _status_document(
+            _job(
+                hitl_queue_name="invoices",
+                hitl_push_decision="no match: rule_json",
+                hitl_pushed=False,
+            )
+        )
+        assert doc["hitl_pushed"] is False
+
+    def test_a_pushed_job_says_so(self, _stored_result):
+        payload = result_payload(
+            _job(hitl_queue_name="invoices", hitl_queue_class=_CLASS, hitl_pushed=True)
+        )
+        assert payload["hitl_pushed"] is True
+
+    def test_absent_until_a_push_was_tried(self, _stored_result):
+        assert "hitl_pushed" not in _status_document(_job())
+        assert "hitl_pushed" not in result_payload(_job())

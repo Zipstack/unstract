@@ -201,7 +201,7 @@ class TestTheRulesDocumentItself:
             {
                 "sync_with": "Queue",
                 "hitl_queue_name": "invoices",
-                "hitl_rules": {"percentage": 10, "x": float("inf")},
+                "hitl_rules": {"rule_json": {"x": float("inf")}},
             },
             scope_key=_Key(),
         )
@@ -213,8 +213,8 @@ class TestRulesTheBuildCannotApply:
     """The gate the submit path has, applied to the standing configuration.
 
     `_rules_decision` fails OPEN: with no evaluator it pushes every job and
-    ignores the rules. A configured `{"percentage": 1}` would then push 100%
-    of them -- the opposite of what was asked, with a log line to say so.
+    ignores the rules -- the opposite of what was asked, with a log line to
+    say so.
     """
 
     def test_rules_are_refused_when_the_evaluator_is_absent(self, no_org_default):
@@ -223,7 +223,7 @@ class TestRulesTheBuildCannotApply:
                 {
                     "sync_with": "Queue",
                     "hitl_queue_name": "invoices",
-                    "hitl_rules": {"percentage": 1},
+                    "hitl_rules": {"rule_json": {"id": "r"}},
                 },
                 scope_key=_Key(),
             )

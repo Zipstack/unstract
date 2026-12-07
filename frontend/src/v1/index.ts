@@ -21,4 +21,7 @@ export {
   clearBrowserStorage,
   clearUserLocalStorage,
 } from "@v1/lib/browserStorage";
-export { signOutWhenSignedOutElsewhere } from "@v1/services/logout";
+export {
+  followRefusalLogout,
+  signOutWhenSignedOutElsewhere,
+} from "@v1/services/logout";
