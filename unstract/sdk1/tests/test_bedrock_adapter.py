@@ -700,7 +700,7 @@ def test_llm_mantle_models_route_to_bedrock_mantle(model: str) -> None:
         # A Claude id LiteLLM's bundled registry *does* list under
         # `bedrock_mantle/`. It still keeps the classic route: LiteLLM sends
         # every `bedrock_mantle/` completion to chat-completions, which Mantle
-        # does not serve for Claude (UN-4722).
+        # does not serve for Claude.
         "anthropic.claude-haiku-4-5",
         "amazon.titan-text-express-v1",
         # Converse twin of a Mantle model -- the `-1:0` suffix is the whole
@@ -749,6 +749,8 @@ def test_llm_unknown_mantle_model_falls_back_to_standard_bedrock(
         "anthropic.claude-opus-5",
         # Region-qualified, as LiteLLM keys the GovCloud Mantle entries.
         "us-gov-west-1/anthropic.claude-opus-5",
+        # Alias with no `anthropic.` vendor prefix.
+        "claude-opus-latest",
     ],
 )
 def test_llm_claude_listed_on_mantle_keeps_standard_bedrock_route(
@@ -770,6 +772,68 @@ def test_llm_claude_listed_on_mantle_keeps_standard_bedrock_route(
     )
 
     assert _validate_llm(model=model)["model"] == f"bedrock/{model}"
+
+
+def test_llm_claude_priced_only_on_mantle_keeps_that_price() -> None:
+    """A rerouted Claude id with no classic-route price is not recorded as free.
+
+    The bundled registry prices `anthropic.claude-haiku-4-5` only under
+    `bedrock_mantle/`. LiteLLM returns $0 for the `bedrock/` id without
+    raising, so the adapter names the Mantle entry as the one to price against.
+    """
+    from litellm import cost_per_token
+
+    validated = _validate_llm(model="anthropic.claude-haiku-4-5")
+
+    assert validated["model"] == "bedrock/anthropic.claude-haiku-4-5"
+    assert validated["cost_model"] == "bedrock_mantle/anthropic.claude-haiku-4-5"
+    prompt_cost, completion_cost = cost_per_token(
+        model=validated["cost_model"],
+        prompt_tokens=1_000_000,
+        completion_tokens=1_000_000,
+    )
+    assert prompt_cost > 0
+    assert completion_cost > 0
+    # Stable when `LLM` hands `cost_model` back on re-validation.
+    again = AWSBedrockLLMParameters.validate(dict(validated))
+    assert again["model"] == validated["model"]
+    assert again["cost_model"] == validated["cost_model"]
+
+
+def test_llm_claude_priced_on_both_routes_keeps_the_classic_price(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The Mantle price is a fallback, not a replacement.
+
+    `anthropic.claude-opus-5` has a classic-route entry in the bundled
+    registry; the remote one also lists it under `bedrock_mantle/`, at a
+    different rate. The route actually taken decides the price.
+    """
+    import litellm
+
+    assert "anthropic.claude-opus-5" in litellm.model_cost
+    monkeypatch.setitem(
+        litellm.model_cost,
+        "bedrock_mantle/anthropic.claude-opus-5",
+        {"litellm_provider": "bedrock_mantle", "mode": "chat"},
+    )
+
+    assert "cost_model" not in _validate_llm(model="anthropic.claude-opus-5")
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        # Priced on the classic route already.
+        "anthropic.claude-3-haiku-20240307-v1:0",
+        # Not Claude.
+        "amazon.titan-text-express-v1",
+        # Mantle route: priced by its own validated id.
+        "openai.gpt-5.6-terra",
+    ],
+)
+def test_llm_cost_model_is_set_only_for_claude_priced_on_mantle(model: str) -> None:
+    assert "cost_model" not in _validate_llm(model=model)
 
 
 @pytest.mark.parametrize(

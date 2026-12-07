@@ -80,9 +80,6 @@ _MODEL_ID_FIELDS: tuple[str, ...] = ("model", "model_id")
 # The membership list is not hardcoded — see `_is_bedrock_mantle_model`.
 _BEDROCK_PREFIX = "bedrock/"
 _BEDROCK_MANTLE_PREFIX = "bedrock_mantle/"
-# Vendor prefix of every Anthropic foundation-model id on Bedrock. These never
-# take the Mantle route automatically — see `_is_bedrock_mantle_model`.
-_BEDROCK_ANTHROPIC_ID_PREFIX = "anthropic."
 # Default effort used when reasoning is switched on for a model that takes
 # `reasoning_effort` rather than Anthropic's `thinking` block.
 _DEFAULT_REASONING_EFFORT = "medium"
@@ -1158,22 +1155,20 @@ def _is_bedrock_mantle_model(model: str) -> bool:
     closed — it also contains any genuine Mantle model missing from the
     registry this process loaded, which routes to ``bedrock/`` and fails there.
 
-    Anthropic ids are the one exception to the registry lookup: an unprefixed
+    Claude ids are the one exception to the registry lookup: an unprefixed
     Claude id always keeps the classic route, even when LiteLLM lists it under
     ``bedrock_mantle/`` (it does for ``anthropic.claude-haiku-4-5`` in the
-    bundled registry, and for the Claude 5 family in the remote one). Mantle
-    serves Claude only through the Anthropic Messages API, while
-    ``litellm.completion()`` sends every ``bedrock_mantle/`` model to
-    ``/v1/chat/completions``, which AWS rejects with "does not support the
-    '/v1/chat/completions' API".
+    bundled registry, and for the Claude 5 family and the
+    ``claude-*-latest`` aliases in the remote one). Mantle serves Claude only
+    through the Anthropic Messages API, while ``litellm.completion()`` sends
+    every ``bedrock_mantle/`` model to ``/v1/chat/completions``, which AWS
+    rejects with "does not support the '/v1/chat/completions' API".
     """
     if model.startswith(_BEDROCK_MANTLE_PREFIX):
         return True
     if model.startswith(_BEDROCK_PREFIX):
         return False
-    # Last path segment, so a region-qualified id such as
-    # `us-gov-west-1/anthropic.claude-opus-5` is recognised too.
-    if model.rsplit("/", 1)[-1].startswith(_BEDROCK_ANTHROPIC_ID_PREFIX):
+    if _is_bedrock_anthropic_model({"model": model}):
         return False
     # Imported lazily: base1 is imported during adapter discovery, and litellm
     # is a heavy import we do not want on that path unless it is needed.
@@ -1193,6 +1188,30 @@ def _is_bedrock_anthropic_model(metadata: dict[str, "Any"]) -> bool:
         str(metadata.get(field, "")) for field in _MODEL_ID_FIELDS
     ).lower()
     return "anthropic" in model_ids or "claude" in model_ids
+
+
+def _bedrock_claude_cost_model(model: str) -> str | None:
+    """Price key for a classic-route Claude id LiteLLM only prices on Mantle.
+
+    Some Claude ids (``anthropic.claude-haiku-4-5``, ``anthropic.claude-mythos-5``)
+    have a ``bedrock_mantle/`` registry entry but none for the classic route
+    they are sent on. LiteLLM prices such a ``bedrock/`` id at $0 without
+    raising, so usage would be recorded as free with no warning. Returns the
+    Mantle key to price against in that case, else ``None``.
+    """
+    if model.startswith(_BEDROCK_MANTLE_PREFIX):
+        return None
+    bare = model.removeprefix(_BEDROCK_PREFIX)
+    if not _is_bedrock_anthropic_model({"model": bare}):
+        return None
+    import litellm
+
+    mantle_key = f"{_BEDROCK_MANTLE_PREFIX}{bare}"
+    if mantle_key not in litellm.model_cost:
+        return None
+    if bare in litellm.model_cost or f"{_BEDROCK_PREFIX}{bare}" in litellm.model_cost:
+        return None
+    return mantle_key
 
 
 def _apply_bedrock_reasoning_config(metadata: dict[str, "Any"]) -> bool:
@@ -1391,6 +1410,10 @@ class AWSBedrockLLMParameters(BaseChatCompletionParameters):
         # metadata strips it before Pydantic.
         validated = _resolve_bedrock_aws_credentials(result_metadata, validated)
         validated["enable_prompt_caching"] = enable_prompt_caching
+        # `LLM` sets `cost_model` aside and prices usage against it.
+        cost_model = _bedrock_claude_cost_model(validated.get("model", ""))
+        if cost_model:
+            validated["cost_model"] = cost_model
         return _strip_deprecated_sampling_params(validated)
 
     @staticmethod

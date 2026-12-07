@@ -283,7 +283,7 @@ def test_claude_listed_on_mantle_still_goes_to_bedrock_runtime() -> None:
     `bedrock_mantle/anthropic.claude-haiku-4-5` is in the bundled registry, so
     a registry lookup alone sends this id to
     `bedrock-mantle.../v1/chat/completions`. AWS rejects that for Claude with
-    "does not support the '/v1/chat/completions' API" (UN-4722).
+    "does not support the '/v1/chat/completions' API".
     """
     req = _complete({**_BASE, "model": "anthropic.claude-haiku-4-5", "max_tokens": 64})
 
