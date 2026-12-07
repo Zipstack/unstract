@@ -538,9 +538,8 @@ def _set_states(rows, now):
             tt["state"] = target_state(t, name, rows, now)
         row["enabled"] = sorted(row["targets"])
         # No enabled target (cut, nothing built yet) is stabilizing: every line builds cloud by default.
-        # The line's first GA, for any target, makes the line stabilized: it leaves the RC cap and its environment.
-        # A target with no GA yet stays stabilizing: supported, it blocks that target's Promote on newer lines; Retire
-        # needs force for it only when it is late.
+        # The first GA of any target stabilizes the line. A target with no GA yet stays stabilizing: still supported,
+        # it blocks its Promote on newer lines.
         any_ga = any(tt["ga"] for tt in row["targets"].values())
         row["state"] = _line_state(
             {

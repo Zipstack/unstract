@@ -1497,7 +1497,7 @@ class RetireWorkflow(Workflow):
         )
 
     def test_nothing_past_end_of_support_is_quiet(self):
-        self.line("1.7", "v1.7.0-rc.1", "v1.7.0")  # the only line: in support
+        self.line("1.7", "v1.7.0-rc.1", "v1.7.0")
         tags = rm.git(self.repos["cloud"][0], "tag", "-l")
         self.retire()
         self.assertEqual(
@@ -1509,7 +1509,7 @@ class RetireWorkflow(Workflow):
     def test_nothing_past_end_of_support_ignores_other_runs(self):
         self.line("1.7", "v1.7.0-rc.1", "v1.7.0")
         self.write("runs-promote.yaml", "https://example.test/runs/9\n")
-        self.retire()  # real, with a Promote unfinished: nothing to write, so nothing to wait for
+        self.retire()  # real, Promote unfinished: nothing to retire, so it does not wait
         self.assertIn("Nothing past end of support.", self.read("summary"))
         self.assertFalse(os.path.exists(os.path.join(self.d, "gh.log")))
 
@@ -3567,7 +3567,7 @@ class LateTargetWorkflow(Workflow):
             "- Zipstack/unstract-cloud#5 [FIX] y: pick it with `gh workflow run backport.yaml -R "
             "Zipstack/unstract-cloud -f commits=#5 -f lines=1.7`, or decline it on release/1.7",
             notes,
-        )  # owed, shown with its pick
+        )
         self.assertEqual(
             out,
             "tag=v1.7.0-rc.3\nbump=false\ntargets=on-prem\nwant=on-prem\nchart=true\n",
@@ -3719,14 +3719,12 @@ class TakeRcVersion(Workflow):
         )
 
     def test_late_target_on_a_stabilized_line_needs_no_force(self):
-        # Backport picks onto a stabilized line, so the late target has missed no fix.
         self.line("1.7", "v1.7.0-rc.1", "v1.7.0")  # cloud GA: stabilized
         r = self.checks(TARGETS="cloud,on-prem")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("::error::", r.stdout)
 
     def test_late_target_on_a_past_eos_line_is_refused_unless_forced(self):
-        # Backport skips a past-eos line, so a target added there has missed every fix since.
         self.line("1.7", "v1.7.0-rc.1", "v1.7.0")
         dev_git(self.cloud, "commit", "-q", "--allow-empty", "-m", "next")
         dev_git(self.cloud, "push", "-q", "origin", "main")
@@ -3962,11 +3960,8 @@ class TakeRcVersion(Workflow):
     def test_environment_of_a_patch_rc(self):
         self.line("1.7", "v1.7.0-rc.1", "v1.7.0")
         r = self.checks(TARGETS="cloud", ENVIRONMENT="auto")
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn(
-            "::error::release/1.7 is stabilized: a patch RC has no environment of its own",
-            r.stdout,
-        )
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"environment={rs.LINE_ENVS[0]}\n", self.read("output"))
         for env in ("staging", "integration", "none"):  # free environments need no force
             r = self.checks(TARGETS="cloud", ENVIRONMENT=env)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -3982,6 +3977,17 @@ class TakeRcVersion(Workflow):
         r = self.checks(TARGETS="cloud", ENVIRONMENT=held, FORCE="true", REASON="hotfix")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn(f"Forced deploy to {held}", self.read("notes.md"))
+        r = self.checks(TARGETS="cloud", ENVIRONMENT="auto")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        (free,) = set(rs.LINE_ENVS) - {held}
+        self.assertIn(f"environment={free}\n", self.read("output"))
+        self.line("1.9")  # every environment now held by a line in RC
+        r = self.checks(TARGETS="cloud", ENVIRONMENT="auto")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(
+            "::error::release/1.7 is stabilized: every environment is held by a line in RC",
+            r.stdout,
+        )
         # An on-prem-only RC deploys nothing, so auto passes.
         r = self.checks(
             TARGETS="on-prem", ENVIRONMENT="auto", FORCE="true", REASON="late"
