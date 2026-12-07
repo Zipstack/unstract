@@ -127,8 +127,7 @@ const agentKvColumns = ({
     title: "Pages",
     dataIndex: "pagesTotal",
     key: "pagesTotal",
-    // `?? "-"`, not `|| "-"`: a genuine zero-page result is a fact worth
-    // showing, and `||` would hide it behind the same dash as "not counted".
+    // Preserve a zero page count.
     render: (_, record) => record?.pagesTotal ?? "-",
   },
   {

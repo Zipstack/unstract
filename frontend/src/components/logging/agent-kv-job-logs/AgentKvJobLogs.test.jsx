@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
@@ -38,13 +38,29 @@ const JOB_ID = "11111111-2222-3333-4444-555555555555";
 
 const { AgentKvJobLogs } = await import("./AgentKvJobLogs.jsx");
 
-function reply({ job = {}, lines = [] } = {}) {
+function reply({ job = {}, lines = [], count = null } = {}) {
   get.mockImplementation((url) => {
     if (url.endsWith("/logs/")) {
-      return Promise.resolve({ data: { count: lines.length, results: lines } });
+      return Promise.resolve({
+        data: { count: count ?? lines.length, results: lines },
+      });
     }
     return Promise.resolve({ data: { count: 1, results: [job] } });
   });
+}
+
+function logCalls() {
+  return get.mock.calls.filter(([url]) => url.endsWith("/logs/"));
+}
+
+function line(seq, message) {
+  return {
+    seq,
+    event_time: "2026-12-07T05:12:31.020Z",
+    level: "INFO",
+    stage: "extraction",
+    message,
+  };
 }
 
 describe("AgentKvJobLogs", () => {
@@ -126,6 +142,56 @@ describe("AgentKvJobLogs", () => {
     expect(
       await screen.findByText("No log lines for this job"),
     ).toBeInTheDocument();
+  });
+
+  it("fetches the page the reader picks, rather than relabelling the old one", async () => {
+    /**
+     * Recording `pagination.current` is not enough: no effect watches it, so
+     * without an explicit fetch the table kept page 1's lines under the new
+     * page number -- and on a finished job Refresh was disabled, so there was
+     * no way to force it.
+     */
+    reply({
+      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+      lines: [line(1, "first page line")],
+      count: 120,
+    });
+    render(<AgentKvJobLogs />);
+    await waitFor(() => expect(logCalls().length).toBe(1));
+
+    reply({
+      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+      lines: [line(51, "second page line")],
+      count: 120,
+    });
+    // The shared DataTable labels its page buttons `Page N`; it has no antd
+    // `title` attribute to select on.
+    fireEvent.click(screen.getByRole("button", { name: "Page 2" }));
+
+    await waitFor(() =>
+      expect(logCalls().some(([, config]) => config?.params?.page === 2)).toBe(
+        true,
+      ),
+    );
+    expect(await screen.findByText("second page line")).toBeInTheDocument();
+  });
+
+  it("keeps Refresh usable on a cancelled job", async () => {
+    /**
+     * `JobLogReportView` accepts lines for a job in ANY state, on purpose, so
+     * the lines explaining a cancel still land -- a cancelled run's executor is
+     * never revoked and keeps reporting. Disabling Refresh on a terminal status
+     * hid exactly those lines behind a page reload.
+     */
+    reply({ job: { id: JOB_ID, status: "CANCELLED", extractor: "kv" } });
+    render(<AgentKvJobLogs />);
+    await waitFor(() => expect(logCalls().length).toBe(1));
+
+    const refresh = screen.getByRole("button", { name: /refresh/i });
+    expect(refresh).not.toBeDisabled();
+
+    fireEvent.click(refresh);
+    await waitFor(() => expect(logCalls().length).toBeGreaterThan(1));
   });
 
   it("surfaces the job's error on the header", async () => {

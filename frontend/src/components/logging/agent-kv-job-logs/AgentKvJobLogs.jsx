@@ -18,13 +18,27 @@ import { LogsRefreshControls } from "../logs-refresh-controls/LogsRefreshControl
 import "./AgentKvJobLogs.css";
 
 const LEVELS = ["INFO", "WARN", "ERROR"];
-const TERMINAL_STATES = ["COMPLETED", "FAILED", "CANCELLED"];
+const TERMINAL_STATES = new Set(["COMPLETED", "FAILED", "CANCELLED"]);
 
 // 30s, matching the other two Logs surfaces -- and matching
 // `LogsRefreshControls`, whose label is the hardcoded string
 // "Auto-refresh (30s)". A faster interval here would put a number on screen
 // that the thing doing the polling disagrees with.
 const REFRESH_MS = 30000;
+
+// Three different nothings, and the distinction matters to whoever is reading.
+// Only the `kv` extractor writes a log, so a `table` job's log is legitimately
+// empty rather than missing -- a reader told "no log lines" would go hunting
+// for a fault that is not there.
+function emptyLogText(level, extractor) {
+  if (level) {
+    return `No ${level} or worse lines for this job`;
+  }
+  if (extractor === "table") {
+    return "The table extractor does not write an execution log";
+  }
+  return "No log lines for this job";
+}
 
 const LevelTag = ({ level }) => (
   <Typography.Text className={`agent-kv-log-level agent-kv-log-${level}`}>
@@ -56,7 +70,7 @@ const AgentKvJobLogs = () => {
   const [autoRefresh, setAutoRefresh] = useState(false);
   const autoRefreshIntervalRef = useRef(null);
 
-  const isTerminal = job?.status && TERMINAL_STATES.includes(job.status);
+  const isTerminal = !!job?.status && TERMINAL_STATES.has(job.status);
 
   const fetchJob = async () => {
     try {
@@ -102,9 +116,9 @@ const AgentKvJobLogs = () => {
     }
   };
 
-  const refresh = () => {
-    fetchJob();
-    fetchLines(pagination.current);
+  const refresh = (page = pagination.current) => {
+    void fetchJob();
+    void fetchLines(page);
   };
 
   const columns = [
@@ -139,14 +153,18 @@ const AgentKvJobLogs = () => {
   ];
 
   useEffect(() => {
-    fetchJob();
+    void fetchJob();
   }, [id]);
 
-  // Back to page 1 whenever the filter or page size changes: the cursor into a
-  // filtered set is not the cursor into the unfiltered one, and asking for
-  // page 7 of a two-page result returns an empty table.
+  // Asking for page 7 of a two-page result returns an empty table, so a filter
+  // or page-size change restarts at page 1.
+  //
+  // `pagination.current` is deliberately NOT a dependency: the table's own
+  // `onChange` fetches the page the reader picked. Driving the fetch off the
+  // state this effect also writes would re-request page 1 on every page change
+  // and fight the user for the cursor.
   useEffect(() => {
-    fetchLines(1);
+    void fetchLines(1);
   }, [id, level, pagination.pageSize]);
 
   useEffect(() => {
@@ -165,11 +183,18 @@ const AgentKvJobLogs = () => {
     };
   }, [autoRefresh, pagination.current, level]);
 
-  // Turn polling OFF once the job can no longer change, rather than only
-  // disabling the switch. `LogsRefreshControls`'s `disabled` greys the control
-  // out but does not clear the caller's state, so a run that finishes while
-  // auto-refresh is on would otherwise keep re-requesting an unchanging page
-  // for as long as the tab stays open.
+  // Stop POLLING a terminal job, but leave the controls usable -- and note that
+  // "terminal" is not the same as "done writing". `JobLogReportView` accepts
+  // lines for a job in any state on purpose, so that the lines explaining a
+  // failure or a cancel still land; a cancelled run's executor is never
+  // revoked and keeps reporting. Passing `disabled` to `LogsRefreshControls`
+  // would grey out Refresh as well as the switch, so the reader watching a
+  // cancelled job would have to reload the page to see why it stopped.
+  //
+  // Clearing the state is what actually stops the interval: `disabled` greys
+  // the switch but does not clear the caller's state, so a run that finished
+  // while auto-refresh was on would keep re-requesting for as long as the tab
+  // stayed open.
   useEffect(() => {
     if (isTerminal) {
       setAutoRefresh(false);
@@ -220,8 +245,7 @@ const AgentKvJobLogs = () => {
             <LogsRefreshControls
               autoRefresh={autoRefresh}
               setAutoRefresh={setAutoRefresh}
-              onRefresh={refresh}
-              disabled={!!isTerminal}
+              onRefresh={() => refresh()}
             />
           </Flex>
         </Flex>
@@ -244,19 +268,18 @@ const AgentKvJobLogs = () => {
           showTotal: (total, range) =>
             `${range[0]}-${range[1]} of ${total} lines`,
         }}
-        onChange={(next) => setPagination((prev) => ({ ...prev, ...next }))}
-        locale={{
-          emptyText: level
-            ? `No ${level} or worse lines for this job`
-            : // Three different nothings, and the distinction matters to
-              // whoever is reading. Only the `kv` extractor writes a log, so a
-              // `table` job's log is legitimately empty rather than missing --
-              // a reader told "no log lines" would go hunting for a fault that
-              // is not there.
-              job?.extractor === "table"
-              ? "The table extractor does not write an execution log"
-              : "No log lines for this job",
+        onChange={(next) => {
+          setPagination((prev) => ({ ...prev, ...next }));
+          // Fetch the page the reader picked. Recording it in state is not
+          // enough: no effect watches `pagination.current` (see the comment on
+          // the fetch effect), so without this the table kept showing the
+          // previous page's lines under the new page number -- and on a
+          // finished job Refresh could not be used to force it.
+          if (next?.current && next.current !== pagination.current) {
+            void fetchLines(next.current);
+          }
         }}
+        locale={{ emptyText: emptyLogText(level, job?.extractor) }}
       />
     </div>
   );

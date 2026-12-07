@@ -14,8 +14,9 @@
   margin: 8px 0 0;
   white-space: pre-wrap;
   /* A job's `error` is a worker-written string with no length bound, so it
-     wraps rather than stretching the card past the viewport. */
-  word-break: break-word;
+     wraps rather than stretching the card past the viewport.
+     `overflow-wrap`, not `word-break: break-word` -- that value is deprecated. */
+  overflow-wrap: break-word;
 }
 
 .agent-kv-log-level-select {

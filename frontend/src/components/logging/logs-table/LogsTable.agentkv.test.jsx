@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 /**
@@ -136,7 +136,7 @@ describe("LogsTable on the Agentic Extraction tab", () => {
         },
       ],
     });
-    screen.getByText("job-4").click();
+    fireEvent.click(screen.getByText("job-4"));
     expect(navigate).toHaveBeenCalledWith("AGENT_KV/job-4");
   });
 });

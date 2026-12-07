@@ -28,7 +28,7 @@ import { ToolNavBar } from "../../navigations/tool-nav-bar/ToolNavBar";
 
 // Agent-KV's own terminal statuses: FAILED/CANCELLED, not the execution
 // vocabulary's ERROR/STOPPED. `AgentKVJob.TERMINAL` is the backend's list.
-const TERMINAL_JOB_STATES = ["COMPLETED", "FAILED", "CANCELLED"];
+const TERMINAL_JOB_STATES = new Set(["COMPLETED", "FAILED", "CANCELLED"]);
 
 function ExecutionLogs() {
   const { RangePicker } = DatePicker;
@@ -153,7 +153,7 @@ function ExecutionLogs() {
         executionId: item?.id,
         status: item?.status,
         stage: item?.stage,
-        isTerminal: TERMINAL_JOB_STATES.includes(item?.status),
+        isTerminal: TERMINAL_JOB_STATES.has(item?.status),
         extractor: item?.extractor,
         pagesTotal: item?.pages_total,
         apiKeyName: item?.api_key_name,
@@ -222,6 +222,12 @@ function ExecutionLogs() {
     }
   };
 
+  // `type` comes from the `logs/:type/:id` route. An Agent-KV job is ONE
+  // document with a line-by-line log, where an execution is a set of files each
+  // with its own; DetailedLogs renders the latter.
+  const drillDown =
+    type === AGENT_KV_TAB ? <AgentKvJobLogs /> : <DetailedLogs />;
+
   const logTabs = (
     <Tabs
       activeKey={activeTab}
@@ -282,14 +288,7 @@ function ExecutionLogs() {
       />
       <div className="file-log-layout">
         {id ? (
-          // `type` comes from the `logs/:type/:id` route. An Agent-KV job is
-          // ONE document with a line-by-line log, where an execution is a set
-          // of files each with its own; DetailedLogs renders the latter.
-          type === AGENT_KV_TAB ? (
-            <AgentKvJobLogs />
-          ) : (
-            <DetailedLogs />
-          )
+          drillDown
         ) : (
           <>
             <div className="logs-header">

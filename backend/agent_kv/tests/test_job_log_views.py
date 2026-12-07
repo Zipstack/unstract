@@ -21,9 +21,10 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "backend.settings.test")
 if not apps.ready:
     django.setup()
 
-from datetime import UTC, datetime  # noqa: E402
+from datetime import UTC, datetime, timedelta  # noqa: E402
 
-from rest_framework.exceptions import PermissionDenied  # noqa: E402
+from django.utils import timezone  # noqa: E402
+from rest_framework.exceptions import NotFound, PermissionDenied  # noqa: E402
 
 from agent_kv import access, job_views  # noqa: E402
 from agent_kv.job_filters import AgentKVJobLogFilter  # noqa: E402
@@ -48,20 +49,28 @@ def jobs():
 
 
 def _exists(model, value):
+    """Make the gate's lookup find a job, or not.
+
+    The gate reads `.first()`; `.exists()` is consulted only for the log line
+    that distinguishes "unknown" from "not yours", so both are set.
+    """
+    model.objects.filter.return_value.first.return_value = (
+        mock.Mock(name="job") if value else None
+    )
     model.objects.filter.return_value.exists.return_value = value
 
 
 class TestAccessGate:
-    """``assert_job_accessible`` -- the only thing authorizing a job id."""
+    """``get_accessible_job`` -- the only thing authorizing a job id."""
 
     def test_a_job_in_this_org_is_allowed(self, org, jobs):
         _exists(jobs, True)
-        access.assert_job_accessible(JOB_ID)  # does not raise
+        assert access.get_accessible_job(JOB_ID) is not None
 
     def test_a_job_in_another_org_is_refused(self, org, jobs):
         _exists(jobs, False)
         with pytest.raises(PermissionDenied):
-            access.assert_job_accessible(JOB_ID)
+            access.get_accessible_job(JOB_ID)
 
     def test_an_unknown_id_is_refused_the_same_way(self, org, jobs):
         """Not a 404, so the response cannot be used to probe for job ids.
@@ -71,7 +80,7 @@ class TestAccessGate:
         """
         _exists(jobs, False)
         with pytest.raises(PermissionDenied):
-            access.assert_job_accessible(JOB_ID)
+            access.get_accessible_job(JOB_ID)
 
     def test_no_org_context_is_refused_without_consulting_the_org_filter(self, org, jobs):
         """Fail closed, and never fall through to an unscoped `exists()`.
@@ -83,11 +92,11 @@ class TestAccessGate:
         org.get_organization.return_value = None
         _exists(jobs, True)
         with pytest.raises(PermissionDenied):
-            access.assert_job_accessible(JOB_ID)
+            access.get_accessible_job(JOB_ID)
 
     def test_the_gate_scopes_its_check_by_organization(self, org, jobs):
         _exists(jobs, True)
-        access.assert_job_accessible(JOB_ID)
+        access.get_accessible_job(JOB_ID)
         assert jobs.objects.filter.call_args.kwargs == {
             "pk": JOB_ID,
             "organization": org.get_organization.return_value,
@@ -104,7 +113,7 @@ class TestLogQuerysetIsGated:
         view = job_views.AgentKVJobLogViewSet()
         view.kwargs = {"pk": JOB_ID}
         with mock.patch.object(
-            job_views, "assert_job_accessible", side_effect=PermissionDenied
+            job_views, "get_accessible_job", side_effect=PermissionDenied
         ) as gate:
             with mock.patch.object(job_views, "AgentKVJobLog") as rows:
                 with pytest.raises(PermissionDenied):
@@ -112,12 +121,33 @@ class TestLogQuerysetIsGated:
         gate.assert_called_once_with(JOB_ID)
         rows.objects.filter.assert_not_called()
 
+    def test_retention_is_checked_before_any_row_is_selected(self):
+        """An expired job's lines are refused while its rows still exist.
+
+        Cleanup deletes a job's log with its files, but it runs separately and
+        in capped batches -- so "the rows will be gone" is not the same as
+        "the rows are gone", and ownership alone would serve a log the public
+        endpoint refuses for the same job.
+        """
+        view = job_views.AgentKVJobLogViewSet()
+        view.kwargs = {"pk": JOB_ID}
+        with mock.patch.object(job_views, "get_accessible_job"):
+            with mock.patch.object(
+                job_views, "assert_logs_retained", side_effect=NotFound
+            ) as retained:
+                with mock.patch.object(job_views, "AgentKVJobLog") as rows:
+                    with pytest.raises(NotFound):
+                        view.get_queryset()
+        retained.assert_called_once()
+        rows.objects.filter.assert_not_called()
+
     def test_an_allowed_job_selects_only_that_job_s_lines(self):
         view = job_views.AgentKVJobLogViewSet()
         view.kwargs = {"pk": JOB_ID}
-        with mock.patch.object(job_views, "assert_job_accessible"):
-            with mock.patch.object(job_views, "AgentKVJobLog") as rows:
-                view.get_queryset()
+        with mock.patch.object(job_views, "get_accessible_job"):
+            with mock.patch.object(job_views, "assert_logs_retained"):
+                with mock.patch.object(job_views, "AgentKVJobLog") as rows:
+                    view.get_queryset()
         assert rows.objects.filter.call_args.kwargs == {"job_id": JOB_ID}
 
 
@@ -218,3 +248,36 @@ class TestExecutionTime:
         """
         end = datetime(2026, 12, 7, 10, 2, 30, tzinfo=UTC)
         assert self._seconds(None, end) is None
+
+
+class TestRetention:
+    """``assert_logs_retained`` -- the same test the public endpoint applies.
+
+    The public ``JobLogsView`` refuses a purged or expired job before reading
+    its log. Repeating it here is not belt-and-braces: cleanup runs separately
+    and in capped batches, so there is a window where an expired job still has
+    lines, and a retention rule that holds on one surface and not the other is
+    not a retention rule.
+    """
+
+    def _job(self, *, purged=False, expires_at=None):
+        return mock.Mock(files_purged=purged, expires_at=expires_at)
+
+    def test_a_live_job_is_served(self):
+        future = timezone.now() + timedelta(hours=1)
+        access.assert_logs_retained(self._job(expires_at=future))
+
+    def test_a_job_with_no_expiry_is_served(self):
+        """`expires_at` is nullable, and NULL means "no TTL set", not "expired"."""
+        access.assert_logs_retained(self._job(expires_at=None))
+
+    def test_an_expired_job_is_refused(self):
+        past = timezone.now() - timedelta(seconds=1)
+        with pytest.raises(NotFound):
+            access.assert_logs_retained(self._job(expires_at=past))
+
+    def test_a_purged_job_is_refused_even_before_its_ttl(self):
+        """`DELETE` purges immediately, and keeps a future `expires_at`."""
+        future = timezone.now() + timedelta(hours=1)
+        with pytest.raises(NotFound):
+            access.assert_logs_retained(self._job(purged=True, expires_at=future))

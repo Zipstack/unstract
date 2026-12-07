@@ -12,7 +12,8 @@ logs", which is a different and wrong answer.
 
 import logging
 
-from rest_framework.exceptions import PermissionDenied
+from django.utils import timezone
+from rest_framework.exceptions import NotFound, PermissionDenied
 from utils.user_context import UserContext
 
 from agent_kv.models import AgentKVJob
@@ -20,18 +21,17 @@ from agent_kv.models import AgentKVJob
 logger = logging.getLogger(__name__)
 
 
-def assert_job_accessible(job_id) -> None:
-    """Raise ``PermissionDenied`` unless the current org owns ``job_id``.
+def get_accessible_job(job_id) -> AgentKVJob:
+    """The job, or ``PermissionDenied`` if the current org does not own it.
 
     Unknown ids are denied like inaccessible ones so the response is not an
     existence oracle; the log line keeps the distinction.
     """
     organization = UserContext.get_organization()
-    if (
-        organization is not None
-        and AgentKVJob.objects.filter(pk=job_id, organization=organization).exists()
-    ):
-        return
+    if organization is not None:
+        job = AgentKVJob.objects.filter(pk=job_id, organization=organization).first()
+        if job is not None:
+            return job
 
     logger.warning(
         "Agent-KV job access denied: job=%s org=%s exists=%s",
@@ -40,3 +40,18 @@ def assert_job_accessible(job_id) -> None:
         AgentKVJob.objects.filter(pk=job_id).exists(),
     )
     raise PermissionDenied("You do not have access to this job.")
+
+
+def assert_logs_retained(job: AgentKVJob) -> None:
+    """Raise ``NotFound`` once the job's log has passed out of retention.
+
+    The same test the public ``JobLogsView`` applies, and it has to be repeated
+    rather than left to the rows going away: the log is deleted with the job's
+    files, but that cleanup runs separately and in capped batches, so there is a
+    window in which an expired job still HAS lines. Ownership alone would serve
+    them, which means this route would hand back a log the public endpoint
+    already refuses for the same job -- retention that holds on one surface and
+    not the other is not retention.
+    """
+    if job.files_purged or (job.expires_at and job.expires_at < timezone.now()):
+        raise NotFound("This job's log is no longer available.")

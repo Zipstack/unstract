@@ -28,7 +28,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.versioning import URLPathVersioning
 from utils.pagination import CustomPagination
 
-from agent_kv.access import assert_job_accessible
+from agent_kv.access import assert_logs_retained, get_accessible_job
 from agent_kv.job_filters import AgentKVJobFilter, AgentKVJobLogFilter
 from agent_kv.job_serializers import AgentKVJobListSerializer, AgentKVJobLogSerializer
 from agent_kv.models import AgentKVJob, AgentKVJobLog
@@ -91,7 +91,12 @@ class AgentKVJobLogViewSet(viewsets.ReadOnlyModelViewSet):
         # The job id in the URL is all that addresses these lines, so it is what
         # gets authorized -- without this another org's id would answer 200 with
         # an empty page, which reads as "this job produced no logs".
-        assert_job_accessible(job_id)
+        job = get_accessible_job(job_id)
+        # Ownership is not the whole test. Cleanup deletes a job's log with its
+        # files, but it runs separately and in capped batches, so an expired job
+        # can still HAVE lines; serving them would make this route hand back a
+        # log the public endpoint refuses for the same job.
+        assert_logs_retained(job)
 
         # ``AgentKVJobLog`` has no ``organization`` of its own;
         # ``OrganizationFilterBackend`` discovers ``job__organization`` by BFS
