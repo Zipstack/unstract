@@ -217,4 +217,14 @@ export type DataTableProps<TRow> = Readonly<{
    */
   scroll?: "page" | "container";
   className?: string;
+  /**
+   * Names the table's test ids after the screen ("api-deployment-list"):
+   * the table gets `<prefix>`, each row `<prefix>-row-<id>`, and its
+   * controls `<prefix>-select-<id>`, `<prefix>-expand-<id>`,
+   * `<prefix>-actions-<id>` (menu `…-menu`, items `…-item-<action id>`) and
+   * `<prefix>-context-menu-<id>`; the header checkbox is
+   * `<prefix>-select-all` and the pagination `<prefix>-pagination`.
+   * Without it the table emits no test ids.
+   */
+  testIdPrefix?: string;
 }>;
