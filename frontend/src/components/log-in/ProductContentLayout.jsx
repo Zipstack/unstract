@@ -5,7 +5,7 @@ import loginRightBanner from "../../assets/login-right-panel.svg";
 const defaultUnstractContent = {
   title: "UNLOCK VALUE FROM UNSTRUCTURED DATA.",
   description:
-    "Unstract is a no-code LLM platform that lets you automate even the most complex workflows involving unstructured data, saving you time, money, and automation headaches.",
+    "Unstract Document Studio is a no-code LLM platform that lets you automate even the most complex workflows involving unstructured data, saving you time, money, and automation headaches.",
 };
 
 function ProductContentLayout({ title, description, image }) {

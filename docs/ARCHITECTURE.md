@@ -1,6 +1,6 @@
-# Unstract Platform Architecture
+# Unstract Document Studio Architecture
 
-Unstract is a no-code platform that transforms unstructured documents into structured data using Large Language Models (LLMs). The platform allows business users to create document processing workflows without writing code, while providing the scalability and security needed for enterprise deployments.
+Unstract Document Studio is a no-code platform that transforms unstructured documents into structured data using Large Language Models (LLMs). The platform allows business users to create document processing workflows without writing code, while providing the scalability and security needed for enterprise deployments.
 
 ## Architectural Principles
 
@@ -36,7 +36,7 @@ graph LR
 
 ### 2. Security Through Best Practices: Zero Trust
 
-Document processing often involves sensitive data, requiring a security model that assumes both external threats and internal component failures. Unstract implements defense in depth through multiple security best practices:
+Document processing often involves sensitive data, requiring a security model that assumes both external threats and internal component failures. Document Studio implements defense in depth through multiple security best practices:
 
 ```mermaid
 graph TB
@@ -84,7 +84,7 @@ The platform is designed to scale from a single-user development environment to 
 
 ## System Architecture: From 30,000 Feet
 
-Unstract's architecture can be understood as four distinct layers, each serving a specific purpose in the document processing pipeline:
+Document Studio's architecture can be understood as four distinct layers, each serving a specific purpose in the document processing pipeline:
 
 ```mermaid
 graph TB
@@ -137,7 +137,7 @@ graph TB
 
 ### Understanding the Four Layers
 
-**The External Integrations Layer** represents the rich ecosystem of AI and data services that Unstract integrates with. Rather than building its own LLMs or vector databases, Unstract acts as an intelligent orchestrator, allowing users to leverage best-in-class services while abstracting away the complexity of direct integration.
+**The External Integrations Layer** represents the rich ecosystem of AI and data services that Document Studio integrates with. Rather than building its own LLMs or vector databases, Document Studio acts as an intelligent orchestrator, allowing users to leverage best-in-class services while abstracting away the complexity of direct integration.
 
 **The Application Layer** houses the core platform services. This is where business logic lives, where user interfaces run, and where the coordination of document processing workflows occurs. Each service in this layer has a specific responsibility and communicates with others through well-defined APIs.
 
@@ -147,7 +147,7 @@ graph TB
 
 ## Service Architecture: Each Component's Role
 
-Unstract's microservices architecture divides responsibilities clearly, with each service handling a specific aspect of the document processing pipeline:
+Document Studio's microservices architecture divides responsibilities clearly, with each service handling a specific aspect of the document processing pipeline:
 
 ```mermaid
 graph TB
@@ -234,7 +234,7 @@ Handles document format conversion to raw text by integrating with text extracto
 
 ## Data Architecture: Where Information Lives and Flows
 
-Unstract's data architecture employs different storage systems optimized for specific use cases:
+Document Studio's data architecture employs different storage systems optimized for specific use cases:
 
 ```mermaid
 graph TB
@@ -427,7 +427,7 @@ This cleanup is guaranteed even if the Runner Service crashes—Kubernetes or Do
 
 ## Integration Architecture: Connecting to the AI Ecosystem
 
-Unstract provides unified abstraction layers for integrating with AI and data services.
+Document Studio provides unified abstraction layers for integrating with AI and data services.
 
 ### LLM Provider Integration
 

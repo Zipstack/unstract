@@ -65,4 +65,51 @@ describe("useLogout", () => {
     expect(window.localStorage.getItem("unstract.v1.theme")).toBe("dark");
     expect(atLeave).toEqual([1, 0]);
   });
+
+  // Sign out everywhere has already ended the session on the server.
+  it("leaves for a sign-out URL the caller passes, but only an http(s) one", () => {
+    for (const [given, expected] of [
+      ["https://id.example/v2/logout", "https://id.example/v2/logout"],
+      ["javascript:alert(1)", /\/api\/v1\/logout$/],
+      [{ type: "click" }, /\/api\/v1\/logout$/],
+    ]) {
+      const location = {
+        href: "https://app.example/org/dashboard",
+        origin: "https://app.example",
+      };
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: location,
+      });
+      const { result } = renderHook(() => useLogout());
+      result.current(given);
+      if (typeof expected === "string") {
+        expect(location.href).toBe(expected);
+      } else {
+        expect(location.href).toMatch(expected);
+      }
+    }
+  });
+
+  // With the session already ended, the GET logout could no longer end the
+  // identity provider's session, so sign out everywhere names its own fallback.
+  it("leaves for the caller's fallback when its sign-out URL is unusable", () => {
+    for (const [given, expected] of [
+      ["https://id.example/v2/logout", "https://id.example/v2/logout"],
+      [null, "/landing"],
+      ["javascript:alert(1)", "/landing"],
+    ]) {
+      const location = {
+        href: "https://app.example/org/dashboard",
+        origin: "https://app.example",
+      };
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: location,
+      });
+      const { result } = renderHook(() => useLogout());
+      result.current(given, "/landing");
+      expect(location.href).toBe(expected);
+    }
+  });
 });
