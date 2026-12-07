@@ -1,10 +1,16 @@
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, ClassVar
 
+from unstract.core.network.destination import DestinationKind
 from unstract.sdk1.adapters.base1 import BaseAdapter, OllamaLLMParameters
 from unstract.sdk1.adapters.enums import AdapterTypes
 
 
 class OllamaLLMAdapter(OllamaLLMParameters, BaseAdapter):
+    DESTINATIONS: ClassVar[Mapping[str, DestinationKind]] = {
+        "base_url": DestinationKind.URL,
+    }
+
     @staticmethod
     def get_id() -> str:
         return "ollama|4b8bd31a-ce42-48d4-9d69-f29c12e0f276"

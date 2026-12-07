@@ -4,14 +4,16 @@ import logging
 import os
 import re
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from importlib import import_module
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 from urllib.parse import urlparse
 
 if TYPE_CHECKING:
     from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from unstract.core.network.destination import Declaration, Mode, current_mode
 from unstract.sdk1.adapters.constants import AdapterDocs, Common
 from unstract.sdk1.adapters.enums import AdapterTypes
 
@@ -234,6 +236,14 @@ def register_adapters(adapters: dict[str, dict[str, "Any"]], adapter_type: str) 
 
 class BaseAdapter(ABC):
     """Adapter base class for compatibility with all SDK v1 providers."""
+
+    # Settings that name a host this adapter connects to, and in what form.
+    # ``LLM`` and ``Embedding`` check them before any call. The
+    # concrete adapters also subclass a pydantic model, so they annotate their
+    # own values as ClassVar too, or pydantic would read them as fields.
+    DESTINATIONS: ClassVar[Mapping[str, Declaration]] = {}
+    # Schema fields that look like destinations but are not dialled, with why.
+    NON_DESTINATION_FIELDS: ClassVar[Mapping[str, str]] = {}
 
     @staticmethod
     @abstractmethod
@@ -1708,6 +1718,54 @@ class AzureAIFoundryLLMParameters(BaseChatCompletionParameters):
 # Embedding Parameter Classes
 
 
+def _force_provider_prefix(model: object, prefix: str) -> object:
+    """``model`` routed through ``prefix`` when the destination guard enforces.
+
+    Without a prefix LiteLLM picks the provider from the model name, so
+    ``ollama/x`` on an OpenAI adapter would go to localhost:11434. Forcing the
+    adapter's own provider closes that, but it also changes where a model
+    named after another provider (``cohere/...``) goes, so it applies only in
+    ``enforce``. ``report`` logs the models it would reroute; ``off`` leaves
+    the name as it was. Idempotent for an already-prefixed name.
+    """
+    # A missing model is left for the pydantic model to reject.
+    if not isinstance(model, str) or not model or model.startswith(prefix):
+        return model
+    mode = current_mode()
+    if mode is Mode.ENFORCE:
+        return f"{prefix}{model}"
+    if mode is Mode.REPORT and _names_another_provider(model):
+        logger.warning(
+            "Destination guard would route embedding model %r through %s "
+            "(report-only)",
+            model,
+            prefix,
+        )
+    return model
+
+
+def _names_another_provider(model: str) -> bool:
+    import litellm
+
+    return model.split("/", 1)[0] in litellm.provider_list
+
+
+def _keep_usage_model_name(
+    validated: dict[str, "Any"], original_model: object
+) -> dict[str, "Any"]:
+    """Record usage and cost under the model name the user configured.
+
+    The OpenAI, Vertex and Bedrock embedding validators force their LiteLLM
+    provider prefix in enforce mode. ``Embedding`` records usage and looks up
+    pricing under ``cost_model`` when set, else ``model``, so without this the
+    same model would be reported under a new, prefixed name after the change.
+    ``cost_model`` is popped before the call, so LiteLLM never sees it.
+    """
+    if isinstance(original_model, str) and original_model:
+        validated["cost_model"] = original_model
+    return validated
+
+
 class OpenAIEmbeddingParameters(BaseEmbeddingParameters):
     """See https://docs.litellm.ai/docs/providers/openai."""
 
@@ -1720,16 +1778,19 @@ class OpenAIEmbeddingParameters(BaseEmbeddingParameters):
 
     @staticmethod
     def validate(adapter_metadata: dict[str, "Any"]) -> dict[str, "Any"]:
+        original_model = adapter_metadata.get("model")
         adapter_metadata["model"] = OpenAIEmbeddingParameters.validate_model(
             adapter_metadata
         )
 
-        return OpenAIEmbeddingParameters(**adapter_metadata).model_dump()
+        validated = OpenAIEmbeddingParameters(**adapter_metadata).model_dump()
+        return _keep_usage_model_name(validated, original_model)
 
     @staticmethod
     def validate_model(adapter_metadata: dict[str, "Any"]) -> str:
-        model = adapter_metadata.get("model", "")
-        return model
+        return _force_provider_prefix(
+            adapter_metadata.get("model"), _OPENAI_PROVIDER_PREFIX
+        )
 
 
 # custom_openai has no embedding support, so these route through LiteLLM's
@@ -1877,12 +1938,13 @@ class VertexAIEmbeddingParameters(BaseEmbeddingParameters):
         # Map user-facing fields to litellm's vertex_* parameter names
         VertexAILLMParameters._map_vertex_fields(metadata_copy)
 
-        return VertexAIEmbeddingParameters(**metadata_copy).model_dump()
+        validated = VertexAIEmbeddingParameters(**metadata_copy).model_dump()
+        return _keep_usage_model_name(validated, adapter_metadata.get("model"))
 
     @staticmethod
     def validate_model(adapter_metadata: dict[str, "Any"]) -> str:
-        model = adapter_metadata.get("model", "")
-        return model
+        # The Vertex LLM adapter forces its provider the same way.
+        return _force_provider_prefix(adapter_metadata.get("model"), "vertex_ai/")
 
 
 class AWSBedrockEmbeddingParameters(BaseEmbeddingParameters):
@@ -1901,6 +1963,7 @@ class AWSBedrockEmbeddingParameters(BaseEmbeddingParameters):
 
     @staticmethod
     def validate(adapter_metadata: dict[str, "Any"]) -> dict[str, "Any"]:
+        original_model = adapter_metadata.get("model")
         adapter_metadata["model"] = AWSBedrockEmbeddingParameters.validate_model(
             adapter_metadata
         )
@@ -1918,12 +1981,13 @@ class AWSBedrockEmbeddingParameters(BaseEmbeddingParameters):
 
         # Apply Bedrock auth semantics: IAM Role drops keys, Access Keys
         # requires non-blank values, legacy (no auth_type) is lenient.
-        return _resolve_bedrock_aws_credentials(adapter_metadata, validated)
+        resolved = _resolve_bedrock_aws_credentials(adapter_metadata, validated)
+        return _keep_usage_model_name(resolved, original_model)
 
     @staticmethod
     def validate_model(adapter_metadata: dict[str, "Any"]) -> str:
-        model = adapter_metadata.get("model", "")
-        return model
+        # The Bedrock LLM adapter forces its provider the same way.
+        return _force_provider_prefix(adapter_metadata.get("model"), _BEDROCK_PREFIX)
 
 
 class OllamaEmbeddingParameters(BaseEmbeddingParameters):

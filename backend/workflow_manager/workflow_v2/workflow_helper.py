@@ -3,6 +3,7 @@ import logging
 import os
 import time
 import traceback
+from dataclasses import dataclass
 from typing import Any
 
 from account_v2.constants import Common
@@ -21,7 +22,7 @@ from rest_framework import serializers
 from tool_instance_v2.constants import ToolInstanceKey
 from tool_instance_v2.models import ToolInstance
 from tool_instance_v2.tool_instance_helper import ToolInstanceHelper
-from utils.cache_service import CacheService
+from utils.cache_service import CACHE_UNAVAILABLE_ERRORS, CacheService
 from utils.constants import Account, CeleryQueue, FileProcessingQueue
 from utils.local_context import StateStore
 from utils.user_context import UserContext
@@ -80,6 +81,13 @@ EXECUTION_EXCLUDED_PARAMS = {
     # Named through the constant so the shim's removal checklist finds this site.
     LEGACY_TRANSPORT_KEY,
 }
+
+
+@dataclass
+class SyncWaitCache:
+    """Whether one sync wait still reads the execution cache (UN-4706)."""
+
+    use_cache: bool = True
 
 
 class WorkflowHelper:
@@ -466,11 +474,32 @@ class WorkflowHelper:
 
     @classmethod
     def _get_execution_status(
-        cls, workflow_id: str, execution_id: str
+        cls,
+        workflow_id: str,
+        execution_id: str,
+        wait: SyncWaitCache | None = None,
     ) -> ExecutionStatus:
-        execution_cache = ExecutionCacheUtils.get_execution(
-            workflow_id=workflow_id, execution_id=execution_id
-        )
+        # The cache only spares the DB a read per poll, so a Redis outage reads
+        # the row instead of failing a sync wait the workflow may still finish
+        # (UN-4706). Against an unresponsive node each failed read costs a
+        # socket timeout the wait's 2s-per-poll budget does not count, so once
+        # one fails, the rest of that wait (``wait``) reads only the row.
+        execution_cache = None
+        if wait is None or wait.use_cache:
+            try:
+                execution_cache = ExecutionCacheUtils.get_execution(
+                    workflow_id=workflow_id, execution_id=execution_id
+                )
+            except CACHE_UNAVAILABLE_ERRORS:
+                if wait is not None:
+                    wait.use_cache = False
+                logger.warning(
+                    "Execution cache unavailable; reading the status of "
+                    "execution %s from the DB%s",
+                    execution_id,
+                    " for the rest of this wait" if wait is not None else "",
+                    exc_info=True,
+                )
         if not execution_cache:
             # Read-only on a miss. Writing a rebuilt entry back could replace a
             # status a worker wrote (or an acknowledgement deleted) after this
@@ -737,6 +766,7 @@ class WorkflowHelper:
             execution_status = workflow_execution.status
             if timeout > -1:
                 first_poll = True
+                wait_cache = SyncWaitCache()
                 while not ExecutionStatus.is_completed(execution_status) and timeout > 0:
                     # Before every sleep, not just the first: a cache miss in
                     # _get_execution_status reads the row and reopens one.
@@ -746,7 +776,9 @@ class WorkflowHelper:
                     timeout -= 2
 
                     execution_status = cls._get_execution_status(
-                        workflow_id=workflow_id, execution_id=execution_id
+                        workflow_id=workflow_id,
+                        execution_id=execution_id,
+                        wait=wait_cache,
                     )
             if ExecutionStatus.is_completed(execution_status):
                 # Fetch the object agian to get the latest status.
@@ -1046,6 +1078,7 @@ class WorkflowHelper:
         execution_id = result.execution_id
         if timeout > 0:
             first_poll = True
+            wait_cache = SyncWaitCache()
             while not ExecutionStatus.is_completed(execution_status) and timeout > 0:
                 cls._release_db_connection(quiet=not first_poll)
                 first_poll = False
@@ -1053,7 +1086,7 @@ class WorkflowHelper:
                 timeout -= 2
 
                 execution_status = cls._get_execution_status(
-                    workflow_id=workflow_id, execution_id=execution_id
+                    workflow_id=workflow_id, execution_id=execution_id, wait=wait_cache
                 )
         result.execution_status = execution_status
         return result

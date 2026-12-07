@@ -1282,8 +1282,8 @@ def test_hitl_rules_are_stamped_onto_the_job_row(
     # With the two equal, stamping `v.get("hitl_queue_name")` instead of
     # `hitl.queue_name` is indistinguishable -- and three separate mutants
     # of exactly that survived the whole suite.
-    requested_rules = {"percentage": 10}
-    resolved_rules = {"percentage": 90}
+    requested_rules = {"rule_json": {"id": "request"}}
+    resolved_rules = {"rule_json": {"id": "resolved"}}
     m_keys.get.return_value = kv_key()
     _mock_serializer(
         m_serializer_cls,
@@ -1339,10 +1339,10 @@ def test_resolved_rules_with_no_queue_anywhere_are_refused(
     m_keys, m_plugin, m_rate, m_serializer_cls, m_limiter, m_stage, m_save, m_dispatch
 ):
     """Rules the REQUEST carried, reaching no queue from any source."""
-    # `percentage`, not `conditions`: this payload is a `table` submit, and
+    # `rule_json`, not `conditions`: this payload is a `table` submit, and
     # conditions on a table-only job are refused by a DIFFERENT check two
     # lines down. This test is about the queue.
-    rules = {"percentage": 10}
+    rules = {"rule_json": {"id": "r"}}
     m_keys.get.return_value = kv_key()
     _mock_serializer(m_serializer_cls, hitl_rules=rules, timeout=0)
     m_limiter.check_and_acquire.return_value = True
@@ -1382,7 +1382,7 @@ def test_an_INHERITED_queue_satisfies_rules_the_request_sent_alone(
     configuration supplies one. Refusing it in the serializer would reject a
     working arrangement, which is why the check is here.
     """
-    rules = {"percentage": 10}
+    rules = {"rule_json": {"id": "r"}}
     m_keys.get.return_value = kv_key()
     _mock_serializer(m_serializer_cls, hitl_rules=rules, timeout=0)
     m_limiter.check_and_acquire.return_value = True

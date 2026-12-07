@@ -7,6 +7,7 @@ from django.conf import settings
 from django.db import connection, transaction
 from django.db.utils import IntegrityError
 from django.http import HttpRequest
+from django.http.response import HttpResponseRedirectBase
 from django.middleware import csrf
 from django.shortcuts import redirect
 from logs_helper.log_service import LogService
@@ -53,7 +54,7 @@ from account_v2.serializer import (
     OrganizationSerializer,
     SetOrganizationsResponseSerializer,
 )
-from account_v2.session_tracking import sign_out
+from account_v2.session_tracking import SessionTracker, sign_out
 from account_v2.user import UserService
 from account_v2.user_profile import with_profile_overrides
 
@@ -124,8 +125,7 @@ class AuthenticationController:
         try:
             organizations = self.auth_service.user_organizations(request)
         except Exception as ex:
-            #
-            self.user_logout(request)
+            signed_out = self.user_logout(request)
 
             response = Response(
                 status=status.HTTP_412_PRECONDITION_FAILED,
@@ -138,6 +138,13 @@ class AuthenticationController:
                 AuthorizationErrorCode.INS,
             }:  # type: ignore
                 response.data = {"domain": ex.data.get("domain"), "code": ex.code}
+                if isinstance(signed_out, HttpResponseRedirectBase):
+                    # The frontend's XHR gets this 412, not the redirect, so the
+                    # sign-out stops short of where it would send the browser.
+                    # Behind Unstract ID that is Unstract ID's logout, on this
+                    # origin, and its session outlives the refusal unless the
+                    # frontend requests it; the next sign-in would reuse it.
+                    response.data["logout_url"] = signed_out.url
                 return response
             # Return in case even if missed unknown exception in
             # self.auth_service.user_organizations(request)
@@ -330,16 +337,61 @@ class AuthenticationController:
         return self.auth_service.make_user_organization_display_name(user_name)
 
     def user_logout(self, request: Request) -> Response:
-        session_id: str = UserSessionUtils.get_session_id(request=request)
-        LogService.remove_logs_on_logout(session_key=session_id)
-        response = self.auth_service.user_logout(request=request)
-        organization_id = UserSessionUtils.get_organization_id(request)
-        user_id = UserSessionUtils.get_user_id(request)
-        if organization_id:
+        try:
+            session_id: str = UserSessionUtils.get_session_id(request=request)
+            LogService.remove_logs_on_logout(session_key=session_id)
+            response = self.auth_service.user_logout(request=request)
+            organization_id = UserSessionUtils.get_organization_id(request)
+            user_id = UserSessionUtils.get_user_id(request)
+            if organization_id:
+                self._forget_membership_cache(user_id, organization_id)
+        finally:
+            # The only flush of this session: it must happen even when a step
+            # above fails, or the session cookie keeps authenticating.
+            sign_out(request)
+        return response
+
+    @staticmethod
+    def _forget_membership_cache(user_id: str | None, organization_id: str) -> None:
+        try:
             OrganizationMemberService.remove_user_membership_in_organization_cache(
                 user_id=user_id, organization_id=organization_id
             )
-        sign_out(request)
+        except Exception:
+            # The session is over either way; an unreachable cache must not
+            # turn that into an error the browser would read as a failure.
+            logger.warning(
+                "Failed to clear the membership cache of user %s",
+                user_id,
+                exc_info=True,
+            )
+
+    def sign_out_everywhere(self, request: Request) -> Response | None:
+        """End every session of the caller, then return the provider's logout.
+
+        The logout response is built first, while the session still holds what
+        a plugin reads to build it (the Unstract ID plugin reads its SSO session
+        id), and `revoke_all` flushes the current session last. Plugins' logout
+        does not flush the session; `user_logout` does that after them.
+
+        Building the logout must not stop the revocation: if it fails, every
+        session still ends and None is returned, with no provider logout.
+        """
+        organization_id = UserSessionUtils.get_organization_id(request)
+        user_id = UserSessionUtils.get_user_id(request)
+        try:
+            response = self.auth_service.user_logout(request=request)
+        except Exception:
+            logger.exception(
+                "Failed to build the provider logout of user %s; "
+                "signing out everywhere without it",
+                user_id,
+            )
+            response = None
+        # Ends the current session too, and clears each session's logs.
+        SessionTracker.revoke_all(request)
+        if organization_id:
+            self._forget_membership_cache(user_id, organization_id)
         return response
 
     def get_organization_members_by_org_id(

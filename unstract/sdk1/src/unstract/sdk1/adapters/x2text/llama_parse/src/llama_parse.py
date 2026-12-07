@@ -1,10 +1,12 @@
 import logging
 import os
 import pathlib
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, ClassVar
 
 from httpx import ConnectError
 from llama_parse import LlamaParse
+from unstract.core.network.destination import DestinationKind
 from unstract.sdk1.adapters.exceptions import AdapterError
 from unstract.sdk1.adapters.x2text.dto import TextExtractionResult
 from unstract.sdk1.adapters.x2text.llama_parse.src.constants import LlamaParseConfig
@@ -15,6 +17,13 @@ logger = logging.getLogger(__name__)
 
 
 class LlamaParseAdapter(X2TextAdapter):
+    DESTINATIONS: ClassVar[Mapping[str, DestinationKind]] = {
+        "base_url": DestinationKind.URL,
+        # The legacy name, which _call_parser() still reads when base_url is
+        # empty; it is no longer in the form but saved adapters may carry it.
+        "url": DestinationKind.URL,
+    }
+
     def __init__(self, settings: dict[str, Any]) -> None:
         """Initialize the LlamaParse text extraction adapter.
 
