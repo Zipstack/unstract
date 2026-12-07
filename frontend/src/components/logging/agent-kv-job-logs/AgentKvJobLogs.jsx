@@ -255,32 +255,34 @@ const AgentKvJobLogs = () => {
           </Typography.Paragraph>
         )}
       </Card>
-      <Table
-        columns={columns}
-        dataSource={lines}
-        loading={loading}
-        bordered
-        size="small"
-        pagination={{
-          ...pagination,
-          showSizeChanger: true,
-          pageSizeOptions: ["50", "100", "200"],
-          showTotal: (total, range) =>
-            `${range[0]}-${range[1]} of ${total} lines`,
-        }}
-        onChange={(next) => {
-          setPagination((prev) => ({ ...prev, ...next }));
-          // Fetch the page the reader picked. Recording it in state is not
-          // enough: no effect watches `pagination.current` (see the comment on
-          // the fetch effect), so without this the table kept showing the
-          // previous page's lines under the new page number -- and on a
-          // finished job Refresh could not be used to force it.
-          if (next?.current && next.current !== pagination.current) {
-            void fetchLines(next.current);
-          }
-        }}
-        locale={{ emptyText: emptyLogText(level, job?.extractor) }}
-      />
+      <div className="agent-kv-logs-table-container">
+        <Table
+          columns={columns}
+          dataSource={lines}
+          loading={loading}
+          bordered
+          size="small"
+          pagination={{
+            ...pagination,
+            showSizeChanger: true,
+            pageSizeOptions: ["50", "100", "200"],
+            showTotal: (total, range) =>
+              `${range[0]}-${range[1]} of ${total} lines`,
+          }}
+          onChange={(next) => {
+            setPagination((prev) => ({ ...prev, ...next }));
+            // Fetch the page the reader picked. Recording it in state is not
+            // enough: no effect watches `pagination.current` (see the comment
+            // on the fetch effect), so without this the table kept showing the
+            // previous page's lines under the new page number -- and on a
+            // finished job Refresh could not be used to force it.
+            if (next?.current && next.current !== pagination.current) {
+              void fetchLines(next.current);
+            }
+          }}
+          locale={{ emptyText: emptyLogText(level, job?.extractor) }}
+        />
+      </div>
     </div>
   );
 };

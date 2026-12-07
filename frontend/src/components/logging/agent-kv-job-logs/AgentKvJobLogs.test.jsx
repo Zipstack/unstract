@@ -194,6 +194,47 @@ describe("AgentKvJobLogs", () => {
     await waitFor(() => expect(logCalls().length).toBeGreaterThan(1));
   });
 
+  it("puts the table inside the scrolling container", async () => {
+    /**
+     * A STRUCTURAL guard, not proof that it scrolls -- jsdom does no layout,
+     * so nothing here can observe a scrollbar.
+     *
+     * It is still worth pinning. The parent `.file-log-layout` is
+     * `height: 100%; overflow: hidden`, so a table that is not inside a
+     * `flex: 1; min-height: 0` container grows past the clip: no scrollbar,
+     * and the pager -- a sibling of the scroll box inside `.ant-table-wrapper`
+     * -- is clipped away with it. That is the bug this replaced, and it looks
+     * like "pagination is missing" rather than like a layout fault.
+     */
+    reply({
+      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+      lines: [line(1, "a line")],
+    });
+    const { container } = render(<AgentKvJobLogs />);
+    await screen.findByText("a line");
+
+    const scroller = container.querySelector(".agent-kv-logs-table-container");
+    expect(scroller).not.toBeNull();
+    expect(scroller.querySelector(".ant-table-wrapper")).not.toBeNull();
+  });
+
+  it("shows the pager even when the log fits on one page", async () => {
+    /**
+     * antd's `hideOnSinglePage` defaults to false and the shared DataTable
+     * keeps that, so a short log still gets a footer. Asserted because the
+     * reported symptom was a missing pager, and "there is only one page" is
+     * the explanation that would make this look fine when it is not.
+     */
+    reply({
+      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+      lines: [line(1, "only line")],
+    });
+    const { container } = render(<AgentKvJobLogs />);
+    await screen.findByText("only line");
+
+    expect(container.querySelector(".ant-pagination")).not.toBeNull();
+  });
+
   it("surfaces the job's error on the header", async () => {
     reply({
       job: {

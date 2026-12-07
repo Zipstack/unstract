@@ -1,12 +1,54 @@
+/* The scroll chain, mirroring `.detailed-logs-container` on the API Executions
+ * tab. It is not decoration: the parent `.file-log-layout` is
+ * `height: 100%; overflow: hidden`, so a child that does not claim a bounded
+ * height grows past the clip and simply disappears -- no scrollbar, and the
+ * pager (a SIBLING of the scroll container inside `.ant-table-wrapper`) goes
+ * with it. That is exactly what happened here.
+ *
+ * `min-height: 0` on every link matters as much as `flex: 1`: a flex item's
+ * default `min-height: auto` refuses to shrink below its content, so one
+ * missing `min-height` anywhere in the chain pushes the overflow back out to
+ * the clipped ancestor and the scrollbar never appears. */
 .agent-kv-logs-layout {
   display: flex;
   flex-direction: column;
+  height: 100%;
+  overflow: hidden;
   gap: 12px;
   padding: 12px;
   min-width: 0;
 }
 
 .agent-kv-logs-header {
+  flex: 0 0 auto;
+}
+
+.agent-kv-logs-table-container {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.agent-kv-logs-table-container .ant-table-wrapper {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* The shared DataTable emits `ant-table-*` on purpose for rules like these.
+ * `.ant-table` and `.ant-table-container` are ONE element there, not nested as
+ * they are in real antd, so this is the single scrolling box. */
+.agent-kv-logs-table-container .ant-table {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* Keeps the pager on screen under the scrolling rows rather than letting it be
+ * pushed out of the clipped container. */
+.agent-kv-logs-table-container .ant-pagination {
   flex: 0 0 auto;
 }
 
