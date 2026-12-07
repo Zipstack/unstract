@@ -78,9 +78,10 @@ try {
 
 /*
  * `Logo` is injected rather than hardcoded: the top bar is a light surface in
- * light mode and a dark one under `.dark`, and each product ships two marks
- * (white ink / dark ink) instead of one recolourable SVG -- the brand accent
- * dots are baked in, so a blanket `fill` override would flatten them.
+ * light mode and a dark one under `.dark`, and the API Hub and LLMWhisperer
+ * marks ship in two inks (white / dark) instead of one recolourable SVG -- the
+ * brand accent dots are baked in, so a blanket `fill` override would flatten
+ * them.
  */
 const CustomLogo = ({ onClick, className, Logo }) => {
   // Use Ant Design Image and config.logoUrl
@@ -98,8 +99,8 @@ const CustomLogo = ({ onClick, className, Logo }) => {
           background: "transparent",
         }}
         onError={() => {
-          // If image fails to load, component will re-render and use UnstractLogo
-          // since we'll set config.logoUrl to null
+          // If the image fails to load, the component re-renders with the
+          // product logo, since config.logoUrl is set to null
           if (config.logoUrl) {
             // Only modify if it's not already null to avoid infinite re-renders
             config.logoUrl = null;

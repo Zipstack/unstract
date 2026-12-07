@@ -18,14 +18,17 @@ const DOCUMENT_STUDIO = "Unstract Document Studio";
 
 function useIsDocumentStudio() {
   const location = useLocation();
-  const selectedProduct = selectedProductStore?.useSelectedProductStore?.(
-    (state) => state?.selectedProduct,
-  );
-  // Same fallback as the top bar: API Hub pages can load before a product is set.
-  const product =
-    selectedProduct ||
-    (location.pathname.startsWith("/verticals") ? "verticals" : null);
-  return !product || product === "unstract";
+  const useStore = selectedProductStore?.useSelectedProductStore;
+  const selectedProduct = useStore?.((state) => state?.selectedProduct);
+  const onApiHubPath = location.pathname.startsWith("/verticals");
+  if (!useStore) {
+    return !onApiHubPath;
+  }
+  // Until a product is chosen (sign-in, the product chooser) the tab names the
+  // brand alone. Same path fallback as the top bar: API Hub pages can load
+  // before a product is set.
+  const product = selectedProduct || (onApiHubPath ? "verticals" : null);
+  return product === "unstract";
 }
 
 // The brand suffix stays on titled pages because API Hub pages share this component.
