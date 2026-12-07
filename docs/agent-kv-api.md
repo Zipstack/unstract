@@ -502,9 +502,25 @@ keys from genuinely absent ones. Rules go on the request, as below, or stand on 
 | Field | Notes |
 |---|---|
 | `conditions` | A list over the per-key audit entries the `kv` extractor returns. Each is `{key, metric, op, value}`. `key` defaults to `"*"`, meaning **any key in the result** — the common case, and the one piece of vocabulary that is not the rule engine's. **Not supported on `table`** — it returns no per-key entries, so `conditions` on a `table`-only submit is a 400 naming the field, not a silent ignore. `rule_json` stays allowed there. |
-| `metric` | `qa_status`, `challenge_status` (strings, `eq`/`ne`), `found` (boolean, `eq`/`ne`), `confidence` (number on a 0–100 scale, `lt`/`lte`/`gt`/`gte`/`eq`/`ne`). |
+| `metric` | `qa_status`, `challenge_status` (strings, `eq`/`ne`), `found` (boolean, `eq`/`ne`), `confidence` (number on a 0–100 scale, `lt`/`lte`/`gt`/`gte`/`eq`/`ne`), `has_confidence` (boolean, `eq`/`ne`: whether the key has a score at all; a `confidence` comparison skips an unscored key, so `has_confidence eq false` is how to route one). |
 | `rule_json` | A raw query-builder tree, handed to the platform's own rule engine verbatim — the whole HITL rules grammar: `filterByValue.<key>` and `jsonField.<key>` against the extracted values, `jsonConfidence.<key>` against the per-key scores, nested groups and negation. Use it for anything the simple form cannot say. `jsonField.<key>` and `jsonConfidence.<key>` take a two-part value, `[path, value]` (saved by the review settings screen as `[[path, value]]`, which is also accepted): `jsonField.address` with `["city", "Pune"]` and `equal` compares `address.city`; `jsonConfidence.total` with `["", 80]` and `json_path_confidence_less` selects a key scoring below 80. The path is optional: on a key holding an object it names a sub-key (`jsonConfidence.statement_period` with `["from", 80]`), and empty it compares every sub-key. `confidence.<key>` compares the key's score with the operator you write. Both accept the `conditions` operator names (`lt`, `gte`, …) too. |
 | `match` | `any` (default) or `all`, across the `conditions` and `rule_json` you sent. Under `all`, two or more conditions on the same array's `[*]` column are answered **row by row**: they match only when one row satisfies all of them. |
+
+**Keys inside an array.** A `kv` array such as `line_items` returns one entry
+for the array and one per cell, and both forms can address a cell:
+
+| You want | In `conditions` (`key`) | In `rule_json` |
+|---|---|---|
+| One cell, rows counted from 0 | `line_items.0.total` | field `filterByValue.line_items.0.total` or `jsonConfidence.line_items.0.total` |
+| That column in **any** row | `line_items[*].total`, or `line_items.*.total` | confidence only: field `jsonConfidence.line_items` with value `["[*].total", 80]` |
+| The array itself (`qa_status`, `challenge_status`) | `line_items` | — |
+
+**How this relates to a workflow's review rules.** `rule_json` is the same
+grammar a workflow's review rules use, run by the same engine, and the review
+settings screen on an API key builds it the same way. `conditions` exist only
+here: they route on the per-key audit fields the `kv` extractor returns
+(`qa_status`, `challenge_status`, `found`, per-key and per-cell confidence),
+which a workflow's results do not carry.
 
 At least one of `conditions` or `rule_json` is required. `percentage` is a 400. A rules
 object that says nothing is a 400 rather than a guess, because it could equally
@@ -512,9 +528,9 @@ mean "review everything" or "review nothing". **Every key, metric, operator and
 value in `conditions` is validated on the submit request**, so a typo there is
 a 400 naming it. A `key` is at most 256 characters and carries no control
 characters. `rule_json` is checked only for being an object and goes to
-the rule engine as-is, so a typo *inside it* is a rule that never matches
-rather than a 400 — the engine answers for its own input by reporting a
-non-match rather than raising, so the fail-open below does not cover it.
+the rule engine as-is, so a typo *inside it* — a field or value that names
+nothing — is a rule that never matches rather than a 400. A tree the engine
+cannot read at all takes the fail-open below.
 
 **`confidence` is compared on a 0–100 scale.** A value of 1.0 or less is read
 as a 0–1 score and scaled up before comparison, so `confidence lt 80` means the
