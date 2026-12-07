@@ -531,8 +531,11 @@ class SessionTracker:
         # Ends the sessions with no record too: one signed in before recording
         # existed, or whose recording failed at sign-in, still carries the old
         # generation's auth hash and is refused on its next request.
+        # The revoked-at time lets the identity provider plugin refuse a sign-in
+        # it authenticated earlier, such as a silent SSO on another device.
         User.objects.filter(pk=user.pk).update(
-            session_generation=F("session_generation") + 1
+            session_generation=F("session_generation") + 1,
+            sessions_revoked_at=timezone.now(),
         )
         # Every session of the user is refused once this commits, including any
         # with no record (whose sockets cannot be found by session), so empty the

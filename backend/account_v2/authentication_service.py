@@ -29,7 +29,6 @@ from account_v2.enums import UserRole
 from account_v2.models import Organization, User
 from account_v2.organization import OrganizationService
 from account_v2.serializer import LoginRequestSerializer
-from account_v2.session_tracking import sign_out
 
 logger = logging.getLogger(__name__)
 
@@ -458,7 +457,12 @@ class AuthenticationService:
         return f"{name} organization"
 
     def user_logout(self, request: HttpRequest) -> Response:
-        """Log out the user.
+        """Where the browser goes once signed out.
+
+        Does not end the session: `AuthenticationController.user_logout` flushes
+        it after this, having read the organization from it, and sign out
+        everywhere ends it through `SessionTracker.revoke_all`. Ending it here
+        would leave sign out everywhere with no user to sign out.
 
         Args:
             request (HttpRequest): The HTTP request object.
@@ -466,7 +470,6 @@ class AuthenticationService:
         Returns:
             Response: The redirect response to the web app origin URL.
         """
-        sign_out(request)
         return redirect(settings.WEB_APP_ORIGIN_URL)
 
     def get_organization_members_by_org_id(
