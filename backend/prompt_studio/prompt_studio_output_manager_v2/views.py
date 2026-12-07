@@ -56,11 +56,7 @@ def _required_organization(tool_id: uuid.UUID) -> Organization:
 
 
 def _require_tool_access(user, tool_id: uuid.UUID) -> None:
-    """404 a tool the caller cannot open, as the project endpoints do.
-
-    Org scope alone lets any member of the organization read projects never
-    shared with them.
-    """
+    """404 a tool the caller cannot open, as the project endpoints do."""
     if not CustomTool.objects.for_user(user).filter(tool_id=tool_id).exists():
         raise NotFound(detail=PromptOutputManagerErrorMessage.TOOL_NOT_FOUND)
 
@@ -103,7 +99,6 @@ class PromptStudioOutputView(viewsets.ModelViewSet):
             is_single_pass_extract
         )
 
-        # Only projects the caller can open.
         return PromptStudioOutputManager.objects.filter(
             tool_id__in=CustomTool.objects.for_user(self.request.user),
             **filter_args,
@@ -128,14 +123,8 @@ class PromptStudioOutputView(viewsets.ModelViewSet):
         tool_id = validated_uuid(tool_id, PromptStudioOutputManagerKeys.TOOL_ID)
         _require_tool_access(request.user, tool_id)
 
-        # Defence in depth, not the only scope. Since these models moved to
-        # OrgAwareManager (pinned to tool_id__organization in
-        # ORG_PATH_OVERRIDES) the manager appends this same predicate on its
-        # own, resolving the org through the same UserContext call
-        # _required_organization() makes. Kept explicit because a raw .objects
-        # query is not routed through filter_queryset(), so the view layer
-        # contributes nothing here. test_cross_org_isolation pins the manager
-        # independently, so removing these kwargs stays a safe follow-up.
+        # Defence in depth: OrgAwareManager already pins org, but a raw .objects
+        # query bypasses the view's filter_queryset(), so keep the pin explicit.
         organization = _required_organization(tool_id)
         prompt_id_to_key = dict(
             ToolStudioPrompt.objects.filter(
@@ -195,11 +184,8 @@ class PromptStudioOutputView(viewsets.ModelViewSet):
         organization = _required_organization(tool_id)
         _require_tool_access(request.user, tool_id)
 
-        # Fetch ToolStudioPrompt records based on tool_id.
-        # Defence in depth, as above: OrgAwareManager already pins this model
-        # to tool_id__organization, and a raw .objects query gets nothing from
-        # the view layer.
-        # A project with no prompts yet returns an empty 200.
+        # Defence in depth, as above: keep the org pin explicit on this raw
+        # .objects query.
         tool_studio_prompts = ToolStudioPrompt.objects.filter(
             tool_id=tool_id,
             tool_id__organization=organization,

@@ -197,9 +197,7 @@ const Tag = React.forwardRef<HTMLDivElement, TagProps>(function Tag(
        * parents). Without this a `<Tag icon={…}>` renders a 24px glyph beside
        * 12px text — e.g. the HITL reviewer chip in FetchSpecificModal.
        *
-       * `whitespace-nowrap`: antd's Tag never wraps; Badge does, so a long
-       * label in a tight container (the top bar's trial badge) broke onto
-       * several lines instead of staying one chip.
+       * `whitespace-nowrap`: antd's Tag never wraps, but Badge does.
        */
       className={cn(
         "ant-tag gap-1 whitespace-nowrap border font-normal [&>svg]:size-3",

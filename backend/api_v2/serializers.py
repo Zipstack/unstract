@@ -552,9 +552,8 @@ class ExecutionQuerySerializer(Serializer):
     def validate_execution_id(self, value):
         """Trim spaces and validate UUID format.
 
-        Existence is checked by the caller against its own deployment: a
-        global lookup here would tell any API key whether another tenant's
-        execution id exists.
+        Existence is left to the caller's deployment-scoped lookup; checking it
+        here would leak whether another tenant's execution id exists.
         """
         value = value.strip()
 

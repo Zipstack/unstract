@@ -1,11 +1,4 @@
-"""Polling ``GET /deployment/api/<org>/<api_name>/?execution_id=`` is scoped
-to the deployment the API key belongs to.
-
-The status fetch acknowledges a completed result and drops it from cache, so a
-key for one deployment that could poll another's execution id would both read
-that result and destroy it for its owner. A foreign id must answer exactly like
-an id that does not exist. Needs a live DB (integration tier).
-"""
+"""GET deployment status: a foreign execution id answers like a missing one."""
 
 from __future__ import annotations
 

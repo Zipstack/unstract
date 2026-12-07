@@ -6,8 +6,7 @@ without this file the argument mapping from tool kwargs into
 would pass every other test and fail on the first real extraction. The
 ``assert_called_once_with`` below is the point of these tests.
 
-Mocked at the ``DeploymentHelper`` boundary so no database or Celery is needed,
-except for the not-found test at the end.
+Mocked at the ``DeploymentHelper`` boundary so no database or Celery is needed.
 """
 
 from __future__ import annotations
@@ -478,13 +477,7 @@ class GetExecutionStatusTest(SimpleTestCase):
 
 
 class GetExecutionStatusNotFoundTest(TestCase):
-    """The not-found path end to end, serializer included.
-
-    The serializer must leave existence to the tool: a global lookup there
-    would raise its own exception for an unknown id instead of this message,
-    and tell any key whether another tenant's execution exists. Needs a live
-    DB (integration tier).
-    """
+    """The not-found path end to end, serializer included."""
 
     def setUp(self) -> None:
         org_id = "org-mcp-status"

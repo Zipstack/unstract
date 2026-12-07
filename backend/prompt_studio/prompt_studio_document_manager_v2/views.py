@@ -41,8 +41,7 @@ class PromptStudioDocumentManagerView(viewsets.ModelViewSet):
 
     def create(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         # The tool comes from the payload, which no queryset scope covers.
-        # Checked before the serializer so an unshared tool and a missing one
-        # both 404, as the project endpoints do.
+        # Checked before the serializer so an unshared tool and a missing one both 404.
         tool_id = request.data.get(PSDMKeys.TOOL)
         if tool_id is not None:
             tool_id = validated_uuid(tool_id, PSDMKeys.TOOL)

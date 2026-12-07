@@ -432,17 +432,14 @@ class CrossOrgIsolationTest(TestCase):
     def test_latest_outputs_by_keys_refuses_another_orgs_tool(self):
         """A real org-B tool id, not just an unmatched UUID.
 
-        Pins the access gate: org B's prompt key exists and holds a real
-        output, yet an org-A caller gets a 404. The manager scoping itself is
-        pinned separately above.
+        Org B's prompt key holds a real output, so the 404 pins the access
+        gate, not just id parsing.
         """
         response = self._output_view(
             "latest_outputs_by_keys",
             {"tool_id": str(self.b.tool.tool_id), "prompt_keys": self.b.prompt.prompt_key},
         )
 
-        # Org B's tool is not in org A's for_user set, so it 404s like any
-        # project the caller cannot open.
         assert response.status_code == 404, response.data
 
     def test_latest_outputs_by_keys_still_returns_own_output(self):

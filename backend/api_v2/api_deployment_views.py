@@ -231,12 +231,11 @@ class DeploymentExecution(views.APIView):
             ApiExecution.INCLUDE_EXTRACTED_TEXT
         )
 
-        # The API key authorizes one deployment, not an execution id, and the
-        # status fetch below acknowledges a completed result and drops it from
-        # cache. So scope the id to this deployment first; a foreign id must be
-        # indistinguishable from a missing one. Filter on pipeline_id (the
-        # deployment that started the run), not workflow_id: two deployments
-        # can share a workflow.
+        # The API key authorizes the deployment, not an execution id; a foreign
+        # id must answer like a missing one. The status fetch below drops the
+        # result from cache, so leaking scope here would destroy another
+        # tenant's result, not merely read it. Filter on pipeline_id, not
+        # workflow_id: two deployments can share a workflow.
         if not WorkflowExecution.objects.filter(
             id=execution_id, pipeline_id=deployment_execution_dto.api.id
         ).exists():

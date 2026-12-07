@@ -1,10 +1,4 @@
-"""Same-organization access to Prompt Studio child endpoints.
-
-Org scoping on the managers stops another organization, but not a member of
-the same organization who was never given the project. These endpoints must
-follow ``CustomTool.objects.for_user``: the owner, a shared user and an org
-admin see the project's rows; any other member sees none of them.
-"""
+"""Prompt Studio child endpoints scope by for_user, not just organization."""
 
 import secrets
 import uuid
@@ -70,8 +64,6 @@ class ToolAccessScopingTest(TestCase):
     def _ids(self, response, key):
         assert response.status_code == 200, response.data
         return {str(row[key]) for row in response.data}
-
-    # --- list endpoints ---------------------------------------------------
 
     def _outputs(self, user, params):
         return self._ids(
@@ -148,8 +140,6 @@ class ToolAccessScopingTest(TestCase):
         ):
             self._assert_sees_project(self.outsider)
 
-    # --- output actions keyed by tool_id ----------------------------------
-
     def _default_profile_output(self, user):
         return self._call(
             PromptStudioOutputView,
@@ -183,8 +173,6 @@ class ToolAccessScopingTest(TestCase):
         response = self._latest_by_keys(self.shared)
         assert response.status_code == 200, response.data
         assert response.data == {self.a.prompt.prompt_key: "secret"}
-
-    # --- document create --------------------------------------------------
 
     def _create_document(self, user, tool_id=None):
         return self._call(

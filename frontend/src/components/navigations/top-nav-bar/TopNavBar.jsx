@@ -401,10 +401,7 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
   }, []);
 
   return (
-    /*
-     * Right group sizes to its content and the centre absorbs the rest;
-     * `wrap={false}` keeps all three on one row.
-     */
+    /* wrap={false} and flex sizing keep the three groups on one row. */
     <Row align="middle" className="topNav" wrap={false}>
       <Col span={6} className="platform-switch-container">
         {/* The cloud product switcher carries its own product mark. */}
