@@ -1,8 +1,8 @@
-# Unstract Workers Architecture
+# Unstract Document Studio Workers Architecture
 
 ## Overview
 
-This package implements lightweight Celery workers that communicate with the Unstract Django backend via internal APIs, eliminating Django ORM dependencies and enabling independent deployment and scaling.
+This package implements lightweight Celery workers that communicate with the Document Studio Django backend via internal APIs, eliminating Django ORM dependencies and enabling independent deployment and scaling.
 
 ## Architecture Decision
 
@@ -182,4 +182,4 @@ pytest --cov                    # Run with coverage
 - Circuit breaker patterns prevent cascade failures
 - Independent health monitoring and recovery
 
-This architecture provides the foundation for a highly scalable, maintainable, and efficient distributed task processing system for the Unstract platform.
+This architecture provides the foundation for a highly scalable, maintainable, and efficient distributed task processing system for the Document Studio platform.
