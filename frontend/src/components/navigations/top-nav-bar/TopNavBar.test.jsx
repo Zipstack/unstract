@@ -12,15 +12,6 @@ import { resetConfirm } from "../../widgets/confirm-modal/confirmStore.js";
 vi.mock("axios");
 
 /*
- * The logos are `*.svg?react` imports, which only become components once
- * vite-plugin-svgr runs; it is not in the test pipeline.
- */
-vi.mock("../../../assets/index.js", () => ({
-  UnstractLogo: () => <span />,
-  UnstractBlackLogo: () => <span />,
-}));
-
-/*
  * Absent plugins resolve to `export default {}` under vitest (the build throws
  * instead). TopNavBar reads TrialDaysInfo from `default`, so `{}` would reach
  * React as an element type; leave it undefined, as in an OSS build.
@@ -274,6 +265,15 @@ describe("TopNavBar layout", () => {
     expect(centre.style.flex).toMatch(/^1 1 0(px)?$/);
     expect(centre.style.width).toBe("");
     expect(centre.className).not.toMatch(/ant-col-\d/);
+  });
+});
+
+describe("TopNavBar product name", () => {
+  it("shows Document Studio beside its mark", () => {
+    renderTopNavBar();
+    expect(
+      screen.getByRole("button", { name: "Unstract Document Studio" }),
+    ).toBeTruthy();
   });
 });
 

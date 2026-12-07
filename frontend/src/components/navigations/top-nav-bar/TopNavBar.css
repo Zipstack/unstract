@@ -60,6 +60,29 @@
   height: auto;
   margin-inline-end: 12px;
 }
+
+.topbar-logo.document-studio-logo {
+  width: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  white-space: nowrap;
+}
+
+.document-studio-logo-mark {
+  width: 24px;
+  height: 24px;
+}
+
+.document-studio-logo-name {
+  font-size: 16px;
+  font-weight: 600;
+}
 .logout-button {
   color: inherit;
   background: inherit;
