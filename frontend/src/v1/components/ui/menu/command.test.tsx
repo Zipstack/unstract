@@ -655,3 +655,63 @@ describe("useCommandPaletteShortcut", () => {
     }
   });
 });
+
+describe("Command: Home/End, inputEnd, banner and emptyContent", () => {
+  const ROWS: readonly CommandItem[] = [
+    { id: "a", label: "Alpha" },
+    { id: "b", label: "Beta" },
+    { id: "c", label: "Gamma" },
+    { id: "d", label: "Delta", disabled: true },
+  ];
+
+  it("Home and End move to the first and last enabled row when asked", async () => {
+    render(<Command label="Search" items={ROWS} homeEndKeys />);
+    await userEvent.keyboard("{End}");
+    expect(activeLabel()).toBe("Gamma");
+    await userEvent.keyboard("{Home}");
+    expect(activeLabel()).toBe("Alpha");
+  });
+
+  it("leaves Home and End to the caret by default", async () => {
+    render(<Command label="Search" items={ROWS} />);
+    await userEvent.keyboard("{End}");
+    expect(activeLabel()).toBe("Alpha");
+  });
+
+  it("renders inputEnd in the search row and banner above the list", () => {
+    render(
+      <Command
+        label="Search"
+        items={ROWS}
+        inputEnd={<button type="button">Close</button>}
+        banner={<p>Partial</p>}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
+    expect(screen.getByText("Partial")).toBeInTheDocument();
+  });
+
+  it("shows emptyContent instead of the empty text, which is still announced", () => {
+    render(
+      <Command
+        label="Search"
+        items={[]}
+        emptyText="Nothing here"
+        emptyContent={<p>Rich empty state</p>}
+      />,
+    );
+    expect(screen.getByText("Rich empty state")).toBeInTheDocument();
+    expect(screen.getByText("Nothing here")).toHaveClass("ui:sr-only");
+  });
+
+  it("hides emptyContent while rows exist", () => {
+    render(
+      <Command
+        label="Search"
+        items={ROWS}
+        emptyContent={<p>Rich empty state</p>}
+      />,
+    );
+    expect(screen.queryByText("Rich empty state")).not.toBeInTheDocument();
+  });
+});
