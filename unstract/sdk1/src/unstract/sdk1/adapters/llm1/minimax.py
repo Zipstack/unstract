@@ -1,5 +1,7 @@
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, ClassVar
 
+from unstract.core.network.destination import DestinationKind
 from unstract.sdk1.adapters.base1 import BaseAdapter, MiniMaxLLMParameters
 from unstract.sdk1.adapters.enums import AdapterTypes
 
@@ -10,6 +12,10 @@ DESCRIPTION = (
 
 
 class MiniMaxLLMAdapter(MiniMaxLLMParameters, BaseAdapter):
+    DESTINATIONS: ClassVar[Mapping[str, DestinationKind]] = {
+        "api_base": DestinationKind.URL,
+    }
+
     @staticmethod
     def get_id() -> str:
         return "minimax|4f0e4241-2430-4921-81bf-8b2c6040d8d2"

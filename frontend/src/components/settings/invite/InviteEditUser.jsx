@@ -11,9 +11,14 @@ import { CustomButton } from "../../widgets/custom-button/CustomButton.jsx";
 import { SpinnerLoader } from "../../widgets/spinner-loader/SpinnerLoader.jsx";
 import { TopBar } from "../../widgets/top-bar/TopBar.jsx";
 import "./InviteEditUser.css";
-import { homePagePath } from "../../../helpers/GetStaticData.js";
 import { useExceptionHandler } from "../../../hooks/useExceptionHandler.jsx";
 import usePostHogEvents from "../../../hooks/usePostHogEvents.js";
+
+// Both pages sit one URL segment below the list (`.../users/invite`,
+// `.../users/edit`), so ".." resolved by path returns to whichever product's
+// list the admin came from: `/<org>/users` in Unstract,
+// `/llm-whisperer/<org>/users` in LLMWhisperer.
+const USERS_LIST_PATH = "..";
 
 function InviteEditUser() {
   const axiosPrivate = useAxiosPrivate();
@@ -85,7 +90,7 @@ function InviteEditUser() {
               ? "Invited user successfully"
               : `Failed to invite user, ${message?.message}`,
         });
-        navigate(`/${sessionDetails?.orgName}/users/`);
+        navigate(USERS_LIST_PATH, { relative: "path" });
       })
       .catch((err) => {
         setAlertDetails(handleException(err, "Failed to invite user"));
@@ -147,7 +152,11 @@ function InviteEditUser() {
 
   useEffect(() => {
     if (!isInvite && !location.state) {
-      navigate(`/${sessionDetails?.orgName}/${homePagePath}`);
+      // No user to edit. Leave before loading roles: that lookup reads
+      // location.state.role and would raise a "Failed to load user roles"
+      // alert over the list this redirect lands on.
+      navigate(USERS_LIST_PATH, { relative: "path" });
+      return;
     }
     getUserRoles();
   }, []);

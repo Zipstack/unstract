@@ -7,6 +7,7 @@ from django.conf import settings
 from django.db import connection, transaction
 from django.db.utils import IntegrityError
 from django.http import HttpRequest
+from django.http.response import HttpResponseRedirectBase
 from django.middleware import csrf
 from django.shortcuts import redirect
 from logs_helper.log_service import LogService
@@ -124,8 +125,7 @@ class AuthenticationController:
         try:
             organizations = self.auth_service.user_organizations(request)
         except Exception as ex:
-            #
-            self.user_logout(request)
+            signed_out = self.user_logout(request)
 
             response = Response(
                 status=status.HTTP_412_PRECONDITION_FAILED,
@@ -138,6 +138,13 @@ class AuthenticationController:
                 AuthorizationErrorCode.INS,
             }:  # type: ignore
                 response.data = {"domain": ex.data.get("domain"), "code": ex.code}
+                if isinstance(signed_out, HttpResponseRedirectBase):
+                    # The frontend's XHR gets this 412, not the redirect, so the
+                    # sign-out stops short of where it would send the browser.
+                    # Behind Unstract ID that is Unstract ID's logout, on this
+                    # origin, and its session outlives the refusal unless the
+                    # frontend requests it; the next sign-in would reuse it.
+                    response.data["logout_url"] = signed_out.url
                 return response
             # Return in case even if missed unknown exception in
             # self.auth_service.user_organizations(request)

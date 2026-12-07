@@ -7,18 +7,26 @@ of the rules.
 
 ``is_safe_webhook_url`` answers the yes/no question and logs the reason;
 ``webhook_url_refusal`` returns the reason, so a sink can tell a resolver
-outage (retryable) from a URL that will never be allowed.
+outage (retryable) from a URL that will never be allowed. ``host_refusal`` is
+the host-level half on its own, for callers that hold a host rather than a
+URL; ``destination.py`` builds the adapter and connector guard on it.
 
 Note the ceiling: resolve-then-connect cannot cover a name that is re-resolved
-to an internal address between the check and the socket. A sink that returns
-the response to the requester should close it by connecting to an address
-``checked_addresses`` returned; otherwise the control is an egress policy on
-the worker pods.
+to an internal address between the check and the socket, and nothing else
+closes that in OSS or on-prem deployments. A sink must close it itself by
+connecting to an address ``checked_addresses`` returned, above all one that
+returns the response to the requester. Unstract Cloud can add an egress
+NetworkPolicy as a backstop (off by default in the chart); it is not the
+control. The same holds for a name that has no addresses when it is checked
+and gains one before the connection: there is no checked address to connect
+to, so a sink must refuse it rather than dial the name (``destination.py``
+does).
 """
 
 import ipaddress
 import logging
 import socket
+from collections.abc import Iterable
 from urllib.parse import urlparse
 
 import idna
@@ -54,6 +62,7 @@ _LOOPBACK_NAMES = ("localhost",)
 _NOT_GLOBALLY_REACHABLE = (
     ipaddress.ip_network("192.88.99.0/24"),  # NOSONAR - 6to4 relay anycast (RFC 7526)
     ipaddress.ip_network("5f00::/16"),  # NOSONAR - SRv6 SIDs (RFC 9602)
+    ipaddress.ip_network("fec0::/10"),  # NOSONAR - site-local, deprecated (RFC 3879)
 )
 
 # Ranges that carry an IPv4 address in their low 32 bits. ``is_global`` judges
@@ -71,6 +80,7 @@ _NOT_GLOBALLY_REACHABLE = (
 _EMBEDS_IPV4 = (
     ipaddress.ip_network("64:ff9b::/96"),  # NOSONAR - NAT64 well-known prefix (RFC 6052)
     ipaddress.ip_network("::/96"),  # NOSONAR - IPv4-compatible, deprecated (RFC 4291)
+    ipaddress.ip_network("::ffff:0:0:0/96"),  # NOSONAR - IPv4-translated (RFC 2765)
 )
 
 
@@ -112,14 +122,21 @@ def _as_ip(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     reads ``2130706433``, ``0177.0.0.1`` and ``127.1`` as hostnames — all three
     are ``127.0.0.1`` to the resolver. ``inet_aton`` accepts the same legacy
     forms the C resolver does, which is what the transport ends up using.
+
+    ``inet_aton`` also stops at the first whitespace (``8.8.8.8 x`` is 8.8.8.8
+    to it), so a host with whitespace in it is not read as an address.
     """
     try:
         return ipaddress.ip_address(host)
     except ValueError:
         pass
+    if any(c.isspace() for c in host):
+        return None
     try:
         return ipaddress.IPv4Address(socket.inet_aton(host))
-    except (OSError, ipaddress.AddressValueError):
+    except (OSError, ValueError):
+        # ValueError: a host that is not encodable (a lone surrogate) raises
+        # UnicodeEncodeError rather than OSError.
         return None
 
 
@@ -246,6 +263,38 @@ def _evaluate(
     if host != _normalize_host(transport_host):
         return REFUSED_PARSER_DISAGREEMENT, ()
 
+    return _host_check(host, resolve)
+
+
+def host_refusal(
+    host: str | None,
+    resolve: bool = True,
+    *,
+    addresses: Iterable[str] | None = None,
+) -> str | None:
+    """Why a bare host may not be dialled, or None if it may.
+
+    The host-level half of :func:`webhook_url_refusal`, for callers that hold a
+    host rather than a URL: a database ``host`` field, a host parsed out of a
+    DSN. ``host`` may be a name or an address literal in any form ``_as_ip``
+    understands, with or without IPv6 brackets.
+
+    ``addresses`` are the name's addresses when the caller looked it up itself,
+    so it can bound or cache the lookup and tell a failed lookup from a name
+    that does not exist; empty means the name does not exist. A literal is
+    always judged as itself.
+    """
+    return _host_check(_normalize_host(host), resolve, addresses)[0]
+
+
+def _host_check(
+    host: str,
+    resolve: bool,
+    addresses: Iterable[str] | None = None,
+) -> tuple[str | None, tuple[str, ...]]:
+    """The refusal reason (or None) for a normalized host, and the addresses
+    checked when it is allowed after a lookup.
+    """
     if not host:
         return REFUSED_EMPTY_HOST, ()
 
@@ -277,9 +326,15 @@ def _evaluate(
         return None, ()
 
     # Resolve the normalized host: that is the canonical form the transport
-    # ends up dialling, so the addresses checked here are the ones used.
+    # ends up dialling, so the addresses checked here are the ones used. A
+    # literal is its own answer whatever the caller looked up.
     # tuple(): a test double may hand back a set.
-    addrs = tuple(_resolve(host))
+    if literal is not None:
+        addrs: tuple[str, ...] = (str(literal),)
+    elif addresses is not None:
+        addrs = tuple(addresses)
+    else:
+        addrs = tuple(_resolve(host))
     if not addrs:
         return UNRESOLVABLE, ()
 

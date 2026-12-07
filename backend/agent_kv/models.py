@@ -213,6 +213,10 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
     #
     # Bounded because its text is built from the caller's own rule values.
     hitl_push_decision = models.CharField(max_length=512, blank=True, default="")
+    # Whether the push put this job in its review queue. NULL until a push
+    # was attempted, so a job that named no queue reads as it did before.
+    # A queue name alone does not say it: rules can decline the job.
+    hitl_pushed = models.BooleanField(null=True, default=None)
 
     # The review-record lifetime that governed this job, resolved from the
     # key's configuration at SUBMIT and stamped here. NULL means "whatever the
@@ -264,7 +268,7 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
         Two jobs in one call, and they have to be one call:
 
         1. Set ``files_purged`` -- UNCONDITIONALLY, before any delete is
-           attempted. It records the caller's intent, not the outcome, so a
+           attempted -- and delete the job's execution log. It records the caller's intent, not the outcome, so a
            delete that fails must not leave it False (see the field's comment).
         2. Hand back the row read under ``SELECT ... FOR UPDATE``, so the caller
            deletes the files that actually exist rather than the ones its own
@@ -312,6 +316,11 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
             cls.objects.filter(id=job_id, organization_id=organization_id).update(
                 files_purged=True
             )
+            # The execution log goes with the files, under the same lock, so a
+            # log report cannot land between the two (`JobLogReportView` takes
+            # this lock too). The job row is kept for audit and would
+            # otherwise hold its log forever.
+            AgentKVJobLog.objects.filter(job_id=job_id).delete()
             row.files_purged = True
             return row
 
@@ -475,6 +484,38 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
             rows = rows.filter(**require)
         updated = rows.exclude(status__in=list(cls.TERMINAL)).update(**fields)
         return updated == 1
+
+
+class JobLogLevel(models.TextChoices):
+    INFO = "INFO"
+    WARN = "WARN"
+    ERROR = "ERROR"
+
+
+class AgentKVJobLog(models.Model):
+    """One line of a job's execution log, as the executor reported it.
+
+    Read back by `GET <job_id>/logs`. Ordered by `id`, which is also the
+    caller's cursor. Org scoping goes through the job, which every read and
+    write looks up by job id and organization first. Deleted with the job's
+    files (`JobStatusView.delete`, `run_ttl_cleanup`), since the job row
+    itself is kept for audit.
+    """
+
+    LEVEL_ORDER = {JobLogLevel.INFO: 0, JobLogLevel.WARN: 1, JobLogLevel.ERROR: 2}
+
+    id = models.BigAutoField(primary_key=True)
+    job = models.ForeignKey(
+        AgentKVJob, on_delete=models.CASCADE, related_name="logs", db_index=False
+    )
+    event_time = models.DateTimeField()
+    level = models.CharField(max_length=8, choices=JobLogLevel.choices)
+    stage = models.CharField(max_length=32, blank=True, default="")
+    message = models.TextField()
+
+    class Meta:
+        db_table = "agent_kv_job_log"
+        indexes = [models.Index(fields=["job", "id"], name="agent_kv_job_log_job_id_idx")]
 
 
 class AgentKVHitlConfig(DefaultOrganizationMixin, BaseModel):
