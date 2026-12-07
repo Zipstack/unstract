@@ -1,5 +1,7 @@
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, ClassVar
 
+from unstract.core.network.destination import DestinationKind
 from unstract.sdk1.adapters.base1 import BaseAdapter, OpenRouterLLMParameters
 from unstract.sdk1.adapters.enums import AdapterTypes
 
@@ -10,6 +12,10 @@ DESCRIPTION = (
 
 
 class OpenRouterLLMAdapter(OpenRouterLLMParameters, BaseAdapter):
+    DESTINATIONS: ClassVar[Mapping[str, DestinationKind]] = {
+        "api_base": DestinationKind.URL,
+    }
+
     @staticmethod
     def get_id() -> str:
         return "openrouter|17756452-5dca-4e10-9cbf-d9bc16505458"

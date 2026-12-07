@@ -14,6 +14,7 @@ from fsspec import AbstractFileSystem
 import unstract.sdk1.patches.storage_compat  # noqa: F401
 from unstract.connectors.exceptions import ConnectorError
 from unstract.connectors.filesystems.unstract_file_system import UnstractFileSystem
+from unstract.core.network.destination import DestinationKind
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +35,10 @@ class GoogleCloudStorageFS(UnstractFileSystem):
     GCS filesystem client is NOT created in __init__ to avoid creating
     gRPC connections before fork, which would cause SIGSEGV in child processes.
     """
+
+    DESTINATIONS = {
+        "json_credentials": DestinationKind.GCP_CREDENTIALS,
+    }
 
     def __init__(self, settings: dict[str, Any]):
         """Initializing gcs

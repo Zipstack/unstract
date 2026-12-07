@@ -2,6 +2,7 @@ from django.urls import path
 
 from agent_kv.internal_views import (
     FinalizeView,
+    JobLogReportView,
     StageReportView,
     SweepView,
     TTLCleanupView,
@@ -12,6 +13,11 @@ urlpatterns = [
         "jobs/<uuid:job_id>/stage/",
         StageReportView.as_view(),
         name="agent_kv_internal_stage",
+    ),
+    path(
+        "jobs/<uuid:job_id>/logs/",
+        JobLogReportView.as_view(),
+        name="agent_kv_internal_logs",
     ),
     path(
         "jobs/<uuid:job_id>/finalize/",
