@@ -148,7 +148,7 @@ class Rescan(unittest.TestCase):
         scan, others = bp.rescan_targets(targets, [])
         self.assertEqual((scan, others), (["release/0.190", "release/0.187"], []))
         # 0.190: b picked, e declined (a decline carries the pick trailer). 0.187 (stabilized): nothing yet, and
-        # it owes only c, whose label names it: picked there like on a line in RC.
+        # it owes only c, whose label names it.
         held = {
             "release/0.190": bp.held_filter(
                 [b, c, d, e, u], classes, {b[:7], e}, "release/0.190"
@@ -770,7 +770,6 @@ class DispatchStabilized(unittest.TestCase):
             mock.patch.object(bp, "fix_class", lambda slug, sha: classes[sha]),
             mock.patch.object(bp, "pick_row", lambda slug, sha, b, *a: (sha, b)),
         ):
-            # Never onto a line older than the fix's label.
             self.assertEqual(
                 bp.dispatch("o/r", targets, f"{old} {new}", []),
                 [
@@ -1998,7 +1997,7 @@ class Unsettled(unittest.TestCase):
                 (self.c, "#8", "release/0.191", "ga"),
                 (self.d, "#9", "release/0.190", "ga"),
             ],
-        )  # d too: a stabilized line is picked like any other
+        )
 
     def test_a_row_or_a_pick_head_settles_it(self):
         rows = [(self.a, "#7", "rc", "release/0.191", "picked", "-")]
