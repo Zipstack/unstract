@@ -77,7 +77,7 @@
 .landing-logo-name {
   font-size: 22px;
   font-weight: 600;
-  color: var(--foreground);
+  color: #0c355a;
 }
 
 @media screen and (max-height: 900px) {

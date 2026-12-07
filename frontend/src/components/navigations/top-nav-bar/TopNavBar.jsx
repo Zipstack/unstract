@@ -111,10 +111,7 @@ const CustomLogo = ({ onClick, className, Logo }) => {
   return <Logo className={className} onClick={onClick} />;
 };
 
-/*
- * The product's own mark with its name as plain text: one mark that suits
- * both the light and the dark bar, so it needs no theme pick.
- */
+// The same mark works in both themes, so it needs no theme pick.
 const DocumentStudioLogo = ({ onClick, className }) => (
   <button
     type="button"

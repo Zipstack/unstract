@@ -28,11 +28,7 @@ function useIsDocumentStudio() {
   return !product || product === "unstract";
 }
 
-/*
- * A page's own title ends in the brand, whichever product it belongs to. With
- * no title the tab names the product: Document Studio, or just the brand for
- * the other products.
- */
+// The brand suffix stays on titled pages because API Hub pages share this component.
 function PageTitle({ title }) {
   const isDocumentStudio = useIsDocumentStudio();
   const fallback = isDocumentStudio ? DOCUMENT_STUDIO : BRAND;
