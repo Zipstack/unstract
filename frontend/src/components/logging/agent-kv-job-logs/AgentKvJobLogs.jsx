@@ -18,6 +18,14 @@ import { LogsRefreshControls } from "../logs-refresh-controls/LogsRefreshControl
 import "./AgentKvJobLogs.css";
 
 const LEVELS = ["INFO", "WARN", "ERROR"];
+
+// The "no filter" row needs a value of its own. `allowClear` is accepted by the
+// antd Select shim and then ignored on the single-select path -- it is
+// destructured so it cannot reach the DOM and never rendered -- so there was no
+// way back to all levels but a reload. The sentinel cannot be "": Radix
+// reserves the empty string and the shim maps it to "nothing selected", which
+// shows the placeholder and leaves the filter where it was.
+const ALL_LEVELS = "ALL";
 const TERMINAL_STATES = new Set(["COMPLETED", "FAILED", "CANCELLED"]);
 
 // 30s, matching the other two Logs surfaces -- and matching
@@ -30,12 +38,23 @@ const REFRESH_MS = 30000;
 // Only the `kv` extractor writes a log, so a `table` job's log is legitimately
 // empty rather than missing -- a reader told "no log lines" would go hunting
 // for a fault that is not there.
-function emptyLogText(level, extractor) {
-  if (level) {
-    return `No ${level} or worse lines for this job`;
-  }
+function emptyLogText(level, extractor, unavailable) {
+  // Ahead of `unavailable`: a `table` job is the one case where we know no log
+  // was ever written, so that reads better than its retention state. Both are
+  // true of a purged table job, and reporting the purge sent a reader looking
+  // for a log that never existed.
   if (extractor === "table") {
     return "The table extractor does not write an execution log";
+  }
+  // Deliberately not "no longer available", which asserts the log once
+  // existed. `files_purged` records that the files were destroyed on purpose;
+  // it says nothing about whether this job ever had a log, and a job older
+  // than the log feature never did.
+  if (unavailable) {
+    return "This job's files have been removed, and its execution log with them";
+  }
+  if (level) {
+    return `No ${level} or worse lines for this job`;
   }
   return "No log lines for this job";
 }
@@ -69,6 +88,10 @@ const AgentKvJobLogs = () => {
   });
   const [autoRefresh, setAutoRefresh] = useState(false);
   const autoRefreshIntervalRef = useRef(null);
+  // Which job id auto-refresh has already been armed for, so a reader who
+  // switches it off is not overridden on the next poll.
+  const armedForRef = useRef(null);
+  const [logUnavailable, setLogUnavailable] = useState(false);
 
   const isTerminal = !!job?.status && TERMINAL_STATES.has(job.status);
 
@@ -99,6 +122,7 @@ const AgentKvJobLogs = () => {
         current: page,
         total: response?.data?.count ?? 0,
       }));
+      setLogUnavailable(false);
       setLines(
         (response?.data?.results ?? []).map((line) => ({
           key: line?.seq,
@@ -110,7 +134,17 @@ const AgentKvJobLogs = () => {
         })),
       );
     } catch (err) {
-      setAlertDetails(handleException(err));
+      // A 404 here is retention, not a fault: the endpoint refuses a job whose
+      // files were purged or whose TTL has passed. The table says so in its
+      // empty state, so raising an alert as well put a red "Failed" toast next
+      // to a message explaining the very same thing.
+      if (err?.response?.status === 404) {
+        setLogUnavailable(true);
+        setLines([]);
+        setPagination((prev) => ({ ...prev, total: 0 }));
+      } else {
+        setAlertDetails(handleException(err));
+      }
     } finally {
       setLoading(false);
     }
@@ -201,6 +235,20 @@ const AgentKvJobLogs = () => {
     }
   }, [isTerminal]);
 
+  // Turn auto-refresh on by itself for a job that is still running, which is
+  // what someone opening a running job wants and what the feature was
+  // announced as doing. Armed ONCE per job id: re-arming on later polls would
+  // switch it back on under a reader who had just switched it off.
+  useEffect(() => {
+    if (!job?.status || armedForRef.current === id) {
+      return;
+    }
+    armedForRef.current = id;
+    if (!TERMINAL_STATES.has(job.status)) {
+      setAutoRefresh(true);
+    }
+  }, [id, job?.status]);
+
   return (
     <div className="agent-kv-logs-layout">
       <Card className="agent-kv-logs-header" size="small">
@@ -235,11 +283,14 @@ const AgentKvJobLogs = () => {
           </Flex>
           <Flex gap={12} align="center">
             <Select
-              allowClear
-              placeholder="All levels"
-              value={level}
-              onChange={(value) => setLevel(value ?? null)}
-              options={LEVELS.map((name) => ({ label: name, value: name }))}
+              value={level ?? ALL_LEVELS}
+              onChange={(value) =>
+                setLevel(value === ALL_LEVELS ? null : value)
+              }
+              options={[
+                { label: "All levels", value: ALL_LEVELS },
+                ...LEVELS.map((name) => ({ label: name, value: name })),
+              ]}
               className="agent-kv-log-level-select"
             />
             <LogsRefreshControls
@@ -280,7 +331,9 @@ const AgentKvJobLogs = () => {
               void fetchLines(next.current);
             }
           }}
-          locale={{ emptyText: emptyLogText(level, job?.extractor) }}
+          locale={{
+            emptyText: emptyLogText(level, job?.extractor, logUnavailable),
+          }}
         />
       </div>
     </div>

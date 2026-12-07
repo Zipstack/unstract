@@ -30,10 +30,21 @@ import { ToolNavBar } from "../../navigations/tool-nav-bar/ToolNavBar";
 // vocabulary's ERROR/STOPPED. `AgentKVJob.TERMINAL` is the backend's list.
 const TERMINAL_JOB_STATES = new Set(["COMPLETED", "FAILED", "CANCELLED"]);
 
+// The tab keys, which are also the `:type` segment of the `logs/:type/:id`
+// drill-down route -- every tab navigates to `${activeTab}/${id}`.
+const TAB_KEYS = new Set(["ETL", "API", "WF", "TASK", AGENT_KV_TAB]);
+
 function ExecutionLogs() {
   const { RangePicker } = DatePicker;
-  const [activeTab, setActiveTab] = useState("ETL");
   const { id, type } = useParams();
+  // Seeded from the route, so a drill-down opened directly -- a shared link, or
+  // a reload -- highlights the tab it belongs to. Coming from a list the state
+  // is already set and survives the navigation; on a cold load there was
+  // nothing to carry, so every tab's log page claimed to be ETL, and the back
+  // arrow then returned to the ETL list.
+  const [activeTab, setActiveTab] = useState(() =>
+    TAB_KEYS.has(type) ? type : "ETL",
+  );
   const location = useLocation();
   const axiosPrivate = useAxiosPrivate();
   const { sessionDetails } = useSessionStore();
