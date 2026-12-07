@@ -1,0 +1,63 @@
+.agent-kv-logs-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  min-width: 0;
+}
+
+.agent-kv-logs-header {
+  flex: 0 0 auto;
+}
+
+.agent-kv-logs-error {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+  /* A job's `error` is a worker-written string with no length bound, so it
+     wraps rather than stretching the card past the viewport. */
+  word-break: break-word;
+}
+
+.agent-kv-log-level-select {
+  min-width: 140px;
+}
+
+/* Its own class rather than `.copy-btn-outlined`, which is declared unscoped
+   in DetailedLogs.css. That works today only because ExecutionLogs imports
+   DetailedLogs eagerly, so its stylesheet happens to be loaded whenever this
+   screen is -- a coupling nothing states and a later lazy-load would break
+   silently, leaving an unstyled button. */
+.agent-kv-copy-btn {
+  margin-left: 8px;
+  height: auto;
+  min-width: auto;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--muted-foreground);
+}
+
+.agent-kv-copy-btn:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.agent-kv-log-level {
+  font-weight: 600;
+  font-size: 12px;
+  letter-spacing: 0.02em;
+}
+
+/* Colour carries emphasis here, it does not replace the text: the level name
+   is rendered in full, so a reader who cannot distinguish these still reads
+   WARN and ERROR. */
+.agent-kv-log-INFO {
+  color: var(--muted-foreground);
+}
+
+.agent-kv-log-WARN {
+  color: var(--warning);
+}
+
+.agent-kv-log-ERROR {
+  color: var(--destructive);
+}
