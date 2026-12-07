@@ -40,6 +40,15 @@
   background-color: var(--accent);
 }
 
+.top-navbar-org-name {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+
 .top-navbar-avatar-chevron {
   width: 13px;
   height: 13px;
@@ -50,6 +59,29 @@
   width: 120px;
   height: auto;
   margin-inline-end: 12px;
+}
+
+.topbar-logo.document-studio-logo {
+  width: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  white-space: nowrap;
+}
+
+.document-studio-logo-mark {
+  width: 24px;
+  height: 24px;
+}
+
+.document-studio-logo-name {
+  font-size: 16px;
+  font-weight: 600;
 }
 .logout-button {
   color: inherit;

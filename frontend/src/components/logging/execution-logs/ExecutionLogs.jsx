@@ -1,3 +1,4 @@
+import { ScanText } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { DatePicker } from "@/components/ui/shims/antd-datetime";
@@ -8,9 +9,10 @@ import {
   Task,
   Workflows,
 } from "../../../assets/index";
+import { AgentKvJobLogs } from "../agent-kv-job-logs/AgentKvJobLogs";
 import { DetailedLogs } from "../detailed-logs/DetailedLogs";
 import { LogsRefreshControls } from "../logs-refresh-controls/LogsRefreshControls";
-import { LogsTable } from "../logs-table/LogsTable";
+import { AGENT_KV_TAB, LogsTable } from "../logs-table/LogsTable";
 import "./ExecutionLogs.css";
 import {
   formattedDateTime,
@@ -24,10 +26,14 @@ import { useAlertStore } from "../../../store/alert-store";
 import { useSessionStore } from "../../../store/session-store";
 import { ToolNavBar } from "../../navigations/tool-nav-bar/ToolNavBar";
 
+// Agent-KV's own terminal statuses: FAILED/CANCELLED, not the execution
+// vocabulary's ERROR/STOPPED. `AgentKVJob.TERMINAL` is the backend's list.
+const TERMINAL_JOB_STATES = new Set(["COMPLETED", "FAILED", "CANCELLED"]);
+
 function ExecutionLogs() {
   const { RangePicker } = DatePicker;
   const [activeTab, setActiveTab] = useState("ETL");
-  const { id } = useParams();
+  const { id, type } = useParams();
   const location = useLocation();
   const axiosPrivate = useAxiosPrivate();
   const { sessionDetails } = useSessionStore();
@@ -92,10 +98,28 @@ function ExecutionLogs() {
         />
       ),
     },
+    {
+      key: AGENT_KV_TAB,
+      label: "Agentic Extraction",
+      icon: (
+        <ScanText
+          className={`log-tab-icon ${
+            activeTab === AGENT_KV_TAB ? "active" : ""
+          }`}
+        />
+      ),
+    },
   ];
   const onChange = (key) => {
     navigate(`/${sessionDetails?.orgName}/logs`);
     setPagination((prev) => ({ ...prev, current: 1 }));
+    // Clear the sort as well as the page. The four execution tabs share one
+    // column set so a sort carried across them still meant something; the
+    // Agentic Extraction tab does not, and its endpoint lists a different set
+    // of `ordering_fields`. A term naming a field the new tab does not offer
+    // is dropped by DRF and replaced with the default, so the header would
+    // keep showing a sort arrow for an order the rows are not in.
+    setOrdering(null);
     setActiveTab(key);
   };
   const onOk = (value) => {
@@ -105,9 +129,51 @@ function ExecutionLogs() {
     }
   };
 
+  const fetchAgentKvJobs = async (page) => {
+    const response = await axiosPrivate.get(getUrl(`/agent-kv/jobs/`), {
+      params: {
+        page_size: pagination.pageSize,
+        page,
+        created_at_after: selectedDateRange[0] || null,
+        created_at_before: selectedDateRange[1] || null,
+        ordering,
+        id: executionIdSearch || null,
+      },
+    });
+    setPagination({
+      current: page,
+      pageSize: pagination?.pageSize,
+      total: response?.data?.count,
+    });
+    setDataList(
+      (response?.data?.results ?? []).map((item) => ({
+        key: item?.id,
+        executedAt: formattedDateTime(item?.created_at),
+        executedAtWithSeconds: formattedDateTimeWithSeconds(item?.created_at),
+        executionId: item?.id,
+        status: item?.status,
+        stage: item?.stage,
+        isTerminal: TERMINAL_JOB_STATES.has(item?.status),
+        extractor: item?.extractor,
+        pagesTotal: item?.pages_total,
+        apiKeyName: item?.api_key_name,
+        // One decimal: the serializer sends full float seconds, and a job that
+        // ran for 12.3047619s should not render as that in a table cell.
+        executionTime:
+          item?.execution_time == null
+            ? null
+            : Number(item.execution_time.toFixed(1)),
+      })),
+    );
+  };
+
   const fetchLogs = async (page) => {
     try {
       setLoading(true);
+      if (activeTab === AGENT_KV_TAB) {
+        await fetchAgentKvJobs(page);
+        return;
+      }
       const url = getUrl(`/execution/`);
       const response = await axiosPrivate.get(url, {
         params: {
@@ -155,6 +221,12 @@ function ExecutionLogs() {
       setLoading(false);
     }
   };
+
+  // `type` comes from the `logs/:type/:id` route. An Agent-KV job is ONE
+  // document with a line-by-line log, where an execution is a set of files each
+  // with its own; DetailedLogs renders the latter.
+  const drillDown =
+    type === AGENT_KV_TAB ? <AgentKvJobLogs /> : <DetailedLogs />;
 
   const logTabs = (
     <Tabs
@@ -216,7 +288,7 @@ function ExecutionLogs() {
       />
       <div className="file-log-layout">
         {id ? (
-          <DetailedLogs />
+          drillDown
         ) : (
           <>
             <div className="logs-header">

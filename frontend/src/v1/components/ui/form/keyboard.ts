@@ -5,8 +5,11 @@ import type { KeyboardEvent } from "react";
  * ends a composition after compositionend, with isComposing already false;
  * keyCode 229 is the only mark it leaves.
  */
-export function isComposing(event: KeyboardEvent): boolean {
-  return event.nativeEvent.isComposing || event.keyCode === 229;
+export function isComposing(
+  event: KeyboardEvent | globalThis.KeyboardEvent,
+): boolean {
+  const key = "nativeEvent" in event ? event.nativeEvent : event;
+  return key.isComposing || key.keyCode === 229;
 }
 
 /**

@@ -1,10 +1,16 @@
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, ClassVar
 
+from unstract.core.network.destination import DestinationKind
 from unstract.sdk1.adapters.base1 import BaseAdapter, OpenAIEmbeddingParameters
 from unstract.sdk1.adapters.enums import AdapterTypes
 
 
 class OpenAIEmbeddingAdapter(OpenAIEmbeddingParameters, BaseAdapter):
+    DESTINATIONS: ClassVar[Mapping[str, DestinationKind]] = {
+        "api_base": DestinationKind.URL,
+    }
+
     @staticmethod
     def get_id() -> str:
         return "openai|717a0b0e-3bbc-41dc-9f0c-5689437a1151"

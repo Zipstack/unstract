@@ -13,8 +13,9 @@ from contextlib import AbstractContextManager
 from unittest.mock import patch
 
 from django.conf import settings
+from django.contrib.sessions.models import Session
 from django.http import HttpResponse, HttpResponseRedirect
-from django.test import Client, TestCase, override_settings
+from django.test import Client, TestCase, TransactionTestCase, override_settings
 
 from account_v2.models import User
 
@@ -100,6 +101,35 @@ class LogoutEndpointTests(TestCase):
         self.assertIn("idp_hint", response.cookies)
         self.assertFalse(self._signed_in())
 
+    def test_logout_ends_the_session_when_the_membership_cache_fails(self) -> None:
+        with (
+            patch(
+                "account_v2.authentication_controller.UserSessionUtils."
+                "get_organization_id",
+                return_value="org-a",
+            ),
+            patch(
+                "account_v2.authentication_controller.OrganizationMemberService."
+                "remove_user_membership_in_organization_cache",
+                side_effect=RuntimeError("cache down"),
+            ),
+        ):
+            response = self.client.get(LOGOUT_URL)
+        self.assertEqual(response.status_code, 302)
+        self.assertFalse(self._signed_in())
+
+    def test_logout_ends_the_session_even_when_it_fails(self) -> None:
+        # The exception logger signals 5xx responses, which the test client
+        # would otherwise re-raise instead of returning the response.
+        self.client.raise_request_exception = False
+        with patch(
+            "account_v2.authentication_controller.AuthenticationService.user_logout",
+            side_effect=RuntimeError("provider down"),
+        ):
+            response = self.client.get(LOGOUT_URL)
+        self.assertEqual(response.status_code, 500)
+        self.assertFalse(self._signed_in())
+
     def test_post_without_csrf_token_is_refused_and_keeps_session(self) -> None:
         response = self._send("post", csrf=False)
         self.assertEqual(response.status_code, 403)
@@ -111,3 +141,40 @@ class LogoutEndpointTests(TestCase):
             with self.subTest(method=method):
                 self.assertEqual(self._send(method).status_code, 405)
                 self.assertTrue(self._signed_in())
+
+
+@override_settings(WEB_APP_ORIGIN_URL=WEB_APP_ORIGIN)
+class LogoutSocketCleanupOrderTests(TransactionTestCase):
+    """Both sign-out paths disconnect the session's sockets after it is gone.
+
+    No enclosing transaction, as in production: `TestCase` wraps each test in
+    one that is rolled back, so `on_commit` callbacks never run on their own.
+    While the session row still exists, a reconnecting socket passes the
+    connect checks, so cleanup that ran before the flush would leave it in.
+    """
+
+    def setUp(self) -> None:
+        LogoutEndpointTests.setUp(self)
+        self.key = self.client.cookies[settings.SESSION_COOKIE_NAME].value
+        self.row_existed: list[bool] = []
+        patcher = patch(
+            "account_v2.session_tracking._disconnect_session_sockets",
+            side_effect=lambda key: self.row_existed.append(
+                Session.objects.filter(session_key=key).exists()
+            ),
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_built_in_sign_out(self) -> None:
+        self.client.get(LOGOUT_URL)
+
+        self.assertEqual(self.row_existed, [False])
+
+    def test_sign_out_after_an_identity_provider_logout(self) -> None:
+        # A plugin's user_logout only answers the IdP redirect; the controller's
+        # own sign-out is what ends the session.
+        with LogoutEndpointTests._idp_logout(self):
+            self.client.get(LOGOUT_URL)
+
+        self.assertEqual(self.row_existed, [False])

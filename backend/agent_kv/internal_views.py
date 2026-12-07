@@ -10,12 +10,15 @@ one job belonging to one org); the two maintenance views, ``SweepView`` and
 
 import logging
 
+from django.db import transaction
 from django.db.models import F, JSONField, Value
 from django.db.models.expressions import CombinedExpression
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from agent_kv import job_log
 from agent_kv.dispatch import dispatch_terminal_webhook
+from agent_kv.hitl import push_completed_job
 from agent_kv.maintenance import run_sweep, run_ttl_cleanup
 from agent_kv.models import AgentKVJob, JobStatus
 from agent_kv.rate_limiter import AgentKVConcurrencyLimiter
@@ -200,6 +203,45 @@ class StageReportView(APIView):
         return Response({"ok": True})
 
 
+class JobLogReportView(APIView):
+    """Append lines to a job's execution log (`agent_kv.job_log`).
+
+    Accepted for a job in any state, so the lines that explain a failure or a
+    cancel still land; refused as a no-op once the job's files are purged,
+    since its log was purged with them.
+    """
+
+    authentication_classes: list = []
+    permission_classes: list = []
+
+    def post(self, request, *args, job_id=None, **kwargs):
+        body = request.data
+        org_id = body.get("org_id")
+        if not org_id:
+            return Response({"detail": "org_id is required"}, status=400)
+        # The row lock `AgentKVJob.mark_files_purged` takes, so a purge and
+        # this append cannot interleave and leave lines on a purged job.
+        with transaction.atomic():
+            job = (
+                AgentKVJob.objects.select_for_update()
+                .filter(id=job_id, organization_id=org_id)
+                .first()
+            )
+            if job is None:
+                logger.warning(
+                    "agent-kv log report for unknown job %s (org=%s)", job_id, org_id
+                )
+                return Response({"ok": True, "noop": True, "reason": "unknown_job"})
+            if job.files_purged:
+                return Response({"ok": True, "noop": True, "reason": "purged"})
+            try:
+                kept = job_log.append(job, body.get("lines"))
+            except job_log.LogLineError as exc:
+                logger.warning("agent-kv log report for job %s refused: %s", job_id, exc)
+                return Response({"detail": "invalid log lines"}, status=400)
+        return Response({"ok": True, "kept": kept})
+
+
 class FinalizeView(APIView):
     """Terminalize a job: write its result, if it has one, then mark it done.
 
@@ -292,6 +334,16 @@ class FinalizeView(APIView):
         )
         if finalized:
             job.status = JobStatus.COMPLETED
+            # Exactly once, by the request that won the guard: a retried or
+            # duplicate finalize gets `finalized is False` and falls through to
+            # the attach path below, so it cannot enqueue a second review copy.
+            #
+            # After the status is set, so a reviewer never sees a record for a
+            # job the API would still call RUNNING. Never raises -- the
+            # extraction is already stored and billed, and a push failure must
+            # not turn a paid result into a job failure (see `hitl`).
+            if job.hitl_queue_name:
+                push_completed_job(job, body.get("result") or {})
             return True, False
         return False, _attach_or_discard(
             job_id, org_id, result_ref, body.get("usage_summary")

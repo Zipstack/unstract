@@ -1,10 +1,16 @@
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, ClassVar
 
+from unstract.core.network.destination import DestinationKind
 from unstract.sdk1.adapters.base1 import AzureAIFoundryLLMParameters, BaseAdapter
 from unstract.sdk1.adapters.enums import AdapterTypes
 
 
 class AzureAIFoundryLLMAdapter(AzureAIFoundryLLMParameters, BaseAdapter):
+    DESTINATIONS: ClassVar[Mapping[str, DestinationKind]] = {
+        "api_base": DestinationKind.URL,
+    }
+
     @staticmethod
     def get_id() -> str:
         return "azure_ai_foundry|1ee34560-ea2b-47ac-bfce-ecc4aa5a48cb"

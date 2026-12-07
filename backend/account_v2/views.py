@@ -103,20 +103,23 @@ def logout(request: Request) -> HttpResponseBase:
             },
         ),
         412: OpenApiResponse(
-            # Describes the body for a known error, which always carries both
-            # keys; for any other error the body is empty, as the description
-            # says. One OpenAPI response can't express both.
+            # Describes the body for a known error, which always carries
+            # `domain` and `code`; for any other error the body is empty, as the
+            # description says. One OpenAPI response can't express both.
             response=inline_serializer(
                 "OrganizationListFailed",
                 {
                     "domain": serializers.CharField(allow_null=True),
                     "code": serializers.CharField(),
+                    "logout_url": serializers.CharField(required=False),
                 },
             ),
             description="Listing the organizations failed and the session is "
             "logged out. For a known authorization error the body carries "
             "`code` (USF, USR, INE001, INE002 or INS) and `domain`; otherwise "
-            "it is empty.",
+            "it is empty. `logout_url`, present when the sign-out ends in a "
+            "redirect, is that redirect's target: a client on the same origin "
+            "requests it to end the identity provider's session too.",
         ),
     },
     description="The caller's organizations. See account_v2/ReadMe.md for "

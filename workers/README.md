@@ -1,10 +1,10 @@
-# Unstract Workers
+# Unstract Document Studio Workers
 
-Lightweight Celery workers for distributed task processing in the Unstract platform.
+Lightweight Celery workers for distributed task processing in the Document Studio platform.
 
 ## Overview
 
-Independent, microservices-based workers that communicate with the Unstract backend via internal APIs, providing:
+Independent, microservices-based workers that communicate with the Document Studio backend via internal APIs, providing:
 - **75% memory reduction** compared to Django-based workers
 - **Independent scaling** and deployment
 - **Better fault isolation** and resilience
