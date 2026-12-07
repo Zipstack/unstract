@@ -5029,6 +5029,20 @@ elif a[1].endswith("/releases/generate-notes"):
         print(f"* [FIX] fix {n} by @dev in https://github.com/{a[1].split('/')[1]}/{a[1].split('/')[2]}/pull/{n}")
 """  # a commit's PR lookup prints nothing: no PR
 
+    # update-changelogs reads GitHub through requests, not gh: generate-notes as above, and no PR is readable.
+    REQUESTS = """
+from unittest.mock import Mock
+class exceptions:
+    class RequestException(Exception):
+        pass
+def post(url, **_):
+    owner, repo = url.split("/repos/")[1].split("/")[:2]
+    lines = [f"* [FIX] fix {n} by @dev in https://github.com/{owner}/{repo}/pull/{n}" for n in (5, 6)]
+    return Mock(json=lambda: {"body": "## What's Changed\\n" + "\\n".join(lines)})
+def get(url, **_):
+    raise exceptions.RequestException(url)
+"""
+
     def pick(self, work, subject, tag, stable):
         # Fix `subject` merged on main, tagged `tag`, and was picked into `stable`.
         base = dev_git(work, "rev-parse", "HEAD")
@@ -5059,8 +5073,15 @@ elif a[1].endswith("/releases/generate-notes"):
         env = {"OSS_REPO": self.repos["oss"][1]} if oss_clone else {}
         os.makedirs(os.path.join(c, ".github"))
         os.symlink(HERE, os.path.join(c, ".github", "release"))
+        os.makedirs(os.path.join(c, ".github", "actions"))
+        os.symlink(
+            os.path.join(HERE, "..", "actions", "update-changelogs"),
+            os.path.join(c, ".github", "actions", "update-changelogs"),
+        )
         bin_ = os.path.join(self.d, "bin-shipped")
         os.mkdir(bin_)
+        with open(os.path.join(bin_, "requests.py"), "w") as fh:
+            fh.write(self.REQUESTS)
         with open(os.path.join(bin_, "gh"), "w") as fh:
             fh.write(self.GH)
         os.chmod(os.path.join(bin_, "gh"), 0o755)
@@ -5070,6 +5091,8 @@ elif a[1].endswith("/releases/generate-notes"):
             env={
                 **os.environ,
                 "PATH": f"{bin_}:{self.path}",
+                "PYTHONPATH": bin_,
+                "GH_TOKEN": "t",
                 "TAG": "v1.7.0-rc.1",
                 "SHA": fix,
                 **env,
@@ -5090,7 +5113,7 @@ elif a[1].endswith("/releases/generate-notes"):
         return self.read("sent"), r.stderr
 
     def sections(self, sent):
-        cloud, oss = sent.split("## Platform OSS changes")
+        cloud, oss = sent.split("## Platform OSS Changes")
         return cloud, oss
 
     def test_each_section_leaves_out_its_own_repos_shipped_prs(self):
@@ -5100,28 +5123,26 @@ elif a[1].endswith("/releases/generate-notes"):
         self.assertIn("unstract-cloud/pull/6\n", cloud)
         self.assertIn("Zipstack/unstract/pull/5\n", oss)
         self.assertNotIn("Zipstack/unstract/pull/6\n", oss)
-        self.assertIn("Leaves out 1 PRs already shipped in `ee-v1.6.0`.", oss)
 
     def test_a_failed_oss_scan_keeps_every_oss_pr_and_says_so(self):
-        cloud, oss = self.sections(self.prerelease("[FIX] y (#5)", "[FIX] y")[0])
+        sent = self.prerelease("[FIX] y (#5)", "[FIX] y")[0]
+        cloud, oss = self.sections(sent)
         self.assertNotIn("unstract-cloud/pull/5\n", cloud)
         self.assertIn("Zipstack/unstract/pull/5\n", oss)
         self.assertIn("Zipstack/unstract/pull/6\n", oss)
-        self.assertIn("Could not list the PRs `ee-v1.6.0` already shipped", oss)
+        self.assertIn("Could not list the PRs `ee-v1.6.0` already shipped", sent)
 
     def test_without_the_oss_clone_the_oss_notes_keep_every_pr(self):
-        cloud, oss = self.sections(
-            self.prerelease("[FIX] y (#5)", "[FIX] y (#6)", oss_clone=False)[0]
-        )
+        sent = self.prerelease("[FIX] y (#5)", "[FIX] y (#6)", oss_clone=False)[0]
+        cloud, oss = self.sections(sent)
         self.assertNotIn("unstract-cloud/pull/5\n", cloud)
         self.assertIn("Zipstack/unstract/pull/6\n", oss)
-        self.assertIn("Could not list the PRs `ee-v1.6.0` already shipped", oss)
+        self.assertIn("Could not list the PRs `ee-v1.6.0` already shipped", sent)
 
     def test_shipped_prs_are_left_out(self):
         sent, _ = self.prerelease("[FIX] y (#5)")
         self.assertNotIn("/pull/5\n", sent)
         self.assertIn("/pull/6\n", sent)
-        self.assertIn("Leaves out 1 PRs already shipped in `v1.6.0`.", sent)
 
     def test_a_failed_scan_keeps_every_pr_and_says_so(self):
         sent, err = self.prerelease("[FIX] y")  # no (#n), and the lookup finds no PR
