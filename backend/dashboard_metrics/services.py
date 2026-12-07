@@ -30,7 +30,6 @@ from workflow_manager.workflow_v2.models.workflow import Workflow
 from dashboard_metrics.models import ActivitySurface, Granularity
 from unstract.core.data_models import ExecutionStatus
 
-
 # platform-service writes page_usage.created_at as naive local time, which can
 # read up to a timezone offset earlier than the run it belongs to.
 PAGE_USAGE_CLOCK_SLACK = timedelta(days=1)
