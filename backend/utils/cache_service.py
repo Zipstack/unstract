@@ -7,6 +7,7 @@ from django.conf import settings
 from django.core.cache import cache
 from django_redis import get_redis_connection
 from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import RedisError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from unstract.core.cache.redis_client import create_redis_client
@@ -23,6 +24,14 @@ return 0
 """
 
 logger = logging.getLogger(__name__)
+
+# What an unreachable or misbehaving Redis raises through CacheService: redis-py's
+# own errors, from both paths. The raw connection (hset, hgetall) raises them
+# directly, and django-redis's omit_exception re-raises the cause of its
+# ConnectionInterrupted wrapper on the Django-cache path (has_key, delete), so
+# the wrapper only shows up as the inner exception in a traceback. Not bare
+# Exception: a TypeError or a bug in a caller must still surface.
+CACHE_UNAVAILABLE_ERRORS = (RedisError,)
 
 
 class CacheService:

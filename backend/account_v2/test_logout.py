@@ -101,6 +101,35 @@ class LogoutEndpointTests(TestCase):
         self.assertIn("idp_hint", response.cookies)
         self.assertFalse(self._signed_in())
 
+    def test_logout_ends_the_session_when_the_membership_cache_fails(self) -> None:
+        with (
+            patch(
+                "account_v2.authentication_controller.UserSessionUtils."
+                "get_organization_id",
+                return_value="org-a",
+            ),
+            patch(
+                "account_v2.authentication_controller.OrganizationMemberService."
+                "remove_user_membership_in_organization_cache",
+                side_effect=RuntimeError("cache down"),
+            ),
+        ):
+            response = self.client.get(LOGOUT_URL)
+        self.assertEqual(response.status_code, 302)
+        self.assertFalse(self._signed_in())
+
+    def test_logout_ends_the_session_even_when_it_fails(self) -> None:
+        # The exception logger signals 5xx responses, which the test client
+        # would otherwise re-raise instead of returning the response.
+        self.client.raise_request_exception = False
+        with patch(
+            "account_v2.authentication_controller.AuthenticationService.user_logout",
+            side_effect=RuntimeError("provider down"),
+        ):
+            response = self.client.get(LOGOUT_URL)
+        self.assertEqual(response.status_code, 500)
+        self.assertFalse(self._signed_in())
+
     def test_post_without_csrf_token_is_refused_and_keeps_session(self) -> None:
         response = self._send("post", csrf=False)
         self.assertEqual(response.status_code, 403)

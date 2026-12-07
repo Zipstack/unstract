@@ -61,6 +61,7 @@ def test_foreign_org_job_is_404(m_keys, m_jobs):
         (ev.JobResultView, "get"),
         (ev.JobCancelView, "post"),
         (ev.JobDeleteView, "delete"),
+        (ev.JobLogsView, "get"),
     ],
 )
 @mock.patch.object(AgentKVJob, "objects")

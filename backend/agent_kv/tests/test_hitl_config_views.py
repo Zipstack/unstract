@@ -352,7 +352,7 @@ class TestReadingAConfigurationThatExists:
     def test_a_saved_row_is_serialised_back(self, org, rows, keys):
         row = mock.Mock(
             hitl_queue_name="invoices",
-            hitl_rules={"percentage": 10},
+            hitl_rules={"rule_json": {"id": "r"}},
             sync_with="Queue",
             ttl_hours=48,
         )
@@ -361,7 +361,7 @@ class TestReadingAConfigurationThatExists:
         resp = views.AgentKVHitlConfigView().get(_request(), pk=KEY_ID)
 
         assert resp.data["hitl_queue_name"] == "invoices"
-        assert resp.data["hitl_rules"] == {"percentage": 10}
+        assert resp.data["hitl_rules"] == {"rule_json": {"id": "r"}}
         assert resp.data["ttl_hours"] == 48
 
 

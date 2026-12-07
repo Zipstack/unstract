@@ -124,10 +124,10 @@ A schema node is one of three shapes, decided structurally:
   | Attribute | Required | Meaning |
   |---|---|---|
   | `description` | **yes** | Prompted to the extractor; also fed to the breadcrumb-prefixed `effective_description`. |
-  | `format` | no (default `string`) | `string` \| `number` \| `currency` \| `date` \| `enum:v1,v2,…` \| `regex:<pattern>` \| any other free-text hint. `number`/`currency` parse via a strip-then-`float()` check; `date` accepts a fixed set of common formats; `enum` matches case-insensitively; `regex` is `re.fullmatch`. |
+  | `format` | no (default `string`) | `string` \| `number` \| `currency` \| `date` \| `enum:v1,v2,…` \| `regex:<pattern>` \| any other free-text hint. `number`/`currency` parse via a strip-then-`float()` check; `date` accepts a fixed set of common formats; `enum` matches case-insensitively, and an `enum:true,false` key comes back in `record` and `normalized_record` as a JSON boolean (`true`/`false`; a blank value stays `""`); `regex` is `re.fullmatch`. |
   | `required` | no (default `false`) | Completeness is checked separately from format. |
   | `aliases` | no (default `[]`) | Alternate names/labels to help the extractor recognize the field. |
-  | `multivalued` | no (default `false`) | Value is a comma-separated string. **Comma handling is not uniform, and the split depends on `format`** — see the note below this table. |
+  | `multivalued` | no (default `false`) | Value is a comma-separated string, also when the model answers with a list (`["Moisture", "Ash"]` comes back as `"Moisture, Ash"`). **Comma handling is not uniform, and the split depends on `format`** — see the note below this table. |
 
   **`multivalued` and the comma-ambiguous formats.** Validation and
   normalization disagree about what the elements of a multivalued value are,
@@ -519,13 +519,20 @@ keyed on the queue rather than on this job's id —
 `GET /mr/api/{org}/approved/result/{class}/?hitl_queue_name=<name>`. **Both
 coordinates are echoed to you**: pass the `hitl_queue_class` from your result
 payload as `{class}`, and the `hitl_queue_name` as the query parameter.
+**`hitl_queue_name` is required here**: every review queue of an
+organization's jobs shares one `hitl_queue_class`, so a pull without it would
+take, and remove, approved records from all of them, and is refused with a 400.
 `hitl_queue_class` appears only once the push has landed, which is also exactly
-when there is something to read.
+when there is something to read. Each record you read back names its own
+`hitl_queue_name`, and its `execution_id` is this job's id (`file_execution_id`
+is empty: a job is not a workflow file execution).
 
 The review record carries the document itself, for the reviewer's preview,
 and for the `kv` extractor the extracted values only: `normalized_record`,
 with each key's `highlight` attached so a reviewer can click a value to find it
-on the page. Highlights appear only for jobs submitted with
+on the page, and its confidence, shown on hover and coloured when below 100%.
+The review header shows `hitl_push_decision`, the reason the job was sent.
+Highlights and confidence appear only for jobs submitted with
 `enable_highlight=true`. The approved results you read back have the same
 `normalized_record` shape, carrying the reviewer's edits.
 
@@ -542,13 +549,17 @@ and is deleted with the review record, not with this API's staged input.
 
 ### 3d. `hitl_rules` — review only the jobs worth reviewing
 
-`hitl_queue_name` on its own pushes **every** completed job. `hitl_rules`
-decides which ones — on the request, as below, or standing on the key (§3e):
+`hitl_queue_name` on its own pushes **every** completed job. With
+`hitl_rules` as well, a job is pushed only when its rules match. There is no
+percentage sampling. A job whose extraction lost output (`extraction_degraded:
+true`) is pushed whatever its rules say, with the reason `extraction lost output
+(<codes>)`: a lost key reads `found: false`, so rules cannot distinguish lost
+keys from genuinely absent ones. Rules go on the request, as below, or stand on the key
+(§3e):
 
 ```json
 {
   "match": "any",
-  "percentage": 10,
   "conditions": [
     {"key": "invoice_total", "metric": "qa_status", "op": "eq", "value": "failed"},
     {"key": "*", "metric": "found", "op": "eq", "value": false}
@@ -558,21 +569,36 @@ decides which ones — on the request, as below, or standing on the key (§3e):
 
 | Field | Notes |
 |---|---|
-| `conditions` | A list over the per-key audit entries the `kv` extractor returns. Each is `{key, metric, op, value}`. `key` defaults to `"*"`, meaning **any key in the result** — the common case, and the one piece of vocabulary that is not the rule engine's. **Not supported on `table`** — it returns no per-key entries, so `conditions` on a `table`-only submit is a 400 naming the field, not a silent ignore. `percentage` and `rule_json` stay allowed there. |
-| `metric` | `qa_status`, `challenge_status` (strings, `eq`/`ne`), `found` (boolean, `eq`/`ne`), `confidence` (number on a 0–100 scale, `lt`/`lte`/`gt`/`gte`/`eq`/`ne`). |
-| `percentage` | A whole number `0`–`100` (`10.0` is a 400). A **per-job** decision, not a batch allocation: a hash of the job id, so it is deterministic for a given job and converges on the share over many jobs. Over five jobs it says nothing. `0` and `100` are exact. |
-| `rule_json` | A raw query-builder tree, handed to the platform's own rule engine verbatim — the whole HITL rules grammar: `filterByValue.<key>` and `jsonField.<key>` against the extracted values, `jsonConfidence.<key>` against the per-key scores, nested groups and negation. Use it for anything the simple form cannot say. For a per-key confidence threshold use `jsonConfidence.<key>`, or a `conditions` entry on the `confidence` metric; the engine's `confidence.<key>` field does **not** apply the operator you write, so a "less than" rule there means its own inverse. |
-| `match` | `any` (default) or `all`, across whichever of the three you sent. |
+| `conditions` | A list over the per-key audit entries the `kv` extractor returns. Each is `{key, metric, op, value}`. `key` defaults to `"*"`, meaning **any key in the result** — the common case, and the one piece of vocabulary that is not the rule engine's. **Not supported on `table`** — it returns no per-key entries, so `conditions` on a `table`-only submit is a 400 naming the field, not a silent ignore. `rule_json` stays allowed there. |
+| `metric` | `qa_status`, `challenge_status` (strings, `eq`/`ne`), `found` (boolean, `eq`/`ne`), `confidence` (number on a 0–100 scale, `lt`/`lte`/`gt`/`gte`/`eq`/`ne`), `has_confidence` (boolean, `eq`/`ne`: whether the key has a score at all; a `confidence` comparison skips an unscored key, so `has_confidence eq false` is how to route one). |
+| `rule_json` | A raw query-builder tree, handed to the platform's own rule engine verbatim — the whole HITL rules grammar: `filterByValue.<key>` and `jsonField.<key>` against the extracted values, `jsonConfidence.<key>` against the per-key scores, nested groups and negation. Use it for anything the simple form cannot say. `jsonField.<key>` and `jsonConfidence.<key>` take a two-part value, `[path, value]` (saved by the review settings screen as `[[path, value]]`, which is also accepted): `jsonField.address` with `["city", "Pune"]` and `equal` compares `address.city`; `jsonConfidence.total` with `["", 80]` and `json_path_confidence_less` selects a key scoring below 80. The path is optional: on a key holding an object it names a sub-key (`jsonConfidence.statement_period` with `["from", 80]`), and empty it compares every sub-key. `confidence.<key>` compares the key's score with the operator you write. Both accept the `conditions` operator names (`lt`, `gte`, …) too. |
+| `match` | `any` (default) or `all`, across the `conditions` and `rule_json` you sent. Under `all`, two or more conditions on the same array's `[*]` column are answered **row by row**: they match only when one row satisfies all of them. |
 
-At least one of `conditions`, `percentage` or `rule_json` is required — a rules
+**Keys inside an array.** A `kv` array such as `line_items` returns one entry
+for the array and one per cell, and both forms can address a cell:
+
+| You want | In `conditions` (`key`) | In `rule_json` |
+|---|---|---|
+| One cell, rows counted from 0 | `line_items.0.total` | field `filterByValue.line_items.0.total` or `jsonConfidence.line_items.0.total` |
+| That column in **any** row | `line_items[*].total`, or `line_items.*.total` | confidence only: field `jsonConfidence.line_items` with value `["[*].total", 80]` |
+| The array itself (`qa_status`, `challenge_status`) | `line_items` | — |
+
+**How this relates to a workflow's review rules.** `rule_json` is the same
+grammar a workflow's review rules use, run by the same engine, and the review
+settings screen on an API key builds it the same way. `conditions` exist only
+here: they route on the per-key audit fields the `kv` extractor returns
+(`qa_status`, `challenge_status`, `found`, per-key and per-cell confidence),
+which a workflow's results do not carry.
+
+At least one of `conditions` or `rule_json` is required. `percentage` is a 400. A rules
 object that says nothing is a 400 rather than a guess, because it could equally
 mean "review everything" or "review nothing". **Every key, metric, operator and
 value in `conditions` is validated on the submit request**, so a typo there is
 a 400 naming it. A `key` is at most 256 characters and carries no control
 characters. `rule_json` is checked only for being an object and goes to
-the rule engine as-is, so a typo *inside it* is a rule that never matches
-rather than a 400 — the engine answers for its own input by reporting a
-non-match rather than raising, so the fail-open below does not cover it.
+the rule engine as-is, so a typo *inside it* — a field or value that names
+nothing — is a rule that never matches rather than a 400. A tree the engine
+cannot read at all takes the fail-open below.
 
 **`confidence` is compared on a 0–100 scale.** A value of 1.0 or less is read
 as a 0–1 score and scaled up before comparison, so `confidence lt 80` means the
@@ -586,6 +612,11 @@ cannot distinguish them from high ones.
 **How the score itself is computed is [§5a](#5a-highlight-and-confidence-data)**
 — read it there, and read it with `confidence_lines`. It is deliberately not
 restated here: a second statement of it is a second thing to keep in step.
+With `enable_word_confidence`, rules compare the score the review screen shows:
+per line, the lower of `confidence` and `word_confidence_by_line`, averaged over
+the value's lines. A value whose line scored 1.0 but whose own word scored
+0.866 is compared as 86.6. A key with only word scores counts for
+`has_confidence`.
 
 **What you get back.** `hitl_push_decision` is echoed on the status document and
 the terminal result for a job that carried rules, in the evaluator's own words
@@ -599,6 +630,14 @@ which fields are present** — it says which way the decision went:
 | `rules could not be evaluated; pushed anyway` | The gate itself failed and pushed the job rather than dropping it. `hitl_queue_class` may be absent. |
 | absent | No rules governed this job — you sent none and none were configured — or the push failed, which is in the server logs. |
 | anything else | The evaluator reported something this table does not cover. Treat it as "pushed" if `hitl_queue_class` is present and as unknown otherwise, rather than as a decline — the two prefixes above are the only decline signal. |
+
+**`hitl_pushed`** says it directly: `true` once the job is in its review queue,
+`false` when the rules declined it or the push failed, and absent until a push
+was tried. `hitl_queue_name` is the queue that governed the job and is present
+either way, so do not read it as "waiting for review". A `rule_json` match names
+what met each condition, e.g.
+`matched: rule_json (headerInfo.batchId confidence 94.95 < 100 AND testResults.4.result confidence 94.3 < 100)`;
+a `jsonConfidence` sub-path of `[*].<column>` reads that column in every row.
 
 Do **not** read an absent `hitl_queue_class` as "declined". A review app older
 than this feature can push successfully and return no class, and only the
@@ -745,9 +784,9 @@ caller who cannot see it.
 
 **Rules are refused where the deployment cannot evaluate them.** A deployment
 can have human review without the rules evaluator, and the push then ignores
-the rules and sends every completed job -- so a configured `percentage` of 1
-would push 100% of them. Both these endpoints and the submit request refuse
-`hitl_rules` there, rather than accept a sampling rule that will not sample.
+the rules and sends every completed job. Both these endpoints and the submit
+request refuse `hitl_rules` there, rather than accept rules that will not
+apply.
 A queue name alone is still accepted: it predates the rules and means "push
 every completed job" by design.
 
@@ -757,7 +796,7 @@ configuration tomorrow has not retroactively changed a job running today.
 
 **What this means for response stability.** Once a configuration row exists,
 a caller who sends neither field can start seeing **`hitl_queue_name`,
-`hitl_queue_class` and `hitl_push_decision`** on the status document and the
+`hitl_queue_class`, `hitl_push_decision` and `hitl_pushed`** on the status document and the
 terminal result. Nothing that was present disappears.
 
 Two things do change meaning, and both are about absence rather than presence:
@@ -851,6 +890,49 @@ curl https://api.unstract.example/api/v1/agentic-extract/5b6e9b0a-... \
   -H "Authorization: Bearer 5c9e2c9e-1234-4a5b-9c6d-abcdef012345"
 ```
 
+### 4a. Execution log — `GET /api/v1/agentic-extract/{job_id}/logs`
+
+The status document names the stage a job is in. The log says what happened
+inside it: each engine step starting and finishing, each LLM call that is
+retried and why, each key QA re-extracted and whether it then passed
+(`QA re-extracted headerInfo.batchId 3 time(s): failed`), work the engine had to
+drop, and how the job ended. The QA lines are written when the job ends. Poll it
+while a job runs, passing the last `seq` you saw as `after` to get only the new
+lines.
+
+| Query parameter | Default | Meaning |
+|---|---|---|
+| `after` | `0` | Return lines with `seq` above this. |
+| `level` | all | Minimum level: `INFO`, `WARN` or `ERROR`. |
+| `limit` | `200` | At most this many lines, 1–1000. |
+
+```json
+{
+  "job_id": "5b6e9b0a-...",
+  "status": "running",
+  "logs": [
+    {"seq": 41, "time": "2026-12-04T05:12:03.481Z", "level": "INFO", "stage": "extraction", "message": "key_extractor started"},
+    {"seq": 42, "time": "2026-12-04T05:12:31.020Z", "level": "WARN", "stage": "extraction", "message": "LLM call on the advanced adapter failed (status 429); retrying in 2s (attempt 2 of 8)"}
+  ],
+  "next_after": 42
+}
+```
+
+- A line carries step names, reason codes, counts and timings, **never document
+  content**.
+- Only the `kv` extractor writes a log today; a `table` job's log is empty.
+- A job keeps at most 5,000 lines; past that, later lines are dropped.
+- The log lives as long as the result: past `expires_at`, or after a `DELETE`, it is
+  deleted with the job's files and this endpoint returns 404. An unknown job id, or
+  another organization's, is also a 404.
+- `400` for an `after` or `limit` that is not a whole number in range, or an
+  unknown `level`.
+
+```bash
+curl "https://api.unstract.example/api/v1/agentic-extract/5b6e9b0a-.../logs?after=40&level=WARN" \
+  -H "Authorization: Bearer 5c9e2c9e-1234-4a5b-9c6d-abcdef012345"
+```
+
 ## 5. Result — `GET /api/v1/agentic-extract/{job_id}/result`
 
 Re-readable until `expires_at` (D11), plus explicit `DELETE`.
@@ -874,11 +956,13 @@ Re-readable until `expires_at` (D11), plus explicit `DELETE`.
 - **`FAILED`**: `200` with
   `{"success": false, "status": "failed", "error": "<user-safe message>"}` —
   **plus `extraction_salvaged: true` and an `extractors` block when the run
-  failed only after its extraction had finished.** Today that is one case: a
-  `calculations` run that failed. The extraction succeeded and its OCR and LLM
-  spend was already flushed, so destroying it billed the customer for an answer
-  and then threw it away; the executor hands the record over on that path and
-  the backend now stores it (`FinalizeView._fail`).
+  failed only after its extraction had finished.** Today that is two cases: a
+  `calculations` run that failed, and an LLM response cut off at `max_tokens`
+  after the retry at the model's output ceiling. In both the extraction
+  succeeded and its OCR and LLM spend was already flushed, so destroying it
+  billed the customer for an answer and then threw it away; the executor hands
+  the record over on those paths and the backend stores it
+  (`FinalizeView._fail`).
 
   `success` stays `false`, deliberately, and this is where the two salvage
   paths differ. The job *did* fail — the caller asked for calculations and did
@@ -933,8 +1017,9 @@ engine's standard result object:
   meaning. The AST gate is a separate, fail-closed, server-side control re-run inside
   the sandbox worker (the engine's client-side copy is never trusted), and a gate
   rejection is **never** visible here: it makes the whole job **fail**, so the result is
-  the `FAILED` body above — which carries no `execution` block and no
-  `codegen_validation_passed` at all.
+  the `FAILED` body above, which never carries `codegen_validation_passed`. It may
+  carry a salvaged `execution` block, since the extraction itself succeeded; that is
+  the retained record described under the failure body, not a codegen signal.
 
   **In the shipped worker image this field is `false` on every calculations job that
   ran codegen** (i.e. wherever `calculations_applied` is `true`; on a budget-skipped job
@@ -953,8 +1038,9 @@ engine's standard result object:
   not come back. Present only when `calculations_applied` is `true`.
 - `calculation_rows: [...]` — an array of computed JSONL rows. Present on any
   `COMPLETED` result for a job that supplied `calculations`, including a budget-skipped
-  one, where it is `[]`. A `FAILED` body carries no engine blob, so the key is
-  absent there. A `CANCELLED` body carries it **whenever it carries an `extractors`
+  one, where it is `[]`. The key is absent from a `FAILED` body: the rows are not
+  part of the salvage a failure retains, so even a failed job that carries a partial
+  record carries no `calculation_rows`. A `CANCELLED` body carries it **whenever it carries an `extractors`
   block** — the raced-cancel case in the status bullets above, where the extraction
   finished before the cancel landed and the stored result is served. Those are exactly
   the cancelled jobs that were billed for the work, so a consumer that skips
@@ -1005,25 +1091,27 @@ fully billed job with no log at any level.
 So `calculation_rows` on a `success: true` job is complete: there is no truncation flag
 to check, because there is no truncated success.
 
-**On a failed calculation the extraction is retained inside the executor but does NOT
-reach you**, and the error strings say so rather than implying otherwise. They went
-through two wrong wordings first, both worth knowing because a consumer may have been
-written against either: `"the extraction is in \`data\`"` pointed at a field no caller
-can reach, and `"the extraction was kept"` made the same promise one step vaguer
-instead of retracting it. They now say **"the extraction could not be returned"**.
+**On a failed calculation the extraction is retained and reaches you**, in the
+`FAILED` body described above, under `extraction_salvaged: true`. The error strings
+still read `"the extraction could not be returned"`, which now understates what
+happens; they are a user-safe summary of why the job failed, not a statement about
+the body, and a consumer should read `extraction_salvaged` rather than parse them.
 
 What is retained, and where: the document's `record`, `normalized_record` and `keys`
-survive the failure inside the executor's own result object rather than being
-discarded, because the job was billed for them — and the markers that qualify them
-(`extraction_degraded`, `extraction_dropped`, `qa_passed`, `qa_unchecked`,
-`qa_partial`, `challenge_passed`, `challenge_unchecked`, `budget_exhausted`,
-`budget_skipped_stages`, `document_class`) travel with them, so a salvaged record can
-never read as fully validated. They are all dropped before the API: the callback
-forwards no `data` on the failure arm, and the finalize view writes only the error. So
-a `FAILED` body still carries no engine blob, exactly as the status bullets above say.
-The retention exists so that wiring it through is a change to those two hops rather
-than a re-extraction; until then, do not write a consumer that expects a partial
-record on a failed job.
+survive the failure rather than being discarded, because the job was billed for them —
+and the markers that qualify them (`extraction_degraded`, `extraction_dropped`,
+`qa_passed`, `qa_unchecked`, `qa_partial`, `challenge_passed`, `challenge_unchecked`,
+`budget_exhausted`, `budget_skipped_stages`, `document_class`) travel with them, so a
+salvaged record can never read as fully validated.
+
+They reach you through two hops this paragraph once described as dropping them: the
+callback forwards the salvage as `result` on the failure arm, and the finalize view
+writes it alongside the error. **A consumer must therefore read `success`/`status`,
+and never infer from the presence of a result that the extraction completed.**
+
+An ordinary failure still carries nothing: the salvage is populated only when the
+engine actually produced a record, so an early failure returns an empty payload
+rather than a misleading partial one.
 
 **Drift from the spec:** §7.3 sketches the failed-job body as
 `{success: false, error, timing}`. The shipped body
@@ -1081,6 +1169,9 @@ completed, failed and cancelled — so a client branches on one key. They descri
 the job; each extractor keeps its own `success` inside its own block.
 `usage_summary.total` is the billing figure; `by_extractor` exists so a
 multi-extractor job can be attributed. With one extractor they are the same numbers.
+In `cost_summary.agents`, keys that QA or the challenger re-extract are counted
+under `kv_qa_reextract`, `kv_challenger_reextract` and
+`kv_array_challenger_reextract`, not under `kv_extractor`.
 Note the **failed** and **cancelled** payloads above are NOT extractor-keyed: a
 failure belongs to the job, not to one extractor.
 
@@ -1120,7 +1211,8 @@ array entry's `rows` — gains up to four fields:
   "highlight": [[0, 38, 12, 792, {"offset": 0, "width": 612, "page_width": 612}]],
   "confidence": 0.93,
   "confidence_lines": 1,
-  "word_confidence": [{"text": "1,240.00", "confidence": 0.74}]
+  "word_confidence": [{"text": "1,240.00", "confidence": 0.74}],
+  "word_confidence_by_line": {"12": 0.74}
 }
 ```
 
@@ -1129,7 +1221,8 @@ array entry's `rows` — gains up to four fields:
 | `highlight` | One entry per line the value spans, each `[page, y, height, 792, {offset, width, page_width}]`. Page is **0-indexed**. Coordinates are scaled into a 792x612 box: a viewer places the overlay with `top = (y - height) / 792 * 100`. This is the same convention the Prompt Studio document viewer and the `table` extractor use. |
 | `confidence` | Mean OCR line confidence across the value's lines, rounded to 4 places. Lines the OCR reported no confidence for are excluded from the mean rather than counted as zero. **Read it with `confidence_lines`, not alone.** The scale is whatever your OCR reports and is not normalised — do not assume 0–1 without checking your adapter. |
 | `confidence_lines` | How many lines of `line_start`..`line_end` actually carried a confidence and so contributed to `confidence`. Present whenever `confidence` is. It is the denominator that makes `confidence` safe to read: because unmeasured lines are excluded rather than averaged in as zero, a value spanning twenty lines of which one scored 0.99 reports `confidence: 0.99` with `confidence_lines: 1`. A caller gating auto-acceptance on `confidence >= 0.95` without this will accept values that were barely measured. |
-| `word_confidence` | Only with `enable_word_confidence`. The OCR's per-word entries for those lines, as reported — not averaged, since `confidence` is already the single number. |
+| `word_confidence` | Only with `enable_word_confidence`. The OCR's entries for the value's own words that it scored low, on those lines, with `confidence` as a number. Other words the OCR flagged on the same lines are left out. A word counts as the value's when it equals one of the value's words or, past two characters, shares most of its characters with the value, so an OCR misread such as `114/251` for `114/25I` still counts. |
+| `word_confidence_by_line` | Only with `enable_word_confidence`. The lowest score among those words, per line: `{"<line>": score}`. A line where none of the value's words was flagged scores 1.0. The review screen shows the lower of this and `confidence`, so word confidence never makes a value look more certain than its line. |
 
 Each is omitted individually. A key that was not found has no line citation, so
 it gets none of them; a found key always gets `line_start`/`line_end` as before.
@@ -1198,6 +1291,7 @@ rather than always present.
 
 | Marker | Type | Present when | What it means for the field it qualifies |
 | --- | --- | --- | --- |
+| `extraction_dropped_detail` | `object[]` | alongside `extraction_dropped` | One entry per drop: `code` (an `extraction_dropped` value), `stage` (which call lost it), and `page` or `array_path` when known. An array whose response could not be read even after one retry comes back with zero rows and `qa_status: failed`, `challenge_status: failed`, so a `qa_status` rule on it routes the job to review. |
 | `qa_unchecked` | `true` | the `kv_qa` stage did not run — absent from the graph, skipped by the ceiling, or it raised | `qa_passed` is **absent** — read its absence as "not checked", per the rule stated above this table. No format check, no grounding check and no re-extraction ran. |
 | `challenge_unchecked` | `true` | at least one key's **final** value was never challenged | `challenge_passed: true` means "nothing was found wrong about the values that WERE judged", which is not the same as a clean challenge of the record you are reading. |
 | `budget_exhausted` | `true` | the per-job token ceiling bit anywhere | Some work the job was asked to do did not happen. |
@@ -1476,9 +1570,9 @@ curl -X POST https://api.unstract.example/api/v1/agentic-extract/5b6e9b0a-.../ca
 ## 7. Delete — `DELETE /api/v1/agentic-extract/{job_id}`
 
 Deletes the result and any residual staged input immediately, blanks the refs whose
-objects are confirmed gone, and marks the job `files_purged` (`204`, no body). The job
-row itself is retained (audit trail); a later `result` fetch 404s, and status still
-works.
+objects are confirmed gone, marks the job `files_purged` and deletes its execution
+log (`204`, no body). The job row itself is retained (audit trail); a later `result`
+or `logs` fetch 404s, and status still works.
 
 A few details that matter if you are changing this endpoint:
 
@@ -1638,6 +1732,10 @@ production.
   ([§6](#6-cancel--post-apiv1agentic-extractjob_idcancel)) leaves the input alone. A cancelled
   job's staged input is therefore cleaned up the ordinary way: by the TTL sweep once
   `expires_at` passes, or by an explicit `DELETE /api/v1/agentic-extract/{job_id}`.
+- **The execution log goes with the files.** `AgentKVJob.mark_files_purged`, which
+  both TTL cleanup and `DELETE` call, deletes the job's log lines under the same row
+  lock that sets `files_purged`, and the internal log endpoint takes that lock too, so
+  no line can land on a purged job.
 - **Result retention**: `AGENT_KV_RESULT_TTL_DAYS` (default **7** days, D10's
   engineering default) — results are re-readable until then, then swept by the
   internal `ttl-cleanup` endpoint ([§11](#11-deploy-checklist)), which blanks
