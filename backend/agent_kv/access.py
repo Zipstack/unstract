@@ -54,4 +54,7 @@ def assert_logs_retained(job: AgentKVJob) -> None:
     not the other is not retention.
     """
     if job.files_purged or (job.expires_at and job.expires_at < timezone.now()):
-        raise NotFound("This job's log is no longer available.")
+        # The `code`, not a bare status: a client cannot tell retention from the
+        # other 404s this route can answer with. `drf_standardized_errors` puts
+        # it in `errors[].code`; see the Logs screen, which keys on it.
+        raise NotFound("This job's log is no longer available.", code="log_not_retained")
