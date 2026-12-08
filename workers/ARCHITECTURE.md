@@ -4,7 +4,7 @@
 
 This package implements lightweight workers that communicate with the Document Studio Django backend via internal APIs, eliminating Django ORM dependencies and enabling independent deployment and scaling.
 
-> **Transport.** Tasks are carried by PostgreSQL (`pg_queue_message`), claimed by `pg-queue-consumer` processes with `SELECT ... FOR UPDATE SKIP LOCKED`. PG has been the only task transport since UN-4046; RabbitMQ is no longer used for tasks. Each worker still builds a Celery app object, but only to register its tasks; no Celery worker consumes them. See [`queue_backend/pg_queue/README.md`](queue_backend/pg_queue/README.md).
+> **Transport.** Tasks are carried by PostgreSQL (`pg_queue_message`), claimed by `pg-queue-consumer` processes with `SELECT ... FOR UPDATE SKIP LOCKED`. PG is the only task transport; RabbitMQ is no longer used for tasks. Each worker still builds a Celery app object, but only to register its tasks; no Celery worker consumes them. See [`queue_backend/pg_queue/README.md`](queue_backend/pg_queue/README.md).
 
 ## Architecture Decision
 

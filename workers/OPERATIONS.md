@@ -100,9 +100,9 @@ Nothing scrapes these in cloud yet (no PodMonitoring/alerts — deferred);
 they're for direct curl during incidents, dashboards-to-come, and the
 load-test harness.
 
-Every task-processing worker is a PG-queue process (PG has been the only task
-transport since UN-4046), so these endpoints and the queue table itself are
-the whole picture: there is no broker to inspect.
+Every task-processing worker is a PG-queue process (PG is the only task
+transport), so these endpoints and the queue table itself are the whole
+picture: there is no broker to inspect.
 
 ### Logging
 
