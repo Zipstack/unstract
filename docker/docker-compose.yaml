@@ -664,9 +664,9 @@ services:
   # self-chains onto for async/callback dispatch (Prompt Studio run/index/extract,
   # lookups). Registers the ide_callback worker's tasks (ide_prompt_complete,
   # ide_index_complete, extraction_complete, …). The only IDE-callback consumer:
-  # dispatch_with_callback always enqueues to PG (UN-4046), so scaling this to zero
-  # strands every Prompt Studio result. No broker dependency: these callbacks only
-  # do API writes + ws emits, never an onward dispatch.
+  # dispatch_with_callback always enqueues to PG, so scaling this to zero strands
+  # every Prompt Studio result. No broker dependency: these callbacks only do API
+  # writes + ws emits, never an onward dispatch.
   # Lightweight, so a modest concurrency suffices; scale via replicas (SKIP LOCKED).
   worker-pg-ide-callback:
     image: unstract/worker-unified:${VERSION}
