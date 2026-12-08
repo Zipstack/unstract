@@ -140,6 +140,7 @@ export function Combobox(props: ComboboxProps): JSX.Element {
         <div
           ref={frameRef}
           data-slot="combobox"
+          data-testid={props["data-testid"]}
           data-state={listbox.open ? "open" : "closed"}
           data-invalid={control.invalid ? "" : undefined}
           data-disabled={disabled ? "" : undefined}
@@ -206,6 +207,7 @@ export function Combobox(props: ComboboxProps): JSX.Element {
         frameRef={frameRef}
         contentRef={contentRef}
         {...listName(props, control)}
+        testId={props["data-testid"]}
       />
     </PopoverPrimitive.Root>
   );

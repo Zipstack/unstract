@@ -27,6 +27,8 @@ export type PaginationProps = Readonly<{
   pageSizeOptions?: readonly number[];
   /** Names the landmark; default "Pagination". */
   "aria-label"?: string;
+  /** Lands on the landmark; its controls are found by role inside it. */
+  "data-testid"?: string;
   className?: string;
 }>;
 
@@ -78,6 +80,7 @@ export function Pagination({
   onPageSizeChange,
   pageSizeOptions = DEFAULT_PAGE_SIZES,
   "aria-label": label = "Pagination",
+  "data-testid": testId,
   className,
 }: PaginationProps): JSX.Element {
   const pages = pageCount(total, pageSize);
@@ -148,6 +151,7 @@ export function Pagination({
   return (
     <nav
       data-slot="pagination"
+      data-testid={testId}
       aria-label={label}
       className={cn(
         "ui:flex ui:flex-wrap ui:items-center ui:gap-2 ui:text-body-small ui:text-muted-foreground",
