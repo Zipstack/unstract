@@ -113,7 +113,7 @@ is convention.
 
 ## Data display
 
-- Cards, badges, status chips, run history, avatars, stat tiles, key-value lists, separators and scroll areas come from `components/ui/display/`; its README lists their props.
+- Cards, badges, status chips, run history, avatars, stat tiles, key-value lists, separators and scroll areas come from `components/ui/display/`; see its README.
 
 ## Code and data
 

@@ -23,6 +23,10 @@ describe("runStatusTone", () => {
     ["STOPPED", "not-started"],
     ["SUCCESS", "done"],
     ["FAILURE", "failed"],
+    ["INPROGRESS", "waiting"],
+    ["RESTARTING", "waiting"],
+    ["YET_TO_START", "not-started"],
+    ["PAUSED", "not-started"],
     ["completed", "done"],
     ["Error", "failed"],
     ["QUEUED", "not-started"],
@@ -42,10 +46,15 @@ describe("runStatusName", () => {
     ["STOPPED", "Stopped"],
     ["SUCCESS", "Done"],
     ["FAILURE", "Failed"],
+    ["INPROGRESS", "Running"],
+    ["RESTARTING", "Restarting"],
+    ["YET_TO_START", "Not started"],
+    ["PAUSED", "Paused"],
     ["partial_success", "Partial"],
     ["QUEUED_FOR_RETRY", "Queued for retry"],
     ["custom", "Custom"],
     ["", "Unknown"],
+    ["_", "Unknown"],
   ])("names %s %s", (status, name) => {
     expect(runStatusName(status)).toBe(name);
   });

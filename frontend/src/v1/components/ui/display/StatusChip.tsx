@@ -39,7 +39,8 @@ export const TONE_CLASS: Record<
     dot: "ui:bg-destructive",
   },
   "not-started": {
-    text: "ui:text-muted-foreground",
+    // muted-foreground on `input` falls short of 4.5:1, so text is foreground.
+    text: "ui:text-foreground",
     bg: "ui:bg-input",
     border: "ui:border-border",
     dot: "ui:bg-muted-foreground",

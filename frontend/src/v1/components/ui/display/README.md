@@ -46,8 +46,8 @@ shows every variant.
   its dot is `aria-hidden`. `RunHistoryBar` pills show the status name.
 - **One status vocabulary.** `STATUS_TONES` is `done` (green), `waiting`
   (amber), `failed` (red) and `not-started` (neutral), from the `success`,
-  `warning`, `destructive` and `muted-foreground` tokens over a tint
-  (`input` for `not-started`). It is
+  `warning` and `destructive` tokens over a tint, and `foreground` over
+  `input` for `not-started`. It is
   separate from the navigation `STEP_STATES`, which track a user's progress
   through steps.
 - **Badge or StatusChip.** A badge says what something is or how many; a
@@ -82,14 +82,13 @@ shows every variant.
 
 Only the last five runs show (`RUN_HISTORY_MAX`), oldest on the left; fewer
 show as they are, and none shows "No runs yet". Each pill's text is the
-status name (or `label`), shown uppercase, and its accessible name adds the
+status name (or `label`), shown uppercase, and screen readers also hear the
 time: "Done, run at 28 Nov 09:12". `at` is shown as given, so format it
 first. With `onSelect` each pill is a button; without it, plain text.
 
 `runStatusName(status)` and `runStatusTone(status)` map a backend status,
 ignoring case. The first six are a workflow execution's statuses, as the
-last-run list sends them; `SUCCESS` and `FAILURE` are a pipeline's
-`last_run_status`.
+last-run list sends them; the rest are a pipeline's `last_run_status`.
 
 | Status | Name | Tone |
 | --- | --- | --- |
@@ -101,6 +100,10 @@ last-run list sends them; `SUCCESS` and `FAILURE` are a pipeline's
 | `STOPPED` | Stopped | not-started |
 | `SUCCESS` | Done | done |
 | `FAILURE` | Failed | failed |
+| `INPROGRESS` | Running | waiting |
+| `RESTARTING` | Restarting | waiting |
+| `YET_TO_START` | Not started | not-started |
+| `PAUSED` | Paused | not-started |
 | empty | Unknown | not-started |
 | anything else | sentence-cased, `_` as spaces | not-started |
 

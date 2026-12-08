@@ -28,6 +28,10 @@ const KNOWN_STATUS: Readonly<
   // A pipeline's last_run_status.
   SUCCESS: { tone: "done", name: "Done" },
   FAILURE: { tone: "failed", name: "Failed" },
+  INPROGRESS: { tone: "waiting", name: "Running" },
+  RESTARTING: { tone: "waiting", name: "Restarting" },
+  YET_TO_START: { tone: "not-started", name: "Not started" },
+  PAUSED: { tone: "not-started", name: "Paused" },
 };
 
 /** The tone for a backend run status; an unknown status reads as not started. */
