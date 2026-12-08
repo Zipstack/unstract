@@ -13,7 +13,7 @@ A line is taken only when all of these hold:
 - no backport conflict PR is open, no fix is owed there or on its OSS line, and Take RC's convergence gate passes
   for the line's tip;
 - no on-prem Take RC of the line has run since that pick: one that failed waits for a person;
-- no Take RC, Backport, Promote or Retire run is unfinished.
+- no Take RC of the line, and no Backport, Promote or Retire run, is unfinished.
 A blocked line is skipped; once its oldest such pick waits longer than backport.CONFLICT_GRACE, the line is an alert.
 A check that cannot run is an alert at once.
 """
@@ -22,7 +22,6 @@ import argparse
 import datetime as dt
 import json
 import os
-import re
 import sys
 
 import backport as bp
@@ -33,7 +32,6 @@ import relstate as rs
 
 TAKE_RC = "take-rc-build.yaml"
 BUSY = (TAKE_RC, "backport.yaml", "promote.yaml", "retire.yaml")
-DECLINED_RE = re.compile(r"^Declined:", re.M)
 
 
 def lines(state):
@@ -51,22 +49,20 @@ def lines(state):
 
 
 def picks(repo, since, branch):
-    """{main sha: unix time it was picked} for each pick onto origin/branch after since. A decline is no pick."""
+    """{main sha: unix time it was picked} for each fix picked onto origin/branch after since and not declined
+    since. The newest commit per original decides, as in rm.trailer_states.
+    """
     out = {}
-    log = rm.git(
-        repo,
-        "log",
-        "--format=%H %ct",
-        "-F",
-        "--grep=(cherry picked from commit",
-        f"{since}..origin/{branch}",
-    )
-    for row in log.splitlines():
-        c, t = row.split()
-        if DECLINED_RE.search(rm.message(repo, c)):
+    for c in rm.git(repo, "rev-list", "--reverse", f"{since}..origin/{branch}").split():
+        kind = rm.classify_commit(repo, c, main=bp.MAIN)
+        if kind not in ("cherry-pick", "declined"):
             continue
-        for o in rm.picked_from(repo, c):
-            out[o] = int(t)
+        t = int(rm.git(repo, "log", "-1", "--format=%ct", c))
+        for o in rm.picked_from(repo, rm.reverted_pick(repo, c, bp.MAIN) or c):
+            if kind == "declined":
+                out.pop(o, None)
+            else:
+                out[o] = t
     return out
 
 
@@ -137,14 +133,19 @@ def release_runs(slug):
     }
 
 
-def busy(runs):
-    """Links to unfinished release runs; a Retire dry run writes nothing, so it does not count."""
+def busy(runs, branch):
+    """Links to unfinished release runs that hold branch. Take RC serializes per line, so another line's run does
+    not count; a Retire dry run writes nothing, so it does not count either.
+    """
     return [
         r["html_url"]
         for wf, wf_runs in runs.items()
         for r in wf_runs
         if r["status"] != "completed"
         and not (wf == "retire.yaml" and "(dry run)" in r["display_title"])
+        and not (
+            wf == TAKE_RC and not r["display_title"].startswith(f"Take RC · {branch} · ")
+        )
     ]
 
 
@@ -167,7 +168,9 @@ def converges(state, branch, oss_repo):
             ".", branch, "on-prem", state, tag, oss_repo=oss_repo
         )
     finally:
-        rm.git(".", "tag", "-d", tag)
+        rm.git(
+            ".", "tag", "-d", tag, check=False
+        )  # a failed cleanup must not hide the gate's result
     print("\n".join(out))
     return code == 0
 
@@ -229,15 +232,24 @@ def run(state, slug, oss_repo, now, summary, alerts, dry_run=False):
     runs = release_runs(slug)
     for branch, prs, oldest in rows:
         fixes = ", ".join(prs)
-        errors = []
-        if unfinished := busy(runs):
-            why = [f"unfinished release runs {', '.join(unfinished)}"]
-        elif last := taken_since(runs, branch, oldest):
-            why = [
-                f"on-prem Take RC {last['html_url']} ({last['conclusion']}) ran after the fix"
-            ]
-        else:
-            why, errors = blockers(state, slug, branch, oss_repo)
+        why, errors = [], []
+        try:
+            if unfinished := busy(runs, branch):
+                why = [f"unfinished release runs {', '.join(unfinished)}"]
+            elif last := taken_since(runs, branch, oldest):
+                why = [
+                    f"on-prem Take RC {last['html_url']} ({last['conclusion']}) ran after the fix"
+                ]
+            else:
+                why, errors = blockers(state, slug, branch, oss_repo)
+                if not (why or errors) and (
+                    unfinished := busy(release_runs(slug), branch)
+                ):  # one may have started while the checks ran
+                    why = [f"unfinished release runs {', '.join(unfinished)}"]
+            if not (why or errors or dry_run):
+                dispatch(slug, branch)
+        except RuntimeError as e:
+            errors.append(f"check or dispatch failed: {e}")
         if why or errors:
             summary.append(f"{branch}: skipped, blocked ({fixes})")
             summary.extend(f"  {w}" for w in why + errors)
@@ -247,15 +259,6 @@ def run(state, slug, oss_repo, now, summary, alerts, dry_run=False):
                     f"{branch}: security fixes {fixes} wait for an on-prem RC, blocked: {'; '.join(why + errors)}"
                 )
             continue
-        if unfinished := busy(
-            release_runs(slug)
-        ):  # one may have started while the checks ran
-            summary.append(
-                f"{branch}: skipped, unfinished release runs {', '.join(unfinished)}"
-            )
-            continue
-        if not dry_run:
-            dispatch(slug, branch)
         summary.append(
             f"{branch}: {'would dispatch' if dry_run else 'dispatched'} an on-prem Take RC build ({fixes})"
         )
@@ -280,15 +283,13 @@ def main(argv=None):
             a.dry_run,
         )
     finally:
+        for line in alerts:
+            print(f"::error::{line}")
         print("\n".join(summary))
         if path := os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(path, "a") as f:
                 f.write("### Auto RC\n\n" + "".join(f"- {s}\n" for s in summary))
-    if alerts:
-        for line in alerts:
-            print(f"::error::{line}")
-        return 1
-    return 0
+    return 1 if alerts else 0
 
 
 if __name__ == "__main__":

@@ -58,11 +58,11 @@ def take_rc(
     )
 
 
-def unfinished(wf, title="t"):
+def unfinished(wf, title="Take RC · release/0.186 · on-prem", status="in_progress"):
     return (
         wf,
         {
-            "status": "in_progress",
+            "status": status,
             "conclusion": None,
             "html_url": f"https://x/{wf}",
             "display_title": title,
@@ -122,9 +122,12 @@ class Repos:
         git(repo, "checkout", "-q", "main")
         with dated(merged):
             sha = commit(repo, name)
-        n = len(self.prs[slug]) + 10
+        n = len(self.prs[slug]) // 2 + 10
         label = rm.SECURITY_UPDATE if security else "bug"
-        self.prs[slug].append({"number": n, "mergeCommit": {"oid": sha}, "label": label})
+        self.prs[slug] += [
+            {"number": n, "mergeCommit": {"oid": sha}, "label": label},
+            {"number": n + 100, "mergeCommit": None, "label": label},  # gh lists some so
+        ]
         if pick:
             git(repo, "checkout", "-q", "release/0.186")
             with dated(picked, committer_only=True):
@@ -132,7 +135,7 @@ class Repos:
         self.sync(slug)
         return sha, f"{slug}#{n}"
 
-    def decline(self, slug, sha):
+    def decline(self, slug, sha, note="\n\nDeclined: not here"):
         repo = self.dirs[slug]
         git(repo, "checkout", "-q", "release/0.186")
         git(
@@ -141,8 +144,14 @@ class Repos:
             "-q",
             "--allow-empty",
             "-m",
-            f"x\n\n(cherry picked from commit {sha})\n\nDeclined: not here",
+            f"x\n\n(cherry picked from commit {sha}){note}",
         )
+        self.sync(slug)
+
+    def revert_pick(self, slug):
+        repo = self.dirs[slug]
+        git(repo, "checkout", "-q", "release/0.186")
+        git(repo, "revert", "--no-edit", "HEAD")
         self.sync(slug)
 
     def sync(self, slug):
@@ -294,6 +303,15 @@ class Run(unittest.TestCase):
         self.repos.decline(OSS, sha)
         self.assertEqual(self.run_()[0], ["No security fix awaits an on-prem RC."])
 
+    def test_reverted_or_empty_pick_does_not_dispatch(self):
+        sha, _ = self.repos.fix(CLOUD, "a")
+        self.repos.revert_pick(CLOUD)
+        self.assertEqual(self.run_()[0], ["No security fix awaits an on-prem RC."])
+        sha, _ = self.repos.fix(OSS, "o", pick=False)
+        self.repos.decline(OSS, sha, note="")  # empty, no Declined: line
+        self.assertEqual(self.run_()[0], ["No security fix awaits an on-prem RC."])
+        self.assertEqual(self.dispatched, [])
+
     def test_stabilizing_line_is_excluded(self):
         self.repos.fix(CLOUD, "a")
         self.run_(state("stabilizing"))
@@ -302,17 +320,23 @@ class Run(unittest.TestCase):
     def test_unfinished_run_skips(self):
         self.repos.fix(CLOUD, "a")
         for wf in autorc.BUSY:
-            self.runs = [unfinished(wf)]
-            summary, alerts = self.run_()
-            self.assertEqual((self.dispatched, alerts), ([], []), wf)
-            self.assertIn(f"https://x/{wf}", summary[1])
-            _, alerts = self.run_(now=self.late())  # a run that never ends still alerts
-            self.assertEqual(len(alerts), 1, wf)
+            for status in ("in_progress", "queued"):
+                self.runs = [unfinished(wf, status=status)]
+                summary, alerts = self.run_()
+                self.assertEqual((self.dispatched, alerts), ([], []), wf)
+                self.assertIn(f"https://x/{wf}", summary[1])
+                _, alerts = self.run_(
+                    now=self.late()
+                )  # a run that never ends still alerts
+                self.assertEqual(len(alerts), 1, wf)
         done = dict(
             unfinished("backport.yaml")[1], status="completed", conclusion="success"
         )
         self.runs = [
             unfinished("retire.yaml", "Retire 0.180 (dry run)"),
+            unfinished(
+                autorc.TAKE_RC, "Take RC · release/0.187 · on-prem"
+            ),  # another line
             ("backport.yaml", done),
         ]
         self.run_()
@@ -320,10 +344,31 @@ class Run(unittest.TestCase):
 
     def test_run_started_during_checks_skips(self):
         self.repos.fix(CLOUD, "a")
-        self.runs_later = [unfinished(autorc.TAKE_RC)]
+        self.runs_later = [unfinished(autorc.TAKE_RC, status="queued")]
         summary, alerts = self.run_()
         self.assertEqual((self.dispatched, alerts), ([], []))
-        self.assertIn("unfinished release runs https://x/take-rc-build.yaml", summary[0])
+        self.assertIn("  unfinished release runs https://x/take-rc-build.yaml", summary)
+        self.api_calls = 0
+        self.assertEqual(len(self.run_(now=self.late())[1]), 1)
+
+    def test_failed_dispatch_alerts_and_goes_on(self):
+        self.repos.fix(CLOUD, "a")
+        st = state()
+        st["branches"].append(st["branches"][0])  # the same line twice: a second line
+        gh = self.gh
+        calls = []
+
+        def flaky(*args, **kw):
+            if args[:2] == ("workflow", "run") and not calls:
+                calls.append(args)
+                raise RuntimeError("gh: 502")
+            return gh(*args, **kw)
+
+        with mock.patch.object(autorc.bp, "gh", flaky):
+            summary, alerts = self.run_(st)
+        self.assertEqual(len(self.dispatched), 1)  # the second line still goes
+        self.assertIn("  check or dispatch failed: gh: 502", summary)
+        self.assertEqual(len(alerts), 1)
 
     def test_take_rc_since_the_fix_blocks(self):
         picked = self.now - dt.timedelta(hours=1)
@@ -435,6 +480,28 @@ class Main(unittest.TestCase):
                 [p for p in printed if p.startswith("::error::")],
                 [f"::error::{a}" for a in alerts],
             )
+
+    def test_crash_keeps_summary_and_alerts(self):
+        def fake(state, slug, oss_repo, now, summary, alerts, dry_run):
+            summary.append("s")
+            alerts.append("a")
+            raise RuntimeError("boom")
+
+        with (
+            tempfile.NamedTemporaryFile("w", suffix=".json") as f,
+            tempfile.NamedTemporaryFile("r", suffix=".md") as step,
+            mock.patch.dict(
+                os.environ, {"OSS_REPO": "/x", "GITHUB_STEP_SUMMARY": step.name}
+            ),
+            mock.patch.object(autorc, "run", fake),
+            mock.patch("builtins.print") as out,
+        ):
+            json.dump(state(), f)
+            f.flush()
+            with self.assertRaisesRegex(RuntimeError, "boom"):
+                autorc.main(["--state", f.name])
+            self.assertEqual(step.read(), "### Auto RC\n\n- s\n")
+        self.assertEqual([c.args[0] for c in out.call_args_list], ["::error::a", "s"])
 
 
 class Lines(unittest.TestCase):

@@ -124,7 +124,7 @@ def _ar_get(url, what):
             err, last = f"HTTP {e.code}: {detail}", e
             if e.code < 500 and e.code != 429:
                 raise RuntimeError(f"registry read {what}: {err}") from e
-        except ValueError as e:  # bad JSON: a retry reads the same
+        except ValueError as e:  # bad JSON is not retried; a body cut short of its Content-Length raises IncompleteRead
             raise RuntimeError(f"registry read {what}: {e!r}") from e
         except (
             OSError,
