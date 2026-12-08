@@ -1011,6 +1011,7 @@ def _apply_agentic_lookups(
     metadata["lookups"] = [
         {
             "field_path": result.get("field_path"),
+            "status": _lookup_status(result),
             "original": result.get("original"),
             "enriched": result.get("enriched"),
             "error": result.get("error"),
@@ -1018,6 +1019,29 @@ def _apply_agentic_lookups(
         for result in data.get("results") or []
     ]
     return {**structured_output, "output": data["enriched"], "metadata": metadata}
+
+
+def _lookup_status(result: dict) -> str:
+    """One word per look-up for API consumers: what happened to the field.
+
+    ``enriched`` (value replaced), ``no_match`` (nothing matched; extracted
+    value kept), ``failed`` (look-up errored; extracted value kept) or
+    ``skipped`` (no value to look up). A per-row field with some rows enriched
+    and some not is ``partial``.
+    """
+    enriched = result.get("enriched")
+    meta = result.get("meta") or {}
+    if isinstance(enriched, list):
+        done = sum(1 for value in enriched if value is not None)
+        if done and done == len(enriched):
+            return "enriched"
+        if done:
+            return "partial"
+    elif enriched is not None:
+        return "enriched"
+    if result.get("error"):
+        return "failed"
+    return "no_match" if meta.get("no_match") else "skipped"
 
 
 def _write_pipeline_outputs(

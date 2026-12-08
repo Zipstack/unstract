@@ -465,6 +465,7 @@ class TestAgenticLookups:
         assert written["output"] == {"vendor": {"name": "ACME Corporation"}}
         assert written["metadata"]["m"] == 1
         assert written["metadata"]["lookups"][0]["original"] == "Acme"
+        assert written["metadata"]["lookups"][0]["status"] == "enriched"
         assert result["data"]["output"] == written["output"]
 
     @pytest.mark.parametrize(
@@ -486,3 +487,20 @@ class TestAgenticLookups:
         )
         assert dispatcher.dispatch.call_count == 1
         assert written["output"] == {"vendor": {"name": "Acme"}}
+
+
+@pytest.mark.parametrize(
+    ("result", "status"),
+    [
+        ({"enriched": "X"}, "enriched"),
+        ({"enriched": None, "meta": {"no_match": 1}}, "no_match"),
+        ({"enriched": None, "error": "boom"}, "failed"),
+        ({"enriched": None}, "skipped"),
+        ({"enriched": ["a", None]}, "partial"),
+        ({"enriched": [None], "error": "1 of 1 rows failed"}, "failed"),
+    ],
+)
+def test_lookup_status(result, status):
+    from file_processing.structure_tool_task import _lookup_status
+
+    assert _lookup_status(result) == status
