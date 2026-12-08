@@ -268,6 +268,30 @@ class Gate(unittest.TestCase):
             rm.declined_originals(self.repo, "release/1.6"),
         )
 
+    def test_revert_reason_is_its_subject(self):
+        # A squashed Revert PR quotes the reverted commits' messages, a "Declined:" line included.
+        self.g("checkout", "-q", "release/1.6")
+        self.g(
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            f"x\n\n(cherry picked from commit {self.c})\n\nDeclined: old",
+        )
+        self.pick(self.c, "release/1.6")
+        p = self.tip("release/1.6")
+        self.g("revert", "--no-commit", p)
+        self.g(
+            "commit",
+            "-q",
+            "-m",
+            f'Revert "x"\n\nThis reverts commit {p}.\n\n* x\n\nDeclined: old',
+        )
+        r = self.tip("release/1.6")
+        self.assertEqual(
+            rm.decline_records(self.repo, "release/1.6"), {self.c: (r, 'Revert "x"')}
+        )
+
     def test_revert_of_non_pick_is_invalid(self):
         work = self.tip("release/1.6")  # the fixture's "work on 1.6": not a pick
         r = self.revert(work, "release/1.6")

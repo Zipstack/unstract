@@ -2053,10 +2053,13 @@ class ArtifactRegistry(unittest.TestCase):
             os.environ.pop(
                 k, None
             )  # a test sets _RC itself; the shell's must not leak in (restored on stop)
-        self.urls, self.pages = [], {}
+        self.urls, self.pages, self.waits = [], {}, []
         urlopen = unittest.mock.patch.object(rs.urllib.request, "urlopen", self.urlopen)
         urlopen.start()
         self.addCleanup(urlopen.stop)
+        sleep = unittest.mock.patch.object(rs.time, "sleep", self.waits.append)
+        sleep.start()
+        self.addCleanup(sleep.stop)
 
     def urlopen(self, req, timeout):
         self.urls.append(req.full_url)
@@ -2189,6 +2192,61 @@ class ArtifactRegistry(unittest.TestCase):
             ),
         ):  # the error body itself cut off
             rs.registry_tags("cloud/backend")
+
+    def test_transient_errors_retry(self):
+        url = self.url("backend")
+        answers = [500, {"versions": []}]
+        self.pages[(url, "")] = answers.pop(0)
+        real = self.urlopen
+
+        def flaky(req, timeout):
+            try:
+                return real(req, timeout)
+            finally:
+                if answers:
+                    self.pages[(url, "")] = answers.pop(0)
+
+        with unittest.mock.patch.object(rs.urllib.request, "urlopen", flaky):
+            self.assertEqual(rs._ar_get(url, "cloud/backend"), {"versions": []})
+        self.assertEqual((len(self.urls), self.waits), (2, [2]))
+        for code in (500, 429):
+            self.urls = []
+            self.waits.clear()
+            self.pages[(url, "")] = code
+            with self.assertRaisesRegex(
+                RuntimeError, f"HTTP {code}: denied \\(after 3 attempts\\)"
+            ):
+                rs._ar_get(url, "cloud/backend")
+            self.assertEqual((len(self.urls), self.waits), (3, [2, 4]))
+        err = urllib.error.URLError("dns")
+        with (
+            unittest.mock.patch.object(
+                rs.urllib.request, "urlopen", side_effect=err
+            ) as m,
+            self.assertRaisesRegex(RuntimeError, "URLError.*after 3 attempts"),
+        ):
+            rs._ar_get(url, "cloud/backend")
+        self.assertEqual(m.call_count, 3)
+
+    def test_client_errors_and_bad_json_do_not_retry(self):
+        url = self.url("backend")
+        for code in (403, 400):
+            self.urls = []
+            self.waits.clear()
+            self.pages[(url, "")] = code
+            with self.assertRaisesRegex(RuntimeError, f"HTTP {code}: denied$"):
+                rs._ar_get(url, "cloud/backend")
+            self.assertEqual((len(self.urls), self.waits), (1, []))
+        self.pages[(url, "")] = 404
+        self.assertIsNone(rs._ar_get(url, "cloud/backend"))
+        with (
+            unittest.mock.patch.object(
+                rs.urllib.request, "urlopen", return_value=io.BytesIO(b"<html>")
+            ) as m,
+            self.assertRaisesRegex(RuntimeError, "JSONDecodeError"),
+        ):
+            rs._ar_get(url, "cloud/backend")
+        self.assertEqual((m.call_count, self.waits), (1, []))
 
     def test_unset_location_or_token_raises(self):
         os.environ.pop("RELSTATE_AR_CHART", None)

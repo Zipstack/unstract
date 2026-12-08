@@ -37,6 +37,7 @@ BOT_ENV = {"GIT_COMMITTER_NAME": "releases-bot", "GIT_COMMITTER_EMAIL": rm.BOT_E
 # conflict PR open longer than CONFLICT_GRACE.
 OWED_GRACE = datetime.timedelta(hours=2)
 CONFLICT_GRACE = datetime.timedelta(hours=24)
+EOF = "EOF_7c1e9b"  # a GITHUB_OUTPUT heredoc delimiter no alert line can equal
 
 
 def run(*args, check=True, input=None, env=None, retry=True):
@@ -201,12 +202,13 @@ def _oldest_line(labels, slug, token=None):
     return _OLDEST[slug]
 
 
-def pr_body(sha, src, branch, head, files=()):
+def pr_body(sha, src, branch, head, files=(), author=None):
     origin = f"Backport of {src} (`{sha}`) to `{branch}`"
     if not files:
         return f"{origin}. Clean pick; the bot squash-merges it in the same Backport run."
     return (
-        f"{origin} conflicted. The conflicted tree is committed **with markers** in:\n\n"
+        (f"@{author}: this pick of your fix needs you.\n\n" if author else "")
+        + f"{origin} conflicted. The conflicted tree is committed **with markers** in:\n\n"
         + "".join(f"- `{p}`\n" for p in files)
         + f"\nResolve on this branch (`{head}`): amend the pick commit or push a fix-up commit; the "
         f"first commit's `(cherry picked from commit {sha})` line carries into the squash. Conflict markers "
@@ -802,6 +804,9 @@ def rescan_plan(held_by_branch):
     return plan, unclassifiable
 
 
+_PICKED = []  # every row pick_row made this run, so a later failure still alerts on it
+
+
 def pick_row(slug, sha, b, cls, pr, title):
     """A failure never stalls the other branches."""
     try:
@@ -819,7 +824,7 @@ def pick_row(slug, sha, b, cls, pr, title):
         run("git", "cherry-pick", "--abort", check=False)
         outcome, detail = "failed", f"{type(e).__name__}: {e}"
     print(f"{sha[:7]} {cls} {b}: {outcome} {detail}")
-    return (
+    row = (
         sha,
         pr,
         cls,
@@ -827,6 +832,8 @@ def pick_row(slug, sha, b, cls, pr, title):
         f"{outcome}{':' if outcome in ('skipped', 'failed') else ''} {detail}",
         rel,
     )
+    _PICKED.append(row)
+    return row
 
 
 def _rescan_classes(slug, scan):
@@ -956,6 +963,73 @@ def fix_labels(slug, src):
         "\n"
     )
     return [x for x in names if rm.LINE_LABEL_RE.fullmatch(x)]
+
+
+_AUTHORS = {}
+
+
+def fix_author(slug, src):
+    """(login, is_bot, merger) of the fix PR, else None; merger is "" when unmerged or a bot.
+
+    Cached per run so the PR and the alert agree.
+    """
+    if not re.fullmatch(r"#\d+", src):
+        return None
+    if (slug, src) in _AUTHORS:
+        return _AUTHORS[slug, src]
+    try:
+        out = gh(
+            "api",
+            f"repos/{slug}/pulls/{src[1:]}",
+            "--jq",
+            '[.user.login, .user.type, .merged_by.login // "", .merged_by.type // ""] | join(" ")',
+        )
+    except RuntimeError as e:
+        print(f"::warning::author of {src}: {str(e).splitlines()[0]}")
+        out = ""
+    login, kind, merger, merger_kind = (out.split(" ") + [""] * 4)[:4]
+    merger = merger if merger_kind == "User" else ""
+    _AUTHORS[slug, src] = (login, kind == "Bot", merger) if login else None
+    return _AUTHORS[slug, src]
+
+
+def conflict_alert(slug, rows, slack_ids):
+    """One Slack line per conflict PR this run opened.
+
+    Mentions the fix's author by Slack ID when mapped, else whoever merged it when mapped; never a bot.
+    """
+    out = []
+    for _, src, _, _, res, _ in rows:
+        if not res.startswith("pr "):
+            continue
+        who = fix_author(slug, src)
+        if not who:
+            by = ""
+        elif not who[1] and slack_ids.get(who[0]):
+            by = f" by <@{slack_ids[who[0]]}>"
+        elif slack_ids.get(who[2]):
+            by = f" by @{who[0]}, merged by <@{slack_ids[who[2]]}>"
+        else:
+            by = f" by @{who[0]}"
+        out.append(f"⚠️ Backport conflict: {res[3:]} (original {src}{by})")
+    return "\n".join(out)
+
+
+def slack_ids():
+    """RELEASE_SLACK_IDS: a JSON object of GitHub login to Slack user ID; unset on the public repo."""
+    try:
+        ids = json.loads(os.environ.get("RELEASE_SLACK_IDS") or "{}")
+    except ValueError as e:
+        print(
+            f"::warning::RELEASE_SLACK_IDS is not JSON ({e}); conflict alerts name GitHub logins"
+        )
+        return {}
+    if not isinstance(ids, dict):
+        print(
+            "::warning::RELEASE_SLACK_IDS is not a JSON object; conflict alerts name GitHub logins"
+        )
+        return {}
+    return ids
 
 
 def _closed_pr(slug, branch, head):
@@ -1219,17 +1293,31 @@ def pick(slug, sha, branch, title, src):
     run("git", "commit", "-q", "--no-verify", "-F", "-", input=msg)
     if failed := push_head(slug, sha, branch, head, src):
         return failed
+    who = fix_author(slug, src)
+    person = who[0] if who and not who[1] else None
     url = _open_pr(
         slug,
         branch,
         head,
-        pr_body(sha, src, branch, head, files),
+        pr_body(sha, src, branch, head, files, person),
         "--label",
         "backport-conflict",
         *labels,
         "--title",
         title,
     )
+    if person:
+        n = url.rsplit("/", 1)[1]
+        soft(
+            "assign",
+            "gh",
+            "api",
+            "-X",
+            "POST",
+            f"repos/{slug}/issues/{n}/assignees",
+            "-f",
+            f"assignees[]={person}",
+        )
     return "pr", url
 
 
@@ -1280,10 +1368,18 @@ def main():
         listed = listed_branches(a.lines)
     except ValueError as e:
         sys.exit(f"::error::lines: {e}")
-    if a.rescan:
-        rows, missing, owed = rescan(slug, targets, listed)
-    else:
-        rows = dispatch(slug, targets, a.commits, listed)
+    # Written however the run ends, before the summary work: a later run won't re-alert.
+    try:
+        if a.rescan:
+            rows, missing, owed = rescan(slug, targets, listed)
+        else:
+            rows = dispatch(slug, targets, a.commits, listed)
+    finally:
+        if (alert := conflict_alert(slug, _PICKED, slack_ids())) and os.environ.get(
+            "GITHUB_OUTPUT"
+        ):
+            with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                f.write(f"conflicts<<{EOF}\n{alert}\n{EOF}\n")
     failed = sum(res.startswith("failed") for *_, res, _ in rows)
     # Every owed commit ends the run picked, declined, on a pick head, or not a fix; else the run is red.
     try:
