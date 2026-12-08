@@ -132,7 +132,8 @@ The check protects one release step: an upgrade from a release to the next one. 
 does not make an upgrade that skips releases safe, because the second step of a
 two-release change may ship in the release right after the first. A self-hosted
 install that skips releases should upgrade in a maintenance window, with nothing of
-the old release still running.
+the old release still running, and back up the database first: rolling back across
+more than one release means restoring that backup, not only the previous image.
 
 Run the check from the repository root: `tox -e groups -- unit-backend --no-coverage`.
 That runs the whole backend unit group. The check is the

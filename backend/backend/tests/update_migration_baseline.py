@@ -14,11 +14,16 @@ an older release line than the newest release branch, or does not list a migrati
 the newest release branch and the PR's branch both have.
 
 Accepted, until the release tooling runs this script itself:
-- Nothing prompts a regeneration when a migration is backported, so after every such
-  backport the next migration PR that has the file fails Lint PR, and its author
-  regenerates. If main already has the regenerated baseline, merging main is enough.
+- Nothing prompts a regeneration when a file in a migrations package is backported,
+  so after every such backport the next migration PR that has the file fails Lint PR,
+  and its author regenerates. If main already has the regenerated baseline, merging
+  main is enough.
 - The script reads --ref as this clone last fetched it. Run ``git fetch origin`` first,
-  or a backport made since the last fetch is missed and Lint PR fails again.
+  or a release cut or backport made since the last fetch is missed and Lint PR fails
+  again.
+
+A line added by hand for a file the release branch does not have, such as a squash of
+released migrations, is kept while the file is unchanged.
 
 A repository that adds its own migrations to this backend keeps its own baseline. Run
 this copy of the script against it with ``--repo`` and ``--out``, after this
@@ -130,6 +135,17 @@ def main(argv: list[str] | None = None) -> int:
 
     before = out.read_text().splitlines() if out.exists() else []
     third_party = sorted(line for line in before if line.startswith("third-party "))
+    # Dropping a hand-listed squash would make it new, with its replaced files unlisted.
+    on_ref = {line.split("  ", 1)[1] for line in lines}
+    released = len(lines)
+    for line in before:
+        digest, _, path = line.partition("  ")
+        if line.startswith(("#", "third-party ")) or not path or path in on_ref:
+            continue
+        local = repo / "backend" / path
+        if local.is_file() and hashlib.sha256(local.read_bytes()).hexdigest() == digest:
+            lines.append(line)
+            notes.append(f"not on {args.ref}, kept as listed by hand: {path}")
     body = sorted(lines, key=lambda line: line.split("  ", 1)[1]) + third_party
     command = f"python {SCRIPT} --ref origin/release/X.Y"
     test = TEST
@@ -142,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
 
     listed = {line for line in before if line and not line.startswith("#")}
     print(
-        f"{args.out}: {len(lines)} migrations at {args.ref} @ {commit} "
+        f"{args.out}: {released} migrations at {args.ref} @ {commit} "
         f"(+{len(set(body) - listed)} -{len(listed - set(body))} lines)"
     )
     for note in notes:

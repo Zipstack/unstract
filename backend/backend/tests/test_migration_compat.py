@@ -2496,6 +2496,27 @@ class BaselineScriptTests(SimpleTestCase):
                 sorted(line.split()[1] for line in body.splitlines()[1:3]),
             )
 
+            # A line listed by hand for a file the release branch lacks (a squash of
+            # released migrations) is kept while the file is unchanged.
+            two = hashlib.sha256(b"two\n").hexdigest()
+            hand = f"{two}  app/migrations/0002_unreleased.py"
+            out.write_text(out.read_text() + hand + "\n")
+            code, output = self._run("--ref", "origin/release/0.1", "--repo", tmp)
+            self.assertEqual(code, 0)
+            self.assertIn("2 migrations at origin/release/0.1", output)
+            self.assertIn(
+                "note: not on origin/release/0.1, kept as listed by hand: "
+                "app/migrations/0002_unreleased.py",
+                output,
+            )
+            self.assertIn(f"\n{hand}\n", out.read_text())
+            # A line for a file the release branch has is written once, from the branch.
+            self.assertEqual(out.read_text().count("app/migrations/0001_initial.py"), 1)
+            out.write_text(out.read_text().replace(two, "f" * 64))
+            code, output = self._run("--ref", "origin/release/0.1", "--repo", tmp)
+            self.assertEqual(code, 0)
+            self.assertNotIn("0002_unreleased.py", out.read_text())
+
             # Hashes follow the working tree, which is what the guard reads.
             (repo / "backend/app/migrations/0001_initial.py").write_text("one, edited\n")
             code, output = self._run("--ref", "origin/release/0.1", "--repo", tmp)
