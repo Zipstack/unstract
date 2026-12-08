@@ -378,4 +378,37 @@ describe("ProfileListSeam", () => {
     );
     expect(within(drawer).queryByText(/private_key/)).not.toBeInTheDocument();
   });
+
+  it("hides the password inside a connection URL in the drawer", async () => {
+    const { path } = api(DEFAULT_SESSION);
+    mockApi(
+      http.get(path("/adapter_schema/"), () =>
+        HttpResponse.json({
+          json_schema: {
+            ...openaiSchema.json_schema,
+            properties: {
+              ...(openaiSchema.json_schema.properties as object),
+              connection_url: { type: "string", title: "Connection URL" },
+            },
+          },
+        }),
+      ),
+      http.get(path("/adapter/a1/"), () =>
+        HttpResponse.json({
+          ...openaiDetail,
+          adapter_metadata: {
+            ...openaiDetail.adapter_metadata,
+            connection_url: "postgresql://admin:hunter2@db:5432/app",
+          },
+        }),
+      ),
+    );
+    const { user } = renderList();
+    await user.click(await screen.findByText("gpt prod"));
+    const drawer = await screen.findByTestId("profile-drawer");
+    expect(
+      await within(drawer).findByText("postgresql://admin:••••@db:5432/app"),
+    ).toBeInTheDocument();
+    expect(within(drawer).queryByText(/hunter2/)).not.toBeInTheDocument();
+  });
 });
