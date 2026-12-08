@@ -13,6 +13,7 @@ export {
   LIST_SEARCH_PARAM,
   type RouteMap,
   type RouteTarget,
+  type SearchPageKey,
   type SearchUrlResolver,
 } from "./routes";
 export { useGlobalSearchShortcut } from "./shortcut";

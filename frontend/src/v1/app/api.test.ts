@@ -1,9 +1,11 @@
+import type { PageKey } from "@v1/app/registry/types";
 import {
   LAST_USER_STORAGE_KEY,
   OLD_VERSION_ON,
   oldVersionStorageKey,
 } from "@v1/lib/oldVersion";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { SearchPageKey, SearchUrlResolver } from "@v1/shell/search";
+import { beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 
 // A declared page that is not live yet, beside the real demo pages.
 vi.mock("@v1/app/registry/entries", async (importOriginal) => {
@@ -81,5 +83,13 @@ describe("resolveUrl", () => {
   it("is null for a page this build does not declare", async () => {
     const { resolveUrl } = await loadApi();
     expect(resolveUrl("UN11", "/:orgName/hitl", acme)).toBeNull();
+  });
+});
+
+describe("the search panel's resolver type", () => {
+  it("accepts resolveUrl as it is, and restates PageKey exactly", async () => {
+    const { resolveUrl } = await loadApi();
+    expectTypeOf(resolveUrl).toMatchTypeOf<SearchUrlResolver>();
+    expectTypeOf<SearchPageKey>().toEqualTypeOf<PageKey>();
   });
 });

@@ -672,6 +672,22 @@ describe("Command: Home/End, inputEnd, banner and emptyContent", () => {
     expect(activeLabel()).toBe("Alpha");
   });
 
+  it("End reaches the last row when it is enabled", async () => {
+    render(<Command label="Search" items={ROWS.slice(0, 3)} homeEndKeys />);
+    await userEvent.keyboard("{End}");
+    expect(activeLabel()).toBe("Gamma");
+  });
+
+  it("keeps pending rows clickable, but with no active row Enter does nothing", async () => {
+    const onSelect = vi.fn();
+    render(<Command label="Search" items={ROWS} onSelect={onSelect} pending />);
+    expect(input()).not.toHaveAttribute("aria-activedescendant");
+    await userEvent.keyboard("{Enter}");
+    expect(onSelect).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("option", { name: "Beta" }));
+    expect(onSelect).toHaveBeenCalledWith(ROWS[1]);
+  });
+
   it("leaves Home and End to the caret by default", async () => {
     render(<Command label="Search" items={ROWS} />);
     await userEvent.keyboard("{End}");

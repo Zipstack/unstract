@@ -204,6 +204,17 @@ describe("before typing", () => {
     );
   });
 
+  it("clears the results when the query is backspaced below 2 characters", async () => {
+    mockSearch();
+    const { user } = await searchFor("inv");
+    await screen.findByRole("option", { name: /Invoice parser/ });
+    await user.type(input(), "{Backspace}{Backspace}");
+    expect(screen.queryByRole("option")).not.toBeInTheDocument();
+    expect(
+      shown().getByText("Type at least 2 characters to search."),
+    ).toBeVisible();
+  });
+
   it("asks for a second character before searching", async () => {
     const seen = mockSearch();
     await searchFor("i");
@@ -226,6 +237,54 @@ describe("results", () => {
     ]);
     expect(screen.getByText("ana@acme.com")).toBeVisible();
     expect(seen.at(-1)?.searchParams.get("q")).toBe("inv");
+  });
+
+  it("waits for the next answer before Enter opens a row", async () => {
+    let answer: () => void = () => undefined;
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    mockSearch(async (url) => {
+      if (url.searchParams.get("q") === "inv") {
+        return HttpResponse.json(RESPONSE);
+      }
+      await answered;
+      return HttpResponse.json({
+        ...RESPONSE,
+        query: url.searchParams.get("q") ?? "",
+        groups: [RESPONSE.groups[1]],
+      });
+    });
+    const { user } = await searchFor("inv");
+    await screen.findByRole("option", { name: /Invoice parser/ });
+    await user.type(input(), "oice-2024{Enter}");
+    // The rows still on screen answer "inv"; Enter must not open one.
+    expect(
+      screen.getByRole("option", { name: /Invoice parser/ }),
+    ).toBeVisible();
+    expect(activeOption()).toBeNull();
+    expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
+
+    answer();
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("option", { name: /Invoice parser/ }),
+      ).not.toBeInTheDocument(),
+    );
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("location")).toHaveTextContent(
+      `/${ORG_NAME}/workflows/w1`,
+    );
+  });
+
+  it("does not open a row from the previous answer while the next query debounces", async () => {
+    mockSearch();
+    const { user } = await searchFor("inv", { debounceMs: 200 });
+    await screen.findByRole("option", { name: /Invoice parser/ });
+    // Typing returns well inside the 200 ms debounce: "invo" is not asked yet.
+    await user.type(input(), "o{Enter}");
+    expect(activeOption()).toBeNull();
+    expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
   });
 
   it("says when only the description matched", async () => {
@@ -433,6 +492,29 @@ describe("states", () => {
       screen.queryByRole("button", { name: "Try again" }),
     ).not.toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent("req-42");
+  });
+
+  it.each([
+    [
+      400,
+      "validation_error",
+      "Search couldn't use these search terms. Try different ones.",
+    ],
+    [403, "client_error", "You don't have permission to search here."],
+    [409, "client_error", "Search couldn't handle this request."],
+  ])("offers no retry for a %i, which a retry would repeat", async (status, type, detail) => {
+    mockSearch(() =>
+      HttpResponse.json(
+        { type, errors: [{ code: "x", detail: "x" }] },
+        { status },
+      ),
+    );
+    await searchFor("inv");
+    expect(await screen.findByText("Search failed")).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent(detail);
+    expect(
+      screen.queryByRole("button", { name: "Try again" }),
+    ).not.toBeInTheDocument();
   });
 
   it("shows the results it has and names the types that failed", async () => {

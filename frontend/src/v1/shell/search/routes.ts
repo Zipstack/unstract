@@ -12,18 +12,24 @@ import type { SearchRoute } from "@v1/services/globalSearch";
  */
 
 /**
+ * A registry page key: `PageKey` in app/registry/types.ts, restated because
+ * the shell may not import app/. app/api.test.ts checks the two agree.
+ */
+export type SearchPageKey = `UN${string}` | `LW${string}` | `DEMO-${string}`;
+
+/**
  * (page key, v1 pattern, params) -> URL, or null when the page is not
  * declared. The app passes the registry's `resolveUrl` (app/api.ts); the
  * shell may not import app/, so it arrives as a prop.
  */
 export type SearchUrlResolver = (
-  page: string,
+  page: SearchPageKey,
   v1Pattern: string,
   params: Readonly<Record<string, string>>,
 ) => string | null;
 
 /** A v1 page and one of its route patterns. */
-export type RouteTarget = Readonly<{ page: string; v1Pattern: string }>;
+export type RouteTarget = Readonly<{ page: SearchPageKey; v1Pattern: string }>;
 
 /** Route key -> the page a result opens on; null when its params name no page. */
 export type RouteMap = Readonly<
@@ -33,7 +39,7 @@ export type RouteMap = Readonly<
   >
 >;
 
-const target = (page: string, v1Pattern: string) => (): RouteTarget => ({
+const target = (page: SearchPageKey, v1Pattern: string) => (): RouteTarget => ({
   page,
   v1Pattern,
 });
@@ -95,8 +101,7 @@ export function patternParams(pattern: string): string[] {
 
 /**
  * Calls the resolver with exactly the pattern's params. A param that is
- * missing or empty gives null without calling it: the registry would throw
- * or build a wrong URL (`/:orgName/x` with "" drops a segment).
+ * missing or empty gives null without calling it.
  */
 function resolveTarget(
   resolve: SearchUrlResolver,

@@ -65,6 +65,13 @@ describe("useGlobalSearchShortcut", () => {
     expect(onOpen).not.toHaveBeenCalled();
   });
 
+  it("ignores / typed while an input method is composing", () => {
+    const onOpen = vi.fn();
+    render(<Probe onOpen={onOpen} />);
+    fireEvent.keyDown(document.body, { key: "/", isComposing: true });
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
   it("leaves the rail's Ctrl/⌘+B alone", () => {
     stubPlatform("Win32");
     const onOpen = vi.fn();

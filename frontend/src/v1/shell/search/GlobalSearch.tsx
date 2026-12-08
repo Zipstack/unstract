@@ -17,9 +17,10 @@ export type GlobalSearchProps = Omit<
 
 /**
  * Global search, ready for the top bar's `search` slot: the trigger, the
- * panel and the ⌘K / Ctrl+K and "/" shortcuts. Mount it once, in the shell.
+ * panel and the ⌘K / Ctrl+K and "/" shortcuts. Mount it once, in the shell,
+ * passing the registry's `resolveUrl` from app/api.ts:
  *
- *   <TopBar search={<GlobalSearch resolveUrl={resolveRailUrl} />} … />
+ *   <TopBar search={<GlobalSearch resolveUrl={resolveUrl} />} … />
  */
 export function GlobalSearch({
   triggerClassName,

@@ -107,6 +107,11 @@ export type CommandBaseProps = Readonly<{
   emptyContent?: ReactNode;
   /** Home and End move to the first and last row instead of the caret. Default false. */
   homeEndKeys?: boolean;
+  /**
+   * The rows answer an earlier query: they stay on screen and clickable, but
+   * no row is active, so Enter waits for the next answer. Default false.
+   */
+  pending?: boolean;
 }>;
 
 export type CommandProps = CommandBaseProps & CommandRows & CommandQuery;
@@ -177,6 +182,7 @@ export function Command({
   banner,
   emptyContent,
   homeEndKeys = false,
+  pending = false,
 }: CommandProps): JSX.Element {
   const id = useId();
   const listId = `${id}-list`;
@@ -203,7 +209,8 @@ export function Command({
     );
     return kept >= 0 ? kept : nextEnabled(rows, -1, 1);
   }, [rows, activeId]);
-  const active = !loading && activeIndex >= 0 ? rows[activeIndex] : undefined;
+  const active =
+    !loading && !pending && activeIndex >= 0 ? rows[activeIndex] : undefined;
   // DOM ids come from the row's position, not its id, which may hold spaces
   // (an IDREF cannot) or characters a selector would need escaped.
   const positions = useMemo(

@@ -102,6 +102,14 @@ describe("resultUrl", () => {
         resolve,
       ),
     ).toBeNull();
+    expect(
+      resultUrl(
+        { key: "workflow.detail", params: {} },
+        "acme",
+        UNSTRACT_ROUTES,
+        resolve,
+      ),
+    ).toBeNull();
     expect(resolve).not.toHaveBeenCalled();
   });
 

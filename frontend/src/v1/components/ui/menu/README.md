@@ -144,8 +144,9 @@ useCommandPaletteShortcut(() => setOpen(true));
 - **Richer surfaces** (global search) can pass `emptyContent` (a skeleton,
   an error with a retry) to show in place of the empty text, which is still
   announced; `banner` above the list; `inputEnd` at the end of the search
-  row (a close button); and `homeEndKeys`, so Home and End move to the first
-  and last row instead of the caret.
+  row (a close button); `homeEndKeys`, so Home and End move to the first
+  and last row instead of the caret; and `pending`, while the rows answer an
+  earlier query: they stay clickable, but no row is active, so Enter waits.
 - `checked` gives a row a check and `aria-checked`; any checked value in a
   group gives the whole group a check column, so labels line up.
 - `SearchMenu` closes on a select unless `closeOnSelect={false}`, and starts

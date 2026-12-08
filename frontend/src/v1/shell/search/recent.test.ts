@@ -33,6 +33,15 @@ it("keeps the newest first, without duplicates, up to the limit", () => {
   expect(ids.filter((id) => id === "5")).toHaveLength(1);
 });
 
+it("keeps two items of different types that share an id", () => {
+  addRecent(KEY, item("1"));
+  addRecent(KEY, { ...item("1"), type: "connector", name: "Connector 1" });
+  expect(readRecent(KEY).map((r) => `${r.type}:${r.id}`)).toEqual([
+    "connector:1",
+    "workflow:1",
+  ]);
+});
+
 it("reads malformed storage as nothing", () => {
   localStorage.setItem(KEY, "{not json");
   expect(readRecent(KEY)).toEqual([]);

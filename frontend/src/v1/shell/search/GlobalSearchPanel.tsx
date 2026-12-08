@@ -12,7 +12,7 @@ import {
 } from "@v1/components/ui/menu";
 import { ACTION_ICONS, RAIL_ICONS, SHELL_ICONS } from "@v1/lib/icons";
 import { useSession } from "@v1/lib/session";
-import { ApiError } from "@v1/services/errors";
+import { ApiError, type ApiErrorKind } from "@v1/services/errors";
 import {
   globalSearchKeys,
   SEARCH_MAX_LENGTH,
@@ -244,6 +244,10 @@ export function GlobalSearchPanel({
     groups.push(resultGroup(group, data?.query ?? ""));
   }
   const hasRows = groups.some((group) => group.items.length > 0);
+  // The results on screen answer an earlier query until this one's arrive;
+  // Enter waits for them rather than opening an old row.
+  const pending =
+    data !== undefined && (trimmed !== debounced || search.isPlaceholderData);
 
   const notice = noticeFor({
     trimmed,
@@ -266,6 +270,7 @@ export function GlobalSearchPanel({
       onQueryChange={setQuery}
       groups={groups}
       homeEndKeys
+      pending={pending}
       emptyText={notice.text}
       emptyContent={notice.content}
       banner={
@@ -378,17 +383,29 @@ function hintNotice(trimmed: string): Notice {
   return { text, content: <Hint>{text}</Hint> };
 }
 
+// Errors a retry would repeat, by kind; a 500 (`search_failed`: every type
+// failed with a bug) is one too. Anything else (503 `search_unavailable`,
+// network) may clear on a retry.
+const PERMANENT_ERRORS: Readonly<Partial<Record<ApiErrorKind, string>>> = {
+  validation: "Search couldn't use these search terms. Try different ones.",
+  client: "Search couldn't handle this request.",
+  forbidden: "You don't have permission to search here.",
+};
+const SERVER_BUG =
+  "Something went wrong on our side, and trying again won't help.";
+
 function errorNotice(error: Error, retry: () => void): Notice {
-  // 500 `search_failed`: every type failed with a bug; a retry won't help.
-  // Anything else (503 `search_unavailable`, network) may clear on a retry.
-  const permanent = error instanceof ApiError && error.status === 500;
-  const requestId = error instanceof ApiError ? error.requestId : undefined;
+  const api = error instanceof ApiError ? error : undefined;
+  const permanentDetail =
+    api?.status === 500 ? SERVER_BUG : api && PERMANENT_ERRORS[api.kind];
+  const permanent = permanentDetail !== undefined;
+  const requestId = api?.requestId;
   const title = permanent
     ? "Search failed"
     : "Search isn't available right now";
-  const detail = permanent
-    ? "Something went wrong on our side, and trying again won't help."
-    : "Your projects and workflows are fine; only search didn't answer. Try again in a moment.";
+  const detail =
+    permanentDetail ??
+    "Your projects and workflows are fine; only search didn't answer. Try again in a moment.";
   return {
     text: `${title}. ${detail}`,
     banner: true,
