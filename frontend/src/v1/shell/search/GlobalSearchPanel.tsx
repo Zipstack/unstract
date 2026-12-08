@@ -33,10 +33,8 @@ import {
 } from "./sources";
 
 /*
- * The global search panel (P2-T10, UN-4278) on the command palette shell
- * (P1-T09). It is controlled (`open`, `onOpenChange`) and mounts nowhere by
- * itself: the app shell's top bar drops it in (see GlobalSearch, which adds
- * the trigger and the shortcuts).
+ * The global search panel, on the command palette. It is controlled
+ * (`open`, `onOpenChange`); GlobalSearch adds the trigger and the shortcuts.
  *
  * States: before typing (recently opened), loading, results, no results,
  * some types failed, and the whole search failed (retry unless the server
@@ -249,6 +247,7 @@ export function GlobalSearchPanel({
 
   const notice = noticeFor({
     trimmed,
+    settled: trimmed === debounced,
     tooLong,
     searching,
     search,
@@ -300,6 +299,8 @@ type Notice = Readonly<{
 
 type NoticeInput = Readonly<{
   trimmed: string;
+  /** The debounce has caught up: the input is the query last requested. */
+  settled: boolean;
   tooLong: boolean;
   searching: boolean;
   search: Readonly<{
@@ -324,6 +325,7 @@ function Hint({ children }: Readonly<{ children: ReactNode }>): JSX.Element {
 /** What to show besides the rows, for each state of the panel. */
 function noticeFor({
   trimmed,
+  settled,
   tooLong,
   searching,
   search,
@@ -373,8 +375,10 @@ function noticeFor({
       ),
     };
   }
-  // A previous query's empty answer says nothing about this one.
-  if (isPending || !data || (isPlaceholderData && data.groups.length === 0)) {
+  // An empty answer to an earlier query (still debouncing, or loading the
+  // next one) says nothing about the query in the box.
+  const stale = isPlaceholderData || !settled;
+  if (isPending || !data || (stale && data.groups.length === 0)) {
     return {
       text: "Searching…",
       content: (

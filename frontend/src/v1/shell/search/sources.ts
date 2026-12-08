@@ -17,13 +17,9 @@ import {
  * Where the panel's results come from. Two kinds:
  *
  * - A results source answers a query from a server with the shared search
- *   envelope, and says how its route keys open. Unstract's is the only one
- *   today. LLMWhisperer's portal search (PB-T18, UN-4302) uses the same
- *   envelope and becomes a second source once the LLMWhisperer shell
- *   (P2-T03, UN-4303) mounts the panel; it is not built here.
+ *   envelope, and says how its route keys open.
  * - A products source (cloud only) is local: typing a product's name offers
- *   to open it. Its list and navigation live in the cloud plugin, which
- *   provides one when the panel is mounted.
+ *   to open it. Its list and navigation come from the cloud plugin.
  */
 
 /** A server search with the shared response envelope. */

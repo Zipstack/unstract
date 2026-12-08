@@ -2,7 +2,7 @@ import { currentOrganizationId } from "./context";
 import { http, orgPath, type RequestOptions } from "./http";
 
 /*
- * Global search (PB-T16): one endpoint that finds anything the caller can
+ * Global search: one endpoint that finds anything the caller can
  * open, grouped by type. The contract is backend/global_search/README.md and
  * contract/search-response.schema.json; these types mirror the schema.
  */

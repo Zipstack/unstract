@@ -1,24 +1,20 @@
 import type { SearchRoute } from "@v1/services/globalSearch";
 
 /*
- * Turning a search result's route key into a URL (decision
- * FrontendV1:GlobalSearchRouteResolution). The panel keeps this local map of
- * route key -> {page, v1 pattern}, and no URLs: the route registry's
- * `resolveUrl` decides between v1 and v0, and returns null for a page it
- * does not know. Null means the row is shown without a link; a screen is
- * never guessed.
+ * Turning a search result's route key into a URL. The panel keeps this
+ * local map of route key -> {page, v1 pattern}, and no URLs: the route
+ * registry's `resolveUrl` decides between v1 and v0, and returns null for a
+ * page it does not know. Null means the row is shown without a link; a
+ * screen is never guessed.
  *
- * The v1 patterns follow the drawer link format proposed on UN-4319
- * (`/:orgName/<list path>/:id`). No page declares them yet (the registry
- * ships empty), so every result resolves to null until its page lands; the
- * page's own go-live work must declare the same pattern, or change it here.
+ * The v1 patterns use the drawer link format `/:orgName/<list path>/:id`. A
+ * page must declare the same pattern in the registry, or change it here.
  */
 
 /**
  * (page key, v1 pattern, params) -> URL, or null when the page is not
  * declared. The app passes the registry's `resolveUrl` (app/api.ts); the
- * shell may not import app/, so it arrives as a prop. Same shape as the
- * app shell's `UrlResolver` (unstract#2554).
+ * shell may not import app/, so it arrives as a prop.
  */
 export type SearchUrlResolver = (
   page: string,
@@ -42,7 +38,7 @@ const target = (page: string, v1Pattern: string) => (): RouteTarget => ({
   v1Pattern,
 });
 
-/** Adapter kind (`adapter_type`) -> its settings page (P3-T01 to P3-T04). */
+/** Adapter kind (`adapter_type`) -> its settings page. */
 const ADAPTER_PAGES: Readonly<Record<string, RouteTarget>> = {
   LLM: { page: "UN12", v1Pattern: "/:orgName/settings/llms/:id" },
   VECTOR_DB: { page: "UN13", v1Pattern: "/:orgName/settings/vectorDbs/:id" },
@@ -51,8 +47,7 @@ const ADAPTER_PAGES: Readonly<Record<string, RouteTarget>> = {
 };
 
 // Both adapter keys open the adapter's drawer: `adapter.info` is the
-// read-only drawer for people who may not edit it (F-1, comments on UN-4337,
-// UN-4340, UN-4338 and UN-4341).
+// read-only drawer for people who may not edit it.
 const adapter = (params: Readonly<Record<string, string>>) =>
   ADAPTER_PAGES[params.adapter_type ?? ""] ?? null;
 

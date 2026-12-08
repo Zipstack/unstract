@@ -1,7 +1,7 @@
 import type { SearchRoute } from "@v1/services/globalSearch";
 
 /*
- * Recently opened (D-6): the last 8 results opened from the panel, per user
+ * Recently opened: the last 8 results opened from the panel, per user
  * and organisation, in this browser's localStorage. Nothing else records
  * them and nothing leaves the browser. Sign-out clears them with the rest of
  * the user's storage (lib/browserStorage.ts keeps only UI preferences).

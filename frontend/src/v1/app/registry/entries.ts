@@ -49,8 +49,7 @@ export const DEMO_PAGES: readonly RegistryEntry[] = [
     registeredBy: "P0-T03",
   },
   {
-    // The global search panel (UN-4278) before the shell mounts it, where
-    // its browser tests run.
+    // Global search, where its browser tests run.
     page: "DEMO-SEARCH",
     v1Routes: ["/:orgName/v1-demo-search"],
     replaces: ["/:orgName/v0-demo-search"],

@@ -358,6 +358,23 @@ describe("states", () => {
     expect(await shown().findByText("Nothing matches “zzqx”")).toBeVisible();
   });
 
+  it("does not keep an empty answer on screen while the next query debounces", async () => {
+    mockSearch((url) =>
+      HttpResponse.json({
+        query: url.searchParams.get("q"),
+        groups: [],
+        failed_types: [],
+      }),
+    );
+    const { user } = await searchFor("zzqx", { debounceMs: 200 });
+    await shown().findByText("Nothing matches “zzqx”");
+    await user.type(input(), "a");
+    // Typing returns well inside the 200 ms debounce: "zzqxa" is not asked yet.
+    expect(screen.queryByText(/Nothing matches/)).not.toBeInTheDocument();
+    expect(screen.getByText("Searching")).toBeInTheDocument();
+    expect(await shown().findByText("Nothing matches “zzqxa”")).toBeVisible();
+  });
+
   it("does not call the next query empty before its answer arrives", async () => {
     mockSearch(async (url) => {
       const q = url.searchParams.get("q") ?? "";

@@ -2,8 +2,7 @@ import { useCommandPaletteShortcut } from "@v1/components/ui/menu";
 import { useEffect, useRef } from "react";
 
 /*
- * The search shortcuts (decision FrontendV1:GlobalSearchTrigger): ⌘K on a
- * Mac, Ctrl+K elsewhere (the command palette's own shortcut), and "/" when
+ * The search shortcuts: ⌘K on a Mac, Ctrl+K elsewhere (the command palette's own shortcut), and "/" when
  * the user is not typing in a field. Neither touches Ctrl/⌘+B, the rail's.
  */
 

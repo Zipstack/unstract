@@ -1,10 +1,9 @@
 /**
- * P2-T10 global search (UN-4278), on its development-only demo page
+ * P2-T10 global search, on its development-only demo page
  * (`/:orgName/v1-demo-search`, registered in the E2E image like the other
- * demo pages) until the app shell mounts the panel. The page runs the real
- * search API; its stand-in resolver opens workflows and Prompt Studio
- * projects back on the page (`?opened=<page>:<id>`), so opening a row is
- * observable before any v1 detail page exists.
+ * demo pages). The page runs the real search API; its stand-in resolver
+ * opens workflows and Prompt Studio projects back on the page
+ * (`?opened=<page>:<id>`), so opening a row is observable.
  *
  * Driven by keyboard only: ⌘K / Ctrl+K and "/" open, typing searches, the
  * arrows move, Enter opens, Escape closes. The searched workflow is seeded
