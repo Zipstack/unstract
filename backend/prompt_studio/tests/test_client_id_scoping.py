@@ -9,6 +9,7 @@ import pytest
 from django.test import TestCase
 from permissions.roles import ResourceRole
 from rest_framework.test import APIRequestFactory, force_authenticate
+from utils.user_context import UserContext
 
 from prompt_studio.prompt_studio_core_v2.models import CustomTool
 from prompt_studio.prompt_studio_core_v2.views import PromptStudioCoreView
@@ -26,6 +27,7 @@ _SUBDIR = (
 @pytest.mark.django_db
 class ClientIdScopingTest(TestCase):
     def setUp(self) -> None:
+        self.addCleanup(UserContext.set_organization_identifier, None)
         self.a = OrgFixture(f"org-{secrets.token_hex(3)}")
         _grant(self.a.user, self.a.tool, ResourceRole.OWNER)
         # A second project in the SAME org — its ids are foreign to self.a.tool.
