@@ -22,8 +22,8 @@ Accepted, until the release tooling runs this script itself:
   or a release cut or backport made since the last fetch is missed and Lint PR fails
   again.
 
-A squash of released migrations listed by hand (the guard asks for it) is kept while
-the file is unchanged, although the release branch does not have it yet.
+A first-party line for a file that --ref lacks, such as one added by hand or a reverted
+pick, is dropped, with a note.
 
 A repository that adds its own migrations to this backend keeps its own baseline. Run
 this copy of the script against it with ``--repo`` and ``--out``, after this
@@ -53,7 +53,6 @@ RELEASE_REF = re.compile(r"origin/release/(\d+)\.(\d+)")
 # Every module in a migrations package: the migrations, and the helper modules they
 # import, which change what a released migration does just the same.
 MIGRATION = re.compile(r"^backend/(.+/migrations/(?!__init__\.py$)[^/]+\.py)$")
-SQUASH = re.compile(r"^\s+replaces\s*=", re.M)
 HEADER = """\
 # Released migrations: the migration files on the newest release branch.
 # {test} checks every migration that is NOT
@@ -136,22 +135,11 @@ def main(argv: list[str] | None = None) -> int:
 
     before = out.read_text().splitlines() if out.exists() else []
     third_party = sorted(line for line in before if line.startswith("third-party "))
-    # Keep a squash listed by hand: dropped, it would be new with its replaced files
-    # unlisted. Any other line for a file --ref lacks goes, such as a reverted pick.
     on_ref = {line.split("  ", 1)[1] for line in lines}
-    released = len(lines)
     for line in before:
-        digest, _, path = line.partition("  ")
-        local = repo / "backend" / path
-        if line.startswith(("#", "third-party ")) or path in on_ref or not path:
-            continue
-        if not local.is_file() or not SQUASH.search(local.read_text(errors="replace")):
-            continue
-        if hashlib.sha256(local.read_bytes()).hexdigest() == digest:
-            lines.append(line)
-            notes.append(f"not on {args.ref}, kept: a squash listed by hand: {path}")
-        else:
-            notes.append(f"a squash listed by hand has changed, dropped: {path}")
+        path = line.partition("  ")[2]
+        if path and path not in on_ref and not line.startswith(("#", "third-party ")):
+            notes.append(f"not on {args.ref}, dropped: {path}")
     body = sorted(lines, key=lambda line: line.split("  ", 1)[1]) + third_party
     command = f"python {SCRIPT} --ref origin/release/X.Y"
     test = TEST
@@ -164,7 +152,7 @@ def main(argv: list[str] | None = None) -> int:
 
     listed = {line for line in before if line and not line.startswith("#")}
     print(
-        f"{args.out}: {released} migrations at {args.ref} @ {commit} "
+        f"{args.out}: {len(lines)} migrations at {args.ref} @ {commit} "
         f"(+{len(set(body) - listed)} -{len(listed - set(body))} lines)"
     )
     for note in notes:

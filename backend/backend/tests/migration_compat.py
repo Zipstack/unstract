@@ -12,7 +12,7 @@ under a ``tests`` directory, which the image build ignores.
 Terms
 -----
 released   A migration listed in a ``migration_baseline.txt``: it is on the newest
-           release branch, or is a squash of migrations that are. Released migrations are not checked. The state they build
+           release branch. Released migrations are not checked. The state they build
            is what the previous release's models look like.
 new        Any other first-party migration. Every operation in it is checked.
            A table or column that only new migrations created is exempt, because no
@@ -60,6 +60,18 @@ RELEASED_THROUGH = re.compile(
 # not on this release train, so it never becomes "the previous release": waiting a
 # release does not make a change safe for it. table -> who else uses it.
 SHARED_TABLES = {"user": "Unstract ID inserts and reads this table"}
+
+# Rules that no waiver clears, whatever its reason: each breaks a release that is
+# running, and the rule's "Do instead" is the only way through.
+NEVER_WAIVED = frozenset(
+    {
+        "drop-column",
+        "drop-table",
+        "rename-column",
+        "rename-table",
+        "state-drop-not-null",
+    }
+)
 
 # rule id -> (why it breaks, what to do instead).
 RULES: dict[str, tuple[str, str]] = {
@@ -259,11 +271,15 @@ class Finding:
 
     def render(self) -> str:
         why, instead = RULES[self.rule]
-        return (
+        text = (
             f"{self.app_label}.{self.migration} operations[{self.op}]  [{self.rule}]\n"
             f"    {self.detail}\n"
             f"    Why: {why}\n"
             f"    Do instead: {instead}\n"
+        )
+        if self.rule in NEVER_WAIVED:
+            return text + "    No waiver clears this finding."
+        return text + (
             f"    Or waive in the migration, with a reviewer's agreement:\n"
             f'        {WAIVER_ATTRIBUTE} = [{{"op": "{self.op}", "rule": "{self.rule}", '
             f'"reason": "{REASON_PLACEHOLDER}"}}]'
@@ -1312,6 +1328,12 @@ def apply_waivers(migration, findings: list[Finding]) -> tuple[list[Finding], li
         matches = sum((f.op, f.rule) == target for f in findings)
         if waiver["rule"] not in RULES:
             problems.append(f"{label}: unknown rule {waiver['rule']!r} in a waiver")
+        elif waiver["rule"] in NEVER_WAIVED:
+            problems.append(
+                f"{label}: {where} cannot be waived, whatever the reason. Change the "
+                "migration as the finding's \"Do instead\" says: for a drop or a "
+                "rename, the two-release recipe."
+            )
         elif not isinstance(reason, str) or len(reason.strip()) < MIN_REASON_LENGTH:
             problems.append(
                 f"{label}: the waiver for {where} needs a reason of at least "
@@ -1488,35 +1510,18 @@ def new_migration_problems(project: Project) -> list[str]:
         key = (migration.app_label, migration.name)
         label, path = f"{key[0]}.{key[1]}", project.files[key]
         if migration.replaces:
-            # Django runs a squash in place of the migrations it replaces, and the
-            # loader drops those from the graph, so their operations are checked by
-            # nothing. That is only sound when they are released already.
-            directory = path.rsplit("/", 1)[0]
-            unreleased = [
-                f"{app}.{name}"
-                for app, name in migration.replaces
-                if f"{directory}/{name}.py" not in project.baseline
-            ]
-            if unreleased and len(unreleased) < len(migration.replaces):
-                problems.append(
-                    f"{label} replaces released migrations together with ones that "
-                    f"are not released: {', '.join(unreleased)}. Squash them "
-                    "separately. Keep `replaces` on a squash of released migrations: "
-                    "databases have applied those."
-                )
-            elif unreleased:
-                problems.append(
-                    f"{label} replaces migrations that are not released: "
-                    f"{', '.join(unreleased)}. Django runs this file in their place and "
-                    "nothing has checked them. Remove `replaces` (no database outside "
-                    "development has applied them) so it is checked like any new migration."
-                )
-            else:
-                problems.append(
-                    f"{label} is a squash of released migrations. It restates released "
-                    "history, so list it in the baseline (and remove the lines of the "
-                    f"files it deletes):\n    {project.baseline_line(path)}"
-                )
+            # Django runs a squash in place of the migrations it replaces and drops
+            # those from the graph, so neither its operations nor theirs would be
+            # checked as they run. No squash has been needed so far; refuse them all.
+            problems.append(
+                f"{path}\n{label}  [squash]\n"
+                "    It declares `replaces`. Django runs a squash in place of the "
+                "migrations it replaces, so this check cannot tell what it changes "
+                "for the previous release.\n"
+                "    A squash needs a manual review, and a change to "
+                "backend/backend/tests/migration_compat.py to accept it. No waiver "
+                "clears this finding."
+            )
             continue
         mine = [f for f in findings if (f.app_label, f.migration) == key]
         remaining, waiver_problems = apply_waivers(migration, mine)

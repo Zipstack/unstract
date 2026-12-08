@@ -92,9 +92,10 @@ migration has to leave the previous release working. CI checks this in
 - drops or renames a column or table, changes a column type, makes a column NOT NULL,
   or adds a unique, check or foreign-key constraint, on a table an earlier release
   created. Split the change over two releases: first stop using the old shape, then
-  remove it. Except for NOT NULL, the second step is still reported; clear it with a
-  waiver naming the release that stopped using the old shape (the failure message
-  shows the waiver to add). On a table another service also uses (`SHARED_TABLES` in
+  remove it. A drop or rename of something the previous release still uses cannot be
+  waived: only the two releases clear it. Except for NOT NULL, the second step is still
+  reported; clear it with a waiver naming the release that stopped using the old shape
+  (the failure message shows the waiver to add). On a table another service also uses (`SHARED_TABLES` in
   `backend/tests/migration_compat.py`), waiting a release does not make it safe: a
   drop, rename, type change or NOT NULL is reported for that service as well (a raw
   `DROP INDEX` is not: it names no table). A new constraint there is not reported for
@@ -107,13 +108,14 @@ migration has to leave the previous release working. CI checks this in
 
 "New" means not listed in `backend/tests/migration_baseline.txt`, which holds the
 migrations on the newest release branch. A table created by a new migration is exempt.
-Do not edit a migration that is listed there; add a new one. A squash may only replace
-migrations that are listed there, and is then listed there by hand, with a code owner's
-review.
+Do not edit a migration that is listed there; add a new one. A squash (a migration
+with `replaces`) is refused, and no waiver clears that: none has been needed so far, and
+one needs a manual review and a change to the check.
 
 If a finding is a deliberate, safe exception, say so in the migration. `op` is the
 position in `operations` that the failure message prints, and one entry clears one
-finding:
+finding. `drop-column`, `drop-table`, `rename-column`, `rename-table` and
+`state-drop-not-null` cannot be waived, whatever the reason:
 
 ```python
 class Migration(migrations.Migration):

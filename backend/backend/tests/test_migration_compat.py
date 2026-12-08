@@ -276,6 +276,12 @@ def _sql(statement: str) -> list[tuple[str, str]]:
 SET_DEFAULT = 'alter table "widget" alter column "active" set default true'
 REASON = "The previous release never reads or writes this."
 ADD_ACTIVE = migrations.AddField("widget", "active", models.BooleanField(default=True))
+CODE_INDEX = migrations.AddIndex(
+    "widget", models.Index(fields=["code"], name="widget_code_idx")
+)
+WEIGHT_INDEX = migrations.AddIndex(
+    "widget", models.Index(fields=["weight"], name="widget_weight_idx")
+)
 GADGET = migrations.CreateModel(
     "Gadget",
     [
@@ -1819,13 +1825,11 @@ class WaiverTests(SimpleTestCase):
         return [f.rule for f in remaining], problems
 
     def test_a_waiver_clears_exactly_its_operation_and_rule(self) -> None:
-        operations = [
-            migrations.RemoveField("widget", "code"),
-            migrations.RemoveField("widget", "weight"),
-        ]
-        waiver = [{"op": "0", "rule": "drop-column", "reason": REASON}]
+        operations = [CODE_INDEX, WEIGHT_INDEX]
+        waiver = [{"op": "0", "rule": "blocking-index", "reason": REASON}]
         self.assertEqual(
-            _lint(*operations, backward_compat_waivers=waiver), [("1", "drop-column")]
+            _lint(*operations, backward_compat_waivers=waiver),
+            [("1", "blocking-index")],
         )
 
     def test_a_waiver_clears_one_rule_of_an_operation_with_two_findings(self) -> None:
@@ -1839,88 +1843,151 @@ class WaiverTests(SimpleTestCase):
 
     def test_a_waiver_names_a_database_operation_by_its_path(self) -> None:
         split = migrations.SeparateDatabaseAndState(
-            database_operations=[
-                migrations.RunSQL("ALTER TABLE widget DROP COLUMN note")
-            ],
-            state_operations=[migrations.RemoveField("widget", "note")],
+            database_operations=[migrations.RunSQL("UPDATE widget SET code = ''")],
         )
-        waiver = [{"op": "0.db.0", "rule": "drop-column", "reason": REASON}]
+        waiver = [{"op": "0.db.0", "rule": "data-migration", "reason": REASON}]
         self.assertEqual(_lint(split, backward_compat_waivers=waiver), [])
 
     def test_a_waiver_for_another_rule_does_not_clear_it(self) -> None:
         remaining, problems = self._problems(
-            [migrations.RemoveField("widget", "code")],
-            [{"op": "0", "rule": "rename-column", "reason": REASON}],
+            [CODE_INDEX], [{"op": "0", "rule": "data-migration", "reason": REASON}]
         )
-        self.assertEqual(remaining, ["drop-column"])
+        self.assertEqual(remaining, ["blocking-index"])
         self.assertEqual(len(problems), 1)
-        self.assertIn("operations[0] rename-column matches no finding", problems[0])
+        self.assertIn("operations[0] data-migration matches no finding", problems[0])
 
     def test_a_waiver_needs_a_real_reason(self) -> None:
         for reason in ("", "ok", None, "19 characters long!", " " * 30):
             with self.subTest(reason=reason):
                 remaining, problems = self._problems(
-                    [migrations.RemoveField("widget", "code")],
-                    [{"op": "0", "rule": "drop-column", "reason": reason}],
+                    [CODE_INDEX],
+                    [{"op": "0", "rule": "blocking-index", "reason": reason}],
                 )
-                self.assertEqual(remaining, ["drop-column"])
+                self.assertEqual(remaining, ["blocking-index"])
                 self.assertIn("needs a reason of at least 20 characters", problems[0])
         remaining, problems = self._problems(
-            [migrations.RemoveField("widget", "code")],
-            [{"op": "0", "rule": "drop-column", "reason": "20 characters long!!"}],
+            [CODE_INDEX],
+            [{"op": "0", "rule": "blocking-index", "reason": "20 characters long!!"}],
         )
         self.assertEqual((remaining, problems), ([], []))
 
     def test_a_malformed_waiver_is_reported(self) -> None:
-        drop = [migrations.RemoveField("widget", "code")]
         for waivers, problem in (
-            ([{"op": "0", "rule": "drop-column"}], "exactly the keys op, rule, reason"),
             (
-                [{"op": "0", "rule": "drop-column", "reason": REASON, "by": "me"}],
+                [{"op": "0", "rule": "blocking-index"}],
                 "exactly the keys op, rule, reason",
             ),
-            (["0 drop-column"], "exactly the keys op, rule, reason"),
+            (
+                [{"op": "0", "rule": "blocking-index", "reason": REASON, "by": "me"}],
+                "exactly the keys op, rule, reason",
+            ),
+            (["0 blocking-index"], "exactly the keys op, rule, reason"),
             ([None], "exactly the keys op, rule, reason"),
             (
-                {"op": "0", "rule": "drop-column", "reason": REASON},
+                {"op": "0", "rule": "blocking-index", "reason": REASON},
                 "must be a list of dicts",
             ),
             (
-                [{"op": "0", "rule": "drop-colum", "reason": REASON}],
-                "unknown rule 'drop-colum'",
+                [{"op": "0", "rule": "blocking-indx", "reason": REASON}],
+                "unknown rule 'blocking-indx'",
             ),
         ):
             with self.subTest(waivers=waivers):
-                remaining, problems = self._problems(drop, waivers)
-                self.assertEqual(remaining, ["drop-column"])
+                remaining, problems = self._problems([CODE_INDEX], waivers)
+                self.assertEqual(remaining, ["blocking-index"])
                 self.assertEqual(len(problems), 1)
                 self.assertIn(problem, problems[0])
 
     def test_a_duplicate_waiver_is_reported(self) -> None:
-        waiver = {"op": "0", "rule": "drop-column", "reason": REASON}
-        remaining, problems = self._problems(
-            [migrations.RemoveField("widget", "code")], [waiver, dict(waiver)]
-        )
+        waiver = {"op": "0", "rule": "blocking-index", "reason": REASON}
+        remaining, problems = self._problems([CODE_INDEX], [waiver, dict(waiver)])
         self.assertEqual(remaining, [])
         self.assertEqual(len(problems), 1)
-        self.assertIn("duplicate waiver for operations[0] drop-column", problems[0])
+        self.assertIn("duplicate waiver for operations[0] blocking-index", problems[0])
 
     def test_one_waiver_does_not_clear_two_findings_of_a_rule(self) -> None:
-        """Written for `note`; `code` was added to the statement later."""
+        """Written for `code`; `weight` was added to the statement later."""
         remaining, problems = self._problems(
-            [migrations.RunSQL("ALTER TABLE widget DROP COLUMN note, DROP COLUMN code")],
+            [
+                migrations.RunSQL(
+                    "UPDATE widget SET code = ''; UPDATE widget SET weight = 0"
+                )
+            ],
             [
                 {
                     "op": "0",
-                    "rule": "drop-column",
-                    "reason": "widget.note has had no reader since 0.150.",
+                    "rule": "data-migration",
+                    "reason": "widget.code has had no reader since 0.150.",
                 }
             ],
         )
-        self.assertEqual(remaining, ["drop-column", "drop-column"])
+        self.assertEqual(remaining, ["data-migration", "data-migration"])
         self.assertEqual(len(problems), 1)
-        self.assertIn("operations[0] drop-column has 2 findings", problems[0])
+        self.assertIn("operations[0] data-migration has 2 findings", problems[0])
         self.assertIn("one operation per statement", problems[0])
+
+    def test_a_drop_or_rename_is_never_waived(self) -> None:
+        """Whatever the reason, the finding stays and the waiver is refused."""
+        for operation, rule in (
+            (migrations.RemoveField("widget", "code"), "drop-column"),
+            (migrations.DeleteModel("Owner"), "drop-table"),
+            (migrations.RenameField("widget", "code", "serial"), "rename-column"),
+            (migrations.AlterModelTable("owner", "owners"), "rename-table"),
+            (
+                migrations.SeparateDatabaseAndState(
+                    state_operations=[migrations.RemoveField("widget", "code")]
+                ),
+                "state-drop-not-null",
+            ),
+        ):
+            for reason in ("", REASON, "x" * 500):
+                with self.subTest(rule=rule, reason=len(reason)):
+                    rules, problems = self._problems(
+                        [operation], [{"op": "0", "rule": rule, "reason": reason}]
+                    )
+                    self.assertIn(rule, rules)
+                    self.assertEqual(
+                        problems,
+                        [
+                            f"probe.0002_new: operations[0] {rule} cannot be waived, "
+                            "whatever the reason. Change the migration as the "
+                            'finding\'s "Do instead" says: for a drop or a rename, '
+                            "the two-release recipe."
+                        ],
+                    )
+                    rendered = next(
+                        f.render()
+                        for f in compat.lint(
+                            [_released(), _migration("0002_new", [operation])],
+                            RELEASED,
+                        )
+                        if f.rule == rule
+                    )
+                    self.assertTrue(
+                        rendered.endswith("\n    No waiver clears this finding."),
+                        rendered,
+                    )
+                    self.assertNotIn(compat.WAIVER_ATTRIBUTE, rendered)
+        self.assertEqual(
+            compat.NEVER_WAIVED,
+            {
+                "drop-column",
+                "drop-table",
+                "rename-column",
+                "rename-table",
+                "state-drop-not-null",
+            },
+        )
+
+    def test_a_contract_drop_is_still_waivable(self) -> None:
+        """The second release of the recipe: the released model no longer has it."""
+        released = _released(migrations.RemoveField("widget", "code"))
+        drop = migrations.RunSQL("ALTER TABLE widget DROP COLUMN code")
+        self.assertEqual(_lint(drop, released=released), [("0", "contract-drop")])
+        waiver = [{"op": "0", "rule": "contract-drop", "reason": REASON}]
+        self.assertEqual(
+            _lint(drop, released=released, backward_compat_waivers=waiver), []
+        )
 
 
 def _in_memory_project(
@@ -1935,26 +2002,22 @@ class NewMigrationReportTests(SimpleTestCase):
     """What the real-graph test prints, and what it refuses outright."""
 
     def test_a_finding_is_printed_with_its_file_and_a_waiver_that_clears_it(self) -> None:
-        bad = _migration("0002_bad", [migrations.RemoveField("widget", "code")])
+        bad = _migration("0002_bad", [CODE_INDEX])
         [problem] = compat.new_migration_problems(_in_memory_project(_released(), bad))
         waiver = (
-            'backward_compat_waivers = [{"op": "0", "rule": "drop-column", '
+            'backward_compat_waivers = [{"op": "0", "rule": "blocking-index", '
             '"reason": "<why the previous release keeps working>"}]'
         )
         self.assertEqual(
             problem.splitlines()[:3],
             [
                 "probe/migrations/0002_bad.py",
-                "probe.0002_bad operations[0]  [drop-column]",
-                "    RemoveField drops widget.code",
+                "probe.0002_bad operations[0]  [blocking-index]",
+                "    AddIndex widget_code_idx on existing table widget",
             ],
         )
-        self.assertIn(
-            "    Why: The previous release's model still declares the column.", problem
-        )
-        self.assertIn(
-            "    Do instead: Release 1: remove the field from the model", problem
-        )
+        self.assertIn("    Why: CREATE INDEX without CONCURRENTLY", problem)
+        self.assertIn("    Do instead: Use AddIndexConcurrently", problem)
         self.assertTrue(problem.endswith(waiver), problem)
         # Pasted into the migration with the reason filled in, it clears the finding.
         # Pasted as printed it does not: the placeholder is not a reason.
@@ -1966,16 +2029,14 @@ class NewMigrationReportTests(SimpleTestCase):
             (
                 pasted["reason"],
                 [
-                    "probe.0002_bad: the waiver for operations[0] drop-column still has "
-                    "the placeholder; replace it with the reason",
+                    "probe.0002_bad: the waiver for operations[0] blocking-index still "
+                    "has the placeholder; replace it with the reason",
                     problem,
                 ],
             ),
         ):
             waived = _migration(
-                "0002_bad",
-                [migrations.RemoveField("widget", "code")],
-                backward_compat_waivers=[{**pasted, "reason": reason}],
+                "0002_bad", [CODE_INDEX], backward_compat_waivers=[{**pasted, "reason": reason}]
             )
             project = _in_memory_project(_released(), waived)
             self.assertEqual(compat.new_migration_problems(project), problems)
@@ -1983,7 +2044,7 @@ class NewMigrationReportTests(SimpleTestCase):
     def test_waiver_problems_and_findings_of_every_new_migration_are_reported(
         self,
     ) -> None:
-        stale = [{"op": "3", "rule": "drop-table", "reason": REASON}]
+        stale = [{"op": "3", "rule": "blocking-index", "reason": REASON}]
         first = _migration("0002_first", [ADD_ACTIVE], backward_compat_waivers=stale)
         second = _migration("0003_second", [migrations.RemoveField("widget", "code")])
         problems = compat.new_migration_problems(
@@ -1992,7 +2053,7 @@ class NewMigrationReportTests(SimpleTestCase):
         self.assertEqual(
             [problem.splitlines()[0] for problem in problems],
             [
-                "probe.0002_first: the waiver for operations[3] drop-table matches no finding; remove it",
+                "probe.0002_first: the waiver for operations[3] blocking-index matches no finding; remove it",
                 "probe/migrations/0002_first.py",
                 "probe/migrations/0003_second.py",
             ],
@@ -2117,67 +2178,57 @@ class NewMigrationReportTests(SimpleTestCase):
                 self.assertIn(f"[{rule}]", rendered)
                 self.assertTrue(all(len(text) > 20 for text in texts))
 
-    def test_a_squash_of_unreleased_migrations_is_refused(self) -> None:
-        """Django runs the squash instead of them, so nothing has checked what it does.
-        Listing it in the baseline would exempt it: the message must not offer that.
+    def test_a_squash_is_refused_whatever_it_replaces(self) -> None:
+        """Django runs it in place of the migrations it replaces, so it is never
+        checked as it runs. No waiver clears the refusal, and nothing in it is linted.
         """
-        squash = _migration(
-            "0003_squashed_0002_widget_region",
-            [
-                migrations.AddField(
-                    "widget", "region", models.CharField(max_length=8, default="in")
+        operations = [
+            migrations.AddField(
+                "widget", "region", models.CharField(max_length=8, default="in")
+            ),
+            CODE_INDEX,
+        ]
+        for replaces in (
+            [("probe", "0001_initial")],
+            [("probe", "0002_wip")],
+            [("probe", "0001_initial"), ("probe", "0002_wip")],
+            [("other", "0001_initial")],
+        ):
+            with self.subTest(replaces=replaces):
+                squash = _migration(
+                    "0003_squashed",
+                    operations,
+                    replaces=replaces,
+                    backward_compat_waivers=[
+                        {"op": "0", "rule": "add-not-null", "reason": REASON}
+                    ],
                 )
-            ],
-            replaces=[("probe", "0002_widget_region")],
-        )
-        [problem] = compat.new_migration_problems(_in_memory_project(_released(), squash))
-        self.assertIn(
-            "probe.0003_squashed_0002_widget_region replaces migrations that are not "
-            "released: probe.0002_widget_region.",
-            problem,
-        )
-        self.assertIn("Remove `replaces`", problem)
-        self.assertNotIn("baseline", problem)
-        # Without `replaces` it is an ordinary new migration, and its operation is checked.
+                project = _in_memory_project(_released(), squash)
+                self.assertEqual(
+                    compat.new_migration_problems(project),
+                    [
+                        "probe/migrations/0003_squashed.py\n"
+                        "probe.0003_squashed  [squash]\n"
+                        "    It declares `replaces`. Django runs a squash in place of "
+                        "the migrations it replaces, so this check cannot tell what it "
+                        "changes for the previous release.\n"
+                        "    A squash needs a manual review, and a change to "
+                        "backend/backend/tests/migration_compat.py to accept it. No "
+                        "waiver clears this finding."
+                    ],
+                )
+        # Without `replaces` it is an ordinary new migration: linted, and waivable.
         squash.replaces = []
-        [problem] = compat.new_migration_problems(_in_memory_project(_released(), squash))
-        self.assertIn("[add-not-null]", problem)
-
-    def test_a_squash_that_also_replaces_released_migrations_is_still_refused(
-        self,
-    ) -> None:
-        squash = _migration(
-            "0003_squashed",
-            [],
-            replaces=[("probe", "0001_initial"), ("probe", "0002_wip")],
+        [problem] = compat.new_migration_problems(project)
+        self.assertIn("[blocking-index]", problem)
+        squash.backward_compat_waivers = []
+        self.assertEqual(
+            [p.splitlines()[1] for p in compat.new_migration_problems(project)],
+            [
+                "probe.0003_squashed operations[0]  [add-not-null]",
+                "probe.0003_squashed operations[1]  [blocking-index]",
+            ],
         )
-        [problem] = compat.new_migration_problems(_in_memory_project(_released(), squash))
-        self.assertIn("not released: probe.0002_wip.", problem)
-        # Removing `replaces` would orphan the released half on every database.
-        self.assertIn("Squash them separately", problem)
-        self.assertNotIn("Remove `replaces`", problem)
-
-    def test_a_squash_of_released_migrations_is_listed_not_checked(self) -> None:
-        squash = _migration(
-            "0002_squashed_0001_initial",
-            list(_released().operations),
-            replaces=[("probe", "0001_initial")],
-        )
-        with tempfile.TemporaryDirectory() as root:
-            file = Path(root, "probe/migrations/0002_squashed_0001_initial.py")
-            file.parent.mkdir(parents=True)
-            file.write_text("# the squash\n")
-            project = _in_memory_project(_released(), squash, root=Path(root))
-            [problem] = compat.new_migration_problems(project)
-            line = (
-                f"{compat.sha256(file)}  probe/migrations/0002_squashed_0001_initial.py"
-            )
-            self.assertIn("is a squash of released migrations", problem)
-            self.assertTrue(problem.endswith(f"\n    {line}"), problem)
-            # With that line in the baseline the squash is released like any other.
-            project.add_baseline("probe/tests/migration_baseline.txt", line)
-            self.assertEqual(compat.new_migration_problems(project), [])
-
 
 BASELINE = """\
 # released-through: origin/release/0.187 @ 3a76b8544
@@ -2468,8 +2519,12 @@ class BaselineScriptTests(SimpleTestCase):
             )
 
             code, output = self._run("--ref", "origin/release/0.1", "--repo", tmp)
-            self.assertEqual((code, output.count("\n")), (0, 1), output)
+            self.assertEqual((code, output.count("\n")), (0, 2), output)
             self.assertIn("2 migrations at origin/release/0.1", output)
+            self.assertIn(
+                "note: not on origin/release/0.1, dropped: gone/migrations/0001_initial.py",
+                output,
+            )
             one, helper, edited = (
                 hashlib.sha256(text.encode()).hexdigest()
                 for text in ("one\n", "helper\n", "one, edited\n")
@@ -2499,8 +2554,8 @@ class BaselineScriptTests(SimpleTestCase):
                 sorted(line.split()[1] for line in body.splitlines()[1:3]),
             )
 
-            # A squash listed by hand is kept while it is unchanged, although the
-            # release branch lacks it. Any other line for a file the branch lacks goes.
+            # A line for a file the release branch lacks goes, with a note, even
+            # when the file declares `replaces`.
             squash = repo / "backend/app/migrations/0003_squashed.py"
             squash.write_text("class Migration:\n    replaces = [('app', '0001_initial')]\n")
             hand = f"{compat.sha256(squash)}  app/migrations/0003_squashed.py"
@@ -2511,30 +2566,14 @@ class BaselineScriptTests(SimpleTestCase):
             code, output = self._run("--ref", "origin/release/0.1", "--repo", tmp)
             self.assertEqual(code, 0)
             self.assertIn("2 migrations at origin/release/0.1", output)
-            self.assertIn(
-                "note: not on origin/release/0.1, kept: a squash listed by hand: "
+            for path in (
+                "app/migrations/0002_unreleased.py",
                 "app/migrations/0003_squashed.py",
-                output,
-            )
-            self.assertIn(f"\n{hand}\n", out.read_text())
-            self.assertNotIn("0002_unreleased.py", out.read_text())
-            # Once a release branch has the squash, its line comes from the branch.
-            commit({"backend/app/migrations/0003_squashed.py": squash.read_text()})
-            git("update-ref", "refs/remotes/origin/release/0.2", "HEAD")
-            code, output = self._run("--ref", "origin/release/0.2", "--repo", tmp)
-            self.assertEqual(code, 0)
-            self.assertNotIn("kept: a squash", output)
-            self.assertEqual(out.read_text().count("app/migrations/0003_squashed.py"), 1)
-            git("update-ref", "-d", "refs/remotes/origin/release/0.2")
-            squash.write_text(squash.read_text() + "# edited\n")
-            code, output = self._run("--ref", "origin/release/0.1", "--repo", tmp)
-            self.assertEqual(code, 0)
-            self.assertIn(
-                "note: a squash listed by hand has changed, dropped: "
-                "app/migrations/0003_squashed.py",
-                output,
-            )
-            self.assertNotIn("0003_squashed.py", out.read_text())
+            ):
+                self.assertIn(f"note: not on origin/release/0.1, dropped: {path}\n", output)
+                self.assertNotIn(path, out.read_text())
+            # Comment and third-party lines are not reported as dropped.
+            self.assertEqual(output.count("dropped"), 2, output)
             squash.unlink()
 
             # Hashes follow the working tree, which is what the guard reads.

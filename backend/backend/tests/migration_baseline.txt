@@ -8,7 +8,7 @@
 # owner's review.
 # "third-party" lines are migrations of installed packages that someone has read; the
 # test prints the lines to add after a dependency bump.
-# released-through: origin/release/0.190 @ ca95d4017
+# released-through: origin/release/0.190 @ 27a00a773
 cd708fd4eb9fafe018890c3a4d9a3290ce6fca0cd82be57d9e4b23599c722994  account_usage/migrations/0001_initial.py
 3255691b846d2623ee96594824dff04d3824b16a7a1fc89a69116acc20a1597c  account_usage/migrations/0002_alter_pageusage_pages_processed.py
 c8726cf9b89a42098c4ae4790865c2d500aa18d5ea7390dbaf2f10c0b38e3575  account_usage/migrations/0003_add_performance_indexes.py
