@@ -13,11 +13,6 @@ JOB_NAME_LENGTH = 255
 
 
 class JobKwargsSerializer(serializers.Serializer):
-    verb = serializers.CharField(max_length=6)
-    # TODO: Add custom URL field to allow URLs for running in docker
-    # url = serializers.URLField()
-    url = serializers.CharField(max_length=128)
-    headers = serializers.JSONField()
     data = serializers.JSONField()
 
 
