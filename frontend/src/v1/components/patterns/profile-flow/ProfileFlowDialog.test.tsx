@@ -616,6 +616,7 @@ describe("ProfileFlowDialog: connectors", () => {
     expect(
       screen.getByRole("button", { name: "Sign in with Google" }),
     ).toBeInTheDocument();
+    expect(screen.getByText(/Signed in already/)).toBeInTheDocument();
     await user.clear(name);
     await user.type(name, "drive renamed");
     await user.click(screen.getByRole("button", { name: "Save changes" }));
@@ -645,6 +646,13 @@ describe("ProfileFlowDialog: connectors", () => {
     expect(
       screen.getByRole("button", { name: "Test connection" }),
     ).toBeDisabled();
+    // It has no account, so it is not told it is signed in already.
+    expect(
+      screen.getByText(
+        "This connector signs in with Google. A window opens for it.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Signed in already/)).not.toBeInTheDocument();
   });
 
   it("explains a connector with nothing to configure", async () => {
