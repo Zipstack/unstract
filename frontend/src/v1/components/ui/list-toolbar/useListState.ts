@@ -21,6 +21,7 @@ import {
   filtersAtDefault,
   listStateKey,
   normaliseValues,
+  ownParamsKey,
   parseListState,
   sameValues,
   serializeListState,
@@ -107,9 +108,10 @@ export function useListState<
 
   // The params as last written, so two writes before a render compose.
   const paramsRef = useRef(params);
-  // The query this hook last wrote. A URL that differs came from outside:
-  // Back, Forward or a link.
-  const ownWrite = useRef<string | null>(null);
+  // This list's own parameters as last seen or written. A change to them that
+  // this hook did not write came from Back, Forward or a link. Changes to
+  // other parameters (a drawer's `?id=`, a second list) are not this list's.
+  const ownParams = useRef(ownParamsKey(config, params));
   // Set while a commit applies an outside change of sort, until its effects
   // have run. The DataTable asks for page 1 from an effect when its sort
   // changes; on Back that would push over the entry just restored and drop
@@ -121,8 +123,9 @@ export function useListState<
   const lastSortKey = useRef(sortKey);
   useLayoutEffect(() => {
     paramsRef.current = params;
-    const outside = params.toString() !== ownWrite.current;
-    ownWrite.current = null;
+    const own = ownParamsKey(config, params);
+    const outside = own !== ownParams.current;
+    ownParams.current = own;
     restoringSort.current = outside && sortKey !== lastSortKey.current;
     lastSortKey.current = sortKey;
     if (outside) {
@@ -132,7 +135,7 @@ export function useListState<
       latestInput.current = state.search;
       setSearchInput(state.search);
     }
-  }, [params, sortKey, state.search, cancelPending]);
+  }, [config, params, sortKey, state.search, cancelPending]);
   // Set by a page-size write until the next commit. Pagination asks for the
   // page that keeps the first row in view in the same handler, and that page
   // belongs to the size's entry, so one Back undoes both.
@@ -159,7 +162,7 @@ export function useListState<
         return false;
       }
       paramsRef.current = next;
-      ownWrite.current = next.toString();
+      ownParams.current = ownParamsKey(config, next);
       setParams(next, { replace: options.replace ?? false });
       return true;
     },

@@ -238,6 +238,39 @@ describe("useListState", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
+  it("keeps a search still waiting when another writer changes only other parameters", () => {
+    vi.useFakeTimers();
+    const { result } = setup("/list?status=error");
+    act(() => result.current.list.setSearch("masa"));
+    // A row's drawer opens before the pause ends.
+    act(() => result.current.navigate("/list?status=error&id=7"));
+    expect(result.current.list.searchInput).toBe("masa");
+    act(() => vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS));
+    expect(result.current.list.state.search).toBe("masa");
+    expect(result.current.location.search).toBe("?id=7&q=masa&status=error");
+  });
+
+  it("keeps a search still waiting when a second list on the page writes", () => {
+    vi.useFakeTimers();
+    const JOBS = defineListState({
+      prefix: "jobs_",
+      filters: CONFIG.filters,
+    });
+    const { result } = renderHookV1(
+      () => ({
+        list: useListState(CONFIG),
+        jobs: useListState(JOBS),
+        location: useLocation(),
+      }),
+      { route: "/list", path: "/list" },
+    );
+    act(() => result.current.list.setSearch("masa"));
+    act(() => result.current.jobs.setFilter("status", ["error"]));
+    expect(result.current.list.searchInput).toBe("masa");
+    act(() => vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS));
+    expect(result.current.location.search).toBe("?jobs_status=error&q=masa");
+  });
+
   it("drops a search still waiting when Back changes only a filter", () => {
     vi.useFakeTimers();
     const { result } = setup("/list?q=masa");

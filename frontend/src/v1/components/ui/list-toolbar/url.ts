@@ -51,6 +51,25 @@ function facetEntries(config: AnyConfig): [string, FacetConfig][] {
 }
 
 /**
+ * The list's own parameters as a string, so a URL change made by something
+ * else (a drawer's `?id=`, a second list) can be told from one to this list.
+ */
+export function ownParamsKey(
+  config: AnyConfig,
+  params: URLSearchParams,
+): string {
+  const names = paramNames(config);
+  const owned = [
+    names.search,
+    names.sort,
+    names.page,
+    names.pageSize,
+    ...facetEntries(config).map(([id]) => names.facet(id)),
+  ];
+  return JSON.stringify(owned.map((name) => params.getAll(name)));
+}
+
+/**
  * Checks a list's config once, where it is declared, so a typo fails on the
  * first render of any test that uses it rather than as a quietly empty filter.
  * Returns the config unchanged, with its literal types kept for inference.

@@ -135,8 +135,10 @@ filters, quick filters, sort, page and page size push one, so Back undoes
 them. Any change to search, filters or sort goes back to page 1. A page size
 change and the page Pagination picks with it (to keep the first row in view)
 share one entry, so one Back restores both. Back, Forward or a
-link resets the box to the URL's search and drops a search still waiting,
-even when only a filter changed.
+link that changes this list's parameters resets the box to the URL's search
+and drops a search still waiting, even when only a filter changed. A change
+to other parameters only (a drawer's `?id=`, a second list) leaves the box
+and a waiting search alone.
 
 When Back, Forward or a link changes the sort, the URL wins: a
 `setPage(1)` made while that change renders is ignored. The DataTable sends
