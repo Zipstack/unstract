@@ -90,7 +90,7 @@ export const LIST_SEARCH_PARAM: string | null = null;
 
 /** The `:name` params of a pattern, without the final `*`. */
 export function patternParams(pattern: string): string[] {
-  return [...pattern.matchAll(/:([A-Za-z0-9_]+)/g)].map((match) => match[1]);
+  return [...pattern.matchAll(/:(\w+)/g)].map((match) => match[1]);
 }
 
 /**

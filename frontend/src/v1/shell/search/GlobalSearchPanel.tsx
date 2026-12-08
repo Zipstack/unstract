@@ -336,86 +336,123 @@ function noticeFor({
     refetch();
   };
   if (tooLong) {
-    const text = `Search terms can be at most ${SEARCH_MAX_LENGTH} characters.`;
-    return { text, content: <Hint>{text}</Hint>, banner: true };
+    return tooLongNotice();
   }
   if (!searching) {
-    const text =
-      trimmed.length === 0
-        ? "Search projects, workflows, deployments, adapters and connectors you can open."
-        : `Type at least ${SEARCH_MIN_LENGTH} characters to search.`;
-    return { text, content: <Hint>{text}</Hint> };
+    return hintNotice(trimmed);
   }
   if (error && !data) {
-    // 500 `search_failed`: every type failed with a bug; a retry won't help.
-    // Anything else (503 `search_unavailable`, network) may clear on a retry.
-    const permanent = error instanceof ApiError && error.status === 500;
-    const requestId = error instanceof ApiError ? error.requestId : undefined;
-    const title = permanent
-      ? "Search failed"
-      : "Search isn't available right now";
-    const detail = permanent
-      ? "Something went wrong on our side, and trying again won't help."
-      : "Your projects and workflows are fine; only search didn't answer. Try again in a moment.";
-    return {
-      text: `${title}. ${detail}`,
-      banner: true,
-      content: (
-        <div className="ui:p-2">
-          <InlineAlert
-            kind="error"
-            title={title}
-            onRetry={permanent ? undefined : retry}
-            retryLabel="Try again"
-          >
-            {detail}
-            {requestId ? ` Request ID: ${requestId}` : null}
-          </InlineAlert>
-        </div>
-      ),
-    };
+    return errorNotice(error, retry);
   }
-  // An empty answer to an earlier query (still debouncing, or loading the
-  // next one) says nothing about the query in the box.
-  const stale = isPlaceholderData || !settled;
-  if (isPending || !data || (stale && data.groups.length === 0)) {
-    return {
-      text: "Searching…",
-      content: (
-        <div className="ui:p-3">
-          <Skeleton label="Searching">
-            <SkeletonText lines={3} />
-            <SkeletonText lines={3} />
-          </Skeleton>
-        </div>
-      ),
-    };
+  if (isPending || !data || isStaleEmpty(data, isPlaceholderData, settled)) {
+    return loadingNotice();
   }
   if (data.failed_types.length > 0) {
-    const names = data.failed_types.map((type) => labels[type] ?? type);
-    const title =
-      data.groups.length === 0
-        ? `No results for “${data.query}”, but some types couldn't be searched`
-        : "Some results may be missing";
-    const detail = `${names.join(", ")} couldn't be searched.`;
-    return {
-      text: `${title}. ${detail}`,
-      banner: true,
-      content: (
-        <div className="ui:p-2">
-          <InlineAlert
-            kind="warning"
-            title={title}
-            onRetry={retry}
-            retryLabel="Try again"
-          >
-            {detail}
-          </InlineAlert>
-        </div>
-      ),
-    };
+    return failedTypesNotice(data, labels, retry);
   }
-  const text = `Nothing matches “${data.query}”`;
+  return noMatchNotice(data.query);
+}
+
+/**
+ * An empty answer to an earlier query (still debouncing, or loading the
+ * next one) says nothing about the query in the box.
+ */
+function isStaleEmpty(
+  data: SearchResponse,
+  isPlaceholderData: boolean,
+  settled: boolean,
+): boolean {
+  return (isPlaceholderData || !settled) && data.groups.length === 0;
+}
+
+function tooLongNotice(): Notice {
+  const text = `Search terms can be at most ${SEARCH_MAX_LENGTH} characters.`;
+  return { text, content: <Hint>{text}</Hint>, banner: true };
+}
+
+function hintNotice(trimmed: string): Notice {
+  const text =
+    trimmed.length === 0
+      ? "Search projects, workflows, deployments, adapters and connectors you can open."
+      : `Type at least ${SEARCH_MIN_LENGTH} characters to search.`;
+  return { text, content: <Hint>{text}</Hint> };
+}
+
+function errorNotice(error: Error, retry: () => void): Notice {
+  // 500 `search_failed`: every type failed with a bug; a retry won't help.
+  // Anything else (503 `search_unavailable`, network) may clear on a retry.
+  const permanent = error instanceof ApiError && error.status === 500;
+  const requestId = error instanceof ApiError ? error.requestId : undefined;
+  const title = permanent
+    ? "Search failed"
+    : "Search isn't available right now";
+  const detail = permanent
+    ? "Something went wrong on our side, and trying again won't help."
+    : "Your projects and workflows are fine; only search didn't answer. Try again in a moment.";
+  return {
+    text: `${title}. ${detail}`,
+    banner: true,
+    content: (
+      <div className="ui:p-2">
+        <InlineAlert
+          kind="error"
+          title={title}
+          onRetry={permanent ? undefined : retry}
+          retryLabel="Try again"
+        >
+          {detail}
+          {requestId ? ` Request ID: ${requestId}` : null}
+        </InlineAlert>
+      </div>
+    ),
+  };
+}
+
+function loadingNotice(): Notice {
+  return {
+    text: "Searching…",
+    content: (
+      <div className="ui:p-3">
+        <Skeleton label="Searching">
+          <SkeletonText lines={3} />
+          <SkeletonText lines={3} />
+        </Skeleton>
+      </div>
+    ),
+  };
+}
+
+function failedTypesNotice(
+  data: SearchResponse,
+  labels: Readonly<Record<string, string>>,
+  retry: () => void,
+): Notice {
+  const names = data.failed_types.map((type) => labels[type] ?? type);
+  const title =
+    data.groups.length === 0
+      ? `No results for “${data.query}”, but some types couldn't be searched`
+      : "Some results may be missing";
+  const detail = `${names.join(", ")} couldn't be searched.`;
+  return {
+    text: `${title}. ${detail}`,
+    banner: true,
+    content: (
+      <div className="ui:p-2">
+        <InlineAlert
+          kind="warning"
+          title={title}
+          onRetry={retry}
+          retryLabel="Try again"
+        >
+          {detail}
+        </InlineAlert>
+      </div>
+    ),
+  };
+}
+
+function noMatchNotice(query: string): Notice {
+  const text = `Nothing matches “${query}”`;
   return {
     text,
     content: (
