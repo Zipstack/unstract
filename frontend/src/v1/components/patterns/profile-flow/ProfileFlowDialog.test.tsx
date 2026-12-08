@@ -561,6 +561,59 @@ describe("ProfileFlowDialog: connectors", () => {
     });
   });
 
+  it("asks to sign in again when the sign-in expires before a test or save", async () => {
+    connectorApi();
+    const expired = () =>
+      HttpResponse.json(
+        {
+          type: "client_error",
+          errors: [
+            {
+              code: "error",
+              detail: "Timed out. Please re-authenticate.",
+              attr: null,
+            },
+          ],
+        },
+        { status: 408 },
+      );
+    mockApi(
+      http.post(path("/test_connectors/"), expired),
+      http.patch(path("/connector/c1/"), expired),
+    );
+    fakePopup();
+    const { user, onSaved } = renderDialog({ target: CONNECTOR, editId: "c1" });
+    const signIn = async () => {
+      await user.click(
+        await screen.findByRole("button", { name: "Sign in with Google" }),
+      );
+      await waitFor(() =>
+        expect(sessionStorage.getItem(OAUTH_CURRENT_CONNECTOR)).toBe(GDRIVE_ID),
+      );
+      signalOAuth("success");
+      await screen.findByText("Signed in with Google");
+    };
+
+    await signIn();
+    await user.click(screen.getByRole("button", { name: "Test connection" }));
+    expect(
+      await screen.findByText("Timed out. Please re-authenticate."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Sign in with Google" }),
+    ).toBeInTheDocument();
+
+    await signIn();
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(
+      await screen.findByText("Timed out. Please re-authenticate."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Sign in with Google" }),
+    ).toBeInTheDocument();
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
   it("shows an inline instruction with retry when the popup is blocked", async () => {
     connectorApi();
     const open = vi.fn(() => null);

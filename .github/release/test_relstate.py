@@ -22,8 +22,11 @@ os.environ["GITHUB_SERVER_URL"] = (
 import relmgr as rm
 import relstate as rs
 
+# A test reaching main() must not write these; CI fails the run if one does.
+for _var in ("GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT"):
+    os.environ.pop(_var, None)
+
 os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
-os.environ.pop("GITHUB_OUTPUT", None)
 NOW = dt.datetime(2026, 9, 29, tzinfo=dt.UTC)
 CUT = {"branch": "release/1.5", "line": "1.5"}
 
