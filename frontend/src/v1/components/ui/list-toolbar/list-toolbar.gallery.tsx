@@ -1,7 +1,7 @@
 import { Button } from "@v1/components/ui/button";
 import { DataTable, type DataTableColumn } from "@v1/components/ui/data-table";
 import type { JSX, ReactElement } from "react";
-import { FacetFilter } from "./FacetFilter";
+import { type FacetCountsView, FacetFilter } from "./FacetFilter";
 import { ListToolbar } from "./ListToolbar";
 import type { FacetConfig, ListCounts } from "./types";
 import { defineListState } from "./url";
@@ -67,17 +67,29 @@ const OWNERS = [
 ];
 
 /** Frame A02's counts (1085:386). */
-const READY_COUNTS: ListCounts<NonNullable<typeof DEPLOYMENT_LIST.filters>> = {
-  state: "ready",
-  facets: {
-    status: {
-      total: 333,
-      values: { success: 318, error: 1, never_run: 9, inactive: 5 },
-    },
-  },
+const READY_STATUS_COUNTS = {
+  total: 333,
+  values: { success: 318, error: 1, never_run: 9, inactive: 5 },
 };
 
 type CountsCase = "none" | "ready" | "loading" | "unavailable";
+
+function listCounts(
+  counts: CountsCase,
+): ListCounts<NonNullable<typeof DEPLOYMENT_LIST.filters>> | undefined {
+  if (counts === "none") {
+    return undefined;
+  }
+  if (counts === "ready") {
+    return { state: "ready", facets: { status: READY_STATUS_COUNTS } };
+  }
+  return { state: counts };
+}
+
+/** The same case as one facet menu sees it. */
+function countsView(counts: Exclude<CountsCase, "ready">): FacetCountsView {
+  return counts === "none" ? undefined : counts;
+}
 
 function DeploymentToolbar({
   counts = "ready",
@@ -95,13 +107,7 @@ function DeploymentToolbar({
       label="API deployments"
       searchPlaceholder="Search deployments — name, owner or workflow"
       options={{ owner: OWNERS }}
-      counts={
-        counts === "none"
-          ? undefined
-          : counts === "ready"
-            ? READY_COUNTS
-            : { state: counts }
-      }
+      counts={listCounts(counts)}
       dateRange={dateRange}
       actions={actions}
     />
@@ -140,15 +146,7 @@ function OpenStatusMenu({
       options={STATUS_FACET.options ?? []}
       selected={selected}
       onChange={() => undefined}
-      counts={
-        counts === "none"
-          ? undefined
-          : counts === "ready"
-            ? READY_COUNTS.state === "ready"
-              ? READY_COUNTS.facets.status
-              : undefined
-            : counts
-      }
+      counts={counts === "ready" ? READY_STATUS_COUNTS : countsView(counts)}
       active={selected.length > 0}
       defaultOpen
     />

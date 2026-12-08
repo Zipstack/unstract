@@ -66,67 +66,77 @@ export function defineListState<
   return config;
 }
 
+function facetProblems(id: string, facet: FacetConfig): string[] {
+  const problems: string[] = [];
+  if ((RESERVED as readonly string[]).includes(id)) {
+    problems.push(`facet "${id}" uses a reserved parameter name`);
+  }
+  const values = facet.options?.map((o) => o.value);
+  if (values?.includes("")) {
+    problems.push(`facet "${id}" has an empty option value`);
+  }
+  if (values && new Set(values).size !== values.length) {
+    problems.push(`facet "${id}" repeats an option value`);
+  }
+  const defaults = facet.defaultValue ?? [];
+  if (!facet.multiple && defaults.length > 1) {
+    problems.push(`single-value facet "${id}" has several defaults`);
+  }
+  if (values && defaults.some((v) => !values.includes(v))) {
+    problems.push(`facet "${id}" defaults to a value it does not offer`);
+  }
+  return problems;
+}
+
+function quickFilterProblems(
+  config: AnyConfig,
+  id: string,
+  set: Readonly<Record<string, readonly string[] | undefined>>,
+): string[] {
+  const problems: string[] = [];
+  const entries = Object.entries(set).map(
+    ([facetId, values]) => [facetId, values ?? []] as const,
+  );
+  for (const [facetId, values] of entries) {
+    const facet = config.filters?.[facetId];
+    if (!facet) {
+      problems.push(`quick filter "${id}" sets unknown facet "${facetId}"`);
+    } else if (!facet.multiple && values.length > 1) {
+      problems.push(
+        `quick filter "${id}" sets several values on single-value facet "${facetId}"`,
+      );
+    }
+  }
+  // Turning it off restores the defaults, so one that sets only defaults
+  // would be on at rest and could never be turned off.
+  const atDefaults = entries.every(([facetId, values]) =>
+    sameValues(values, config.filters?.[facetId]?.defaultValue ?? []),
+  );
+  if (atDefaults) {
+    problems.push(`quick filter "${id}" sets only the facets' defaults`);
+  }
+  return problems;
+}
+
 /** Every problem with a config; empty when it is valid. */
 export function listConfigProblems(config: AnyConfig): string[] {
-  const problems: string[] = [];
-  for (const [id, facet] of facetEntries(config)) {
-    if ((RESERVED as readonly string[]).includes(id)) {
-      problems.push(`facet "${id}" uses a reserved parameter name`);
-    }
-    const values = facet.options?.map((o) => o.value);
-    if (values?.some((v) => v === "")) {
-      problems.push(`facet "${id}" has an empty option value`);
-    }
-    if (values && new Set(values).size !== values.length) {
-      problems.push(`facet "${id}" repeats an option value`);
-    }
-    const defaults = facet.defaultValue ?? [];
-    if (!facet.multiple && defaults.length > 1) {
-      problems.push(`single-value facet "${id}" has several defaults`);
-    }
-    if (values && defaults.some((v) => !values.includes(v))) {
-      problems.push(`facet "${id}" defaults to a value it does not offer`);
-    }
-  }
+  const problems = facetEntries(config).flatMap(([id, facet]) =>
+    facetProblems(id, facet),
+  );
   for (const [id, quick] of Object.entries(config.quickFilters ?? {})) {
-    const entries = Object.entries(quick.set) as [string, readonly string[]][];
-    for (const [facetId, set] of entries) {
-      const facet = config.filters?.[facetId];
-      if (!facet) {
-        problems.push(`quick filter "${id}" sets unknown facet "${facetId}"`);
-      } else if (!facet.multiple && set.length > 1) {
-        problems.push(
-          `quick filter "${id}" sets several values on single-value facet "${facetId}"`,
-        );
-      }
-    }
-    // Turning it off restores the defaults, so one that sets only defaults
-    // would be on at rest and could never be turned off.
-    const atDefaults = entries.every(([facetId, set]) =>
-      sameValues(set, config.filters?.[facetId]?.defaultValue ?? []),
-    );
-    if (atDefaults) {
-      problems.push(`quick filter "${id}" sets only the facets' defaults`);
-    }
+    problems.push(...quickFilterProblems(config, id, quick.set));
   }
+  const defaultSort = config.defaultSort?.columnId;
   const sortIds = config.sorts?.map((s) => s.columnId);
-  if (
-    config.defaultSort &&
-    sortIds &&
-    !sortIds.includes(config.defaultSort.columnId)
-  ) {
-    problems.push(
-      `default sort "${config.defaultSort.columnId}" is not in sorts`,
-    );
+  if (defaultSort !== undefined && sortIds && !sortIds.includes(defaultSort)) {
+    problems.push(`default sort "${defaultSort}" is not in sorts`);
   }
-  const sizes = config.pageSizes ?? DEFAULT_PAGE_SIZES;
+  const size = config.defaultPageSize;
   if (
-    config.defaultPageSize !== undefined &&
-    !sizes.includes(config.defaultPageSize)
+    size !== undefined &&
+    !(config.pageSizes ?? DEFAULT_PAGE_SIZES).includes(size)
   ) {
-    problems.push(
-      `default page size ${config.defaultPageSize} is not in pageSizes`,
-    );
+    problems.push(`default page size ${size} is not in pageSizes`);
   }
   return problems;
 }
@@ -247,6 +257,28 @@ function sameSort(a: DataTableSort | null, b: DataTableSort | null): boolean {
   );
 }
 
+/** Repeats the key per value; no values is the key with an empty value. */
+function appendFacet(
+  params: URLSearchParams,
+  name: string,
+  values: readonly string[],
+): void {
+  if (values.length === 0) {
+    params.append(name, "");
+  }
+  for (const value of values) {
+    params.append(name, value);
+  }
+}
+
+/** `name`, `-name` for descending, or empty for no sort. */
+function sortParam(sort: DataTableSort | null): string {
+  if (!sort) {
+    return "";
+  }
+  return sort.direction === "desc" ? `-${sort.columnId}` : sort.columnId;
+}
+
 /**
  * Writes a list's state into a copy of `base`: the list's own parameters are
  * replaced and every other parameter is kept.
@@ -276,23 +308,12 @@ export function serializeListState<F extends FacetConfigs>(
   const resting = defaults.filters as Record<string, readonly string[]>;
   for (const [id, facet] of facets) {
     const values = normaliseValues(facet, current[id] ?? []);
-    if (sameValues(values, resting[id])) {
-      continue;
-    }
-    if (values.length === 0) {
-      next.append(names.facet(id), "");
-    }
-    for (const value of values) {
-      next.append(names.facet(id), value);
+    if (!sameValues(values, resting[id])) {
+      appendFacet(next, names.facet(id), values);
     }
   }
   if (!sameSort(state.sort, defaults.sort)) {
-    next.set(
-      names.sort,
-      state.sort
-        ? `${state.sort.direction === "desc" ? "-" : ""}${state.sort.columnId}`
-        : "",
-    );
+    next.set(names.sort, sortParam(state.sort));
   }
   if (state.page > 1) {
     next.set(names.page, String(state.page));
@@ -318,6 +339,10 @@ export function filtersAtDefault<F extends FacetConfigs>(
   );
 }
 
+function byText(a: string, b: string): number {
+  return a.localeCompare(b);
+}
+
 /**
  * A stable string of what narrows the rows (search and filters), for the
  * DataTable's `pagination.resetKey` and a query key. Sort and page are left
@@ -329,8 +354,8 @@ export function listStateKey<F extends FacetConfigs>(
   const filters = Object.entries(
     state.filters as Record<string, readonly string[]>,
   )
-    .map(([id, values]) => [id, [...values].sort()] as const)
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    .map(([id, values]) => [id, [...values].sort(byText)] as const)
+    .sort(([a], [b]) => byText(a, b));
   return JSON.stringify([state.search, filters]);
 }
 
