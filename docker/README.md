@@ -49,6 +49,51 @@ This can be useful during development to:
 - Use commands with different arguments to save resources
 - Mount additional volumes or define additional env to configure behaviour
 
+## Published ports are local-only
+
+The main compose files publish every service port on `127.0.0.1` only, so the
+backend, database, Redis, MinIO's API and console ports, RabbitMQ, the Traefik
+dashboard and the debugger ports can be reached from this machine but not from
+the network. Containers reach each other by service name on `unstract-network`,
+so this binding does not affect them.
+
+Traefik's port `80` is the exception: it stays on all interfaces. Besides the UI
+and API at `http://frontend.unstract.localhost`, Traefik also routes, by host
+name, to the MinIO console (`minio.unstract.localhost`) and to Flipt
+(`feature-flag.unstract.localhost`). Anyone who can reach port `80` can reach
+those two by sending that `Host` header. If port `80` is reachable from an
+untrusted network, block it there, or change the shipped MinIO credentials
+(`minio` / `minio123`). They appear in several `.env` files (`docker/`,
+`backend/`, `workers/`, `runner/` and others; find them with
+`grep -rl minio123 --include=.env --include=essentials.env .`), and every copy
+must change together.
+
+The connector test databases in `docker/connector/` are a separate stack and
+still publish on all interfaces: connectors run inside containers and reach
+them through the host.
+
+**If you already have a `docker/compose.override.yaml`**, check its `ports:`
+entries. Compose adds them to the `127.0.0.1` ones instead of replacing them, so
+an entry such as `"3001:3001"` publishes the same port twice and Docker refuses
+to start that container. `run-platform.sh` stops with the affected ports listed.
+Delete those entries (the base files already publish the ports locally), or use
+`!override` as below.
+
+To reach a service from another machine, publish it again in your
+`compose.override.yaml`. Use `!override` (Docker Compose v2.24.4+): without it
+Compose appends your entry to the existing `127.0.0.1` one instead of replacing
+it.
+
+```yaml
+services:
+  backend:
+    ports: !override
+      - "8000:8000"
+```
+
+Only do this on a trusted network. These ports have no authentication in front
+of them beyond what each service does itself.
+
 ## Development with Docker Compose Watch
 
 [Docker Compose Watch](https://docs.docker.com/compose/how-tos/file-watch/) (available in Docker Compose v2.22.0+) enables a streamlined development workflow by automatically syncing code changes to containers and restarting services as needed.
