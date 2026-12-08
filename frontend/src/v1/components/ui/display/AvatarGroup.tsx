@@ -49,7 +49,7 @@ export function AvatarGroup({
   "aria-label": ariaLabel,
   className,
 }: AvatarGroupProps): JSX.Element {
-  const shown = people.slice(0, max);
+  const shown = people.slice(0, Math.max(0, max));
   const more = people.length - shown.length;
   // The ring cuts each avatar out of the one beneath it.
   const { group, ring } = STACK_CLASS[size];

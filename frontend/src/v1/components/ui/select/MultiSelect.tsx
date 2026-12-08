@@ -1,4 +1,4 @@
-import { Chip } from "@v1/components/ui/display/Chip";
+import { Chip } from "@v1/components/ui/display";
 import { fieldControlClass, fieldFrameVariants } from "@v1/components/ui/form";
 import { cn } from "@v1/lib/cn";
 import { mergeRefs } from "@v1/lib/merge-refs";

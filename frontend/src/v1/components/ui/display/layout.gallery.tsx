@@ -7,9 +7,9 @@ import { Separator } from "./Separator";
 import { StatTile } from "./StatTile";
 
 /*
- * Every variant of the layout display components, for the component gallery,
- * where each entry is shown in Light, Dark and Unstract. markup.test renders
- * each one and snapshots its markup.
+ * Every variant of the layout display components, for the component gallery.
+ * layout.markup.test.tsx renders each one, snapshots its markup and runs the
+ * accessibility scan on all of them.
  */
 
 export type GalleryEntry = Readonly<{ name: string; element: ReactElement }>;

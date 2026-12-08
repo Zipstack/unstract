@@ -13,14 +13,17 @@ import {
 import { StatusChip } from "./StatusChip";
 
 describe("runStatusTone", () => {
+  // Workflow execution statuses, then a pipeline's last_run_status.
   it.each([
-    ["SUCCESS", "done"],
+    ["COMPLETED", "done"],
     ["ERROR", "failed"],
-    ["PARTIAL", "waiting"],
+    ["PARTIAL_SUCCESS", "waiting"],
     ["EXECUTING", "waiting"],
     ["PENDING", "waiting"],
     ["STOPPED", "not-started"],
-    ["success", "done"],
+    ["SUCCESS", "done"],
+    ["FAILURE", "failed"],
+    ["completed", "done"],
     ["Error", "failed"],
     ["QUEUED", "not-started"],
     ["", "not-started"],
@@ -31,15 +34,18 @@ describe("runStatusTone", () => {
 
 describe("runStatusName", () => {
   it.each([
-    ["SUCCESS", "Done"],
+    ["COMPLETED", "Done"],
     ["ERROR", "Failed"],
-    ["PARTIAL", "Partial"],
+    ["PARTIAL_SUCCESS", "Partial"],
     ["EXECUTING", "Running"],
     ["PENDING", "Queued"],
     ["STOPPED", "Stopped"],
-    ["success", "Done"],
-    ["QUEUED_FOR_RETRY", "Queued_for_retry"],
+    ["SUCCESS", "Done"],
+    ["FAILURE", "Failed"],
+    ["partial_success", "Partial"],
+    ["QUEUED_FOR_RETRY", "Queued for retry"],
     ["custom", "Custom"],
+    ["", "Unknown"],
   ])("names %s %s", (status, name) => {
     expect(runStatusName(status)).toBe(name);
   });
@@ -54,9 +60,9 @@ const run = (id: string, status: string, at?: string): RunHistoryRun => ({
 describe("RunHistoryBar", () => {
   it("shows the last five runs, oldest on the left", () => {
     const runs = ["a", "b", "c", "d", "e", "f", "g"].map((id) =>
-      run(id, "SUCCESS", `run ${id}`),
+      run(id, "COMPLETED", `run ${id}`),
     );
-    renderV1(<RunHistoryBar runs={runs} />);
+    renderV1(<RunHistoryBar runs={runs} onSelect={vi.fn()} />);
     const names = screen
       .getAllByRole("button")
       .map((b) => b.getAttribute("aria-label"));
@@ -69,11 +75,18 @@ describe("RunHistoryBar", () => {
     ]);
   });
 
-  it("renders only the runs that exist, with the status as text", () => {
-    renderV1(<RunHistoryBar runs={[run("a", "ERROR"), run("b", "partial")]} />);
-    const pills = screen.getAllByRole("button");
-    expect(pills.map((p) => p.textContent)).toEqual(["Failed", "Partial"]);
-    expect(pills[0]?.getAttribute("aria-label")).toBe("Failed");
+  it("renders only the runs that exist, as text without onSelect", () => {
+    renderV1(
+      <RunHistoryBar
+        runs={[run("a", "ERROR", "1 Dec"), run("b", "partial_success")]}
+      />,
+    );
+    expect(screen.queryByRole("button")).toBeNull();
+    const items = screen.getAllByRole("listitem");
+    expect(items.map((li) => li.textContent)).toEqual([
+      "Failed, run at 1 Dec",
+      "Partial",
+    ]);
     expect(screen.getByRole("list", { name: "Recent runs" })).toBeTruthy();
   });
 
@@ -81,6 +94,7 @@ describe("RunHistoryBar", () => {
     renderV1(
       <RunHistoryBar
         runs={[{ id: "a", status: "ERROR", label: "Crashed", at: "1 Dec" }]}
+        onSelect={vi.fn()}
       />,
     );
     const pill = screen.getByRole("button", { name: "Crashed, run at 1 Dec" });
@@ -89,7 +103,7 @@ describe("RunHistoryBar", () => {
 
   it("calls onSelect with the run on click, Enter and Space", async () => {
     const onSelect = vi.fn();
-    const runs = [run("a", "SUCCESS", "28 Nov 09:12"), run("b", "ERROR")];
+    const runs = [run("a", "COMPLETED", "28 Nov 09:12"), run("b", "ERROR")];
     const { user } = renderV1(
       <RunHistoryBar runs={runs} onSelect={onSelect} />,
     );
@@ -177,6 +191,13 @@ describe("AvatarGroup", () => {
     expect(group.querySelectorAll('[data-slot="avatar"]')).toHaveLength(3);
     const more = screen.getByRole("img", { name: "2 more" });
     expect(more.textContent).toBe("+2");
+  });
+
+  it("treats a negative max as zero", () => {
+    renderV1(<AvatarGroup people={people} max={-1} />);
+    const group = screen.getByRole("group", { name: "5 people" });
+    expect(group.querySelectorAll('[data-slot="avatar"]')).toHaveLength(0);
+    expect(screen.getByRole("img", { name: "5 more" })).toBeTruthy();
   });
 
   it("has no overflow when everyone fits", () => {

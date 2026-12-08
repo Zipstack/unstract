@@ -40,7 +40,7 @@ export const TONE_CLASS: Record<
   },
   "not-started": {
     text: "ui:text-muted-foreground",
-    bg: "ui:bg-muted",
+    bg: "ui:bg-input",
     border: "ui:border-border",
     dot: "ui:bg-muted-foreground",
   },

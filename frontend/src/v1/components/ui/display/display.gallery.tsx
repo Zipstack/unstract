@@ -8,9 +8,8 @@ import { STATUS_TONES, StatusChip, type StatusTone } from "./StatusChip";
 
 /*
  * Every variant and state of the data display components, for the component
- * gallery, where each entry is shown in Light, Dark and Unstract. Until that
- * is merged, markup.test.tsx renders each one, snapshots its markup and runs
- * the accessibility scan on it in all three modes.
+ * gallery. markup.test.tsx renders each one, snapshots its markup and runs
+ * the accessibility scan on it in Light, Dark and Unstract.
  */
 
 export type GalleryEntry = Readonly<{ name: string; element: ReactElement }>;
@@ -24,11 +23,11 @@ const TONE_LABEL: Record<StatusTone, string> = {
   "not-started": "Not started",
 };
 
-/** Oldest first; one of every backend status, plus an unknown one. */
+/** Oldest first; every workflow execution status, plus an unknown one. */
 const RUNS: readonly RunHistoryRun[] = [
-  { id: "r1", status: "SUCCESS", at: "28 Nov 09:12" },
+  { id: "r1", status: "COMPLETED", at: "28 Nov 09:12" },
   { id: "r2", status: "ERROR", at: "28 Nov 11:40" },
-  { id: "r3", status: "PARTIAL", at: "29 Nov 08:05" },
+  { id: "r3", status: "PARTIAL_SUCCESS", at: "29 Nov 08:05" },
   { id: "r4", status: "EXECUTING", at: "29 Nov 14:22" },
   { id: "r5", status: "PENDING", at: "30 Nov 07:58" },
   { id: "r6", status: "STOPPED", at: "30 Nov 09:01" },
@@ -79,6 +78,10 @@ export const DISPLAY_GALLERY: readonly GalleryEntry[] = [
   {
     name: "run history bar, stopped and unknown",
     element: <RunHistoryBar runs={RUNS.slice(5)} onSelect={noop} />,
+  },
+  {
+    name: "run history bar, not selectable",
+    element: <RunHistoryBar runs={RUNS.slice(0, 3)} />,
   },
   { name: "run history bar, empty", element: <RunHistoryBar runs={[]} /> },
   { name: "avatar md", element: <Avatar name="Ritwik Gupta" /> },
