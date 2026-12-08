@@ -1,7 +1,12 @@
 import { act, screen, within } from "@testing-library/react";
+import { DataTable, type DataTableColumn } from "@v1/components/ui/data-table";
 import { renderV1 } from "@v1/test";
 import type { JSX } from "react";
-import { useLocation } from "react-router-dom";
+import {
+  type NavigateFunction,
+  useLocation,
+  useNavigate,
+} from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ListToolbar } from "./ListToolbar";
 import {
@@ -335,6 +340,65 @@ describe("ListToolbar", () => {
     expect(url()).toBe("?queue=");
     await user.click(screen.getByRole("button", { name: "Remove Queue: All" }));
     expect(url()).toBe("");
+  });
+});
+
+const SERVER_COLUMNS: DataTableColumn<Readonly<{ id: string }>>[] = [
+  { id: "name", header: "Name", sortKey: "id", cell: (d) => d.id },
+  { id: "lastRun", header: "Last run", sortKey: "id", cell: (d) => d.id },
+];
+const SERVER_ROWS = [{ id: "a" }, { id: "b" }];
+
+let navigateTo: NavigateFunction = () => undefined;
+
+/** A server-paged table on the hook, as the README wires one; 100 rows over 4 pages. */
+function ServerList(): JSX.Element {
+  const list = useListState(DEPLOYMENT_LIST);
+  navigateTo = useNavigate();
+  return (
+    <>
+      <DataTable
+        label="API deployments"
+        columns={SERVER_COLUMNS}
+        rows={SERVER_ROWS}
+        getRowId={(d) => d.id}
+        getRowLabel={(d) => d.id}
+        sort={list.state.sort}
+        onSortChange={list.setSort}
+        pagination={{
+          mode: "server",
+          page: list.state.page,
+          pageSize: list.state.pageSize,
+          total: 100,
+          onPageChange: list.setPage,
+          onPageSizeChange: list.setPageSize,
+        }}
+        toolbar={<ListToolbar list={list} label="API deployments" />}
+      />
+      <Location />
+    </>
+  );
+}
+
+describe("ListToolbar with a server-paged DataTable", () => {
+  it("goes back across a sort change to the page it was on, keeping Forward", async () => {
+    const { user } = renderV1(<ServerList />, { route: "/?page=3" });
+    await user.click(screen.getByRole("button", { name: "Name" }));
+    expect(url()).toBe("?sort=name");
+    act(() => navigateTo(-1));
+    expect(url()).toBe("?page=3");
+    expect(chip(/^Sort/)).toHaveAccessibleName("Sort: Last run, descending");
+    act(() => navigateTo(1));
+    expect(url()).toBe("?sort=name");
+  });
+
+  it("goes to page 1 on a sort from the menu, in one history entry", async () => {
+    const { user } = renderV1(<ServerList />, { route: "/?page=3" });
+    await user.click(chip(/^Sort/));
+    await user.click(screen.getByRole("menuitemradio", { name: "Name" }));
+    expect(url()).toBe("?sort=name");
+    act(() => navigateTo(-1));
+    expect(url()).toBe("?page=3");
   });
 });
 

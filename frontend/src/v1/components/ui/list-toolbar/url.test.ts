@@ -241,7 +241,8 @@ describe("listConfigProblems", () => {
         },
         quickFilters: {
           ghost: { label: "Ghost", set: { missing: ["x"] } },
-          many: { label: "Many", set: { single: ["a", "b"] } },
+          many: { label: "Many", set: { single: ["a", "c"] } },
+          rest: { label: "Rest", set: { stray: ["z"] } },
         },
         sorts: [{ columnId: "name", label: "Name" }],
         defaultSort: { columnId: "other", direction: "asc" },
@@ -255,6 +256,7 @@ describe("listConfigProblems", () => {
       'facet "stray" defaults to a value it does not offer',
       'quick filter "ghost" sets unknown facet "missing"',
       'quick filter "many" sets several values on single-value facet "single"',
+      'quick filter "rest" sets only the facets\' defaults',
       'default sort "other" is not in sorts',
       "default page size 30 is not in pageSizes",
     ]);
@@ -277,5 +279,13 @@ describe("toOrdering", () => {
         { lastRun: "last_run_at" },
       ),
     ).toBe("-last_run_at");
+  });
+
+  it("reads only the map's own keys, so a URL column id cannot reach Object.prototype", () => {
+    for (const columnId of ["constructor", "toString", "__proto__"]) {
+      expect(toOrdering({ columnId, direction: "desc" }, {})).toBe(
+        `-${columnId}`,
+      );
+    }
   });
 });

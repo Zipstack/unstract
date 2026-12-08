@@ -89,15 +89,24 @@ export function listConfigProblems(config: AnyConfig): string[] {
     }
   }
   for (const [id, quick] of Object.entries(config.quickFilters ?? {})) {
-    for (const [facetId, set] of Object.entries(quick.set)) {
+    const entries = Object.entries(quick.set) as [string, readonly string[]][];
+    for (const [facetId, set] of entries) {
       const facet = config.filters?.[facetId];
       if (!facet) {
         problems.push(`quick filter "${id}" sets unknown facet "${facetId}"`);
-      } else if (!facet.multiple && (set as readonly string[]).length > 1) {
+      } else if (!facet.multiple && set.length > 1) {
         problems.push(
           `quick filter "${id}" sets several values on single-value facet "${facetId}"`,
         );
       }
+    }
+    // Turning it off restores the defaults, so one that sets only defaults
+    // would be on at rest and could never be turned off.
+    const atDefaults = entries.every(([facetId, set]) =>
+      sameValues(set, config.filters?.[facetId]?.defaultValue ?? []),
+    );
+    if (atDefaults) {
+      problems.push(`quick filter "${id}" sets only the facets' defaults`);
     }
   }
   const sortIds = config.sorts?.map((s) => s.columnId);
@@ -337,6 +346,9 @@ export function toOrdering(
   if (!sort) {
     return undefined;
   }
-  const field = fields[sort.columnId] ?? sort.columnId;
+  // Own keys only: a column id from the URL may be "constructor".
+  const field = Object.hasOwn(fields, sort.columnId)
+    ? fields[sort.columnId]
+    : sort.columnId;
   return `${sort.direction === "desc" ? "-" : ""}${field}`;
 }

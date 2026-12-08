@@ -94,9 +94,24 @@ export function useListState<
 
   // The params as last written, so two writes before a render compose.
   const paramsRef = useRef(params);
+  // The query this hook last wrote. A URL that differs came from outside:
+  // Back, Forward or a link.
+  const ownWrite = useRef<string | null>(null);
+  // Set while a commit applies an outside change, until its effects have run.
+  // The DataTable resets to page 1 from an effect when its sort changes; on
+  // Back that would push over the entry just restored and drop Forward, so
+  // `setPage` is ignored in that window: the URL already holds the page.
+  const syncingFromUrl = useRef(false);
   useLayoutEffect(() => {
     paramsRef.current = params;
+    syncingFromUrl.current = params.toString() !== ownWrite.current;
+    ownWrite.current = null;
   }, [params]);
+  // After every commit. Effects run children first, so by now the table's
+  // have seen the change.
+  useEffect(() => {
+    syncingFromUrl.current = false;
+  });
 
   const write = useCallback(
     (
@@ -113,6 +128,7 @@ export function useListState<
         return;
       }
       paramsRef.current = next;
+      ownWrite.current = next.toString();
       setParams(next, { replace: options.replace ?? false });
     },
     [config, setParams],
@@ -218,8 +234,12 @@ export function useListState<
   );
 
   const setPage = useCallback(
-    (page: number) =>
-      write((s) => ({ ...s, page: Math.max(1, Math.floor(page)) })),
+    (page: number) => {
+      if (syncingFromUrl.current) {
+        return;
+      }
+      write((s) => ({ ...s, page: Math.max(1, Math.floor(page)) }));
+    },
     [write],
   );
 

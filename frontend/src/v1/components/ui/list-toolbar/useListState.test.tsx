@@ -133,7 +133,7 @@ describe("useListState", () => {
     expect(result.current.location.search).toBe("");
   });
 
-  it("follows Back to an earlier search and drops a pending one", () => {
+  it("follows a link to another search and drops a pending one", () => {
     vi.useFakeTimers();
     const { result } = setup("/list?q=first");
     act(() => result.current.list.setFilter("status", ["error"]));
@@ -142,6 +142,53 @@ describe("useListState", () => {
     expect(result.current.list.searchInput).toBe("elsewhere");
     act(() => vi.runAllTimers());
     expect(result.current.list.state.search).toBe("elsewhere");
+  });
+
+  it("undoes filter, sort and page changes with Back, one step each, and redoes them with Forward", () => {
+    const { result } = setup("/list?q=masa");
+    act(() => result.current.list.setFilter("status", ["error"]));
+    act(() =>
+      result.current.list.setSort({ columnId: "name", direction: "desc" }),
+    );
+    act(() => result.current.list.setPage(2));
+    expect(result.current.location.search).toBe(
+      "?q=masa&status=error&sort=-name&page=2",
+    );
+    act(() => result.current.navigate(-1));
+    expect(result.current.navigationType).toBe("POP");
+    expect(result.current.location.search).toBe(
+      "?q=masa&status=error&sort=-name",
+    );
+    act(() => result.current.navigate(-1));
+    expect(result.current.location.search).toBe("?q=masa&status=error");
+    act(() => result.current.navigate(-1));
+    expect(result.current.list.state.filters.status).toEqual([]);
+    expect(result.current.list.searchInput).toBe("masa");
+    act(() => result.current.navigate(2));
+    expect(result.current.location.search).toBe(
+      "?q=masa&status=error&sort=-name",
+    );
+  });
+
+  it("restores the search box with Back past a typed search", () => {
+    vi.useFakeTimers();
+    const { result } = setup("/list?q=first");
+    act(() => result.current.list.setFilter("status", ["error"]));
+    act(() => result.current.list.setSearch("second"));
+    act(() => vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS));
+    // Search replaced the filter's entry, so one Back goes to before the filter.
+    expect(result.current.location.search).toBe("?q=second&status=error");
+    act(() => result.current.navigate(-1));
+    expect(result.current.list.searchInput).toBe("first");
+    expect(result.current.list.state.filters.status).toEqual([]);
+  });
+
+  it("still takes a page change made after Back", () => {
+    const { result } = setup("/list");
+    act(() => result.current.list.setPage(3));
+    act(() => result.current.navigate(-1));
+    act(() => result.current.list.setPage(2));
+    expect(result.current.location.search).toBe("?page=2");
   });
 
   it("clears search and filters to their defaults, keeping sort and page size", () => {
