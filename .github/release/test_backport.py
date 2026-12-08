@@ -2871,6 +2871,44 @@ class WorkflowSteps(unittest.TestCase):
         self.assertIn('{ "text": ${{ toJSON(steps.pick.outputs.conflicts) }} }', step)
         self.assertIn("SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}", step)
 
+    def test_auto_rc_job(self):
+        text = self.read("backport.yaml")
+        cloud = os.path.exists(
+            os.path.join(
+                os.path.dirname(os.path.abspath(__file__)),
+                "..",
+                "workflows",
+                "retire.yaml",
+            )
+        )
+        if not cloud:
+            self.assertNotIn("autorc", text)
+            return
+        job = text.split("\n  auto-rc:\n", 1)[1]
+        self.assertIn("    needs: pick\n", job)
+        self.assertIn(
+            "    if: needs.pick.result == 'success' && (github.event_name == 'push' || inputs.auto_rc_dry_run)\n",
+            job,
+        )
+        self.assertIn("    concurrency:\n      group: auto-rc\n", job)
+        self.assertEqual(text.count("actions: write"), 1)
+        self.assertIn("actions: write", job)
+        keep = text.split("- name: Keep the state for Auto RC", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("if: github.event_name == 'push' || inputs.auto_rc_dry_run\n", keep)
+        self.assertIn("name: relstate\n", keep)
+        self.assertIn("path: ${{ runner.temp }}/state.json\n", keep)
+        get = job.split("actions/download-artifact@", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("name: relstate\n", get)
+        self.assertTrue(get.endswith("path: ${{ runner.temp }}"), get)
+        inputs = text.split("- name: Inputs", 1)[1].split("\n\n", 1)[0]
+        self.assertIn('[ -z "$COMMITS" ] && [ "$AUTO_RC_DRY_RUN" != true ]', inputs)
+        pick = text.split("- name: Pick", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("if: github.event_name == 'push' || inputs.commits != ''\n", pick)
+        take = job.split("- name: Take RCs", 1)[1].split("\n\n", 1)[0]
+        self.assertIn('autorc.py --state "$RUNNER_TEMP/state.json"', take)
+        self.assertIn("DRY_RUN: ${{ inputs.auto_rc_dry_run }}", take)
+        self.assertIn("args=(--dry-run)", take)
+
     @unittest.skipUnless(
         os.path.exists(
             os.path.join(
@@ -2890,7 +2928,7 @@ class WorkflowSteps(unittest.TestCase):
             state,
         )
         alerts = [s.split("\n\n", 1)[0] for s in text.split("- name: Alert Slack")[1:]]
-        self.assertEqual(len(alerts), 2)
+        self.assertEqual(len(alerts), 3)
         for alert in alerts:
             self.assertIn("steps.error.outputs.line &&", alert)
         pick = text.split("- name: Pick", 1)[1].split("\n\n", 1)[0]
@@ -2898,9 +2936,12 @@ class WorkflowSteps(unittest.TestCase):
         self.assertIn('| tee -a "$RUNNER_TEMP/run.log"', pick)
         record = text.split("- name: Record the close", 1)[1].split("\n\n", 1)[0]
         self.assertIn('| tee "$RUNNER_TEMP/run.log"', record)
+        autorc = text.split("- name: Take RCs", 1)[1].split("\n\n", 1)[0]
+        self.assertIn('| tee "$RUNNER_TEMP/run.log"', autorc)
         steps = [s.split("\n\n", 1)[0] for s in text.split("- name: First error")[1:]]
-        self.assertEqual(len(steps), 2)  # the pick job's and the record job's
-        self.assertEqual(steps[0].split("run: |", 1)[1], steps[1].split("run: |", 1)[1])
+        self.assertEqual(len(steps), 3)  # the pick, record and auto-rc jobs'
+        for step in steps[1:]:
+            self.assertEqual(steps[0].split("run: |", 1)[1], step.split("run: |", 1)[1])
         run = textwrap.dedent(steps[0].split("run: |\n", 1)[1])
         tb = (
             "Traceback (most recent call last):\n"

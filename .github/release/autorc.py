@@ -111,9 +111,13 @@ def pending(state, slug, oss_repo):
 
 def release_runs(slug, since):
     """{workflow: runs, newest first}: the latest 100 of each, enough to see the unfinished ones, and every Take RC
-    run created since unix time since (UTC day), for taken_since.
+    run created since unix time since (UTC day), for taken_since. The Backport run this runs in is left out.
     """
-    out = {wf: inflight.runs(slug, wf) for wf in BUSY}
+    own = f"/actions/runs/{os.environ.get('GITHUB_RUN_ID')}"
+    out = {
+        wf: [r for r in inflight.runs(slug, wf) if not r["html_url"].endswith(own)]
+        for wf in BUSY
+    }
     day = dt.datetime.fromtimestamp(since, dt.UTC).strftime("%Y-%m-%d")
     seen = {r["html_url"] for r in out[TAKE_RC]}
     out[TAKE_RC] += [
@@ -236,7 +240,7 @@ def blockers(state, slug, branch, oss_repo):
     return blocks, errors
 
 
-def dispatch(slug, branch):
+def dispatch(slug, branch, fixes):
     bp.gh(
         "workflow",
         "run",
@@ -253,6 +257,8 @@ def dispatch(slug, branch):
         "on-prem=true",
         "-f",
         "environment=none",
+        "-f",
+        f"reason=Auto RC: security fixes {fixes}",
         retry=False,  # a dispatch may land although gh failed; the next run checks again
     )
 
@@ -291,7 +297,7 @@ def run(state, slug, oss_repo, now, summary, alerts, dry_run=False):
                 if not (why or errors):
                     why = held(release_runs(slug, since), branch, oldest)
             if not (why or errors or dry_run):
-                dispatch(slug, branch)
+                dispatch(slug, branch, fixes)
         except RuntimeError as e:
             errors.append(f"check or dispatch failed: {e}")
         if why or errors:

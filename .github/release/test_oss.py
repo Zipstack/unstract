@@ -4338,8 +4338,12 @@ class InputSteps(unittest.TestCase):
 
     def test_backport_form(self):
         form = dispatch_inputs("backport.yaml")
-        self.assertEqual(list(form), ["commits", "lines"])
-        self.assertIn("required: true", form["commits"])
+        self.assertEqual(list(form), ["commits", "lines", "auto_rc_dry_run"])
+        self.assertIn(
+            "required: false", form["commits"]
+        )  # empty only for an Auto RC dry run
+        self.assertIn("type: boolean", form["auto_rc_dry_run"])
+        self.assertIn("default: false", form["auto_rc_dry_run"])
         with open(os.path.join(HERE, "..", "workflows", "backport.yaml")) as fh:
             text = fh.read()
         for old in ("confirm_stabilized", "confirm-stabilized", "CONFIRM:"):
@@ -4369,6 +4373,16 @@ class InputSteps(unittest.TestCase):
                 "backport.yaml", **{"github.event_name": "push", "github.sha": "abc123"}
             ),
             "picks abc123",
+        )
+        self.assertEqual(
+            run_name(
+                "backport.yaml",
+                **{
+                    "github.event_name": "workflow_dispatch",
+                    "inputs.auto_rc_dry_run": True,
+                },
+            ),
+            "Auto RC (dry run)",
         )
 
     def test_publish_version(self):

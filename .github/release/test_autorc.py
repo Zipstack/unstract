@@ -282,6 +282,7 @@ class Run(unittest.TestCase):
             "cloud=false",
             "on-prem=true",
             "environment=none",
+            f"reason=Auto RC: security fixes {a}, {b}",
         ):
             self.assertIn(want, d)
         self.assertEqual((alerts, len(summary)), ([], 1))
@@ -359,6 +360,19 @@ class Run(unittest.TestCase):
             ("backport.yaml", done),
         ]
         self.run_()
+        self.assertEqual(len(self.dispatched), 1)
+
+    def test_own_backport_run_does_not_hold(self):
+        self.repos.fix(CLOUD, "a")
+        own = dict(
+            unfinished("backport.yaml")[1], html_url="https://x/o/r/actions/runs/7"
+        )
+        self.runs = [("backport.yaml", own)]
+        with mock.patch.dict(os.environ, {"GITHUB_RUN_ID": "7"}):
+            self.run_()
+        self.assertEqual(len(self.dispatched), 1)
+        with mock.patch.dict(os.environ, {"GITHUB_RUN_ID": "70"}):
+            self.run_()
         self.assertEqual(len(self.dispatched), 1)
 
     def test_run_started_during_checks_skips(self):
