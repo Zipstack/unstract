@@ -14,7 +14,6 @@ import autorc
 import relmgr as rm
 
 CLOUD, OSS = "Zipstack/unstract-cloud", autorc.oss.OSS
-NOW = dt.datetime.now(dt.UTC)
 
 
 def git(repo, *a):
@@ -27,6 +26,49 @@ def commit(repo, name):
     git(repo, "add", name)
     git(repo, "commit", "-qm", name)
     return git(repo, "rev-parse", "HEAD")
+
+
+def dated(when, committer_only=False):
+    """Commits made inside get when as their committer date, and as their author date unless committer_only."""
+    if when is None:
+        return mock.patch.dict(os.environ)
+    d = when.strftime("%Y-%m-%dT%H:%M:%S+0000")
+    env = {"GIT_COMMITTER_DATE": d} | ({} if committer_only else {"GIT_AUTHOR_DATE": d})
+    return mock.patch.dict(os.environ, env)
+
+
+def take_rc(
+    branch="release/0.186",
+    targets="on-prem",
+    status="completed",
+    conclusion="failure",
+    created=None,
+):
+    return (
+        autorc.TAKE_RC,
+        {
+            "status": status,
+            "conclusion": conclusion,
+            "html_url": f"https://x/take-rc/{targets}",
+            "display_title": f"Take RC · {branch} · {targets}",
+            "created_at": (created or dt.datetime.now(dt.UTC)).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            ),
+        },
+    )
+
+
+def unfinished(wf, title="t"):
+    return (
+        wf,
+        {
+            "status": "in_progress",
+            "conclusion": None,
+            "html_url": f"https://x/{wf}",
+            "display_title": title,
+            "created_at": "2020-01-01T00:00:00Z",
+        },
+    )
 
 
 def target(state, rcs=(), ga=None, promoted=None):
@@ -71,17 +113,22 @@ class Repos:
             self.sync(slug)
         self.prs = {CLOUD: [], OSS: []}
 
-    def fix(self, slug, name, security=True, pick=True):
-        """A main fix merged by its own PR, and picked onto the line unless pick is false."""
+    def fix(self, slug, name, security=True, pick=True, merged=None, picked=None):
+        """A main fix merged by its own PR, and picked onto the line unless pick is false.
+
+        merged and picked date the main commit and the pick (default: now).
+        """
         repo = self.dirs[slug]
         git(repo, "checkout", "-q", "main")
-        sha = commit(repo, name)
+        with dated(merged):
+            sha = commit(repo, name)
         n = len(self.prs[slug]) + 10
-        if security:
-            self.prs[slug].append({"number": n, "mergeCommit": {"oid": sha}})
+        label = rm.SECURITY_UPDATE if security else "bug"
+        self.prs[slug].append({"number": n, "mergeCommit": {"oid": sha}, "label": label})
         if pick:
             git(repo, "checkout", "-q", "release/0.186")
-            git(repo, "cherry-pick", "-x", sha)
+            with dated(picked, committer_only=True):
+                git(repo, "cherry-pick", "-x", sha)
         self.sync(slug)
         return sha, f"{slug}#{n}"
 
@@ -107,15 +154,18 @@ class Repos:
 class Run(unittest.TestCase):
     def setUp(self):
         self.repos = Repos(self)
+        self.now = dt.datetime.now(dt.UTC)
         self.runs, self.dispatched = [], []
+        self.runs_later = None  # runs listed once the first full listing is done
+        self.api_calls = 0
         self.conflicts, self.owed = [], []
         cwd = os.getcwd()
         os.chdir(self.repos.dirs[CLOUD])  # autorc reads the cloud clone as "."
         self.addCleanup(os.chdir, cwd)
         for target_, fake in (
             ("gh", self.gh),
-            ("open_conflicts", lambda lines, annotate: (list(self.conflicts), None)),
-            ("onprem_rc_blockers", lambda sources, branch: (list(self.owed), [])),
+            ("open_conflicts", self.fake_conflicts),
+            ("onprem_rc_blockers", self.fake_owed),
         ):
             p = mock.patch.object(autorc.bp, target_, fake)
             p.start()
@@ -142,19 +192,53 @@ class Run(unittest.TestCase):
             raise r
         return r, ["gate detail"], []
 
+    def fake_conflicts(self, lines, annotate):
+        self.assertEqual(
+            lines, [(CLOUD, "release/0.186", None), (OSS, "release/0.186", None)]
+        )
+        return list(self.conflicts), None
+
+    def fake_owed(self, sources, branch):
+        self.assertEqual(
+            [s[:2] for s in sources], [(CLOUD, "."), (OSS, self.repos.dirs[OSS])]
+        )
+        return list(self.owed), []
+
     def gh(self, *args, token=None, retry=True):
         if args[:2] == ("pr", "list"):
-            return json.dumps(self.repos.prs[args[3]])
+            flags = dict(zip(args[4::2], args[5::2], strict=False))
+            self.assertEqual((flags["--state"], flags["--base"]), ("merged", "main"))
+            return json.dumps(
+                [p for p in self.repos.prs[args[3]] if p["label"] == flags["--label"]]
+            )
         if args[0] == "api":
+            self.api_calls += 1
+            runs = self.runs
+            if self.runs_later is not None and self.api_calls > len(autorc.BUSY):
+                runs = self.runs_later
             wf = args[1].split("/workflows/")[1].split("/")[0]
-            return json.dumps([r for w, r in self.runs if w == wf])
+            return json.dumps([r for w, r in runs if w == wf])
         if args[:2] == ("workflow", "run"):
+            self.assertFalse(retry)  # a dispatch is a write
             self.dispatched.append(args)
             return ""
         raise AssertionError(args)
 
-    def run_(self, st=None, now=NOW, dry_run=False):
-        return autorc.run(st or state(), CLOUD, self.repos.dirs[OSS], now, dry_run)
+    def run_(self, st=None, now=None, dry_run=False):
+        summary, alerts = [], []
+        autorc.run(
+            st or state(),
+            CLOUD,
+            self.repos.dirs[OSS],
+            now or self.now,
+            summary,
+            alerts,
+            dry_run,
+        )
+        return summary, alerts
+
+    def late(self):
+        return self.now + autorc.bp.CONFLICT_GRACE + dt.timedelta(minutes=5)
 
     def test_burst_gives_one_dispatch(self):
         _, a = self.repos.fix(CLOUD, "a")
@@ -170,16 +254,16 @@ class Run(unittest.TestCase):
             "cloud=false",
             "on-prem=true",
             "environment=none",
-            f"reason=Auto RC for security fixes {a}, {b}",
         ):
             self.assertIn(want, d)
         self.assertEqual((alerts, len(summary)), ([], 1))
+        self.assertIn(f"({a}, {b})", summary[0])
 
     def test_oss_only_security_fix_dispatches(self):
         _, ref = self.repos.fix(OSS, "o")
-        self.run_()
+        summary, _ = self.run_()
         self.assertEqual(len(self.dispatched), 1)
-        self.assertIn(f"reason=Auto RC for security fixes {ref}", self.dispatched[0])
+        self.assertIn(f"({ref})", summary[0])
 
     def test_dry_run_dispatches_nothing(self):
         self.repos.fix(CLOUD, "a")
@@ -194,7 +278,7 @@ class Run(unittest.TestCase):
         )  # the fix is in this build
         st = state()
         st["branches"][0]["targets"]["on-prem"]["rcs"].append("v0.186.1-rc.1")
-        self.runs.append(("backport.yaml", {"html_url": "u", "display_title": "picks x"}))
+        self.runs.append(unfinished("backport.yaml"))
         self.assertEqual(self.run_(st), (["No security fix awaits an on-prem RC."], []))
         self.assertEqual(self.dispatched, [])
 
@@ -218,12 +302,44 @@ class Run(unittest.TestCase):
     def test_unfinished_run_skips(self):
         self.repos.fix(CLOUD, "a")
         for wf in autorc.BUSY:
-            self.runs = [(wf, {"html_url": f"https://x/{wf}", "display_title": "t"})]
+            self.runs = [unfinished(wf)]
             summary, alerts = self.run_()
             self.assertEqual((self.dispatched, alerts), ([], []), wf)
-            self.assertIn(f"https://x/{wf}", summary[0])
+            self.assertIn(f"https://x/{wf}", summary[1])
+            _, alerts = self.run_(now=self.late())  # a run that never ends still alerts
+            self.assertEqual(len(alerts), 1, wf)
+        done = dict(
+            unfinished("backport.yaml")[1], status="completed", conclusion="success"
+        )
         self.runs = [
-            ("retire.yaml", {"html_url": "u", "display_title": "Retire 0.180 (dry run)"})
+            unfinished("retire.yaml", "Retire 0.180 (dry run)"),
+            ("backport.yaml", done),
+        ]
+        self.run_()
+        self.assertEqual(len(self.dispatched), 1)
+
+    def test_run_started_during_checks_skips(self):
+        self.repos.fix(CLOUD, "a")
+        self.runs_later = [unfinished(autorc.TAKE_RC)]
+        summary, alerts = self.run_()
+        self.assertEqual((self.dispatched, alerts), ([], []))
+        self.assertIn("unfinished release runs https://x/take-rc-build.yaml", summary[0])
+
+    def test_take_rc_since_the_fix_blocks(self):
+        picked = self.now - dt.timedelta(hours=1)
+        self.repos.fix(CLOUD, "a", picked=picked)
+        for conclusion in ("failure", "success"):
+            self.runs = [take_rc(conclusion=conclusion)]
+            summary, alerts = self.run_()
+            self.assertEqual((self.dispatched, alerts), ([], []), conclusion)
+            self.assertIn(
+                f"  on-prem Take RC https://x/take-rc/on-prem ({conclusion}) ran after the fix",
+                summary,
+            )
+        # A newer cloud-only run, or an on-prem run before the pick, does not count.
+        self.runs = [
+            take_rc(targets="cloud"),
+            take_rc(created=picked - dt.timedelta(hours=1)),
         ]
         self.run_()
         self.assertEqual(len(self.dispatched), 1)
@@ -234,17 +350,20 @@ class Run(unittest.TestCase):
             ("conflicts", ["Zipstack/unstract#7"]),
             ("owed", ["- owed x"]),
             ("gate", [2, 2]),
-            ("gate", [RuntimeError("no git tag"), RuntimeError("no git tag")]),
         ):
             self.conflicts, self.owed, self.gate = [], [], []
             setattr(self, field, list(value))
             summary, alerts = self.run_()
             self.assertEqual((self.dispatched, alerts), ([], []), field)
             self.assertIn(f"release/0.186: skipped, blocked ({ref})", summary)
-            late = NOW + autorc.bp.CONFLICT_GRACE + dt.timedelta(minutes=5)
-            _, alerts = self.run_(now=late)
+            _, alerts = self.run_(now=self.late())
             self.assertEqual(len(alerts), 1, field)
             self.assertIn(ref, alerts[0])
+        self.gate = [RuntimeError("no git tag")]  # a check that cannot run alerts at once
+        summary, alerts = self.run_()
+        self.assertEqual(self.dispatched, [])
+        self.assertIn("  convergence gate did not run: no git tag", summary)
+        self.assertEqual(len(alerts), 1)
         self.assertEqual(
             git(".", "tag", "-l", "autorc-probe"), ""
         )  # the probe tag is gone
@@ -263,10 +382,59 @@ class Run(unittest.TestCase):
                 lambda s, b: ([], ["Zipstack/unstract: gh down"]),
             ),
         ):
-            summary, _ = self.run_()
+            summary, alerts = self.run_()
         self.assertEqual(self.dispatched, [])
         self.assertIn("  cannot list open backport conflict PRs: gh down", summary)
         self.assertIn("  cannot list owed fixes: Zipstack/unstract: gh down", summary)
+        self.assertEqual(len(alerts), 1)  # at once, not after the grace
+
+    def test_grace_runs_from_the_oldest_pick(self):
+        self.conflicts = ["Zipstack/unstract#7"]
+        week = self.now - dt.timedelta(days=7)
+        # Merged on main a week ago, picked an hour ago: the clock starts at the pick.
+        self.repos.fix(CLOUD, "a", merged=week, picked=self.now - dt.timedelta(hours=1))
+        self.assertEqual(self.run_()[1], [])
+        # A second pick does not restart the clock of the first.
+        st = state()
+        self.repos.fix(CLOUD, "b", picked=self.now)
+        late = self.now + autorc.bp.CONFLICT_GRACE - dt.timedelta(minutes=30)
+        self.assertEqual(len(self.run_(st, now=late)[1]), 1)
+
+    def test_line_whose_picks_cannot_be_listed_alerts_alone(self):
+        self.repos.fix(CLOUD, "a")
+        st = state()
+        st["branches"].insert(0, dict(st["branches"][0], branch="release/0.187"))
+        summary, alerts = self.run_(st)
+        self.assertEqual(len(self.dispatched), 1)  # release/0.186 still goes
+        self.assertIn("release/0.187: skipped, cannot list its picks", summary)
+        self.assertEqual(len(alerts), 1)
+        self.assertIn("release/0.187", alerts[0])
+
+
+class Main(unittest.TestCase):
+    def test_alerts_exit_1_as_errors(self):
+        for alerts, code in (([], 0), (["x: blocked"], 1)):
+
+            def fake(
+                state, slug, oss_repo, now, summary, alerts_, dry_run, alerts=alerts
+            ):
+                summary.append("s")
+                alerts_.extend(alerts)
+
+            with (
+                tempfile.NamedTemporaryFile("w", suffix=".json") as f,
+                mock.patch.dict(os.environ, {"OSS_REPO": "/x"}),
+                mock.patch.object(autorc, "run", fake),
+                mock.patch("builtins.print") as out,
+            ):
+                json.dump(state(), f)
+                f.flush()
+                self.assertEqual(autorc.main(["--state", f.name]), code)
+            printed = [c.args[0] for c in out.call_args_list]
+            self.assertEqual(
+                [p for p in printed if p.startswith("::error::")],
+                [f"::error::{a}" for a in alerts],
+            )
 
 
 class Lines(unittest.TestCase):
