@@ -45,10 +45,11 @@ test.describe("P2-T10 global search", { tag: DIST.all }, () => {
 
     await page.keyboard.type(name);
     const row = dialog(page).getByRole("option", { name: new RegExp(name) });
-    // Wait for the full name's answer: a shorter prefix typed on the way can
-    // match other rows in the shared org, and Down would land on one of them.
-    await expect(dialog(page).getByRole("option")).toHaveCount(1);
     await expect(row).toBeVisible();
+    // Then for the full name's answer, where it is the only row: a prefix
+    // typed on the way can list other rows in the shared org, and Down would
+    // land on one of them.
+    await expect(dialog(page).getByRole("option")).toHaveCount(1);
     await expect(row).not.toHaveAttribute("aria-disabled", "true");
 
     // The only row: Down wraps onto it, and the search box points at it.
