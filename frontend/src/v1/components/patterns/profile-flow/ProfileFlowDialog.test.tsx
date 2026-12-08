@@ -655,6 +655,83 @@ describe("ProfileFlowDialog: connectors", () => {
     expect(screen.queryByText(/Signed in already/)).not.toBeInTheDocument();
   });
 
+  it("drops the stored sign-in when an edit switches away from OAuth", async () => {
+    const calls = connectorApi();
+    mockApi(
+      http.get(path("/connector_schema/"), () =>
+        HttpResponse.json({
+          ...gdriveSchema,
+          json_schema: {
+            type: "object",
+            required: ["connectorName"],
+            properties: {
+              connectorName: { type: "string", title: "Name of the connector" },
+              auth_type: {
+                type: "string",
+                title: "Authentication Type",
+                enum: ["oauth", "client_credentials"],
+                enumNames: ["OAuth", "Client Credentials"],
+                default: "oauth",
+              },
+            },
+            dependencies: {
+              auth_type: {
+                oneOf: [
+                  { properties: { auth_type: { enum: ["oauth"] } } },
+                  {
+                    properties: {
+                      auth_type: { enum: ["client_credentials"] },
+                      client_id: { type: "string", title: "Client ID" },
+                    },
+                    required: ["client_id"],
+                  },
+                ],
+              },
+            },
+          },
+        }),
+      ),
+      http.get(path("/connector/c1/"), () =>
+        HttpResponse.json({
+          ...gdriveDetail,
+          connector_metadata: {
+            auth_type: "oauth",
+            site_url: "https://contoso.sharepoint.com/sites/x",
+            access_token: "tok",
+            refresh_token: "ref",
+            provider: "google-oauth2",
+            uid: "someone",
+          },
+        }),
+      ),
+    );
+    const { user, onSaved } = renderDialog({ target: CONNECTOR, editId: "c1" });
+    await screen.findByLabelText("Name of the connector *");
+    await user.click(
+      screen.getByRole("combobox", { name: "Authentication Type" }),
+    );
+    await user.click(
+      await screen.findByRole("option", { name: "Client Credentials" }),
+    );
+    await user.type(await screen.findByLabelText("Client ID *"), "app-id");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(calls.update).toEqual([
+      {
+        body: {
+          connector_id: GDRIVE_ID,
+          connector_name: "drive in",
+          connector_metadata: {
+            auth_type: "client_credentials",
+            site_url: "https://contoso.sharepoint.com/sites/x",
+            client_id: "app-id",
+          },
+        },
+        key: null,
+      },
+    ]);
+  });
+
   it("explains a connector with nothing to configure", async () => {
     connectorApi();
     mockApi(http.get(path("/connector_schema/"), () => HttpResponse.json({})));

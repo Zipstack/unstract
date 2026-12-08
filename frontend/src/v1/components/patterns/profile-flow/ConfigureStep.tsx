@@ -32,6 +32,20 @@ const PROVIDER_LABELS: Readonly<Record<string, string>> = {
   "azuread-tenant-oauth2": "Microsoft",
 };
 
+/** A sign-in's stored state: the account (provider, uid) and its tokens. */
+const OAUTH_KEYS: ReadonlySet<string> = new Set([
+  "provider",
+  "uid",
+  "access_token",
+  "refresh_token",
+  "token_type",
+  "expires",
+  "expires_in",
+  "auth_time",
+  "refresh_after",
+  "scope",
+]);
+
 /** OAuth applies unless the form chose another way to authenticate (SharePoint's client credentials). */
 function usesOAuth(
   backend: string | null,
@@ -243,12 +257,16 @@ function ConfigureForm({
     ((!storedTokens && !oauthKey) || oauth.state.status === "pending");
 
   // Shown fields, plus what the form does not show: OAuth tokens, object
-  // settings and their defaults. Fields of hidden branches are dropped.
+  // settings and their defaults. Fields of hidden branches are dropped, and
+  // so is a stored sign-in once the form authenticates another way.
   const payload = () => {
     const fields = fieldKeys(schema);
     const kept = Object.fromEntries(
       Object.entries(values).filter(
-        ([key]) => !fields.has(key) && !key.startsWith(VARIANT_PREFIX),
+        ([key]) =>
+          !fields.has(key) &&
+          !key.startsWith(VARIANT_PREFIX) &&
+          (needsOAuth || oauthBackend === null || !OAUTH_KEYS.has(key)),
       ),
     );
     return { ...kept, ...submittable(resolved, values) };
