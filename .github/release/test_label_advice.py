@@ -15,6 +15,10 @@ import backport as bp
 import label_advice as la
 import relmgr as rm
 
+# A test reaching main() must not write these; CI fails the run if one does.
+for _var in ("GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT"):
+    os.environ.pop(_var, None)
+
 
 def dev_git(repo, *a):
     return rm.git(repo, "-c", "user.name=Dev", "-c", "user.email=dev@example.com", *a)

@@ -14,6 +14,10 @@ os.environ["GITHUB_REPOSITORY"] = (
 import autorc
 import relmgr as rm
 
+# A test reaching main() must not write these; CI fails the run if one does.
+for _var in ("GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT"):
+    os.environ.pop(_var, None)
+
 CLOUD, OSS = "Zipstack/unstract-cloud", autorc.oss.OSS
 
 
