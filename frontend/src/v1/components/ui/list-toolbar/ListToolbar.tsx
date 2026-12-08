@@ -125,11 +125,17 @@ export function ListToolbar<
       });
     }
     selected.forEach((value, i) => {
+      const rest = selected.filter((v) => v !== value);
       active.push({
         key: `${id}:${value}`,
         label: `${facet.label}: ${labels[i]}`,
+        // Removing the last value restores the default, not "All": the chip
+        // took away a narrowing, it did not ask for every value.
         remove: () =>
-          list.setFilter(id, selected.filter((v) => v !== value) as never),
+          list.setFilter(
+            id,
+            (rest.length > 0 ? rest : (resting[id] ?? [])) as never,
+          ),
       });
     });
   }

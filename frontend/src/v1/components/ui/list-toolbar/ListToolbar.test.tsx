@@ -62,6 +62,28 @@ afterEach(() => {
 });
 
 describe("ListToolbar", () => {
+  const QUEUES = defineListState({
+    filters: {
+      queue: {
+        label: "Queue",
+        options: [
+          { value: "open", label: "Open" },
+          { value: "closed", label: "Closed" },
+        ],
+        defaultValue: ["open"],
+      },
+    },
+  });
+  function Queues(): JSX.Element {
+    const list = useListState(QUEUES);
+    return (
+      <>
+        <ListToolbar list={list} label="queues" />
+        <Location />
+      </>
+    );
+  }
+
   it("restores the controls from a pasted URL", () => {
     setup("/?q=masa&status=success&status=error&owner=ritwik&sort=name");
     expect(
@@ -312,27 +334,6 @@ describe("ListToolbar", () => {
   });
 
   it("offers All on a facet whose default narrows, and restores the default from the summary", async () => {
-    const QUEUES = defineListState({
-      filters: {
-        queue: {
-          label: "Queue",
-          options: [
-            { value: "open", label: "Open" },
-            { value: "closed", label: "Closed" },
-          ],
-          defaultValue: ["open"],
-        },
-      },
-    });
-    function Queues(): JSX.Element {
-      const list = useListState(QUEUES);
-      return (
-        <>
-          <ListToolbar list={list} label="queues" />
-          <Location />
-        </>
-      );
-    }
     const { user } = renderV1(<Queues />);
     expect(chip(/^Queue/)).toHaveAccessibleName("Queue: Open");
     await user.click(chip(/^Queue/));
@@ -340,6 +341,26 @@ describe("ListToolbar", () => {
     expect(url()).toBe("?queue=");
     await user.click(screen.getByRole("button", { name: "Remove Queue: All" }));
     expect(url()).toBe("");
+  });
+
+  it("restores the default, not All, when the summary removes a facet's last value", async () => {
+    const { user } = renderV1(<Queues />, { route: "/?queue=closed" });
+    await user.click(
+      screen.getByRole("button", { name: "Remove Queue: Closed" }),
+    );
+    expect(url()).toBe("");
+    expect(chip(/^Queue/)).toHaveAccessibleName("Queue: Open");
+    expect(
+      screen.queryByRole("group", { name: "Active filters" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps the other values when the summary removes one of several", async () => {
+    const { user } = setup("/?status=success&status=error");
+    await user.click(
+      screen.getByRole("button", { name: "Remove Status: Success" }),
+    );
+    expect(url()).toBe("?status=error");
   });
 });
 
