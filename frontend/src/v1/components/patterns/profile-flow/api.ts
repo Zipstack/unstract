@@ -157,8 +157,7 @@ export type TestOutcome =
 
 /** A failed test's cause, as the server words it. */
 // Connector test errors arrive wrapped in a Markdown code fence.
-const unfence = (text: string) =>
-  text.replace(/```[a-z]*\s*([\s\S]*?)\s*```/g, "$1").trim();
+const unfence = (text: string) => text.replaceAll(/`{3}\w*/g, "").trim();
 
 export function testFailure(error: unknown): TestOutcome {
   if (error instanceof ApiError) {

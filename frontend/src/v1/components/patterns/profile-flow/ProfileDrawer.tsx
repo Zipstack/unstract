@@ -134,10 +134,13 @@ function Configuration({
 
 // Not every credential is marked `format: password` (Vertex AI's and Document
 // AI's service-account JSON are not), so names are read too.
-const SENSITIVE_NAME = /credential|secret|password|private|(^|_)(key|token)$/i;
+const SENSITIVE_WORD = /credential|secret|password|private/i;
+const SENSITIVE_SUFFIX = /(?:^|_)(?:key|token)$/i;
 
 const isSensitive = (field: Readonly<{ kind: string; name: string }>) =>
-  field.kind === "secret" || SENSITIVE_NAME.test(field.name);
+  field.kind === "secret" ||
+  SENSITIVE_WORD.test(field.name) ||
+  SENSITIVE_SUFFIX.test(field.name);
 
 /** A profile's details, with Edit and Delete for those who may (L05, C05). */
 export function ProfileDrawer({

@@ -632,6 +632,21 @@ describe("ProfileFlowDialog: connectors", () => {
     ]);
   });
 
+  it("signs in first when an edited connector has no stored tokens", async () => {
+    connectorApi();
+    mockApi(
+      http.get(path("/connector/c1/"), () =>
+        HttpResponse.json({ ...gdriveDetail, connector_metadata: {} }),
+      ),
+    );
+    renderDialog({ target: CONNECTOR, editId: "c1" });
+    await screen.findByLabelText("Name of the connector *");
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Test connection" }),
+    ).toBeDisabled();
+  });
+
   it("explains a connector with nothing to configure", async () => {
     connectorApi();
     mockApi(http.get(path("/connector_schema/"), () => HttpResponse.json({})));
