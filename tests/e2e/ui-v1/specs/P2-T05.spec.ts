@@ -265,7 +265,7 @@ test.describe("P2-T05 profile flows", { tag: DIST.all }, () => {
     await expect(dialog.getByTestId("test-result")).toBeVisible({
       timeout: TEST_TIMEOUT,
     });
-    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
   });
 });
