@@ -57,16 +57,24 @@ dashboard and the debugger ports can be reached from this machine but not from
 the network. Containers reach each other by service name on `unstract-network`,
 so this binding does not affect them.
 
+On Linux this holds from Docker Engine 28.0. Older engines let another host on
+the same local network reach ports published on `127.0.0.1` (fixed in 28.0.0,
+moby/moby#49325), so upgrade Docker if the machine shares a network you do not
+trust.
+
 Traefik's port `80` is the exception: it stays on all interfaces. Besides the UI
 and API at `http://frontend.unstract.localhost`, Traefik also routes, by host
 name, to the MinIO console (`minio.unstract.localhost`) and to Flipt
 (`feature-flag.unstract.localhost`). Anyone who can reach port `80` can reach
-those two by sending that `Host` header. If port `80` is reachable from an
-untrusted network, block it there, or change the shipped MinIO credentials
-(`minio` / `minio123`). They appear in several `.env` files (`docker/`,
-`backend/`, `workers/`, `runner/` and others; find them with
-`grep -rl minio123 --include=.env --include=essentials.env .`), and every copy
-must change together.
+those two by sending that `Host` header. Flipt has no login, so if port `80` is
+reachable from an untrusted network, block it in a network firewall or Docker's
+`DOCKER-USER` iptables chain (`ufw` and `firewalld` rules do not apply to ports
+Docker publishes).
+Changing the shipped MinIO credentials (`minio` / `minio123`) protects MinIO
+only. They are in several `.env` files (find them with
+`grep -rl minio123 --include=.env --include=essentials.env .`) and in the
+`minio-bootstrap` command in `docker-compose-dev-essentials.yaml`, and every
+copy must change together.
 
 The connector test databases in `docker/connector/` are a separate stack and
 still publish on all interfaces: connectors run inside containers and reach
@@ -78,6 +86,12 @@ an entry such as `"3001:3001"` publishes the same port twice and Docker refuses
 to start that container. `run-platform.sh` stops with the affected ports listed.
 Delete those entries (the base files already publish the ports locally), or use
 `!override` as below.
+
+The upgrade that brings this change in (`./run-platform.sh -u`) runs the
+previous copy of the script, which has no such check. With an affected override
+that run fails at the start step with an error such as
+`failed to bind host port 127.0.0.1:3001/tcp: address already in use`. Fix the
+override as above, then run `./run-platform.sh -u` again.
 
 To reach a service from another machine, publish it again in your
 `compose.override.yaml`. Use `!override` (Docker Compose v2.24.4+): without it

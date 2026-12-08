@@ -415,6 +415,8 @@ build_services() {
 # 127.0.0.1 one instead of replacing it. "3001:3001" there then publishes the
 # same port on loopback and on all interfaces, and Docker refuses to start the
 # container. Stop before `up` with the fix rather than leave it half started.
+# No automated test covers this: there is no shell suite for this script. The
+# detector was checked by hand against `docker compose config --format json`.
 find_double_published_ports_py='
 import json, sys
 services = json.load(sys.stdin).get("services") or {}
@@ -430,16 +432,22 @@ for name, svc in sorted(services.items()):
 '
 
 check_override_ports() {
-  [ -e "compose.override.yaml" ] || return 0
-  local config clashes
-  # An older docker-compose without `config --format json` skips the check.
-  config=$(VERSION=$opt_version $docker_compose_cmd config --format json 2>/dev/null) || return 0
-  clashes=$(printf '%s' "$config" | python3 -c "$find_double_published_ports_py") || return 0
+  local f override="" config clashes
+  for f in compose.override.yaml compose.override.yml docker-compose.override.yaml docker-compose.override.yml; do
+    if [ -e "$f" ]; then override="$f"; break; fi
+  done
+  [ -n "$override" ] || return 0
+  if ! config=$(VERSION=$opt_version $docker_compose_cmd config --format json 2>/dev/null) ||
+    ! clashes=$(printf '%s' "$config" | python3 -c "$find_double_published_ports_py"); then
+    echo -e "$yellow_text""Could not check docker/$override for ports published twice.""$default_text"
+    echo -e "$yellow_text""If a container fails to start on a port, see \"Published ports are local-only\" in docker/README.md.""$default_text"
+    return 0
+  fi
   [ -n "$clashes" ] || return 0
-  echo -e "$red_text""docker/compose.override.yaml publishes these ports on all interfaces as well as on 127.0.0.1:""$default_text"
+  echo -e "$red_text""docker/$override publishes these ports on all interfaces as well as on 127.0.0.1:""$default_text"
   echo "$clashes" | sed 's/^/    /'
   echo -e "Docker cannot start a container with both. The base compose files now publish"
-  echo -e "ports on 127.0.0.1 only. In docker/compose.override.yaml, delete those ports:"
+  echo -e "ports on 127.0.0.1 only. In docker/$override, delete those ports:"
   echo -e "entries, or write them as ""$blue_text""ports: !override""$default_text"" (see \"Published ports are"
   echo -e "local-only\" in docker/README.md), then run this script again."
   exit 1
@@ -447,6 +455,12 @@ check_override_ports() {
 
 run_services() {
   pushd "$script_dir/docker" 1>/dev/null
+
+  # Show release notes on version update if applicable. Printed before the
+  # start so a failed `up` cannot hide an ACTION the notes ask for.
+  if [ "$opt_update" = true ]; then
+    python3 "$script_dir/docker/scripts/release-notes/print_release_notes.py" "$current_version" "$target_branch"
+  fi
 
   check_override_ports
 
@@ -461,9 +475,6 @@ run_services() {
     else
       echo -e "$green_text""Updated platform to $opt_version version.""$default_text"
     fi
-
-    # Show release notes on version update if applicable
-    python3 "$script_dir/docker/scripts/release-notes/print_release_notes.py" "$current_version" "$target_branch"
   fi
   echo -e "\nOnce the services are up, visit ""$blue_text""http://frontend.unstract.localhost""$default_text"" in your browser."
   echo -e "The async executor worker is included — Prompt Studio IDE runs are non-blocking."
