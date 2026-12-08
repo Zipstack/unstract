@@ -45,8 +45,7 @@ Copy `sample.env` to `.env` and configure:
 **Required:**
 - `INTERNAL_API_BASE_URL`: Backend internal API URL
 - `INTERNAL_SERVICE_API_KEY`: Authentication key
-- `CELERY_BROKER_URL`: Message broker URL
-- `CELERY_RESULT_BACKEND`: Result storage backend
+- `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_SCHEMA`: The backend's PostgreSQL database, which also holds the task queue (`pg_queue_message`)
 
 **Worker-Specific:**
 - `[WORKER]_MAX_CONCURRENT_TASKS`: Concurrency limits
@@ -101,8 +100,9 @@ Nothing scrapes these in cloud yet (no PodMonitoring/alerts — deferred);
 they're for direct curl during incidents, dashboards-to-come, and the
 load-test harness.
 
-**Celery workers** expose no app-level `/metrics`; their queue observability
-comes from RabbitMQ's Prometheus plugin and Flower (below).
+Every task-processing worker is a PG-queue process (PG has been the only task
+transport since UN-4046), so these endpoints and the queue table itself are
+the whole picture: there is no broker to inspect.
 
 ### Logging
 
@@ -110,14 +110,6 @@ Workers use structured logging with configurable levels:
 ```bash
 export LOG_LEVEL=DEBUG  # DEBUG, INFO, WARNING, ERROR
 export LOG_FORMAT=json  # json or simple
-```
-
-### Flower Dashboard
-
-```bash
-# Start Flower for task monitoring
-celery -A backend flower --port=5555
-# Access at http://localhost:5555
 ```
 
 ## Troubleshooting
@@ -128,9 +120,16 @@ celery -A backend flower --port=5555
 
 1. **Check connectivity:**
    ```bash
-   # Test Redis/RabbitMQ connection
+   # Test Redis and PostgreSQL connections
    redis-cli ping
-   rabbitmqctl status
+   pg_isready -h "$DB_HOST" -p "$DB_PORT"
+   ```
+
+   Then check whether messages are piling up, or stuck as claimed:
+   ```sql
+   SELECT queue_name, state, count(*), min(enqueued_at)
+   FROM unstract.pg_queue_message  -- your DB_SCHEMA
+   GROUP BY 1, 2;
    ```
 
 2. **Verify API access:**

@@ -2,7 +2,9 @@
 
 ## Overview
 
-This package implements lightweight Celery workers that communicate with the Document Studio Django backend via internal APIs, eliminating Django ORM dependencies and enabling independent deployment and scaling.
+This package implements lightweight workers that communicate with the Document Studio Django backend via internal APIs, eliminating Django ORM dependencies and enabling independent deployment and scaling.
+
+> **Transport.** Tasks are carried by PostgreSQL (`pg_queue_message`), claimed by `pg-queue-consumer` processes with `SELECT ... FOR UPDATE SKIP LOCKED`. PG has been the only task transport since UN-4046; RabbitMQ is no longer used for tasks. Each worker still builds a Celery app object, but only to register its tasks; no Celery worker consumes them. See [`queue_backend/pg_queue/README.md`](queue_backend/pg_queue/README.md).
 
 ## Architecture Decision
 
@@ -135,12 +137,11 @@ uv sync                          # Install dependencies
 
 ### **Local Development**
 ```bash
-# Run individual worker
-cd api_deployment
-python -m worker
+# Run one PG-queue consumer role
+./run-worker.sh -l DEBUG pg-orchestrator-api
 
-# Run with specific queue
-celery -A worker worker --loglevel=debug -Q celery_api_deployments
+# Run the pipeline consumers + the reaper
+./run-worker.sh pg
 ```
 
 ### **Testing**
@@ -170,7 +171,7 @@ pytest --cov                    # Run with coverage
 ### **Independent Scaling**
 - Scale each worker type based on specific workload patterns
 - Different concurrency settings per worker type
-- Auto-scaling rules based on queue depth
+- Auto-scaling rules based on queue depth (`pg_queue_message` rows per queue)
 
 ### **Resource Optimization**
 - Deploy file processing workers on high-memory nodes

@@ -4,9 +4,8 @@ Contains the backend services for Document Studio written with Django and DRF.
 
 ## Dependencies
 
-1. Postgres
+1. Postgres (also holds the task queue)
 1. Redis
-1. RabbitMQ
 
 ## Getting started
 
@@ -102,58 +101,35 @@ Now you can login with the new credentials.
 
 ## Asynchronous Execution
 
-This project uses Celery for handling asynchronous execution. Celery tasks are managed through various queues and consumed by workers.
+ETL, Task and API Deployment executions, webhook notifications and scheduled jobs run asynchronously in the workers under [`workers/`](../workers/README.md), not in the backend process. The backend enqueues work onto PostgreSQL-backed queues (`pg_queue_message`), and `pg-queue-consumer` workers claim it with `SELECT ... FOR UPDATE SKIP LOCKED`. There is no separate message broker. RabbitMQ is still started by the compose stack, but no task runs through it.
 
-> ETL, TASK, and API Deployment tasks are handled by these asynchronous workers. Log management also utilizes Celery.
+Execution logs take a different path: they are published to Redis (`LOG_TRANSPORT=redis`) and drained by `worker-log-stream-consumer`.
 
 ### Queues
 
-| Queue Name                 | Description                                    | Tasks                                                 |
-|----------------------------|------------------------------------------------|-------------------------------------------------------|
-| `celery`                   | Default queue for general Celery tasks, including those without a specific queue. | Webhook notifications, Pipeline (ETL, Tasks) Executions. |
-| `celery_periodic_logs`     | Queue for persisting logs into the database.   |                                                       |
-| `celery_log_task_queue`    | Queue for publishing logs to WebSocket clients. |                                                       |
-| `celery_api_deployments`   | Queue for managing API deployment tasks.       |                                                       |
+Several queue names keep their old `celery` prefix.
 
-### Run Execution Worker
+| Queue Name                 | Description                                              |
+|----------------------------|----------------------------------------------------------|
+| `celery_api_deployments`   | API deployment executions.                               |
+| `celery`                   | ETL and Task pipeline executions.                        |
+| `file_processing`, `api_file_processing` | File batches of an execution.              |
+| `*_callback`               | Finalising an execution once all its batches are done.   |
+| `celery_executor_*`        | LLM extraction, indexing and Prompt Studio runs.         |
+| `notifications*`           | Webhook notifications.                                   |
 
-To start a Celery worker, use the following command:
+See [`workers/queue_backend/pg_queue/README.md`](../workers/queue_backend/pg_queue/README.md) for every queue and its configuration.
 
-```bash
-celery -A backend worker --loglevel=info -Q <queue_name>
-```
+### Run the Workers
 
-### Autoscaling Workers
-
-```bash
-  celery -A backend worker --loglevel=info -Q <queue_name> --autoscale=<max_workers>,<min_workers>
-```
-
-Celery supports autoscaling of worker processes, allowing you to dynamically adjust the number of workers based on workload.
-
-- **Max Workers (`max_workers`)**: This value is related to your CPU resources and the level of concurrency you need.
-  - For CPU-bound tasks: Consider setting `max_workers` close to or slightly above the number of CPU cores.
-  - For I/O-bound tasks: You can set a higher `max_workers` value, typically 2-3 times the number of CPU cores.
-
-- **Min Workers (`min_workers`)**: This is the minimum number of worker processes that will always be running.
-
-### Worker Dashboard
-
-- We have to ensure the package flower is installed in the current environment
-- Run command
+The compose stack runs one container per worker role (`worker-pg-*`). To run them outside Docker, use [`workers/run-worker.sh`](../workers/run-worker.sh):
 
 ```bash
-celery -A backend flower
+cd ../workers
+./run-worker.sh pg    # the four pipeline consumers + the reaper
 ```
 
-This command will start Flower on the default port (5555) and can be accessed via a web browser. Flower provides a user-friendly interface for monitoring and managing Celery tasks
-
-### Broker Dashboard
-
-- RabbitMQ provides a web interface for monitoring and managing the broker
-- Access the dashboard at `http://localhost:15672`
-- Default credentials: `admin` / `password`
-- These can be configured with `RABBITMQ_DEFAULT_USER` and `RABBITMQ_DEFAULT_PASS` envs in [essentials.env](../docker/essentials.env)
+Run `./run-worker.sh --help` for the individual roles.
 
 ## Connecting to Postgres
 

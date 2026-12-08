@@ -92,20 +92,19 @@ graph TB
         FE[React Frontend<br/>Prompt & Workflow Studios]
         BE[Django Backend<br/>Multi-tenant API]
         PS[Platform Service<br/>Connector Auth & Usage Tracking]
-        PR[Prompt Service<br/>SDK Bridge]
+        WK[Workers<br/>PG Queue Consumers & Executor]
         RN[Runner Service<br/>Container Orchestration]
         X2[X2Text Service<br/>Document Conversion]
     end
     
     subgraph PER["Persistence Layer"]
-        PG[(PostgreSQL<br/>Metadata & Embedding vectors)]
-        RD[(Redis<br/>Cache & Sessions)]
-        RB[RabbitMQ<br/>Task Queuing]
+        PG[(PostgreSQL<br/>Metadata, Embedding vectors<br/>& Task Queue)]
+        RD[(Redis<br/>Cache, Sessions & Log Streaming)]
         MN[(MinIO<br/>File Storage)]
     end
     
     subgraph TOOL["Tool Execution Layer"]
-        TC[Tool Containers<br/>Text Extractor, Structure Tool,<br/>Classifier Tool, etc.]
+        TC[Tool Containers<br/>Text Extractor,<br/>Classifier Tool, etc.]
     end
 
     subgraph EXT["External Integrations Layer"]
@@ -126,12 +125,11 @@ graph TB
     style FE fill:#fdf8f0,color:#333333
     style BE fill:#f8f5f8,color:#333333
     style PS fill:#f8f5f8,color:#333333
-    style PR fill:#f8f5f8,color:#333333
+    style WK fill:#f8f5f8,color:#333333
     style RN fill:#f8f5f8,color:#333333
     style X2 fill:#f8f5f8,color:#333333
     style PG fill:#f5f8f5,color:#333333
     style RD fill:#f5f8f5,color:#333333
-    style RB fill:#f5f8f5,color:#333333
     style MN fill:#f5f8f5,color:#333333
 ```
 
@@ -141,9 +139,9 @@ graph TB
 
 **The Application Layer** houses the core platform services. This is where business logic lives, where user interfaces run, and where the coordination of document processing workflows occurs. Each service in this layer has a specific responsibility and communicates with others through well-defined APIs.
 
-**The Persistence Layer** provides the foundational data services that every application needs: persistent storage, caching, message queuing, and file management. These services are shared across all application services and provide the reliability and performance characteristics needed for production deployment.
+**The Persistence Layer** provides the foundational data services that every application needs: persistent storage, caching, task queuing (in PostgreSQL), and file management. These services are shared across all application services and provide the reliability and performance characteristics needed for production deployment.
 
-**The Tool Execution Layer** is where the actual document processing happens. This layer embodies security best practices—every processing operation runs in its own container, ensuring that failures are contained and security is maintained.
+**The Tool Execution Layer** is where the actual document processing happens. This layer embodies security best practices—each tool runs in its own container, ensuring that failures are contained and security is maintained. The Structure Tool is the exception: the workers run it in-process and send its LLM work to the executor worker.
 
 ## Service Architecture: Each Component's Role
 
@@ -157,21 +155,23 @@ graph TB
         FES[Frontend Service<br/>React 18 + Ant Design<br/>Port: 3000/80]
         BES[Backend Service<br/>Django 4.2 + DRF<br/>Port: 8000]
         PLS[Platform Service<br/>Flask<br/>Port: 3001]
-        PRS[Prompt Service<br/>Flask<br/>LLM Orchestration]
+        WKS[Workers<br/>PG Queue Consumers<br/>Orchestration & Executor]
         RNS[Runner Service<br/>Flask<br/>Port: 5002]
         SCS[Tool Sidecar<br/>Python<br/>Container Runtime]
         X2S[X2Text Service<br/>Flask<br/>Document Conversion]
     end
     
     FES -->|REST API| BES
-    BES -->|REST API| PLS & PRS & RNS
+    BES -->|REST API| PLS
+    BES -->|PG Queue| WKS
+    WKS -->|REST API| PLS & RNS & X2S
     RNS -->|Orchestrates| SCS
     BES -->|REST API| X2S
     
     style FES fill:#fdf8f0,color:#333333
     style BES fill:#f2f6fd,color:#333333
     style PLS fill:#f8f5f8,color:#333333
-    style PRS fill:#faf2f5,color:#333333
+    style WKS fill:#faf2f5,color:#333333
     style RNS fill:#f5f8f5,color:#333333
     style SCS fill:#fdfaf2,color:#333333
     style X2S fill:#f0f8f2,color:#333333
@@ -193,7 +193,7 @@ The Backend service exposes the public API to interface with the platform:
 - **Multi-tenant API** for dynamic resources management
 - **Workflow Management** with dependency tracking and error handling
 - **Authentication and Authorization** supporting OAuth2 and internal auth
-- **Async Task Coordination** via Celery with multiple specialized queues
+- **Async Task Coordination** by enqueuing work onto PostgreSQL-backed queues (`pg_queue`) that the workers drain
 
 ### Platform Service
 **Built with Flask**  
@@ -201,13 +201,14 @@ The Backend service exposes the public API to interface with the platform:
 
 Acts as a controlled gateway for custom tools providing core services in the platform like connector authentication and usage tracking. This abstraction allows platform evolution without breaking existing tools.
 
-### Prompt Service
-**Built with Flask**
+### Workers
+**Built with Python** (`workers/`, image `worker-unified`)
 
-Encapsulates all LLM-related functionality via the SDK bridge:
-- **Abstract LLM Providers**: Unified interface for OpenAI, Anthropic, Azure, etc.
-- **Manage LlamaIndex Integration**: Document indexing and context retrieval
-- **Handle Prompt Processing Pipeline**: Document preprocessing through result parsing
+Run all asynchronous work. Each worker is a `pg-queue-consumer` that claims messages from a PostgreSQL table (`pg_queue_message`) with `SELECT ... FOR UPDATE SKIP LOCKED`:
+- **Orchestrators**: Start API deployment and ETL/task pipeline executions and fan files out into batches
+- **File Processing & Callback**: Process each batch, then finalise the execution once every batch is done
+- **Executor**: Runs LLM extraction, indexing and Prompt Studio runs for the Structure Tool and Prompt Studio. It replaced the former Prompt Service
+- **Scheduler & Reaper**: A single elected reaper fires due schedules and recovers stranded work
 
 ### Runner Service
 **Built with Python + Docker API**  
@@ -239,9 +240,10 @@ Document Studio's data architecture employs different storage systems optimized 
 ```mermaid
 graph TB
     subgraph "Data Storage Systems"
-        subgraph "PostgreSQL - Transactional Data"
+        subgraph "PostgreSQL - Transactional Data & Task Queue"
             MD[Metadata Storage]
             VE[Embedding Vectors]
+            TQ[Task Queue<br/>pg_queue_message]
         end
         
         subgraph "Redis - Fast Access Cache"
@@ -251,13 +253,6 @@ graph TB
             RL[Rate Limiting]
         end
         
-        subgraph "RabbitMQ - Message Queue Broker"
-            CQ[celery logs task]
-            AQ[celery api deployments task]
-            PQ[celery pipelines task]
-            FQ[celery pipeline files task]
-        end
-        
         subgraph "MinIO/S3 - Object Storage"
             DS[Document Store]
         end
@@ -265,7 +260,7 @@ graph TB
     
     MD --> |Permanent Data| Security[Multi-tenancy]
     VE --> |Search| Semantic[Semantic Search]
-    CQ --> |Processing| Async[Async Workflows]
+    TQ --> |Processing| Async[Async Workflows]
     DS --> |Execution Data| File[File Storage]
     
     style VE fill:#f5f8f5,color:#333333
@@ -274,10 +269,7 @@ graph TB
     style LS fill:#fdf8f0,color:#333333
     style AC fill:#fdf8f0,color:#333333
     style RL fill:#fdf8f0,color:#333333
-    style CQ fill:#f2f6fd,color:#333333
-    style AQ fill:#f2f6fd,color:#333333
-    style PQ fill:#f2f6fd,color:#333333
-    style FQ fill:#f2f6fd,color:#333333
+    style TQ fill:#f2f6fd,color:#333333
     style DS fill:#f8f5f8,color:#333333
 ```
 
@@ -288,20 +280,23 @@ graph TB
 - **Vector Storage with pgvector**: Document embeddings stored alongside relational data
 - **Migration Strategy**: Django manages schema evolution across all tenant schemas
 
-### Message Queuing: Orchestrating Async Work
-**Broker**: RabbitMQ  
-**Task Processor**: Celery
+### Task Queuing: Orchestrating Async Work
+**Transport**: PostgreSQL (`pg_queue_message`), claimed with `SELECT ... FOR UPDATE SKIP LOCKED`  
+**Task Processor**: `pg-queue-consumer` workers
 
-Specialized auto-scaling queues handle different workload types:
-- **`celery logs`**: High-throughput log streaming
-- **`celery api deployments`**: API Deployment executions
-- **`celery pipelines`**: Scheduled and manual ETL pipeline runs
-- **`celery pipeline files`**: File processing for pipelines
+There is no separate message broker. Each queue is a set of rows in PostgreSQL, and each workload type has its own queues and consumer, so they scale independently. Several queue names keep their old `celery` prefix:
+- **`celery_api_deployments`**: API Deployment executions
+- **`celery`**: Scheduled and manual ETL/task pipeline runs
+- **`file_processing`, `api_file_processing`**: File batches for pipelines and API deployments
+- **`*_callback`**: Finalising an execution once all its batches are done
+- **`celery_executor_*`**: LLM extraction, indexing and Prompt Studio runs, executed by the executor worker
+
+Execution logs do not use these queues. They stream through Redis (see below). See [`workers/queue_backend/pg_queue/README.md`](../workers/queue_backend/pg_queue/README.md) for the full queue and configuration reference.
 
 ### Caching & Sessions: Redis for Speed
 Redis serves multiple performance-critical roles:
 - **Session Management** with automatic expiration
-- **Real-time Log Streaming** via pub/sub
+- **Real-time Log Streaming**: execution logs are published to a Redis list and pushed to the UI over Socket.IO
 - **Application Caching** for frequently accessed data
 - **Rate Limiting** across multiple instances
 
