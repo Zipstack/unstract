@@ -7,11 +7,15 @@
  */
 
 import { useQuery } from "@tanstack/react-query";
+import {
+  ProfileListSeam,
+  type ProfileTarget,
+} from "@v1/components/patterns/profile-flow";
 import { QueryView } from "@v1/components/patterns/QueryView";
 import { adapterQueries } from "@v1/services/adapters";
 import { useOldVersionStore } from "@v1/stores/oldVersion";
 import type { JSX } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useLocation, useParams } from "react-router-dom";
 
 function LlmAdapters(): JSX.Element {
   const adapters = useQuery(adapterQueries.list({ adapterType: "LLM" }));
@@ -32,7 +36,44 @@ function LlmAdapters(): JSX.Element {
   );
 }
 
+// Every settings list's target, so the flow can be tried on each.
+const PROFILE_LISTS: readonly Readonly<{
+  title: string;
+  target: ProfileTarget;
+}>[] = [
+  { title: "LLMs", target: { kind: "adapter", adapterType: "LLM" } },
+  { title: "Embedding", target: { kind: "adapter", adapterType: "EMBEDDING" } },
+  {
+    title: "Vector DBs",
+    target: { kind: "adapter", adapterType: "VECTOR_DB" },
+  },
+  {
+    title: "Text extractors",
+    target: { kind: "adapter", adapterType: "X2TEXT" },
+  },
+  { title: "Connectors", target: { kind: "connector" } },
+];
+
+/** `/v1-demo/profiles`: the P2-T05 flows on plain lists, until the list pages exist. */
+function DemoProfilesPage(): JSX.Element {
+  return (
+    <main
+      className="ui:flex ui:flex-col ui:gap-8 ui:p-6"
+      data-testid="v1-demo-profiles"
+    >
+      <h1 className="ui:text-page-title">Profile flows</h1>
+      {PROFILE_LISTS.map(({ title, target }) => (
+        <ProfileListSeam key={title} title={title} target={target} />
+      ))}
+    </main>
+  );
+}
+
 export function DemoPage(): JSX.Element {
+  const { pathname } = useLocation();
+  if (pathname.endsWith("/v1-demo/profiles")) {
+    return <DemoProfilesPage />;
+  }
   return (
     <main className="ui:flex ui:flex-col ui:gap-4 ui:p-6" data-testid="v1-demo">
       <h1 className="ui:text-page-title">v1 demo page</h1>

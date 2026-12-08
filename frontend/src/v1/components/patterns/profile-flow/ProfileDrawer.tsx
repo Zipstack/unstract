@@ -1,0 +1,213 @@
+import { useQuery } from "@tanstack/react-query";
+import { ProviderLogo } from "@v1/components/ui/BrandMark";
+import { Button } from "@v1/components/ui/button";
+import {
+  InlineAlert,
+  Skeleton,
+  SkeletonText,
+} from "@v1/components/ui/feedback";
+import { Drawer, DrawerSection } from "@v1/components/ui/overlay";
+import { ApiError } from "@v1/services/errors";
+import { type JSX, type ReactNode, useMemo } from "react";
+import type { ProfileApi } from "./api";
+import { normaliseProviderName } from "./providers";
+import { resolveSchema } from "./schema-form/resolve";
+import { TestStatus } from "./TestStatus";
+import type { Profile } from "./types";
+import type { ProfilePermissions } from "./usePermissions";
+
+export type ProfileDrawerProps = Readonly<{
+  api: ProfileApi;
+  /** The row that was opened; the drawer loads its settings when the user may edit it. */
+  profile: Profile;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  permissions: ProfilePermissions;
+  onEdit: (profile: Profile) => void;
+  onDelete: (profile: Profile) => void;
+  /** P2-T12's health and Used in sections go here. */
+  children?: ReactNode;
+}>;
+
+const formatDate = (iso: string) => {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime())
+    ? iso
+    : date.toLocaleDateString(undefined, {
+        year: "numeric",
+        month: "short",
+        day: "numeric",
+      });
+};
+
+function Row({
+  label,
+  value,
+}: Readonly<{ label: string; value: ReactNode }>): JSX.Element {
+  return (
+    <div className="ui:flex ui:items-baseline ui:justify-between ui:gap-4 ui:border-b ui:border-border ui:py-1.5 ui:last:border-b-0">
+      <dt className="ui:text-body-small ui:text-muted-foreground">{label}</dt>
+      <dd className="ui:min-w-0 ui:truncate ui:text-right ui:text-body-small">
+        {value}
+      </dd>
+    </div>
+  );
+}
+
+function display(value: unknown): string {
+  if (value === undefined || value === null || value === "") {
+    return "—";
+  }
+  if (typeof value === "boolean") {
+    return value ? "On" : "Off";
+  }
+  return typeof value === "object" ? JSON.stringify(value) : String(value);
+}
+
+/** The settings as the schema labels them; secrets are never shown here. */
+function Configuration({
+  api,
+  profile,
+  providerName,
+}: Readonly<{
+  api: ProfileApi;
+  profile: Profile;
+  providerName: string;
+}>): JSX.Element {
+  const settings = useQuery(api.settings(profile.id));
+  const form = useQuery(api.form(profile.providerId));
+  const rows = useMemo(() => {
+    if (!settings.data || !form.data?.schema) {
+      return [];
+    }
+    return resolveSchema(form.data.schema, settings.data.values).fields.filter(
+      (field) => field.name !== api.texts.nameField,
+    );
+  }, [api, settings.data, form.data]);
+
+  if (settings.isPending || form.isPending) {
+    return (
+      <Skeleton label="Loading the configuration">
+        <SkeletonText lines={5} />
+      </Skeleton>
+    );
+  }
+  const error = settings.error ?? form.error;
+  if (error) {
+    return (
+      <InlineAlert
+        title="Could not load the configuration"
+        onRetry={() => {
+          void settings.refetch();
+          void form.refetch();
+        }}
+      >
+        {error instanceof ApiError ? error.message : null}
+      </InlineAlert>
+    );
+  }
+  const values = settings.data?.values ?? {};
+  return (
+    <dl>
+      <Row label="Provider" value={providerName} />
+      {rows.map((field) => (
+        <Row
+          key={field.name}
+          label={field.label}
+          value={
+            field.kind === "secret"
+              ? values[field.name]
+                ? "Stored encrypted"
+                : "—"
+              : (field.options.find(
+                  (o) => o.value === String(values[field.name]),
+                )?.label ?? display(values[field.name]))
+          }
+        />
+      ))}
+    </dl>
+  );
+}
+
+/** A profile's details, with Edit and Delete for those who may (L05, C05). */
+export function ProfileDrawer({
+  api,
+  profile,
+  open,
+  onOpenChange,
+  permissions,
+  onEdit,
+  onDelete,
+  children,
+}: ProfileDrawerProps): JSX.Element {
+  const providers = useQuery(api.providers());
+  const providerName =
+    providers.data?.find((p) => p.id === profile.providerId)?.name ??
+    normaliseProviderName(profile.providerId, profile.providerId.split("|")[0]);
+  const mayEdit = permissions.canEdit(profile);
+  const mayDelete = permissions.canDelete(profile);
+  return (
+    <Drawer
+      open={open}
+      onOpenChange={onOpenChange}
+      title={profile.name}
+      description={providerName}
+      data-testid="profile-drawer"
+      leading={
+        <ProviderLogo
+          provider={profile.providerId}
+          name={providerName}
+          icon={profile.icon}
+          decorative
+        />
+      }
+      actions={
+        mayEdit || mayDelete ? (
+          <>
+            {mayEdit && (
+              <Button size="lg" onClick={() => onEdit(profile)}>
+                Edit {api.texts.noun}
+              </Button>
+            )}
+            {mayDelete && (
+              <Button
+                size="lg"
+                variant="outline"
+                className="ui:mr-auto ui:text-destructive"
+                onClick={() => onDelete(profile)}
+              >
+                Delete {api.texts.noun}
+              </Button>
+            )}
+          </>
+        ) : undefined
+      }
+    >
+      <DrawerSection>
+        <TestStatus status={profile.testStatus} />
+      </DrawerSection>
+      {children}
+      <DrawerSection title="Configuration">
+        {/* Adapter settings are readable by owners and admins only. */}
+        {mayEdit ? (
+          <Configuration
+            api={api}
+            profile={profile}
+            providerName={providerName}
+          />
+        ) : (
+          <dl>
+            <Row label="Provider" value={providerName} />
+          </dl>
+        )}
+      </DrawerSection>
+      <DrawerSection title="About">
+        <dl>
+          <Row label="Owner" value={profile.createdByEmail ?? "—"} />
+          <Row label="Created" value={formatDate(profile.createdAt)} />
+          <Row label="Modified" value={formatDate(profile.modifiedAt)} />
+        </dl>
+      </DrawerSection>
+    </Drawer>
+  );
+}

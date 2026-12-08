@@ -19,6 +19,9 @@ export const ADAPTER_TYPES = [
 ] as const;
 export type AdapterType = (typeof ADAPTER_TYPES)[number];
 
+/** A profile's last connection test, as the backend records it. */
+export type TestStatus = "connected" | "failed" | "never_tested";
+
 /** A row of `GET adapter/`; the fields v1 reads. */
 export type Adapter = Readonly<{
   id: string;
@@ -29,6 +32,40 @@ export type Adapter = Readonly<{
   icon: string;
   created_at: string;
   modified_at: string;
+  /** List rows only; the detail leaves it out. */
+  is_owner?: boolean;
+  created_by_email?: string | null;
+  last_test_status?: TestStatus;
+  last_tested_at?: string | null;
+}>;
+
+/** `GET adapter/<id>/`: the row plus its decrypted settings. Owners and admins only. */
+export type AdapterDetail = Adapter &
+  Readonly<{ adapter_metadata: Readonly<Record<string, unknown>> }>;
+
+/** One provider of `GET supported_adapters/`. */
+export type AdapterProvider = Readonly<{
+  id: string;
+  name: string;
+  description: string;
+  icon: string;
+  adapter_type: AdapterType;
+}>;
+
+/** `GET adapter_schema/`: the provider's JSON schema. */
+export type AdapterSchema = Readonly<{
+  json_schema: Readonly<Record<string, unknown>>;
+}>;
+
+/** `POST test_adapters/` or `test_connectors/`; a provider error rejects instead. */
+export type TestResult = Readonly<{ is_valid: boolean }>;
+
+export type AdapterInput = Readonly<{
+  adapter_id: string;
+  adapter_type: AdapterType;
+  adapter_name: string;
+  /** The schema form's values; `adapter_name` stays in them, as the test reads it there. */
+  adapter_metadata: Readonly<Record<string, unknown>>;
 }>;
 
 export type ListAdaptersParams = Readonly<{
@@ -70,13 +107,104 @@ export async function listAdaptersPage(
   return data;
 }
 
-/** Query keys: `[org, "adapters", "list" | "page", params]`. */
+/** `GET supported_adapters/?adapter_type=`: the providers of one type. */
+export async function listAdapterProviders(
+  adapterType: AdapterType,
+  { signal, org }: RequestOptions = {},
+): Promise<AdapterProvider[]> {
+  const { data } = await http.get<AdapterProvider[]>(
+    orgPath("/supported_adapters/", org),
+    { params: { adapter_type: adapterType }, signal },
+  );
+  return data;
+}
+
+/** `GET adapter_schema/?id=`. */
+export async function getAdapterSchema(
+  adapterId: string,
+  { signal, org }: RequestOptions = {},
+): Promise<AdapterSchema> {
+  const { data } = await http.get<AdapterSchema>(
+    orgPath("/adapter_schema/", org),
+    { params: { id: adapterId }, signal },
+  );
+  return data;
+}
+
+/** `GET adapter/<id>/`. */
+export async function getAdapter(
+  id: string,
+  { signal, org }: RequestOptions = {},
+): Promise<AdapterDetail> {
+  const { data } = await http.get<AdapterDetail>(
+    orgPath(`/adapter/${encodeURIComponent(id)}/`, org),
+    { signal },
+  );
+  return data;
+}
+
+/** `POST test_adapters/`: tests settings that are not saved yet. */
+export async function testAdapter(
+  input: Omit<AdapterInput, "adapter_name">,
+  { signal, org }: RequestOptions = {},
+): Promise<TestResult> {
+  const { data } = await http.post<TestResult>(
+    orgPath("/test_adapters/", org),
+    input,
+    { signal },
+  );
+  return data;
+}
+
+/** `POST adapter/`. */
+export async function createAdapter(
+  input: AdapterInput,
+  { signal, org }: RequestOptions = {},
+): Promise<AdapterDetail> {
+  const { data } = await http.post<AdapterDetail>(
+    orgPath("/adapter/", org),
+    input,
+    { signal },
+  );
+  return data;
+}
+
+/** `PATCH adapter/<id>/`; the metadata sent replaces the stored one. */
+export async function updateAdapter(
+  id: string,
+  input: AdapterInput,
+  { signal, org }: RequestOptions = {},
+): Promise<AdapterDetail> {
+  const { data } = await http.patch<AdapterDetail>(
+    orgPath(`/adapter/${encodeURIComponent(id)}/`, org),
+    input,
+    { signal },
+  );
+  return data;
+}
+
+/** `DELETE adapter/<id>/`; a profile in use rejects with a 409 that says where. */
+export async function deleteAdapter(
+  id: string,
+  { signal, org }: RequestOptions = {},
+): Promise<void> {
+  await http.delete(orgPath(`/adapter/${encodeURIComponent(id)}/`, org), {
+    signal,
+  });
+}
+
+/** Query keys: `[org, "adapters", "list" | "page" | "detail" | "providers" | "schema", …]`. */
 export const adapterKeys = {
   all: () => [currentOrganizationId(), "adapters"] as const,
   list: (params: ListAdaptersParams) =>
     [...adapterKeys.all(), "list", params] as const,
   page: (params: ListAdaptersPageParams) =>
     [...adapterKeys.all(), "page", params] as const,
+  detail: (id: string) => [...adapterKeys.all(), "detail", id] as const,
+  providers: (adapterType: AdapterType) =>
+    [...adapterKeys.all(), "providers", adapterType] as const,
+  schema: (adapterId: string) =>
+    [...adapterKeys.all(), "schema", adapterId] as const,
 };
 
 // Each query fetches for the org in its key, so rows never land under another org's key.
@@ -97,4 +225,24 @@ export const adapterQueries = {
       placeholderData: previousPageOfList(queryKey),
     });
   },
+  detail: (id: string) =>
+    queryOptions({
+      queryKey: adapterKeys.detail(id),
+      queryFn: ({ queryKey: [org], signal }) => getAdapter(id, { signal, org }),
+    }),
+  // The catalogue and the schemas change only with a deploy.
+  providers: (adapterType: AdapterType) =>
+    queryOptions({
+      queryKey: adapterKeys.providers(adapterType),
+      queryFn: ({ queryKey: [org], signal }) =>
+        listAdapterProviders(adapterType, { signal, org }),
+      staleTime: Number.POSITIVE_INFINITY,
+    }),
+  schema: (adapterId: string) =>
+    queryOptions({
+      queryKey: adapterKeys.schema(adapterId),
+      queryFn: ({ queryKey: [org], signal }) =>
+        getAdapterSchema(adapterId, { signal, org }),
+      staleTime: Number.POSITIVE_INFINITY,
+    }),
 };

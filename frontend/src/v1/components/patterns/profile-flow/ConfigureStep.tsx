@@ -1,0 +1,382 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Button, Link } from "@v1/components/ui/button";
+import {
+  DialogBody,
+  DialogCancel,
+  DialogFooter,
+} from "@v1/components/ui/dialog";
+import {
+  InlineAlert,
+  Skeleton,
+  SkeletonText,
+} from "@v1/components/ui/feedback";
+import { toast } from "@v1/lib/notify";
+import { ApiError, mapFieldErrors } from "@v1/services/errors";
+import { type JSX, useMemo, useState } from "react";
+import type { ProfileApi, TestOutcome } from "./api";
+import {
+  type JsonSchema,
+  resolveSchema,
+  schemaKeys,
+  submittable,
+  validate,
+  withDefaults,
+} from "./schema-form/resolve";
+import { SchemaForm } from "./schema-form/SchemaForm";
+import type { Profile, Provider } from "./types";
+import { type OAuthState, useOAuthSignIn } from "./useOAuthSignIn";
+
+const PROVIDER_LABELS: Readonly<Record<string, string>> = {
+  "google-oauth2": "Google",
+  "azuread-tenant-oauth2": "Microsoft",
+};
+
+/** OAuth applies unless the form chose another way to authenticate (SharePoint's client credentials). */
+function usesOAuth(
+  backend: string | null,
+  values: Readonly<Record<string, unknown>>,
+): backend is string {
+  return (
+    backend !== null &&
+    (values.auth_type === undefined || values.auth_type === "oauth")
+  );
+}
+
+function OAuthPanel({
+  backend,
+  state,
+  onStart,
+  editing,
+}: Readonly<{
+  backend: string;
+  state: OAuthState;
+  onStart: () => void;
+  editing: boolean;
+}>): JSX.Element {
+  const provider = PROVIDER_LABELS[backend] ?? "the provider";
+  if (state.status === "blocked") {
+    return (
+      <InlineAlert kind="warning" title="The sign-in window was blocked">
+        Allow pop-ups for this site in your browser, then{" "}
+        <Link asChild>
+          <button type="button" onClick={onStart}>
+            try again
+          </button>
+        </Link>
+        .
+      </InlineAlert>
+    );
+  }
+  if (state.status === "signed-in") {
+    return (
+      <InlineAlert kind="success" title={`Signed in with ${provider}`}>
+        Test the connection, then save.
+      </InlineAlert>
+    );
+  }
+  return (
+    <div className="ui:grid ui:gap-2">
+      {state.status === "failed" && (
+        <InlineAlert
+          title="Sign-in failed"
+          onRetry={onStart}
+          retryLabel="Try again"
+        >
+          {state.message}
+        </InlineAlert>
+      )}
+      <div className="ui:flex ui:items-center ui:justify-between ui:gap-4 ui:rounded-lg ui:border ui:border-border ui:px-4 ui:py-3">
+        <p className="ui:text-body-small ui:text-muted-foreground">
+          {editing
+            ? `Signed in already. Sign in with ${provider} again to change the account.`
+            : `This connector signs in with ${provider}. A window opens for it.`}
+        </p>
+        <Button
+          variant={editing ? "outline" : "primary"}
+          onClick={onStart}
+          loading={state.status === "pending"}
+        >
+          Sign in with {provider}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function TestResultLine({
+  result,
+}: Readonly<{ result: TestOutcome }>): JSX.Element {
+  return result.ok ? (
+    <span
+      data-testid="test-result"
+      className="ui:inline-flex ui:items-center ui:gap-1.5 ui:text-body-small"
+    >
+      <span aria-hidden className="ui:size-2 ui:rounded-full ui:bg-success" />
+      Connected
+    </span>
+  ) : (
+    <span
+      data-testid="test-result"
+      className="ui:text-body-small ui:text-destructive"
+    >
+      Connection failed
+    </span>
+  );
+}
+
+export type ConfigureStepProps = Readonly<{
+  api: ProfileApi;
+  provider: Provider;
+  /** The saved profile being edited; absent when creating. */
+  editing?: Readonly<{ id: string; values: Readonly<Record<string, unknown>> }>;
+  onBack?: () => void;
+  onSaved: (profile: Profile) => void;
+  onBusyChange: (busy: boolean) => void;
+}>;
+
+/** Step two and three: configure from the provider's schema, test, save (L07, L16). */
+export function ConfigureStep({
+  api,
+  provider,
+  editing,
+  onBack,
+  onSaved,
+  onBusyChange,
+}: ConfigureStepProps): JSX.Element {
+  const form = useQuery(api.form(provider.id));
+  const schema = form.data?.schema ?? null;
+  return form.isPending ? (
+    <DialogBody aria-busy>
+      <Skeleton label="Loading the form">
+        <SkeletonText lines={6} />
+      </Skeleton>
+    </DialogBody>
+  ) : form.isError ? (
+    <>
+      <DialogBody>
+        <InlineAlert
+          title={`Could not load the ${provider.name} form`}
+          onRetry={() => void form.refetch()}
+        >
+          {form.error instanceof ApiError ? form.error.message : null}
+        </InlineAlert>
+      </DialogBody>
+      <DialogFooter>
+        {onBack && (
+          <Button variant="outline" size="lg" onClick={onBack}>
+            Back
+          </Button>
+        )}
+        <DialogCancel />
+      </DialogFooter>
+    </>
+  ) : schema === null ? (
+    <>
+      <DialogBody>
+        <InlineAlert
+          kind="info"
+          title={`${provider.name} has nothing to configure here`}
+        >
+          This connector is set up by Unstract.
+        </InlineAlert>
+      </DialogBody>
+      <DialogFooter>
+        {onBack && (
+          <Button variant="outline" size="lg" onClick={onBack}>
+            Back
+          </Button>
+        )}
+        <DialogCancel />
+      </DialogFooter>
+    </>
+  ) : (
+    <ConfigureForm
+      api={api}
+      provider={provider}
+      schema={schema}
+      oauthBackend={form.data?.oauthBackend ?? null}
+      editing={editing}
+      onBack={onBack}
+      onSaved={onSaved}
+      onBusyChange={onBusyChange}
+    />
+  );
+}
+
+function ConfigureForm({
+  api,
+  provider,
+  schema,
+  oauthBackend,
+  editing,
+  onBack,
+  onSaved,
+  onBusyChange,
+}: ConfigureStepProps &
+  Readonly<{ schema: JsonSchema; oauthBackend: string | null }>): JSX.Element {
+  const queryClient = useQueryClient();
+  const [values, setValues] = useState<Record<string, unknown>>(() =>
+    withDefaults(schema, editing?.values ?? {}),
+  );
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [result, setResult] = useState<TestOutcome | null>(null);
+  const oauth = useOAuthSignIn(provider.id, oauthBackend);
+  const resolved = useMemo(
+    () => resolveSchema(schema, values),
+    [schema, values],
+  );
+  const needsOAuth = usesOAuth(oauthBackend, values);
+  const oauthKey =
+    needsOAuth && oauth.state.status === "signed-in"
+      ? oauth.state.cacheKey
+      : undefined;
+  // A new connector cannot be tested or saved before it has signed in.
+  const blockedOnOAuth = needsOAuth && !editing && !oauthKey;
+
+  const payload = () => {
+    const shown = submittable(resolved, values);
+    if (!editing) {
+      return shown;
+    }
+    // Keep stored settings the schema does not declare, such as OAuth tokens.
+    const declared = schemaKeys(schema);
+    const kept = Object.fromEntries(
+      Object.entries(editing.values).filter(([key]) => !declared.has(key)),
+    );
+    return { ...kept, ...shown };
+  };
+
+  const check = (): boolean => {
+    const found = validate(resolved, values);
+    setErrors(found);
+    return Object.keys(found).length === 0;
+  };
+
+  const test = useMutation({
+    mutationFn: () =>
+      api.test({ providerId: provider.id, values: payload(), oauthKey }),
+    onMutate: () => onBusyChange(true),
+    onSettled: () => onBusyChange(false),
+    onSuccess: setResult,
+    meta: { notify: false },
+  });
+
+  const save = useMutation({
+    mutationFn: () => {
+      const input = { providerId: provider.id, values: payload(), oauthKey };
+      return editing ? api.update(editing.id, input) : api.create(input);
+    },
+    onMutate: () => onBusyChange(true),
+    onSettled: () => onBusyChange(false),
+    onSuccess: async (profile) => {
+      await queryClient.invalidateQueries({ queryKey: api.allKey() });
+      toast.success(`Saved “${profile.name}”`);
+      onSaved(profile);
+    },
+    onError: (error) => {
+      const { fields } = mapFieldErrors(
+        error,
+        resolved.fields.map((f) => f.name),
+      );
+      setErrors(fields as Record<string, string>);
+    },
+    meta: { notify: false },
+  });
+
+  const formError = save.isError
+    ? mapFieldErrors(
+        save.error,
+        resolved.fields.map((f) => f.name),
+      ).form
+    : null;
+  const busy = test.isPending || save.isPending;
+
+  const onChange = (next: Record<string, unknown>) => {
+    setValues(next);
+    // A result is about the settings it tested.
+    setResult(null);
+    test.reset();
+  };
+
+  return (
+    <form
+      className="ui:contents"
+      noValidate
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (check()) {
+          save.mutate();
+        }
+      }}
+    >
+      <DialogBody>
+        {formError && (
+          <InlineAlert title="Could not save">{formError}</InlineAlert>
+        )}
+        {needsOAuth && (
+          <OAuthPanel
+            backend={oauthBackend}
+            state={oauth.state}
+            onStart={oauth.start}
+            editing={Boolean(editing)}
+          />
+        )}
+        <SchemaForm
+          schema={schema}
+          values={values}
+          onChange={onChange}
+          errors={errors}
+          disabled={busy}
+        />
+        {result && !result.ok && (
+          <InlineAlert title="Connection failed">
+            {result.cause}
+            {result.requestId && (
+              <span className="ui:block ui:text-caption ui:text-muted-foreground">
+                Request ID {result.requestId}
+              </span>
+            )}
+          </InlineAlert>
+        )}
+      </DialogBody>
+      <DialogFooter>
+        <output className="ui:mr-auto ui:flex ui:items-center">
+          {result && <TestResultLine result={result} />}
+        </output>
+        <Button
+          type="button"
+          variant="outline"
+          size="lg"
+          loading={test.isPending}
+          disabled={save.isPending || blockedOnOAuth}
+          onClick={() => {
+            if (check()) {
+              test.mutate();
+            }
+          }}
+        >
+          Test connection
+        </Button>
+        {onBack && (
+          <Button
+            type="button"
+            variant="outline"
+            size="lg"
+            onClick={onBack}
+            disabled={busy}
+          >
+            Back
+          </Button>
+        )}
+        <Button
+          type="submit"
+          size="lg"
+          loading={save.isPending}
+          disabled={test.isPending || blockedOnOAuth}
+        >
+          {editing ? "Save changes" : `Save ${api.texts.noun}`}
+        </Button>
+      </DialogFooter>
+    </form>
+  );
+}
