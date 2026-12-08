@@ -128,6 +128,25 @@ def _multi_var_lookup_block_response(custom_tool, prompt_ids=None):
     )
 
 
+def _foreign_profile_response(profile_manager_id, custom_tool):
+    """404 when a client-supplied profile id is not in this project.
+
+    A profile from another project otherwise resolves org-wide and lends its
+    adapters to this run; answer as if it did not exist.
+    """
+    if (
+        profile_manager_id
+        and not ProfileManager.objects.filter(
+            pk=profile_manager_id, prompt_studio_tool=custom_tool
+        ).exists()
+    ):
+        return Response(
+            {"error": f"Profile {profile_manager_id} not found."},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+    return None
+
+
 class PromptStudioCoreView(
     OwnerManagementMixin, ResourceShareManagementMixin, viewsets.ModelViewSet
 ):
@@ -408,7 +427,9 @@ class PromptStudioCoreView(
         serializer = PromptStudioIndexSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         document_id: str = serializer.validated_data.get(ToolStudioPromptKeys.DOCUMENT_ID)
-        document: DocumentManager = DocumentManager.objects.get(pk=document_id)
+        document: DocumentManager = get_object_or_404(
+            DocumentManager, pk=document_id, tool=tool
+        )
         file_name: str = document.document_name
         run_id = CommonUtils.generate_uuid()
 
@@ -493,13 +514,15 @@ class PromptStudioCoreView(
         profile_manager_id: str = request.data.get(
             ToolStudioPromptKeys.PROFILE_MANAGER_ID
         )
+        if err := _foreign_profile_response(profile_manager_id, custom_tool):
+            return err
         if not run_id:
             run_id = CommonUtils.generate_uuid()
 
         org_id = UserSessionUtils.get_organization_id(request)
         user_id = custom_tool.created_by.user_id
         try:
-            prompt = ToolStudioPrompt.objects.get(pk=prompt_id)
+            prompt = ToolStudioPrompt.objects.get(pk=prompt_id, tool_id=custom_tool)
         except ToolStudioPrompt.DoesNotExist:
             return Response(
                 {"error": f"Prompt {prompt_id} not found."},
@@ -513,7 +536,9 @@ class PromptStudioCoreView(
             user_id=user_id,
             tool_id=str(custom_tool.tool_id),
         )
-        document: DocumentManager = DocumentManager.objects.get(pk=document_id)
+        document: DocumentManager = get_object_or_404(
+            DocumentManager, pk=document_id, tool=custom_tool
+        )
         doc_path = str(Path(doc_path) / document.document_name)
 
         # Agentic table prompts have their own executor — build payload via
@@ -648,6 +673,8 @@ class PromptStudioCoreView(
         profile_manager_id: str = request.data.get(
             ToolStudioPromptKeys.PROFILE_MANAGER_ID
         )
+        if err := _foreign_profile_response(profile_manager_id, custom_tool):
+            return err
         if not run_id:
             run_id = CommonUtils.generate_uuid()
 
@@ -655,11 +682,13 @@ class PromptStudioCoreView(
         user_id = custom_tool.created_by.user_id
 
         prompts = list(
-            ToolStudioPrompt.objects.filter(prompt_id__in=prompt_ids).order_by(
-                "sequence_number"
-            )
+            ToolStudioPrompt.objects.filter(
+                prompt_id__in=prompt_ids, tool_id=custom_tool
+            ).order_by("sequence_number")
         )
-        if not prompts:
+        # A prompt_id from another project is filtered out by the tool pin, so a
+        # short count means at least one id is foreign or missing: 404, as if absent.
+        if len(prompts) != len(set(prompt_ids)):
             return Response(
                 {"error": "No matching prompts found for the provided prompt_ids."},
                 status=status.HTTP_404_NOT_FOUND,
@@ -677,7 +706,9 @@ class PromptStudioCoreView(
                 status=status.HTTP_400_BAD_REQUEST,
             )
         try:
-            document: DocumentManager = DocumentManager.objects.get(pk=document_id)
+            document: DocumentManager = DocumentManager.objects.get(
+                pk=document_id, tool=custom_tool
+            )
         except DocumentManager.DoesNotExist:
             return Response(
                 {"error": f"Document {document_id} not found."},
@@ -768,7 +799,9 @@ class PromptStudioCoreView(
             user_id=user_id,
             tool_id=str(custom_tool.tool_id),
         )
-        document: DocumentManager = DocumentManager.objects.get(pk=document_id)
+        document: DocumentManager = get_object_or_404(
+            DocumentManager, pk=document_id, tool=custom_tool
+        )
         doc_path = str(Path(doc_path) / document.document_name)
 
         # Fetch prompts eligible for single-pass extraction.
@@ -958,7 +991,9 @@ class PromptStudioCoreView(
         serializer = FileInfoIdeSerializer(data=request.GET)
         serializer.is_valid(raise_exception=True)
         document_id: str = serializer.validated_data.get("document_id")
-        document: DocumentManager = DocumentManager.objects.get(pk=document_id)
+        document: DocumentManager = get_object_or_404(
+            DocumentManager, pk=document_id, tool=custom_tool
+        )
         file_name: str = document.document_name
         view_type: str = serializer.validated_data.get("view_type")
         file_converter_plugin = get_plugin("file_converter")
