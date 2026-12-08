@@ -364,15 +364,18 @@ def compile_schema(spec: dict, caps: SchemaCaps | None = None) -> CompiledSchema
     _reject_unusable_formats(key_specs, array_specs)
     _reject_unknown_key_columns(array_specs)
     constraints = _validated_constraints(spec, caps)
-    _reject_aggregates_over_value_lists(constraints, array_specs)
+    reject_aggregates_over_value_lists(constraints, array_specs)
 
     return CompiledSchema(
         key_specs=key_specs, array_specs=array_specs, constraints=list(constraints)
     )
 
 
-def _reject_aggregates_over_value_lists(constraints, array_specs) -> None:
-    """Refuse an aggregate whose column is a value list.
+def reject_aggregates_over_value_lists(constraints, array_specs) -> None:
+    """Refuse an aggregate whose column is a value list (SchemaError).
+
+    Public because a caller that compiles with the uncapped kv_schema functions
+    (which do not see constraints) must run it itself.
 
     `sum`/`count`/... read one string per row; over a list they would fail at
     run time, and the evaluator treats a failing constraint as "no violation",
