@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest import mock
 
@@ -1487,16 +1488,53 @@ class Pick(unittest.TestCase):
     def gh(self, *a, token=None, retry=True):
         self.calls.append(a)
         if a[:2] == ("api", "repos/o/r/pulls/5"):
-            return self.labels
+            return self.author if a[-1].startswith(".user") else self.labels
         return "https://github.com/o/r/pull/8"
 
+    author = "chandrasekharan-zipstack User"
+
     def pick(self):
+        self.soft = mock.Mock(return_value=None)
         with (
             mock.patch.object(bp, "gh", self.gh),
             mock.patch.object(bp.bm, "squash", return_value=True),
-            mock.patch.object(bp, "soft", return_value=None),
+            mock.patch.object(bp, "soft", self.soft),
         ):
             return bp.pick("o/r", self.fix, "release/1.0", "UN-1 [FIX] y", "#5")
+
+    def conflict(self):
+        self.g("checkout", "-q", "-B", "rel", "origin/release/1.0")
+        self.write(self.d + "/w/a.txt", "z\n")
+        self.g("commit", "-q", "-am", "z")
+        self.g("push", "-q", "origin", "HEAD:release/1.0")
+        self.g("fetch", "-q", "origin")
+        self.assertEqual(self.pick(), ("pr", "https://github.com/o/r/pull/8"))
+        create = next(a for a in self.calls if a[:2] == ("pr", "create"))
+        return create[create.index("--body") + 1]
+
+    def test_conflict_pr_assigns_and_mentions_the_fix_author(self):
+        body = self.conflict()
+        self.assertTrue(body.startswith("@chandrasekharan-zipstack: "), body)
+        self.soft.assert_called_once_with(
+            "assign",
+            "gh",
+            "api",
+            "-X",
+            "POST",
+            "repos/o/r/issues/8/assignees",
+            "-f",
+            "assignees[]=chandrasekharan-zipstack",
+        )
+
+    def test_conflict_pr_by_a_bot_assigns_no_one(self):
+        self.author = "dependabot[bot] Bot"
+        self.assertNotIn("@", self.conflict().split("\n", 1)[0])
+        self.soft.assert_not_called()
+
+    def test_clean_pick_assigns_no_one(self):
+        self.assertEqual(self.pick()[0], "merged")
+        self.assertNotIn("assign", [c.args[0] for c in self.soft.call_args_list])
+        self.assertFalse(any(a[-1].startswith(".user") for a in self.calls))
 
     def squashed_message(self):
         with (
@@ -2115,6 +2153,102 @@ class MainRescan(unittest.TestCase):
         self.assertTrue(row and "stabilized" in row[0], out.getvalue())
 
 
+class ConflictAlert(unittest.TestCase):
+    URL = "https://github.com/Zipstack/unstract/pull/"
+    AUTHORS = {
+        "repos/o/r/pulls/2561": "chandrasekharan-zipstack User",
+        "repos/o/r/pulls/2562": "ritwik-g User",
+        "repos/o/r/pulls/2563": "dependabot[bot] Bot",
+    }
+
+    def gh(self, *a, token=None, retry=True):
+        return self.AUTHORS[a[1]]
+
+    def rows(self):
+        conflict = lambda pr, n: (
+            "a" * 40,
+            pr,
+            "0.190",
+            "release/0.190",
+            f"pr {self.URL}{n}",
+            "-",
+        )
+        return [
+            conflict("#2561", 2606),
+            ("b" * 40, "#2564", "0.190", "release/0.190", "merged bbbbbbb (#2607)", "-"),
+            conflict("#2562", 2608),
+            conflict("#2563", 2609),
+        ]
+
+    def test_one_line_per_conflict_with_each_mention(self):
+        with mock.patch.object(bp, "gh", self.gh):
+            text = bp.conflict_alert(
+                "o/r",
+                self.rows(),
+                {"chandrasekharan-zipstack": "U01", "dependabot[bot]": "U02"},
+            )
+        self.assertEqual(
+            text.split("\n"),
+            [
+                f"⚠️ Backport of #2561 to release/0.190 conflicted: {self.URL}2606. <@U01>: "
+                "resolve and merge, or close to decline, within 24h.",
+                f"⚠️ Backport of #2562 to release/0.190 conflicted: {self.URL}2608. @ritwik-g: "
+                "resolve and merge, or close to decline, within 24h.",  # unmapped
+                f"⚠️ Backport of #2563 to release/0.190 conflicted: {self.URL}2609. @dependabot[bot]: "
+                "resolve and merge, or close to decline, within 24h.",  # a bot, even if mapped
+            ],
+        )
+
+    def test_no_conflict_no_alert(self):
+        with mock.patch.object(bp, "gh", mock.Mock(side_effect=AssertionError)):
+            self.assertEqual(bp.conflict_alert("o/r", self.rows()[1:2], {}), "")
+
+    def test_slack_ids_that_are_not_a_json_object_are_ignored(self):
+        for raw, want in (
+            ('{"a": "U1"}', {"a": "U1"}),
+            ("", {}),
+            ("not json", {}),
+            ('["a"]', {}),
+        ):
+            with (
+                mock.patch.dict(os.environ, {"RELEASE_SLACK_IDS": raw}),
+                mock.patch("sys.stdout", new_callable=io.StringIO),
+            ):
+                self.assertEqual(bp.slack_ids(), want, raw)
+
+    def test_main_writes_one_alert_output(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        state, out = (os.path.join(tmp.name, n) for n in ("state.json", "out"))
+        with open(state, "w") as f:
+            json.dump({"branches": [], "backport_targets": TARGETS}, f)
+        argv = ["backport.py", "--state", state, "--commits", "#2561"]
+        env = {k: v for k, v in os.environ.items() if k != "GITHUB_STEP_SUMMARY"}
+        env |= {
+            "GITHUB_REPOSITORY": "o/r",
+            "GITHUB_OUTPUT": out,
+            "RELEASE_SLACK_IDS": '{"ritwik-g": "U03"}',
+        }
+        with (
+            mock.patch("sys.argv", argv),
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(bp, "gh", self.gh),
+            mock.patch.object(bp, "dispatch", lambda *a: self.rows()),
+            mock.patch.object(bp, "owed_now", lambda slug, targets: {}),
+            mock.patch.object(bp, "backport_heads", lambda: set()),
+            mock.patch.object(bp, "conflict_prs", lambda slug: []),
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            self.assertEqual(bp.main(), 0)
+        with open(out) as f:
+            text = f.read()
+        self.assertEqual(text.count("conflicts<<"), 1)
+        lines = text.split("\n")
+        self.assertEqual(lines[0], f"conflicts<<{bp.EOF}")
+        self.assertEqual(lines[4:], [bp.EOF, ""])
+        self.assertIn("<@U03>", lines[2])
+
+
 class MainLeftUndone(unittest.TestCase):
     a = "a" * 40
 
@@ -2599,6 +2733,17 @@ class WorkflowSteps(unittest.TestCase):
             "Alert Slack", text.split("state_check", 1)[0]
         )  # the alert sees its failure
 
+    def test_conflicts_alert_without_failing(self):
+        text = self.read("backport.yaml")
+        pick = text.split("- name: Pick", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("        id: pick\n", pick)
+        self.assertIn("RELEASE_SLACK_IDS: ${{ vars.RELEASE_SLACK_IDS }}", pick)
+        step = text.split("- name: Alert conflicts", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("if: always() && steps.pick.outputs.conflicts\n", step)
+        self.assertIn("continue-on-error: true", step)
+        self.assertIn('{ "text": ${{ toJSON(steps.pick.outputs.conflicts) }} }', step)
+        self.assertIn("SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}", step)
+
     @unittest.skipUnless(
         os.path.exists(
             os.path.join(
@@ -2612,11 +2757,25 @@ class WorkflowSteps(unittest.TestCase):
     )
     def test_first_error_line(self):
         text = self.read("backport.yaml")
+        state = text.split("- name: Branch state", 1)[1].split("\n\n", 1)[0]
+        self.assertIn('| tee "$RUNNER_TEMP/run.log"', state)
         pick = text.split("- name: Pick", 1)[1].split("\n\n", 1)[0]
         self.assertIn("set -o pipefail", pick)
-        self.assertIn('| tee "$RUNNER_TEMP/pick.log"', pick)
-        step = text.split("- name: First error", 1)[1].split("\n\n", 1)[0]
-        run = re.search(r"^        run: (.+)$", step, re.M)[1]
+        self.assertIn('| tee -a "$RUNNER_TEMP/run.log"', pick)
+        record = text.split("- name: Record the close", 1)[1].split("\n\n", 1)[0]
+        self.assertIn('| tee "$RUNNER_TEMP/run.log"', record)
+        steps = [s.split("\n\n", 1)[0] for s in text.split("- name: First error")[1:]]
+        self.assertEqual(len(steps), 2)  # the pick job's and the record job's
+        self.assertEqual(steps[0].split("run: |", 1)[1], steps[1].split("run: |", 1)[1])
+        run = textwrap.dedent(steps[0].split("run: |\n", 1)[1])
+        tb = (
+            "Traceback (most recent call last):\n"
+            '  File "relstate.py", line 9, in <module>\n'
+            "urllib.error.HTTPError: HTTP Error 500: Internal Server Error\n"
+            "\nDuring handling of the above exception, another exception occurred:\n\n"
+            "Traceback (most recent call last):\n"
+            "RuntimeError: registry read chart/unstract-platform: HTTP 500: <html>\n"
+        )
         with tempfile.TemporaryDirectory() as d:
             out = os.path.join(d, "out")
             env = {**os.environ, "RUNNER_TEMP": d, "GITHUB_OUTPUT": out}
@@ -2629,12 +2788,27 @@ class WorkflowSteps(unittest.TestCase):
                     + "y" * 287
                     + "\n",  # 301 characters cut, then <> dropped
                 ),
+                (
+                    tb,
+                    "line=RuntimeError: registry read chart/unstract-platform: HTTP 500: html\n",
+                ),
+                (tb + "::error::named\n", "line=named\n"),  # a named error wins
                 ("rescan: 3 PRs listed\n", "line=\n"),
+                (None, "line=\n"),  # the run failed before any log
             ):
-                with open(os.path.join(d, "pick.log"), "w") as f:
-                    f.write(log)
+                path = os.path.join(d, "run.log")
+                if log is None:
+                    os.remove(path)
+                else:
+                    with open(path, "w") as f:
+                        f.write(log)
                 open(out, "w").close()
-                subprocess.run(["bash", "-e", "-c", run], env=env, check=True)
+                subprocess.run(
+                    ["bash", "-e", "-c", run],
+                    env=env,
+                    check=True,
+                    stderr=subprocess.DEVNULL,
+                )
                 with open(out) as f:
                     self.assertEqual(f.read(), want)
 

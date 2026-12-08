@@ -37,6 +37,7 @@ BOT_ENV = {"GIT_COMMITTER_NAME": "releases-bot", "GIT_COMMITTER_EMAIL": rm.BOT_E
 # conflict PR open longer than CONFLICT_GRACE.
 OWED_GRACE = datetime.timedelta(hours=2)
 CONFLICT_GRACE = datetime.timedelta(hours=24)
+EOF = "EOF_7c1e9b"  # a GITHUB_OUTPUT heredoc delimiter no alert line can equal
 
 
 def run(*args, check=True, input=None, env=None, retry=True):
@@ -201,12 +202,13 @@ def _oldest_line(labels, slug, token=None):
     return _OLDEST[slug]
 
 
-def pr_body(sha, src, branch, head, files=()):
+def pr_body(sha, src, branch, head, files=(), author=None):
     origin = f"Backport of {src} (`{sha}`) to `{branch}`"
     if not files:
         return f"{origin}. Clean pick; the bot squash-merges it in the same Backport run."
     return (
-        f"{origin} conflicted. The conflicted tree is committed **with markers** in:\n\n"
+        (f"@{author}: this pick of your fix needs you.\n\n" if author else "")
+        + f"{origin} conflicted. The conflicted tree is committed **with markers** in:\n\n"
         + "".join(f"- `{p}`\n" for p in files)
         + f"\nResolve on this branch (`{head}`): amend the pick commit or push a fix-up commit; the "
         f"first commit's `(cherry picked from commit {sha})` line carries into the squash. Conflict markers "
@@ -958,6 +960,57 @@ def fix_labels(slug, src):
     return [x for x in names if rm.LINE_LABEL_RE.fullmatch(x)]
 
 
+def fix_author(slug, src):
+    """(login, is_bot) of the fix PR's author, else None."""
+    if not re.fullmatch(r"#\d+", src):
+        return None
+    try:
+        out = gh(
+            "api",
+            f"repos/{slug}/pulls/{src[1:]}",
+            "--jq",
+            '.user.login + " " + .user.type',
+        )
+    except RuntimeError as e:
+        print(f"::warning::author of {src}: {str(e).splitlines()[0]}")
+        return None
+    login, _, kind = out.partition(" ")
+    return (login, kind == "Bot") if login else None
+
+
+def conflict_alert(slug, rows, slack_ids):
+    """One Slack line per conflict PR this run opened; a person is mentioned by Slack ID when mapped."""
+    out = []
+    for _, src, _, branch, res, _ in rows:
+        if not res.startswith("pr "):
+            continue
+        who = fix_author(slug, src)
+        if not who:
+            mention = "The fix's author"
+        elif not who[1] and slack_ids.get(who[0]):
+            mention = f"<@{slack_ids[who[0]]}>"
+        else:
+            mention = f"@{who[0]}"
+        hours = int(CONFLICT_GRACE / datetime.timedelta(hours=1))
+        out.append(
+            f"⚠️ Backport of {src} to {branch} conflicted: {res[3:]}. {mention}: resolve and merge, "
+            f"or close to decline, within {hours}h."
+        )
+    return "\n".join(out)
+
+
+def slack_ids():
+    """RELEASE_SLACK_IDS: a JSON object of GitHub login to Slack user ID, kept out of the repo."""
+    try:
+        ids = json.loads(os.environ.get("RELEASE_SLACK_IDS") or "{}")
+    except ValueError as e:
+        print(
+            f"::warning::RELEASE_SLACK_IDS is not JSON ({e}); conflict alerts name GitHub logins"
+        )
+        return {}
+    return ids if isinstance(ids, dict) else {}
+
+
 def _closed_pr(slug, branch, head):
     prs = json.loads(
         gh(
@@ -1219,17 +1272,31 @@ def pick(slug, sha, branch, title, src):
     run("git", "commit", "-q", "--no-verify", "-F", "-", input=msg)
     if failed := push_head(slug, sha, branch, head, src):
         return failed
+    who = fix_author(slug, src)
+    person = who[0] if who and not who[1] else None
     url = _open_pr(
         slug,
         branch,
         head,
-        pr_body(sha, src, branch, head, files),
+        pr_body(sha, src, branch, head, files, person),
         "--label",
         "backport-conflict",
         *labels,
         "--title",
         title,
     )
+    if person:
+        n = url.rsplit("/", 1)[1]
+        soft(
+            "assign",
+            "gh",
+            "api",
+            "-X",
+            "POST",
+            f"repos/{slug}/issues/{n}/assignees",
+            "-f",
+            f"assignees[]={person}",
+        )
     return "pr", url
 
 
@@ -1340,6 +1407,11 @@ def main():
             *undone,
         ]
     print("\n".join(out))
+    if (alert := conflict_alert(slug, rows, slack_ids())) and os.environ.get(
+        "GITHUB_OUTPUT"
+    ):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+            f.write(f"conflicts<<{EOF}\n{alert}\n{EOF}\n")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
             f.write("\n".join(out) + "\n")
