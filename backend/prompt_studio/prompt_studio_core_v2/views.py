@@ -11,7 +11,7 @@ from account_v2.custom_exceptions import DuplicateData
 from celery import signature
 from django.db import IntegrityError, transaction
 from django.db.models import Count, OuterRef, QuerySet, Subquery
-from django.http import HttpRequest, HttpResponse
+from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from file_management.constants import FileInformationKey as FileKey
@@ -143,6 +143,17 @@ def _foreign_profile_response(profile_manager_id, custom_tool):
             status=status.HTTP_404_NOT_FOUND,
         )
     return None
+
+
+def _scoped_document(document_id, custom_tool):
+    """404 for a document id outside this tool. Goes through
+    DocumentManager.objects, not get_object_or_404's _default_manager, so the
+    org-scoped manager still applies.
+    """
+    try:
+        return DocumentManager.objects.get(pk=document_id, tool=custom_tool)
+    except DocumentManager.DoesNotExist:
+        raise Http404
 
 
 class PromptStudioCoreView(
@@ -425,9 +436,7 @@ class PromptStudioCoreView(
         serializer = PromptStudioIndexSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         document_id: str = serializer.validated_data.get(ToolStudioPromptKeys.DOCUMENT_ID)
-        document: DocumentManager = get_object_or_404(
-            DocumentManager, pk=document_id, tool=tool
-        )
+        document: DocumentManager = _scoped_document(document_id, tool)
         file_name: str = document.document_name
         run_id = CommonUtils.generate_uuid()
 
@@ -534,9 +543,7 @@ class PromptStudioCoreView(
             user_id=user_id,
             tool_id=str(custom_tool.tool_id),
         )
-        document: DocumentManager = get_object_or_404(
-            DocumentManager, pk=document_id, tool=custom_tool
-        )
+        document: DocumentManager = _scoped_document(document_id, custom_tool)
         doc_path = str(Path(doc_path) / document.document_name)
 
         # Agentic table prompts have their own executor — build payload via
@@ -796,9 +803,7 @@ class PromptStudioCoreView(
             user_id=user_id,
             tool_id=str(custom_tool.tool_id),
         )
-        document: DocumentManager = get_object_or_404(
-            DocumentManager, pk=document_id, tool=custom_tool
-        )
+        document: DocumentManager = _scoped_document(document_id, custom_tool)
         doc_path = str(Path(doc_path) / document.document_name)
 
         # Fetch prompts eligible for single-pass extraction.
@@ -988,9 +993,7 @@ class PromptStudioCoreView(
         serializer = FileInfoIdeSerializer(data=request.GET)
         serializer.is_valid(raise_exception=True)
         document_id: str = serializer.validated_data.get("document_id")
-        document: DocumentManager = get_object_or_404(
-            DocumentManager, pk=document_id, tool=custom_tool
-        )
+        document: DocumentManager = _scoped_document(document_id, custom_tool)
         file_name: str = document.document_name
         view_type: str = serializer.validated_data.get("view_type")
         file_converter_plugin = get_plugin("file_converter")
@@ -1154,14 +1157,8 @@ class PromptStudioCoreView(
         )
         org_id = UserSessionUtils.get_organization_id(request)
         user_id = custom_tool.created_by.user_id
-        # Scope to the tool the caller already passed authz on — tighter than
-        # org scope. self.get_object() above is filtered by the backend, but
-        # this lookup is a raw .objects query and would not be.
-        # get_object_or_404 keeps a non-matching id a 404 rather than an
-        # unhandled DoesNotExist, which the DRF handler turns into a 500.
-        document: DocumentManager = get_object_or_404(
-            DocumentManager, pk=document_id, tool=custom_tool
-        )
+        # Scope to the tool the caller already passed authz on, not just org.
+        document: DocumentManager = _scoped_document(document_id, custom_tool)
 
         try:
             # Delete indexed flags in redis
