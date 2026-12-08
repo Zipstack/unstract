@@ -1,0 +1,286 @@
+"""Tests for autorc against real git, with gh faked. Run: python test_autorc.py"""
+
+import datetime as dt
+import json
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+os.environ["GITHUB_REPOSITORY"] = (
+    "Zipstack/unstract-cloud"  # pin relstate to the cloud config
+)
+import autorc
+import relmgr as rm
+
+CLOUD, OSS = "Zipstack/unstract-cloud", autorc.oss.OSS
+NOW = dt.datetime.now(dt.UTC)
+
+
+def git(repo, *a):
+    return rm.git(repo, "-c", "user.name=Dev", "-c", "user.email=dev@example.com", *a)
+
+
+def commit(repo, name):
+    with open(os.path.join(repo, name), "w") as f:
+        f.write(name)
+    git(repo, "add", name)
+    git(repo, "commit", "-qm", name)
+    return git(repo, "rev-parse", "HEAD")
+
+
+def target(state, rcs=(), ga=None, promoted=None):
+    tag = lambda t: t and {"tag": t}
+    return {"state": state, "rcs": list(rcs), "ga": tag(ga), "promoted": tag(promoted)}
+
+
+def state(onprem="stabilized"):
+    return {
+        "branches": [
+            {
+                "branch": "release/0.186",
+                "targets": {
+                    "cloud": target("past-eos", ["v0.186.1-rc.1"]),
+                    "on-prem": target(onprem, ["v0.186.0-rc.1"], "v0.186.0", "v0.186.0"),
+                },
+            }
+        ]
+    }
+
+
+class Repos:
+    """A cloud and an OSS repo, each with main and release/0.186 cut and tagged; origin/* refs point at the locals."""
+
+    def __init__(self, test):
+        self.dirs = {}
+        for slug, tag, pin in (
+            (CLOUD, "v0.186.0", 'unstract-platform-version = "ee-v0.186.0"\n'),
+            (OSS, "ee-v0.186.0", ""),
+        ):
+            d = tempfile.TemporaryDirectory()
+            test.addCleanup(d.cleanup)
+            repo = self.dirs[slug] = d.name
+            git(repo, "init", "-q", "-b", "main")
+            with open(os.path.join(repo, "pyproject.toml"), "w") as f:
+                f.write(pin)
+            git(repo, "add", "pyproject.toml")
+            git(repo, "commit", "-qm", "cut")
+            git(repo, "branch", "release/0.186")
+            for t in (tag, f"{tag}-rc.1"):
+                git(repo, "tag", t, "release/0.186")
+            self.sync(slug)
+        self.prs = {CLOUD: [], OSS: []}
+
+    def fix(self, slug, name, security=True, pick=True):
+        """A main fix merged by its own PR, and picked onto the line unless pick is false."""
+        repo = self.dirs[slug]
+        git(repo, "checkout", "-q", "main")
+        sha = commit(repo, name)
+        n = len(self.prs[slug]) + 10
+        if security:
+            self.prs[slug].append({"number": n, "mergeCommit": {"oid": sha}})
+        if pick:
+            git(repo, "checkout", "-q", "release/0.186")
+            git(repo, "cherry-pick", "-x", sha)
+        self.sync(slug)
+        return sha, f"{slug}#{n}"
+
+    def decline(self, slug, sha):
+        repo = self.dirs[slug]
+        git(repo, "checkout", "-q", "release/0.186")
+        git(
+            repo,
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            f"x\n\n(cherry picked from commit {sha})\n\nDeclined: not here",
+        )
+        self.sync(slug)
+
+    def sync(self, slug):
+        repo = self.dirs[slug]
+        for b in ("main", "release/0.186"):
+            git(repo, "update-ref", f"refs/remotes/origin/{b}", b)
+
+
+class Run(unittest.TestCase):
+    def setUp(self):
+        self.repos = Repos(self)
+        self.runs, self.dispatched = [], []
+        self.conflicts, self.owed = [], []
+        cwd = os.getcwd()
+        os.chdir(self.repos.dirs[CLOUD])  # autorc reads the cloud clone as "."
+        self.addCleanup(os.chdir, cwd)
+        for target_, fake in (
+            ("gh", self.gh),
+            ("open_conflicts", lambda lines, annotate: (list(self.conflicts), None)),
+            ("onprem_rc_blockers", lambda sources, branch: (list(self.owed), [])),
+        ):
+            p = mock.patch.object(autorc.bp, target_, fake)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch("builtins.print")
+        p.start()
+        self.addCleanup(p.stop)
+        self.gate = []  # convgate.gate results, popped per call; empty: 0 (converged)
+        p = mock.patch.object(autorc.convgate, "gate", self.fake_gate)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def fake_gate(self, repo, branch, target, state, promote_ref, oss_repo):
+        self.assertEqual(
+            (repo, branch, target, oss_repo),
+            (".", "release/0.186", "on-prem", self.repos.dirs[OSS]),
+        )
+        self.assertEqual(  # the probe tag names the line's tip
+            git(".", "rev-parse", f"refs/tags/{promote_ref}"),
+            git(".", "rev-parse", "origin/release/0.186"),
+        )
+        r = self.gate.pop(0) if self.gate else 0
+        if isinstance(r, Exception):
+            raise r
+        return r, ["gate detail"], []
+
+    def gh(self, *args, token=None, retry=True):
+        if args[:2] == ("pr", "list"):
+            return json.dumps(self.repos.prs[args[3]])
+        if args[0] == "api":
+            wf = args[1].split("/workflows/")[1].split("/")[0]
+            return json.dumps([r for w, r in self.runs if w == wf])
+        if args[:2] == ("workflow", "run"):
+            self.dispatched.append(args)
+            return ""
+        raise AssertionError(args)
+
+    def run_(self, st=None, now=NOW, dry_run=False):
+        return autorc.run(st or state(), CLOUD, self.repos.dirs[OSS], now, dry_run)
+
+    def test_burst_gives_one_dispatch(self):
+        _, a = self.repos.fix(CLOUD, "a")
+        _, b = self.repos.fix(CLOUD, "b")
+        summary, alerts = self.run_()
+        self.assertEqual(len(self.dispatched), 1)
+        d = self.dispatched[0]
+        for want in (
+            "take-rc-build.yaml",
+            "--ref",
+            "main",
+            "line=release/0.186",
+            "cloud=false",
+            "on-prem=true",
+            "environment=none",
+            f"reason=Auto RC for security fixes {a}, {b}",
+        ):
+            self.assertIn(want, d)
+        self.assertEqual((alerts, len(summary)), ([], 1))
+
+    def test_oss_only_security_fix_dispatches(self):
+        _, ref = self.repos.fix(OSS, "o")
+        self.run_()
+        self.assertEqual(len(self.dispatched), 1)
+        self.assertIn(f"reason=Auto RC for security fixes {ref}", self.dispatched[0])
+
+    def test_dry_run_dispatches_nothing(self):
+        self.repos.fix(CLOUD, "a")
+        summary, _ = self.run_(dry_run=True)
+        self.assertEqual(self.dispatched, [])
+        self.assertIn("would dispatch", summary[0])
+
+    def test_nothing_new_is_a_no_op(self):
+        self.repos.fix(CLOUD, "a")
+        git(
+            self.repos.dirs[CLOUD], "tag", "v0.186.1-rc.1", "release/0.186"
+        )  # the fix is in this build
+        st = state()
+        st["branches"][0]["targets"]["on-prem"]["rcs"].append("v0.186.1-rc.1")
+        self.runs.append(("backport.yaml", {"html_url": "u", "display_title": "picks x"}))
+        self.assertEqual(self.run_(st), (["No security fix awaits an on-prem RC."], []))
+        self.assertEqual(self.dispatched, [])
+
+    def test_non_security_fix_alone_does_not_dispatch(self):
+        self.repos.fix(CLOUD, "a", security=False)
+        self.repos.fix(OSS, "o", security=False)
+        self.assertEqual(self.run_()[0], ["No security fix awaits an on-prem RC."])
+        self.assertEqual(self.dispatched, [])
+
+    def test_unpicked_or_declined_fix_does_not_dispatch(self):
+        self.repos.fix(CLOUD, "a", pick=False)
+        sha, _ = self.repos.fix(OSS, "o", pick=False)
+        self.repos.decline(OSS, sha)
+        self.assertEqual(self.run_()[0], ["No security fix awaits an on-prem RC."])
+
+    def test_stabilizing_line_is_excluded(self):
+        self.repos.fix(CLOUD, "a")
+        self.run_(state("stabilizing"))
+        self.assertEqual(self.dispatched, [])
+
+    def test_unfinished_run_skips(self):
+        self.repos.fix(CLOUD, "a")
+        for wf in autorc.BUSY:
+            self.runs = [(wf, {"html_url": f"https://x/{wf}", "display_title": "t"})]
+            summary, alerts = self.run_()
+            self.assertEqual((self.dispatched, alerts), ([], []), wf)
+            self.assertIn(f"https://x/{wf}", summary[0])
+        self.runs = [
+            ("retire.yaml", {"html_url": "u", "display_title": "Retire 0.180 (dry run)"})
+        ]
+        self.run_()
+        self.assertEqual(len(self.dispatched), 1)
+
+    def test_blocked_line_skips_and_alerts_past_grace(self):
+        _, ref = self.repos.fix(CLOUD, "a")
+        for field, value in (
+            ("conflicts", ["Zipstack/unstract#7"]),
+            ("owed", ["- owed x"]),
+            ("gate", [2, 2]),
+            ("gate", [RuntimeError("no git tag"), RuntimeError("no git tag")]),
+        ):
+            self.conflicts, self.owed, self.gate = [], [], []
+            setattr(self, field, list(value))
+            summary, alerts = self.run_()
+            self.assertEqual((self.dispatched, alerts), ([], []), field)
+            self.assertIn(f"release/0.186: skipped, blocked ({ref})", summary)
+            late = NOW + autorc.bp.CONFLICT_GRACE + dt.timedelta(minutes=5)
+            _, alerts = self.run_(now=late)
+            self.assertEqual(len(alerts), 1, field)
+            self.assertIn(ref, alerts[0])
+        self.assertEqual(
+            git(".", "tag", "-l", "autorc-probe"), ""
+        )  # the probe tag is gone
+
+    def test_failed_listing_blocks(self):
+        self.repos.fix(CLOUD, "a")
+
+        def down(lines, annotate):
+            raise RuntimeError("gh down")
+
+        with (
+            mock.patch.object(autorc.bp, "open_conflicts", down),
+            mock.patch.object(
+                autorc.bp,
+                "onprem_rc_blockers",
+                lambda s, b: ([], ["Zipstack/unstract: gh down"]),
+            ),
+        ):
+            summary, _ = self.run_()
+        self.assertEqual(self.dispatched, [])
+        self.assertIn("  cannot list open backport conflict PRs: gh down", summary)
+        self.assertIn("  cannot list owed fixes: Zipstack/unstract: gh down", summary)
+
+
+class Lines(unittest.TestCase):
+    def test_latest_on_prem_build(self):
+        st = state()
+        self.assertEqual(autorc.lines(st), [("release/0.186", "v0.186.0-rc.1")])
+        t = st["branches"][0]["targets"]["on-prem"]
+        t["rcs"] = []  # RC versions cleaned up: the stable tag stands for the build
+        self.assertEqual(autorc.lines(st), [("release/0.186", "v0.186.0")])
+        t["rcs"] = ["v0.186.1-rc.2", "v0.186.1-rc.10"]
+        self.assertEqual(autorc.lines(st), [("release/0.186", "v0.186.1-rc.10")])
+        del st["branches"][0]["targets"]["on-prem"]
+        self.assertEqual(autorc.lines(st), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

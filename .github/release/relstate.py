@@ -95,30 +95,47 @@ def ar_repository(kind):
     return repo
 
 
+AR_TRIES = 3
+
+
 def _ar_get(url, what):
-    """GET an Artifact Registry API url as JSON, or None when it answers 404. Raises on any other failure."""
+    """GET an Artifact Registry API url as JSON, or None when it answers 404. Retries a 5xx, 429 or network error;
+    raises on any other failure, and once the tries run out.
+    """
     if not (token := os.environ.get("RELSTATE_AR_TOKEN")):
         raise RuntimeError(
             f"registry read {what}: set RELSTATE_AR_TOKEN to an access token"
         )
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
-    try:
-        with urllib.request.urlopen(req, timeout=60) as r:
-            return json.load(r)
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            return None
+    for attempt in range(1, AR_TRIES + 1):
         try:
-            detail = e.read().decode(errors="replace")[:300]
-        except (OSError, http.client.HTTPException) as r:  # the error body itself cut off
-            detail = repr(r)
-        raise RuntimeError(f"registry read {what}: HTTP {e.code}: {detail}") from e
-    except (
-        OSError,
-        http.client.HTTPException,
-        ValueError,
-    ) as e:  # network (URLError), timeout, a cut-off response, bad JSON
-        raise RuntimeError(f"registry read {what}: {e!r}") from e
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            try:
+                detail = e.read().decode(errors="replace")[:300]
+            except (
+                OSError,
+                http.client.HTTPException,
+            ) as r:  # the error body itself cut off
+                detail = repr(r)
+            err, last = f"HTTP {e.code}: {detail}", e
+            if e.code < 500 and e.code != 429:
+                raise RuntimeError(f"registry read {what}: {err}") from e
+        except ValueError as e:  # bad JSON: a retry reads the same
+            raise RuntimeError(f"registry read {what}: {e!r}") from e
+        except (
+            OSError,
+            http.client.HTTPException,
+        ) as e:  # network (URLError), timeout, a cut-off response
+            err, last = repr(e), e
+        if attempt < AR_TRIES:
+            time.sleep(2**attempt)
+    raise RuntimeError(
+        f"registry read {what}: {err} (after {AR_TRIES} attempts)"
+    ) from last
 
 
 def ar_repositories(kind):
