@@ -47,8 +47,8 @@ export function PlatformFlyout({
         <DropdownMenuTrigger asChild>
           <Tooltip
             side="right"
-            content={item.description}
-            title={expanded ? undefined : item.label}
+            content={item.description ?? item.label}
+            title={expanded || !item.description ? undefined : item.label}
           >
             <button
               type="button"

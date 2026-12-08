@@ -6,6 +6,7 @@ import { renderV1 } from "@v1/test";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DOCUMENT_STUDIO,
+  LLM_WHISPERER,
   type RailGroup,
   type UrlResolver,
   visibleGroups,
@@ -189,6 +190,36 @@ describe("Rail", () => {
       "WorkflowsBuild no-code data workflows for unstructured data",
     );
     expect(surface).toHaveAttribute("data-side", "right");
+  });
+
+  it("gives an item without a description no tooltip when expanded, and its label alone when collapsed", () => {
+    const rail = visibleGroups(LLM_WHISPERER, {
+      role: "user",
+      isAdmin: false,
+      pluginDestinations: ["lw-playground"],
+    });
+    const { store } = setup({ route: "/llm-whisperer/acme/playground", rail });
+    const expanded = screen.getByRole("link", { name: "Playground" });
+    act(() => expanded.focus());
+    expect(expanded).toHaveFocus();
+    expect(document.querySelector('[data-slot="tooltip"]')).toBeNull();
+    expect(expanded).not.toHaveAccessibleDescription();
+    act(() => expanded.blur());
+    act(() => store.getState().toggle());
+    const collapsed = screen.getByRole("link", { name: "Playground" });
+    act(() => collapsed.focus());
+    const surface = document.querySelector('[data-slot="tooltip"]');
+    expect(surface).toHaveTextContent(/^Playground$/);
+    expect(surface).toHaveAttribute("data-side", "right");
+  });
+
+  it("renders its toggle and no items when given no groups", () => {
+    setup({ rail: [] });
+    expect(
+      screen.getByRole("button", { name: "Collapse sidebar" }),
+    ).toBeInTheDocument();
+    expect(within(nav()).queryAllByRole("list")).toHaveLength(0);
+    expect(within(nav()).queryAllByRole("link")).toHaveLength(0);
   });
 
   it("toggles from the head-row button, which names the action and the nav it controls", async () => {

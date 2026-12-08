@@ -32,11 +32,11 @@ export type MenuRow = Readonly<{
 }>;
 
 export type Destination = Readonly<{
-  /** RailDestination for Document Studio. */
+  /** A RailDestination. */
   id: string;
   label: string;
-  /** Tooltip text. */
-  description: string;
+  /** Tooltip text; without it the collapsed rail's tooltip is the label alone. */
+  description?: string;
   icon: LucideIcon;
   /** "BETA". */
   badge?: string;
@@ -258,6 +258,45 @@ export const DOCUMENT_STUDIO: ShellProduct = {
           description: "Settings for the platform",
           v0Path: "/:orgName/settings/platform",
           menu: PLATFORM_MENU,
+        }),
+      ],
+    },
+  ],
+};
+
+/** LLMWhisperer's rail: every destination comes from a plugin. */
+export const LLM_WHISPERER: ShellProduct = {
+  key: "llm-whisperer",
+  name: "LLMWhisperer",
+  mark: "llmwhisperer",
+  groups: [
+    {
+      id: "manage",
+      label: "MANAGE",
+      items: [
+        destination({
+          id: "lw-dashboard",
+          label: "Dashboard",
+          v0Path: "/llm-whisperer/:orgName/dashboard",
+          plugin: true,
+        }),
+        destination({
+          id: "lw-api-keys",
+          label: "API Keys",
+          v0Path: "/llm-whisperer/:orgName/api-keys",
+          plugin: true,
+        }),
+        destination({
+          id: "lw-playground",
+          label: "Playground",
+          v0Path: "/llm-whisperer/:orgName/playground",
+          plugin: true,
+        }),
+        destination({
+          id: "lw-account",
+          label: "My Account",
+          v0Path: "/llm-whisperer/:orgName/account",
+          plugin: true,
         }),
       ],
     },

@@ -1,11 +1,12 @@
 import { PLATFORM_MENU_ICONS, RAIL_ICONS } from "@v1/lib/icons";
-import { RAIL_DESTINATIONS } from "@v1/lib/rail";
+import { RAIL_DESTINATIONS, type RailDestination } from "@v1/lib/rail";
 import { describe, expect, it, vi } from "vitest";
 import {
   type Destination,
   DOCUMENT_STUDIO,
   destinationHref,
   isActive,
+  LLM_WHISPERER,
   type MenuRow,
   type UrlResolver,
   type Viewer,
@@ -149,12 +150,19 @@ describe("DOCUMENT_STUDIO", () => {
     expect(DOCUMENT_STUDIO.mark).toBe("document-studio");
   });
 
-  it("every destination has an icon in RAIL_ICONS under its id", () => {
-    const items = DOCUMENT_STUDIO.groups.flatMap((g) => g.items);
+  it("with LLMWhisperer, lists every rail destination once, each with its icon", () => {
+    const items = [DOCUMENT_STUDIO, LLM_WHISPERER].flatMap((p) =>
+      p.groups.flatMap((g) => g.items),
+    );
     expect(items.map((i) => i.id)).toEqual([...RAIL_DESTINATIONS]);
     for (const i of items) {
       expect(i.icon).toBe(RAIL_ICONS[i.id as keyof typeof RAIL_ICONS]);
-      expect(i.description).not.toBe("");
+    }
+  });
+
+  it("describes every destination", () => {
+    for (const i of DOCUMENT_STUDIO.groups.flatMap((g) => g.items)) {
+      expect(i.description).toBeTruthy();
     }
   });
 
@@ -306,5 +314,72 @@ describe("isActive", () => {
         "/acme/platform/general",
       ),
     ).toBe(true);
+  });
+});
+
+describe("LLM_WHISPERER", () => {
+  const ALL_LW = [
+    "lw-dashboard",
+    "lw-api-keys",
+    "lw-playground",
+    "lw-account",
+  ] as const;
+  const viewer = (pluginDestinations: readonly RailDestination[]): Viewer => ({
+    role: "user",
+    isAdmin: false,
+    pluginDestinations,
+  });
+
+  it("is the LLMWhisperer product with its mark", () => {
+    expect(LLM_WHISPERER.key).toBe("llm-whisperer");
+    expect(LLM_WHISPERER.name).toBe("LLMWhisperer");
+    expect(LLM_WHISPERER.mark).toBe("llmwhisperer");
+  });
+
+  it("lists one MANAGE group of four LLMWhisperer destinations, in order", () => {
+    const groups = visibleGroups(LLM_WHISPERER, viewer(ALL_LW));
+    expect(groups.map((g) => g.label)).toEqual(["MANAGE"]);
+    expect(groups[0].items.map((i) => i.label)).toEqual([
+      "Dashboard",
+      "API Keys",
+      "Playground",
+      "My Account",
+    ]);
+  });
+
+  it("shows no LLMWhisperer destination a plugin does not provide", () => {
+    expect(visibleGroups(LLM_WHISPERER, viewer([]))).toEqual([]);
+    expect(
+      visibleGroups(LLM_WHISPERER, viewer(["lw-playground"]))[0].items,
+    ).toHaveLength(1);
+  });
+
+  it("links each LLMWhisperer destination under /llm-whisperer/<org>", () => {
+    const [group] = visibleGroups(LLM_WHISPERER, viewer(ALL_LW));
+    expect(
+      group.items.map((i) => destinationHref(i, "acme co", () => null)),
+    ).toEqual([
+      "/llm-whisperer/acme%20co/dashboard",
+      "/llm-whisperer/acme%20co/api-keys",
+      "/llm-whisperer/acme%20co/playground",
+      "/llm-whisperer/acme%20co/account",
+    ]);
+  });
+
+  it("marks Playground active on its own path and below it, and nothing on a Document Studio path", () => {
+    const [group] = visibleGroups(LLM_WHISPERER, viewer(ALL_LW));
+    const active = (path: string) =>
+      group.items.filter((i) => isActive(i, "acme", path)).map((i) => i.id);
+    expect(active("/llm-whisperer/acme/playground")).toEqual(["lw-playground"]);
+    expect(active("/llm-whisperer/acme/playground/result")).toEqual([
+      "lw-playground",
+    ]);
+    expect(active("/acme/dashboard")).toEqual([]);
+  });
+
+  it("keeps Document Studio's Dashboard inactive on LLMWhisperer's", () => {
+    expect(
+      isActive(item("Dashboard"), "acme", "/llm-whisperer/acme/dashboard"),
+    ).toBe(false);
   });
 });

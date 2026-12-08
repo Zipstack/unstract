@@ -58,29 +58,43 @@ export type RailItemProps = Readonly<{
   active: boolean;
 }>;
 
-/** A destination link, with its description in a tooltip to the right. */
+/**
+ * A destination link, with its description in a tooltip to the right. With
+ * no description, only the collapsed rail has a tooltip: the label.
+ */
 export function RailItem({
   item,
   href,
   expanded,
   active,
 }: RailItemProps): JSX.Element {
-  return (
-    <li className="ui:flex ui:justify-center">
+  const link = (
+    <Link
+      to={href}
+      aria-label={expanded ? undefined : railItemName(item)}
+      aria-current={active ? "page" : undefined}
+      className={railItemClass(expanded, active)}
+    >
+      <RailItemBody item={item} expanded={expanded} />
+    </Link>
+  );
+  let trigger = link;
+  if (item.description) {
+    trigger = (
       <Tooltip
         side="right"
         content={item.description}
         title={expanded ? undefined : item.label}
       >
-        <Link
-          to={href}
-          aria-label={expanded ? undefined : railItemName(item)}
-          aria-current={active ? "page" : undefined}
-          className={railItemClass(expanded, active)}
-        >
-          <RailItemBody item={item} expanded={expanded} />
-        </Link>
+        {link}
       </Tooltip>
-    </li>
-  );
+    );
+  } else if (!expanded) {
+    trigger = (
+      <Tooltip side="right" content={item.label}>
+        {link}
+      </Tooltip>
+    );
+  }
+  return <li className="ui:flex ui:justify-center">{trigger}</li>;
 }
