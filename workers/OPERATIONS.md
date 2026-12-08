@@ -140,7 +140,7 @@ Set the level with `LOG_LEVEL` (`DEBUG`, `INFO`, `WARNING`, `ERROR`).
 
 ### Long Tasks Redelivered or Killed
 
-- `WORKER_PG_QUEUE_CONSUMER_VT_SECONDS` is how long a stopping worker (deploy, scale-down) waits for running tasks; a task still running then is killed and redelivered. It must exceed the longest task on that queue.
+- `WORKER_PG_QUEUE_CONSUMER_VT_SECONDS` must exceed the longest task on that queue. With `CONCURRENCY` above 1 it is also the default shutdown drain budget (`WORKER_PG_QUEUE_CONSUMER_SHUTDOWN_GRACE_SECONDS` overrides it); the container's own stop grace still applies, and a task killed mid-run is redelivered.
 - `WORKER_PG_QUEUE_CONSUMER_HEALTH_STALE_SECONDS` must sit above it, or the health check fails while a long task runs.
 - Compose sets both per service; see `worker-pg-fileproc` and `worker-pg-executor` for examples.
 

@@ -12,7 +12,7 @@ The workers run every asynchronous job: API deployment and ETL/Task executions, 
 
 ### Transport
 
-Tasks travel over **PostgreSQL**, not a message broker. A producer inserts a row into `pg_queue_message`, and a `pg-queue-consumer` process claims it with `SELECT ... FOR UPDATE SKIP LOCKED`. PG is the only task transport. Execution logs go through a Redis list instead when `LOG_TRANSPORT=redis`, which the compose stack sets on the backend, the runner and every worker that publishes logs.
+Tasks travel over **PostgreSQL**, not a message broker. A producer inserts a row into `pg_queue_message`, and a `pg-queue-consumer` process claims it with `SELECT ... FOR UPDATE SKIP LOCKED`. PG is the only task transport. Execution logs go through a Redis list instead when `LOG_TRANSPORT=redis`, which the compose stack sets on the backend, the runner and every worker service except `worker-sandbox`.
 
 See [`queue_backend/pg_queue/README.md`](queue_backend/pg_queue/README.md) for the queue terminology and every `WORKER_PG_QUEUE_*` variable.
 

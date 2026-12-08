@@ -14,7 +14,7 @@ Browser → Django Backend → PG queue (celery_executor_*) → Executor Worker 
 4. IDE callback worker persists results via internal API and pushes via Socket.IO
 5. Browser receives result in real-time
 
-Agent KV jobs follow the same path, with the callback on `agent_kv_callback`: it finalises the job and sends its webhook instead of a Socket.IO event.
+Agent KV jobs, submitted through the API, also run on the executor. Their follow-up goes to `agent_kv_callback`, which finalises the job and sends its webhook instead of a Socket.IO event.
 
 Workflow executions use the same queues as a request-reply call: the file-processing worker enqueues the Structure Tool's work and waits for the executor's result in `pg_task_result`.
 
@@ -38,7 +38,7 @@ Key environment variables:
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `PG_EXECUTOR_CONCURRENCY` | `4` | Number of concurrent executor processes (compose) |
-| `WORKER_PG_EXECUTOR_VT_SECONDS` | `3660` | How long a stopping worker waits for running tasks before they are killed and redelivered; must exceed the longest executor task. A crashed worker's task is redelivered sooner, after the renewable lease expires (compose) |
+| `WORKER_PG_EXECUTOR_VT_SECONDS` | `3660` | Must exceed the longest executor task; also the default shutdown drain budget, since the executor runs more than one process. A crashed worker's task is redelivered sooner, after the renewable lease expires (compose) |
 | `EXECUTOR_RESULT_TIMEOUT` | `3600` | How long callers wait for results |
 
 ## Queues
