@@ -2295,7 +2295,7 @@ class ConflictAlert(unittest.TestCase):
             self.assertEqual(by("Fix x (#2561)"), " by @outsider, merged by <@U03>")
             self.assertEqual(by("Fix y (#2562) "), " by <@U01>")
             plain = " by @Some &lt;One&gt; &amp; Co"
-            self.assertEqual(by("Direct push"), plain)  # no (#N)
+            self.assertEqual(by("Direct push"), plain)
             self.assertEqual(by("Fix (#2561) in the middle"), plain)
             self.assertEqual(by("Direct push", ""), "")
         with (
