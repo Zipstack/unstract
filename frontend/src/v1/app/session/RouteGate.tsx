@@ -81,7 +81,10 @@ export function useSessionLoad(): UseQueryResult<SessionLoad> {
 const resolveRailUrl: UrlResolver = (page, pattern, params) =>
   resolveUrl(page as PageKey, pattern, params);
 
-/** The page's own error boundary and loading state, inside any gate, so a page error is never a plugin's. */
+/**
+ * The page's own error boundary and loading state, inside the shell, so a
+ * page error leaves the rail and top bar standing.
+ */
 function PageFrame({ children }: Readonly<{ children: ReactNode }>) {
   const { pathname } = useLocation();
   return (
@@ -111,7 +114,9 @@ function Gate({
 /**
  * A gate that withholds the page shows its own screen without the shell. The
  * shell sits inside both gates, so moving between platform-admin and other
- * pages remounts it.
+ * pages remounts it. The shell has its own error boundary inside the gates,
+ * as the page has, so neither one's error is reported as a gate plugin's, and
+ * navigating clears it: the gate's boundary resets only when its plugin does.
  */
 function SignedIn({
   session,
@@ -124,15 +129,18 @@ function SignedIn({
   shell: boolean;
   children: ReactNode;
 }>) {
+  const { pathname } = useLocation();
   const framed = <PageFrame>{children}</PageFrame>;
   const page = shell ? (
-    <AppShell
-      product={DOCUMENT_STUDIO}
-      resolveUrl={resolveRailUrl}
-      pluginDestinations={registry.rail}
-    >
-      {framed}
-    </AppShell>
+    <V1ErrorBoundary resetKey={pathname}>
+      <AppShell
+        product={DOCUMENT_STUDIO}
+        resolveUrl={resolveRailUrl}
+        pluginDestinations={registry.rail}
+      >
+        {framed}
+      </AppShell>
+    </V1ErrorBoundary>
   ) : (
     framed
   );

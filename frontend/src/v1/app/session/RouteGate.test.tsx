@@ -25,12 +25,25 @@ import {
   sessionHandlers,
 } from "@v1/test/fixtures/session";
 import type { ReactNode } from "react";
-import { Route, Routes, useLocation } from "react-router-dom";
+import { Link, Route, Routes, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RouteGate } from "./RouteGate";
 
 const identify = vi.hoisted(() => vi.fn());
 vi.mock("@v1/lib/analytics", () => ({ identifyUser: identify }));
+const topBar = vi.hoisted(() => ({ throws: false }));
+vi.mock("@v1/shell/TopBar", async (actual) => {
+  const real = await actual<typeof import("@v1/shell/TopBar")>();
+  return {
+    ...real,
+    TopBar: (props: Parameters<typeof real.TopBar>[0]) => {
+      if (topBar.throws) {
+        throw new Error("top bar bug");
+      }
+      return real.TopBar(props);
+    },
+  };
+});
 const signOutAndLeave = vi.hoisted(() => vi.fn<() => Promise<void>>());
 vi.mock("@v1/services/session", async (actual) => ({
   ...(await actual<typeof import("@v1/services/session")>()),
@@ -109,12 +122,21 @@ function renderGate(
   const ui = (
     <Routes>
       <Route path="/:orgName/page" element={gate} />
+      <Route path="/:orgName/other" element={gate} />
       <Route path="/sign-in-page" element={gate} />
       <Route path="*" element={<Where />} />
     </Routes>
   );
   // No session from the harness: the gate loads its own.
-  return renderV1(wrap(ui), { route, session: null });
+  return renderV1(
+    wrap(
+      <>
+        {ui}
+        <Link to={`/${ORG}/other`}>Go elsewhere</Link>
+      </>,
+    ),
+    { route, session: null },
+  );
 }
 
 /** The shell's landmarks: its top bar, its rail and its main. */
@@ -132,7 +154,15 @@ const landed = async () => {
   };
 };
 
+/** The v1 error boundary's fallback, which has no InlineAlert (GATE_FAILED does). */
+const boundaryFallback = async () => {
+  const text = await screen.findByText("This page could not be loaded.");
+  expect(text.closest("[data-slot='inline-alert']")).toBeNull();
+  return text;
+};
+
 beforeEach(() => {
+  topBar.throws = false;
   useOldVersionStore.setState({ userId: null, oldVersion: null, chosen: {} });
   signOutAndLeave.mockReset().mockResolvedValue();
 });
@@ -394,6 +424,47 @@ describe("RouteGate shell", () => {
     expect(await screen.findByText("Your trial has ended")).toBeInTheDocument();
     expect(shellParts()).toEqual({ banner: null, rail: null, main: null });
     expect(screen.queryByText(/page for/)).not.toBeInTheDocument();
+  });
+
+  it("keeps a shell error the shell's, not the gate plugin's, and clears it on navigation", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    mockApi(...sessionHandlers(member));
+    const report = vi.fn();
+    const wrap = gates(
+      { "route.entitlement": passThrough("entitled") },
+      report,
+    );
+    topBar.throws = true;
+    const { user } = renderGate("authenticated", { wrap, shell: true });
+    const fallback = await boundaryFallback();
+    expect(screen.getByText(/entitled:/)).toContainElement(fallback);
+    expect(report).not.toHaveBeenCalled();
+
+    topBar.throws = false;
+    await user.click(screen.getByRole("link", { name: "Go elsewhere" }));
+    const content = await screen.findByText("page for Ada in Example Org");
+    expect(shellParts().main).toContainElement(content);
+    expect(shellParts().banner).toBeInTheDocument();
+    expect(
+      screen.queryByText("This page could not be loaded."),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps a page error in a gated shell inside main, with the rail and top bar standing", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    mockApi(...sessionHandlers(member));
+    const report = vi.fn();
+    const wrap = gates(
+      { "route.entitlement": passThrough("entitled") },
+      report,
+    );
+    renderGate("authenticated", { wrap, shell: true, page: <Broken /> });
+    const fallback = await boundaryFallback();
+    const { banner, rail, main } = shellParts();
+    expect(main).toContainElement(fallback);
+    expect(banner).toBeInTheDocument();
+    expect(rail).toBeInTheDocument();
+    expect(report).not.toHaveBeenCalled();
   });
 
   it("keeps a page error inside the shell, with the rail still there", async () => {
