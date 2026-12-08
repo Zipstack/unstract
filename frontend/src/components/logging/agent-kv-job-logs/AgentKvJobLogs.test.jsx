@@ -901,7 +901,7 @@ describe("AgentKvJobLogs", () => {
      * spurious toast, cleared the retention flag over a newer screen, and
      * charged the poll's budget.
      */
-    const { container, pending } = await racingFetches("ERROR");
+    const { pending } = await racingFetches("ERROR");
 
     await act(async () => {
       pending[1].resolve([line(3, "the newest line")], 1);
