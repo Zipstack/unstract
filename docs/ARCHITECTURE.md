@@ -165,6 +165,7 @@ graph TB
     BES -->|REST API| PLS
     BES -->|PG Queue| WKS
     WKS -->|REST API| PLS & RNS & X2S
+    WKS -->|Internal API| BES
     RNS -->|Orchestrates| SCS
     BES -->|REST API| X2S
     
@@ -204,11 +205,13 @@ Acts as a controlled gateway for custom tools providing core services in the pla
 ### Workers
 **Built with Python** (`workers/`, image `worker-unified`)
 
-Run all asynchronous work. Each worker is a `pg-queue-consumer` that claims messages from a PostgreSQL table (`pg_queue_message`) with `SELECT ... FOR UPDATE SKIP LOCKED`:
+Runs all asynchronous work. Most workers are `pg-queue-consumer` processes that claim messages from a PostgreSQL table (`pg_queue_message`) with `SELECT ... FOR UPDATE SKIP LOCKED`, and call the backend's internal API instead of using the Django ORM:
+
 - **Orchestrators**: Start API deployment and ETL/task pipeline executions and fan files out into batches
 - **File Processing & Callback**: Process each batch, then finalise the execution once every batch is done
-- **Executor**: Runs LLM extraction, indexing and Prompt Studio runs for the Structure Tool and Prompt Studio. It replaced the former Prompt Service
+- **Executor**: Runs LLM extraction, indexing and prompt runs for the Structure Tool and Prompt Studio. It replaced the former Prompt Service
 - **Scheduler & Reaper**: A single elected reaper fires due schedules and recovers stranded work
+- **Log streaming**: Drains execution logs from Redis to the UI and persists them to the database
 
 ### Runner Service
 **Built with Python + Docker API**  

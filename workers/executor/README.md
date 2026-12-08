@@ -10,7 +10,7 @@ Browser → Django Backend → PG queue (celery_executor_*) → Executor Worker 
 
 1. User clicks "Run" in Prompt Studio IDE → Backend enqueues the task on a `celery_executor_*` queue in PostgreSQL (`pg_queue_message`)
 2. Executor worker claims the task and runs the LLM extraction
-3. The executor enqueues a follow-up task on the `ide_callback` queue
+3. The executor enqueues a follow-up task on an IDE callback queue (`ide_callback`, or `agent_kv_callback` for Agent KV runs)
 4. IDE callback worker persists results via internal API and pushes via Socket.IO
 5. Browser receives result in real-time
 
@@ -36,14 +36,14 @@ Key environment variables:
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `PG_EXECUTOR_CONCURRENCY` | `4` | Number of concurrent executor processes (compose) |
-| `WORKER_PG_EXECUTOR_VT_SECONDS` | `3660` | How long a claimed task stays invisible before it is redelivered; must exceed the longest executor task (compose) |
+| `WORKER_PG_EXECUTOR_VT_SECONDS` | `3660` | Maximum run time of one task (the consumer's drain bound); must exceed the longest executor task. A crashed worker's task is redelivered sooner, after the renewable lease expires (compose) |
 | `EXECUTOR_RESULT_TIMEOUT` | `3600` | How long callers wait for results |
 
 ## Queues
 
 Listens on: `celery_executor_legacy`, `celery_executor_agentic`, `celery_executor_table`, `celery_executor_smart_table`, `celery_executor_simple_prompt_studio`, `celery_executor_agentic_table`, `celery_executor_lookup_test`, `celery_executor_agentic_kv`
 
-Configurable via `WORKER_PG_QUEUE_CONSUMER_QUEUE`.
+Configurable via `WORKER_PG_QUEUE_CONSUMER_QUEUE` in compose. The `run-worker.sh pg-executor` role has its queue list built in.
 
 ## Docker
 

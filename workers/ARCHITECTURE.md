@@ -36,7 +36,7 @@ backend/
 ### 🎯 **Complete Separation**
 - **Zero Django Dependencies**: Workers don't import anything from Django
 - **Independent Packaging**: Own `pyproject.toml` with minimal dependencies
-- **Microservices Alignment**: Follows existing pattern (`platform-service/`, `prompt-service/`)
+- **Microservices Alignment**: Follows existing pattern (`platform-service/`, `x2text-service/`)
 
 ### 🚀 **Deployment Flexibility**
 - **Independent Versioning**: Workers can be versioned separately from backend
@@ -140,7 +140,7 @@ uv sync                          # Install dependencies
 # Run one PG-queue consumer role
 ./run-worker.sh -l DEBUG pg-orchestrator-api
 
-# Run the pipeline consumers + the reaper
+# Run every PG-queue role + the reaper (always in the background)
 ./run-worker.sh pg
 ```
 

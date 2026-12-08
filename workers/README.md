@@ -5,15 +5,16 @@ Lightweight workers for asynchronous task processing in the Document Studio plat
 ## Overview
 
 The workers run every asynchronous job: API deployment and ETL/Task executions, file processing, LLM extraction (the executor), notifications and scheduled jobs. They talk to the Document Studio backend through its internal API instead of the Django ORM, which gives:
+
 - **Lower memory use** than Django-based workers
 - **Independent scaling** and deployment per role
 - **Better fault isolation** and resilience
 
 ### Transport
 
-Tasks travel over **PostgreSQL**, not a message broker. A producer inserts a row into `pg_queue_message`, and a `pg-queue-consumer` process claims it with `SELECT ... FOR UPDATE SKIP LOCKED`. PG is the only task transport. Execution logs go through Redis instead (`LOG_TRANSPORT=redis`).
+Tasks travel over **PostgreSQL**, not a message broker. A producer inserts a row into `pg_queue_message`, and a `pg-queue-consumer` process claims it with `SELECT ... FOR UPDATE SKIP LOCKED`. PG is the only task transport. Execution logs go through a Redis list instead when `LOG_TRANSPORT=redis`, which the compose stack sets on every service.
 
-See [`queue_backend/pg_queue/README.md`](queue_backend/pg_queue/README.md) for the queue terminology and every configuration variable.
+See [`queue_backend/pg_queue/README.md`](queue_backend/pg_queue/README.md) for the queue terminology and every `WORKER_PG_QUEUE_*` variable.
 
 ## Workers
 
@@ -32,7 +33,8 @@ All roles run from one image, `unstract/worker-unified`. In [`docker/docker-comp
 | `worker-pg-metrics` | `dashboard_metric_events` | Dashboard metric aggregation |
 | `worker-sandbox` | `sandbox_codegen` | Run generated code in a sandboxed subprocess |
 | `worker-pg-reaper` | — | Leader-elected loop: fires due schedules, recovers stranded work |
-| `worker-log-stream-consumer` | Redis list | Drain execution logs to the UI and log history |
+| `worker-log-stream-consumer` | Redis list | Drain execution logs to the UI and to `log_history_queue` |
+| `worker-log-history-scheduler-v2` | — | Periodically has the backend persist `log_history_queue` to the database, and flush buffered notifications |
 
 Several queue names keep their old `celery` prefix; they are PostgreSQL queues all the same.
 
@@ -52,27 +54,30 @@ cp sample.env .env
 ```
 
 Then set `DJANGO_APP_BACKEND_URL` for your setup:
+
 - Full Docker: `http://unstract-backend:8000`
 - Backend on host, workers in Docker: `http://172.17.0.1:8000` (Linux) or `http://host.docker.internal:8000` (Mac/Windows)
-- Everything local: `http://localhost:8000`
+- Everything local: `http://localhost:8000`, and apply the "Local Development Overrides" block at the end of `sample.env` (internal API, database and Redis hosts)
+
+Also set `LOG_TRANSPORT=redis`. The code default is `celery`, which publishes execution logs through the `CELERY_BROKER_*` settings instead of Redis.
 
 ### 3. Run Workers
 
 ```bash
-# The four pipeline consumers + the reaper
+# Every PG-queue role + the reaper (always runs in the background)
 ./run-worker.sh pg
 
 # Or a single role
 ./run-worker.sh pg-fileproc
 
 # With options
-./run-worker.sh -l DEBUG pg   # Debug logging
-./run-worker.sh -d pg         # Background mode
-./run-worker.sh -s            # Show status
-./run-worker.sh -k            # Kill all
+./run-worker.sh -l DEBUG pg-fileproc   # Debug logging
+./run-worker.sh -d pg-fileproc         # Background mode
+./run-worker.sh -s                     # Show status
+./run-worker.sh -k                     # Kill all
 ```
 
-Run `./run-worker.sh --help` for every role and option.
+The roles are listed in `PG_CONSUMER_ROLES` at the top of `run-worker.sh`; `./run-worker.sh --help` covers the options. The log-stream consumer is not a `run-worker.sh` role: run `worker-log-stream-consumer` from compose to see execution logs.
 
 ## Architecture
 

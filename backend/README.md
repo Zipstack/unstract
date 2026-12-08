@@ -7,6 +7,8 @@ Contains the backend services for Document Studio written with Django and DRF.
 1. Postgres (also holds the task queue)
 1. Redis
 
+Set `LOG_TRANSPORT=redis` in `backend/.env` when running outside Docker. The code default is `celery`, which publishes execution logs through the `CELERY_BROKER_*` settings instead of Redis.
+
 ## Getting started
 
 ### Install and run locally
@@ -101,9 +103,9 @@ Now you can login with the new credentials.
 
 ## Asynchronous Execution
 
-ETL, Task and API Deployment executions, webhook notifications and scheduled jobs run asynchronously in the workers under [`workers/`](../workers/README.md), not in the backend process. The backend enqueues work onto PostgreSQL-backed queues (`pg_queue_message`), and `pg-queue-consumer` workers claim it with `SELECT ... FOR UPDATE SKIP LOCKED`. There is no separate message broker.
+ETL, Task and API Deployment executions, webhook notifications and scheduled jobs run asynchronously in the workers under [`workers/`](../workers/README.md), not in the backend process. The backend enqueues work onto PostgreSQL-backed queues (`pg_queue_message`), and `pg-queue-consumer` workers claim it with `SELECT ... FOR UPDATE SKIP LOCKED`. No task goes through a message broker.
 
-Execution logs take a different path: they are published to Redis (`LOG_TRANSPORT=redis`) and drained by `worker-log-stream-consumer`.
+Execution logs take a different path: with `LOG_TRANSPORT=redis`, which the compose stack sets on every service, they are published to Redis and drained by `worker-log-stream-consumer`.
 
 ### Queues
 
@@ -114,22 +116,23 @@ Several queue names keep their old `celery` prefix.
 | `celery_api_deployments`   | API deployment executions.                               |
 | `celery`                   | ETL and Task pipeline executions.                        |
 | `file_processing`, `api_file_processing` | File batches of an execution.              |
-| `*_callback`               | Finalising an execution once all its batches are done.   |
+| `file_processing_callback`, `celery_callback`, `api_file_processing_callback` | Finalising an execution once all its batches are done. |
 | `celery_executor_*`        | LLM extraction, indexing and Prompt Studio runs.         |
+| `ide_callback`, `agent_kv_callback` | Prompt Studio post-run callbacks.               |
 | `notifications*`           | Webhook notifications.                                   |
 
-See [`workers/queue_backend/pg_queue/README.md`](../workers/queue_backend/pg_queue/README.md) for every queue and its configuration.
+[`workers/README.md`](../workers/README.md) lists which worker drains each queue. [`workers/queue_backend/pg_queue/README.md`](../workers/queue_backend/pg_queue/README.md) is the configuration reference for the queue itself.
 
 ### Run the Workers
 
-The compose stack runs one container per worker role (`worker-pg-*`). To run them outside Docker, use [`workers/run-worker.sh`](../workers/run-worker.sh):
+The compose stack runs one container per worker role (`worker-pg-*`, plus `worker-sandbox`, `worker-log-stream-consumer` and `worker-log-history-scheduler-v2`). To run them outside Docker, use [`workers/run-worker.sh`](../workers/run-worker.sh):
 
 ```bash
 cd ../workers
-./run-worker.sh pg    # the four pipeline consumers + the reaper
+./run-worker.sh pg    # every PG-queue role + the reaper, in the background
 ```
 
-Run `./run-worker.sh --help` for the individual roles.
+The roles are listed in `PG_CONSUMER_ROLES` at the top of `run-worker.sh`. The log-stream consumer is not one of them; run `worker-log-stream-consumer` from compose to see execution logs.
 
 ## Connecting to Postgres
 

@@ -1,10 +1,10 @@
 # Local Dev Setup: Executor Migration (Pluggable Executor System v2)
 
 > [!WARNING]
-> **Historical document — superseded.** This guide was written for the `feat/execution-backend` branch (2026-02-19), when tasks still travelled over Celery and RabbitMQ. That is no longer how the platform runs: every task, executor calls included, goes through PostgreSQL queues (`pg_queue_message`), the workers are `worker-pg-*` services, and execution logs go through Redis. RabbitMQ, the `*-v2` worker containers, the `executor` queue and `worker-log-consumer-v2` described below are no longer part of how tasks run.
+> **Historical document — superseded.** This guide was written for the `feat/execution-backend` branch (2026-02-19), when tasks still travelled over Celery and RabbitMQ. That is no longer how the platform runs: every task, executor calls included, goes through PostgreSQL queues (`pg_queue_message`), the task workers are `worker-pg-*` services, and execution logs go through Redis. RabbitMQ, the Celery `worker-*-v2` containers, the `executor` queue and `worker-log-consumer-v2` described below are no longer part of how tasks run (`worker-log-history-scheduler-v2` still ships).
 >
 > For the current setup see [`workers/README.md`](../workers/README.md), [`workers/executor/README.md`](../workers/executor/README.md) and [`workers/queue_backend/pg_queue/README.md`](../workers/queue_backend/pg_queue/README.md).
-
+>
 > **Branch:** `feat/execution-backend`
 > **Date:** 2026-02-19
 
