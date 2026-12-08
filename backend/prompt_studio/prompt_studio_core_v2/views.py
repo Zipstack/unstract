@@ -146,10 +146,7 @@ def _foreign_profile_response(profile_manager_id, custom_tool):
 
 
 def _scoped_document(document_id, custom_tool):
-    """404 for a document id outside this tool. Goes through
-    DocumentManager.objects, not get_object_or_404's _default_manager, so the
-    org-scoped manager still applies.
-    """
+    """Return this project's document, or 404."""
     try:
         return DocumentManager.objects.get(pk=document_id, tool=custom_tool)
     except DocumentManager.DoesNotExist:
