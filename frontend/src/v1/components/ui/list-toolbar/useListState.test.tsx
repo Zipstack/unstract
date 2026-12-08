@@ -170,6 +170,18 @@ describe("useListState", () => {
     );
   });
 
+  it("drops a search still waiting when Back changes only a filter", () => {
+    vi.useFakeTimers();
+    const { result } = setup("/list?q=masa");
+    act(() => result.current.list.setFilter("status", ["error"]));
+    act(() => result.current.list.setSearch("invoice"));
+    act(() => result.current.navigate(-1));
+    expect(result.current.list.searchInput).toBe("masa");
+    act(() => vi.runAllTimers());
+    expect(result.current.location.search).toBe("?q=masa");
+    expect(result.current.list.state.search).toBe("masa");
+  });
+
   it("restores the search box with Back past a typed search", () => {
     vi.useFakeTimers();
     const { result } = setup("/list?q=first");

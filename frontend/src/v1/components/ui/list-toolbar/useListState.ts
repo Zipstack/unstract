@@ -92,6 +92,18 @@ export function useListState<
   const [params, setParams] = useSearchParams();
   const state = useMemo(() => parseListState(config, params), [config, params]);
 
+  // Search: the box shows what was typed; the URL catches up after a pause.
+  const [searchInput, setSearchInput] = useState(state.search);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const latestInput = useRef(searchInput);
+
+  const cancelPending = useCallback(() => {
+    clearTimeout(timer.current);
+    timer.current = undefined;
+  }, []);
+
+  useEffect(() => cancelPending, [cancelPending]);
+
   // The params as last written, so two writes before a render compose.
   const paramsRef = useRef(params);
   // The query this hook last wrote. A URL that differs came from outside:
@@ -106,7 +118,14 @@ export function useListState<
     paramsRef.current = params;
     syncingFromUrl.current = params.toString() !== ownWrite.current;
     ownWrite.current = null;
-  }, [params]);
+    if (syncingFromUrl.current) {
+      // The URL wins: a search still waiting would replace the entry just
+      // restored, even when Back changed only a filter.
+      cancelPending();
+      latestInput.current = state.search;
+      setSearchInput(state.search);
+    }
+  }, [params, state.search, cancelPending]);
   // After every commit. Effects run children first, so by now the table's
   // have seen the change.
   useEffect(() => {
@@ -134,34 +153,10 @@ export function useListState<
     [config, setParams],
   );
 
-  // Search: the box shows what was typed; the URL catches up after a pause.
-  const [searchInput, setSearchInput] = useState(state.search);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  // The search this hook last wrote, to tell its own write from Back or a link.
-  const written = useRef(state.search);
-  const latestInput = useRef(searchInput);
-
-  const cancelPending = useCallback(() => {
-    clearTimeout(timer.current);
-    timer.current = undefined;
-  }, []);
-
-  useEffect(() => cancelPending, [cancelPending]);
-
-  useEffect(() => {
-    if (state.search !== written.current) {
-      written.current = state.search;
-      cancelPending();
-      latestInput.current = state.search;
-      setSearchInput(state.search);
-    }
-  }, [state.search, cancelPending]);
-
   const commit = useCallback(
     (text: string) => {
       cancelPending();
       const search = text.trim();
-      written.current = search;
       write((s) => (s.search === search ? s : { ...s, search, page: 1 }), {
         replace: true,
       });
@@ -250,7 +245,6 @@ export function useListState<
 
   const clear = useCallback(() => {
     cancelPending();
-    written.current = "";
     latestInput.current = "";
     setSearchInput("");
     const resting = defaultListState(config);

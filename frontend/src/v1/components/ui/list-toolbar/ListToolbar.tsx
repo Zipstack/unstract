@@ -80,8 +80,9 @@ export function ListToolbar<
   className,
 }: ListToolbarProps<F, Q>): JSX.Element {
   const { config, state } = list;
+  const sorts = config.sorts ?? [];
   const searchRef = useRef<HTMLInputElement>(null);
-  const summaryRef = useRef<HTMLDivElement>(null);
+  const summaryRef = useRef<HTMLFieldSetElement>(null);
   // After a summary chip is removed, the index of the chip to focus next.
   const refocus = useRef<number | null>(null);
 
@@ -212,28 +213,24 @@ export function ListToolbar<
           );
         })}
         {dateRange}
-        {config.sorts && config.sorts.length > 0 ? (
+        {sorts.length > 0 || actions ? (
           <div className="ui:ms-auto ui:flex ui:items-center ui:gap-3">
-            <SortMenu
-              sorts={config.sorts}
-              sort={state.sort}
-              onSortChange={list.setSort}
-            />
-            {actions}
-          </div>
-        ) : actions ? (
-          <div className="ui:ms-auto ui:flex ui:items-center ui:gap-3">
+            {sorts.length > 0 ? (
+              <SortMenu
+                sorts={sorts}
+                sort={state.sort}
+                onSortChange={list.setSort}
+              />
+            ) : null}
             {actions}
           </div>
         ) : null}
       </div>
       {active.length > 0 ? (
-        // biome-ignore lint/a11y/useSemanticElements: a fieldset needs a legend and adds a border; a labelled group is the documented pattern (ButtonGroup).
-        <div
+        <fieldset
           ref={summaryRef}
-          role="group"
           aria-label="Active filters"
-          className="ui:flex ui:flex-wrap ui:items-center ui:gap-2"
+          className="ui:m-0 ui:flex ui:min-w-0 ui:flex-wrap ui:items-center ui:gap-2 ui:border-0 ui:p-0"
         >
           {active.map((item, index) => (
             <Chip
@@ -245,7 +242,7 @@ export function ListToolbar<
           <Button variant="ghost" size="xs" onClick={clearAll}>
             Clear filters
           </Button>
-        </div>
+        </fieldset>
       ) : null}
     </div>
   );

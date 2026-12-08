@@ -435,4 +435,16 @@ describe("ListToolbar with the DataTable", () => {
     await user.keyboard("{Escape}");
     expect(screen.getByText("No deployments match.")).toBeInTheDocument();
   });
+
+  it("narrows the example's rows by last run, against its fixed today", () => {
+    renderV1(<DeploymentListWithTable />, { route: "/?lastRun=24h" });
+    // The header row and the one run on the fixed today.
+    expect(screen.getAllByRole("row")).toHaveLength(2);
+  });
+
+  it("keeps runs from the last week and drops older and never-run rows", () => {
+    renderV1(<DeploymentListWithTable />, { route: "/?lastRun=7d" });
+    expect(screen.getAllByRole("row")).toHaveLength(4);
+    expect(screen.queryByText("Never")).not.toBeInTheDocument();
+  });
 });

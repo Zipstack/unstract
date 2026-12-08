@@ -233,6 +233,7 @@ describe("listConfigProblems", () => {
           },
           empty: { label: "Empty", options: [{ value: "", label: "None" }] },
           single: { label: "Single", defaultValue: ["a", "b"] },
+          twice: { label: "Twice", multiple: true, defaultValue: ["a", "a"] },
           stray: {
             label: "Stray",
             options: [{ value: "a", label: "A" }],
@@ -243,6 +244,7 @@ describe("listConfigProblems", () => {
           ghost: { label: "Ghost", set: { missing: ["x"] } },
           many: { label: "Many", set: { single: ["a", "c"] } },
           rest: { label: "Rest", set: { stray: ["z"] } },
+          echo: { label: "Echo", set: { twice: ["b", "b"] } },
         },
         sorts: [{ columnId: "name", label: "Name" }],
         defaultSort: { columnId: "other", direction: "asc" },
@@ -253,13 +255,24 @@ describe("listConfigProblems", () => {
       'facet "dup" repeats an option value',
       'facet "empty" has an empty option value',
       'single-value facet "single" has several defaults',
+      'facet "twice" repeats a default value',
       'facet "stray" defaults to a value it does not offer',
       'quick filter "ghost" sets unknown facet "missing"',
       'quick filter "many" sets several values on single-value facet "single"',
       'quick filter "rest" sets only the facets\' defaults',
+      'quick filter "echo" repeats a value on "twice"',
       'default sort "other" is not in sorts',
       "default page size 30 is not in pageSizes",
     ]);
+  });
+
+  it("checks the implicit page size against the sizes offered", () => {
+    expect(listConfigProblems({ pageSizes: [20, 40] })).toEqual([
+      "default page size 25 is not in pageSizes",
+    ]);
+    expect(
+      listConfigProblems({ pageSizes: [20, 40], defaultPageSize: 20 }),
+    ).toEqual([]);
   });
 
   it("makes defineListState throw", () => {

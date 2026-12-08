@@ -97,12 +97,7 @@ function RowLabel({
   );
 }
 
-/**
- * One facet chip (frame A01 1082:36): its label, the current value and a
- * chevron, opening a menu of values with optional counts (A02 1085:386).
- * Multi-value facets keep the menu open while values are ticked; a
- * single-value facet closes it on a pick. The "All" row clears the facet.
- */
+/** Multi-value facets stay open; single-value facets close on selection. */
 export function FacetFilter({
   config,
   options,

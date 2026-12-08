@@ -130,8 +130,9 @@ re-parses when the config object changes.
 
 History: search replaces the current entry (typing is not a step back);
 filters, quick filters, sort and page push one, so Back undoes them. Any
-change to search, filters or sort goes back to page 1. Back or a link that
-changes the search updates the box and drops a search still waiting.
+change to search, filters or sort goes back to page 1. Back, Forward or a
+link resets the box to the URL's search and drops a search still waiting,
+even when only a filter changed.
 
 When Back, Forward or a link changes the URL, the URL wins: a `setPage`
 made while that change renders is ignored. The DataTable sends one (it goes
