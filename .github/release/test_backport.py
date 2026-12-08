@@ -2887,13 +2887,17 @@ class WorkflowSteps(unittest.TestCase):
         job = text.split("\n  auto-rc:\n", 1)[1]
         self.assertIn("    needs: pick\n", job)
         self.assertIn(
-            "    if: needs.pick.result == 'success' && (github.event_name == 'push' || inputs.auto_rc_dry_run)\n",
-            job,
+            "    if: \"!cancelled() && needs.pick.outputs.state == 'success'\"\n", job
+        )
+        self.assertIn("    outputs:\n      state: ${{ steps.keep.outcome }}\n", text)
+        self.assertIn(
+            "ref: main ", job.split("actions/checkout@", 1)[1].split("\n\n", 1)[0]
         )
         self.assertIn("    concurrency:\n      group: auto-rc\n", job)
         self.assertEqual(text.count("actions: write"), 1)
         self.assertIn("actions: write", job)
         keep = text.split("- name: Keep the state for Auto RC", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("        id: keep\n", keep)
         self.assertIn("if: github.event_name == 'push' || inputs.auto_rc_dry_run\n", keep)
         self.assertIn("name: relstate\n", keep)
         self.assertIn("path: ${{ runner.temp }}/state.json\n", keep)
