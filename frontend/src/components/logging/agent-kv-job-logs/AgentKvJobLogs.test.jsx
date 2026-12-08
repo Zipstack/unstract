@@ -53,6 +53,20 @@ const MAX_POLL_FAILURES = 3;
 
 const { AgentKvJobLogs } = await import("./AgentKvJobLogs.jsx");
 
+/**
+ * Run a body on fake timers, restoring real ones however it ends. Without
+ * `shouldAdvanceTime`, because that auto-advances and races `waitFor`; under
+ * these timers use `settle()` and `tick()` and assert synchronously.
+ */
+async function onFakeTimers(body) {
+  vi.useFakeTimers();
+  try {
+    await body();
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 /** Advance the poll by whole intervals, flushing what each tick queues. */
 async function tick(times = 1) {
   for (let i = 0; i < times; i++) {
@@ -124,51 +138,59 @@ function replyLogsGone({ job = {} } = {}) {
 }
 
 /**
+ * A request this test will settle by hand. Pushes its controls onto `sink` and
+ * returns the promise the component awaits.
+ */
+function held(sink, extra = {}) {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  sink.push({ ...extra, resolve, reject });
+  return promise;
+}
+
+/**
  * Hold every `/logs/` request open so the test decides the order they land in.
- * Returns the pending list; each entry carries the page and level it was asked
- * for, plus `resolve`/`reject`.
+ * Each pending entry carries the page and level it was asked for.
  */
 function deferLogs({ job = {} } = {}) {
   const pending = [];
   get.mockImplementation((url, config) => {
-    if (url.endsWith("/logs/")) {
-      let resolve;
-      let reject;
-      const promise = new Promise((res, rej) => {
-        resolve = res;
-        reject = rej;
-      });
-      pending.push({
-        page: config?.params?.page,
-        level: config?.params?.level,
-        resolve: (lines, count) =>
-          resolve({ data: { count: count ?? lines.length, results: lines } }),
-        reject,
-      });
-      return promise;
+    if (!url.endsWith("/logs/")) {
+      return Promise.resolve({ data: { count: 1, results: [job] } });
     }
-    return Promise.resolve({ data: { count: 1, results: [job] } });
+    const promise = held(pending, {
+      page: config?.params?.page,
+      level: config?.params?.level,
+    });
+    const entry = pending.at(-1);
+    const settle = entry.resolve;
+    entry.resolve = (lines, count) =>
+      settle({ data: { count: count ?? lines.length, results: lines } });
+    return promise;
   });
   return pending;
 }
 
-/** Hold the header request open, so an older row can land after a newer one. */
-function deferJob({ lines = [] } = {}) {
+/**
+ * Hold the header request open, so an older row can land after a newer one.
+ * `logs` decides what the (immediate) log request returns: rows, or a rejection.
+ */
+function deferJob({ lines = [], logsReject = null } = {}) {
   const pending = [];
   get.mockImplementation((url) => {
     if (url.endsWith("/logs/")) {
-      return Promise.resolve({ data: { count: lines.length, results: lines } });
+      return logsReject?.()
+        ? Promise.reject(logsReject())
+        : Promise.resolve({ data: { count: lines.length, results: lines } });
     }
-    let resolve;
-    let reject;
-    const promise = new Promise((res, rej) => {
-      resolve = res;
-      reject = rej;
-    });
-    pending.push({
-      resolve: (job) => resolve({ data: { count: 1, results: [job] } }),
-      reject,
-    });
+    const promise = held(pending);
+    const entry = pending.at(-1);
+    const settle = entry.resolve;
+    entry.resolve = (job) => settle(headerOf(job));
     return promise;
   });
   return pending;
@@ -199,6 +221,18 @@ function replyBarePageNotFound({ job = {} } = {}) {
  * caught that; a green suite did not.
  */
 const settle = () => act(async () => undefined);
+
+/** Load a multi-page log and move the reader to page 2. */
+async function onPageTwo() {
+  reply({ job: kvJob("COMPLETED"), lines: [line(1, "a line")], count: 120 });
+  const rendered = render(<AgentKvJobLogs />);
+  await screen.findByText("a line");
+  fireEvent.click(screen.getByRole("button", { name: "Page 2" }));
+  await waitFor(() =>
+    expect(logCalls().some(([, c]) => c?.params?.page === 2)).toBe(true),
+  );
+  return rendered;
+}
 
 /** Open the level picker and take one of its rows. */
 function pickLevel(container, name) {
@@ -1066,17 +1100,7 @@ describe("AgentKvJobLogs", () => {
 
   it("re-asks for page 1 after retention, not the page the reader was on", async () => {
     /** Otherwise a later successful refresh 404s on a page that no longer exists. */
-    reply({
-      job: kvJob("COMPLETED"),
-      lines: [line(1, "a line")],
-      count: 120,
-    });
-    render(<AgentKvJobLogs />);
-    await screen.findByText("a line");
-    fireEvent.click(screen.getByRole("button", { name: "Page 2" }));
-    await waitFor(() =>
-      expect(logCalls().some(([, c]) => c?.params?.page === 2)).toBe(true),
-    );
+    await onPageTwo();
 
     replyLogsGone({
       job: kvJob("COMPLETED"),
@@ -1236,5 +1260,77 @@ describe("AgentKvJobLogs", () => {
     await settle();
 
     expect(screen.getByRole("switch")).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("ignores a superseded tick, so a stale failure cannot alert over a fresh success", async () => {
+    /**
+     * Sequencing the two requests was not enough. A tick's log request can fail
+     * while it is still the newest -- so the error is captured -- and the tick
+     * then waits on its header. By the time that header lands a newer tick may
+     * have succeeded, and without a guard on the TICK the old one still raises
+     * its alert and moves the failure count. Reported by review as P1.
+     */
+    let linesFail = true;
+    const pending = deferJob({
+      lines: [line(1, "fresh")],
+      logsReject: () => (linesFail ? { response: { status: 500 } } : null),
+    });
+
+    render(<AgentKvJobLogs />);
+    await waitFor(() => expect(pending.length).toBe(1));
+
+    // Tick 1: its log request fails NOW, while it is still the newest, so the
+    // error is captured. Its header stays open.
+    fireEvent.click(screen.getByRole("button", { name: /refresh/i }));
+    await waitFor(() => expect(pending.length).toBe(2));
+
+    // Tick 2: both requests succeed, and it settles first.
+    linesFail = false;
+    fireEvent.click(screen.getByRole("button", { name: /refresh/i }));
+    await waitFor(() => expect(pending.length).toBe(3));
+    await act(async () => {
+      pending[2].resolve(kvJob("RUNNING"));
+    });
+    await screen.findByText("fresh");
+    const afterFresh = setAlertDetails.mock.calls.length;
+
+    // Tick 1's header lands last, carrying the stale log failure.
+    await act(async () => {
+      pending[1].resolve(kvJob("RUNNING"));
+    });
+
+    expect(setAlertDetails).toHaveBeenCalledTimes(afterFresh);
+    expect(screen.getByText("fresh")).toBeInTheDocument();
+  });
+
+  it("starts the budget fresh when the reader turns the poll back on", async () => {
+    /**
+     * After the ceiling disarms it, re-arming kept the exhausted count and the
+     * stopped notice: the warning stayed up while polling ran, and the first
+     * failure re-stopped it at once. Reported by review as P2.
+     */
+    await onFakeTimers(async () => {
+      replyLogsFail(500, "RUNNING");
+      render(<AgentKvJobLogs />);
+      const toggle = screen.getByRole("switch");
+      await settle();
+
+      // Drive it to the ceiling.
+      await tick(MAX_POLL_FAILURES);
+      expect(toggle).toHaveAttribute("aria-checked", "false");
+      expect(
+        screen.getByText(/Auto-refresh stopped after repeated failures/),
+      ).toBeInTheDocument();
+
+      // The reader turns it back on: the notice goes and the budget resets.
+      fireEvent.click(toggle);
+      await settle();
+      expect(toggle).toHaveAttribute("aria-checked", "true");
+      expect(screen.queryByText(/Auto-refresh stopped/)).toBeNull();
+
+      // One failure must not re-stop it -- the count started over.
+      await tick();
+      expect(toggle).toHaveAttribute("aria-checked", "true");
+    });
   });
 });

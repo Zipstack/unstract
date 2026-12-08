@@ -255,18 +255,13 @@ function ExecutionLogs() {
     setAutoRefresh(false);
   }, [activeTab]);
 
-  // Keep the tab in step with the route AFTER mount as well. The initialiser
-  // above runs once, and `type` can change without a remount: both log routes
-  // render the SAME component at the same position (`useMainAppRoutes.jsx`), so
-  // React reconciles it rather than remounting. Without this, going back to a
-  // drill-down left the strip highlighting whichever tab was picked last.
+  // Keep the tab in step with the route after mount too: both log routes render
+  // the same component at the same position (`useMainAppRoutes.jsx`), so React
+  // reconciles rather than remounts and the initialiser runs only once.
   //
-  // It resets the page and the sort for the same reason `onChange` does, and
-  // that is the load-bearing half: the tabs share one `pagination`/`ordering`,
-  // so changing the tab without them left the list asking the new tab for a
-  // page number the old one had -- which DRF answers with a 404 once the new
-  // tab has fewer rows, so a reader pressing Back twice got an error toast over
-  // an empty list.
+  // It resets the page and the sort because the tabs share one
+  // `pagination`/`ordering`, and asking a tab for another tab's page number is
+  // a 404 once it has fewer rows.
   useEffect(() => {
     if (!TAB_KEYS.has(type) || type === activeTab) {
       return;

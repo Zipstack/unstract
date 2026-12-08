@@ -87,20 +87,22 @@ const AgentKvJobLogs = () => {
   });
   const [autoRefresh, setAutoRefresh] = useState(false);
   const autoRefreshIntervalRef = useRef(null);
-  // Which job auto-refresh has already been armed for, so a reader who switches
-  // it off is not overridden. Keyed on the row's own id rather than the route
-  // param: `job` is one render behind `id`, so on an id change the route param
-  // is already the new job while the status still belongs to the old one, and
-  // keying on `id` spent the one arming opportunity on the wrong job's status.
+  // Which job auto-refresh has been armed for, so a reader who switches it off
+  // is not overridden. Keyed on the ROW's id, not the route param: `job` lags
+  // `id` by a round trip, so the route param alone would arm off the previous
+  // job's status.
   const armedForRef = useRef(null);
   const [logUnavailable, setLogUnavailable] = useState(false);
   // The poll, the filter effect and the pager are routinely in flight together,
   // so only the newest response may touch the screen.
   const requestSeqRef = useRef(0);
   const jobSeqRef = useRef(0);
-  // Consecutive POLL failures only. A fetch the reader asked for always reports,
-  // and resets this -- charging the poll's spent budget to a Refresh click left
-  // every click after the first silent.
+  // Sequencing the two requests is not enough: a tick resolves when BOTH of
+  // its requests settle, so a tick whose log request already failed can land
+  // after a newer one succeeded and still write its own alert and failure
+  // count. The decision needs the same guard as the writes under it.
+  const tickSeqRef = useRef(0);
+  // Consecutive POLL failures only; a fetch the reader asked for resets it.
   const pollFailuresRef = useRef(0);
   const [pollingStopped, setPollingStopped] = useState(false);
   const lastFaultRef = useRef(null);
@@ -108,13 +110,11 @@ const AgentKvJobLogs = () => {
   const isTerminal = !!job?.status && TERMINAL_STATES.has(job.status);
 
   /**
-   * The job row for the header. Returns the error instead of reporting it: the
-   * caller decides, because this and `fetchLines` are issued as one tick and a
-   * tick is what the failure budget counts.
+   * The job row for the header. Returns the error rather than reporting it, so
+   * the tick decides once for both requests.
    *
-   * Sequenced for the same reason `fetchLines` is -- `job.status` drives
-   * `isTerminal` and the arming one-shot, so an older row landing last could
-   * disarm a running job and re-arm over a reader who had switched it off.
+   * Sequenced because `job.status` drives `isTerminal` and the arming
+   * one-shot: an older row landing last would disarm a running job.
    */
   const fetchJob = async () => {
     jobSeqRef.current += 1;
@@ -179,8 +179,8 @@ const AgentKvJobLogs = () => {
         return null;
       }
       // Only the RETENTION refusal is absorbed, and it identifies itself by
-      // `code`: keying on the bare status swallowed three other 404s and
-      // reported each to the reader as deleted files.
+      // `code`. This route also 404s a page past the end, a non-UUID id, and
+      // an unserved path, none of which mean the data is gone.
       const codes = (err?.response?.data?.errors ?? []).map((e) => e?.code);
       if (err?.response?.status === 404 && codes.includes(RETENTION_CODE)) {
         setLogUnavailable(true);
@@ -206,10 +206,8 @@ const AgentKvJobLogs = () => {
         codes.includes("not_found") &&
         page > 1
       ) {
-        // Re-request, not just re-number: resetting `current` alone left the
-        // pager reading 1 over the rows of the page that no longer exists, and
-        // nothing else would have fetched. Page 1 cannot recurse -- `page > 1`
-        // is false there, so a 404 on it is reported like any other.
+        // Re-request, not just re-number, or the pager reads 1 over the old
+        // page's rows. Page 1 cannot recurse: `page > 1` is false there.
         setPagination((prev) => ({ ...prev, current: 1 }));
         return fetchLines(1);
       }
@@ -226,6 +224,20 @@ const AgentKvJobLogs = () => {
    * and clear the poll's budget, so a streak spent by the interval can never
    * silence a deliberate action.
    */
+  /**
+   * Turning the poll back on is a fresh start. Without this the exhausted
+   * count and the stopped notice survived, so the warning stayed up while
+   * polling ran and the first failure re-stopped it immediately.
+   */
+  const armAutoRefresh = (on) => {
+    if (on) {
+      pollFailuresRef.current = 0;
+      lastFaultRef.current = null;
+      setPollingStopped(false);
+    }
+    setAutoRefresh(on);
+  };
+
   const report = (err) => {
     pollFailuresRef.current = 0;
     setPollingStopped(false);
@@ -236,25 +248,28 @@ const AgentKvJobLogs = () => {
 
   /**
    * One tick: both requests, then one decision about what to tell the reader.
+   * A tick counts as failed if either request fails.
    *
-   * The budget lives here rather than in `fetchLines` because a tick is two
-   * requests and only one of them used to be counted -- so a failing header
-   * route alongside a healthy log route reset the counter every 30s, never hit
-   * the ceiling, and alerted forever, which is the defect the ceiling exists to
-   * prevent.
-   *
-   * `polled` is what separates the poll from the reader. A fetch the reader
-   * asked for always reports and clears the budget; only the interval's own
-   * failures accumulate and can disarm it.
+   * `polled` separates the poll from the reader. A fetch the reader asked for
+   * always reports and clears the budget; only the interval's own failures
+   * accumulate and can disarm it.
    */
   const refresh = async (
     page = pagination.current,
     { polled = false } = {},
   ) => {
+    tickSeqRef.current += 1;
+    const tick = tickSeqRef.current;
     const [jobErr, linesErr] = await Promise.all([
       fetchJob(),
       fetchLines(page),
     ]);
+    // A superseded tick has nothing to say: the newer one reports its own
+    // outcome, and letting this one through re-raised a stale alert and moved
+    // a failure count that no longer describes anything.
+    if (tickSeqRef.current !== tick) {
+      return;
+    }
     const err = linesErr ?? jobErr;
 
     if (!polled) {
@@ -431,7 +446,7 @@ const AgentKvJobLogs = () => {
             />
             <LogsRefreshControls
               autoRefresh={autoRefresh}
-              setAutoRefresh={setAutoRefresh}
+              setAutoRefresh={armAutoRefresh}
               onRefresh={() => {
                 void refresh();
               }}
