@@ -24,7 +24,7 @@ VERSION=local docker compose -f docker-compose.build.yaml build worker-unified
 ```bash
 cd workers
 uv sync
-cp sample.env .env           # then apply the "Local Development Overrides" block at the end of it
+cp sample.env .env           # then apply the "Local Development Overrides" block in it
 ./run-worker.sh pg           # every PG-queue role + the reaper, in the background
 ```
 
@@ -37,7 +37,7 @@ Set `LOG_TRANSPORT=redis` in `.env`; the code default is `celery`. The log-strea
 - `INTERNAL_API_BASE_URL`: Backend internal API URL
 - `INTERNAL_SERVICE_API_KEY`: Authentication key
 - `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_SCHEMA`: The backend's PostgreSQL database, which also holds the task queue (`pg_queue_message`)
-- `LOG_TRANSPORT=redis`: Publish execution logs to Redis. With any other value, `run-worker.sh` also requires the `CELERY_BROKER_*` settings
+- `LOG_TRANSPORT=redis`: Publish execution logs to Redis. With any other value, logs go through the `CELERY_BROKER_*` settings, and `run-worker.sh` requires `CELERY_BROKER_BASE_URL`
 
 **Per consumer:** the `WORKER_PG_QUEUE_CONSUMER_*` variables (queue list, concurrency, health port, timeouts). See [`queue_backend/pg_queue/README.md`](queue_backend/pg_queue/README.md) for every variable and its default.
 
@@ -45,7 +45,7 @@ Set `LOG_TRANSPORT=redis` in `.env`; the code default is `celery`. The log-strea
 
 ### Health Checks
 
-Each PG-queue consumer serves `/health` on `WORKER_PG_QUEUE_CONSUMER_HEALTH_PORT` (8090 inside the container), and the reaper on `WORKER_PG_REAPER_HEALTH_PORT` (8086). Compose maps them to these host ports:
+Each PG-queue consumer serves `/health` on `WORKER_PG_QUEUE_CONSUMER_HEALTH_PORT` (8090 inside the container; `worker-sandbox` uses 8092 and is not mapped), and the reaper on `WORKER_PG_REAPER_HEALTH_PORT` (8086). Compose maps them to these host ports:
 
 ```bash
 curl http://localhost:8093/health  # worker-pg-orchestrator-api
@@ -135,12 +135,12 @@ Set the level with `LOG_LEVEL` (`DEBUG`, `INFO`, `WARNING`, `ERROR`).
    ```bash
    docker logs unstract-worker-pg-fileproc
    # Or, for workers started with run-worker.sh
-   ./run-worker.sh -L
+   ./run-worker.sh -L pg-fileproc
    ```
 
 ### Long Tasks Redelivered or Killed
 
-- `WORKER_PG_QUEUE_CONSUMER_VT_SECONDS` bounds how long one task may run. It must exceed the longest task on that queue.
+- `WORKER_PG_QUEUE_CONSUMER_VT_SECONDS` is how long a stopping worker (deploy, scale-down) waits for running tasks; a task still running then is killed and redelivered. It must exceed the longest task on that queue.
 - `WORKER_PG_QUEUE_CONSUMER_HEALTH_STALE_SECONDS` must sit above it, or the health check fails while a long task runs.
 - Compose sets both per service; see `worker-pg-fileproc` and `worker-pg-executor` for examples.
 

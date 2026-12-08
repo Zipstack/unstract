@@ -12,7 +12,7 @@ The workers run every asynchronous job: API deployment and ETL/Task executions, 
 
 ### Transport
 
-Tasks travel over **PostgreSQL**, not a message broker. A producer inserts a row into `pg_queue_message`, and a `pg-queue-consumer` process claims it with `SELECT ... FOR UPDATE SKIP LOCKED`. PG is the only task transport. Execution logs go through a Redis list instead when `LOG_TRANSPORT=redis`, which the compose stack sets on every service.
+Tasks travel over **PostgreSQL**, not a message broker. A producer inserts a row into `pg_queue_message`, and a `pg-queue-consumer` process claims it with `SELECT ... FOR UPDATE SKIP LOCKED`. PG is the only task transport. Execution logs go through a Redis list instead when `LOG_TRANSPORT=redis`, which the compose stack sets on the backend, the runner and every worker that publishes logs.
 
 See [`queue_backend/pg_queue/README.md`](queue_backend/pg_queue/README.md) for the queue terminology and every `WORKER_PG_QUEUE_*` variable.
 
@@ -27,7 +27,7 @@ All roles run from one image, `unstract/worker-unified`. In [`docker/docker-comp
 | `worker-pg-fileproc` | `file_processing`, `file_processing_priority`, `api_file_processing` | Process file batches through the workflow's tools |
 | `worker-pg-callback` | `file_processing_callback`, `celery_callback`, `api_file_processing_callback` | Finalise an execution once all its batches are done |
 | `worker-pg-executor` | `celery_executor_*` | LLM extraction, indexing and Prompt Studio runs |
-| `worker-pg-ide-callback` | `ide_callback`, `agent_kv_callback` | Prompt Studio post-run callbacks |
+| `worker-pg-ide-callback` | `ide_callback`, `agent_kv_callback` | Prompt Studio post-run callbacks; Agent KV job completion and webhooks |
 | `worker-pg-notification` | `notifications*` | Webhook notifications |
 | `worker-pg-scheduler` | `scheduler` | Run scheduled pipeline triggers |
 | `worker-pg-metrics` | `dashboard_metric_events` | Dashboard metric aggregation |
@@ -57,7 +57,7 @@ Then set `DJANGO_APP_BACKEND_URL` for your setup:
 
 - Full Docker: `http://unstract-backend:8000`
 - Backend on host, workers in Docker: `http://172.17.0.1:8000` (Linux) or `http://host.docker.internal:8000` (Mac/Windows)
-- Everything local: `http://localhost:8000`, and apply the "Local Development Overrides" block at the end of `sample.env` (internal API, database and Redis hosts)
+- Everything local: `http://localhost:8000`, and apply the "Local Development Overrides" block in `sample.env` (localhost hosts for the internal API, database, Redis and the other services)
 
 Also set `LOG_TRANSPORT=redis`. The code default is `celery`, which publishes execution logs through the `CELERY_BROKER_*` settings instead of Redis.
 
@@ -77,7 +77,7 @@ Also set `LOG_TRANSPORT=redis`. The code default is `celery`, which publishes ex
 ./run-worker.sh -k                     # Kill all
 ```
 
-The roles are listed in `PG_CONSUMER_ROLES` at the top of `run-worker.sh`; `./run-worker.sh --help` covers the options. The log-stream consumer is not a `run-worker.sh` role: run `worker-log-stream-consumer` from compose to see execution logs.
+The roles are listed in `PG_CONSUMER_ROLES` at the top of `run-worker.sh` (`pg-ide-callback` and `pg-notification` start only as part of `pg`); `./run-worker.sh --help` covers the options. The log-stream consumer is not a `run-worker.sh` role: run `worker-log-stream-consumer` from compose to see execution logs.
 
 ## Architecture
 

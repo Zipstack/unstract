@@ -10,9 +10,11 @@ Browser → Django Backend → PG queue (celery_executor_*) → Executor Worker 
 
 1. User clicks "Run" in Prompt Studio IDE → Backend enqueues the task on a `celery_executor_*` queue in PostgreSQL (`pg_queue_message`)
 2. Executor worker claims the task and runs the LLM extraction
-3. The executor enqueues a follow-up task on an IDE callback queue (`ide_callback`, or `agent_kv_callback` for Agent KV runs)
+3. The executor enqueues a follow-up task on the `ide_callback` queue
 4. IDE callback worker persists results via internal API and pushes via Socket.IO
 5. Browser receives result in real-time
+
+Agent KV jobs follow the same path, with the callback on `agent_kv_callback`: it finalises the job and sends its webhook instead of a Socket.IO event.
 
 Workflow executions use the same queues as a request-reply call: the file-processing worker enqueues the Structure Tool's work and waits for the executor's result in `pg_task_result`.
 
@@ -36,7 +38,7 @@ Key environment variables:
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `PG_EXECUTOR_CONCURRENCY` | `4` | Number of concurrent executor processes (compose) |
-| `WORKER_PG_EXECUTOR_VT_SECONDS` | `3660` | Maximum run time of one task (the consumer's drain bound); must exceed the longest executor task. A crashed worker's task is redelivered sooner, after the renewable lease expires (compose) |
+| `WORKER_PG_EXECUTOR_VT_SECONDS` | `3660` | How long a stopping worker waits for running tasks before they are killed and redelivered; must exceed the longest executor task. A crashed worker's task is redelivered sooner, after the renewable lease expires (compose) |
 | `EXECUTOR_RESULT_TIMEOUT` | `3600` | How long callers wait for results |
 
 ## Queues

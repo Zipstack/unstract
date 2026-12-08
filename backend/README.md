@@ -105,7 +105,7 @@ Now you can login with the new credentials.
 
 ETL, Task and API Deployment executions, webhook notifications and scheduled jobs run asynchronously in the workers under [`workers/`](../workers/README.md), not in the backend process. The backend enqueues work onto PostgreSQL-backed queues (`pg_queue_message`), and `pg-queue-consumer` workers claim it with `SELECT ... FOR UPDATE SKIP LOCKED`. No task goes through a message broker.
 
-Execution logs take a different path: with `LOG_TRANSPORT=redis`, which the compose stack sets on every service, they are published to Redis and drained by `worker-log-stream-consumer`.
+Execution logs take a different path: with `LOG_TRANSPORT=redis`, which the compose stack sets on the backend, the runner and every worker that publishes logs, they are published to Redis and drained by `worker-log-stream-consumer`.
 
 ### Queues
 
@@ -118,7 +118,8 @@ Several queue names keep their old `celery` prefix.
 | `file_processing`, `api_file_processing` | File batches of an execution.              |
 | `file_processing_callback`, `celery_callback`, `api_file_processing_callback` | Finalising an execution once all its batches are done. |
 | `celery_executor_*`        | LLM extraction, indexing and Prompt Studio runs.         |
-| `ide_callback`, `agent_kv_callback` | Prompt Studio post-run callbacks.               |
+| `ide_callback`             | Prompt Studio post-run callbacks.                        |
+| `agent_kv_callback`        | Agent KV job completion and webhooks.                    |
 | `notifications*`           | Webhook notifications.                                   |
 
 [`workers/README.md`](../workers/README.md) lists which worker drains each queue. [`workers/queue_backend/pg_queue/README.md`](../workers/queue_backend/pg_queue/README.md) is the configuration reference for the queue itself.
@@ -132,7 +133,7 @@ cd ../workers
 ./run-worker.sh pg    # every PG-queue role + the reaper, in the background
 ```
 
-The roles are listed in `PG_CONSUMER_ROLES` at the top of `run-worker.sh`. The log-stream consumer is not one of them; run `worker-log-stream-consumer` from compose to see execution logs.
+The roles are listed in `PG_CONSUMER_ROLES` at the top of `run-worker.sh`; `pg-ide-callback` and `pg-notification` start only as part of `pg`. The log-stream consumer is not one of them; run `worker-log-stream-consumer` from compose to see execution logs.
 
 ## Connecting to Postgres
 
