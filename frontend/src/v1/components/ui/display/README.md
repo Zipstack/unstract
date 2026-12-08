@@ -27,7 +27,7 @@ import {
 | `StatusChip` | A state: a dot plus a label | 20 tall |
 | `Chip` | A selected value with an optional remove button (MultiSelect uses it) | 20 tall |
 | `RunHistoryBar` | The last five runs as clickable status pills | 26 tall |
-| `Avatar` | A person or organisation, as a picture or initials | 24 (`sm`) or 32 (`md`) |
+| `Avatar` | A person or organisation, as a picture or initials | 24, 28, 32 or 36 (`xs` to `lg`) |
 | `AvatarGroup` | Several avatars, overlapped, with a "+N" overflow | as `Avatar` |
 | `Card` | A surface with a header, sections and a footer | |
 | `StatTile` | A label, a value, a delta with direction and a caption | |
@@ -104,12 +104,19 @@ ignoring case:
 | --- | --- | --- |
 | `name` | `string`, the accessible name and the initials | required |
 | `src` | `string`; initials show until it loads, or if it fails | |
-| `size` | `"sm" \| "md"` | `"md"` |
-| `shape` | `"round" \| "square"` | `"round"` |
+| `size` | `"xs" \| "sm" \| "md" \| "lg"` (24, 28, 32, 36) | `"md"` |
+| `shape` | `"round" \| "square"`; a `className` radius overrides it | `"round"` |
+| `tone` | `"neutral" \| "primary" \| "primary-muted"` | `"neutral"` |
+| `initials` | `string`, shown instead of the derived letters | first letters of two words |
+| `decorative` | `boolean`; hidden from screen readers | `false` |
 | `className` | `string` | |
 
 The avatar is one `role="img"` named `name`; the initials are hidden from
-screen readers, so the name is heard once.
+screen readers, so the name is heard once. The initials come from
+`initials()` in `@v1/lib/organizations`; pass `initial(name)` for one letter
+or `organizationInitials(name)` for an organisation. Make it `decorative`
+when the name is already written or announced beside it (a labelled
+trigger, a menu header).
 
 ### `AvatarGroup`
 
@@ -117,7 +124,7 @@ screen readers, so the name is heard once.
 | --- | --- | --- |
 | `people` | `ReadonlyArray<{ id; name; src? }>` | required |
 | `max` | `number`, avatars shown before "+N" | `4` |
-| `size` | `"sm" \| "md"` | `"md"` |
+| `size` | as `Avatar` | `"md"` |
 | `shape` | `"round" \| "square"` | `"round"` |
 | `aria-label` | `string` | `"{n} people"` |
 | `className` | `string` | |

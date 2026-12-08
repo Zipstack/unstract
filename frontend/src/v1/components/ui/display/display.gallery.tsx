@@ -82,7 +82,23 @@ export const DISPLAY_GALLERY: readonly GalleryEntry[] = [
   },
   { name: "run history bar, empty", element: <RunHistoryBar runs={[]} /> },
   { name: "avatar md", element: <Avatar name="Ritwik Gupta" /> },
+  { name: "avatar xs", element: <Avatar name="Ritwik Gupta" size="xs" /> },
   { name: "avatar sm", element: <Avatar name="Ritwik Gupta" size="sm" /> },
+  { name: "avatar lg", element: <Avatar name="Ritwik Gupta" size="lg" /> },
+  {
+    name: "avatar tone primary, one letter",
+    element: (
+      <Avatar name="Ritwik Gupta" tone="primary" initials="R" shape="square" />
+    ),
+  },
+  {
+    name: "avatar tone primary-muted",
+    element: <Avatar name="Zipstack Inc" tone="primary-muted" size="lg" />,
+  },
+  {
+    name: "avatar decorative",
+    element: <Avatar name="Ritwik Gupta" decorative />,
+  },
   {
     name: "avatar square",
     element: <Avatar name="Zipstack Inc" shape="square" />,
@@ -96,8 +112,8 @@ export const DISPLAY_GALLERY: readonly GalleryEntry[] = [
     element: <AvatarGroup people={PEOPLE} max={3} />,
   },
   {
-    name: "avatar group sm, no overflow",
-    element: <AvatarGroup people={PEOPLE.slice(0, 3)} size="sm" />,
+    name: "avatar group xs, no overflow",
+    element: <AvatarGroup people={PEOPLE.slice(0, 3)} size="xs" />,
   },
   {
     name: "avatar group square",

@@ -16,13 +16,17 @@ const STACK_CLASS: Record<
   AvatarSize,
   Readonly<{ group: string; ring: string }>
 > = {
+  xs: { group: "ui:-space-x-0.5", ring: "ui:ring-1 ui:ring-background" },
   sm: { group: "ui:-space-x-0.5", ring: "ui:ring-1 ui:ring-background" },
   md: { group: "ui:-space-x-1", ring: "ui:ring-2 ui:ring-background" },
+  lg: { group: "ui:-space-x-1", ring: "ui:ring-2 ui:ring-background" },
 };
 
 const OVERFLOW_SIZE_CLASS: Record<AvatarSize, string> = {
-  sm: "ui:size-6 ui:text-overline",
+  xs: "ui:size-6 ui:text-overline",
+  sm: "ui:size-7 ui:text-overline",
   md: "ui:size-8 ui:text-caption ui:font-semibold",
+  lg: "ui:size-9 ui:text-body-small ui:font-semibold",
 };
 
 export type AvatarGroupProps = Readonly<{

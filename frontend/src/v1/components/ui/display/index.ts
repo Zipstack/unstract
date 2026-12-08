@@ -7,7 +7,7 @@ export {
   type AvatarProps,
   type AvatarShape,
   type AvatarSize,
-  initials,
+  type AvatarTone,
 } from "./Avatar";
 export {
   AvatarGroup,

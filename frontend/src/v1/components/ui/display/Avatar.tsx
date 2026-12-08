@@ -1,22 +1,27 @@
 import { cn } from "@v1/lib/cn";
+import { initials as initialsOf } from "@v1/lib/organizations";
 import { Avatar as RadixAvatar } from "radix-ui";
 import type { JSX } from "react";
 
-export type AvatarSize = "sm" | "md";
+/** 24, 28, 32 and 36 px. */
+export type AvatarSize = "xs" | "sm" | "md" | "lg";
 export type AvatarShape = "round" | "square";
+export type AvatarTone = "neutral" | "primary" | "primary-muted";
 
 const SIZE_CLASS: Record<AvatarSize, string> = {
-  sm: "ui:size-6 ui:text-overline",
-  md: "ui:size-8 ui:text-caption ui:font-semibold",
+  xs: "ui:size-6 ui:text-overline",
+  sm: "ui:size-7 ui:text-overline",
+  md: "ui:size-8 ui:text-caption",
+  lg: "ui:size-9 ui:text-body-small",
 };
 
-/** Up to two initials: first and last word ("Ada Lovelace" is "AL"). */
-export function initials(name: string): string {
-  const words = name.trim().split(/\s+/).filter(Boolean);
-  const first = words[0]?.charAt(0) ?? "";
-  const last = words.length > 1 ? (words.at(-1)?.charAt(0) ?? "") : "";
-  return (first + last).toUpperCase();
-}
+const TONE_CLASS: Record<AvatarTone, string> = {
+  // `input`, not `muted`: in Unstract `muted` equals the page background.
+  // muted-foreground on `input` falls short of 4.5:1, so text is foreground.
+  neutral: "ui:bg-input ui:text-foreground",
+  primary: "ui:bg-primary ui:text-primary-foreground",
+  "primary-muted": "ui:bg-primary-muted ui:text-primary",
+};
 
 export type AvatarProps = Readonly<{
   /** Who it shows; the accessible name and the source of the initials. */
@@ -24,7 +29,13 @@ export type AvatarProps = Readonly<{
   /** The picture; the initials show until it loads, or if it fails. */
   src?: string;
   size?: AvatarSize;
+  /** `square` has small rounded corners; a `className` radius overrides it. */
   shape?: AvatarShape;
+  tone?: AvatarTone;
+  /** Letters to show instead of the first letters of two words of `name`. */
+  initials?: string;
+  /** Hides it from screen readers, for an avatar beside text that already names it. */
+  decorative?: boolean;
   className?: string;
 }>;
 
@@ -34,6 +45,9 @@ export function Avatar({
   src,
   size = "md",
   shape = "round",
+  tone = "neutral",
+  initials,
+  decorative = false,
   className,
 }: AvatarProps): JSX.Element {
   return (
@@ -41,13 +55,13 @@ export function Avatar({
     // reader hears the name once and never the bare letters.
     <RadixAvatar.Root
       data-slot="avatar"
-      role="img"
-      aria-label={name}
-      // `input`, not `muted`: in Unstract `muted` equals the page background.
-      // muted-foreground on `input` falls short of 4.5:1, so text is foreground.
+      {...(decorative
+        ? { "aria-hidden": true }
+        : { role: "img", "aria-label": name })}
       className={cn(
-        "ui:inline-flex ui:shrink-0 ui:items-center ui:justify-center ui:overflow-hidden ui:bg-input ui:align-middle ui:text-foreground ui:select-none",
+        "ui:inline-flex ui:shrink-0 ui:items-center ui:justify-center ui:overflow-hidden ui:align-middle ui:font-semibold ui:select-none",
         SIZE_CLASS[size],
+        TONE_CLASS[tone],
         shape === "round" ? "ui:rounded-full" : "ui:rounded-sm",
         className,
       )}
@@ -59,7 +73,9 @@ export function Avatar({
           className="ui:size-full ui:object-cover"
         />
       ) : null}
-      <RadixAvatar.Fallback aria-hidden>{initials(name)}</RadixAvatar.Fallback>
+      <RadixAvatar.Fallback aria-hidden>
+        {initials ?? initialsOf(name)}
+      </RadixAvatar.Fallback>
     </RadixAvatar.Root>
   );
 }

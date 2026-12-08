@@ -1,7 +1,7 @@
 import { screen } from "@testing-library/react";
 import { renderV1 } from "@v1/test";
 import { describe, expect, it, vi } from "vitest";
-import { Avatar, initials } from "./Avatar";
+import { Avatar } from "./Avatar";
 import { AvatarGroup } from "./AvatarGroup";
 import { Badge } from "./Badge";
 import {
@@ -133,19 +133,36 @@ describe("Badge", () => {
 });
 
 describe("Avatar", () => {
-  it.each([
-    ["Ada Lovelace", "AL"],
-    ["ada", "A"],
-    ["  Grace  Brewster Hopper ", "GH"],
-    ["", ""],
-  ])("initials of %j are %j", (name, expected) => {
-    expect(initials(name)).toBe(expected);
+  it("is one image named after the person, showing initials", () => {
+    renderV1(<Avatar name="Grace Brewster Hopper" />);
+    const avatar = screen.getByRole("img", { name: "Grace Brewster Hopper" });
+    // The first letters of the first two words, as everywhere in v1.
+    expect(avatar.textContent).toBe("GB");
   });
 
-  it("is one image named after the person, showing initials", () => {
-    renderV1(<Avatar name="Ada Lovelace" />);
-    const avatar = screen.getByRole("img", { name: "Ada Lovelace" });
-    expect(avatar.textContent).toBe("AL");
+  it("shows given initials in place of the derived ones", () => {
+    renderV1(<Avatar name="Ada Lovelace" initials="A" />);
+    expect(screen.getByRole("img", { name: "Ada Lovelace" }).textContent).toBe(
+      "A",
+    );
+  });
+
+  it("is hidden from screen readers when decorative", () => {
+    const { container } = renderV1(<Avatar name="Ada Lovelace" decorative />);
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(container.querySelector('[data-slot="avatar"]')).toHaveAttribute(
+      "aria-hidden",
+      "true",
+    );
+  });
+
+  it.each([
+    ["neutral", "ui:bg-input"],
+    ["primary", "ui:bg-primary"],
+    ["primary-muted", "ui:bg-primary-muted"],
+  ] as const)("tone %s fills with %s", (tone, fill) => {
+    renderV1(<Avatar name="Ada Lovelace" tone={tone} />);
+    expect(screen.getByRole("img")).toHaveClass(fill);
   });
 });
 
