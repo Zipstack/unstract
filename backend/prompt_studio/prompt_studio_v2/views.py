@@ -7,6 +7,7 @@ from rest_framework.versioning import URLPathVersioning
 from utils.filtering import FilterHelper
 
 from prompt_studio.permission import PromptAcesssToUser, parse_uuid
+from prompt_studio.prompt_studio_core_v2.models import CustomTool
 from prompt_studio.prompt_studio_v2.constants import ToolStudioPromptKeys
 from prompt_studio.prompt_studio_v2.controller import PromptStudioController
 from prompt_studio.prompt_studio_v2.models import ToolStudioPrompt
@@ -44,11 +45,11 @@ class ToolStudioPromptView(viewsets.ModelViewSet):
             self.request,
             ToolStudioPromptKeys.TOOL_ID,
         )
-        if filter_args:
-            queryset = ToolStudioPrompt.objects.filter(**filter_args)
-        else:
-            queryset = ToolStudioPrompt.objects.all()
-        return queryset
+        # PromptAcesssToUser is object-level only, so list needs its own scope.
+        return ToolStudioPrompt.objects.filter(
+            tool_id__in=CustomTool.objects.for_user(self.request.user),
+            **filter_args,
+        )
 
     @action(detail=True, methods=["post"])
     def reorder_prompts(self, request: Request) -> Response:

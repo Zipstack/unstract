@@ -31,12 +31,21 @@ export interface AccountMenuProps {
   profileHref: string;
 }
 
-function Item({ children, href }: { children: ReactNode; href: string }) {
+function Item({
+  children,
+  href,
+  testId,
+}: {
+  children: ReactNode;
+  href: string;
+  testId: string;
+}) {
   const external = href.startsWith("http");
   return (
     <DropdownMenu.Item asChild className={ITEM}>
       <a
         href={href}
+        data-testid={testId}
         {...(external ? { target: "_blank", rel: "noreferrer" } : {})}
       >
         {children}
@@ -73,7 +82,10 @@ function SignOutEverywhereDialog({
     <AlertDialog.Root open onOpenChange={(open) => !open && !busy && onClose()}>
       <AlertDialog.Portal container={getPortalContainer()}>
         <AlertDialog.Overlay className="ui:fixed ui:inset-0 ui:z-50 ui:bg-scrim" />
-        <AlertDialog.Content className="ui:fixed ui:top-1/2 ui:left-1/2 ui:z-50 ui:w-115 ui:max-w-[calc(100vw-var(--space-8))] ui:-translate-x-1/2 ui:-translate-y-1/2 ui:rounded-lg ui:border ui:border-border ui:bg-popover ui:shadow-xl">
+        <AlertDialog.Content
+          data-testid="sign-out-everywhere-dialog"
+          className="ui:fixed ui:top-1/2 ui:left-1/2 ui:z-50 ui:w-115 ui:max-w-[calc(100vw-var(--space-8))] ui:-translate-x-1/2 ui:-translate-y-1/2 ui:rounded-lg ui:border ui:border-border ui:bg-popover ui:shadow-xl"
+        >
           <div className="ui:flex ui:flex-col ui:gap-1 ui:px-6 ui:pt-6 ui:pb-4">
             <AlertDialog.Title className="ui:text-section-title ui:font-semibold ui:text-foreground">
               Sign out of all devices?
@@ -90,6 +102,7 @@ function SignOutEverywhereDialog({
           )}
           <div className="ui:flex ui:justify-end ui:gap-2 ui:border-t ui:border-border ui:px-6 ui:py-5">
             <AlertDialog.Cancel
+              data-testid="sign-out-everywhere-dialog-cancel"
               disabled={busy}
               className={`${BUTTON} ui:border ui:border-border ui:bg-card ui:text-foreground ui:hover:bg-muted`}
             >
@@ -97,6 +110,7 @@ function SignOutEverywhereDialog({
             </AlertDialog.Cancel>
             <button
               type="button"
+              data-testid="sign-out-everywhere-dialog-ok"
               disabled={busy}
               onClick={() => void confirm()}
               className={`${BUTTON} ui:bg-destructive ui:text-destructive-foreground`}
@@ -136,6 +150,7 @@ export function AccountMenu({ user, profileHref }: AccountMenuProps) {
         </DropdownMenu.Trigger>
         <DropdownMenu.Portal container={getPortalContainer()}>
           <DropdownMenu.Content
+            data-testid="account-menu"
             align="end"
             sideOffset={6}
             className="ui:z-50 ui:flex ui:w-70 ui:flex-col ui:gap-0.5 ui:rounded-lg ui:border ui:border-border ui:bg-popover ui:p-1.5 ui:shadow-md"
@@ -156,12 +171,12 @@ export function AccountMenu({ user, profileHref }: AccountMenuProps) {
               </span>
             </div>
             <DropdownMenu.Separator className="ui:h-px ui:bg-border" />
-            <Item href={profileHref}>
+            <Item href={profileHref} testId="account-menu-profile">
               <CircleUserRound aria-hidden className={ICON} />
               Profile & preferences
             </Item>
             <Slot id="account-menu.plan-billing" props={{}} fallback={null} />
-            <Item href={HELP_URL}>
+            <Item href={HELP_URL} testId="account-menu-help">
               <CircleQuestionMark aria-hidden className={ICON} />
               <span className="ui:flex-1">
                 Help & docs{" "}
@@ -174,6 +189,7 @@ export function AccountMenu({ user, profileHref }: AccountMenuProps) {
             </Item>
             <DropdownMenu.Separator className="ui:h-px ui:bg-border" />
             <DropdownMenu.Item
+              data-testid="account-menu-sign-out"
               className={ITEM}
               onSelect={() => void signOutAndLeave()}
             >
@@ -181,6 +197,7 @@ export function AccountMenu({ user, profileHref }: AccountMenuProps) {
               Sign out
             </DropdownMenu.Item>
             <DropdownMenu.Item
+              data-testid="account-menu-sign-out-everywhere"
               className={ITEM}
               onSelect={() => setConfirmingEverywhere(true)}
             >
