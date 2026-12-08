@@ -24,16 +24,11 @@ const LEVELS = ["INFO", "WARN", "ERROR"];
 // as "nothing selected".
 const ALL_LEVELS = "ALL";
 
-// How many consecutive poll failures before auto-refresh gives up. Without a
-// ceiling a logs route that keeps failing produces one alert per tick for as
-// long as the tab is open -- the alert store keys every entry uniquely, so
-// nothing dedups them -- and re-requests forever.
+// Consecutive poll failures before auto-refresh gives up; without a ceiling a
+// failing route is re-requested for as long as the tab stays open.
 const MAX_POLL_FAILURES = 3;
 
-// The retention refusal's `code`, from `assert_logs_retained`. A bare 404 is
-// ambiguous on this route: a page past the end and an id that is not a UUID
-// both produce one, and reading retention off the status alone told the reader
-// their files were deleted when neither was true.
+// The retention refusal's `code`, from `assert_logs_retained`.
 const RETENTION_CODE = "log_not_retained";
 const TERMINAL_STATES = new Set(["COMPLETED", "FAILED", "CANCELLED"]);
 
@@ -53,9 +48,7 @@ function emptyLogText(level, extractor, unavailable) {
   // Asserts neither that a log once existed nor that anything has been deleted.
   // Both would be false somewhere: a job older than the log feature never had
   // one, and the refusal also fires on a bare `expires_at` with the files still
-  // in place -- on self-hosted OSS indefinitely, since TTL cleanup is the
-  // operator's to schedule and `AGENT_KV_RESULT_TTL_DAYS` is advisory there
-  // (see the agent_kv 0007 migration).
+  // in place, since cleanup runs separately and in capped batches.
   if (unavailable) {
     return "No log is available for this job: its retention window has passed, or its files were deleted";
   }
@@ -101,18 +94,31 @@ const AgentKvJobLogs = () => {
   // keying on `id` spent the one arming opportunity on the wrong job's status.
   const armedForRef = useRef(null);
   const [logUnavailable, setLogUnavailable] = useState(false);
-  // Monotonic id for `fetchLines`. Several calls are routinely in flight -- the
-  // poll, the filter effect, and the pager -- and every resolution used to write
-  // rows, the page number and the retention flag unconditionally, so a slow
-  // response landed on top of a newer one: rows that disagreed with the level
-  // picker, and a page number the filter could not support, which the next poll
-  // then re-requested and got a 404 for.
+  // The poll, the filter effect and the pager are routinely in flight together,
+  // so only the newest response may touch the screen.
   const requestSeqRef = useRef(0);
+  const jobSeqRef = useRef(0);
+  // Consecutive POLL failures only. A fetch the reader asked for always reports,
+  // and resets this -- charging the poll's spent budget to a Refresh click left
+  // every click after the first silent.
   const pollFailuresRef = useRef(0);
+  const [pollingStopped, setPollingStopped] = useState(false);
+  const lastFaultRef = useRef(null);
 
   const isTerminal = !!job?.status && TERMINAL_STATES.has(job.status);
 
+  /**
+   * The job row for the header. Returns the error instead of reporting it: the
+   * caller decides, because this and `fetchLines` are issued as one tick and a
+   * tick is what the failure budget counts.
+   *
+   * Sequenced for the same reason `fetchLines` is -- `job.status` drives
+   * `isTerminal` and the arming one-shot, so an older row landing last could
+   * disarm a running job and re-arm over a reader who had switched it off.
+   */
   const fetchJob = async () => {
+    jobSeqRef.current += 1;
+    const seq = jobSeqRef.current;
     try {
       // The list endpoint filtered to one id, because there is no session-auth
       // retrieve route: the public `GET /agentic-extract/{id}` needs the
@@ -121,12 +127,21 @@ const AgentKvJobLogs = () => {
       const response = await axiosPrivate.get(getUrl(`/agent-kv/jobs/`), {
         params: { id },
       });
+      if (jobSeqRef.current !== seq) {
+        return null;
+      }
       setJob(response?.data?.results?.[0] ?? null);
+      return null;
     } catch (err) {
-      setAlertDetails(handleException(err));
+      return jobSeqRef.current === seq ? err : null;
     }
   };
 
+  /**
+   * One page of lines. Like `fetchJob`, it reports nothing itself and returns
+   * the error, except for the retention refusal, which is a state of the log
+   * rather than a fault and belongs in the table.
+   */
   const fetchLines = async (page) => {
     requestSeqRef.current += 1;
     const seq = requestSeqRef.current;
@@ -142,7 +157,6 @@ const AgentKvJobLogs = () => {
       if (stale()) {
         return;
       }
-      pollFailuresRef.current = 0;
       setPagination((prev) => ({
         ...prev,
         current: page,
@@ -159,37 +173,47 @@ const AgentKvJobLogs = () => {
           message: line?.message,
         })),
       );
+      return null;
     } catch (err) {
       if (stale()) {
-        return;
+        return null;
       }
       // Only the RETENTION refusal is absorbed, and it identifies itself by
-      // `code`. Keying on the bare status swallowed three other 404s -- a page
-      // past the end, an id that is not a UUID, and the route not being served
-      // at all -- and reported each of them to the reader as deleted files,
-      // with the alert suppressed so nothing recorded the real fault.
-      const retention = (err?.response?.data?.errors ?? []).some(
-        (e) => e?.code === RETENTION_CODE,
-      );
-      if (err?.response?.status === 404 && retention) {
+      // `code`: keying on the bare status swallowed three other 404s and
+      // reported each to the reader as deleted files.
+      const codes = (err?.response?.data?.errors ?? []).map((e) => e?.code);
+      if (err?.response?.status === 404 && codes.includes(RETENTION_CODE)) {
         setLogUnavailable(true);
         setLines([]);
-        setPagination((prev) => ({ ...prev, total: 0 }));
-        // A log out of retention will not come back, so stop re-requesting it.
+        // The page as well as the total: a later successful refresh would
+        // otherwise re-request whatever page the reader was on, which DRF 404s
+        // once the log has shrunk -- a loud alert immediately after recovery.
+        setPagination((prev) => ({ ...prev, current: 1, total: 0 }));
+        // A log out of retention will not come back, so stop re-requesting it,
+        // and clear the budget: this is not a fault and must not count toward
+        // the ceiling that would then disarm on one unrelated failure.
         setAutoRefresh(false);
-      } else {
-        // Clear it: a 404 followed by an unrelated failure left the table
-        // asserting retention underneath a toast about something else.
-        setLogUnavailable(false);
-        pollFailuresRef.current += 1;
-        // Alert once per failure streak, not once per tick.
-        if (pollFailuresRef.current <= 1) {
-          setAlertDetails(handleException(err));
-        }
-        if (pollFailuresRef.current >= MAX_POLL_FAILURES) {
-          setAutoRefresh(false);
-        }
+        pollFailuresRef.current = 0;
+        return null;
       }
+      setLogUnavailable(false);
+      // The one 404 the reader can be moved past rather than told about: the
+      // log was trimmed under them, so the page they are on no longer exists.
+      // Reporting "Invalid page." names nothing they can act on, and nothing
+      // else resets the page, so they were parked on a dead page number.
+      if (
+        err?.response?.status === 404 &&
+        codes.includes("not_found") &&
+        page > 1
+      ) {
+        // Re-request, not just re-number: resetting `current` alone left the
+        // pager reading 1 over the rows of the page that no longer exists, and
+        // nothing else would have fetched. Page 1 cannot recurse -- `page > 1`
+        // is false there, so a 404 on it is reported like any other.
+        setPagination((prev) => ({ ...prev, current: 1 }));
+        return fetchLines(1);
+      }
+      return err;
     } finally {
       if (!stale()) {
         setLoading(false);
@@ -197,9 +221,72 @@ const AgentKvJobLogs = () => {
     }
   };
 
-  const refresh = (page = pagination.current) => {
-    void fetchJob();
-    void fetchLines(page);
+  /**
+   * What a fetch the READER asked for does with a failure: always report it,
+   * and clear the poll's budget, so a streak spent by the interval can never
+   * silence a deliberate action.
+   */
+  const report = (err) => {
+    pollFailuresRef.current = 0;
+    setPollingStopped(false);
+    if (err) {
+      setAlertDetails(handleException(err));
+    }
+  };
+
+  /**
+   * One tick: both requests, then one decision about what to tell the reader.
+   *
+   * The budget lives here rather than in `fetchLines` because a tick is two
+   * requests and only one of them used to be counted -- so a failing header
+   * route alongside a healthy log route reset the counter every 30s, never hit
+   * the ceiling, and alerted forever, which is the defect the ceiling exists to
+   * prevent.
+   *
+   * `polled` is what separates the poll from the reader. A fetch the reader
+   * asked for always reports and clears the budget; only the interval's own
+   * failures accumulate and can disarm it.
+   */
+  const refresh = async (
+    page = pagination.current,
+    { polled = false } = {},
+  ) => {
+    const [jobErr, linesErr] = await Promise.all([
+      fetchJob(),
+      fetchLines(page),
+    ]);
+    const err = linesErr ?? jobErr;
+
+    if (!polled) {
+      pollFailuresRef.current = 0;
+      setPollingStopped(false);
+      if (err) {
+        setAlertDetails(handleException(err));
+      }
+      return;
+    }
+    if (!err) {
+      pollFailuresRef.current = 0;
+      return;
+    }
+    pollFailuresRef.current += 1;
+    // Report the first failure of a streak, and any CHANGE of fault within it:
+    // a 503 then a 500 then a 403 are three different things to do about it,
+    // and suppressing the later ones never told the reader to re-authenticate.
+    const fault = `${err?.response?.status}:${
+      (err?.response?.data?.errors ?? []).map((e) => e?.code).join(",") || ""
+    }`;
+    if (pollFailuresRef.current <= 1 || fault !== lastFaultRef.current) {
+      setAlertDetails(handleException(err));
+    }
+    lastFaultRef.current = fault;
+    if (pollFailuresRef.current >= MAX_POLL_FAILURES) {
+      // Say so on the card. The switch flipping itself off is indistinguishable
+      // from the reader having done it, and the rows stay on screen looking
+      // current while the job keeps writing lines nobody sees.
+      setAutoRefresh(false);
+      setPollingStopped(true);
+    }
   };
 
   const columns = [
@@ -234,7 +321,7 @@ const AgentKvJobLogs = () => {
   ];
 
   useEffect(() => {
-    void fetchJob();
+    void fetchJob().then(report);
   }, [id]);
 
   // A page past the end does not come back empty -- DRF's pagination raises
@@ -246,7 +333,7 @@ const AgentKvJobLogs = () => {
   // state this effect also writes would re-request page 1 on every page change
   // and fight the user for the cursor.
   useEffect(() => {
-    void fetchLines(1);
+    void fetchLines(1).then(report);
   }, [id, level, pagination.pageSize]);
 
   useEffect(() => {
@@ -255,7 +342,9 @@ const AgentKvJobLogs = () => {
       autoRefreshIntervalRef.current = null;
     }
     if (autoRefresh) {
-      autoRefreshIntervalRef.current = setInterval(refresh, REFRESH_MS);
+      autoRefreshIntervalRef.current = setInterval(() => {
+        void refresh(undefined, { polled: true });
+      }, REFRESH_MS);
     }
     return () => {
       if (autoRefreshIntervalRef.current) {
@@ -343,13 +432,21 @@ const AgentKvJobLogs = () => {
             <LogsRefreshControls
               autoRefresh={autoRefresh}
               setAutoRefresh={setAutoRefresh}
-              onRefresh={() => refresh()}
+              onRefresh={() => {
+                void refresh();
+              }}
             />
           </Flex>
         </Flex>
         {job?.error && (
           <Typography.Paragraph type="danger" className="agent-kv-logs-error">
             {job.error}
+          </Typography.Paragraph>
+        )}
+        {pollingStopped && (
+          <Typography.Paragraph type="warning" className="agent-kv-logs-error">
+            Auto-refresh stopped after repeated failures. The lines below may be
+            out of date -- press Refresh to retry.
           </Typography.Paragraph>
         )}
       </Card>
@@ -362,8 +459,6 @@ const AgentKvJobLogs = () => {
           size="small"
           pagination={{
             ...pagination,
-            showSizeChanger: true,
-            pageSizeOptions: ["50", "100", "200"],
             showTotal: (total, range) =>
               `${range[0]}-${range[1]} of ${total} lines`,
           }}
@@ -375,7 +470,7 @@ const AgentKvJobLogs = () => {
             // previous page's lines under the new page number -- and on a
             // finished job Refresh could not be used to force it.
             if (next?.current && next.current !== pagination.current) {
-              void fetchLines(next.current);
+              void fetchLines(next.current).then(report);
             }
           }}
           locale={{

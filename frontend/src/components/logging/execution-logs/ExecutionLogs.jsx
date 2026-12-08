@@ -30,11 +30,9 @@ import { ToolNavBar } from "../../navigations/tool-nav-bar/ToolNavBar";
 // vocabulary's ERROR/STOPPED. `AgentKVJob.TERMINAL` is the backend's list.
 const TERMINAL_JOB_STATES = new Set(["COMPLETED", "FAILED", "CANCELLED"]);
 
-// The tabs, declared once. A key is also the `:type` segment of the
-// `logs/:type/:id` drill-down route, since every tab navigates to
-// `${activeTab}/${id}` -- so `TAB_KEYS` must derive from this list rather than
-// restate it. A sixth tab added to one copy and not the other would fall back
-// to ETL silently, which is the fault this seeding was added to fix.
+// A key is also the `:type` segment of `logs/:type/:id`: every tab navigates to
+// `${activeTab}/${id}` (`LogsTable.jsx`), which is why `TAB_KEYS` below derives
+// from this list rather than restating it.
 const TABS = [
   { key: "ETL", label: "ETL Executions", Icon: ETLIcon },
   { key: "API", label: "API Executions", Icon: ApiDeployments },
@@ -258,15 +256,25 @@ function ExecutionLogs() {
   }, [activeTab]);
 
   // Keep the tab in step with the route AFTER mount as well. The initialiser
-  // above runs once, and `type` can change without a remount: the two routes
-  // that render this screen are siblings, so React reconciles rather than
-  // remounts. Without this, going back to a drill-down left the strip
-  // highlighting whichever tab was picked last.
+  // above runs once, and `type` can change without a remount: both log routes
+  // render the SAME component at the same position (`useMainAppRoutes.jsx`), so
+  // React reconciles it rather than remounting. Without this, going back to a
+  // drill-down left the strip highlighting whichever tab was picked last.
+  //
+  // It resets the page and the sort for the same reason `onChange` does, and
+  // that is the load-bearing half: the tabs share one `pagination`/`ordering`,
+  // so changing the tab without them left the list asking the new tab for a
+  // page number the old one had -- which DRF answers with a 404 once the new
+  // tab has fewer rows, so a reader pressing Back twice got an error toast over
+  // an empty list.
   useEffect(() => {
-    if (TAB_KEYS.has(type)) {
-      setActiveTab(type);
+    if (!TAB_KEYS.has(type) || type === activeTab) {
+      return;
     }
-  }, [type]);
+    setActiveTab(type);
+    setPagination((prev) => ({ ...prev, current: 1 }));
+    setOrdering(null);
+  }, [type, activeTab]);
 
   return (
     <>

@@ -54,11 +54,7 @@ def assert_logs_retained(job: AgentKVJob) -> None:
     not the other is not retention.
     """
     if job.files_purged or (job.expires_at and job.expires_at < timezone.now()):
-        # The `code` is load-bearing, not decoration. A bare 404 on this route is
-        # ambiguous: DRF's pagination raises one for a page past the end, and an
-        # id that is not a UUID misses the `<uuid:pk>` converter and gets
-        # Django's. A client that reads retention off the status alone therefore
-        # tells the caller their data is gone when the real fault was a stale
-        # page number or a truncated link. `drf_standardized_errors` serialises
-        # this into `errors[].code`, which is what the Logs screen keys on.
+        # The `code`, not a bare status: a client cannot tell retention from the
+        # other 404s this route can answer with. `drf_standardized_errors` puts
+        # it in `errors[].code`; see the Logs screen, which keys on it.
         raise NotFound("This job's log is no longer available.", code="log_not_retained")

@@ -1,5 +1,11 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
  * Which tab the Logs screen highlights when a drill-down is opened COLD -- a
@@ -48,9 +54,23 @@ vi.mock("../detailed-logs/DetailedLogs", () => ({
 }));
 // Module-level, so the request is assertable and the stub is a shape the list
 // endpoint actually returns. A fresh `vi.fn()` per render made both impossible.
-const get = vi.fn().mockResolvedValue({
-  data: { count: 0, results: [] },
-});
+/** A page of list rows, and a count big enough that a pager renders. */
+const listPage = {
+  data: {
+    count: 25,
+    results: Array.from({ length: 10 }, (_, i) => ({
+      id: `exec-${i}`,
+      created_at: "2026-12-07T05:12:31.020Z",
+      status: "COMPLETED",
+      workflow_name: "wf",
+      total_files: 1,
+      successful_files: 1,
+      failed_files: 0,
+      execution_time: 1,
+    })),
+  },
+};
+const get = vi.fn().mockResolvedValue(listPage);
 vi.mock("../../../hooks/useAxiosPrivate", () => ({
   useAxiosPrivate: () => ({ get }),
 }));
@@ -79,6 +99,15 @@ function selected() {
 }
 
 describe("ExecutionLogs active tab on a cold drill-down load", () => {
+  // `get.mock.calls` is read with `.some()`, so without this the assertion
+  // below could be satisfied by a sibling test's request.
+  beforeEach(() => {
+    get.mockClear();
+    get.mockResolvedValue(listPage);
+    params.id = undefined;
+    params.type = undefined;
+  });
+
   it("highlights Agentic Extraction for an AGENT_KV job log", async () => {
     params.id = JOB_ID;
     params.type = "AGENT_KV";
@@ -103,8 +132,10 @@ describe("ExecutionLogs active tab on a cold drill-down load", () => {
   it("falls back to ETL for a route with no type, and lists ETL executions", async () => {
     /**
      * The highlight alone passed against the pre-change `useState("ETL")` AND
-     * against the plausible wrong fix `useState(type ?? "ETL")`, so it guarded
-     * nothing. The request it drives is the part that distinguishes them.
+     * against the plausible wrong fix `useState(type ?? "ETL")` -- with no
+     * `type`, all three yield ETL. The junk-type test below is what rejects
+     * that wrong fix; what the request assertion here catches is a seed that
+     * drives the WRONG list, or no list request at all.
      */
     params.id = undefined;
     params.type = undefined;
@@ -150,5 +181,48 @@ describe("ExecutionLogs active tab on a cold drill-down load", () => {
 
     expect(selected().join(" ")).toContain("API");
     expect(selected().join(" ")).not.toContain("Agentic Extraction");
+  });
+
+  it("resets the page and the sort when the route changes the tab", async () => {
+    /**
+     * The companion half, and the load-bearing one. The tabs share one
+     * `pagination`/`ordering`, so changing the tab without resetting them left
+     * the list asking the new tab for the old tab's page number -- which DRF
+     * 404s once the new tab has fewer rows. Asserting the highlight alone (as
+     * the first version of this test did) pins none of it.
+     */
+    params.id = undefined;
+    params.type = "API";
+    const { rerender } = render(<ExecutionLogs />);
+    // Wait for the ROWS, not just the request: asserting the call and then
+    // clicking the DOM raced the render and failed only under parallel load.
+    const pageTwo = await screen.findByRole("button", { name: "Page 2" });
+    expect(
+      get.mock.calls.some(
+        ([, config]) => config?.params?.execution_entity === "API",
+      ),
+    ).toBe(true);
+
+    // Move off page 1 on this tab.
+    fireEvent.click(pageTwo);
+    await waitFor(() =>
+      expect(
+        get.mock.calls.some(([, config]) => config?.params?.page === 2),
+      ).toBe(true),
+    );
+
+    get.mockClear();
+    params.type = "WF";
+    await act(async () => {
+      rerender(<ExecutionLogs />);
+    });
+
+    await waitFor(() => expect(get.mock.calls.length).toBeGreaterThan(0));
+    const last = get.mock.calls.at(-1)[1]?.params;
+    expect(last?.execution_entity).toBe("WF");
+    // Page 1, not the page the previous tab was on.
+    expect(last?.page).toBe(1);
+    // And no sort term carried over from a tab whose columns differ.
+    expect(last?.ordering ?? null).toBeNull();
   });
 });
