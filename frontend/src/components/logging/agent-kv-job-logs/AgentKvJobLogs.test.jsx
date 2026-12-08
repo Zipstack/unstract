@@ -53,6 +53,56 @@ const MAX_POLL_FAILURES = 3;
 
 const { AgentKvJobLogs } = await import("./AgentKvJobLogs.jsx");
 
+/** Advance the poll by whole intervals, flushing what each tick queues. */
+async function tick(times = 1) {
+  for (let i = 0; i < times; i++) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REFRESH_MS);
+    });
+  }
+}
+
+/** Run a body on fake timers, restoring real ones however it ends. */
+async function onFakeTimers(body) {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    await body();
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+/** One job row. The extractor is `kv` unless a test is about `table`. */
+function kvJob(status = "COMPLETED", extractor = "kv") {
+  return { id: JOB_ID, status, extractor };
+}
+
+/** The header response shape: the list endpoint filtered to one id. */
+function headerOf(job) {
+  return { data: { count: 1, results: [job] } };
+}
+
+/**
+ * The logs route failing with `status` while the header stays healthy -- the
+ * ordinary shape of a flaky backend, and the one most of these tests need.
+ */
+function replyLogsFail(status, jobStatus = "RUNNING") {
+  get.mockImplementation((url) =>
+    url.endsWith("/logs/")
+      ? Promise.reject({ response: { status } })
+      : Promise.resolve(headerOf(kvJob(jobStatus))),
+  );
+}
+
+/** The inverse: the header route failing while the logs route is healthy. */
+function replyJobFail(status, lines = []) {
+  get.mockImplementation((url) =>
+    url.endsWith("/logs/")
+      ? Promise.resolve({ data: { count: lines.length, results: lines } })
+      : Promise.reject({ response: { status } }),
+  );
+}
+
 function reply({ job = {}, lines = [], count = null } = {}) {
   get.mockImplementation((url) => {
     if (url.endsWith("/logs/")) {
@@ -192,7 +242,7 @@ describe("AgentKvJobLogs", () => {
   });
 
   it("reads lines from the session-authenticated route, not the public one", async () => {
-    reply({ job: { id: JOB_ID, status: "RUNNING", extractor: "kv" } });
+    reply({ job: kvJob("RUNNING") });
     render(<AgentKvJobLogs />);
 
     await waitFor(() => expect(get).toHaveBeenCalled());
@@ -206,7 +256,7 @@ describe("AgentKvJobLogs", () => {
   });
 
   it("reads the job header from the jobs list filtered to this id", async () => {
-    reply({ job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" } });
+    reply({ job: kvJob("COMPLETED") });
     render(<AgentKvJobLogs />);
 
     await waitFor(() =>
@@ -222,7 +272,7 @@ describe("AgentKvJobLogs", () => {
 
   it("renders a log line's level, stage and message", async () => {
     reply({
-      job: { id: JOB_ID, status: "FAILED", extractor: "kv" },
+      job: kvJob("FAILED"),
       lines: [
         {
           seq: 42,
@@ -248,7 +298,7 @@ describe("AgentKvJobLogs", () => {
      * legitimately empty, so "No log lines for this job" would send the reader
      * hunting for a fault that is not there.
      */
-    reply({ job: { id: JOB_ID, status: "COMPLETED", extractor: "table" } });
+    reply({ job: kvJob("COMPLETED", "table") });
     render(<AgentKvJobLogs />);
 
     expect(
@@ -259,7 +309,7 @@ describe("AgentKvJobLogs", () => {
   });
 
   it("reports an empty kv log as empty", async () => {
-    reply({ job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" } });
+    reply({ job: kvJob("COMPLETED") });
     render(<AgentKvJobLogs />);
 
     expect(
@@ -275,7 +325,7 @@ describe("AgentKvJobLogs", () => {
      * no way to force it.
      */
     reply({
-      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+      job: kvJob("COMPLETED"),
       lines: [line(1, "first page line")],
       count: 120,
     });
@@ -283,7 +333,7 @@ describe("AgentKvJobLogs", () => {
     await waitFor(() => expect(logCalls().length).toBe(1));
 
     reply({
-      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+      job: kvJob("COMPLETED"),
       lines: [line(51, "second page line")],
       count: 120,
     });
@@ -306,7 +356,7 @@ describe("AgentKvJobLogs", () => {
      * never revoked and keeps reporting. Disabling Refresh on a terminal status
      * hid exactly those lines behind a page reload.
      */
-    reply({ job: { id: JOB_ID, status: "CANCELLED", extractor: "kv" } });
+    reply({ job: kvJob("CANCELLED") });
     render(<AgentKvJobLogs />);
     await waitFor(() => expect(logCalls().length).toBe(1));
 
@@ -329,7 +379,7 @@ describe("AgentKvJobLogs", () => {
      * "pagination is missing" rather than as a layout fault.
      */
     reply({
-      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+      job: kvJob("COMPLETED"),
       lines: [line(1, "a line")],
     });
     const { container } = render(<AgentKvJobLogs />);
@@ -347,7 +397,7 @@ describe("AgentKvJobLogs", () => {
      * still gets a footer.
      */
     reply({
-      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+      job: kvJob("COMPLETED"),
       lines: [line(1, "only line")],
     });
     const { container } = render(<AgentKvJobLogs />);
@@ -383,7 +433,7 @@ describe("AgentKvJobLogs", () => {
      * breakage.
      */
     replyLogsGone({
-      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+      job: kvJob("COMPLETED"),
     });
     render(<AgentKvJobLogs />);
 
@@ -402,7 +452,7 @@ describe("AgentKvJobLogs", () => {
      * purge sent the reader looking for a log that never existed.
      */
     replyLogsGone({
-      job: { id: JOB_ID, status: "COMPLETED", extractor: "table" },
+      job: kvJob("COMPLETED", "table"),
     });
     render(<AgentKvJobLogs />);
 
@@ -423,7 +473,7 @@ describe("AgentKvJobLogs", () => {
       return Promise.resolve({
         data: {
           count: 1,
-          results: [{ id: JOB_ID, status: "COMPLETED", extractor: "kv" }],
+          results: [kvJob("COMPLETED")],
         },
       });
     });
@@ -434,7 +484,7 @@ describe("AgentKvJobLogs", () => {
   });
 
   it("turns auto-refresh on by itself for a job that is still running", async () => {
-    reply({ job: { id: JOB_ID, status: "RUNNING", extractor: "kv" } });
+    reply({ job: kvJob("RUNNING") });
     render(<AgentKvJobLogs />);
 
     await waitFor(() =>
@@ -446,7 +496,7 @@ describe("AgentKvJobLogs", () => {
   });
 
   it("leaves auto-refresh off for a job that has already finished", async () => {
-    reply({ job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" } });
+    reply({ job: kvJob("COMPLETED") });
     render(<AgentKvJobLogs />);
     // Wait for the STATUS to land, not just for the first fetch: the job
     // header and the lines are two requests, and asserting on the switch
@@ -465,7 +515,7 @@ describe("AgentKvJobLogs", () => {
      * switched it off. A poll that returns the same status does not re-run the
      * effect at all, so refreshing in place proves nothing.
      */
-    reply({ job: { id: JOB_ID, status: "PENDING", extractor: "kv" } });
+    reply({ job: kvJob("PENDING") });
     render(<AgentKvJobLogs />);
 
     const toggle = screen.getByRole("switch");
@@ -474,7 +524,7 @@ describe("AgentKvJobLogs", () => {
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-checked", "false");
 
-    reply({ job: { id: JOB_ID, status: "RUNNING", extractor: "kv" } });
+    reply({ job: kvJob("RUNNING") });
     fireEvent.click(screen.getByRole("button", { name: /refresh/i }));
     await screen.findByText("RUNNING");
     await settle();
@@ -491,7 +541,7 @@ describe("AgentKvJobLogs", () => {
      * reserved by Radix and the shim reads it as "nothing selected", which
      * shows the placeholder and leaves the filter where it was.
      */
-    reply({ job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" } });
+    reply({ job: kvJob("COMPLETED") });
     const { container } = render(<AgentKvJobLogs />);
     await screen.findByText("COMPLETED");
     expect(
@@ -524,7 +574,7 @@ describe("AgentKvJobLogs", () => {
      * alert suppressed so nothing recorded the real fault.
      */
     replyBarePageNotFound({
-      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+      job: kvJob("COMPLETED"),
     });
     render(<AgentKvJobLogs />);
 
@@ -542,7 +592,7 @@ describe("AgentKvJobLogs", () => {
      * message would never appear at all.
      */
     reply({
-      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+      job: kvJob("COMPLETED"),
       lines: [line(1, "a line that is about to expire")],
       count: 120,
     });
@@ -550,7 +600,7 @@ describe("AgentKvJobLogs", () => {
     await screen.findByText("a line that is about to expire");
 
     replyLogsGone({
-      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+      job: kvJob("COMPLETED"),
     });
     fireEvent.click(screen.getByRole("button", { name: /refresh/i }));
 
@@ -569,13 +619,13 @@ describe("AgentKvJobLogs", () => {
   it("stops asserting retention once a later fetch succeeds", async () => {
     /** The success-path reset, which the same mutation run showed was untested. */
     replyLogsGone({
-      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+      job: kvJob("COMPLETED"),
     });
     render(<AgentKvJobLogs />);
     await screen.findByText(/No log is available for this job/);
 
     reply({
-      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+      job: kvJob("COMPLETED"),
       lines: [],
     });
     fireEvent.click(screen.getByRole("button", { name: /refresh/i }));
@@ -592,12 +642,12 @@ describe("AgentKvJobLogs", () => {
      * auto-refresh tests each assert one settled status and none drives a
      * running job TO terminal.
      */
-    reply({ job: { id: JOB_ID, status: "RUNNING", extractor: "kv" } });
+    reply({ job: kvJob("RUNNING") });
     render(<AgentKvJobLogs />);
     const toggle = screen.getByRole("switch");
     await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "true"));
 
-    reply({ job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" } });
+    reply({ job: kvJob("COMPLETED") });
     fireEvent.click(screen.getByRole("button", { name: /refresh/i }));
     await screen.findByText("COMPLETED");
     await settle();
@@ -613,16 +663,7 @@ describe("AgentKvJobLogs", () => {
      * found it, and the test that used to live here asserted the silence as
      * correct (one alert for four clicks).
      */
-    get.mockImplementation((url) =>
-      url.endsWith("/logs/")
-        ? Promise.reject({ response: { status: 500 } })
-        : Promise.resolve({
-            data: {
-              count: 1,
-              results: [{ id: JOB_ID, status: "RUNNING", extractor: "kv" }],
-            },
-          }),
-    );
+    replyLogsFail(500, "RUNNING");
     render(<AgentKvJobLogs />);
     await waitFor(() => expect(setAlertDetails).toHaveBeenCalledTimes(1));
 
@@ -651,7 +692,7 @@ describe("AgentKvJobLogs", () => {
           : Promise.resolve({
               data: {
                 count: 1,
-                results: [{ id: JOB_ID, status: "RUNNING", extractor: "kv" }],
+                results: [kvJob("RUNNING")],
               },
             }),
       );
@@ -666,17 +707,13 @@ describe("AgentKvJobLogs", () => {
       // the budget. The ceiling therefore needs MAX_POLL_FAILURES *poll*
       // failures after it -- below that it must stay armed, because a single
       // blip disabling auto-refresh is the over-correction to avoid.
-      for (let tick = 1; tick < MAX_POLL_FAILURES; tick++) {
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(REFRESH_MS);
-        });
+      for (let n = 1; n < MAX_POLL_FAILURES; n++) {
+        await tick();
         expect(toggle).toHaveAttribute("aria-checked", "true");
         expect(screen.queryByText(/Auto-refresh stopped/)).toBeNull();
       }
 
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(REFRESH_MS);
-      });
+      await tick();
 
       expect(toggle).toHaveAttribute("aria-checked", "false");
       expect(
@@ -692,7 +729,7 @@ describe("AgentKvJobLogs", () => {
 
   it("ends a streak on success, so later blips are reported again", async () => {
     /** Nothing tested that a streak ever ENDS; failures accumulated per mount. */
-    reply({ job: { id: JOB_ID, status: "RUNNING", extractor: "kv" } });
+    reply({ job: kvJob("RUNNING") });
     render(<AgentKvJobLogs />);
     await waitFor(() => expect(logCalls().length).toBe(1));
 
@@ -703,7 +740,7 @@ describe("AgentKvJobLogs", () => {
           : Promise.resolve({
               data: {
                 count: 1,
-                results: [{ id: JOB_ID, status: "RUNNING", extractor: "kv" }],
+                results: [kvJob("RUNNING")],
               },
             }),
       );
@@ -712,7 +749,7 @@ describe("AgentKvJobLogs", () => {
     fireEvent.click(screen.getByRole("button", { name: /refresh/i }));
     await waitFor(() => expect(setAlertDetails).toHaveBeenCalledTimes(1));
 
-    reply({ job: { id: JOB_ID, status: "RUNNING", extractor: "kv" } });
+    reply({ job: kvJob("RUNNING") });
     fireEvent.click(screen.getByRole("button", { name: /refresh/i }));
     await settle();
 
@@ -728,11 +765,7 @@ describe("AgentKvJobLogs", () => {
      * route reset the counter every poll, never hit the ceiling, and alerted
      * forever -- the defect the ceiling exists to prevent.
      */
-    get.mockImplementation((url) =>
-      url.endsWith("/logs/")
-        ? Promise.resolve({ data: { count: 0, results: [] } })
-        : Promise.reject({ response: { status: 500 } }),
-    );
+    replyJobFail(500);
     render(<AgentKvJobLogs />);
 
     await waitFor(() => expect(setAlertDetails).toHaveBeenCalled());
@@ -748,7 +781,7 @@ describe("AgentKvJobLogs", () => {
      * re-requested and got a 404 for.
      */
     const pending = deferLogs({
-      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+      job: kvJob("COMPLETED"),
     });
     const { container } = render(<AgentKvJobLogs />);
     await waitFor(() => expect(pending.length).toBe(1));
@@ -777,7 +810,7 @@ describe("AgentKvJobLogs", () => {
      * put on screen -- and, having suppressed the alert, said nothing.
      */
     const pending = deferLogs({
-      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+      job: kvJob("COMPLETED"),
     });
     const { container } = render(<AgentKvJobLogs />);
     await waitFor(() => expect(pending.length).toBe(1));
@@ -803,12 +836,12 @@ describe("AgentKvJobLogs", () => {
 
   it("stops polling once the log is out of retention", async () => {
     /** It will not come back, so re-requesting it every 30s is pure noise. */
-    reply({ job: { id: JOB_ID, status: "RUNNING", extractor: "kv" } });
+    reply({ job: kvJob("RUNNING") });
     render(<AgentKvJobLogs />);
     const toggle = screen.getByRole("switch");
     await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "true"));
 
-    replyLogsGone({ job: { id: JOB_ID, status: "RUNNING", extractor: "kv" } });
+    replyLogsGone({ job: kvJob("RUNNING") });
     fireEvent.click(screen.getByRole("button", { name: /refresh/i }));
     await screen.findByText(/No log is available for this job/);
     await settle();
@@ -824,21 +857,12 @@ describe("AgentKvJobLogs", () => {
      * underneath a toast about an unrelated fault.
      */
     replyLogsGone({
-      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+      job: kvJob("COMPLETED"),
     });
     render(<AgentKvJobLogs />);
     await screen.findByText(/No log is available for this job/);
 
-    get.mockImplementation((url) =>
-      url.endsWith("/logs/")
-        ? Promise.reject({ response: { status: 500 } })
-        : Promise.resolve({
-            data: {
-              count: 1,
-              results: [{ id: JOB_ID, status: "COMPLETED", extractor: "kv" }],
-            },
-          }),
-    );
+    replyLogsFail(500, "COMPLETED");
     fireEvent.click(screen.getByRole("button", { name: /refresh/i }));
     await waitFor(() => expect(setAlertDetails).toHaveBeenCalled());
 
@@ -854,7 +878,7 @@ describe("AgentKvJobLogs", () => {
      * charged the poll's budget.
      */
     const pending = deferLogs({
-      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+      job: kvJob("COMPLETED"),
     });
     const { container } = render(<AgentKvJobLogs />);
     await waitFor(() => expect(pending.length).toBe(1));
@@ -882,7 +906,7 @@ describe("AgentKvJobLogs", () => {
      * support -- which the next fetch then 404s on.
      */
     const pending = deferLogs({
-      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+      job: kvJob("COMPLETED"),
     });
     const { container } = render(<AgentKvJobLogs />);
     await waitFor(() => expect(pending.length).toBe(1));
@@ -911,7 +935,7 @@ describe("AgentKvJobLogs", () => {
      * which reads as an answer rather than as a wait.
      */
     const pending = deferLogs({
-      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+      job: kvJob("COMPLETED"),
     });
     const { container } = render(<AgentKvJobLogs />);
     await waitFor(() => expect(pending.length).toBe(1));
@@ -940,14 +964,14 @@ describe("AgentKvJobLogs", () => {
      * arming opportunity on a COMPLETED status and never armed the RUNNING job
      * the reader had just opened.
      */
-    reply({ job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" } });
+    reply({ job: kvJob("COMPLETED") });
     const { rerender } = render(<AgentKvJobLogs />);
     await screen.findByText("COMPLETED");
     expect(screen.getByRole("switch")).toHaveAttribute("aria-checked", "false");
 
     const SECOND = "99999999-8888-7777-6666-555555555555";
     params.id = SECOND;
-    reply({ job: { id: SECOND, status: "RUNNING", extractor: "kv" } });
+    reply({ job: { ...kvJob("RUNNING"), id: SECOND } });
     await act(async () => {
       rerender(<AgentKvJobLogs />);
     });
@@ -973,7 +997,7 @@ describe("AgentKvJobLogs", () => {
 
     // The newer row lands first, the stale one after it.
     await act(async () => {
-      pending[1].resolve({ id: JOB_ID, status: "RUNNING", extractor: "kv" });
+      pending[1].resolve(kvJob("RUNNING"));
     });
     await act(async () => {
       pending[0].resolve({
@@ -993,11 +1017,7 @@ describe("AgentKvJobLogs", () => {
      * header route beside a healthy log route reset the budget every tick, so
      * the ceiling never fired and it alerted forever.
      */
-    get.mockImplementation((url) =>
-      url.endsWith("/logs/")
-        ? Promise.resolve({ data: { count: 0, results: [] } })
-        : Promise.reject({ response: { status: 500 } }),
-    );
+    replyJobFail(500);
     render(<AgentKvJobLogs />);
 
     await waitFor(() => expect(setAlertDetails).toHaveBeenCalledTimes(1));
@@ -1010,7 +1030,7 @@ describe("AgentKvJobLogs", () => {
      * dead page number watching stale rows.
      */
     reply({
-      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+      job: kvJob("COMPLETED"),
       lines: [line(1, "a line")],
       count: 120,
     });
@@ -1029,7 +1049,7 @@ describe("AgentKvJobLogs", () => {
         return Promise.resolve({
           data: {
             count: 1,
-            results: [{ id: JOB_ID, status: "COMPLETED", extractor: "kv" }],
+            results: [kvJob("COMPLETED")],
           },
         });
       }
@@ -1057,7 +1077,7 @@ describe("AgentKvJobLogs", () => {
   it("re-asks for page 1 after retention, not the page the reader was on", async () => {
     /** Otherwise a later successful refresh 404s on a page that no longer exists. */
     reply({
-      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+      job: kvJob("COMPLETED"),
       lines: [line(1, "a line")],
       count: 120,
     });
@@ -1069,13 +1089,13 @@ describe("AgentKvJobLogs", () => {
     );
 
     replyLogsGone({
-      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+      job: kvJob("COMPLETED"),
     });
     fireEvent.click(screen.getByRole("button", { name: /refresh/i }));
     await screen.findByText(/No log is available for this job/);
 
     reply({
-      job: { id: JOB_ID, status: "COMPLETED", extractor: "kv" },
+      job: kvJob("COMPLETED"),
       lines: [],
     });
     fireEvent.click(screen.getByRole("button", { name: /refresh/i }));
@@ -1090,12 +1110,7 @@ describe("AgentKvJobLogs", () => {
      */
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      const header = {
-        data: {
-          count: 1,
-          results: [{ id: JOB_ID, status: "RUNNING", extractor: "kv" }],
-        },
-      };
+      const header = headerOf(kvJob("RUNNING"));
       let status = 503;
       get.mockImplementation((url) =>
         url.endsWith("/logs/")
@@ -1111,22 +1126,16 @@ describe("AgentKvJobLogs", () => {
       await waitFor(() => expect(setAlertDetails).toHaveBeenCalledTimes(1));
 
       // First poll failure: the start of a streak, so it reports.
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(REFRESH_MS);
-      });
+      await tick();
       expect(setAlertDetails).toHaveBeenCalledTimes(2);
 
       // Same fault again: suppressed.
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(REFRESH_MS);
-      });
+      await tick();
       expect(setAlertDetails).toHaveBeenCalledTimes(2);
 
       // A DIFFERENT fault mid-streak must be reported.
       status = 500;
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(REFRESH_MS);
-      });
+      await tick();
       expect(setAlertDetails).toHaveBeenCalledTimes(3);
     } finally {
       vi.useRealTimers();
@@ -1165,50 +1174,36 @@ describe("AgentKvJobLogs", () => {
       await waitFor(() => expect(setAlertDetails).toHaveBeenCalledTimes(1));
 
       // Poll fails: start of a streak, reported.
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(REFRESH_MS);
-      });
+      await tick();
       expect(setAlertDetails).toHaveBeenCalledTimes(2);
 
       // A success ENDS the streak.
       linesFail = false;
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(REFRESH_MS);
-      });
+      await tick();
       expect(setAlertDetails).toHaveBeenCalledTimes(2);
 
       // The SAME fault recurring is a new streak, so it is reported again.
       linesFail = true;
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(REFRESH_MS);
-      });
+      await tick();
       expect(setAlertDetails).toHaveBeenCalledTimes(3);
 
       // Clean tick, so the next failure is the start of a fresh streak rather
       // than a suppressed repeat.
       linesFail = false;
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(REFRESH_MS);
-      });
+      await tick();
       expect(setAlertDetails).toHaveBeenCalledTimes(3);
 
       // A tick fails when only the HEADER request fails.
       jobFail = true;
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(REFRESH_MS);
-      });
+      await tick();
       expect(setAlertDetails).toHaveBeenCalledTimes(4);
 
       // Two more failing ticks would reach the ceiling -- unless the reader's
       // own action clears the budget, which is the property under test.
       fireEvent.click(screen.getByRole("button", { name: /refresh/i }));
       await settle();
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(REFRESH_MS);
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(REFRESH_MS);
-      });
+      await tick();
+      await tick();
       expect(toggle).toHaveAttribute("aria-checked", "true");
     } finally {
       vi.useRealTimers();
@@ -1232,7 +1227,7 @@ describe("AgentKvJobLogs", () => {
     const { rerender } = render(<AgentKvJobLogs />);
     await waitFor(() => expect(pending.length).toBe(1));
     await act(async () => {
-      pending[0].resolve({ id: JOB_ID, status: "COMPLETED", extractor: "kv" });
+      pending[0].resolve(kvJob("COMPLETED"));
     });
     expect(screen.getByRole("switch")).toHaveAttribute("aria-checked", "false");
 
@@ -1246,7 +1241,7 @@ describe("AgentKvJobLogs", () => {
     await waitFor(() => expect(pending.length).toBe(2));
 
     await act(async () => {
-      pending[1].resolve({ id: SECOND, status: "RUNNING", extractor: "kv" });
+      pending[1].resolve({ ...kvJob("RUNNING"), id: SECOND });
     });
     await settle();
 
