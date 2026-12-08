@@ -72,7 +72,7 @@ function DemoProfilesPage(): JSX.Element {
 
 export function DemoPage(): JSX.Element {
   const { pathname } = useLocation();
-  if (pathname.endsWith("/v1-demo/profiles")) {
+  if (pathname.endsWith("/v1-demo/profiles") || pathname.endsWith("/v1-demo")) {
     return <DemoProfilesPage />;
   }
   return (
