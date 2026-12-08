@@ -44,6 +44,11 @@ export type ListFieldProps = Readonly<{
   "aria-describedby"?: string;
   /** Classes for the frame. */
   className?: string;
+  /**
+   * Lands on the frame; each option derives `<id>-option-<value>` and, in a
+   * MultiSelect, each chip `<id>-chip-<value>`.
+   */
+  "data-testid"?: string;
 }>;
 
 /**
@@ -213,6 +218,8 @@ export type ListPopoverProps = Readonly<{
   /** The field's name, given to the listbox. */
   "aria-label"?: string;
   "aria-labelledby"?: string;
+  /** The field's test id; each option derives `<testId>-option-<value>`. */
+  testId?: string;
 }>;
 
 /**
@@ -232,6 +239,7 @@ export function ListPopover({
   contentRef,
   "aria-label": ariaLabel,
   "aria-labelledby": ariaLabelledBy,
+  testId,
 }: ListPopoverProps): JSX.Element {
   return (
     <PopoverPrimitive.Portal container={getPortalContainer()}>
@@ -253,6 +261,7 @@ export function ListPopover({
           multiselectable={multiselectable}
           aria-label={ariaLabel}
           aria-labelledby={ariaLabelledBy}
+          testId={testId}
           className="ui:max-h-(--radix-popover-content-available-height)"
         />
       </PopoverPrimitive.Content>

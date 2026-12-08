@@ -96,13 +96,14 @@ test.describe("P4-T01 API Deployments", { tag: DIST.both }, () => {
   storage key from `src/v1/lib/theme.ts`.
 - `specs/P0-T09.demo.spec.ts` proves the switch on P0-T03's demo pages
   (`/:orgName/v1-demo`, `/:orgName/v1-demo-review`). Their only data, the demo
-  page's adapter list, renders none of the state components the five-state
-  helper looks for (`STATE_TEST_IDS`), so it is proven on
+  page's adapter list, renders only `QueryView`'s loading and error, not all
+  five states the helper looks for (`STATE_TEST_IDS`), so it is proven on
   `support/state-fixture.ts`.
 
 Still open:
 
-1. **State components** (P1): set `STATE_TEST_IDS` to the core skeleton, empty,
-   error and no-permission components, following the team's selector decision
-   for v1 tests.
+1. **Empty state** (P1): `STATE_TEST_IDS` now lives in
+   `frontend/src/v1/lib/testIds.ts`; `QueryView` emits loading and error and
+   `NoPermission` no-permission. No shared empty-state component exists yet to
+   carry `empty`.
 2. **a11y level** (P8-T02): confirm or change the default `serious`.
