@@ -37,6 +37,9 @@ class SchemaCaps:
     max_aliases: int = 10
     max_description_len: int = 500
     max_constraints: int = 30
+    #: Opt-in to lists inside list rows: `"multivalued": "list"` on a row leaf
+    #: becomes a JSON list (KeySpec.value_list). Off, it keeps the comma meaning.
+    nested_rows: bool = False
 
 
 @dataclass(frozen=True)
@@ -346,8 +349,12 @@ def compile_schema(spec: dict, caps: SchemaCaps | None = None) -> CompiledSchema
     # that bypass and to guarantee a clean SchemaError instead of an uncaught
     # RecursionError on a deeply-nested input.
     try:
-        key_specs = kv_schema.compile(spec, max_depth=caps.max_depth)
-        array_specs = kv_schema.compile_arrays(spec, max_depth=caps.max_depth)
+        key_specs = kv_schema.compile(
+            spec, max_depth=caps.max_depth, nested_rows=caps.nested_rows
+        )
+        array_specs = kv_schema.compile_arrays(
+            spec, max_depth=caps.max_depth, nested_rows=caps.nested_rows
+        )
     except ValueError as e:
         raise SchemaError(str(e)) from e
 
@@ -357,10 +364,37 @@ def compile_schema(spec: dict, caps: SchemaCaps | None = None) -> CompiledSchema
     _reject_unusable_formats(key_specs, array_specs)
     _reject_unknown_key_columns(array_specs)
     constraints = _validated_constraints(spec, caps)
+    _reject_aggregates_over_value_lists(constraints, array_specs)
 
     return CompiledSchema(
         key_specs=key_specs, array_specs=array_specs, constraints=list(constraints)
     )
+
+
+def _reject_aggregates_over_value_lists(constraints, array_specs) -> None:
+    """Refuse an aggregate whose column is a value list.
+
+    `sum`/`count`/... read one string per row; over a list they would fail at
+    run time, and the evaluator treats a failing constraint as "no violation",
+    so the check would pass silently.
+    """
+    value_lists = {
+        f"{aspec.path}.{col.path}"
+        for aspec in array_specs
+        for col in aspec.item_specs
+        if col.value_list
+    }
+    if not value_lists:
+        return
+    for expr in constraints:
+        for node in ast.walk(ast.parse(expr, mode="eval")):
+            if isinstance(node, ast.Call) and node.args:
+                arg = node.args[0]
+                if isinstance(arg, ast.Constant) and arg.value in value_lists:
+                    raise SchemaError(
+                        f"constraint aggregates over the value list {arg.value!r}, "
+                        f"which is not supported: {expr!r}"
+                    )
 
 
 def _reject_empty(key_specs, array_specs) -> None:

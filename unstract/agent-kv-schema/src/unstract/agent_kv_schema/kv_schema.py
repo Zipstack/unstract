@@ -59,6 +59,7 @@ def _walk(
     *,
     max_depth: int = _DEFAULT_MAX_DEPTH,
     depth: int = 0,
+    nested_rows: bool = False,
 ) -> None:
     # HARD structural-depth ceiling at the TOP of the recursive walk. This is
     # the real backstop the compile.py `_max_depth` pre-check can't provide:
@@ -76,7 +77,14 @@ def _walk(
         )
 
     if "_array" in node:
-        _walk_array(node, path_parts, arrays, max_depth=max_depth, depth=depth)
+        _walk_array(
+            node,
+            path_parts,
+            arrays,
+            max_depth=max_depth,
+            depth=depth,
+            nested_rows=nested_rows,
+        )
         return
 
     object_values = [v for v in node.values() if isinstance(v, dict)]
@@ -100,10 +108,11 @@ def _walk(
                 arrays,
                 max_depth=max_depth,
                 depth=depth + 1,
+                nested_rows=nested_rows,
             )
         return
 
-    _append_leaf(node, path_parts, scalar_keys, out)
+    _append_leaf(node, path_parts, scalar_keys, out, nested_rows=nested_rows)
 
 
 def _walk_array(
@@ -113,6 +122,7 @@ def _walk_array(
     *,
     max_depth: int,
     depth: int,
+    nested_rows: bool = False,
 ) -> None:
     """Compile an `_array` node into one ArraySpec.
 
@@ -146,6 +156,7 @@ def _walk_array(
             nested,
             max_depth=max_depth,
             depth=depth + 1,
+            nested_rows=nested_rows,
         )
         if nested:
             raise ValueError(
@@ -168,8 +179,15 @@ def _append_leaf(
     path_parts: list[str],
     scalar_keys: list[str],
     out: list[KeySpec],
+    *,
+    nested_rows: bool = False,
 ) -> None:
-    """Compile a leaf node (scalar attributes only) into one KeySpec."""
+    """Compile a leaf node (scalar attributes only) into one KeySpec.
+
+    `"multivalued": "list"` is a value list (a JSON list of strings) only with
+    `nested_rows` on; otherwise any truthy `multivalued` means comma-joined, which
+    is what production has always accepted.
+    """
     unknown = [k for k in scalar_keys if k not in RESERVED]
     if unknown:
         raise ValueError(
@@ -181,6 +199,7 @@ def _append_leaf(
 
     kind, enum_values, regex_pattern = _parse_format(str(node.get("format", "string")))
     breadcrumb = " > ".join(path_parts)
+    value_list = nested_rows and node.get("multivalued") == "list"
     out.append(
         KeySpec(
             path=".".join(path_parts),
@@ -190,12 +209,18 @@ def _append_leaf(
             regex_pattern=regex_pattern,
             required=bool(node.get("required", False)),
             aliases=list(node.get("aliases", [])),
-            multivalued=bool(node.get("multivalued", False)),
+            multivalued=bool(node.get("multivalued", False)) and not value_list,
+            value_list=value_list,
         )
     )
 
 
-def _compile_both(spec_json: dict[str, Any], max_depth: int = _DEFAULT_MAX_DEPTH):
+def _compile_both(
+    spec_json: dict[str, Any],
+    max_depth: int = _DEFAULT_MAX_DEPTH,
+    *,
+    nested_rows: bool = False,
+):
     if not isinstance(spec_json, dict):
         raise ValueError("Top-level key schema must be a JSON object")
     out: list[KeySpec] = []
@@ -203,22 +228,44 @@ def _compile_both(spec_json: dict[str, Any], max_depth: int = _DEFAULT_MAX_DEPTH
     for top_name, top_node in spec_json.items():
         if top_name == "_constraints":
             continue
-        _walk(top_node, [top_name], out, arrays, max_depth=max_depth)
+        _walk(
+            top_node,
+            [top_name],
+            out,
+            arrays,
+            max_depth=max_depth,
+            nested_rows=nested_rows,
+        )
+    # v1 has value lists in list rows only: a top-level key takes the scalar
+    # engine path (shared call, per-page reconcile, QA re-extraction), which
+    # handles one string per key.
+    for spec in out:
+        if spec.value_list:
+            raise ValueError(
+                f"Leaf at {spec.path}: value lists outside a list row are not "
+                f"supported yet"
+            )
     return out, arrays
 
 
 def compile(
-    spec_json: dict[str, Any], max_depth: int = _DEFAULT_MAX_DEPTH
+    spec_json: dict[str, Any],
+    max_depth: int = _DEFAULT_MAX_DEPTH,
+    *,
+    nested_rows: bool = False,
 ) -> list[KeySpec]:
     """Compile to an ordered flat list of SCALAR leaf KeySpecs (array nodes excluded)."""
-    return _compile_both(spec_json, max_depth)[0]
+    return _compile_both(spec_json, max_depth, nested_rows=nested_rows)[0]
 
 
 def compile_arrays(
-    spec_json: dict[str, Any], max_depth: int = _DEFAULT_MAX_DEPTH
+    spec_json: dict[str, Any],
+    max_depth: int = _DEFAULT_MAX_DEPTH,
+    *,
+    nested_rows: bool = False,
 ) -> list[ArraySpec]:
     """Compile the top-level/interior-nested array nodes to an ordered list of ArraySpecs."""
-    return _compile_both(spec_json, max_depth)[1]
+    return _compile_both(spec_json, max_depth, nested_rows=nested_rows)[1]
 
 
 def reassemble(
@@ -233,7 +280,8 @@ def reassemble(
 
     Iterates `specs` (so output key order follows the schema) and places each
     present value at its dotted path. Multi-valued leaves are comma-separated
-    strings and pass through verbatim. Paths absent from `values` are skipped.
+    strings and pass through verbatim; value-list leaves are JSON lists and pass
+    through as they are. Paths absent from `values` are skipped.
 
     Arrays (P8a): for each ArraySpec in `arrays`, place its pre-rendered
     list-of-dicts (from `array_values[path]`) at its dotted path. Scalar-only
