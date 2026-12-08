@@ -22,6 +22,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import subprocess
 import sys
 
 import backport as bp
@@ -118,19 +119,32 @@ def pending(state, slug, oss_repo):
     return out, failed
 
 
-def release_runs(slug):
-    """{workflow: its latest runs, newest first}."""
-    return {
-        wf: json.loads(
-            bp.gh(
-                "api",
-                f"repos/{slug}/actions/workflows/{wf}/runs?per_page=100",
-                "--jq",
-                "[.workflow_runs[] | {status, conclusion, html_url, display_title, created_at}]",
-            )
+def release_runs(slug, since):
+    """{workflow: runs, newest first}: the latest 100 of each, enough to see the unfinished ones, and every Take RC
+    run created since unix time since (UTC day), for taken_since.
+    """
+
+    def get(wf, query, *flags):
+        rows = bp.gh(
+            "api",
+            *flags,
+            f"repos/{slug}/actions/workflows/{wf}/runs?{query}",
+            "--jq",
+            ".workflow_runs[] | {status, conclusion, html_url, display_title, created_at}",
         )
-        for wf in BUSY
-    }
+        return [json.loads(r) for r in rows.splitlines() if r.strip()]
+
+    out = {wf: get(wf, "per_page=100") for wf in BUSY}
+    day = dt.datetime.fromtimestamp(since, dt.UTC).strftime("%Y-%m-%d")
+    seen = {r["html_url"] for r in out[TAKE_RC]}
+    out[
+        TAKE_RC
+    ] += [  # older than every run already listed, so the list stays newest first
+        r
+        for r in get(TAKE_RC, f"per_page=100&created=>={day}", "--paginate")
+        if r["html_url"] not in seen
+    ]
+    return out
 
 
 def busy(runs, branch):
@@ -159,18 +173,66 @@ def taken_since(runs, branch, since):
     return None
 
 
+def _git_in(stdin, *args):
+    r = subprocess.run(["git", *args], input=stdin, capture_output=True, text=True)
+    if r.returncode:
+        raise RuntimeError(
+            f"git {' '.join(args)} (exit {r.returncode}): {r.stderr.strip()}"
+        )
+    return r.stdout.strip()
+
+
+def _pinned(branch, pin):
+    """The tip of branch, or a local commit on it with its OSS pin moved to pin, as Take RC's OSS pin step makes it."""
+    ref = f"origin/{branch}"
+    if oss.pin(".", ref) == pin:
+        return ref
+    text = oss.PIN_RE.sub(
+        f'unstract-platform-version = "{pin}"',
+        rm.git(".", "show", f"{ref}:pyproject.toml"),
+    )
+    blob = _git_in(text + "\n", "hash-object", "-w", "--stdin")
+    tree = "\n".join(
+        f"100644 blob {blob}\tpyproject.toml" if row.endswith("\tpyproject.toml") else row
+        for row in rm.git(".", "ls-tree", ref).splitlines()
+    )
+    return rm.git(
+        ".",
+        "-c",
+        "user.name=autorc",
+        "-c",
+        "user.email=autorc@localhost",
+        "commit-tree",
+        _git_in(tree + "\n", "mktree"),
+        "-p",
+        ref,
+        "-m",
+        f"probe: pin OSS {pin}",
+    )
+
+
 def converges(state, branch, oss_repo):
-    """Take RC's convergence gate for an on-prem RC of branch's tip, read at a local tag as Take RC does."""
-    tag = "autorc-probe"
-    rm.git(".", "tag", "-f", tag, f"origin/{branch}")
+    """Take RC's convergence gate for an on-prem RC of branch, read as Take RC reads it after its OSS pin step: at
+    local probe tags, with the pin moved to the OSS line tip's tag, or to the RC oss.rc would tag there. Nothing is
+    pushed.
+    """
+    made = []
     try:
+        sha = oss.tip(oss_repo, branch)
+        if not sha:
+            raise RuntimeError(f"OSS {branch} does not exist")
+        if not (pin := oss.choose(oss.tags_on(oss_repo, sha, branch))):
+            pin = rm.rc_version(oss_repo, f"refs/remotes/origin/{branch}", oss.PREFIX)
+            rm.git(oss_repo, "tag", pin, sha)
+            made.append((oss_repo, pin))
+        rm.git(".", "tag", "-f", "autorc-probe", _pinned(branch, pin))
+        made.append((".", "autorc-probe"))
         code, out, _ = convgate.gate(
-            ".", branch, "on-prem", state, tag, oss_repo=oss_repo
+            ".", branch, "on-prem", state, "autorc-probe", oss_repo=oss_repo
         )
     finally:
-        rm.git(
-            ".", "tag", "-d", tag, check=False
-        )  # a failed cleanup must not hide the gate's result
+        for repo, tag in made:  # a failed cleanup must not hide the gate's result
+            rm.git(repo, "tag", "-d", tag, check=False)
     print("\n".join(out))
     return code == 0
 
@@ -219,6 +281,17 @@ def dispatch(slug, branch):
     )
 
 
+def held(runs, branch, oldest):
+    """Why runs hold branch: an unfinished release run, or an on-prem Take RC since its oldest pick."""
+    if unfinished := busy(runs, branch):
+        return [f"unfinished release runs {', '.join(unfinished)}"]
+    if last := taken_since(runs, branch, oldest):
+        return [
+            f"on-prem Take RC {last['html_url']} ({last['conclusion']}) ran after the fix"
+        ]
+    return []
+
+
 def run(state, slug, oss_repo, now, summary, alerts, dry_run=False):
     """Append to summary and alerts as each line is decided, so a crash keeps what was done."""
     rows, failed = pending(state, slug, oss_repo)
@@ -229,23 +302,19 @@ def run(state, slug, oss_repo, now, summary, alerts, dry_run=False):
         if not failed:
             summary.append("No security fix awaits an on-prem RC.")
         return
-    runs = release_runs(slug)
+    since = min(oldest for _, _, oldest in rows)
+    runs = release_runs(slug, since)
     for branch, prs, oldest in rows:
         fixes = ", ".join(prs)
         why, errors = [], []
         try:
-            if unfinished := busy(runs, branch):
-                why = [f"unfinished release runs {', '.join(unfinished)}"]
-            elif last := taken_since(runs, branch, oldest):
-                why = [
-                    f"on-prem Take RC {last['html_url']} ({last['conclusion']}) ran after the fix"
-                ]
-            else:
+            why = held(runs, branch, oldest)
+            if not why:
                 why, errors = blockers(state, slug, branch, oss_repo)
-                if not (why or errors) and (
-                    unfinished := busy(release_runs(slug), branch)
-                ):  # one may have started while the checks ran
-                    why = [f"unfinished release runs {', '.join(unfinished)}"]
+                if not (
+                    why or errors
+                ):  # a run may have started, or even ended, while the checks ran
+                    why = held(release_runs(slug, since), branch, oldest)
             if not (why or errors or dry_run):
                 dispatch(slug, branch)
         except RuntimeError as e:

@@ -3,6 +3,7 @@
 import datetime as dt
 import json
 import os
+import re
 import tempfile
 import unittest
 from unittest import mock
@@ -182,6 +183,7 @@ class Run(unittest.TestCase):
         p = mock.patch("builtins.print")
         p.start()
         self.addCleanup(p.stop)
+        self.pins = []  # the OSS pin each gate call read
         self.gate = []  # convgate.gate results, popped per call; empty: 0 (converged)
         p = mock.patch.object(autorc.convgate, "gate", self.fake_gate)
         p.start()
@@ -192,10 +194,18 @@ class Run(unittest.TestCase):
             (repo, branch, target, oss_repo),
             (".", "release/0.186", "on-prem", self.repos.dirs[OSS]),
         )
-        self.assertEqual(  # the probe tag names the line's tip
-            git(".", "rev-parse", f"refs/tags/{promote_ref}"),
-            git(".", "rev-parse", "origin/release/0.186"),
-        )
+        probe = git(".", "rev-parse", f"refs/tags/{promote_ref}")
+        tip = git(".", "rev-parse", "origin/release/0.186")
+        pin = autorc.oss.pin(".", promote_ref)
+        self.pins.append(pin)
+        self.assertTrue(git(oss_repo, "tag", "-l", pin))  # the pinned OSS tag exists
+        if pin == autorc.oss.pin(".", "origin/release/0.186"):
+            self.assertEqual(probe, tip)
+        else:  # the probe is the tip with only the pin moved, as Take RC's OSS pin step makes it
+            self.assertEqual(git(".", "rev-parse", f"{probe}^"), tip)
+            self.assertEqual(
+                git(".", "diff", "--name-only", tip, probe), "pyproject.toml"
+            )
         r = self.gate.pop(0) if self.gate else 0
         if isinstance(r, Exception):
             raise r
@@ -223,10 +233,16 @@ class Run(unittest.TestCase):
         if args[0] == "api":
             self.api_calls += 1
             runs = self.runs
-            if self.runs_later is not None and self.api_calls > len(autorc.BUSY):
+            if self.runs_later is not None and self.api_calls > len(autorc.BUSY) + 1:
                 runs = self.runs_later
-            wf = args[1].split("/workflows/")[1].split("/")[0]
-            return json.dumps([r for w, r in runs if w == wf])
+            url = next(a for a in args if a.startswith("repos/"))
+            wf = url.split("/workflows/")[1].split("/")[0]
+            rows = [r for w, r in runs if w == wf]
+            if m := re.search(r"created=>=([\d-]+)", url):
+                rows = [r for r in rows if r["created_at"][:10] >= m[1]]
+            if "--paginate" not in args:
+                rows = rows[:100]
+            return "\n".join(json.dumps(r) for r in rows)
         if args[:2] == ("workflow", "run"):
             self.assertFalse(retry)  # a dispatch is a write
             self.dispatched.append(args)
@@ -369,6 +385,41 @@ class Run(unittest.TestCase):
         self.assertEqual(len(self.dispatched), 1)  # the second line still goes
         self.assertIn("  check or dispatch failed: gh: 502", summary)
         self.assertEqual(len(alerts), 1)
+
+    def test_take_rc_ended_during_checks_skips(self):
+        self.repos.fix(CLOUD, "a", picked=self.now - dt.timedelta(hours=1))
+        self.runs_later = [take_rc()]  # started and failed while the checks ran
+        summary, _ = self.run_()
+        self.assertEqual(self.dispatched, [])
+        self.assertIn(
+            "  on-prem Take RC https://x/take-rc/on-prem (failure) ran after the fix",
+            summary,
+        )
+
+    def test_take_rc_past_100_newer_runs_blocks(self):
+        self.repos.fix(CLOUD, "a", picked=self.now - dt.timedelta(hours=2))
+        self.runs = [take_rc(targets="cloud") for _ in range(100)]
+        self.runs.append(take_rc(created=self.now - dt.timedelta(hours=1)))
+        self.run_()
+        self.assertEqual(self.dispatched, [])
+
+    def test_gate_reads_the_pin_take_rc_moves_to(self):
+        self.repos.fix(
+            OSS, "o"
+        )  # the OSS line tip has no tag yet: oss.rc would tag a new RC there
+        self.run_()
+        self.assertEqual(len(self.dispatched), 1)
+        self.assertNotEqual(self.pins, ["ee-v0.186.0"])
+        oss_repo = self.repos.dirs[OSS]
+        self.assertEqual(
+            git(oss_repo, "tag", "-l", self.pins[0]), ""
+        )  # the probe OSS tag is gone
+        self.assertEqual(git(".", "tag", "-l", "autorc-probe"), "")
+        self.pins = []
+        self.repos.fix(CLOUD, "a")  # no OSS change: the pin stays
+        git(oss_repo, "tag", "ee-v0.186.1-rc.1", "origin/release/0.186")
+        self.run_()
+        self.assertEqual(self.pins, ["ee-v0.186.1-rc.1"])
 
     def test_take_rc_since_the_fix_blocks(self):
         picked = self.now - dt.timedelta(hours=1)
