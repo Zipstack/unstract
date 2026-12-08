@@ -170,6 +170,40 @@ describe("useListState", () => {
     );
   });
 
+  it("undoes a page size and the page Pagination picks with it in one Back", () => {
+    const { result } = setup("/list?page=3");
+    // Pagination's size change: the size, then the page that keeps the first
+    // row in view, from one handler.
+    act(() => {
+      result.current.list.setPageSize(50);
+      result.current.list.setPage(2);
+    });
+    expect(result.current.location.search).toBe("?page=2&pageSize=50");
+    act(() => result.current.navigate(-1));
+    expect(result.current.location.search).toBe("?page=3");
+    act(() => result.current.navigate(1));
+    expect(result.current.location.search).toBe("?page=2&pageSize=50");
+  });
+
+  it("still adds a history entry for a page change after a page size change", () => {
+    const { result } = setup("/list");
+    act(() => result.current.list.setPageSize(50));
+    act(() => result.current.list.setPage(2));
+    act(() => result.current.navigate(-1));
+    expect(result.current.location.search).toBe("?pageSize=50");
+  });
+
+  it("adds a history entry for a page change after a page size that changed nothing", () => {
+    const { result } = setup("/list?pageSize=50");
+    act(() => {
+      result.current.list.setPageSize(50);
+      result.current.list.setPage(2);
+    });
+    expect(result.current.location.search).toBe("?page=2&pageSize=50");
+    act(() => result.current.navigate(-1));
+    expect(result.current.location.search).toBe("?pageSize=50");
+  });
+
   it("drops a search still waiting when Back changes only a filter", () => {
     vi.useFakeTimers();
     const { result } = setup("/list?q=masa");

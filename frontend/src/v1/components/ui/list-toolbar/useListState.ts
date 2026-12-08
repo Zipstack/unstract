@@ -82,8 +82,8 @@ function quickFilterActive(
  * state in the URL; `ListToolbar` and the `DataTable` both work from it.
  *
  * Search replaces the history entry (typing is not a step back); filters,
- * sort and page add one, so Back undoes them. Any change to search, filters
- * or sort goes back to page 1.
+ * sort, page and page size add one, so Back undoes them. Any change to
+ * search, filters or sort goes back to page 1.
  */
 export function useListState<
   F extends FacetConfigs,
@@ -132,17 +132,22 @@ export function useListState<
       setSearchInput(state.search);
     }
   }, [params, sortKey, state.search, cancelPending]);
+  // Set by a page-size write until the next commit. Pagination asks for the
+  // page that keeps the first row in view in the same handler, and that page
+  // belongs to the size's entry, so one Back undoes both.
+  const sizeWritten = useRef(false);
   // After every commit. Effects run children first, so by now the table's
   // have seen the change.
   useEffect(() => {
     restoringSort.current = false;
+    sizeWritten.current = false;
   });
 
   const write = useCallback(
     (
       update: (current: ListState<F>) => ListState<F>,
       options: WriteOptions = {},
-    ) => {
+    ): boolean => {
       const base = paramsRef.current;
       const next = serializeListState(
         config,
@@ -150,11 +155,12 @@ export function useListState<
         base,
       );
       if (next.toString() === base.toString()) {
-        return;
+        return false;
       }
       paramsRef.current = next;
       ownWrite.current = next.toString();
       setParams(next, { replace: options.replace ?? false });
+      return true;
     },
     [config, setParams],
   );
@@ -239,13 +245,19 @@ export function useListState<
       if (restoringSort.current && page === 1) {
         return;
       }
-      write((s) => ({ ...s, page: Math.max(1, Math.floor(page)) }));
+      write((s) => ({ ...s, page: Math.max(1, Math.floor(page)) }), {
+        replace: sizeWritten.current,
+      });
     },
     [write],
   );
 
   const setPageSize = useCallback(
-    (pageSize: number) => write((s) => ({ ...s, pageSize, page: 1 })),
+    (pageSize: number) => {
+      if (write((s) => ({ ...s, pageSize, page: 1 }))) {
+        sizeWritten.current = true;
+      }
+    },
     [write],
   );
 

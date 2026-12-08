@@ -129,8 +129,10 @@ re-parses when the config object changes.
 | `clear()` | search and filters back to their defaults; sort and page size stay |
 
 History: search replaces the current entry (typing is not a step back);
-filters, quick filters, sort and page push one, so Back undoes them. Any
-change to search, filters or sort goes back to page 1. Back, Forward or a
+filters, quick filters, sort, page and page size push one, so Back undoes
+them. Any change to search, filters or sort goes back to page 1. A page size
+change and the page Pagination picks with it (to keep the first row in view)
+share one entry, so one Back restores both. Back, Forward or a
 link resets the box to the URL's search and drops a search still waiting,
 even when only a filter changed.
 
