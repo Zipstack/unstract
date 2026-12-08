@@ -352,7 +352,7 @@ a login.
   under its `v0Path`, add it to `activeOn` so the item shows as active
   there; for a row, that also makes the flyout's rail item (Platform)
   active.
-- **Search and notifications (R3).** `AppShell` takes `search` and
+- **Search and notifications.** `AppShell` takes `search` and
   `notifications` as nodes and the top bar renders them before the
   organisation pill, with a divider only when at least one is given. The
   consumer owns the control and its state, e.g. a `Popover` whose

@@ -5,7 +5,7 @@ import {
   type MenuRow,
 } from "@v1/shell/destinations";
 import { expect, it } from "vitest";
-import { DEMO_PAGES, PAGES } from "./registry/entries";
+import { PAGES } from "./registry/entries";
 
 const ORG = "acme";
 
@@ -49,7 +49,7 @@ function linkedPages() {
 }
 
 it("links every rail destination's page to a declared page, on one of its routes, active there", () => {
-  const declared = [...PAGES, ...DEMO_PAGES];
+  const declared = PAGES;
   for (const { name, item, railItem } of linkedPages()) {
     const page = item.page;
     if (!page) {
