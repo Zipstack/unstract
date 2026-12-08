@@ -77,6 +77,7 @@ jobs:
           python3 "$RUNNER_TEMP/relstate.py" > "$RUNNER_TEMP/state.json"
 
       - name: Pick
+        id: pick
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           RELEASE_BOT_APP_SLUG: ${{ steps.bot.outputs.app-slug }} # a leftover pick PR is squashed only if this App opened it
@@ -85,6 +86,18 @@ jobs:
         run: |
           if [ "$GITHUB_EVENT_NAME" = push ]; then args=(--rescan); else args=(--commits="$COMMITS"); fi
           python3 "$RUNNER_TEMP/backport.py" --state "$RUNNER_TEMP/state.json" "${args[@]}" --lines="$LINES"
+
+      # A conflict is an expected outcome, so it warns and never fails the run.
+      - name: Alert conflicts
+        if: always() && steps.pick.outputs.conflicts
+        continue-on-error: true
+        uses: slackapi/slack-github-action@af78098f536edbc4de71162a307590698245be95 # v3.0.1
+        with:
+          webhook-type: incoming-webhook
+          payload: |
+            { "text": ${{ toJSON(steps.pick.outputs.conflicts) }} }
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
 
   record:
     if: >-
