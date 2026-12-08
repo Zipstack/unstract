@@ -78,7 +78,9 @@ The toolbar and the table both work from it:
   and `onSortChange={list.setSort}` (always controlled). The toolbar's sort
   menu writes the same value, so the menu and the header can never disagree.
   A list without a sort menu leaves `sorts` out; header sort still goes
-  through the URL.
+  through the URL. A list with `sorts` must list every column the table can
+  sort: `setSort` ignores any other column and logs a warning, since the URL
+  would drop it.
 - **Pagination**: server mode takes `page`, `pageSize`, `setPage` and
   `setPageSize` from the hook. Client mode passes `resetKey: list.key`, which
   changes with search and filters, so the table goes back to page 1.
@@ -95,7 +97,7 @@ The toolbar and the table both work from it:
 | --- | --- | --- | --- |
 | `filters` | `Record<id, FacetConfig>` | `{}` | one chip each, in this order |
 | `quickFilters` | `Record<id, { label, set }>` | `{}` | a toggle button that sets facets to fixed values |
-| `sorts` | `{ columnId, label }[]` | none | the sort menu's fields; a URL sort on any other column is dropped |
+| `sorts` | `{ columnId, label }[]` | none | the sort menu's fields, and every column the table can sort; a sort on any other column is dropped |
 | `defaultSort` | `DataTableSort \| null` | `null` | |
 | `defaultPageSize` | `number` | 25 | |
 | `pageSizes` | `number[]` | 10, 25, 50, 100 | the sizes a URL may ask for |

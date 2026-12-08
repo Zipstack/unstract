@@ -24,6 +24,7 @@ import {
   parseListState,
   sameValues,
   serializeListState,
+  sortOffered,
 } from "./url";
 
 /** How long typing waits before the search reaches the URL. */
@@ -236,8 +237,18 @@ export function useListState<
   );
 
   const setSort = useCallback(
-    (sort: DataTableSort | null) => write((s) => ({ ...s, sort, page: 1 })),
-    [write],
+    (sort: DataTableSort | null) => {
+      // The URL drops a sort on a column `sorts` leaves out, so writing one
+      // would leave the header unchanged and a dead parameter in the URL.
+      if (sort && !sortOffered(config, sort.columnId)) {
+        console.warn(
+          `[v1 list] sort on column "${sort.columnId}" ignored: add it to the list's \`sorts\` to make it sortable`,
+        );
+        return;
+      }
+      write((s) => ({ ...s, sort, page: 1 }));
+    },
+    [config, write],
   );
 
   const setPage = useCallback(

@@ -44,6 +44,7 @@ function setup(route = "/list") {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 describe("useListState", () => {
@@ -202,6 +203,39 @@ describe("useListState", () => {
     expect(result.current.location.search).toBe("?page=2&pageSize=50");
     act(() => result.current.navigate(-1));
     expect(result.current.location.search).toBe("?pageSize=50");
+  });
+
+  it("ignores and warns about a sort on a column the list's sorts leave out", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { result } = setup("/list?page=2");
+    act(() =>
+      result.current.list.setSort({ columnId: "owner", direction: "asc" }),
+    );
+    expect(result.current.location.search).toBe("?page=2");
+    expect(result.current.list.state.sort).toBeNull();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('"owner"'));
+    // A listed column and clearing the sort still go through.
+    act(() =>
+      result.current.list.setSort({ columnId: "name", direction: "asc" }),
+    );
+    expect(result.current.location.search).toBe("?sort=name");
+    act(() => result.current.list.setSort(null));
+    expect(result.current.location.search).toBe("");
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("sorts on any column when the list has no sorts", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const OPEN = defineListState({});
+    const { result } = renderHookV1(
+      () => ({ list: useListState(OPEN), location: useLocation() }),
+      { route: "/list", path: "/list" },
+    );
+    act(() =>
+      result.current.list.setSort({ columnId: "owner", direction: "desc" }),
+    );
+    expect(result.current.location.search).toBe("?sort=-owner");
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it("drops a search still waiting when Back changes only a filter", () => {

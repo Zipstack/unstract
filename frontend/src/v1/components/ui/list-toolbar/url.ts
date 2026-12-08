@@ -182,6 +182,14 @@ export function normaliseValues(
   return offered ? offered.filter((v) => valid.includes(v)) : valid;
 }
 
+/**
+ * Whether the list can sort on a column: any column when it has no `sorts`,
+ * otherwise only the ones `sorts` lists.
+ */
+export function sortOffered(config: AnyConfig, columnId: string): boolean {
+  return !config.sorts || config.sorts.some((s) => s.columnId === columnId);
+}
+
 function parseSort(
   config: AnyConfig,
   raw: string | null,
@@ -195,10 +203,7 @@ function parseSort(
   }
   const descending = raw.startsWith("-");
   const columnId = descending ? raw.slice(1) : raw;
-  const known =
-    columnId !== "" &&
-    (!config.sorts || config.sorts.some((s) => s.columnId === columnId));
-  return known
+  return columnId !== "" && sortOffered(config, columnId)
     ? { columnId, direction: descending ? "desc" : "asc" }
     : fallback;
 }
