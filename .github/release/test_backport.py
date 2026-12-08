@@ -1450,6 +1450,8 @@ class FinishOpen(unittest.TestCase):
 
 class Pick(unittest.TestCase):
     def setUp(self):
+        bp._AUTHORS.clear()
+        self.addCleanup(bp._AUTHORS.clear)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         d = tmp.name
@@ -1488,7 +1490,11 @@ class Pick(unittest.TestCase):
     def gh(self, *a, token=None, retry=True):
         self.calls.append(a)
         if a[:2] == ("api", "repos/o/r/pulls/5"):
-            return self.author if a[-1].startswith(".user") else self.labels
+            if a[-1].startswith(".user"):
+                if isinstance(self.author, Exception):
+                    raise self.author
+                return self.author
+            return self.labels
         return "https://github.com/o/r/pull/8"
 
     author = "chandrasekharan-zipstack User"
@@ -1529,6 +1535,13 @@ class Pick(unittest.TestCase):
     def test_conflict_pr_by_a_bot_assigns_no_one(self):
         self.author = "dependabot[bot] Bot"
         self.assertNotIn("@", self.conflict().split("\n", 1)[0])
+        self.soft.assert_not_called()
+
+    def test_conflict_pr_opens_when_the_author_lookup_fails(self):
+        self.author = RuntimeError("HTTP 404")
+        with mock.patch("sys.stdout", new_callable=io.StringIO):
+            body = self.conflict()
+        self.assertNotIn("@", body.split("\n", 1)[0])
         self.soft.assert_not_called()
 
     def test_clean_pick_assigns_no_one(self):
@@ -2155,6 +2168,11 @@ class MainRescan(unittest.TestCase):
 
 class ConflictAlert(unittest.TestCase):
     URL = "https://github.com/Zipstack/unstract/pull/"
+
+    def setUp(self):
+        bp._AUTHORS.clear()
+        self.addCleanup(bp._AUTHORS.clear)
+
     AUTHORS = {
         "repos/o/r/pulls/2561": "chandrasekharan-zipstack User",
         "repos/o/r/pulls/2562": "ritwik-g User",
@@ -2190,14 +2208,31 @@ class ConflictAlert(unittest.TestCase):
         self.assertEqual(
             text.split("\n"),
             [
-                f"⚠️ Backport of #2561 to release/0.190 conflicted: {self.URL}2606. <@U01>: "
-                "resolve and merge, or close to decline, within 24h.",
-                f"⚠️ Backport of #2562 to release/0.190 conflicted: {self.URL}2608. @ritwik-g: "
-                "resolve and merge, or close to decline, within 24h.",  # unmapped
-                f"⚠️ Backport of #2563 to release/0.190 conflicted: {self.URL}2609. @dependabot[bot]: "
-                "resolve and merge, or close to decline, within 24h.",  # a bot, even if mapped
+                f"⚠️ Backport conflict: {self.URL}2606 (original #2561 by <@U01>)",
+                f"⚠️ Backport conflict: {self.URL}2608 (original #2562 by @ritwik-g)",  # unmapped
+                f"⚠️ Backport conflict: {self.URL}2609 (original #2563 by @dependabot[bot])",  # a bot
             ],
         )
+
+    def test_an_author_lookup_that_fails_drops_only_the_author(self):
+        def gh(*a, token=None, retry=True):
+            raise RuntimeError("HTTP 404")
+
+        with (
+            mock.patch.object(bp, "gh", gh),
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            text = bp.conflict_alert("o/r", self.rows()[:1], {})
+        self.assertEqual(text, f"⚠️ Backport conflict: {self.URL}2606 (original #2561)")
+
+    def test_a_failed_author_lookup_is_not_retried(self):
+        gh = mock.Mock(side_effect=[RuntimeError("HTTP 502"), "ritwik-g User"])
+        with (
+            mock.patch.object(bp, "gh", gh),
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            self.assertEqual([bp.fix_author("o/r", "#2562") for _ in "ab"], [None, None])
+        self.assertEqual(gh.call_count, 1)
 
     def test_no_conflict_no_alert(self):
         with mock.patch.object(bp, "gh", mock.Mock(side_effect=AssertionError)):
@@ -2212,11 +2247,23 @@ class ConflictAlert(unittest.TestCase):
         ):
             with (
                 mock.patch.dict(os.environ, {"RELEASE_SLACK_IDS": raw}),
-                mock.patch("sys.stdout", new_callable=io.StringIO),
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out,
             ):
                 self.assertEqual(bp.slack_ids(), want, raw)
+            self.assertEqual(
+                "::warning::" in out.getvalue(), raw in ("not json", '["a"]'), raw
+            )
 
     def test_main_writes_one_alert_output(self):
+        self.assertEqual(self.main(lambda slug: []), 0)
+
+    def test_main_alerts_even_when_the_summary_fails(self):
+        def conflict_prs(slug):
+            raise RuntimeError("HTTP 502")
+
+        self.assertRaises(RuntimeError, self.main, conflict_prs)
+
+    def main(self, conflict_prs):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         state, out = (os.path.join(tmp.name, n) for n in ("state.json", "out"))
@@ -2236,10 +2283,15 @@ class ConflictAlert(unittest.TestCase):
             mock.patch.object(bp, "dispatch", lambda *a: self.rows()),
             mock.patch.object(bp, "owed_now", lambda slug, targets: {}),
             mock.patch.object(bp, "backport_heads", lambda: set()),
-            mock.patch.object(bp, "conflict_prs", lambda slug: []),
+            mock.patch.object(bp, "conflict_prs", conflict_prs),
             mock.patch("sys.stdout", new_callable=io.StringIO),
         ):
-            self.assertEqual(bp.main(), 0)
+            try:
+                return bp.main()
+            finally:
+                self.check_output(out)
+
+    def check_output(self, out):
         with open(out) as f:
             text = f.read()
         self.assertEqual(text.count("conflicts<<"), 1)
@@ -2737,7 +2789,17 @@ class WorkflowSteps(unittest.TestCase):
         text = self.read("backport.yaml")
         pick = text.split("- name: Pick", 1)[1].split("\n\n", 1)[0]
         self.assertIn("        id: pick\n", pick)
-        self.assertIn("RELEASE_SLACK_IDS: ${{ vars.RELEASE_SLACK_IDS }}", pick)
+        # The map is set only where run logs are private; vars print unmasked in step env.
+        cloud = os.path.exists(
+            os.path.join(
+                os.path.dirname(os.path.abspath(__file__)),
+                "..",
+                "workflows",
+                "retire.yaml",
+            )
+        )
+        env = "RELEASE_SLACK_IDS: ${{ vars.RELEASE_SLACK_IDS }}"
+        (self.assertIn if cloud else self.assertNotIn)(env, pick)
         step = text.split("- name: Alert conflicts", 1)[1].split("\n\n", 1)[0]
         self.assertIn("if: always() && steps.pick.outputs.conflicts\n", step)
         self.assertIn("continue-on-error: true", step)
@@ -2758,7 +2820,14 @@ class WorkflowSteps(unittest.TestCase):
     def test_first_error_line(self):
         text = self.read("backport.yaml")
         state = text.split("- name: Branch state", 1)[1].split("\n\n", 1)[0]
-        self.assertIn('| tee "$RUNNER_TEMP/run.log"', state)
+        self.assertIn(
+            'relstate.py" 2>&1 > "$RUNNER_TEMP/state.json" | tee "$RUNNER_TEMP/run.log"',
+            state,
+        )
+        alerts = [s.split("\n\n", 1)[0] for s in text.split("- name: Alert Slack")[1:]]
+        self.assertEqual(len(alerts), 2)
+        for alert in alerts:
+            self.assertIn("steps.error.outputs.line &&", alert)
         pick = text.split("- name: Pick", 1)[1].split("\n\n", 1)[0]
         self.assertIn("set -o pipefail", pick)
         self.assertIn('| tee -a "$RUNNER_TEMP/run.log"', pick)
@@ -2772,7 +2841,7 @@ class WorkflowSteps(unittest.TestCase):
             "Traceback (most recent call last):\n"
             '  File "relstate.py", line 9, in <module>\n'
             "urllib.error.HTTPError: HTTP Error 500: Internal Server Error\n"
-            "\nDuring handling of the above exception, another exception occurred:\n\n"
+            "\nThe above exception was the direct cause of the following exception:\n\n"
             "Traceback (most recent call last):\n"
             "RuntimeError: registry read chart/unstract-platform: HTTP 500: <html>\n"
         )
@@ -2793,6 +2862,7 @@ class WorkflowSteps(unittest.TestCase):
                     "line=RuntimeError: registry read chart/unstract-platform: HTTP 500: html\n",
                 ),
                 (tb + "::error::named\n", "line=named\n"),  # a named error wins
+                ("Exception: boom\n", "line=Exception: boom\n"),
                 ("rescan: 3 PRs listed\n", "line=\n"),
                 (None, "line=\n"),  # the run failed before any log
             ):

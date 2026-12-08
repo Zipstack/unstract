@@ -83,7 +83,6 @@ jobs:
           RELEASE_BOT_APP_SLUG: ${{ steps.bot.outputs.app-slug }} # a leftover pick PR is squashed only if this App opened it
           COMMITS: ${{ inputs.commits }}
           LINES: ${{ inputs.lines }}
-          RELEASE_SLACK_IDS: ${{ vars.RELEASE_SLACK_IDS }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = push ]; then args=(--rescan); else args=(--commits="$COMMITS"); fi
           python3 "$RUNNER_TEMP/backport.py" --state "$RUNNER_TEMP/state.json" "${args[@]}" --lines="$LINES"

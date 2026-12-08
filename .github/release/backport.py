@@ -960,10 +960,15 @@ def fix_labels(slug, src):
     return [x for x in names if rm.LINE_LABEL_RE.fullmatch(x)]
 
 
+_AUTHORS = {}
+
+
 def fix_author(slug, src):
-    """(login, is_bot) of the fix PR's author, else None."""
+    """(login, is_bot) of the fix PR's author, else None; cached per run so the PR and the alert agree."""
     if not re.fullmatch(r"#\d+", src):
         return None
+    if (slug, src) in _AUTHORS:
+        return _AUTHORS[slug, src]
     try:
         out = gh(
             "api",
@@ -973,34 +978,31 @@ def fix_author(slug, src):
         )
     except RuntimeError as e:
         print(f"::warning::author of {src}: {str(e).splitlines()[0]}")
-        return None
+        out = ""
     login, _, kind = out.partition(" ")
-    return (login, kind == "Bot") if login else None
+    _AUTHORS[slug, src] = (login, kind == "Bot") if login else None
+    return _AUTHORS[slug, src]
 
 
 def conflict_alert(slug, rows, slack_ids):
     """One Slack line per conflict PR this run opened; a person is mentioned by Slack ID when mapped."""
     out = []
-    for _, src, _, branch, res, _ in rows:
+    for _, src, _, _, res, _ in rows:
         if not res.startswith("pr "):
             continue
         who = fix_author(slug, src)
         if not who:
-            mention = "The fix's author"
+            by = ""
         elif not who[1] and slack_ids.get(who[0]):
-            mention = f"<@{slack_ids[who[0]]}>"
+            by = f" by <@{slack_ids[who[0]]}>"
         else:
-            mention = f"@{who[0]}"
-        hours = int(CONFLICT_GRACE / datetime.timedelta(hours=1))
-        out.append(
-            f"⚠️ Backport of {src} to {branch} conflicted: {res[3:]}. {mention}: resolve and merge, "
-            f"or close to decline, within {hours}h."
-        )
+            by = f" by @{who[0]}"
+        out.append(f"⚠️ Backport conflict: {res[3:]} (original {src}{by})")
     return "\n".join(out)
 
 
 def slack_ids():
-    """RELEASE_SLACK_IDS: a JSON object of GitHub login to Slack user ID, kept out of the repo."""
+    """RELEASE_SLACK_IDS: a JSON object of GitHub login to Slack user ID; unset on the public repo."""
     try:
         ids = json.loads(os.environ.get("RELEASE_SLACK_IDS") or "{}")
     except ValueError as e:
@@ -1008,7 +1010,12 @@ def slack_ids():
             f"::warning::RELEASE_SLACK_IDS is not JSON ({e}); conflict alerts name GitHub logins"
         )
         return {}
-    return ids if isinstance(ids, dict) else {}
+    if not isinstance(ids, dict):
+        print(
+            "::warning::RELEASE_SLACK_IDS is not a JSON object; conflict alerts name GitHub logins"
+        )
+        return {}
+    return ids
 
 
 def _closed_pr(slug, branch, head):
@@ -1351,6 +1358,12 @@ def main():
         rows, missing, owed = rescan(slug, targets, listed)
     else:
         rows = dispatch(slug, targets, a.commits, listed)
+    # Written before the summary work, whose gh calls can end the run: a later run won't re-alert.
+    if (alert := conflict_alert(slug, rows, slack_ids())) and os.environ.get(
+        "GITHUB_OUTPUT"
+    ):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+            f.write(f"conflicts<<{EOF}\n{alert}\n{EOF}\n")
     failed = sum(res.startswith("failed") for *_, res, _ in rows)
     # Every owed commit ends the run picked, declined, on a pick head, or not a fix; else the run is red.
     try:
@@ -1407,11 +1420,6 @@ def main():
             *undone,
         ]
     print("\n".join(out))
-    if (alert := conflict_alert(slug, rows, slack_ids())) and os.environ.get(
-        "GITHUB_OUTPUT"
-    ):
-        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-            f.write(f"conflicts<<{EOF}\n{alert}\n{EOF}\n")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
             f.write("\n".join(out) + "\n")
