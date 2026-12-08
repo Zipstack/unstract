@@ -1,0 +1,342 @@
+import type { DataTableSort } from "@v1/components/ui/data-table";
+import type {
+  FacetConfig,
+  FacetConfigs,
+  ListFilters,
+  ListState,
+  ListStateConfig,
+  QuickFilterConfigs,
+} from "./types";
+
+/*
+ * The URL form of a list's state, and back. Pure, so the round trip is tested
+ * without a router. The format:
+ *
+ *   ?q=masa&status=success&status=error&sort=-lastRun&page=2&pageSize=50
+ *
+ * - A value equal to its default is left out, so a list at rest has a clean URL.
+ * - A multi-value facet repeats its key; values keep the menu's order.
+ * - A key with only an empty value (`status=`) is "All" on a facet whose
+ *   default is not empty, and "no sort" when the list has a default sort.
+ * - `sort` is the column id, with `-` before it for descending.
+ * - Parsing never throws: a value it does not know is dropped, and a facet or
+ *   sort left with nothing valid falls back to its default.
+ * - Parameters the list does not own (a drawer's `?id=`) are kept.
+ */
+
+export const DEFAULT_PAGE_SIZE = 25;
+export const DEFAULT_PAGE_SIZES: readonly number[] = [10, 25, 50, 100];
+
+const RESERVED = ["q", "sort", "page", "pageSize"] as const;
+
+type AnyConfig = ListStateConfig<
+  FacetConfigs,
+  QuickFilterConfigs<FacetConfigs>
+>;
+
+/** The URL parameter names of a list. */
+export function paramNames(config: AnyConfig) {
+  const prefix = config.prefix ?? "";
+  return {
+    search: `${prefix}q`,
+    sort: `${prefix}sort`,
+    page: `${prefix}page`,
+    pageSize: `${prefix}pageSize`,
+    facet: (id: string) => `${prefix}${id}`,
+  };
+}
+
+function facetEntries(config: AnyConfig): [string, FacetConfig][] {
+  return Object.entries(config.filters ?? {});
+}
+
+/**
+ * Checks a list's config once, where it is declared, so a typo fails on the
+ * first render of any test that uses it rather than as a quietly empty filter.
+ * Returns the config unchanged, with its literal types kept for inference.
+ */
+export function defineListState<
+  const F extends FacetConfigs = Record<never, FacetConfig>,
+  const Q extends QuickFilterConfigs<F> = Record<never, never>,
+>(config: ListStateConfig<F, Q>): ListStateConfig<F, Q> {
+  const problems = listConfigProblems(config as AnyConfig);
+  if (problems.length > 0) {
+    throw new Error(`Invalid list state config: ${problems.join("; ")}`);
+  }
+  return config;
+}
+
+/** Every problem with a config; empty when it is valid. */
+export function listConfigProblems(config: AnyConfig): string[] {
+  const problems: string[] = [];
+  for (const [id, facet] of facetEntries(config)) {
+    if ((RESERVED as readonly string[]).includes(id)) {
+      problems.push(`facet "${id}" uses a reserved parameter name`);
+    }
+    const values = facet.options?.map((o) => o.value);
+    if (values?.some((v) => v === "")) {
+      problems.push(`facet "${id}" has an empty option value`);
+    }
+    if (values && new Set(values).size !== values.length) {
+      problems.push(`facet "${id}" repeats an option value`);
+    }
+    const defaults = facet.defaultValue ?? [];
+    if (!facet.multiple && defaults.length > 1) {
+      problems.push(`single-value facet "${id}" has several defaults`);
+    }
+    if (values && defaults.some((v) => !values.includes(v))) {
+      problems.push(`facet "${id}" defaults to a value it does not offer`);
+    }
+  }
+  for (const [id, quick] of Object.entries(config.quickFilters ?? {})) {
+    for (const [facetId, set] of Object.entries(quick.set)) {
+      const facet = config.filters?.[facetId];
+      if (!facet) {
+        problems.push(`quick filter "${id}" sets unknown facet "${facetId}"`);
+      } else if (!facet.multiple && (set as readonly string[]).length > 1) {
+        problems.push(
+          `quick filter "${id}" sets several values on single-value facet "${facetId}"`,
+        );
+      }
+    }
+  }
+  const sortIds = config.sorts?.map((s) => s.columnId);
+  if (
+    config.defaultSort &&
+    sortIds &&
+    !sortIds.includes(config.defaultSort.columnId)
+  ) {
+    problems.push(
+      `default sort "${config.defaultSort.columnId}" is not in sorts`,
+    );
+  }
+  const sizes = config.pageSizes ?? DEFAULT_PAGE_SIZES;
+  if (
+    config.defaultPageSize !== undefined &&
+    !sizes.includes(config.defaultPageSize)
+  ) {
+    problems.push(
+      `default page size ${config.defaultPageSize} is not in pageSizes`,
+    );
+  }
+  return problems;
+}
+
+/** The state of a list with nothing in its URL. */
+export function defaultListState<F extends FacetConfigs>(
+  config: ListStateConfig<F, QuickFilterConfigs<F>>,
+): ListState<F> {
+  const filters: Record<string, readonly string[]> = {};
+  for (const [id, facet] of facetEntries(config as AnyConfig)) {
+    filters[id] = facet.defaultValue ?? [];
+  }
+  return {
+    search: "",
+    filters: filters as ListFilters<F>,
+    sort: config.defaultSort ?? null,
+    page: 1,
+    pageSize: config.defaultPageSize ?? DEFAULT_PAGE_SIZE,
+  };
+}
+
+/**
+ * Keeps the valid values without repeats: a multi-value facet in its option
+ * order, a single-value facet its first valid value as given.
+ */
+export function normaliseValues(
+  facet: FacetConfig,
+  values: readonly string[],
+): string[] {
+  const offered = facet.options?.map((o) => o.value);
+  const valid = [
+    ...new Set(
+      values.filter((v) => v !== "" && (!offered || offered.includes(v))),
+    ),
+  ];
+  if (!facet.multiple) {
+    return valid.slice(0, 1);
+  }
+  return offered ? offered.filter((v) => valid.includes(v)) : valid;
+}
+
+function parseSort(
+  config: AnyConfig,
+  raw: string | null,
+): DataTableSort | null {
+  const fallback = config.defaultSort ?? null;
+  if (raw === null) {
+    return fallback;
+  }
+  if (raw === "") {
+    return null;
+  }
+  const descending = raw.startsWith("-");
+  const columnId = descending ? raw.slice(1) : raw;
+  const known =
+    columnId !== "" &&
+    (!config.sorts || config.sorts.some((s) => s.columnId === columnId));
+  return known
+    ? { columnId, direction: descending ? "desc" : "asc" }
+    : fallback;
+}
+
+function parsePositiveInt(raw: string | null): number | null {
+  if (raw === null || !/^[1-9]\d{0,8}$/.test(raw)) {
+    return null;
+  }
+  return Number(raw);
+}
+
+/** Reads a list's state from its URL; never throws. */
+export function parseListState<F extends FacetConfigs>(
+  config: ListStateConfig<F, QuickFilterConfigs<F>>,
+  params: URLSearchParams,
+): ListState<F> {
+  const any = config as AnyConfig;
+  const names = paramNames(any);
+  const defaults = defaultListState(config);
+  const filters: Record<string, readonly string[]> = {};
+  for (const [id, facet] of facetEntries(any)) {
+    const raw = params.getAll(names.facet(id));
+    const fallback = (defaults.filters as Record<string, readonly string[]>)[
+      id
+    ];
+    if (raw.length === 0) {
+      filters[id] = fallback;
+    } else if (raw.every((v) => v === "")) {
+      filters[id] = [];
+    } else {
+      const kept = normaliseValues(facet, raw);
+      filters[id] = kept.length > 0 ? kept : fallback;
+    }
+  }
+  const sizes = any.pageSizes ?? DEFAULT_PAGE_SIZES;
+  const pageSize = parsePositiveInt(params.get(names.pageSize));
+  return {
+    search: (params.get(names.search) ?? "").trim(),
+    filters: filters as ListFilters<F>,
+    sort: parseSort(any, params.get(names.sort)),
+    page: parsePositiveInt(params.get(names.page)) ?? 1,
+    pageSize:
+      pageSize !== null && sizes.includes(pageSize)
+        ? pageSize
+        : defaults.pageSize,
+  };
+}
+
+/** Whether two value lists hold the same values, in any order. */
+export function sameValues(
+  a: readonly string[],
+  b: readonly string[],
+): boolean {
+  return a.length === b.length && a.every((v) => b.includes(v));
+}
+
+function sameSort(a: DataTableSort | null, b: DataTableSort | null): boolean {
+  return (
+    a === b || (a?.columnId === b?.columnId && a?.direction === b?.direction)
+  );
+}
+
+/**
+ * Writes a list's state into a copy of `base`: the list's own parameters are
+ * replaced and every other parameter is kept.
+ */
+export function serializeListState<F extends FacetConfigs>(
+  config: ListStateConfig<F, QuickFilterConfigs<F>>,
+  state: ListState<F>,
+  base: URLSearchParams,
+): URLSearchParams {
+  const any = config as AnyConfig;
+  const names = paramNames(any);
+  const defaults = defaultListState(config);
+  const next = new URLSearchParams(base);
+  const facets = facetEntries(any);
+  for (const name of [names.search, names.sort, names.page, names.pageSize]) {
+    next.delete(name);
+  }
+  for (const [id] of facets) {
+    next.delete(names.facet(id));
+  }
+
+  const search = state.search.trim();
+  if (search !== "") {
+    next.set(names.search, search);
+  }
+  const current = state.filters as Record<string, readonly string[]>;
+  const resting = defaults.filters as Record<string, readonly string[]>;
+  for (const [id, facet] of facets) {
+    const values = normaliseValues(facet, current[id] ?? []);
+    if (sameValues(values, resting[id])) {
+      continue;
+    }
+    if (values.length === 0) {
+      next.append(names.facet(id), "");
+    }
+    for (const value of values) {
+      next.append(names.facet(id), value);
+    }
+  }
+  if (!sameSort(state.sort, defaults.sort)) {
+    next.set(
+      names.sort,
+      state.sort
+        ? `${state.sort.direction === "desc" ? "-" : ""}${state.sort.columnId}`
+        : "",
+    );
+  }
+  if (state.page > 1) {
+    next.set(names.page, String(state.page));
+  }
+  if (state.pageSize !== defaults.pageSize) {
+    next.set(names.pageSize, String(state.pageSize));
+  }
+  return next;
+}
+
+/** Whether any facet differs from its default. */
+export function filtersAtDefault<F extends FacetConfigs>(
+  config: ListStateConfig<F, QuickFilterConfigs<F>>,
+  filters: ListFilters<F>,
+): boolean {
+  const resting = defaultListState(config).filters as Record<
+    string,
+    readonly string[]
+  >;
+  const current = filters as Record<string, readonly string[]>;
+  return Object.keys(resting).every((id) =>
+    sameValues(current[id] ?? [], resting[id]),
+  );
+}
+
+/**
+ * A stable string of what narrows the rows (search and filters), for the
+ * DataTable's `pagination.resetKey` and a query key. Sort and page are left
+ * out: the table handles those itself.
+ */
+export function listStateKey<F extends FacetConfigs>(
+  state: ListState<F>,
+): string {
+  const filters = Object.entries(
+    state.filters as Record<string, readonly string[]>,
+  )
+    .map(([id, values]) => [id, [...values].sort()] as const)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return JSON.stringify([state.search, filters]);
+}
+
+/**
+ * A sort as a Django REST Framework `ordering` value: `-name` for
+ * descending. `fields` maps a column id to the API's field name where they
+ * differ. No sort gives `undefined`, so the parameter is left out.
+ */
+export function toOrdering(
+  sort: DataTableSort | null,
+  fields: Readonly<Record<string, string>> = {},
+): string | undefined {
+  if (!sort) {
+    return undefined;
+  }
+  const field = fields[sort.columnId] ?? sort.columnId;
+  return `${sort.direction === "desc" ? "-" : ""}${field}`;
+}

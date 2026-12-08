@@ -1,0 +1,229 @@
+import { act } from "@testing-library/react";
+import { renderHookV1 } from "@v1/test";
+import { useLocation, useNavigate, useNavigationType } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { defineListState } from "./url";
+import { SEARCH_DEBOUNCE_MS, useListState } from "./useListState";
+
+const CONFIG = defineListState({
+  filters: {
+    status: {
+      label: "Status",
+      multiple: true,
+      options: [
+        { value: "success", label: "Success" },
+        { value: "error", label: "Error" },
+      ],
+    },
+    queue: {
+      label: "Queue",
+      options: [
+        { value: "open", label: "Open" },
+        { value: "closed", label: "Closed" },
+      ],
+      defaultValue: ["open"],
+    },
+  },
+  quickFilters: {
+    failing: { label: "Failing only", set: { status: ["error"] } },
+  },
+  sorts: [{ columnId: "name", label: "Name" }],
+});
+
+function setup(route = "/list") {
+  return renderHookV1(
+    () => ({
+      list: useListState(CONFIG),
+      location: useLocation(),
+      navigationType: useNavigationType(),
+      navigate: useNavigate(),
+    }),
+    { route, path: "/list" },
+  );
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("useListState", () => {
+  it("restores every part of the state from a pasted URL", () => {
+    const { result } = setup(
+      "/list?q=masa&status=error&queue=closed&sort=-name&page=2&pageSize=50",
+    );
+    const { list } = result.current;
+    expect(list.state).toEqual({
+      search: "masa",
+      filters: { status: ["error"], queue: ["closed"] },
+      sort: { columnId: "name", direction: "desc" },
+      page: 2,
+      pageSize: 50,
+    });
+    expect(list.searchInput).toBe("masa");
+    expect(list.isFiltered).toBe(true);
+    expect(list.activeQuickFilters).toEqual(["failing"]);
+  });
+
+  it("is at rest with a clean URL", () => {
+    const { result } = setup();
+    expect(result.current.list.isFiltered).toBe(false);
+    expect(result.current.list.activeQuickFilters).toEqual([]);
+  });
+
+  it("writes a filter to the URL as a new history entry, back on page 1", () => {
+    const { result } = setup("/list?page=3&id=7");
+    act(() => result.current.list.setFilter("status", ["error", "success"]));
+    expect(result.current.location.search).toBe(
+      "?id=7&status=success&status=error",
+    );
+    expect(result.current.navigationType).toBe("PUSH");
+    expect(result.current.list.state.page).toBe(1);
+  });
+
+  it("does not navigate when nothing changes", () => {
+    const { result } = setup("/list?status=error");
+    const before = result.current.location.key;
+    act(() => result.current.list.setFilter("status", ["error"]));
+    expect(result.current.location.key).toBe(before);
+  });
+
+  it("composes two writes made before a render", () => {
+    const { result } = setup();
+    act(() => {
+      result.current.list.setSort({ columnId: "name", direction: "asc" });
+      result.current.list.setPage(1);
+      result.current.list.setFilter("queue", ["closed"]);
+    });
+    expect(result.current.location.search).toBe("?queue=closed&sort=name");
+  });
+
+  it("waits for a pause in typing, then replaces the history entry", () => {
+    vi.useFakeTimers();
+    const { result } = setup("/list?page=2");
+    act(() => result.current.list.setSearch("ma"));
+    act(() => result.current.list.setSearch("masa"));
+    expect(result.current.list.searchInput).toBe("masa");
+    act(() => vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS - 1));
+    expect(result.current.location.search).toBe("?page=2");
+    act(() => vi.advanceTimersByTime(1));
+    expect(result.current.location.search).toBe("?q=masa");
+    expect(result.current.navigationType).toBe("REPLACE");
+  });
+
+  it("keeps typing that comes after a search reaches the URL", () => {
+    vi.useFakeTimers();
+    const { result } = setup();
+    act(() => result.current.list.setSearch("ab"));
+    act(() => vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS - 10));
+    act(() => result.current.list.setSearch("abc"));
+    act(() => vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS));
+    expect(result.current.list.searchInput).toBe("abc");
+    expect(result.current.list.state.search).toBe("abc");
+  });
+
+  it("puts the search in the URL at once on commit and when emptied", () => {
+    vi.useFakeTimers();
+    const { result } = setup();
+    act(() => result.current.list.setSearch("inv"));
+    act(() => result.current.list.commitSearch());
+    expect(result.current.location.search).toBe("?q=inv");
+    act(() => result.current.list.setSearch("  "));
+    expect(result.current.location.search).toBe("");
+    act(() => vi.runAllTimers());
+    expect(result.current.location.search).toBe("");
+  });
+
+  it("follows Back to an earlier search and drops a pending one", () => {
+    vi.useFakeTimers();
+    const { result } = setup("/list?q=first");
+    act(() => result.current.list.setFilter("status", ["error"]));
+    act(() => result.current.list.setSearch("second"));
+    act(() => result.current.navigate("/list?q=elsewhere"));
+    expect(result.current.list.searchInput).toBe("elsewhere");
+    act(() => vi.runAllTimers());
+    expect(result.current.list.state.search).toBe("elsewhere");
+  });
+
+  it("clears search and filters to their defaults, keeping sort and page size", () => {
+    const { result } = setup(
+      "/list?q=masa&status=error&queue=&sort=name&page=4&pageSize=50&id=7",
+    );
+    act(() => result.current.list.clear());
+    expect(result.current.location.search).toBe("?id=7&sort=name&pageSize=50");
+    expect(result.current.list.searchInput).toBe("");
+    expect(result.current.list.isFiltered).toBe(false);
+  });
+
+  it("clears a search still waiting to reach the URL", () => {
+    vi.useFakeTimers();
+    const { result } = setup();
+    act(() => result.current.list.setSearch("pending"));
+    act(() => result.current.list.clear());
+    act(() => vi.runAllTimers());
+    expect(result.current.location.search).toBe("");
+  });
+
+  it("toggles a quick filter on and back to the facet's default", () => {
+    const { result } = setup("/list?status=success");
+    act(() => result.current.list.toggleQuickFilter("failing"));
+    expect(result.current.list.state.filters.status).toEqual(["error"]);
+    expect(result.current.list.activeQuickFilters).toEqual(["failing"]);
+    act(() => result.current.list.toggleQuickFilter("failing"));
+    expect(result.current.list.state.filters.status).toEqual([]);
+    expect(result.current.location.search).toBe("");
+  });
+
+  it("writes All on a facet with a default as an empty value", () => {
+    const { result } = setup();
+    act(() => result.current.list.setFilter("queue", []));
+    expect(result.current.location.search).toBe("?queue=");
+    expect(result.current.list.isFiltered).toBe(true);
+  });
+
+  it("goes back to page 1 on a new sort or page size, and keeps the page otherwise", () => {
+    const { result } = setup("/list?page=3");
+    act(() => result.current.list.setPage(5));
+    expect(result.current.list.state.page).toBe(5);
+    act(() =>
+      result.current.list.setSort({ columnId: "name", direction: "desc" }),
+    );
+    expect(result.current.list.state.page).toBe(1);
+    act(() => result.current.list.setPage(2));
+    act(() => result.current.list.setPageSize(50));
+    expect(result.current.location.search).toBe("?sort=-name&pageSize=50");
+  });
+
+  it("changes key with search and filters only", () => {
+    const { result } = setup();
+    const rest = result.current.list.key;
+    act(() =>
+      result.current.list.setSort({ columnId: "name", direction: "asc" }),
+    );
+    expect(result.current.list.key).toBe(rest);
+    act(() => result.current.list.setFilter("status", ["error"]));
+    expect(result.current.list.key).not.toBe(rest);
+  });
+
+  it("ignores an unknown facet or quick filter", () => {
+    const { result } = setup();
+    act(() => {
+      // @ts-expect-error: not a facet of this list.
+      result.current.list.setFilter("bogus", ["x"]);
+      // @ts-expect-error: not a quick filter of this list.
+      result.current.list.toggleQuickFilter("bogus");
+    });
+    expect(result.current.location.search).toBe("");
+  });
+
+  it("types values from the config", () => {
+    const { result } = setup();
+    const status: readonly ("success" | "error")[] =
+      result.current.list.state.filters.status;
+    expect(status).toEqual([]);
+    act(() => {
+      // @ts-expect-error: "pending" is not a status option.
+      result.current.list.setFilter("status", ["pending"]);
+    });
+    expect(result.current.location.search).toBe("");
+  });
+});

@@ -1,0 +1,374 @@
+import { act, screen, within } from "@testing-library/react";
+import { renderV1 } from "@v1/test";
+import type { JSX } from "react";
+import { useLocation } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ListToolbar } from "./ListToolbar";
+import {
+  DEPLOYMENT_LIST,
+  DeploymentListWithTable,
+} from "./list-toolbar.gallery";
+import type { ListCounts } from "./types";
+import { defineListState } from "./url";
+import { SEARCH_DEBOUNCE_MS, useListState } from "./useListState";
+
+type Filters = NonNullable<typeof DEPLOYMENT_LIST.filters>;
+
+const OWNERS = [
+  { value: "deepak", label: "Deepak" },
+  { value: "ritwik", label: "Ritwik" },
+];
+
+function Location(): JSX.Element {
+  const { search } = useLocation();
+  return <output data-testid="url">{search}</output>;
+}
+
+function Toolbar({
+  counts,
+}: Readonly<{ counts?: ListCounts<Filters> }>): JSX.Element {
+  const list = useListState(DEPLOYMENT_LIST);
+  return (
+    <>
+      <ListToolbar
+        list={list}
+        label="API deployments"
+        options={{ owner: OWNERS }}
+        counts={counts}
+      />
+      <Location />
+    </>
+  );
+}
+
+function setup(route = "/", counts?: ListCounts<Filters>) {
+  const harness = renderV1(<Toolbar counts={counts} />, { route });
+  return harness;
+}
+
+const url = () => screen.getByTestId("url").textContent;
+const chip = (name: RegExp) => screen.getByRole("button", { name });
+const focusedName = () =>
+  document.activeElement?.getAttribute("aria-label") ??
+  document.activeElement?.textContent;
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("ListToolbar", () => {
+  it("restores the controls from a pasted URL", () => {
+    setup("/?q=masa&status=success&status=error&owner=ritwik&sort=name");
+    expect(
+      screen.getByRole("searchbox", { name: "Search API deployments" }),
+    ).toHaveValue("masa");
+    // The chip shows the first value and counts the rest; its name lists every value.
+    expect(chip(/^Status/)).toHaveAccessibleName("Status: Success, Error");
+    expect(chip(/^Status/)).toHaveAttribute("data-active", "true");
+    expect(chip(/^Owner/)).toHaveAccessibleName("Owner: Ritwik");
+    expect(chip(/^Last run/)).toHaveAccessibleName("Last run: Any time");
+    expect(chip(/^Last run/)).not.toHaveAttribute("data-active");
+    expect(chip(/^Sort/)).toHaveAccessibleName("Sort: Name, ascending");
+  });
+
+  it("names the toolbar as a search landmark", () => {
+    setup();
+    expect(
+      screen.getByRole("search", { name: "Search and filter API deployments" }),
+    ).toBeInTheDocument();
+  });
+
+  it("ticks several values from the keyboard, keeping the menu open", async () => {
+    const { user } = setup();
+    chip(/^Status/).focus();
+    await user.keyboard("{Enter}");
+    const menu = screen.getByRole("menu");
+    expect(focusedName()).toBe("All statuses");
+    await user.keyboard("{ArrowDown}{ }");
+    expect(url()).toBe("?status=success");
+    await user.keyboard("{ArrowDown}{ }");
+    expect(url()).toBe("?status=success&status=error");
+    expect(menu).toBeInTheDocument();
+    expect(
+      within(menu).getByRole("menuitemcheckbox", { name: "Success" }),
+    ).toHaveAttribute("aria-checked", "true");
+    // Unticking keeps the other value.
+    await user.keyboard("{ArrowUp}{ }");
+    expect(url()).toBe("?status=error");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(chip(/^Status/));
+  });
+
+  it("clears a facet from its All row", async () => {
+    const { user } = setup("/?status=error&status=success");
+    await user.click(chip(/^Status/));
+    await user.click(
+      screen.getByRole("menuitemcheckbox", { name: "All statuses" }),
+    );
+    expect(url()).toBe("");
+    expect(
+      screen.getByRole("menuitemcheckbox", { name: "All statuses" }),
+    ).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("picks one value of a single-value facet and closes the menu", async () => {
+    const { user } = setup();
+    await user.click(chip(/^Owner/));
+    const menu = screen.getByRole("menu");
+    expect(
+      within(menu)
+        .getAllByRole("menuitemradio")
+        .map((r) => r.textContent),
+    ).toEqual(["Anyone", "Deepak", "Ritwik"]);
+    await user.click(
+      within(menu).getByRole("menuitemradio", { name: "Ritwik" }),
+    );
+    expect(url()).toBe("?owner=ritwik");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    await user.click(chip(/^Owner/));
+    await user.click(screen.getByRole("menuitemradio", { name: "Anyone" }));
+    expect(url()).toBe("");
+  });
+
+  it("shows counts beside each value and on the All row", async () => {
+    const { user } = setup("/", {
+      state: "ready",
+      facets: { status: { total: 1333, values: { success: 318, error: 1 } } },
+    });
+    await user.click(chip(/^Status/));
+    expect(
+      screen.getByRole("menuitemcheckbox", { name: "All statuses 1,333" }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("menuitemcheckbox", { name: "Success 318" }),
+    ).toBeVisible();
+    // A value the page has no count for shows none.
+    expect(
+      screen.getByRole("menuitemcheckbox", { name: "Never run" }),
+    ).toBeVisible();
+    await user.keyboard("{Escape}");
+    await user.click(chip(/^Owner/));
+    expect(screen.getByRole("menuitemradio", { name: "Deepak" })).toBeVisible();
+  });
+
+  it("shows placeholders while counts load, and a note when they are unavailable", async () => {
+    const loading = setup("/", { state: "loading" });
+    await loading.user.click(chip(/^Status/));
+    expect(screen.getByRole("menu")).toHaveAttribute("aria-busy", "true");
+    expect(
+      screen.getByRole("menuitemcheckbox", { name: "Success" }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("menu").querySelectorAll('[data-slot="skeleton-block"]'),
+    ).toHaveLength(5);
+    loading.unmount();
+
+    const unavailable = setup("/", { state: "unavailable" });
+    await unavailable.user.click(chip(/^Status/));
+    expect(screen.getByText("Counts unavailable")).toBeVisible();
+    expect(screen.getByRole("menu")).not.toHaveAttribute("aria-busy");
+    await unavailable.user.click(
+      screen.getByRole("menuitemcheckbox", { name: "Error" }),
+    );
+    expect(url()).toBe("?status=error");
+  });
+
+  it("toggles a quick filter, which the Status chip reflects", async () => {
+    const { user } = setup();
+    const quick = screen.getByRole("button", { name: "Failing only" });
+    expect(quick).toHaveAttribute("aria-pressed", "false");
+    await user.click(quick);
+    expect(url()).toBe("?status=error");
+    expect(quick).toHaveAttribute("aria-pressed", "true");
+    expect(chip(/^Status/)).toHaveAccessibleName("Status: Error");
+    await user.click(quick);
+    expect(url()).toBe("");
+    expect(quick).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("debounces typing into the URL, and Enter puts it there at once", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { user } = setup();
+    const search = screen.getByRole("searchbox");
+    await user.type(search, "masa");
+    expect(url()).toBe("");
+    act(() => vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS));
+    expect(url()).toBe("?q=masa");
+    await user.type(search, "_cms{Enter}");
+    expect(url()).toBe("?q=masa_cms");
+  });
+
+  it("lists every active value with a remove button, and moves focus on removal", async () => {
+    const { user } = setup("/?q=masa&status=success&status=error&owner=ritwik");
+    const summary = screen.getByRole("group", { name: "Active filters" });
+    expect(
+      within(summary)
+        .getAllByRole("button")
+        .map((b) => b.getAttribute("aria-label") ?? b.textContent),
+    ).toEqual([
+      "Remove Search: masa",
+      "Remove Status: Success",
+      "Remove Status: Error",
+      "Remove Owner: Ritwik",
+      "Clear filters",
+    ]);
+    await user.click(
+      within(summary).getByRole("button", { name: "Remove Status: Success" }),
+    );
+    expect(url()).toBe("?q=masa&status=error&owner=ritwik");
+    // Focus goes to the chip that took its place.
+    expect(focusedName()).toBe("Remove Status: Error");
+    await user.click(
+      within(summary).getByRole("button", { name: "Remove Search: masa" }),
+    );
+    expect(url()).toBe("?status=error&owner=ritwik");
+    expect(screen.getByRole("searchbox")).toHaveValue("");
+    await user.click(
+      screen.getByRole("button", { name: "Remove Owner: Ritwik" }),
+    );
+    expect(focusedName()).toBe("Remove Status: Error");
+    await user.keyboard("{Enter}");
+    // The last one gone, the summary goes and focus returns to the search box.
+    expect(
+      screen.queryByRole("group", { name: "Active filters" }),
+    ).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByRole("searchbox"));
+    expect(url()).toBe("");
+  });
+
+  it("shows no summary at rest", () => {
+    setup("/?sort=name&page=2");
+    expect(
+      screen.queryByRole("group", { name: "Active filters" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("clears search and filters, keeps the sort, and focuses the search box", async () => {
+    const { user } = setup("/?q=masa&status=error&lastRun=7d&sort=name&id=9");
+    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(url()).toBe("?id=9&sort=name");
+    expect(screen.getByRole("searchbox")).toHaveValue("");
+    expect(document.activeElement).toBe(screen.getByRole("searchbox"));
+    expect(chip(/^Status/)).toHaveAccessibleName("Status: All statuses");
+  });
+
+  it("sorts from the menu: field, then direction", async () => {
+    const { user } = setup();
+    expect(chip(/^Sort/)).toHaveAccessibleName("Sort: Last run, descending");
+    await user.click(chip(/^Sort/));
+    await user.click(screen.getByRole("menuitemradio", { name: "Name" }));
+    expect(url()).toBe("?sort=name");
+    await user.click(chip(/^Sort/));
+    expect(
+      screen.getByRole("menuitemradio", { name: "Ascending" }),
+    ).toHaveAttribute("aria-checked", "true");
+    await user.click(screen.getByRole("menuitemradio", { name: "Descending" }));
+    expect(url()).toBe("?sort=-name");
+    // Picking the same field keeps its direction.
+    await user.click(chip(/^Sort/));
+    await user.click(screen.getByRole("menuitemradio", { name: "Name" }));
+    expect(url()).toBe("?sort=-name");
+  });
+
+  it("shows no sort, with the direction rows disabled, when the list is unsorted", async () => {
+    const { user } = setup("/?sort=");
+    expect(chip(/^Sort/)).toHaveAccessibleName("Sort: None");
+    await user.click(chip(/^Sort/));
+    expect(
+      screen.getByRole("menuitemradio", { name: "Ascending" }),
+    ).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("renders only a search box for a list without facets or sorts, and its slots", () => {
+    const SEARCH_ONLY = defineListState({});
+    function SearchOnly(): JSX.Element {
+      const list = useListState(SEARCH_ONLY);
+      return (
+        <ListToolbar
+          list={list}
+          label="workflows"
+          actions={<button type="button">Refresh</button>}
+          dateRange={<button type="button">Last 24 hours</button>}
+        />
+      );
+    }
+    renderV1(<SearchOnly />);
+    const toolbar = screen.getByRole("search");
+    expect(within(toolbar).getByRole("searchbox")).toHaveAttribute(
+      "placeholder",
+      "Search workflows",
+    );
+    expect(
+      within(toolbar)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["Last 24 hours", "Refresh"]);
+  });
+
+  it("offers All on a facet whose default narrows, and restores the default from the summary", async () => {
+    const QUEUES = defineListState({
+      filters: {
+        queue: {
+          label: "Queue",
+          options: [
+            { value: "open", label: "Open" },
+            { value: "closed", label: "Closed" },
+          ],
+          defaultValue: ["open"],
+        },
+      },
+    });
+    function Queues(): JSX.Element {
+      const list = useListState(QUEUES);
+      return (
+        <>
+          <ListToolbar list={list} label="queues" />
+          <Location />
+        </>
+      );
+    }
+    const { user } = renderV1(<Queues />);
+    expect(chip(/^Queue/)).toHaveAccessibleName("Queue: Open");
+    await user.click(chip(/^Queue/));
+    await user.click(screen.getByRole("menuitemradio", { name: "All" }));
+    expect(url()).toBe("?queue=");
+    await user.click(screen.getByRole("button", { name: "Remove Queue: All" }));
+    expect(url()).toBe("");
+  });
+});
+
+describe("ListToolbar with the DataTable", () => {
+  it("shares one sort between the header and the menu", async () => {
+    const { user } = renderV1(
+      <>
+        <DeploymentListWithTable />
+        <Location />
+      </>,
+    );
+    await user.click(screen.getByRole("button", { name: "Name" }));
+    expect(url()).toBe("?sort=name");
+    expect(chip(/^Sort/)).toHaveAccessibleName("Sort: Name, ascending");
+    await user.click(chip(/^Sort/));
+    await user.click(screen.getByRole("menuitemradio", { name: "Descending" }));
+    expect(screen.getByRole("columnheader", { name: /Name/ })).toHaveAttribute(
+      "aria-sort",
+      "descending",
+    );
+  });
+
+  it("filters the rows from the URL and shows no results through the table", async () => {
+    const { user } = renderV1(<DeploymentListWithTable />, {
+      route: "/?status=error",
+    });
+    expect(screen.getAllByRole("row")).toHaveLength(2);
+    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(screen.getAllByRole("row")).toHaveLength(6);
+    await user.click(chip(/^Owner/));
+    await user.click(screen.getByRole("menuitemradio", { name: "Ritwik" }));
+    await user.click(chip(/^Status/));
+    await user.click(screen.getByRole("menuitemcheckbox", { name: "Success" }));
+    await user.keyboard("{Escape}");
+    expect(screen.getByText("No deployments match.")).toBeInTheDocument();
+  });
+});
