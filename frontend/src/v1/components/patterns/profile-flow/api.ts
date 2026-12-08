@@ -153,7 +153,18 @@ export type SaveInput = Readonly<{
 
 export type TestOutcome =
   | Readonly<{ ok: true }>
-  | Readonly<{ ok: false; cause: string; requestId?: string }>;
+  | Readonly<{
+      ok: false;
+      cause: string;
+      requestId?: string;
+      /** The OAuth sign-in it used has expired: sign in again. */
+      signInExpired?: boolean;
+    }>;
+
+/** The server's answer to an OAuth key whose sign-in has expired (408). */
+export function isSignInExpired(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.status === 408;
+}
 
 /** A failed test's cause, as the server words it. */
 // Connector test errors arrive wrapped in a Markdown code fence.
@@ -165,6 +176,7 @@ export function testFailure(error: unknown): TestOutcome {
       ok: false,
       cause: unfence(error.message),
       requestId: error.requestId,
+      signInExpired: isSignInExpired(error) || undefined,
     };
   }
   return {

@@ -13,7 +13,7 @@ import {
 import { toast } from "@v1/lib/notify";
 import { ApiError, mapFieldErrors } from "@v1/services/errors";
 import { type JSX, useMemo, useState } from "react";
-import type { ProfileApi, TestOutcome } from "./api";
+import { isSignInExpired, type ProfileApi, type TestOutcome } from "./api";
 import {
   fieldKeys,
   type JsonSchema,
@@ -283,7 +283,13 @@ function ConfigureForm({
       api.test({ providerId: provider.id, values: payload(), oauthKey }),
     onMutate: () => onBusyChange(true),
     onSettled: () => onBusyChange(false),
-    onSuccess: setResult,
+    onSuccess: (outcome) => {
+      setResult(outcome);
+      // An expired sign-in is dropped, so the panel offers it again.
+      if (!outcome.ok && outcome.signInExpired) {
+        oauth.reset();
+      }
+    },
     meta: { notify: false },
   });
 
@@ -305,6 +311,9 @@ function ConfigureForm({
         resolved.fields.map((f) => f.name),
       );
       setErrors(fields as Record<string, string>);
+      if (isSignInExpired(error)) {
+        oauth.reset();
+      }
     },
     meta: { notify: false },
   });

@@ -222,9 +222,13 @@ class ConnectorInstanceViewSet(
         try:
             connector_metadata = self._get_connector_metadata(connector_id)
         # TODO: Handle specific exceptions instead of using a generic Exception.
-        except Exception:
+        except Exception as exc:
+            # A sign-in that expired fails: saving the stored settings instead
+            # would drop the new account and the edits without a word.
+            if self.request.query_params.get(ConnectorAuthKey.OAUTH_KEY):
+                logger.error(f"Error while obtaining ConnectorAuth: {exc}")
+                raise OAuthTimeOut from exc
             # Suppress here to not shout during partial updates
-            pass
         # Take metadata from instance itself since update
         # is performed on other fields of ConnectorInstance
         if connector_metadata is None:
