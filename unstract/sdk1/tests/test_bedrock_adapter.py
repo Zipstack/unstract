@@ -749,8 +749,6 @@ def test_llm_unknown_mantle_model_falls_back_to_standard_bedrock(
         "anthropic.claude-opus-5",
         # Region-qualified, as LiteLLM keys the GovCloud Mantle entries.
         "us-gov-west-1/anthropic.claude-opus-5",
-        # Alias with no `anthropic.` vendor prefix.
-        "claude-opus-latest",
     ],
 )
 def test_llm_claude_listed_on_mantle_keeps_standard_bedrock_route(
@@ -838,11 +836,86 @@ def test_llm_cost_model_is_set_only_for_claude_priced_on_mantle(model: str) -> N
 
 @pytest.mark.parametrize(
     "model",
-    ["bedrock/openai.gpt-5.6-terra", "bedrock_mantle/anthropic.claude-3-haiku"],
+    [
+        "bedrock/openai.gpt-5.6-terra",
+        "bedrock_mantle/openai.gpt-oss-120b-1:0",
+        "bedrock/anthropic.claude-haiku-4-5",
+    ],
 )
 def test_llm_explicit_prefix_is_respected(model: str) -> None:
     """An operator-supplied prefix overrides the registry lookup."""
     assert _validate_llm(model=model)["model"] == model
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "bedrock_mantle/anthropic.claude-3-haiku",
+        "bedrock_mantle/anthropic.claude-haiku-4-5",
+        "bedrock_mantle/us-gov-west-1/anthropic.claude-opus-5",
+        "bedrock_mantle/claude-opus-latest",
+    ],
+)
+def test_llm_explicit_mantle_prefix_is_refused_for_claude(model: str) -> None:
+    """LiteLLM sends every `bedrock_mantle/` id to chat-completions.
+
+    Mantle does not serve Claude there, so the override can only ever fail.
+    """
+    with pytest.raises(ValueError, match="not supported on the Bedrock Mantle route"):
+        _validate_llm(model=model)
+
+
+@pytest.mark.parametrize(
+    "model",
+    ["claude-opus-latest", "claude-haiku-latest", "bedrock/claude-sonnet-latest"],
+)
+def test_llm_claude_alias_is_refused(model: str) -> None:
+    """LiteLLM cannot resolve these on the classic route; it raises unsent."""
+    with pytest.raises(ValueError, match="is an alias, not a Bedrock model ID"):
+        _validate_llm(model=model)
+
+
+def test_llm_claude_alias_listed_on_mantle_is_still_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The remote registry lists the aliases under `bedrock_mantle/`.
+
+    They must not take that route either, whatever the loaded registry says.
+    """
+    import litellm
+
+    monkeypatch.setitem(
+        litellm.model_cost,
+        "bedrock_mantle/claude-opus-latest",
+        {"alias_of": "bedrock_mantle/anthropic.claude-opus-5-5"},
+    )
+
+    with pytest.raises(ValueError, match="is an alias, not a Bedrock model ID"):
+        _validate_llm(model="claude-opus-latest")
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        # Made-up ids: no such models exist. Vendor names elsewhere in the
+        # id do not make it a Claude id.
+        "acme.not-claude-tuned",
+        "openai.gpt-anthropic-style",
+    ],
+)
+def test_llm_claude_match_is_by_vendor_prefix_not_substring(
+    model: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Mantle model merely containing "claude" still follows the registry."""
+    import litellm
+
+    monkeypatch.setitem(
+        litellm.model_cost,
+        f"bedrock_mantle/{model}",
+        {"litellm_provider": "bedrock_mantle", "mode": "chat"},
+    )
+
+    assert _validate_llm(model=model)["model"] == f"bedrock_mantle/{model}"
 
 
 def test_llm_routing_is_idempotent_across_revalidation() -> None:

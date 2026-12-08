@@ -82,6 +82,9 @@ _MODEL_ID_FIELDS: tuple[str, ...] = ("model", "model_id")
 # The membership list is not hardcoded — see `_is_bedrock_mantle_model`.
 _BEDROCK_PREFIX = "bedrock/"
 _BEDROCK_MANTLE_PREFIX = "bedrock_mantle/"
+# Vendorless Claude aliases (`claude-opus-latest`). LiteLLM lists them for
+# Mantle only; see `_reject_unroutable_bedrock_claude`.
+_BEDROCK_CLAUDE_ALIAS = re.compile(r"claude-[a-z0-9-]+-latest")
 # Default effort used when reasoning is switched on for a model that takes
 # `reasoning_effort` rather than Anthropic's `thinking` block.
 _DEFAULT_REASONING_EFFORT = "medium"
@@ -1157,7 +1160,8 @@ def _is_bedrock_mantle_model(model: str) -> bool:
     unprefixed id** is decided by an exact lookup in LiteLLM's own registry,
     never by a family or substring match. An explicit prefix on the incoming id
     short-circuits that lookup and always wins, so an operator can override the
-    routing by typing the fully-qualified model id.
+    routing by typing the fully-qualified model id (``validate_model`` refuses
+    that override for Claude, which Mantle cannot serve here).
 
     Anything LiteLLM does not list as a Mantle model keeps the classic route:
     Titan, Nova, ARNs, and the ``us.``/``global.`` cross-Region inference
@@ -1168,23 +1172,62 @@ def _is_bedrock_mantle_model(model: str) -> bool:
     Claude ids are the one exception to the registry lookup: an unprefixed
     Claude id always keeps the classic route, even when LiteLLM lists it under
     ``bedrock_mantle/`` (it does for ``anthropic.claude-haiku-4-5`` in the
-    bundled registry, and for the Claude 5 family and the
-    ``claude-*-latest`` aliases in the remote one). Mantle serves Claude only
-    through the Anthropic Messages API, while ``litellm.completion()`` sends
-    every ``bedrock_mantle/`` model to ``/v1/chat/completions``, which AWS
-    rejects with "does not support the '/v1/chat/completions' API".
+    bundled registry, and for the Claude 5 family in the remote one). Mantle
+    serves Claude only through the Anthropic Messages API, while
+    ``litellm.completion()`` sends every ``bedrock_mantle/`` model to
+    ``/v1/chat/completions``, which AWS rejects with "does not support the
+    '/v1/chat/completions' API".
     """
     if model.startswith(_BEDROCK_MANTLE_PREFIX):
         return True
     if model.startswith(_BEDROCK_PREFIX):
         return False
-    if _is_bedrock_anthropic_model({"model": model}):
+    if _is_bedrock_claude_model_id(model):
         return False
     # Imported lazily: base1 is imported during adapter discovery, and litellm
     # is a heavy import we do not want on that path unless it is needed.
     import litellm
 
     return f"{_BEDROCK_MANTLE_PREFIX}{model}" in litellm.model_cost
+
+
+def _is_bedrock_claude_model_id(model: str) -> bool:
+    """Whether a Bedrock model id names a Claude model, by its vendor prefix.
+
+    Matches ``anthropic.<name>``, a geo or region qualified form of it
+    (``us.anthropic.<name>``, ``us-gov-west-1/anthropic.<name>``) and the
+    vendorless ``claude-<name>`` aliases. Deliberately not a substring match,
+    so another vendor's model with "claude" in its name still gets the
+    registry lookup.
+    """
+    name = model.rsplit("/", 1)[-1].lower()
+    return name.startswith("claude-") or "anthropic" in name.split(".")[:2]
+
+
+def _reject_unroutable_bedrock_claude(model: str) -> None:
+    """Fail validation for a Claude id that no Bedrock route here can serve.
+
+    Two cases can never succeed, so they are refused when the adapter is saved
+    rather than on every call:
+
+    - an explicit ``bedrock_mantle/`` prefix: LiteLLM sends it to Mantle's
+      ``/v1/chat/completions``, which AWS does not serve for Claude;
+    - a ``claude-*-latest`` alias: LiteLLM cannot resolve it on the classic
+      route and raises before any request is made.
+    """
+    hint = (
+        "Enter the Bedrock model ID or an inference profile ID, "
+        "e.g. 'us.anthropic.claude-opus-5'."
+    )
+    if model.startswith(_BEDROCK_MANTLE_PREFIX):
+        if _is_bedrock_claude_model_id(model):
+            raise ValueError(
+                f"'{model}': Claude models are not supported on the Bedrock "
+                f"Mantle route. Remove the '{_BEDROCK_MANTLE_PREFIX}' prefix. {hint}"
+            )
+        return
+    if _BEDROCK_CLAUDE_ALIAS.fullmatch(model.removeprefix(_BEDROCK_PREFIX)):
+        raise ValueError(f"'{model}' is an alias, not a Bedrock model ID. {hint}")
 
 
 def _is_bedrock_anthropic_model(metadata: dict[str, "Any"]) -> bool:
@@ -1212,7 +1255,7 @@ def _bedrock_claude_cost_model(model: str) -> str | None:
     if model.startswith(_BEDROCK_MANTLE_PREFIX):
         return None
     bare = model.removeprefix(_BEDROCK_PREFIX)
-    if not _is_bedrock_anthropic_model({"model": bare}):
+    if not _is_bedrock_claude_model_id(bare):
         return None
     import litellm
 
@@ -1436,8 +1479,12 @@ class AWSBedrockLLMParameters(BaseChatCompletionParameters):
         the classic ``bedrock/<model>`` Converse/Invoke route. Idempotent: an
         already prefixed id is returned untouched, which matters because
         ``LLM.complete()`` re-validates the kwargs on every call.
+
+        Raises ``ValueError`` for a Claude id no route can serve; see
+        ``_reject_unroutable_bedrock_claude``.
         """
         model = adapter_metadata.get("model", "")
+        _reject_unroutable_bedrock_claude(model)
         if model.startswith((_BEDROCK_PREFIX, _BEDROCK_MANTLE_PREFIX)):
             return model
         if _is_bedrock_mantle_model(model):
@@ -1775,8 +1822,7 @@ def _force_provider_prefix(model: object, prefix: str) -> object:
         return f"{prefix}{model}"
     if mode is Mode.REPORT and _names_another_provider(model):
         logger.warning(
-            "Destination guard would route embedding model %r through %s "
-            "(report-only)",
+            "Destination guard would route embedding model %r through %s (report-only)",
             model,
             prefix,
         )
