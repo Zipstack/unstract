@@ -1,5 +1,6 @@
 import { Avatar } from "@v1/components/ui/display";
 import { InlineAlert } from "@v1/components/ui/feedback";
+import { cn } from "@v1/lib/cn";
 import { ACTION_ICONS, SHELL_ICONS } from "@v1/lib/icons";
 import { initial } from "@v1/lib/organizations";
 import { Slot } from "@v1/lib/plugins";
@@ -105,7 +106,10 @@ function SignOutEverywhereDialog({
             <AlertDialog.Cancel
               data-testid="sign-out-everywhere-dialog-cancel"
               disabled={busy}
-              className={`${BUTTON} ui:border ui:border-border ui:bg-card ui:text-foreground ui:hover:bg-muted`}
+              className={cn(
+                BUTTON,
+                "ui:border ui:border-border ui:bg-card ui:text-foreground ui:hover:bg-muted",
+              )}
             >
               Cancel
             </AlertDialog.Cancel>
@@ -114,7 +118,10 @@ function SignOutEverywhereDialog({
               data-testid="sign-out-everywhere-dialog-ok"
               disabled={busy}
               onClick={() => void confirm()}
-              className={`${BUTTON} ui:bg-destructive ui:text-destructive-foreground`}
+              className={cn(
+                BUTTON,
+                "ui:bg-destructive ui:text-destructive-foreground",
+              )}
             >
               Sign out everywhere
             </button>

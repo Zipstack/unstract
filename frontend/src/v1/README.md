@@ -1,36 +1,21 @@
 # Frontend v1
 
 The v1 frontend, built alongside v0 (everything else under `src/`) until v0 is
-retired. Tooling enforces the rules below unless marked as convention.
+retired.
 
 ## Rules
 
-- **TypeScript only**, `strict`, no explicit `any`, no unused locals or
-  parameters. Besides code, v1 holds only styles (in `styles/`), Vite asset
-  types, JSON and Markdown.
-- **Nothing outside `src/v1`**: no v0 component, store, hook, helper, CSS or
-  shim, and no symlinks. Import with `./` inside a folder and `@v1/...`
-  across folders; never `../`, `/src/...` or `src/...`. v0 imports only
-  `@v1` (`src/v1/index.ts`).
-- **Imports are string literals**, or a template whose fixed prefix names the
-  folder (`` `@v1/pages/${name}/index.tsx` ``).
-- **No PropTypes, no component style files, no antd.** Global styles live in
-  `styles/` and static assets in `assets/`, imported via `@v1/...`.
-- **Lucide is the only icon library**, by canonical name (`LoaderCircle`, not
-  `Loader2`). Shared glyphs come from `lib/icons.ts`; logos and flags from
+`bun run typecheck:v1` and `bun run lint:v1` enforce the v1 rules (file
+types, imports, styling, icons, core components); each message names the
+fix. A new rule goes into `scripts/check-v1*.mjs` with a failing and a passing
+case in `test-fixtures/v1-boundary/`, not into this file.
+
+What tooling cannot check:
+
+- Themes (`light`, `dark`, `unstract`, `system`) are set as `data-theme` by
+  `ThemeProvider`; colours come from the tokens in `styles/tokens.json`.
+- Shared glyphs come from `lib/icons.ts`; logos and flags from
   `components/ui/BrandMark`.
-
-## Styling
-
-- Prefix every utility with `ui:` first (`hover:ui:flex` compiles to
-  nothing). Merge classes with `cn` from `@v1/lib/cn`.
-- Themes `light`, `dark`, `unstract` (or `system`) are set as `data-theme` by
-  `ThemeProvider`. Colours come from tokens only.
-- Portals use `getPortalContainer()`; focus is `ui:focus-visible:focus-ring`.
-- `lint:v1` rejects inline styles, raw colours, pixel lengths, `!important`
-  and selectors outside `.v1`. `style` may set only custom properties.
-- Size icons with `ui:size-*`, not the `size` prop: v0's `svg.lucide` rule
-  wins over the attribute.
 
 ## Components
 
@@ -57,8 +42,7 @@ and rules.
 ## Data layer
 
 - Server state goes through TanStack Query and the typed functions in
-  `services/` (see `services/README.md`). Backend URLs and raw requests
-  appear only there, in `plugins/<plugin>/services/` and in tests.
+  `services/` (see `services/README.md`).
 - Render a read with `QueryView`. Map a failed save onto fields with
   `applyServerErrors()` or `mapFieldErrors()`.
 
