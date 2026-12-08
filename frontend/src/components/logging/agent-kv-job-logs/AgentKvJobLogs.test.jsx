@@ -1312,4 +1312,51 @@ describe("AgentKvJobLogs", () => {
       expect(toggle).toHaveAttribute("aria-checked", "true");
     });
   });
+
+  it("counts a failure from every completed poll, even when the header is slower than the interval", async () => {
+    /**
+     * The tick guard discards superseded ticks. If each header request outlives
+     * the 30s interval then every tick is superseded by the next, so no failure
+     * was ever counted, the ceiling never fired, and the screen went stale with
+     * no warning. Polls no longer overlap. Reported by review as P2.
+     */
+    await onFakeTimers(async () => {
+      const headers = [];
+      get.mockImplementation((url) => {
+        if (url.endsWith("/logs/")) {
+          return Promise.reject({ response: { status: 500 } });
+        }
+        return held(headers);
+      });
+
+      render(<AgentKvJobLogs />);
+      const toggle = screen.getByRole("switch");
+      // Let the mount's header settle so the job arrives and arms the poll.
+      // No `waitFor` here: it polls on real timers and these are fake.
+      await settle();
+      expect(headers.length).toBe(1);
+      await act(async () => {
+        headers[0].resolve(headerOf(kvJob("RUNNING")));
+      });
+      expect(toggle).toHaveAttribute("aria-checked", "true");
+
+      // Each poll's header outlives the interval, so without the in-flight
+      // guard the next tick would supersede it and its failure would vanish.
+      for (let i = 1; i <= MAX_POLL_FAILURES; i++) {
+        await tick();
+        expect(headers.length).toBe(i + 1);
+        // A second interval elapses while this tick is still outstanding.
+        await tick();
+        expect(headers.length).toBe(i + 1);
+        await act(async () => {
+          headers[i].resolve(headerOf(kvJob("RUNNING")));
+        });
+      }
+
+      expect(toggle).toHaveAttribute("aria-checked", "false");
+      expect(
+        screen.getByText(/Auto-refresh stopped after repeated failures/),
+      ).toBeInTheDocument();
+    });
+  });
 });

@@ -102,6 +102,11 @@ const AgentKvJobLogs = () => {
   // after a newer one succeeded and still write its own alert and failure
   // count. The decision needs the same guard as the writes under it.
   const tickSeqRef = useRef(0);
+  // Whether a POLL tick is still outstanding. Without this, a header request
+  // slower than the interval means every tick is superseded by the next one,
+  // so the guard below discards every failure, the ceiling never fires, and the
+  // screen goes stale with no warning.
+  const pollInFlightRef = useRef(false);
   // Consecutive POLL failures only; a fetch the reader asked for resets it.
   const pollFailuresRef = useRef(0);
   const [pollingStopped, setPollingStopped] = useState(false);
@@ -258,12 +263,25 @@ const AgentKvJobLogs = () => {
     page = pagination.current,
     { polled = false } = {},
   ) => {
+    // Skip a poll while the previous one is still running, rather than letting
+    // them overlap and cancel each other out.
+    if (polled && pollInFlightRef.current) {
+      return;
+    }
     tickSeqRef.current += 1;
     const tick = tickSeqRef.current;
-    const [jobErr, linesErr] = await Promise.all([
-      fetchJob(),
-      fetchLines(page),
-    ]);
+    if (polled) {
+      pollInFlightRef.current = true;
+    }
+    let jobErr;
+    let linesErr;
+    try {
+      [jobErr, linesErr] = await Promise.all([fetchJob(), fetchLines(page)]);
+    } finally {
+      if (polled) {
+        pollInFlightRef.current = false;
+      }
+    }
     // A superseded tick has nothing to say: the newer one reports its own
     // outcome, and letting this one through re-raised a stale alert and moved
     // a failure count that no longer describes anything.
