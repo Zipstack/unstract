@@ -162,7 +162,13 @@ def _platform_api_key(job) -> str:
 
 
 def dispatch_job(
-    job, *, extractor: str, schema: dict, options: dict, adapters: dict | None = None
+    job,
+    *,
+    extractor: str,
+    schema: dict,
+    options: dict,
+    adapters: dict | None = None,
+    custom_data: dict | None = None,
 ) -> None:
     executor_name, operation = EXTRACTOR_ROUTES[extractor]
     org_id = str(job.organization_id)
@@ -203,10 +209,22 @@ def dispatch_job(
                 # the platform service does NOT make: `is_usable` (exhausted
                 # trial) and `is_available` (deprecated).
                 #
-                # Empty for an env-configured extractor (`kv`), which is why
-                # this is a dict rather than three params: the two credential
-                # models coexist, one per extractor.
+                # A dict rather than three params because the shape outlived
+                # the reason for it: `kv` was env-credentialed and sent `{}`
+                # here, so the two credential models had to coexist. Both
+                # extractors now require all three roles, so this is empty only
+                # for a job predating the field. Kept a dict because the roles
+                # are per-extractor data, not three fixed columns.
                 "adapters": adapters or {},
+                # Caller-supplied, validated as a capped JSON object at submit.
+                #
+                # The engines do NOT need this for `{{custom_data.*}}` --
+                # `execution_serializers` resolves those before dispatch, so
+                # what arrives in `options` and `schema` is already final text.
+                # It is passed because the value is part of the job's input and
+                # an engine may need to carry or echo it; an engine that does
+                # not simply ignores the key.
+                "custom_data": custom_data or {},
                 "platform_api_key": _platform_api_key(job),
                 # The CAP the engine must enforce (spec §6.1/§6.6), not the
                 # measured count -- job.pages_total is None for Excel (no

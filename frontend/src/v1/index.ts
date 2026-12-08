@@ -17,3 +17,11 @@ export type {
   RegistryEntry,
 } from "@v1/app/registry/types";
 export { VersionSwitch, type VersionSwitchProps } from "@v1/app/VersionSwitch";
+export {
+  clearBrowserStorage,
+  clearUserLocalStorage,
+} from "@v1/lib/browserStorage";
+export {
+  followRefusalLogout,
+  signOutWhenSignedOutElsewhere,
+} from "@v1/services/logout";

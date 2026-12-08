@@ -1,6 +1,6 @@
 # Hosted MCP servers
 
-Exposes Unstract to coding agents over the
+Exposes Unstract Document Studio to coding agents over the
 [Model Context Protocol](https://modelcontextprotocol.io), so an agent can
 discover and run document extraction as tool calls instead of hand-rolling HTTP
 requests.
@@ -256,7 +256,7 @@ listing: without it, an agent guessing at names could exhaust the window
 without ever reaching an LLM. `test_spend_guard.py` fails if a billable tool is
 registered without one.
 
-**It counts calls, not tokens or currency.** Unstract's open-source backend
+**It counts calls, not tokens or currency.** Document Studio's open-source backend
 records usage after the fact but has no pre-flight allowance to check against —
 subscription and quota enforcement live in the enterprise overlay, which this
 app cannot depend on. A call counter is the strongest guard implementable here,

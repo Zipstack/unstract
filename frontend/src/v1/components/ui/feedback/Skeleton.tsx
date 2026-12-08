@@ -46,16 +46,19 @@ export function Skeleton({
 export type SkeletonTextProps = Readonly<{
   lines?: number;
   className?: string;
+  "data-testid"?: string;
 }>;
 
 /** Text lines: the first 12 tall, the rest 10, widths cycling 100%, 78%, 46%. */
 export function SkeletonText({
   lines = 3,
   className,
+  "data-testid": testId,
 }: SkeletonTextProps): JSX.Element {
   return (
     <div
       data-slot="skeleton-text"
+      data-testid={testId}
       className={cn("ui:flex ui:flex-col ui:gap-2.5", className)}
     >
       {Array.from({ length: lines }, (_, i) => (

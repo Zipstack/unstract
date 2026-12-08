@@ -11,6 +11,8 @@ from backend.constants import FieldLengthConstants as FieldLength
 NAME_SIZE = 64
 KEY_SIZE = 64
 _SESSION_GENERATION_SALT = "account_v2.models.User.session_generation"
+# Written only by sign out everywhere, with a bare UPDATE; see User.save.
+_REVOCATION_FIELDS = ("session_generation", "sessions_revoked_at")
 
 
 class Organization(models.Model):
@@ -177,6 +179,13 @@ class User(AbstractUser):
         db_comment="Bumped by sign out everywhere; every session signed in under "
         "an earlier value stops authenticating",
     )
+    sessions_revoked_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        editable=False,
+        db_comment="When sign out everywhere last ran; an identity provider sign-in "
+        "authenticated before this is refused",
+    )
 
     def __str__(self):  # type: ignore
         return f"User({self.id}, email: {self.email}, userId: {self.user_id})"
@@ -207,28 +216,47 @@ class User(AbstractUser):
         using: str | None = None,
         update_fields: Any = None,
     ) -> None:
-        # Sign out everywhere bumps the generation with a bare UPDATE. A full save
-        # of a User loaded before that bump would write the old value back and
-        # revive the revoked sessions it could not delete (those with no record),
-        # so a full save writes the column to itself instead: a no-op in the
-        # database, and otherwise Django's own full save (update_fields stays
-        # None for receivers and deferred fields).
-        protect = (
-            update_fields is None
-            and not force_insert
-            and not self._state.adding
-            and self.pk is not None
-            and "session_generation" not in self.get_deferred_fields()
+        # Sign out everywhere sets these with a bare UPDATE. A save of a User
+        # loaded before it would write the old values back: an old generation
+        # revives the revoked sessions it could not delete (those with no
+        # record), and an old revoked-at lets a stale identity provider session
+        # sign straight back in. So any save that would write one of them writes
+        # it to itself instead: a no-op in the database, and otherwise Django's
+        # own save (update_fields stays None for receivers and deferred fields).
+        # bulk_update() bypasses this and must never list them. While
+        # super().save() runs the instance holds the F()s, so signal receivers
+        # must not read these fields.
+        if update_fields is not None:
+            update_fields = frozenset(update_fields)
+        protected = (
+            []
+            if force_insert or self._state.adding or self.pk is None
+            else [
+                name
+                for name in _REVOCATION_FIELDS
+                if name not in self.get_deferred_fields()
+                and (update_fields is None or name in update_fields)
+            ]
         )
-        if not protect:
-            super().save(force_insert, force_update, using, update_fields)
-            return
-        loaded_generation = self.session_generation
-        self.session_generation = models.F("session_generation")
+        loaded = {name: getattr(self, name) for name in protected}
+        for name in protected:
+            setattr(self, name, models.F(name))
         try:
-            super().save(force_insert, force_update, using, update_fields)
-        finally:
-            self.session_generation = loaded_generation
+            # A row deleted since it was loaded must raise DatabaseError: without
+            # force_update, Django falls back to an INSERT, which cannot insert
+            # the F()s.
+            super().save(
+                force_insert, force_update or bool(protected), using, update_fields
+            )
+        except BaseException:
+            for name, value in loaded.items():
+                setattr(self, name, value)
+            raise
+        if protected:
+            # A concurrent sign out everywhere may have changed them. Read back
+            # the values the save kept, so a later update_session_auth_hash()
+            # stores the hash the next request will compute.
+            self.refresh_from_db(using=self._state.db, fields=protected)
 
     class Meta:
         verbose_name = "User"
@@ -307,6 +335,8 @@ class PlatformKey(models.Model):
         verbose_name = "Platform Key"
         verbose_name_plural = "Platform Keys"
         db_table = "platform_key"
+        # Bearer-token auth looks keys up by value. See migration 0012.
+        indexes = [models.Index(fields=["key"], name="platform_key_key_idx")]
         constraints = [
             models.UniqueConstraint(
                 fields=["key_name", "organization"],

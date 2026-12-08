@@ -1,18 +1,26 @@
-"""Submit-serializer rules for the table extractor.
+"""Submit-serializer rules, exercised mostly through the `table` extractor.
 
-This deployment routes `table` and nothing else (`EXTRACTOR_ROUTES`), so every
-submit built here names `table`. The request-level rules -- file type, size,
-page cap, page range, timeout, the extractor-scoped wire format -- are the same
-for any extractor and are exercised through that one.
+Both extractors are routed (`EXTRACTOR_ROUTES`), but the request-level rules --
+file type, size, page cap, page range, timeout, the extractor-scoped wire
+format -- are the same for either, so most cases here name `table` and drive
+them through that one.
 
-`KVOptionsSerializer` is still in the tree and still tested, but it is tested
-*directly* rather than through a submit: with `kv` out of `EXTRACTOR_ROUTES` a
-`kv` entry is refused at `validate_name` before any options validator runs, so
-driving those rules through `SubmitSerializer` would assert nothing about them.
+The `kv` cases that do exist carry
+`@override_settings(AGENT_KV_KV_EXTRACTOR_ENABLED=True)`: routing `kv` is not
+the same as accepting it, and the production default is off until a deployment
+states that its fleet drains `celery_executor_agentic_kv`.
+
+`KVOptionsSerializer` is additionally tested *directly*, which is how it was
+covered while `kv` was unroutable and remains the cheaper way to exercise the
+option grammar without building a whole submit.
 """
 
+import hashlib
+import io
 import json
 import os
+import struct
+import zipfile
 from unittest import mock
 
 import django
@@ -24,10 +32,17 @@ if not apps.ready:
     django.setup()
 
 from django.conf import settings  # noqa: E402
-from django.core.files.uploadedfile import SimpleUploadedFile  # noqa: E402
+from django.core.files.uploadedfile import (  # noqa: E402
+    SimpleUploadedFile,
+    TemporaryUploadedFile,
+)
+from django.http import QueryDict  # noqa: E402
+from django.test import override_settings  # noqa: E402
 from rest_framework import serializers  # noqa: E402
 
+from agent_kv.constants import TABLE_EXTRACTOR_NAME, V1_EXTRACTOR_NAME  # noqa: E402
 from agent_kv.execution_serializers import (  # noqa: E402
+    DepthGuardedJSONField,
     ExtractorSerializer,
     KVOptionsSerializer,
     SubmitSerializer,
@@ -56,6 +71,10 @@ _JOB_LEVEL = {
     "tags",
     "custom_data",
     "webhook_url",
+    # Job-level, not per-extractor: the review push is a property of the job,
+    # not of one extractor's options.
+    "hitl_queue_name",
+    "hitl_rules",
 }
 
 
@@ -70,6 +89,21 @@ TABLE_ADAPTERS = {
     "lite_llm": "22222222-2222-2222-2222-222222222222",
     "x2text": "33333333-3333-3333-3333-333333333333",
 }
+
+
+@pytest.fixture(autouse=True)
+def _review_app_present():
+    """These tests describe a deployment that can evaluate review rules.
+
+    `AGENT_KV_HITL_ENABLED` says the feature is wanted; the review app being
+    installed is the other half, and it is not installed in this repo's test
+    environment at all. Without this, every `hitl_rules` submit below would
+    be refused by the availability probe rather than by the thing the test is
+    about. `test_rules_are_refused_when_the_evaluator_is_absent` patches it
+    the other way, which is the case this stands in for the absence of.
+    """
+    with mock.patch("agent_kv.hitl.rules_gate_available", return_value=True):
+        yield
 
 
 def _data(**over):
@@ -94,6 +128,20 @@ def _data(**over):
     return d
 
 
+#: `_data()` builds a `table` extractor. Conditions address the per-key audit
+#: entries only `kv` returns, so a conditions test must submit `kv` or it is
+#: testing the refusal rather than the rule.
+_KV_SCHEMA = {"keys": {"invoice_total": {"description": "the total"}}}
+
+
+def _kv_data(**over):
+    d = _data(**over)
+    d["extractors"] = json.dumps(
+        [{"name": "kv", "keys": _KV_SCHEMA, "adapters": TABLE_ADAPTERS, "options": {}}]
+    )
+    return d
+
+
 def _errs(s):
     """All validation errors as one string.
 
@@ -113,20 +161,57 @@ def _defaults(m):
     m.AGENT_KV_MAX_TIMEOUT_SECONDS = 300
     m.AGENT_KV_CALCULATIONS_ENABLED = False
     m.AGENT_KV_STRUCTURED_OUTPUT_ENABLED = False
+    # Production default. `kv` is routed but not accepted until a deployment
+    # says its fleet drains the queue -- see `enabled_extractors()`.
+    m.AGENT_KV_KV_EXTRACTOR_ENABLED = False
 
 
 # ---------------------------------------------------------------------------
 # The routing this deployment actually ships
 # ---------------------------------------------------------------------------
-def test_a_kv_submit_is_refused_at_the_serializer():
-    """The guard on the single most important line in this carve-out.
+@override_settings(AGENT_KV_KV_EXTRACTOR_ENABLED=True)
+def test_a_kv_submit_is_accepted_through_the_same_endpoint():
+    """One API, one selector: `extractors[].name` picks the engine.
 
-    `agentic_kv` is not deployed here, so nothing consumes
-    `celery_executor_agentic_kv`. If `kv` were routable, this submit would
-    return 202, dispatch into a queue with no consumer, and sit in DISPATCHED
-    forever -- no error at the producer, nothing in any log to find. A 400 at
-    the serializer is the whole difference between a clear refusal and a job
-    that silently never runs.
+    This is the whole of the feature. The payload differs from a `table` submit
+    in three places -- the name, a schema-shaped `keys` instead of
+    `{"target_table": ...}`, and KV's own options -- and in nothing else: same
+    endpoint, same file part, same staging, same page cap, same adapters block.
+
+    It replaces `test_a_kv_submit_is_refused_at_the_serializer`, which asserted
+    the 400 that stood while the engine shipped on its own branch and nothing
+    drained `celery_executor_agentic_kv`. That refusal was never the intended
+    end state; it was load-bearing for exactly as long as the queue was
+    undrained, and `test_queue_wiring_is_derived.py` now derives that
+    precondition from `EXTRACTOR_ROUTES` on every run.
+    """
+    s = SubmitSerializer(
+        data=_data(
+            extractors=json.dumps(
+                [
+                    {
+                        "name": "kv",
+                        "keys": {"total": {"description": "Grand total"}},
+                        "adapters": TABLE_ADAPTERS,
+                        "options": {"qa": False},
+                    }
+                ]
+            )
+        )
+    )
+    assert s.is_valid(), _errs(s)
+    entry = s.validated_data["extractors"][0]
+    assert entry["name"] == "kv"
+    assert entry["options"]["qa"] is False
+
+
+@override_settings(AGENT_KV_KV_EXTRACTOR_ENABLED=True)
+def test_a_kv_submit_without_adapters_is_refused_at_submit():
+    """The KV executor requires all three roles
+    (`agentic_kv.constants.ParamKeys.REQUIRED_ADAPTERS`) and fails the job
+    naming whichever is missing. That failure costs a concurrency slot and the
+    staging it already billed, so the same requirement is enforced here, before
+    any of that -- the same bargain the table extractor already made.
     """
     s = SubmitSerializer(
         data=_data(
@@ -136,14 +221,14 @@ def test_a_kv_submit_is_refused_at_the_serializer():
         )
     )
     assert not s.is_valid()
-    assert "unknown extractor" in _errs(s)
-    assert "'kv'" in _errs(s)
+    errs = _errs(s)
+    assert "llm" in errs and "x2text" in errs
 
 
-def test_table_is_the_only_supported_extractor():
+def test_both_extractors_are_supported():
     from agent_kv.execution_serializers import SUPPORTED_EXTRACTORS
 
-    assert SUPPORTED_EXTRACTORS == ("table",)
+    assert set(SUPPORTED_EXTRACTORS) == {"kv", "table"}
 
 
 # ---------------------------------------------------------------------------
@@ -174,6 +259,225 @@ def test_disallowed_extension_rejected():
     s = SubmitSerializer(data=_data(file=bad))
     assert not s.is_valid()
     assert "file" in s.errors
+
+
+def _fixture_upload(fixture, name, content_type="application/octet-stream"):
+    with open(os.path.join(FIXTURES, fixture), "rb") as f:
+        return SimpleUploadedFile(name, f.read(), content_type=content_type)
+
+
+def _zip_bytes(members):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in members:
+            z.writestr(name, data)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(_zip_bytes([("payload.txt", b"hello")]), id="zip"),
+        pytest.param(b"MZ\x90\x00" + b"\x00" * 60 + b"PE\x00\x00", id="executable"),
+        pytest.param(b"<html><script>alert(1)</script></html>", id="html"),
+    ],
+)
+def test_content_that_is_not_a_pdf_is_rejected_despite_its_pdf_name(body):
+    """The extension and the declared content type are the caller's claim; a
+    file renamed `.pdf` must be refused on what its bytes are (CASA 5.2.1).
+    """
+    spoofed = SimpleUploadedFile("doc.pdf", body, content_type="application/pdf")
+    s = SubmitSerializer(data=_data(file=spoofed))
+    assert not s.is_valid()
+    assert "does not match its '.pdf' extension" in str(s.errors["file"])
+
+
+def test_a_pdf_renamed_to_a_spreadsheet_extension_is_rejected():
+    s = SubmitSerializer(data=_data(file=_pdf_upload(name="doc.xlsx")))
+    assert not s.is_valid()
+    assert "does not match its '.xlsx' extension" in str(s.errors["file"])
+
+
+@pytest.mark.parametrize(
+    "fixture,name",
+    [("table.xlsx", "table.xlsx"), ("table.xls", "table.xls")],
+)
+def test_real_spreadsheets_pass_the_content_check(fixture, name):
+    # `table.xls` reads as a wrapper type from its first 8 KiB (`CDFV2` or
+    # `x-ole-storage`, depending on the libmagic version), like real-world
+    # workbooks do, so this also covers the path re-classification.
+    s = SubmitSerializer(data=_data(file=_fixture_upload(fixture, name)))
+    assert s.is_valid(), s.errors
+    assert s.validated_data["file"].tell() == 0
+
+
+def test_an_xlsx_whose_content_types_member_is_not_first_still_passes():
+    """Such a package reads as `application/zip` from a sample, so it is
+    identified from its declared main part instead.
+    """
+    with zipfile.ZipFile(os.path.join(FIXTURES, "table.xlsx")) as src:
+        members = [(n, src.read(n)) for n in src.namelist()]
+    members.sort(key=lambda m: m[0] == "[Content_Types].xml")
+    upload = SimpleUploadedFile("table.xlsx", _zip_bytes(members))
+    s = SubmitSerializer(data=_data(file=upload))
+    assert s.is_valid(), s.errors
+
+
+def _metadata_first_xlsx():
+    """The `table.xlsx` fixture laid out as some carriers' exporters write it:
+    declaration members first, then `docProps/` and a large `customXml/`
+    item, then `xl/`. libmagic names a package only when the main part's
+    directory is among its first few members, so it calls this one
+    "Microsoft OOXML", which has no MIME -- `application/octet-stream`.
+    """
+    with zipfile.ZipFile(os.path.join(FIXTURES, "table.xlsx")) as src:
+        members = {n: src.read(n) for n in src.namelist()}
+    members["customXml/item1.xml"] = (
+        b'<?xml version="1.0"?><root>' + b"<v>0</v>" * 1750 + b"</root>"
+    )
+    order = [
+        "[Content_Types].xml",
+        "_rels/.rels",
+        "docProps/app.xml",
+        "docProps/core.xml",
+    ]
+    order.append("customXml/item1.xml")
+    order += sorted(n for n in members if n.startswith("xl/"))
+    assert set(order) == set(members)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name in order:
+            stored = name.startswith("customXml/")
+            z.writestr(
+                name,
+                members[name],
+                compress_type=zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED,
+            )
+    return buf.getvalue()
+
+
+def test_an_xlsx_libmagic_calls_octet_stream_still_passes(tmp_path):
+    """Such a package used to be refused: only a file libmagic called
+    `application/zip` was opened to find its main part.
+    """
+    from agent_kv import execution_serializers
+
+    body = _metadata_first_xlsx()
+    path = tmp_path / "table.xlsx"
+    path.write_bytes(body)
+    # The precondition, so this fails on a classifier that opens only zips.
+    assert (
+        execution_serializers.magic.from_file(str(path), mime=True)
+        == "application/octet-stream"
+    )
+
+    upload = SimpleUploadedFile(
+        "table.xlsx", body, content_type="application/octet-stream"
+    )
+    s = SubmitSerializer(data=_data(file=upload))
+    assert s.is_valid(), s.errors
+    assert s.validated_data["file"].tell() == 0
+
+
+def test_an_octet_stream_file_that_is_not_a_zip_is_still_rejected():
+    """Opening an octet-stream file as a zip finds nothing, so it stays refused."""
+    # Hash output: no format's magic, so "data" on every libmagic build.
+    body = b"".join(hashlib.sha256(bytes([i])).digest() for i in range(128))
+    s = SubmitSerializer(data=_data(file=SimpleUploadedFile("table.xlsx", body)))
+    assert not s.is_valid()
+    assert "does not match its '.xlsx' extension" in str(s.errors["file"])
+
+
+def _ooxml_shaped_zip_with_patched_headers(local_offset, central_offset, value):
+    """A zip naming the OOXML declaration members, with one header field set
+    in every local and central entry -- `zipfile` will not write these itself.
+    """
+    body = bytearray(
+        _zip_bytes([("[Content_Types].xml", b"<x/>"), ("_rels/.rels", b"<x/>")])
+    )
+    for signature, offset in (
+        (b"PK\x03\x04", local_offset),
+        (b"PK\x01\x02", central_offset),
+    ):
+        at = 0
+        while (at := body.find(signature, at)) != -1:
+            body[at + offset : at + offset + 2] = struct.pack("<H", value)
+            at += len(signature)
+    return bytes(body)
+
+
+def _ooxml_shaped_zip_with_corrupt_declaration():
+    """A zip naming the OOXML declaration members, whose deflated
+    `[Content_Types].xml` data is overwritten so `zlib` cannot inflate it.
+    """
+    body = bytearray(
+        _zip_bytes([("[Content_Types].xml", b"<Types/>" * 512), ("_rels/.rels", b"<x/>")])
+    )
+    name_length, extra_length = struct.unpack("<HH", body[26:30])
+    data_at = 30 + name_length + extra_length
+    body[data_at : data_at + 4] = b"\xff\xff\xff\xff"
+    return bytes(body)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # Corrupt deflate data: reading the member raises `zlib.error`.
+        pytest.param(_ooxml_shaped_zip_with_corrupt_declaration(), id="corrupt-data"),
+        # General-purpose flag bit 0: `zipfile` raises RuntimeError on open.
+        pytest.param(_ooxml_shaped_zip_with_patched_headers(6, 8, 0x1), id="encrypted"),
+        # Compression method 99: `zipfile` raises NotImplementedError on open.
+        pytest.param(
+            _ooxml_shaped_zip_with_patched_headers(8, 10, 99), id="unknown-compression"
+        ),
+    ],
+)
+def test_an_unreadable_package_is_a_file_error_not_a_server_error(body):
+    upload = SimpleUploadedFile("table.xlsx", body)
+    s = SubmitSerializer(data=_data(file=upload))
+    assert not s.is_valid()
+    assert "does not match its '.xlsx' extension" in str(s.errors["file"])
+
+
+def test_any_error_reading_the_package_is_a_file_error():
+    # A truncated stream raises EOFError, and the next archive quirk will
+    # raise something else; none of them may surface as a 500.
+    upload = SimpleUploadedFile(
+        "table.xlsx", _ooxml_shaped_zip_with_patched_headers(6, 8, 0x0)
+    )
+    with mock.patch(
+        "agent_kv.execution_serializers.identify_zip_container",
+        side_effect=EOFError("truncated"),
+    ):
+        s = SubmitSerializer(data=_data(file=upload))
+        assert not s.is_valid()
+    assert "does not match its '.xlsx' extension" in str(s.errors["file"])
+
+
+def test_a_large_upload_is_classified_from_its_temporary_file():
+    """Uploads over Django's memory limit arrive as temp files; the wrapper
+    re-classification reads that path rather than spilling a second copy.
+    """
+    with open(os.path.join(FIXTURES, "table.xls"), "rb") as f:
+        body = f.read()
+    upload = TemporaryUploadedFile(
+        "table.xls", "application/vnd.ms-excel", len(body), None
+    )
+    upload.write(body)
+    upload.seek(0)
+    try:
+        from agent_kv import execution_serializers
+
+        with mock.patch.object(
+            execution_serializers.magic,
+            "from_file",
+            wraps=execution_serializers.magic.from_file,
+        ) as from_file:
+            s = SubmitSerializer(data=_data(file=upload))
+            assert s.is_valid(), s.errors
+        from_file.assert_called_once_with(upload.temporary_file_path(), mime=True)
+    finally:
+        upload.close()
 
 
 def test_oversize_file_rejected():
@@ -312,15 +616,17 @@ def test_page_range_validation():
 
 
 def test_unreadable_pdf_is_field_error_and_stream_is_rewound():
-    bad = SimpleUploadedFile("doc.pdf", b"not a pdf", content_type="application/pdf")
+    # A PDF header, so the content check passes and pdfplumber is what refuses.
+    body = b"%PDF-1.4\nnot a pdf"
+    bad = SimpleUploadedFile("doc.pdf", body, content_type="application/pdf")
     s = SubmitSerializer(data=_data(file=bad))
     assert not s.is_valid()
-    assert "file" in s.errors
+    assert "Unreadable PDF" in str(s.errors["file"])
     # The `finally: f.seek(0)` in validate() must run on the error path too,
     # so a downstream reader (e.g. the view persisting the upload) still sees
     # the whole stream from the start.
     assert bad.tell() == 0
-    assert bad.read() == b"not a pdf"
+    assert bad.read() == body
 
 
 # ---------------------------------------------------------------------------
@@ -418,11 +724,15 @@ def test_unknown_key_on_the_extractor_entry_is_rejected():
 # ---------------------------------------------------------------------------
 # KVOptionsSerializer, tested directly.
 #
-# The class is dormant on this deployment -- `kv` is not routable, so nothing
-# reaches it through a submit -- but it stays in the tree so the branch that
-# carries the KV engine re-enables the extractor with one line rather than a
-# content merge. Dormant and untested is how a one-line re-enable turns into a
-# regression, so its rules are asserted here against the serializer itself.
+# Reached through a real submit now that `kv` is routable (see
+# `test_a_kv_submit_is_accepted_through_the_same_endpoint`); these exercise the
+# serializer directly because its rules are easier to state one at a time than
+# through a multipart payload.
+#
+# This section was written while the class was DORMANT -- `kv` was unroutable,
+# so nothing reached it through a submit -- on the reasoning that dormant and
+# untested is how a one-line re-enable turns into a regression. That one line
+# has now been added, and these tests are why it was one line.
 # ---------------------------------------------------------------------------
 def _kv_options(**over):
     s = KVOptionsSerializer(data=over)
@@ -466,6 +776,20 @@ def test_kv_calculations_cap():
         assert not s.is_valid()
         assert "calculations" in str(s.errors)
         assert "20000 bytes" in str(s.errors)
+
+
+def test_kv_key_notes_takes_a_long_prompt():
+    with mock.patch("agent_kv.execution_serializers.settings") as m:
+        _defaults(m)
+        assert _kv_options(key_notes="x" * 25_726).is_valid()
+
+
+def test_kv_key_notes_cap():
+    with mock.patch("agent_kv.execution_serializers.settings") as m:
+        _defaults(m)
+        s = _kv_options(key_notes="x" * 50_001)
+        assert not s.is_valid()
+        assert "key_notes" in str(s.errors)
 
 
 def test_kv_structured_output_rejected_when_disabled():
@@ -573,10 +897,15 @@ def test_table_keys_are_validated_through_the_keys_serializer():
 # the attribute must not quietly delete the 400, which is the only reason the
 # call is there.
 #
-# The branch is DORMANT on this deployment: `kv` is the only extractor without
-# a keys serializer and `validate_name` refuses it before `_validated_keys`
-# runs, so it is reached by calling it directly. That is the point -- it is the
-# contract for the next extractor added without one, and nothing else covers it.
+# `kv` is the one extractor with no entry in `_KEYS_SERIALIZERS`, deliberately:
+# its `keys` IS a compiled schema rather than a fixed field set, so it falls
+# through to the compiler. That fallthrough is live -- a `kv` submit reaches it
+# -- and it is also the contract for any future extractor added without a keys
+# serializer.
+#
+# It used to be unreachable through a submit (`validate_name` refused `kv`
+# before `_validated_keys` ran) and was tested by calling it directly. The
+# direct calls are kept: they state one rule at a time.
 # ---------------------------------------------------------------------------
 
 
@@ -662,3 +991,493 @@ def test_the_submit_check_matches_what_the_sink_allows():
     assert 'allowed_schemes=("https",)' in source
     # DNS stays off the request thread; `getaddrinfo` honours no timeout.
     assert "resolve=False" in source
+
+
+@pytest.mark.parametrize(
+    ("extractor", "keys"),
+    [
+        (V1_EXTRACTOR_NAME, {"total": {"description": "Grand total"}}),
+        (TABLE_EXTRACTOR_NAME, {"target_table": "Line items"}),
+    ],
+)
+@override_settings(AGENT_KV_KV_EXTRACTOR_ENABLED=True)
+def test_an_unknown_adapter_role_is_refused_and_names_its_extractor(extractor, keys):
+    """Pins the `extractor_name` indirection the adapters refactor introduced.
+
+    The unknown-adapters message used to interpolate a hardcoded
+    `TABLE_EXTRACTOR_NAME`; it now reads a base-class attribute that defaults
+    to `""`. Nothing exercised that path for either subclass, so setting
+    BOTH subclasses' `extractor_name` to `""` left the whole suite green and
+    the API would have reported `unknown adapters for extractor '': [...]`.
+
+    The refusal itself matters as much as the name: an adapter role the caller
+    named and the engine will not use is a resource silently ignored behind a
+    202 -- the same shape the entry-level unknown-key check exists to prevent.
+    """
+    adapters = dict(TABLE_ADAPTERS)
+    adapters["embedding"] = "7f3c1a90-0000-4000-8000-000000000009"
+    s = SubmitSerializer(
+        data=_data(
+            extractors=json.dumps(
+                [{"name": extractor, "keys": keys, "adapters": adapters}]
+            )
+        )
+    )
+    assert not s.is_valid()
+    msg = str(s.errors)
+    assert "embedding" in msg, msg
+    assert f"'{extractor}'" in msg, msg
+
+
+# ---------------------------------------------------------------------------
+# `custom_data` substitution, driven through the serializer
+# ---------------------------------------------------------------------------
+class TestCustomDataSubstitutionThroughTheSerializer:
+    """Driven through `SubmitSerializer`, not through the resolver helpers.
+
+    The dialect itself is pinned in `test_custom_data_resolution.py` and the
+    helpers in `test_custom_data_and_highlight_options.py`. Neither runs the
+    serializer, so **deleting the substitution block from
+    `SubmitSerializer.validate` left both green** — and a submit would then
+    have dispatched its templates verbatim, placeholders and all, into billed
+    prompt text. These are the cases that fail for that.
+    """
+
+    def test_the_resolved_text_is_what_validation_produces(self):
+        s = SubmitSerializer(
+            data=_data(
+                instructions="rows for {{custom_data.vendor}}",
+                custom_data={"vendor": "Acme Corp"},
+            )
+        )
+
+        assert s.is_valid(), _errs(s)
+        entry = s.validated_data["extractors"][0]
+        assert entry["options"]["instructions"] == "rows for Acme Corp"
+
+    def test_a_missing_key_is_refused_before_anything_is_staged(self):
+        s = SubmitSerializer(
+            data=_data(
+                instructions="rows for {{custom_data.vendor}}",
+                custom_data={"something_else": "x"},
+            )
+        )
+
+        assert not s.is_valid()
+        assert "custom_data" in _errs(s)
+        assert "vendor" in _errs(s)
+
+    def test_a_submit_with_no_placeholders_is_untouched_and_not_refused(self):
+        """The gate, through the serializer.
+
+        Without it every request carrying instruction text and no custom data
+        would hit the "no custom_data was sent" branch and 400.
+        """
+        s = SubmitSerializer(data=_data(instructions="rows for the vendor"))
+
+        assert s.is_valid(), _errs(s)
+        entry = s.validated_data["extractors"][0]
+        assert entry["options"]["instructions"] == "rows for the vendor"
+
+    def test_substitution_cannot_expand_past_the_payload_cap(self):
+        """Amplification: both halves within their caps, the product far over.
+
+        `validate_extractors` measures the payload as SENT. Substitution then
+        expands it by up to the whole `custom_data` allowance PER placeholder,
+        and the expanded text is what is held in memory, dispatched, and
+        billed as prompt tokens. Here a 600-byte template and a 13 KB value
+        resolve to ~390 KB.
+        """
+        value = "a" * 13_000
+        template = "{{custom_data.x}}" * 30
+        data = _data(instructions=template, custom_data={"x": value})
+
+        # The template really is well inside the cap it is measured against --
+        # otherwise this test would be pinning the pre-existing check.
+        assert (
+            len(data["extractors"].encode("utf-8")) < settings.AGENT_KV_MAX_SCHEMA_BYTES
+        )
+        assert (
+            len(json.dumps({"x": value}).encode("utf-8"))
+            < settings.AGENT_KV_MAX_CUSTOM_DATA_BYTES
+        )
+
+        s = SubmitSerializer(data=data)
+
+        assert not s.is_valid()
+        errs = _errs(s)
+        assert "resolves to" in errs, errs
+        assert str(settings.AGENT_KV_MAX_SCHEMA_BYTES) in errs
+
+    def test_a_resolved_payload_inside_the_cap_is_accepted(self):
+        """The bound must not refuse ordinary substitution."""
+        s = SubmitSerializer(
+            data=_data(
+                instructions="{{custom_data.x}}" * 30,
+                custom_data={"x": "a" * 100},
+            )
+        )
+
+        assert s.is_valid(), _errs(s)
+
+
+# ---------------------------------------------------------------------------
+# hitl_rules
+# ---------------------------------------------------------------------------
+_RULES = {
+    "conditions": [{"key": "*", "metric": "qa_status", "op": "eq", "value": "failed"}]
+}
+
+
+def test_rules_without_a_queue_are_NO_LONGER_a_serializer_error(settings):
+    """The check moved to the view, because only the view can answer it.
+
+    A queue may come from the key's review configuration or the organisation
+    default, which this serializer cannot see -- so rules with no
+    `hitl_queue_name` on the request are now legitimate, and refusing them
+    here would reject a working arrangement.
+
+    `SubmitView.post` applies the check after `hitl_config.resolve` has
+    reconciled all three sources; `test_submit_view.py` covers both the
+    refusal and the inherited-queue case. This test exists so the move is
+    visible rather than looking like lost coverage.
+    """
+    settings.AGENT_KV_HITL_ENABLED = True
+    settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
+    s = SubmitSerializer(data=_kv_data(hitl_rules=_RULES))
+    assert s.is_valid(), _errs(s)
+
+
+def test_hitl_rules_with_a_queue_is_accepted(settings):
+    settings.AGENT_KV_HITL_ENABLED = True
+    settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
+    s = SubmitSerializer(data=_kv_data(hitl_rules=_RULES, hitl_queue_name="invoices"))
+    assert s.is_valid(), s.errors
+    assert s.validated_data["hitl_rules"] == _RULES
+
+
+def test_the_page_range_check_still_runs(settings):
+    """The other half of the merge: proves the original check survived."""
+    settings.AGENT_KV_HITL_ENABLED = True
+    settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
+    s = SubmitSerializer(data=_data(page_start=9, page_end=2))
+    assert not s.is_valid()
+
+
+def test_a_malformed_rule_is_a_400_naming_the_problem(settings):
+    settings.AGENT_KV_HITL_ENABLED = True
+    settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
+    bad = {"conditions": [{"metric": "snr", "op": "eq", "value": 1}]}
+    s = SubmitSerializer(data=_kv_data(hitl_rules=bad, hitl_queue_name="invoices"))
+    assert not s.is_valid()
+    assert "snr" in str(_errs(s))
+
+
+def test_rules_are_refused_when_the_feature_is_off(settings):
+    """Asserting only `not is_valid()` here proves nothing.
+
+    The payload also carries `hitl_queue_name`, which `validate_hitl_queue_name`
+    refuses on its own while the flag is off -- so deleting the gate from
+    `validate_hitl_rules` left the suite green. The field assertion is what
+    makes this test about the gate it names.
+    """
+    settings.AGENT_KV_HITL_ENABLED = False
+    s = SubmitSerializer(data=_kv_data(hitl_rules=_RULES, hitl_queue_name="invoices"))
+    assert not s.is_valid()
+    assert "hitl_rules" in s.errors
+
+
+_CONFIDENCE_RULES = {
+    "conditions": [{"key": "*", "metric": "confidence", "op": "lt", "value": 80}]
+}
+
+
+def test_a_confidence_rule_is_accepted(settings):
+    """No separate gate: the engine scales a 0-1 confidence to 0-100 itself."""
+    settings.AGENT_KV_HITL_ENABLED = True
+    settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
+    s = SubmitSerializer(
+        data=_kv_data(hitl_rules=_CONFIDENCE_RULES, hitl_queue_name="invoices")
+    )
+    assert s.is_valid(), _errs(s)
+
+
+def test_rules_are_capped_by_bytes(settings):
+    """Stored on the job row for its life, and echoed as decision text.
+
+    Uncapped, the only ceiling is Django's 2.5 MB request-body limit. Same
+    reason `custom_data` and `calculations` are capped.
+    """
+    settings.AGENT_KV_HITL_ENABLED = True
+    settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
+    settings.AGENT_KV_MAX_HITL_RULES_BYTES = 200
+    huge = {
+        "conditions": [
+            {"key": f"k{n}", "metric": "qa_status", "op": "eq", "value": "failed"}
+            for n in range(50)
+        ]
+    }
+    s = SubmitSerializer(data=_kv_data(hitl_rules=huge, hitl_queue_name="invoices"))
+    assert not s.is_valid()
+    assert "over the" in str(_errs(s))
+
+
+def test_a_rules_object_within_the_cap_is_accepted(settings):
+    settings.AGENT_KV_HITL_ENABLED = True
+    settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
+    settings.AGENT_KV_MAX_HITL_RULES_BYTES = 20_000
+    s = SubmitSerializer(data=_kv_data(hitl_rules=_RULES, hitl_queue_name="invoices"))
+    assert s.is_valid(), _errs(s)
+
+
+def test_conditions_on_a_table_submit_are_refused(settings):
+    """`table` returns no per-key entries, so a condition can never match.
+
+    Accepted, such a job is billed and never reviewed, for the life of the
+    integration. The repo's settled answer for a kv-only field named on a
+    `table` submit is a 400 -- `enable_word_confidence` already gets it.
+    """
+    settings.AGENT_KV_HITL_ENABLED = True
+    settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
+    s = SubmitSerializer(
+        data=_data(hitl_rules=_RULES, hitl_queue_name="invoices")
+    )
+    assert not s.is_valid()
+    assert "conditions are not supported" in str(_errs(s))
+    # Keyed on the field, not raised as a bare string: `drf_standardized_errors`
+    # renders a bare one with `attr: null`, leaving a form-mapping caller
+    # nothing to attach the message to.
+    assert "hitl_rules" in s.errors
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [
+        {"rule_json": {"properties": {"field": "filterByValue.total"}}},
+        # `conditions` alone is the refused shape; alongside a selector that
+        # does work on `table`, under the default `match: "any"`, the request
+        # selects jobs as written and is not refused.
+        {"conditions": [{"metric": "qa_status", "op": "eq", "value": "failed"}],
+         "rule_json": {"properties": {"field": "filterByValue.total"}}},
+    ],
+    ids=["rule_json", "conditions-with-a-working-selector"],
+)
+def test_forms_that_stay_allowed_on_table(settings, rules):
+    """Only `conditions` as the SOLE selector are kv-only."""
+    settings.AGENT_KV_HITL_ENABLED = True
+    settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
+    s = SubmitSerializer(data=_data(hitl_rules=rules, hitl_queue_name="invoices"))
+    assert s.is_valid(), _errs(s)
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [
+        # `match: "all"` -- a working selector does not rescue `conditions`
+        # there, because both have to pass and a condition never can.
+        {
+            "match": "all",
+            "rule_json": {"properties": {"field": "filterByValue.total"}},
+            "conditions": [{"metric": "qa_status", "op": "eq", "value": "failed"}],
+        },
+    ],
+    ids=["match-all"],
+)
+def test_conditions_are_still_refused_when_nothing_else_can_select(settings, rules):
+    settings.AGENT_KV_HITL_ENABLED = True
+    settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
+    s = SubmitSerializer(data=_data(hitl_rules=rules, hitl_queue_name="invoices"))
+    assert not s.is_valid()
+    assert "hitl_rules" in s.errors
+
+
+def test_a_deeply_nested_hitl_rules_is_a_400_not_a_500(settings):
+    """The parse DRF does for us must not escape as a `RecursionError`.
+
+    `hitl_rules` is a `JSONField`, and on the multipart submit -- the only
+    shape that carries a file -- DRF marks the part as a JSON string and
+    `json.loads`es it inside a clause that catches only
+    `(TypeError, ValueError)`. `RecursionError` is a `RuntimeError`, so it
+    escaped as a 500 before this field was given a guard.
+
+    The depth is deliberately chosen to sit UNDER the byte cap: at 9998 the
+    payload is 19,996 bytes against a 20,000-byte limit, so neither the cap
+    nor the feature flag is what refuses it. Measured on the pinned 3.12;
+    the figure is the interpreter's, so the test asserts the response rather
+    than the threshold.
+    """
+    depth = 9998
+    raw = "[" * depth + "]" * depth
+    assert len(raw.encode()) < settings.AGENT_KV_MAX_HITL_RULES_BYTES
+
+    # The field, not the whole serializer: a `QueryDict` cannot carry the file
+    # upload a full submit needs, and the hazard is entirely inside the
+    # field's own decode. `get_value` against a `QueryDict` is what tags the
+    # part as a JSON string, which is the branch that calls `json.loads`.
+    #
+    # Constructed here rather than taken off the serializer, so this pins the
+    # CLASS. That the serializer declares it is pinned separately, by
+    # `test_the_DECLARED_json_fields_are_depth_guarded`.
+    field = DepthGuardedJSONField()
+    field.bind("hitl_rules", SubmitSerializer())
+    source = QueryDict(mutable=True)
+    source["hitl_rules"] = raw
+    value = field.get_value(source)
+    assert getattr(value, "is_json_string", False)
+
+    with pytest.raises(serializers.ValidationError) as caught:
+        field.to_internal_value(value)
+    assert "nested too deeply" in str(caught.value)
+
+
+def test_a_nul_anywhere_in_hitl_rules_is_a_400(settings):
+    """Including inside `rule_json`, which no per-key check can see into."""
+    settings.AGENT_KV_HITL_ENABLED = True
+    for rules in (
+        {"conditions": [{"key": "a\u0000b", "metric": "found", "op": "eq",
+                         "value": True}]},
+        {"rule_json": {"properties": {"value": ["a\u0000b"]}}},
+    ):
+        s = SubmitSerializer(
+            data=_data(hitl_rules=rules, hitl_queue_name="invoices")
+        )
+        assert not s.is_valid(), rules
+        assert "hitl_rules" in s.errors
+
+
+def test_rules_are_refused_when_the_evaluator_is_absent(settings):
+    """The flag says the feature is wanted, not that this build can apply it.
+
+    The two halves merge from separate repositories, and the finalize gate
+    fails open -- so a build with the push entry point but no rules gate
+    would accept rules and then push every job, ignoring them.
+    """
+    settings.AGENT_KV_HITL_ENABLED = True
+    with mock.patch("agent_kv.hitl.rules_gate_available", return_value=False):
+        s = SubmitSerializer(
+            data=_data(hitl_rules={"rule_json": {"id": "r"}}, hitl_queue_name="invoices")
+        )
+        assert not s.is_valid()
+        assert "not available" in str(s.errors["hitl_rules"])
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ('{"rule_json": {"v": -1e400}}', "Infinity or NaN"),
+        ('{"rule_json": {"v": 1e400}}', "Infinity or NaN"),
+        ('{"conditions": [{"key": "\\ud800", "metric": "found", "op": "eq", "value": true}]}',
+         "unpaired surrogates"),
+        ('{"rule_json": {"v": "\\ud800"}}', "unpaired surrogates"),
+    ],
+    ids=["-inf-in-rule-json", "inf-in-rule-json", "surrogate-in-key", "surrogate-in-rule-json"],
+)
+def test_values_postgres_cannot_store_are_a_400_not_a_500(settings, raw, expected):
+    """`json.loads` accepts all of these; the `jsonb` column stores none.
+
+    Left to `job.save()` each is a 500, after the concurrency slot has been
+    taken and the input staged.
+
+    **Only the multipart path is exposed, which is why the value is produced
+    through the field's decode rather than written as a literal.** DRF's own
+    `json` wrapper sets `parse_constant` to reject the `Infinity`/`NaN`
+    *literals* on the way in, and disallows them on the way out -- so the
+    plain-dict branch (`json.dumps`) refuses them with a generic "Value must
+    be valid JSON" before any validator runs. `1e400` is not a literal
+    though: it is a number token that overflows to `inf` inside `json.loads`,
+    so it slips through on the `is_json_string` branch, which is the branch a
+    multipart submit takes. The surrogate does the same.
+    """
+    settings.AGENT_KV_HITL_ENABLED = True
+
+    field = DepthGuardedJSONField()
+    field.bind("hitl_rules", SubmitSerializer())
+    source = QueryDict(mutable=True)
+    source["hitl_rules"] = raw
+    parsed = field.to_internal_value(field.get_value(source))
+
+    # The field validator, not the whole serializer: that is where the guard
+    # is, and a full submit would have to come through `_data()`'s plain dict
+    # and so take the branch DRF already refuses.
+    with pytest.raises(serializers.ValidationError) as caught:
+        SubmitSerializer().validate_hitl_rules(parsed)
+    assert expected in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ('{"a": 1e400}', "Infinity or NaN"),
+        ('{"a": "\\ud800"}', "unpaired surrogates"),
+        # ONE backslash in the JSON text, so this decodes to a real NUL. Two
+        # of them spells the escape instead, which is storable and has its
+        # own test below -- the version of this case that carried two was
+        # asserting the false positive it was written to catch.
+        ('{"a": "x\\u0000y"}', "must not contain NUL"),
+        ('{"a\\u0000b": 1}', "must not contain NUL"),
+    ],
+    ids=["inf", "surrogate", "nul", "nul-in-key"],
+)
+def test_custom_data_gets_the_same_jsonb_guards_as_hitl_rules(raw, expected):
+    """`custom_data` is the sibling field with the identical exposure.
+
+    Same endpoint, same `jsonb` destination, same multipart decode. It also
+    has a second reason to want the surrogate check: the value is substituted
+    into prompt text, so one would break the request to the model too.
+    """
+    field = DepthGuardedJSONField()
+    field.bind("custom_data", SubmitSerializer())
+    source = QueryDict(mutable=True)
+    source["custom_data"] = raw
+    parsed = field.to_internal_value(field.get_value(source))
+
+    with pytest.raises(serializers.ValidationError) as caught:
+        SubmitSerializer().validate_custom_data(parsed)
+    assert expected in str(caught.value)
+
+
+def test_text_that_only_SPELLS_an_escape_is_storable():
+    r"""`\u0000` written out is six ordinary characters, and stores fine.
+
+    This is the value the substring check this replaced refused, with a 400
+    saying "must not contain NUL" about a string containing no NUL.
+    `json.dumps` escapes the backslash, so the encoded text carries the same
+    six characters a stored NUL does and cannot tell them apart; the decoded
+    value can.
+
+    Through the multipart decode, because that is the only branch exposed --
+    and because writing the value as a literal is what made the sibling case
+    wrong.
+    """
+    field = DepthGuardedJSONField()
+    field.bind("custom_data", SubmitSerializer())
+    source = QueryDict(mutable=True)
+    source["custom_data"] = '{"note": "x\\\\u0000y"}'
+    parsed = field.to_internal_value(field.get_value(source))
+    assert parsed == {"note": "x\\u0000y"}
+    assert "\x00" not in parsed["note"]
+
+    assert SubmitSerializer().validate_custom_data(parsed) == parsed
+
+
+@pytest.mark.parametrize("name", ["hitl_rules", "custom_data"])
+def test_the_DECLARED_json_fields_are_depth_guarded(name):
+    """Taken off the serializer, not constructed here.
+
+    A test that builds its own `DepthGuardedJSONField` proves the class
+    works and says nothing about which fields use it -- reverting either
+    declaration to a bare `serializers.JSONField` survived exactly that
+    test. This drives the field the serializer actually declares, so the
+    declaration is what is pinned.
+
+    It also covers the message naming the field it fired on rather than a
+    hardcoded one.
+    """
+    depth = 9998
+    field = SubmitSerializer().fields[name]
+    source = QueryDict(mutable=True)
+    source[name] = "[" * depth + "]" * depth
+
+    with pytest.raises(serializers.ValidationError) as caught:
+        field.to_internal_value(field.get_value(source))
+    assert f"{name} is nested too deeply" in str(caught.value)

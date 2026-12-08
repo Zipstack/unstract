@@ -39,6 +39,7 @@ import {
   LoaderCircle,
   LogOut,
   type LucideIcon,
+  MonitorSmartphone,
   PanelLeft,
   Pencil,
   Play,
@@ -93,6 +94,7 @@ export const SHELL_ICONS = {
   railToggle: PanelLeft,
   back: ArrowLeft,
   signOut: LogOut,
+  signOutEverywhere: MonitorSmartphone,
 } as const satisfies Record<string, LucideIcon>;
 
 /** The Platform flyout's four drawn rows ("Menu · Platform"). */

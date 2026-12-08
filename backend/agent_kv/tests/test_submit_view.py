@@ -17,12 +17,15 @@ from rest_framework.request import Request  # noqa: E402
 from rest_framework.test import APIRequestFactory  # noqa: E402
 
 from agent_kv import execution_views as ev  # noqa: E402
+from agent_kv.hitl_config import ResolvedHitl  # noqa: E402
 from agent_kv.models import AgentKVJob, AgentKVKey, JobStatus  # noqa: E402
 from agent_kv.tests._factories import kv_key  # noqa: E402
 
 
 def _post(data=None):
-    return APIRequestFactory().post("/agent-kv/", data or {}, format="multipart")
+    return APIRequestFactory().post(
+        "/api/v1/agentic-extract/", data or {}, format="multipart"
+    )
 
 
 def _plugin_with_gate(denial=None):
@@ -56,6 +59,8 @@ _JOB_LEVEL = {
     "tags",
     "custom_data",
     "webhook_url",
+    "hitl_queue_name",
+    "hitl_rules",
 }
 
 
@@ -96,6 +101,8 @@ def _valid_validated_data(**overrides):
         "tags": [],
         "custom_data": None,
         "webhook_url": "",
+        "hitl_queue_name": "",
+        "hitl_rules": None,
     }
     data.update(overrides)
     return data
@@ -297,7 +304,7 @@ def test_happy_path_returns_202_with_job_id_status_and_status_url(
     m_limiter.check_and_acquire.return_value = True
     m_save.side_effect = _stamp_created_at
 
-    def _side_effect(job, *, extractor, schema, options, adapters=None):
+    def _side_effect(job, *, extractor, schema, options, adapters=None, custom_data=None):
         job.status = JobStatus.DISPATCHED
         job.dispatched_at = timezone.now()
 
@@ -614,6 +621,8 @@ def test_sync_wait_returns_200_with_failure_body_when_job_fails_mid_wait(
         "success": False,
         "status": "failed",
         "error": "LLM provider timed out",
+        # The sync-wait path returns the same terminal payload the result
+        # endpoint does, so it omits the echo for the same reason.
     }
     assert not m_sleep.called
 
@@ -765,7 +774,9 @@ def _real_multipart_post(extractors, **job_level):
     with open(fixture, "rb") as fh:
         upload = SimpleUploadedFile("doc.pdf", fh.read(), content_type="application/pdf")
     payload = {"file": upload, "extractors": _json.dumps(extractors), **job_level}
-    req = APIRequestFactory().post("/agent-kv/", payload, format="multipart")
+    req = APIRequestFactory().post(
+        "/api/v1/agentic-extract/", payload, format="multipart"
+    )
     req.META["HTTP_AUTHORIZATION"] = "Bearer 123e4567-e89b-12d3-a456-426614174001"
     return req
 
@@ -843,7 +854,7 @@ def test_real_serializer_rejects_the_old_flat_shape_with_400(m_keys, m_plugin, m
     with open(fixture, "rb") as fh:
         upload = SimpleUploadedFile("doc.pdf", fh.read(), content_type="application/pdf")
     req = APIRequestFactory().post(
-        "/agent-kv/",
+        "/api/v1/agentic-extract/",
         {
             "file": upload,
             "keys": _json.dumps({"total": {"description": "T"}}),
@@ -890,7 +901,9 @@ def test_an_oversized_extractors_part_is_rejected_by_size(m_keys, m_plugin, m_ra
     cap = 64
     part = SimpleUploadedFile("extractors.json", b"x" * (cap * 50))
 
-    req = APIRequestFactory().post("/agent-kv/", {"extractors": part}, format="multipart")
+    req = APIRequestFactory().post(
+        "/api/v1/agentic-extract/", {"extractors": part}, format="multipart"
+    )
     req.META["HTTP_AUTHORIZATION"] = "Bearer 123e4567-e89b-12d3-a456-426614174001"
     with mock.patch.object(ev.settings, "AGENT_KV_MAX_SCHEMA_BYTES", cap):
         resp = ev.SubmitView.as_view()(req)
@@ -914,7 +927,7 @@ def test_a_non_utf8_extractors_part_is_rejected(m_keys, m_plugin, m_rate):
             return b'[{"name": "table", "keys": {"target_table": "\xe9"}}]'
 
     req = APIRequestFactory().post(
-        "/agent-kv/", {"extractors": _Latin1Part()}, format="multipart"
+        "/api/v1/agentic-extract/", {"extractors": _Latin1Part()}, format="multipart"
     )
     req.META["HTTP_AUTHORIZATION"] = "Bearer 123e4567-e89b-12d3-a456-426614174001"
     resp = ev.SubmitView.as_view()(req)
@@ -969,7 +982,7 @@ def test_a_save_failure_after_staging_removes_the_staged_object(
 # ---------------------------------------------------------------------------
 # The adapter tenancy gate.
 #
-# `POST /agent-kv/` names platform adapters by id. The platform service DOES
+# `POST /api/v1/agentic-extract/` names platform adapters by id. The platform service DOES
 # re-scope its lookups by organization (`WHERE id=%s and organization_id=%s`,
 # against the org of the job's own platform key), so this gate is defence in
 # depth rather than the only thing standing between a caller and another
@@ -1000,9 +1013,7 @@ def test_an_adapter_from_another_org_is_refused(
     m_limiter.check_and_acquire.return_value = True
     m_save.side_effect = _stamp_created_at
 
-    with _adapters_owned_by(
-        key.organization_id, missing=[_TABLE_ADAPTERS[stolen_role]]
-    ):
+    with _adapters_owned_by(key.organization_id, missing=[_TABLE_ADAPTERS[stolen_role]]):
         resp = ev.SubmitView.as_view()(
             _real_multipart_post(
                 [
@@ -1126,9 +1137,7 @@ def test_a_deprecated_adapter_is_refused_at_submit(
     m_limiter.check_and_acquire.return_value = True
     m_save.side_effect = _stamp_created_at
 
-    with _adapters_owned_by(
-        key.organization_id, unavailable=[_TABLE_ADAPTERS["x2text"]]
-    ):
+    with _adapters_owned_by(key.organization_id, unavailable=[_TABLE_ADAPTERS["x2text"]]):
         resp = ev.SubmitView.as_view()(
             _real_multipart_post(
                 [
@@ -1182,7 +1191,7 @@ def test_an_upload_over_the_memory_threshold_is_not_a_500():
 
     payload = b"%PDF-1.4\n" + b"0" * (settings.FILE_UPLOAD_MAX_MEMORY_SIZE + 4096)
     request = APIRequestFactory().post(
-        "/agent-kv/",
+        "/api/v1/agentic-extract/",
         {
             "file": SimpleUploadedFile("big.pdf", payload, "application/pdf"),
             "extractors": '[{"name": "table"}]',
@@ -1247,6 +1256,186 @@ def test_the_other_agent_kv_routes_are_not_exempted():
         ("agent_kv_cancel", {"job_id": "00000000-0000-0000-0000-000000000001"}),
     ):
         match = resolver.resolve(reverse(name, kwargs=kwargs))
-        assert not getattr(match.func, "_non_atomic_requests", set()), (
-            f"{name} is exempt from ATOMIC_REQUESTS but has no in-request wait"
-        )
+        assert not getattr(
+            match.func, "_non_atomic_requests", set()
+        ), f"{name} is exempt from ATOMIC_REQUESTS but has no in-request wait"
+
+
+# ---------------------------------------------------------------------------
+# The rules reach the row. This is the only link between the submit parameter
+# and the finalize gate, and `push_completed_job` reads a falsy value as "no
+# rules, push everything" -- so a dropped stamp is not an error, it is every
+# job pushed unconditionally with the caller still getting a 202.
+# ---------------------------------------------------------------------------
+@mock.patch.object(ev, "dispatch_job")
+@mock.patch.object(AgentKVJob, "save", autospec=True)
+@mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@mock.patch.object(ev, "SubmitSerializer")
+@mock.patch.object(ev, "check_key_rate", return_value=True)
+@mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
+@mock.patch.object(AgentKVKey, "objects")
+def test_hitl_rules_are_stamped_onto_the_job_row(
+    m_keys, m_plugin, m_rate, m_serializer_cls, m_limiter, m_stage, m_save, m_dispatch
+):
+    # The REQUEST's values, and the RESOLVED values, deliberately DIFFERENT.
+    # With the two equal, stamping `v.get("hitl_queue_name")` instead of
+    # `hitl.queue_name` is indistinguishable -- and three separate mutants
+    # of exactly that survived the whole suite.
+    requested_rules = {"rule_json": {"id": "request"}}
+    resolved_rules = {"rule_json": {"id": "resolved"}}
+    m_keys.get.return_value = kv_key()
+    _mock_serializer(
+        m_serializer_cls,
+        hitl_queue_name="from-request",
+        hitl_rules=requested_rules,
+        timeout=0,
+    )
+    m_limiter.check_and_acquire.return_value = True
+    m_save.side_effect = _stamp_created_at
+
+    # The view now stamps what `hitl_config.resolve` returns, not what the
+    # serializer carried, and `resolve` returns everything empty while the
+    # feature flag is off. Stubbed rather than enabling the flag, because
+    # what this test is about is the STAMP -- that the three resolved values
+    # reach the row. `test_hitl_config_resolution.py` covers the resolving.
+    with mock.patch.object(
+        ev,
+        "resolve_hitl",
+        return_value=ResolvedHitl(
+            queue_name="from-config", rules=resolved_rules, ttl_hours=48
+        ),
+    ) as m_resolve:
+        resp = ev.SubmitView.as_view()(_authed_post())
+
+    assert resp.status_code == 202
+    m_resolve.assert_called_once()
+    saved = m_save.call_args.args[0]
+    assert saved.hitl_rules == resolved_rules
+    assert saved.hitl_queue_name == "from-config"
+    # The third resolved value. Without this, deleting the
+    # `hitl_ttl_hours=hitl.ttl_hours` line left the suite green -- and that
+    # line was also read by nothing, so the whole TTL chain was inert.
+    assert saved.hitl_ttl_hours == 48
+
+
+# ---------------------------------------------------------------------------
+# The "rules need a reachable queue" check, at the view.
+#
+# It MOVED here from `SubmitSerializer.validate` when configuration became
+# able to supply the queue -- and the two serializer tests that covered it
+# were deleted in the same change, leaving the check untested while a
+# docstring claimed this file covered it. These are that coverage.
+# ---------------------------------------------------------------------------
+@mock.patch.object(ev, "dispatch_job")
+@mock.patch.object(AgentKVJob, "save", autospec=True)
+@mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@mock.patch.object(ev, "SubmitSerializer")
+@mock.patch.object(ev, "check_key_rate", return_value=True)
+@mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
+@mock.patch.object(AgentKVKey, "objects")
+def test_resolved_rules_with_no_queue_anywhere_are_refused(
+    m_keys, m_plugin, m_rate, m_serializer_cls, m_limiter, m_stage, m_save, m_dispatch
+):
+    """Rules the REQUEST carried, reaching no queue from any source."""
+    # `rule_json`, not `conditions`: this payload is a `table` submit, and
+    # conditions on a table-only job are refused by a DIFFERENT check two
+    # lines down. This test is about the queue.
+    rules = {"rule_json": {"id": "r"}}
+    m_keys.get.return_value = kv_key()
+    _mock_serializer(m_serializer_cls, hitl_rules=rules, timeout=0)
+    m_limiter.check_and_acquire.return_value = True
+
+    with mock.patch.object(
+        ev,
+        "resolve_hitl",
+        return_value=ResolvedHitl(queue_name="", rules=rules, ttl_hours=None),
+    ):
+        resp = ev.SubmitView.as_view()(_authed_post())
+
+    assert resp.status_code == 400
+    # Keyed on the field, not a bare string: a bare one renders with
+    # `attr: null` under `drf_standardized_errors`.
+    assert "hitl_rules" in str(resp.data)
+    # Refused BEFORE the concurrency slot and the staged input, so the
+    # rejected request costs nothing.
+    m_limiter.check_and_acquire.assert_not_called()
+    m_stage.assert_not_called()
+    m_save.assert_not_called()
+
+
+@mock.patch.object(ev, "dispatch_job")
+@mock.patch.object(AgentKVJob, "save", autospec=True)
+@mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@mock.patch.object(ev, "SubmitSerializer")
+@mock.patch.object(ev, "check_key_rate", return_value=True)
+@mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
+@mock.patch.object(AgentKVKey, "objects")
+def test_an_INHERITED_queue_satisfies_rules_the_request_sent_alone(
+    m_keys, m_plugin, m_rate, m_serializer_cls, m_limiter, m_stage, m_save, m_dispatch
+):
+    """The case the serializer could no longer answer, and this one can.
+
+    A request carrying rules and no queue name is legitimate when the key's
+    configuration supplies one. Refusing it in the serializer would reject a
+    working arrangement, which is why the check is here.
+    """
+    rules = {"rule_json": {"id": "r"}}
+    m_keys.get.return_value = kv_key()
+    _mock_serializer(m_serializer_cls, hitl_rules=rules, timeout=0)
+    m_limiter.check_and_acquire.return_value = True
+    m_save.side_effect = _stamp_created_at
+
+    with mock.patch.object(
+        ev,
+        "resolve_hitl",
+        return_value=ResolvedHitl(
+            queue_name="from-config", rules=rules, ttl_hours=None
+        ),
+    ):
+        resp = ev.SubmitView.as_view()(_authed_post())
+
+    assert resp.status_code == 202
+    saved = m_save.call_args.args[0]
+    assert saved.hitl_queue_name == "from-config"
+    assert saved.hitl_rules == rules
+
+
+@mock.patch.object(ev, "dispatch_job")
+@mock.patch.object(AgentKVJob, "save", autospec=True)
+@mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@mock.patch.object(ev, "SubmitSerializer")
+@mock.patch.object(ev, "check_key_rate", return_value=True)
+@mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
+@mock.patch.object(AgentKVKey, "objects")
+def test_CONFIG_conditions_on_a_table_job_are_refused_here_too(
+    m_keys, m_plugin, m_rate, m_serializer_cls, m_limiter, m_stage, m_save, m_dispatch
+):
+    """The submit serializer only sees the REQUEST's rules.
+
+    Rules that came from the key's configuration bypass its `table` check
+    entirely, so an organisation default carrying `conditions` would turn
+    review silently off for every `table` key in the org -- conditions can
+    never match there. Re-applied against the resolved rules, which is the
+    first point where both the rules and the extractor are known.
+    """
+    rules = {"conditions": [{"metric": "found", "op": "eq", "value": False}]}
+    m_keys.get.return_value = kv_key()
+    # The request carries NOTHING -- these rules exist only in configuration.
+    _mock_serializer(m_serializer_cls, timeout=0)
+    m_limiter.check_and_acquire.return_value = True
+
+    with mock.patch.object(
+        ev,
+        "resolve_hitl",
+        return_value=ResolvedHitl(queue_name="q", rules=rules, ttl_hours=None),
+    ):
+        resp = ev.SubmitView.as_view()(_authed_post())
+
+    assert resp.status_code == 400
+    assert "hitl_rules" in str(resp.data)
+    m_limiter.check_and_acquire.assert_not_called()
+    m_save.assert_not_called()

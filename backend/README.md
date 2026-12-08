@@ -1,6 +1,6 @@
-# Unstract Backend
+# Unstract Document Studio Backend
 
-Contains the backend services for Unstract written with Django and DRF.
+Contains the backend services for Document Studio written with Django and DRF.
 
 ## Dependencies
 

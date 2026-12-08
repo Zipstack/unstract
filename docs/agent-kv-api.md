@@ -23,10 +23,10 @@ There are two independent auth schemes on two different URL prefixes:
 
 | Surface | Prefix | Auth |
 |---|---|---|
-| Public execution API (submit/status/result/cancel) | `/api/v1/agent-kv/…` (under the platform API prefix, beside the tenant subfolder rather than inside it) | `Authorization: Bearer <AgentKVKey>` — a dedicated per-organization key, validated by the view itself |
+| Public execution API (submit/status/result/cancel) | `/api/v1/agentic-extract/…` (under the platform API prefix, beside the tenant subfolder rather than inside it) | `Authorization: Bearer <AgentKVKey>` — a dedicated per-organization key, validated by the view itself |
 | Key management (create/list/rotate/revoke) | `{PATH_PREFIX}/unstract/…/agent-kv/keys/…` (tenant-scoped, alongside Platform API key management) | Session auth, `IsOrganizationAdmin` only |
 
-The execution prefix (`AGENT_KV_PATH_PREFIX`, default `api/v1/agent-kv`) sits **outside** the
+The execution prefix (`AGENT_KV_PATH_PREFIX`, default `api/v1/agentic-extract`) sits **outside** the
 tenant-subfolder/organization-middleware chain — it is added to `WHITELISTED_PATHS` in
 `backend/backend/settings/base.py` — because a caller authenticates with an API key, not
 a session/org header. Every view under it therefore owns its own auth via the
@@ -38,7 +38,7 @@ which:
 3. Injects the resolved key object as `agent_kv_key` into the view kwargs, which every
    subsequent lookup filters by (`organization_id=agent_kv_key.organization_id`) — this
    is what makes a job in another org indistinguishable from an unknown job id (both
-   404, see [Status](#4-status--get-agent-kvjob_id)).
+   404, see [Status](#4-status--get-apiv1agentic-extractjob_id)).
 
 **Drift from the spec:** spec §6.1 describes this as "every endpoint 401s without a
 valid key." The implementation returns **403** (`api_v2.exceptions.Forbidden`, reused
@@ -97,12 +97,14 @@ not a v1 gap unique to this feature.
 
 ## 2. The extraction schema (`keys` field)
 
-> **This section describes the `kv` extractor's schema language, which is not
-> routable on this deployment** (see [§3](#3-submit--post-agent-kv-multipart)).
-> It is documented here because the compiler ships and the language is frozen,
-> so an integration can be written against it ahead of the extractor's release.
-> The `table` extractor's `keys` is just `{"target_table": "<name>"}` and needs
-> none of this.
+> **This section describes the `kv` extractor's schema language.** It is what
+> you send as `keys` when `extractors[].name` is `"kv"` (see
+> [§3](#3-submit--post-apiv1agentic-extract-multipart)). The `table` extractor's `keys` is
+> just `{"target_table": "<name>"}` and needs none of this.
+>
+> This note used to open "which is not routable on this deployment", with the
+> language documented ahead of the extractor's release. The extractor is
+> released; the language is unchanged, as it was frozen then.
 
 The `keys` submit field — spec-called "keys.json" — is a JSON object describing what to
 extract. It compiles through `unstract.agent_kv_schema.compile_schema`
@@ -122,10 +124,10 @@ A schema node is one of three shapes, decided structurally:
   | Attribute | Required | Meaning |
   |---|---|---|
   | `description` | **yes** | Prompted to the extractor; also fed to the breadcrumb-prefixed `effective_description`. |
-  | `format` | no (default `string`) | `string` \| `number` \| `currency` \| `date` \| `enum:v1,v2,…` \| `regex:<pattern>` \| any other free-text hint. `number`/`currency` parse via a strip-then-`float()` check; `date` accepts a fixed set of common formats; `enum` matches case-insensitively; `regex` is `re.fullmatch`. |
+  | `format` | no (default `string`) | `string` \| `number` \| `currency` \| `date` \| `enum:v1,v2,…` \| `regex:<pattern>` \| any other free-text hint. `number`/`currency` parse via a strip-then-`float()` check; `date` accepts a fixed set of common formats; `enum` matches case-insensitively, and an `enum:true,false` key comes back in `record` and `normalized_record` as a JSON boolean (`true`/`false`; a blank value stays `""`); `regex` is `re.fullmatch`. |
   | `required` | no (default `false`) | Completeness is checked separately from format. |
   | `aliases` | no (default `[]`) | Alternate names/labels to help the extractor recognize the field. |
-  | `multivalued` | no (default `false`) | Value is a comma-separated string; each element is format-checked independently. |
+  | `multivalued` | no (default `false`) | Value is a comma-separated string, also when the model answers with a list (`["Moisture", "Ash"]` comes back as `"Moisture, Ash"`); each element is format-checked independently. |
 
   A node mixing object values and scalar attributes is a **compile-time error**
   ("mixes object children and scalar attributes"), as is a leaf with unknown attribute
@@ -206,7 +208,7 @@ env-configurable is the raw byte size of the whole `keys` document
 A schema that fails to compile is rejected with a `400` at submit time — **nothing is
 billed**.
 
-## 3. Submit — `POST /api/v1/agent-kv/` (multipart)
+## 3. Submit — `POST /api/v1/agentic-extract/` (multipart)
 
 Copied verbatim from spec §7.1 and cross-checked field-by-field against
 `backend/agent_kv/execution_serializers.py::SubmitSerializer` — every row below matches
@@ -224,28 +226,31 @@ The request is **extractor-scoped**: a per-extractor schema and its knobs live i
 | `extractors` | yes | JSON array (file part or inline JSON string), one entry per extractor. Compiled synchronously; invalid ⇒ 400, nothing billed. |
 | `page_start`, `page_end` | no | 1-based inclusive range. **Job-level, not per-extractor**: the range drives the shared OCR pass and the page cap, so it cannot differ between extractors reading the same document. |
 | `timeout` | no | Omitted or `0` = pure async (immediate 202). `1–300`: the view polls the job row up to the deadline and returns the result inline if the job completes, else 202 with the job id. |
-| `tags`, `custom_data` | no | Echoed through. |
+| `tags` | no | Echoed through. |
+| `custom_data` | no | A JSON **object**, capped at `AGENT_KV_MAX_CUSTOM_DATA_BYTES` (20 KB). Echoed in the status document and in the terminal result (omitted entirely when you sent none), **and** substituted into instruction text as `{{custom_data.<path>}}` — see §3b. Arrays and scalars are a 400: a dotted path has no key to address on them. |
+| `hitl_queue_name` | no | Names a human-review queue; the completed extraction is pushed to it as well as being returned normally, unless `hitl_rules` says otherwise. **May instead come from the key's review configuration** (§3e), so omitting it does not mean no review. `[A-Za-z0-9_-]`, 1–50 chars. 400 when `AGENT_KV_HITL_ENABLED` is off — refused rather than accepted and dropped. See §3c. |
+| `hitl_rules` | no | Decides **which** of the jobs that named a queue are actually pushed. Omitted = whatever the key's review configuration says (§3e), and absent that, every completed job — which is what `hitl_queue_name` alone has always meant. Needs a queue from somewhere; rules that reach none are a 400. `conditions` on a `table`-only submit is a 400. Capped at `AGENT_KV_MAX_HITL_RULES_BYTES` (20 KB). See §3d. |
 | `webhook_url` | no | Terminal-state POST `{job_id, status}` only — no result payload. **https, public host**; anything the delivery guard would refuse is a 400 at submit (§8). |
 
 **Each `extractors` entry:**
 
 | Field | Required | Notes |
 |---|---|---|
-| `name` | yes | Which extractor. **`table` is the only supported value on this deployment**; anything else, `kv` included, ⇒ 400 (see the note below). More than one entry ⇒ 400 — the format is in place for multi-extractor jobs, the execution is not built yet. |
-| `keys` | yes | This extractor's own request. For `table`, `{"target_table": "<the table to extract>"}` — the engine's one required extraction parameter. |
-| `adapters` | yes (for `table`) | The platform adapter instances this extraction runs on: `{"llm": "<uuid>", "lite_llm": "<uuid>", "x2text": "<uuid>"}`. All three required. See **§3a** below. |
+| `name` | yes | **Which engine runs: `table` or `kv`.** This is the whole selector — one endpoint, one parameter, two extractors. `table` is agentic table extraction; `kv` is agentic key-value extraction. Anything else ⇒ 400 naming the value. More than one entry ⇒ 400 — the format is in place for multi-extractor jobs, the execution is not built yet. |
+| `keys` | yes | This extractor's own request, in that extractor's own grammar. For `table`, `{"target_table": "<the table to extract>"}` — the engine's one required extraction parameter. For `kv`, the key schema in **§4** — a nested object, not a fixed field set. |
+| `adapters` | yes | The platform adapter instances this extraction runs on: `{"llm": "<uuid>", "lite_llm": "<uuid>", "x2text": "<uuid>"}`. All three required, for **both** extractors — `kv` was env-credentialed until the adapter migration and is not any more. See **§3a** below. |
 | `options` | no | This extractor's own knobs (below). An unrecognised option ⇒ 400, so a knob aimed at the wrong extractor fails loudly instead of being silently dropped. |
 
 ### 3a. `adapters` — you supply the models and the OCR credentials
 
-The `table` extractor runs on **your own platform adapters**, named by id. Create
-them once in Unstract (Settings → Adapters, or the adapter API) and pass their ids
+Both extractors run on **your own platform adapters**, named by id. Create
+them once in Document Studio (Settings → Adapters, or the adapter API) and pass their ids
 on every submit:
 
 | Role | Adapter type | What it does |
 |---|---|---|
-| `llm` | `LLM` | Structure detection and extraction — the quality-critical model. |
-| `lite_llm` | `LLM` | Per-page table-presence detection. Runs once per page, so this is the cost-critical one; a cheap fast model belongs here. |
+| `llm` | `LLM` | The quality-critical model — structure detection and extraction for `table`; extraction and the challenger pass for `kv`. |
+| `lite_llm` | `LLM` | Per-page presence detection — table presence for `table`, key presence for `kv`. Runs once per page, so this is the cost-critical one; a cheap fast model belongs here. |
 | `x2text` | `X2TEXT` | OCR. An LLMWhisperer adapter, which also carries the endpoint — there is no separate base-URL field. |
 
 Each id is validated at submit, against **your organization** and against the
@@ -272,8 +277,10 @@ choice and LLM spend sit on your account**, per job.
 >
 > Consequences worth knowing: the API is no longer usable by a caller who has never
 > signed in, since adapters must exist first; and the six `AGENT_KV_LLM_*` /
-> `AGENT_KV_LLMWHISPERER_*` environment variables are **not read on the table path**
-> (they remain in place for the `kv` extractor, which is still env-configured).
+> `AGENT_KV_LLMWHISPERER_*` environment variables are **not read on either path**
+> and are no longer provisioned by the chart. The `kv` extractor was still
+> env-configured when this note was first written; it is not any more, and the
+> rollout consequences of that are in §12 item 5.
 >
 > One thing this does not honour: adapters carry per-user visibility within an
 > organization, and an Agent-KV key resolves to an organization rather than a user.
@@ -281,12 +288,41 @@ choice and LLM spend sit on your account**, per job.
 > organization-level credential, so this is a deliberate decision rather than an
 > oversight — but treat key issuance accordingly.
 
-> **Why `kv` returns 400 here.** This deployment ships the table extractor only.
-> The `kv` extractor's engine runs on its own release track and nothing on this
-> deployment consumes its queue, so the API refuses a `kv` submit outright
-> rather than accepting it with a `202` for a job that would never run. The
-> wire format is unchanged: when `kv` ships, it becomes a second accepted value
-> of `name` and nothing else about this document changes.
+> **`kv` is accepted where the deployment enables it — same endpoint, same
+> request, one parameter apart.**
+> Switching engines means sending `"name": "kv"` with `keys` in the §4 schema
+> grammar and KV's own `options`; everything else is identical, including the
+> file part, `adapters`, the page range, staging, the page cap and the
+> concurrency limit. There is no separate KV endpoint.
+>
+> **Acceptance is gated on `AGENT_KV_KV_EXTRACTOR_ENABLED`, which defaults
+> false.** Where it is not set, a `kv` submit is refused with
+> `400 extractor 'kv' is not enabled on this deployment` — the deployment, not
+> the request, is what has to change, so do not debug the payload. Ask the
+> operator; see §11 item 11 (deploy checklist) and §12 (environment
+> reference). `table` is unaffected.
+>
+> This paragraph previously explained why `kv` returned 400: the engine ran on
+> its own release track and nothing consumed `celery_executor_agentic_kv`, so
+> the API refused the submit rather than accepting it with a `202` for a job
+> that would never run. Both halves have changed — the engine ships, and every
+> executor fleet **the derivation reads** drains that queue: the dev compose,
+> the e2e test compose, and `run-worker.sh`'s PG executor role (derived on
+> every test run from `EXTRACTOR_ROUTES` by
+> `backend/agent_kv/tests/test_queue_wiring_is_derived.py`, rather than
+> asserted from a list someone has to remember to update; any declaration that
+> is absent is skipped). That is three declarations and not a universal —
+> `run-worker.sh`'s Celery-mode executor role and `run-worker-docker.sh`'s both
+> carry only `celery_executor_legacy` and are outside the derivation, and it
+> says nothing at all about a Kubernetes fleet. It is precisely because nothing here can see a
+> chart-deployed fleet that acceptance is gated on the flag above rather than
+> on the routing table.
+>
+> What stays true: adding an extractor to that table without a fleet draining
+> its queue is accepted with a `202` and sits in `DISPATCHED` until the sweep
+> force-fails it as `FAILED "Job timed out"` — with no error at the producer
+> and nothing in any log naming the cause. That is the failure the derivation,
+> and the flag above, exist to catch.
 
 **`kv` options:**
 
@@ -298,7 +334,9 @@ choice and LLM spend sit on your account**, per job.
 | `structured_output` | Disabled by default; enabled per deployment via `AGENT_KV_STRUCTURED_OUTPUT_ENABLED`. |
 | `calculations` | Post-processing instructions; opt-in codegen. Disabled by default; enabled per deployment via `AGENT_KV_CALCULATIONS_ENABLED`. |
 | `document_class` | Free-text hint (as CLI). |
-| `key_notes` | Free-text notes appended to the prompt (as CLI). |
+| `key_notes` | Free-text notes appended to the prompt (as CLI). Up to 50,000 characters. |
+| `enable_highlight` | Default **off**. Adds `highlight` (a coordinate box) and `confidence` to each `keys[]` entry — see [§5a](#5a-highlight-and-confidence-data). Requires an **LLMWhisperer** `x2text` adapter — any other is a 400 at submit naming the adapter. Gated by `AGENT_KV_HIGHLIGHT_ENABLED`. **Free**: this extractor's OCR already requests the line metadata on every job, and this stops it being discarded. **Nothing returned for spreadsheet inputs** — see §5a. |
+| `enable_word_confidence` | Default **off**. Adds `word_confidence` to each `keys[]` entry: the OCR's per-word scores for the lines the value was read off. **Requires `enable_highlight`** — on its own it is a 400, not a silent force-off. `kv` only; see the `table` table below. |
 
 **`table` options:**
 
@@ -306,12 +344,14 @@ choice and LLM spend sit on your account**, per job.
 |---|---|
 | `instructions` | Free-text extraction guidance handed to the engine. |
 | `json_structure` | Free-text description of the row structure to return. |
-| `enable_header_mapping` | Default **off**. **Changes the result shape** — see [§5](#5-result--get-agent-kvjob_idresult). |
+| `enable_header_mapping` | Default **off**. **Changes the result shape** — see [§5](#5-result--get-apiv1agentic-extractjob_idresult). |
+| `enable_highlight` | Default **off**. Adds `output.highlight_data`, one coordinate structure mirroring `output.tables` — see [§5a](#5a-highlight-and-confidence-data). Same LLMWhisperer requirement and the same `AGENT_KV_HIGHLIGHT_ENABLED` gate as `kv`. **Free here too**, for the same reason: the OCR call already requests the line metadata, and the engine's LLM-based row-to-line validator is an IDE-only stage this API never constructs. **Nothing returned for spreadsheet inputs** — the engine's workbook path requests no highlights, so `highlight_data` is absent even with the option on. |
+| ~~`enable_word_confidence`~~ | **Not supported on `table`** — sending it is a 400 naming the field, not a silent ignore. Per-word confidence is attached using a value's line numbers; `kv` carries them on each key, table rows do not. Use `kv` if you need it. |
 | `correct_number_separators` | Default **off**. Re-reads thousands/decimal separators in numeric cells. |
 | `number_format` | `US` (default) \| `EU`. Which convention `correct_number_separators` assumes. |
 
-Not exposed for `table` (they are meaningless on a blind API): `output_path`,
-`enable_highlight`, and the IDE callback hints `prompt_key`/`doc_name`.
+Not exposed for `table` (they are meaningless on a blind API): `output_path`
+and the IDE callback hints `prompt_key`/`doc_name`.
 
 > **No backward compatibility with the pre-`extractors` flat shape.** `keys`, `qa`,
 > `challenge`, `extraction_mode`, `structured_output`, `calculations`,
@@ -356,6 +396,192 @@ Not exposed (D6): model choice, challenger model, `parallel_pages`, thinking bud
 - `timeout`'s upper bound is not the literal `300` in the spec prose — it's
   `AGENT_KV_MAX_TIMEOUT_SECONDS` (default `300`, but deployment-configurable).
 
+### 3b. `{{custom_data.<path>}}` — substituted at submit
+
+`custom_data` is not only echoed: any `{{custom_data.<path>}}` in your
+instruction text is replaced with the value at that dotted path before the job
+is dispatched.
+
+Where substitution applies:
+
+| Field | Extractor |
+|---|---|
+| a key's `description` (anywhere in `keys`, at any depth) | `kv` |
+| `options.key_notes`, `options.document_class` | `kv` |
+| `options.instructions` | `table` |
+
+Where it deliberately does **not**: key **names**, and
+`options.json_structure`. Both define the shape of your result, so a
+placeholder there would let `custom_data` rename your own output fields — and
+a typo in one would silently reshape the response instead of failing.
+
+```json
+{"name": "kv",
+ "keys": {"total": {"description": "the {{custom_data.doc_kind}} total"}},
+ "options": {"key_notes": "issued by {{custom_data.vendor.name}}"}}
+```
+
+with `custom_data` `{"doc_kind": "invoice", "vendor": {"name": "Acme"}}` runs
+as `"the invoice total"` and `"issued by Acme"`.
+
+**A path you did not send is a 400 at submit**, naming the placeholder — not a
+mid-run failure on a job you have already paid for. Both halves are in the one
+request, so this is knowable before anything is staged. Values are stringified
+for prompt text: `null` becomes an empty string rather than the word "None",
+and booleans keep the lowercase JSON spelling you sent.
+
+The dialect is identical to `{{custom_data.*}}` in workflows, deliberately —
+one placeholder syntax across the platform.
+
+### 3c. `hitl_queue_name` — push the result to a review queue
+
+Name a queue and the completed extraction is pushed to it for a human, **in
+addition to** being returned to you as usual — unless the `hitl_rules` that
+govern the job say otherwise (§3d), whether they came from the request or from
+the key's configuration (§3e). This mirrors the `hitl_queue_name`
+field on API deployments: same field name, same shape, same behaviour.
+
+What does *not* change: the job still completes normally, `status` still goes
+`completed`, and `GET /{job_id}/result` still serves the extraction
+immediately. Nothing waits for a reviewer — so none of the job's timeouts,
+sweeps or concurrency limits are affected.
+
+How to read the reviewed data back: the existing approved-results endpoint,
+keyed on the queue rather than on this job's id —
+`GET /mr/api/{org}/approved/result/{class}/?hitl_queue_name=<name>`. **Both
+coordinates are echoed to you**: pass the `hitl_queue_class` from your result
+payload as `{class}`, and the `hitl_queue_name` as the query parameter.
+**`hitl_queue_name` is required here**: every review queue of an
+organization's jobs shares one `hitl_queue_class`, so a pull without it would
+take, and remove, approved records from all of them, and is refused with a 400.
+`hitl_queue_class` appears only once the push has landed, which is also exactly
+when there is something to read. Each record you read back names its own
+`hitl_queue_name`, and its `execution_id` is this job's id (`file_execution_id`
+is empty: a job is not a workflow file execution).
+
+The review record carries the document itself, for the reviewer's preview,
+and for the `kv` extractor the extracted values only: `normalized_record`,
+with each key's `highlight` attached so a reviewer can click a value to find it
+on the page, and its confidence, shown on hover and coloured when below 100%.
+The review header shows `hitl_push_decision`, the reason the job was sent.
+Highlights and confidence appear only for jobs submitted with
+`enable_highlight=true`. The approved results you read back have the same
+`normalized_record` shape, carrying the reviewer's edits.
+
+`hitl_queue_class` is an opaque identifier — do not construct, parse or cache it
+across organizations. It is stable for a given organization, so caching it per
+organization is fine.
+
+Two retention clocks apply to the same extraction, and they differ. This API
+purges a result after `AGENT_KV_RESULT_TTL_DAYS` (7 days by default); the review
+copy lives for the HITL rules' *Unfinalized Records Lifetime*, 90 days unless
+the organization has configured otherwise. So `GET /{job_id}/result` can 404
+long before the review expires. The document copy sent for the preview lives
+and is deleted with the review record, not with this API's staged input.
+
+### 3d. `hitl_rules` — review only the jobs worth reviewing
+
+`hitl_queue_name` on its own pushes **every** completed job. With
+`hitl_rules` as well, a job is pushed only when its rules match. There is no
+percentage sampling. A job whose extraction lost output (`extraction_degraded:
+true`) is pushed whatever its rules say, with the reason `extraction lost output
+(<codes>)`: a lost key reads `found: false`, so rules cannot distinguish lost
+keys from genuinely absent ones. Rules go on the request, as below, or stand on the key
+(§3e):
+
+```json
+{
+  "match": "any",
+  "conditions": [
+    {"key": "invoice_total", "metric": "qa_status", "op": "eq", "value": "failed"},
+    {"key": "*", "metric": "found", "op": "eq", "value": false}
+  ]
+}
+```
+
+| Field | Notes |
+|---|---|
+| `conditions` | A list over the per-key audit entries the `kv` extractor returns. Each is `{key, metric, op, value}`. `key` defaults to `"*"`, meaning **any key in the result** — the common case, and the one piece of vocabulary that is not the rule engine's. **Not supported on `table`** — it returns no per-key entries, so `conditions` on a `table`-only submit is a 400 naming the field, not a silent ignore. `rule_json` stays allowed there. |
+| `metric` | `qa_status`, `challenge_status` (strings, `eq`/`ne`), `found` (boolean, `eq`/`ne`), `confidence` (number on a 0–100 scale, `lt`/`lte`/`gt`/`gte`/`eq`/`ne`), `has_confidence` (boolean, `eq`/`ne`: whether the key has a score at all; a `confidence` comparison skips an unscored key, so `has_confidence eq false` is how to route one). |
+| `rule_json` | A raw query-builder tree, handed to the platform's own rule engine verbatim — the whole HITL rules grammar: `filterByValue.<key>` and `jsonField.<key>` against the extracted values, `jsonConfidence.<key>` against the per-key scores, nested groups and negation. Use it for anything the simple form cannot say. `jsonField.<key>` and `jsonConfidence.<key>` take a two-part value, `[path, value]` (saved by the review settings screen as `[[path, value]]`, which is also accepted): `jsonField.address` with `["city", "Pune"]` and `equal` compares `address.city`; `jsonConfidence.total` with `["", 80]` and `json_path_confidence_less` selects a key scoring below 80. The path is optional: on a key holding an object it names a sub-key (`jsonConfidence.statement_period` with `["from", 80]`), and empty it compares every sub-key. `confidence.<key>` compares the key's score with the operator you write. Both accept the `conditions` operator names (`lt`, `gte`, …) too. |
+| `match` | `any` (default) or `all`, across the `conditions` and `rule_json` you sent. Under `all`, two or more conditions on the same array's `[*]` column are answered **row by row**: they match only when one row satisfies all of them. |
+
+**Keys inside an array.** A `kv` array such as `line_items` returns one entry
+for the array and one per cell, and both forms can address a cell:
+
+| You want | In `conditions` (`key`) | In `rule_json` |
+|---|---|---|
+| One cell, rows counted from 0 | `line_items.0.total` | field `filterByValue.line_items.0.total` or `jsonConfidence.line_items.0.total` |
+| That column in **any** row | `line_items[*].total`, or `line_items.*.total` | confidence only: field `jsonConfidence.line_items` with value `["[*].total", 80]` |
+| The array itself (`qa_status`, `challenge_status`) | `line_items` | — |
+
+**How this relates to a workflow's review rules.** `rule_json` is the same
+grammar a workflow's review rules use, run by the same engine, and the review
+settings screen on an API key builds it the same way. `conditions` exist only
+here: they route on the per-key audit fields the `kv` extractor returns
+(`qa_status`, `challenge_status`, `found`, per-key and per-cell confidence),
+which a workflow's results do not carry.
+
+At least one of `conditions` or `rule_json` is required. `percentage` is a 400. A rules
+object that says nothing is a 400 rather than a guess, because it could equally
+mean "review everything" or "review nothing". **Every key, metric, operator and
+value in `conditions` is validated on the submit request**, so a typo there is
+a 400 naming it. A `key` is at most 256 characters and carries no control
+characters. `rule_json` is checked only for being an object and goes to
+the rule engine as-is, so a typo *inside it* — a field or value that names
+nothing — is a rule that never matches rather than a 400. A tree the engine
+cannot read at all takes the fail-open below.
+
+**`confidence` is compared on a 0–100 scale.** A value of 1.0 or less is read
+as a 0–1 score and scaled up before comparison, so `confidence lt 80` means the
+same thing whichever scale your adapter reports. The heuristic cannot tell a
+genuine 0–100 value below 1.0 from a 0–1 one: on an adapter that reports
+0–100, a score of `0.9` is read as `90`. The threshold is never scaled, and
+must itself be between 0 and 100, so no choice of threshold compensates — if
+your adapter can report sub-1 scores on a 0–100 scale, `confidence` rules
+cannot distinguish them from high ones.
+
+**How the score itself is computed is [§5a](#5a-highlight-and-confidence-data)**
+— read it there, and read it with `confidence_lines`. It is deliberately not
+restated here: a second statement of it is a second thing to keep in step.
+With `enable_word_confidence`, rules compare the score the review screen shows:
+per line, the lower of `confidence` and `word_confidence_by_line`, averaged over
+the value's lines. A value whose line scored 1.0 but whose own word scored
+0.866 is compared as 86.6. A key with only word scores counts for
+`has_confidence`.
+
+**What you get back.** `hitl_push_decision` is echoed on the status document and
+the terminal result for a job that carried rules, in the evaluator's own words
+(`matched: invoice_total.qa_status eq 'failed'`). **Read the decision text, not
+which fields are present** — it says which way the decision went:
+
+| `hitl_push_decision` | What happened |
+|---|---|
+| begins `matched: ` | The rules selected this job and it was pushed. `hitl_queue_class` is the read-back coordinate. |
+| begins `no match: ` | Your rules declined this job, and the text names the rule. |
+| `rules could not be evaluated; pushed anyway` | The gate itself failed and pushed the job rather than dropping it. `hitl_queue_class` may be absent. |
+| absent | No rules governed this job — you sent none and none were configured — or the push failed, which is in the server logs. |
+| anything else | The evaluator reported something this table does not cover. Treat it as "pushed" if `hitl_queue_class` is present and as unknown otherwise, rather than as a decline — the two prefixes above are the only decline signal. |
+
+**`hitl_pushed`** says it directly: `true` once the job is in its review queue,
+`false` when the rules declined it or the push failed, and absent until a push
+was tried. `hitl_queue_name` is the queue that governed the job and is present
+either way, so do not read it as "waiting for review". A `rule_json` match names
+what met each condition, e.g.
+`matched: rule_json (headerInfo.batchId confidence 94.95 < 100 AND testResults.4.result confidence 94.3 < 100)`;
+a `jsonConfidence` sub-path of `[*].<column>` reads that column in every row.
+
+Do **not** read an absent `hitl_queue_class` as "declined". A review app older
+than this feature can push successfully and return no class, and only the
+decision text distinguishes the two. Both fields are written **after** the job
+reaches its terminal state, so a caller that polls and stops at its first
+terminal response may see neither yet — the terminal webhook fires after they
+are written.
+
+A failure *inside* the evaluation pushes the job rather than dropping it, and
+says so in the decision: a reviewer seeing a document they did not need to see
+costs a click, and a document that needed review and never arrived is gone.
+
 ### Response
 
 `202` (async, the default):
@@ -364,13 +590,13 @@ Not exposed (D6): model choice, challenger model, `parallel_pages`, thinking bud
 {
   "job_id": "5b6e9b0a-...",
   "status": "dispatched",
-  "status_url": "/api/v1/agent-kv/5b6e9b0a-...",
+  "status_url": "/api/v1/agentic-extract/5b6e9b0a-...",
   "created_at": "2026-08-28T10:15:00.123456+00:00"
 }
 ```
 
 `200` (when `timeout` was set and the job finished before the deadline): the full
-[result payload](#5-result--get-agent-kvjob_idresult), same shape as the result
+[result payload](#5-result--get-apiv1agentic-extractjob_idresult), same shape as the result
 endpoint.
 
 `501`: [engine unavailable](#10-when-the-engine-is-unavailable-501-behavior).
@@ -385,10 +611,10 @@ that middleware to resolve an organization from. Cloud-only: an OSS-only
 deployment returns `501` before ever reaching it.
 `400`: serializer/schema validation failure — nothing billed.
 
-### Example — `table` (the only extractor this deployment accepts)
+### Example — `table` (agentic table extraction)
 
 ```bash
-curl -X POST https://api.unstract.example/api/v1/agent-kv/ \
+curl -X POST https://api.unstract.example/api/v1/agentic-extract/ \
   -H "Authorization: Bearer 5c9e2c9e-1234-4a5b-9c6d-abcdef012345" \
   -F "file=@invoice.pdf" \
   -F 'extractors=[{
@@ -411,14 +637,17 @@ curl -X POST https://api.unstract.example/api/v1/agent-kv/ \
 The three adapter ids are yours, from your own organization — see §3a. Omit any of
 them and the submit is a 400.
 
-### Example — `kv`
+### Example — `kv` (agentic key-value extraction)
 
-Shown for the wire format only; **`kv` returns 400 on this deployment** (see the
-note above). Note it takes no `adapters` block: the `kv` extractor is
-env-configured on the operator side.
+The same endpoint and the same request as the `table` example above. Three
+things differ and nothing else: `name`, the `keys` grammar (§4's schema rather
+than `{"target_table": ...}`), and the options. `adapters` is required here
+exactly as it is there — an earlier version of this example omitted it and said
+the `kv` extractor was env-configured on the operator side, which was true
+before the adapter migration and is not now.
 
 ```bash
-curl -X POST https://api.unstract.example/api/v1/agent-kv/ \
+curl -X POST https://api.unstract.example/api/v1/agentic-extract/ \
   -H "Authorization: Bearer 5c9e2c9e-1234-4a5b-9c6d-abcdef012345" \
   -F "file=@invoice.pdf" \
   -F 'extractors=[{
@@ -436,12 +665,80 @@ curl -X POST https://api.unstract.example/api/v1/agent-kv/ \
           },
           "_constraints": ["count(\"line_items\") >= 1"]
         },
-        "options": {"challenge": false}
+        "options": {"challenge": false},
+        "adapters": {
+          "llm":      "7f3c1a90-0000-4000-8000-000000000001",
+          "lite_llm": "7f3c1a90-0000-4000-8000-000000000002",
+          "x2text":   "7f3c1a90-0000-4000-8000-000000000003"
+        }
       }]' \
   -F "webhook_url=https://example.com/hooks/agent-kv"
 ```
 
-## 4. Status — `GET /api/v1/agent-kv/{job_id}`
+To run the same document through the other engine, change `name` to `table` and
+replace `keys` with `{"target_table": "<name>"}`. Everything else — the file
+part, `adapters`, `page_start`/`page_end`, `webhook_url` — is unchanged.
+
+
+### 3e. Standing review configuration
+
+`hitl_queue_name` and `hitl_rules` on the request are the narrowest of three
+sources. Behind them stand the submitting key's own configuration and the
+organisation's default, and **the narrowest source that says anything wins,
+per field** — so a key that configures only a queue still inherits the
+organisation's rules, which is the arrangement most organisations want: one
+rule set, several queues.
+
+| Endpoint | What it is |
+|---|---|
+| `GET`/`PUT`/`DELETE {PATH_PREFIX}/unstract/{org}/agent-kv/hitl-config/` | The organisation default — every key with no row of its own inherits it |
+| `GET`/`PUT`/`DELETE {PATH_PREFIX}/unstract/{org}/agent-kv/keys/{id}/hitl-config/` | One key's own configuration |
+| `GET {PATH_PREFIX}/unstract/{org}/agent-kv/keys/{id}/hitl-fields/` | Key names a rule can address, from that key's most recent readable extraction — a suggestion for the screen, not a constraint |
+
+Organisation-admin only, and session-authenticated: these are not Agent-KV
+key endpoints, because a key must not be able to rewrite the policy that
+governs it.
+
+Fields are `hitl_queue_name`, `hitl_rules`, `sync_with` (`Queue` only — this
+API has no destination connector for the review app's `DB` option) and
+`ttl_hours` (1–8640, or unset to take the review app's own default).
+
+**The rules document is never merged across sources.** Half of one rule set
+and half of another is a configuration nobody wrote and nobody can debug, so
+a narrower rule set replaces a wider one whole.
+
+**Rules need a queue to reach, from somewhere.** The configuration endpoints
+refuse a row carrying rules when neither it nor the organisation default
+names one. A row written before that check existed is ignored rather than
+applied: it is logged, and the submit still succeeds, because an
+administrator's misconfiguration must not make the API look broken to a
+caller who cannot see it.
+
+**Rules are refused where the deployment cannot evaluate them.** A deployment
+can have human review without the rules evaluator, and the push then ignores
+the rules and sends every completed job. Both these endpoints and the submit
+request refuse `hitl_rules` there, rather than accept rules that will not
+apply.
+A queue name alone is still accepted: it predates the rules and means "push
+every completed job" by design.
+
+**Resolved at submit and stamped on the job**, so the decision is
+reproducible from the row days later and an administrator changing
+configuration tomorrow has not retroactively changed a job running today.
+
+**What this means for response stability.** Once a configuration row exists,
+a caller who sends neither field can start seeing **`hitl_queue_name`,
+`hitl_queue_class`, `hitl_push_decision` and `hitl_pushed`** on the status document and the
+terminal result. Nothing that was present disappears.
+
+Two things do change meaning, and both are about absence rather than presence:
+`hitl_queue_name` is now the queue that **governed** the job rather than the
+one the request named, and an absent `hitl_push_decision` means "nothing
+governed this job" rather than "you sent no rules". "I sent nothing, so I get
+nothing" is no longer true.
+
+
+## 4. Status — `GET /api/v1/agentic-extract/{job_id}`
 
 Verbose, agent-centric, stage-level (`backend/agent_kv/execution_views.py::_status_document`).
 **Stage names are per-extractor.** They are wire format, and `qa`/`challenge`/`codegen`
@@ -495,8 +792,24 @@ internal stage-report endpoint rather than persisted (`backend/agent_kv/internal
 the caller chose them and is paying for them: naming the wrong `llm` id yields a
 correct-looking result at a different price, and the only other record of what
 was spent is in `usage_v2`, which the caller cannot read. **Ids only, never
-adapter metadata** — that is where provider credentials live. `{}` for an
-env-configured extractor (`kv`) and for any job predating the field.
+adapter metadata** — that is where provider credentials live. `{}` for any
+job predating the field. (It was also `{}` for `kv` while that extractor
+was env-credentialed; it no longer is -- all three roles are required for both
+extractors, so a new job of either kind always carries them.)
+
+`custom_data` is echoed on every status and every terminal result for a job
+that sent it, and **omitted entirely for one that did not** — so a caller who
+does not use the field sees exactly the document they saw before it existed.
+It lives on the job row rather than in the stored result blob, so it survives a
+`DELETE` or a TTL purge.
+
+`hitl_queue_name` appears **only** when a queue was named -- its absence is the
+statement that this job has nothing to do with review, and when present it is
+what the approved-results endpoint is keyed on. It lives on the job row too, so
+it survives the same purge.
+
+`hitl_push_decision` appears **only** for a job that carried `hitl_rules`, and
+its text says which way the decision went — see the table in §3d.
 
 `status` is lowercased (`pending`, `dispatched`, `running`, `completed`, `failed`,
 `cancelled`); `error` is included (only) when `status == "failed"`. `adapters`,
@@ -505,11 +818,54 @@ spec's illustrative example, not a drift, since spec §7.2 was explicitly a part
 sample ("Verbose, agent-centric, stage-level").
 
 ```bash
-curl https://api.unstract.example/api/v1/agent-kv/5b6e9b0a-... \
+curl https://api.unstract.example/api/v1/agentic-extract/5b6e9b0a-... \
   -H "Authorization: Bearer 5c9e2c9e-1234-4a5b-9c6d-abcdef012345"
 ```
 
-## 5. Result — `GET /api/v1/agent-kv/{job_id}/result`
+### 4a. Execution log — `GET /api/v1/agentic-extract/{job_id}/logs`
+
+The status document names the stage a job is in. The log says what happened
+inside it: each engine step starting and finishing, each LLM call that is
+retried and why, each key QA re-extracted and whether it then passed
+(`QA re-extracted headerInfo.batchId 3 time(s): failed`), work the engine had to
+drop, and how the job ended. The QA lines are written when the job ends. Poll it
+while a job runs, passing the last `seq` you saw as `after` to get only the new
+lines.
+
+| Query parameter | Default | Meaning |
+|---|---|---|
+| `after` | `0` | Return lines with `seq` above this. |
+| `level` | all | Minimum level: `INFO`, `WARN` or `ERROR`. |
+| `limit` | `200` | At most this many lines, 1–1000. |
+
+```json
+{
+  "job_id": "5b6e9b0a-...",
+  "status": "running",
+  "logs": [
+    {"seq": 41, "time": "2026-12-04T05:12:03.481Z", "level": "INFO", "stage": "extraction", "message": "key_extractor started"},
+    {"seq": 42, "time": "2026-12-04T05:12:31.020Z", "level": "WARN", "stage": "extraction", "message": "LLM call on the advanced adapter failed (status 429); retrying in 2s (attempt 2 of 8)"}
+  ],
+  "next_after": 42
+}
+```
+
+- A line carries step names, reason codes, counts and timings, **never document
+  content**.
+- Only the `kv` extractor writes a log today; a `table` job's log is empty.
+- A job keeps at most 5,000 lines; past that, later lines are dropped.
+- The log lives as long as the result: past `expires_at`, or after a `DELETE`, it is
+  deleted with the job's files and this endpoint returns 404. An unknown job id, or
+  another organization's, is also a 404.
+- `400` for an `after` or `limit` that is not a whole number in range, or an
+  unknown `level`.
+
+```bash
+curl "https://api.unstract.example/api/v1/agentic-extract/5b6e9b0a-.../logs?after=40&level=WARN" \
+  -H "Authorization: Bearer 5c9e2c9e-1234-4a5b-9c6d-abcdef012345"
+```
+
+## 5. Result — `GET /api/v1/agentic-extract/{job_id}/result`
 
 Re-readable until `expires_at` (D11), plus explicit `DELETE`.
 
@@ -519,14 +875,47 @@ Re-readable until `expires_at` (D11), plus explicit `DELETE`.
   `DELETE`/TTL cleanup**: `404`. The purge case is keyed off the job's
   `files_purged` marker, not off a blank ref — `DELETE` deliberately keeps a ref
   whose object delete failed so TTL cleanup can retry it, so a surviving ref is
-  not evidence that the data is still yours to read ([§7](#7-delete--delete-agent-kvjob_id)).
+  not evidence that the data is still yours to read ([§7](#7-delete--delete-apiv1agentic-extractjob_id)).
 - **`COMPLETED`**: `200` with the engine's full result object, unchanged (record,
   normalized_record, per-field audit trail, `qa_passed`, `challenge_passed`,
-  `consistency_violations`, `cost_summary`, `timing` — spec §4; this repo does not
-  shape or re-validate that payload, it stores and replays exactly what the executor's
-  finalize call sent).
+  `consistency_violations`, `cost_summary`, `timing`, plus the advisory markers that
+  qualify `qa_passed`/`challenge_passed` — spec §4; this repo does not shape or
+  re-validate that payload, it stores and replays exactly what the executor's finalize
+  call sent, so **this document is the only deprecation path for a change to it**).
 - **`FAILED`**: `200` with
-  `{"success": false, "status": "failed", "error": "<user-safe message>"}`.
+  `{"success": false, "status": "failed", "error": "<user-safe message>"}` —
+  **plus `extraction_salvaged: true` and an `extractors` block when the run
+  failed only after its extraction had finished.** Today that is two cases: a
+  `calculations` run that failed, and an LLM response cut off at `max_tokens`
+  after the retry at the model's output ceiling. In both the extraction
+  succeeded and its OCR and LLM spend was already flushed, so destroying it
+  billed the customer for an answer and then threw it away; the executor hands
+  the record over on those paths and the backend stores it
+  (`FinalizeView._fail`).
+
+  `success` stays `false`, deliberately, and this is where the two salvage
+  paths differ. The job *did* fail — the caller asked for calculations and did
+  not get them — and a client branching on `success` to decide whether to run
+  its error path must keep running it. So the extraction is **additive**:
+  `extraction_salvaged` is the discriminator, present only when it applies, and
+  an ordinary failure's body is byte-identical to what it has always been. The
+  raced cancel below reports `success: true` for the opposite reason: nothing
+  the caller asked for failed there.
+
+  **No `usage_summary` rides with it.** Neither salvaging executor branch has
+  computed one by the time it gives up, so the key is absent rather than zeroed
+  — absent so it cannot read as "this cost nothing". The work *was* billed; the
+  figures are in `usage_v2`, which the caller cannot read.
+
+  The salvaged file is ordinary customer data: the row becomes a TTL candidate
+  like any other, and `GET result` still 404s once `files_purged` is set or
+  `expires_at` has passed.
+
+  One residual, recorded in `_fail`: if a cancel wins the terminal guard
+  against a salvaging failure, the extraction is discarded, because `_salvage`
+  stays success-only and will not graft a partial record onto a cancelled row
+  through the attach path ([§6](#6-cancel--post-apiv1agentic-extractjob_idcancel) records
+  why that path is not widened lightly).
 - **`CANCELLED`**: `200` with `{"success": false, "status": "cancelled"}` — unless
   the cancel lost a race to an extraction that had already finished, in which case
   the result is served: `200` with `{"success": true, "status": "cancelled",
@@ -534,26 +923,124 @@ Re-readable until `expires_at` (D11), plus explicit `DELETE`.
   because the cancel *was* honoured; `success` is `true` because there is a real
   result and it was already billed. Branch on `success` for "is there data",
   on `status` for "was this cancelled" — see
-  [§6](#6-cancel--post-agent-kvjob_idcancel).
+  [§6](#6-cancel--post-apiv1agentic-extractjob_idcancel).
 
 **Calculation result shape** (when `calculations` is supplied and
 `AGENT_KV_CALCULATIONS_ENABLED=true`): a `COMPLETED` result adds these fields to the
 engine's standard result object:
 
-- `calculations_applied: true` — indicates calculation codegen ran.
+- `calculations_applied: bool` — **branch on this first.** `true` means codegen ran and
+  the fields below are present; `false` means the per-job token ceiling skipped the
+  `code_generator` stage, and then `execution` and `codegen_validation_passed` are
+  **absent entirely** (see "Budget-skipped calculations" below). The key itself is
+  absent on a job that requested no `calculations` at all, so read it with
+  `result.get("calculations_applied")` rather than treating a missing key as `false`.
 - `execution: {success: bool, rows_written: int, error: string|null}` — sandbox worker
   execution status. `success` is `true` if the generated code ran without error;
   `rows_written` is the count of rows the code emitted; `error` is `null` on success, or
   a user-safe message (e.g., `"Runtime error: division by zero"`) on failure.
-- `codegen_validation_passed: bool` — whether the AST gate (layer 1 of a 5-layer
-  defense-in-depth model) accepted the generated code syntax.
-- `calculation_rows: [...]` — an array of computed JSONL rows (size-capped). If the code
-  produced more rows than the cap allows, this array is empty and `calculation_rows_truncated: true`
-  is present instead.
+  **Present only when `calculations_applied` is `true`.**
+- `codegen_validation_passed: bool` — whether the generated code passed a **flake8
+  lint** (`flake8 --ignore=E501,W503 --max-line-length=120`). **It is not the AST safety
+  gate**, despite the name. This field is a code-*quality* signal with no security
+  meaning. The AST gate is a separate, fail-closed, server-side control re-run inside
+  the sandbox worker (the engine's client-side copy is never trusted), and a gate
+  rejection is **never** visible here: it makes the whole job **fail**, so the result is
+  the `FAILED` body above, which never carries `codegen_validation_passed`. It may
+  carry a salvaged `execution` block, since the extraction itself succeeded; that is
+  the retained record described under the failure body, not a codegen signal.
+
+  **In the shipped worker image this field is `false` on every calculations job that
+  ran codegen** (i.e. wherever `calculations_applied` is `true`; on a budget-skipped job
+  the key is absent instead). flake8 is not reachable there — it is not a declared
+  dependency of the plugin, and the worker's virtualenv `bin` directory is not on the
+  process `PATH` — so the lint subprocess raises `FileNotFoundError`, the lint never
+  runs, and a lint that did not run is reported as not passed.
+  `codegen_validation_skipped: true` is emitted alongside it, and that marker is how you
+  tell "did not run" from "ran and found problems". Do **not** read `false` here as "the
+  code-safety gate rejected the generated code" — today it means nothing more than
+  "not linted".
+
+  So `true` means, and only means, "the lint ran and found nothing". The field is
+  strictly a boolean — it was briefly the string `"skipped"`, which is truthy and so
+  still read as "lint clean" to every `if passed:` consumer; that value is gone and will
+  not come back. Present only when `calculations_applied` is `true`.
+- `calculation_rows: [...]` — an array of computed JSONL rows. Present on any
+  `COMPLETED` result for a job that supplied `calculations`, including a budget-skipped
+  one, where it is `[]`. The key is absent from a `FAILED` body: the rows are not
+  part of the salvage a failure retains, so even a failed job that carries a partial
+  record carries no `calculation_rows`. A `CANCELLED` body carries it **whenever it carries an `extractors`
+  block** — the raced-cancel case in the status bullets above, where the extraction
+  finished before the cancel landed and the stored result is served. Those are exactly
+  the cancelled jobs that were billed for the work, so a consumer that skips
+  `calculation_rows` on `CANCELLED` drops output it paid for.
 
 If the sandbox worker fails to execute, the job completes with `success: false` and a
 user-safe `error` (e.g., `"Calculation execution timed out"`); the `execution` field
 carries the inner error details.
+
+**Budget-skipped calculations — a `success: true` shape with fields missing.** When the
+per-job token ceiling is reached before the `code_generator` stage, the job still
+completes successfully (the extraction was already paid for and is returned), but:
+
+- `calculations_applied: false`
+- `calculation_rows: []`
+- **no `execution` key and no `codegen_validation_passed` key** — omitted rather than
+  zeroed, because a `{"success": false, "rows_written": 0}` block would read as "ran and
+  produced nothing"
+- `budget_exhausted: true`, and `budget_skipped_stages` naming `code_generator`
+
+A consumer that reads `result["execution"]["error"]` to find out why calculations are
+missing raises `KeyError` on this shape. **Branch on `calculations_applied`**, then read
+`budget_skipped_stages` when it is `false`.
+
+**Removed: `calculation_rows_truncated`.** Earlier revisions of this document described
+over-cap calculation output as returning `calculation_rows: []` plus
+`calculation_rows_truncated: true` on an otherwise successful, fully billed job. **No
+code path emits that flag** (grepped across both repos 2026-10-23: the only occurrences
+are explanatory comments, one test asserting its absence, and this document). Returning
+success with the computed rows silently discarded was the defect, not the contract, so
+over-cap output now **fails the job** — in both places it can be detected:
+
+- the sandbox worker fails closed on its own output cap
+  (`"execution failed: output exceeds size cap"`, and a sibling row cap), so a
+  successful sandbox reply's rows are always inside that cap; and
+- the executor's own read guard fails the job with `"extraction failed: calculation
+  output exceeded the executor's read cap; raise SANDBOX_MAX_OUTPUT_BYTES on the
+  executor to match the sandbox"` — reachable only when the two pods' cap settings
+  disagree.
+
+A malformed JSONL row likewise fails the job (`"calculations produced invalid output"`)
+rather than being dropped, and so does an output file that cannot be READ at all
+(`"calculations produced no readable output; the extraction could not be returned"`) — the engine
+reported that codegen ran, so an unreadable file is a real I/O fault rather than an
+empty result, and the previous behaviour reported `calculation_rows: []` for it on a
+fully billed job with no log at any level.
+
+So `calculation_rows` on a `success: true` job is complete: there is no truncation flag
+to check, because there is no truncated success.
+
+**On a failed calculation the extraction is retained and reaches you**, in the
+`FAILED` body described above, under `extraction_salvaged: true`. The error strings
+still read `"the extraction could not be returned"`, which now understates what
+happens; they are a user-safe summary of why the job failed, not a statement about
+the body, and a consumer should read `extraction_salvaged` rather than parse them.
+
+What is retained, and where: the document's `record`, `normalized_record` and `keys`
+survive the failure rather than being discarded, because the job was billed for them —
+and the markers that qualify them (`extraction_degraded`, `extraction_dropped`,
+`qa_passed`, `qa_unchecked`, `qa_partial`, `challenge_passed`, `challenge_unchecked`,
+`budget_exhausted`, `budget_skipped_stages`, `document_class`) travel with them, so a
+salvaged record can never read as fully validated.
+
+They reach you through two hops this paragraph once described as dropping them: the
+callback forwards the salvage as `result` on the failure arm, and the finalize view
+writes it alongside the error. **A consumer must therefore read `success`/`status`,
+and never infer from the presence of a result that the extraction completed.**
+
+An ordinary failure still carries nothing: the salvage is populated only when the
+engine actually produced a record, so an early failure returns an empty payload
+rather than a misleading partial one.
 
 **Drift from the spec:** §7.3 sketches the failed-job body as
 `{success: false, error, timing}`. The shipped body
@@ -563,7 +1050,7 @@ carries the inner error details.
 an engine result). Document the code: no `timing` on failure/cancellation bodies.
 
 ```bash
-curl https://api.unstract.example/api/v1/agent-kv/5b6e9b0a-.../result \
+curl https://api.unstract.example/api/v1/agentic-extract/5b6e9b0a-.../result \
   -H "Authorization: Bearer 5c9e2c9e-1234-4a5b-9c6d-abcdef012345"
 ```
 
@@ -580,7 +1067,7 @@ alongside the authoritative total:
       "record": {"quotation_number": "Q-10234", "customer": {"name": "Acme Corp"}},
       "normalized_record": {"quotation_number": "Q-10234", "customer": {"name": "Acme Corp"}},
       "keys": [
-        {"key_path": "quotation_number", "qa_status": "pass", "challenge_status": "pass"}
+        {"key_path": "quotation_number", "qa_status": "passed", "challenge_status": "passed"}
       ],
       "qa_passed": true,
       "challenge_passed": true,
@@ -611,8 +1098,178 @@ completed, failed and cancelled — so a client branches on one key. They descri
 the job; each extractor keeps its own `success` inside its own block.
 `usage_summary.total` is the billing figure; `by_extractor` exists so a
 multi-extractor job can be attributed. With one extractor they are the same numbers.
+In `cost_summary.agents`, keys that QA or the challenger re-extract are counted
+under `kv_qa_reextract`, `kv_challenger_reextract` and
+`kv_array_challenger_reextract`, not under `kv_extractor`.
 Note the **failed** and **cancelled** payloads above are NOT extractor-keyed: a
 failure belongs to the job, not to one extractor.
+
+### 5a. Highlight and confidence data
+
+Present only when you asked for it. With `enable_highlight` off, every shape
+below is **absent** — not empty, not null — so a client written before these
+options existed reads an unchanged result.
+
+**Neither option costs an OCR call or an LLM call, on either extractor.** On
+the PDF and image path both engines already request LLMWhisperer's line
+metadata — `kv` needs the line numbers for grounding, and the table engine's
+OCR call passes the flag with no reference to your option — so the fetch is
+metered either way and these options only stop that data being discarded. The
+table engine *does* have an LLM-based row-to-line validator, but it runs only
+on the Prompt Studio path, which constructs it; this API never does.
+
+Spreadsheets return nothing for either option, and still cost nothing. The
+table engine requests no highlights at all on its workbook path; `kv` shares
+one OCR call across both paths, so it requests the line metadata on every
+workbook job exactly as it already did and discards it — the data is fetched
+and metered either way, so neither option changes what a workbook is billed.
+
+#### `kv` — per key
+
+Each `keys[]` entry of `kind: "scalar"` — which includes the cells inside an
+array entry's `rows` — gains up to four fields:
+
+```json
+{
+  "key_path": "invoice_total",
+  "value": "1,240.00",
+  "found": true,
+  "line_start": 12,
+  "line_end": 12,
+  "source_page": 1,
+  "highlight": [[0, 38, 12, 792, {"offset": 0, "width": 612, "page_width": 612}]],
+  "confidence": 0.93,
+  "confidence_lines": 1,
+  "word_confidence": [{"text": "1,240.00", "confidence": 0.74}],
+  "word_confidence_by_line": {"12": 0.74}
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `highlight` | One entry per line the value spans, each `[page, y, height, 792, {offset, width, page_width}]`. Page is **0-indexed**. Coordinates are scaled into a 792x612 box: a viewer places the overlay with `top = (y - height) / 792 * 100`. This is the same convention the Prompt Studio document viewer and the `table` extractor use. |
+| `confidence` | Mean OCR line confidence across the value's lines, rounded to 4 places. Lines the OCR reported no confidence for are excluded from the mean rather than counted as zero. **Read it with `confidence_lines`, not alone.** The scale is whatever your OCR reports and is not normalised — do not assume 0–1 without checking your adapter. |
+| `confidence_lines` | How many lines of `line_start`..`line_end` actually carried a confidence and so contributed to `confidence`. Present whenever `confidence` is. It is the denominator that makes `confidence` safe to read: because unmeasured lines are excluded rather than averaged in as zero, a value spanning twenty lines of which one scored 0.99 reports `confidence: 0.99` with `confidence_lines: 1`. A caller gating auto-acceptance on `confidence >= 0.95` without this will accept values that were barely measured. |
+| `word_confidence` | Only with `enable_word_confidence`. The OCR's entries for the value's own words that it scored low, on those lines, with `confidence` as a number. Other words the OCR flagged on the same lines are left out. A word counts as the value's when it equals one of the value's words or, past two characters, shares most of its characters with the value, so an OCR misread such as `114/251` for `114/25I` still counts. |
+| `word_confidence_by_line` | Only with `enable_word_confidence`. The lowest score among those words, per line: `{"<line>": score}`. A line where none of the value's words was flagged scores 1.0. The review screen shows the lower of this and `confidence`, so word confidence never makes a value look more certain than its line. |
+
+Each is omitted individually. A key that was not found has no line citation, so
+it gets none of them; a found key always gets `line_start`/`line_end` as before.
+
+**Spreadsheet inputs get none of the four.** The engine retains no OCR
+metadata for a workbook, so `highlight`, `confidence`, `confidence_lines` and
+`word_confidence` are all absent. The reason is the page index: a retained
+entry's page is the OCR's own, while the "pages" the engine reports for a
+workbook are fixed line-count chunks it invented by splitting the text — so a
+coordinate would name a page you never see. `line_start`, `line_end` and
+`source_page` are unaffected, so a spreadsheet value still tells you where it
+was read from.
+
+#### `table` — one structure for the table
+
+`output.highlight_data` mirrors the structure of `output.tables`, so a client
+can walk both in step: a list with one element per row, each a dict of the same
+column keys, whose leaf value is the coordinate list described above (the rows
+of a span share one coordinate list). A row the engine could not place is
+`null`.
+
+```json
+{
+  "tables": [{"Name": "Acme Corp", "Rent": "1000"}],
+  "highlight_data": [
+    {
+      "Name": [[0, 38, 12, 792, {"offset": 0, "width": 612, "page_width": 612}]],
+      "Rent": [[0, 38, 12, 792, {"offset": 0, "width": 612, "page_width": 612}]]
+    }
+  ]
+}
+```
+
+With `enable_header_mapping` on, `output.tables` is `{"header_mapping": …,
+"rows": [...]}`; `highlight_data` still mirrors the **rows**, so index it
+against `tables.rows`.
+
+The whole key is absent when the engine built nothing — an empty table, or
+no usable line metadata — rather than present and empty.
+
+### `qa_passed` / `challenge_passed`, and the advisory markers that qualify them
+
+`qa_passed` and `challenge_passed` are positive assertions, and **a positive
+assertion is emitted only by the stage that computed it**. When the stage did not
+run — it was never in the graph (`qa: false` / `challenge: false` on the job), the
+token ceiling skipped it, or it raised — the field is **absent entirely**, and the
+matching `*_unchecked` marker is present. Read a missing `qa_passed` as "not
+checked", never as either verdict.
+
+They used to be emitted unconditionally, carrying a default: `qa_passed` fell back
+to reconciliation's much weaker "every required key was found", and
+`challenge_passed` to its dataclass default `true`. A job with both stages off
+therefore published `qa_passed: true, challenge_passed: true` with neither marker
+set. Advisory markers carry the distinction — the table below is the list; do not
+count them from this sentence. They are the whole mitigation, so a consumer that acts on either flag must
+read them. They sit in the **same per-extractor block** as `qa_passed` itself
+(`extractors.<name>.*`), not at the top level.
+
+**Convention: each marker is present only when it applies, and its absence means the
+benign state.** The boolean markers are never emitted as `false` — read a missing key as
+`false` (`result.get("qa_unchecked", False)`), not as missing data; for the **two**
+list markers — `budget_skipped_stages` and `extraction_dropped` — read a missing key
+as `[]` (`result.get("budget_skipped_stages", [])`). An
+ordinary clean job's shape is unchanged by any of this, which is why they are omitted
+rather than always present.
+
+| Marker | Type | Present when | What it means for the field it qualifies |
+| --- | --- | --- | --- |
+| `extraction_dropped_detail` | `object[]` | alongside `extraction_dropped` | One entry per drop: `code` (an `extraction_dropped` value), `stage` (which call lost it), and `page` or `array_path` when known. An array whose response could not be read even after one retry comes back with zero rows and `qa_status: failed`, `challenge_status: failed`, so a `qa_status` rule on it routes the job to review. |
+| `qa_unchecked` | `true` | the `kv_qa` stage did not run — absent from the graph, skipped by the ceiling, or it raised | `qa_passed` is **absent** — read its absence as "not checked", per the rule stated above this table. No format check, no grounding check and no re-extraction ran. |
+| `challenge_unchecked` | `true` | at least one key's **final** value was never challenged | `challenge_passed: true` means "nothing was found wrong about the values that WERE judged", which is not the same as a clean challenge of the record you are reading. |
+| `budget_exhausted` | `true` | the per-job token ceiling bit anywhere | Some work the job was asked to do did not happen. |
+| `budget_skipped_stages` | `string[]` | the ceiling skipped at least one whole stage | Names the stages that never started, e.g. `["kv_qa", "code_generator"]`. **Never present as `[]`** — see the first edge case below. |
+| `qa_partial` | `true` | QA ran and the ceiling bit mid-loop | QA started but abandoned part of its work, so `qa_passed` reflects an incomplete pass. Distinct from `qa_unchecked`, which means the stage never started; the two are mutually exclusive. |
+| `extraction_degraded` | `true` | the engine isolated at least one failure | The record may be short through no fault of the document. Paired with `extraction_dropped`; `success: true` with missing keys is otherwise indistinguishable from "the document does not contain them". |
+| `extraction_dropped` | `string[]` | alongside `extraction_degraded` | Sorted reason codes for what was isolated. **Closed vocabulary of exactly seventeen values.** Key extraction: `empty_response`, `unparseable_response`, `results_not_a_list`, `results_wrong_shape`, `key_path_unmatched`, `key_value_without_found`, `key_tool_args_not_a_dict`, `whole_doc:error`, `page:error`. Array extraction: `array:error` (the fan-out isolated a whole array), plus `array_empty_response`, `array_unparseable_response`, `array_rows_not_a_list`, `array_rows_wrong_shape`, `array_rows_no_declared_column`, `array_columns_unmatched`, `array_tool_args_not_a_dict`. The two `*_wrong_shape` codes mean the response's top-level shape was right and its per-row shape was not — a positional table instead of an array of objects, or a row missing its `key` field — so **some or all** rows were discarded; `array_rows_no_declared_column` means a row matched none of the declared columns, and `array_columns_unmatched` means a declared column appears as a key in **no** row while the model supplied keys nobody asked for — the per-column signal for a renamed or re-cased column, which the row-level one cannot see when only some columns were renamed. Both are judged on key PRESENCE in the model's raw row, never on whether a cell had a value: a declared column that is correctly named and simply empty is a legitimately blank cell and is reported as nothing at all. `key_path_unmatched` is the key-path twin of `array_columns_unmatched`: a result named a path outside the spec, which a model produces by re-casing, prefixing or abbreviating a key name, and which was previously discarded silently by reconciliation. `key_value_without_found` means a result carried a value while `found` was false or absent; the value is replaced with the empty string at the point of coercion, because leaving it let the value skip format validation and grounding and still finalize as `passed`. Classes only, never document content, and counts go to the log rather than onto the wire. An earlier revision suffixed the exception class name (`page:OSError`), which exported a third-party implementation detail as contract; a guard test asserts EQUALITY between this set and what the code emits, across every emitting module, so a new code arrives as a deliberate change to this table. |
+| `codegen_validation_skipped` | `true` | the flake8 lint could not run | `codegen_validation_passed: false` means "not linted", not "lint failed". See the calculation result shape above. |
+
+Edge cases that a reader checking only the happy path gets wrong (count them from
+the bullets, not from this sentence — the same rule this section states for the
+reason-code table):
+
+- **`budget_exhausted: true` can arrive with NO `budget_skipped_stages` at all.** The
+  ceiling is also checked *inside* the QA retry loop, so a job whose QA loop stopped
+  early mid-round has exhausted its budget without any whole stage having been skipped.
+  That case now carries **`qa_partial: true`** and omits `budget_skipped_stages`
+  entirely; there is no `qa_unchecked` either, because QA did run, just not to
+  completion. Read `budget_exhausted` as "something was cut short" and
+  `budget_skipped_stages` as "these stages never started" — they are not the same claim.
+
+  **This changed.** An earlier revision emitted `budget_skipped_stages: []` in this
+  case — "something is missing, and here is the empty list of what" — and a revision
+  before that put the synthetic string `"kv_qa (partial)"` in the list, which no
+  consumer testing `"kv_qa" in skipped` matched and which contradicted what the list
+  asserts about every other member. A consumer reading the field with the documented
+  `result.get("budget_skipped_stages", [])` default is unaffected by the change; one
+  that branched on the key being present with an empty value must now read
+  `qa_partial`.
+- **`qa_unchecked` is not implied by `budget_exhausted`,** and vice versa. Check both.
+- **`extraction_degraded` has nothing to do with the budget either.** It means a
+  per-page, whole-document or array call failed and was isolated so the rest of the run
+  could continue. The job is still `success: true` and still billed, so a consumer that
+  treats a short record as "this document has few keys" will be wrong on exactly these
+  jobs. Check it before drawing conclusions from absent keys.
+- **`challenge_unchecked` has nothing to do with the budget**, and its meaning is
+  narrower than it looks. It is set whenever **at least one key's final value was never
+  challenged**, which happens on a job with budget left and therefore **no
+  `budget_exhausted` marker at all**. A consumer that treats `budget_exhausted` as the
+  one "something was skipped" flag will read `challenge_passed: true` on that job as a
+  clean challenge. These markers are independent signals; none subsumes another.
+
+  **This is a change in meaning.** An earlier revision described it as "the challenger
+  came back with no usable verdict at all" — i.e. no round was ever readable. That left
+  two paths unmarked, both of which publish a verdict about a value the record no longer
+  holds: a key the challenger REPLACED after judging it, and a key whose later round was
+  unreadable so the earlier round's verdict stood. Each key is now decided by the last
+  readable verdict that judged **the value it still holds**, and the marker answers the
+  question a consumer of `challenge_passed` actually has.
 
 **`cost_summary` dollars are always `0.0` and are not a billing figure**: the executor
 zeroes the engine's per-token price fields (they were stale hardcoded list prices), so
@@ -627,6 +1284,19 @@ entry carries more than the example above shows — this one is verbatim from a 
 "unchecked", "qa_attempts": 0, "line_start": 5, "line_end": 5, "normalized_value":
 "INV-…"}` (`qa_status` is `"unchecked"` with `qa_attempts: 0` when the job ran with
 `qa=false`).
+
+Both statuses take the values `"unchecked"`, `"passed"` or `"failed"` — not
+`"pass"`/`"fail"`, which earlier revisions of the example above showed. Presence depends
+on the entry's `kind`:
+
+- **`kind: "scalar"`** (a `key_path` entry, as above) — `qa_status` is always present;
+  `challenge_status` is **omitted when it would be `"unchecked"`**.
+- **array entries** (the other shape concatenated into `keys[]`) — **both** are omitted
+  when they would be `"unchecked"`.
+
+So read either with a default (`entry.get("challenge_status", "unchecked")`) rather than
+by subscript; a missing status means that check never produced a verdict for that entry,
+not that the data is absent.
 
 (The exact result shape beyond `success` is the cloud engine's contract — spec §4 — not
 re-specified or validated by this repo.)
@@ -698,7 +1368,7 @@ from `timing`, which is an internal structure rather than a contract. There is *
 > two settings of one option: a client that sets the flag must read `tables.rows`
 > instead of iterating `tables`.
 
-## 6. Cancel — `POST /api/v1/agent-kv/{job_id}/cancel`
+## 6. Cancel — `POST /api/v1/agentic-extract/{job_id}/cancel`
 
 Defined precisely per spec §7.4: no task-revocation machinery exists anywhere in the
 platform, so cancel flips the job row to `CANCELLED` via the same guarded
@@ -734,7 +1404,7 @@ Either way `GET result` reported `{"success": false, "status": "cancelled"}` and
 the customer had paid for an answer that no longer existed. Both paths now
 attach it to the cancelled row instead
 (`FinalizeView._salvage` / `AgentKVJob.attach_result_to_cancelled`) and it is
-served as described in [§5](#5-result--get-agent-kvjob_idresult).
+served as described in [§5](#5-result--get-apiv1agentic-extractjob_idresult).
 
 A success callback for an already-terminal job is therefore the one case where
 finalize writes a result for a row it read as terminal. It is `CANCELLED`-only,
@@ -775,7 +1445,7 @@ so a **follow-up notification** carrying `result_available: true` is delivered
 when this happens — see [§8](#8-webhook-delivery).
 
 > **This was reverted three times before it shipped, and the reason is worth
-> knowing before you touch it.** `DELETE /api/v1/agent-kv/{job_id}/` guarantees that a
+> knowing before you touch it.** `DELETE /api/v1/agentic-extract/{job_id}` guarantees that a
 > purged job cannot be resurrected, and it used to guarantee that *by relying on*
 > the late finalize deleting its own orphaned write. Keeping the result removes
 > exactly that cleanup, and every attempt to rebuild the guarantee from the job's
@@ -814,16 +1484,16 @@ when this happens — see [§8](#8-webhook-delivery).
   assertion and had never been run.*
 
 ```bash
-curl -X POST https://api.unstract.example/api/v1/agent-kv/5b6e9b0a-.../cancel \
+curl -X POST https://api.unstract.example/api/v1/agentic-extract/5b6e9b0a-.../cancel \
   -H "Authorization: Bearer 5c9e2c9e-1234-4a5b-9c6d-abcdef012345"
 ```
 
-## 7. Delete — `DELETE /api/v1/agent-kv/{job_id}`
+## 7. Delete — `DELETE /api/v1/agentic-extract/{job_id}`
 
 Deletes the result and any residual staged input immediately, blanks the refs whose
-objects are confirmed gone, and marks the job `files_purged` (`204`, no body). The job
-row itself is retained (audit trail); a later `result` fetch 404s, and status still
-works.
+objects are confirmed gone, marks the job `files_purged` and deletes its execution
+log (`204`, no body). The job row itself is retained (audit trail); a later `result`
+or `logs` fetch 404s, and status still works.
 
 A few details that matter if you are changing this endpoint:
 
@@ -837,7 +1507,7 @@ A few details that matter if you are changing this endpoint:
   can equally mean "nothing was ever staged", and a *non*-blank ref can mean
   "purged, but the object delete failed and the ref is kept so TTL cleanup can
   retry" (`storage.delete_job_files`). Nothing downstream may infer purge state
-  from the ref columns — see the note in [§6](#6-cancel--post-agent-kvjob_idcancel).
+  from the ref columns — see the note in [§6](#6-cancel--post-apiv1agentic-extractjob_idcancel).
 - **A ref whose object delete failed is kept**, deliberately, as that retry handle.
   The response is still `204`: the job is terminal, the intent is recorded, and a
   `5xx` here would only invite a retry of a `DELETE` that already did everything it
@@ -848,7 +1518,7 @@ A few details that matter if you are changing this endpoint:
   along with everything else, and one attempted afterwards is refused outright.
 
 ```bash
-curl -X DELETE https://api.unstract.example/api/v1/agent-kv/5b6e9b0a-... \
+curl -X DELETE https://api.unstract.example/api/v1/agentic-extract/5b6e9b0a-... \
   -H "Authorization: Bearer 5c9e2c9e-1234-4a5b-9c6d-abcdef012345"
 ```
 
@@ -888,7 +1558,7 @@ the permanently-undeliverable case belong to the `ide_callback` worker.
 
 It is sent when a cancel that had already been notified turns out to have lost the
 race to a finished extraction, so the result was kept and is now readable
-([§6](#6-cancel--post-agent-kvjob_idcancel)). Without it a webhook-driven caller —
+([§6](#6-cancel--post-apiv1agentic-extractjob_idcancel)). Without it a webhook-driven caller —
 who has no reason to poll a job they were told was cancelled — would never learn the
 answer arrived. `result_available` is the only thing distinguishing it from the
 cancellation POST they already have; a bare duplicate would carry no information at
@@ -980,9 +1650,13 @@ production.
   against an already-`CANCELLED` job does not trigger it either: it never wins the
   terminal guard, and `_drop_staged_input` stays gated on a won guard, so even the
   success callback that *does* store a result there
-  ([§6](#6-cancel--post-agent-kvjob_idcancel)) leaves the input alone. A cancelled
+  ([§6](#6-cancel--post-apiv1agentic-extractjob_idcancel)) leaves the input alone. A cancelled
   job's staged input is therefore cleaned up the ordinary way: by the TTL sweep once
-  `expires_at` passes, or by an explicit `DELETE /api/v1/agent-kv/{job_id}`.
+  `expires_at` passes, or by an explicit `DELETE /api/v1/agentic-extract/{job_id}`.
+- **The execution log goes with the files.** `AgentKVJob.mark_files_purged`, which
+  both TTL cleanup and `DELETE` call, deletes the job's log lines under the same row
+  lock that sets `files_purged`, and the internal log endpoint takes that lock too, so
+  no line can land on a purged job.
 - **Result retention**: `AGENT_KV_RESULT_TTL_DAYS` (default **7** days, D10's
   engineering default) — results are re-readable until then, then swept by the
   internal `ttl-cleanup` endpoint ([§6](#11-deploy-checklist)), which blanks
@@ -991,7 +1665,7 @@ production.
   never deleted (audit trail persists past TTL, only the object-store payloads are
   dropped).
 - **TTL cleanup marks every row it processes `files_purged`**, on the same terms as
-  `DELETE` ([§7](#7-delete--delete-agent-kvjob_id)): before the deletes are
+  `DELETE` ([§7](#7-delete--delete-apiv1agentic-extractjob_id)): before the deletes are
   attempted, and whether or not they succeed. The sweep *is* a purge, so it owes
   that marker — and without it, a result attached to a cancelled row by a late
   finalize could land after the sweep had read the row and before it blanked the
@@ -1027,7 +1701,7 @@ if not get_plugin("agent_kv"):
 `get_plugin(...)` (`backend/plugins/__init__.py`) returns an empty dict — falsy — when
 no `plugins/agent_kv/` package is installed, which is the OSS-only case by design (the
 plugin is a cloud deliverable, spec §5.1/§11: "OSS scaffold merges dark"). Every
-`POST /api/v1/agent-kv/` on an OSS-only deployment therefore returns:
+`POST /api/v1/agentic-extract/` on an OSS-only deployment therefore returns:
 
 ```json
 {"detail": "agent-kv engine not available on this deployment"}
@@ -1063,7 +1737,7 @@ On `noop: true`, the executor **must**:
    *A `noop` on a LATER stage report is a different situation and the executor should
    not conflate them.* By the final report the work is done and paid for, and a
    success body carrying the full output is then stored on the cancelled job rather
-   than discarded ([§6](#6-cancel--post-agent-kvjob_idcancel)). So "report whatever
+   than discarded ([§6](#6-cancel--post-apiv1agentic-extractjob_idcancel)). So "report whatever
    you have" is right at both ends of the run, but for different reasons: at pickup
    because nothing can be lost, and at the end because something can.
 
@@ -1092,23 +1766,29 @@ beyond `docker compose up`:
 2. **Executor worker fleet queue — nothing to add for this release.** The dispatcher
    derives the queue name from the EXECUTOR name as `celery_executor_{executor_name}`
    (`unstract/sdk1/src/unstract/sdk1/execution/dispatcher.py`), and this deployment
-   routes `table` only, to the **`agentic_table`** executor
-   (`EXTRACTOR_ROUTES`, `backend/agent_kv/constants.py`). So the queue this API
-   actually uses is **`celery_executor_agentic_table`**, which every fleet already
-   drains: it is in `workers/run-worker.sh`'s executor default list, and in
+   routes **both** extractors: `table` to **`agentic_table`** and `kv` to
+   **`agentic_kv`** (`EXTRACTOR_ROUTES`, `backend/agent_kv/constants.py`). So this
+   API uses two queues — **`celery_executor_agentic_table`** and
+   **`celery_executor_agentic_kv`** — and every fleet must drain both:
+   `workers/run-worker.sh`'s executor default list, `docker/docker-compose.yaml`,
+   `tests/compose/docker-compose.test.yaml`, and
    `workerPgExecutor.env.WORKER_PG_QUEUE_CONSUMER_QUEUE` in the cloud chart.
 
-   > **Do not add `celery_executor_agentic_kv`.** Earlier revisions of this checklist
-   > told operators to, and it is wrong in this release: `kv` is not routable
-   > (§1), nothing produces to that queue, and nothing consumes it. The chart asserts
-   > its absence deliberately — `AKV-Q5b` in
-   > `charts/unstract-platform/unittests/agent_kv_wiring_test.yaml` fails the build if
-   > the name appears anywhere in the chart, because a queue with a consumer and no
-   > producer wastes a fleet lane, and one with a producer and no consumer accepts
-   > work and drains nothing with no error anywhere. It becomes the right queue only
-   > when `kv` is re-enabled in `EXTRACTOR_ROUTES`, and
+   > **Both queues are required now. Do not remove either.** An earlier revision of
+   > this checklist said the opposite — "do not add `celery_executor_agentic_kv`" —
+   > because `kv` was unroutable, nothing produced to that queue and nothing consumed
+   > it. It also described `AKV-Q5b` as failing the build if the name appeared
+   > anywhere in the chart. Neither is true: that test was inverted when the consumer
+   > shipped and now asserts the executor ConfigMap **does** subscribe to
+   > `celery_executor_agentic_kv`.
+   >
+   > The ordering that made this safe is worth keeping in mind for the next
+   > extractor: the consumer shipped first and sat idle, and the route was added
+   > afterwards. The reverse — a route with no consumer — accepts work with a `202`
+   > and drains nothing, with no error anywhere.
    > `backend/agent_kv/tests/test_queue_wiring_is_derived.py` derives the expectation
-   > from that constant so the two cannot disagree.
+   > for every fleet from `EXTRACTOR_ROUTES`, so a route added without wiring fails
+   > there rather than in production.
 
    Note the knob name too: since Celery was removed (UN-4078) the deployed fleet is
    the PostgreSQL queue consumer, so the setting that matters is
@@ -1208,9 +1888,9 @@ beyond `docker compose up`:
    > staged documents and results stay in the bucket indefinitely, which is a
    > retention failure, not just a disk-usage one.
    >
-   > Note this deployment routes `table` only, and that extractor needs the cloud
-   > `agentic_table` plugin — so a pure-OSS install cannot dispatch an Agent-KV job
-   > at all, and has no stranded rows to reap until it ships an engine plugin.
+   > Note both extractors need a cloud engine plugin — `agentic_table` for `table`,
+   > `agentic_kv` for `kv` — so a pure-OSS install cannot dispatch an Agent-KV job
+   > at all, and has no stranded rows to reap until it ships one.
 
    **Chart keys (cloud repo)**: `backend.agentKvCronJobs` in
    `charts/unstract-platform/values.yaml` — `enabled: false` there (on-prem never runs
@@ -1219,72 +1899,77 @@ beyond `docker compose up`:
    `{name: sweep, command: agent_kv_sweep, schedule: "*/15 * * * *"}` and
    `{name: ttl-cleanup, command: agent_kv_ttl_cleanup, schedule: "17 * * * *"}` — offset
    from sweep's :00/:15/:30/:45 ticks so the two CronJobs never contend on the same
-   rows. Neither job needs the `agentKv` shared-config group (LLM/LLMWhisperer
-   creds — only the executor touches those): sweep only needs `database`/`redis`,
+   rows. Neither job needs the `agentKv` shared-config group (operator knobs only
+   the executor reads — the group holds no credential at all; see item 5): sweep
+   only needs `database`/`redis`,
    ttl-cleanup additionally needs `storage` for `AGENT_KV_FILE_STORAGE_CREDENTIALS`
    (see item 6 below) — both already on the `backend` deployment's config list.
 5. **Env vars**: every `AGENT_KV_*` setting plus `AGENT_KV_FILE_STORAGE_CREDENTIALS` —
    see [§6](#12-environment-reference) and `docker/sample.env`.
 
-   > **For the `table` extractor, the executor-side credential group below must be
-   > left UNSET — not merely "is not required".** That path resolves the caller's
-   > own platform adapters (see §3a), so none of the six `AGENT_KV_LLM_*` /
-   > `AGENT_KV_LLMWHISPERER_*` values is read on it. The group only has to be
-   > configured where the `kv` extractor is deployed, which is a separate release
-   > track. A table-only deployment leaves
-   > `global.sharedConfigs.agentKv.enabled: false` and the API works.
+   > **NO EXECUTOR-SIDE CREDENTIAL EXISTS ANY MORE, on either extractor.** Both
+   > the `table` and the `kv` path resolve the caller's own platform adapters
+   > from the request (see §3a): `llm`, `lite_llm` and `x2text`, each validated
+   > against the Bearer key's organization. The six values this section used to
+   > require — `AGENT_KV_LLM_PROVIDER`, `AGENT_KV_LITE_MODEL`,
+   > `AGENT_KV_ADVANCED_MODEL`, `AGENT_KV_LLM_API_KEY`,
+   > `AGENT_KV_LLMWHISPERER_API_KEY`, `AGENT_KV_LLMWHISPERER_BASE_URL` — have no
+   > reader, are not declared in the chart, have no External Secrets mapping and
+   > need no GCP Secret Manager entry. `AgentKVConfig.from_env()` requires
+   > nothing at all. Do not set them; they are not "optional", they are gone.
+   >
+   > This replaces an arrangement in which every org's extractions ran on one
+   > operator LLM key and one operator LLMWhisperer key, billed against an
+   > `agent_kv:{provider}/{model}` sentinel rather than the caller's adapter.
    >
    > **Deploy order: cloud worker first, then the backend.** The two repos deploy
    > independently and nothing on the wire marks the capability. A new backend
    > against an *old* worker sends validated `adapters` in `executor_params` to a
-   > worker that has no `ParamKeys.ADAPTERS`; it ignores the key and calls
-   > `ExtractionConfig.from_env()`. If those six values are set it runs on
-   > **operator** credentials, bills the `agent_kv:{provider}/{model}` sentinel, and
-   > returns a 202 with a correct-looking result — while the adapters the caller
-   > named were never used. Nothing in either repo's logs reveals it. With the group
-   > unset the same old worker fails loudly with "Missing required Agent-KV env
-   > vars", which is what a half-finished rollout should look like. The reverse
-   > order is safe by construction: the new worker hard-fails "Missing required
-   > adapters" rather than falling back to env.
+   > worker that has no `ParamKeys.ADAPTERS`; it ignores the key and falls back
+   > to env credentials. With the group no longer carrying any, that old worker
+   > fails loudly with "Missing required Agent-KV env vars" — which is what a
+   > half-finished rollout should look like, and is now the only thing it can do,
+   > rather than something an operator had to arrange by leaving values unset. The
+   > reverse order is safe by construction: the new worker hard-fails "Missing
+   > required adapters" rather than falling back to env.
    >
-   > Two operator knobs are still read on the table path, independently of that
-   > group: `AGENT_KV_STORAGE_DIR_PREFIX` (which must match the backend's — the
-   > executor derives the job's expected directory from it to enforce the tenant
-   > boundary on the staged input) and `AGENT_KV_PARALLEL_PAGES`.
+   > Operator knobs are still read, independently of any credential:
+   > `AGENT_KV_STORAGE_DIR_PREFIX` (which must match the backend's — the executor
+   > derives the job's expected directory from it to enforce the tenant boundary
+   > on the staged input) and `AGENT_KV_PARALLEL_PAGES` on both paths, plus
+   > `AGENT_KV_MAX_TOKENS`, `AGENT_KV_MAX_JOB_TOKENS`,
+   > `AGENT_KV_SANDBOX_CODEGEN_QUEUE` and `AGENT_KV_ENGINE_VERSION` on the `kv`
+   > path.
 
    The executor-side vars
    (read by the cloud `agentic_kv` plugin, not by the backend settings in §13) are a
    separate chart group: `global.sharedConfigs.agentKv`
-   (`charts/unstract-platform/values.yaml`, cloud repo) —
-   `AGENT_KV_LLM_PROVIDER`, `AGENT_KV_LITE_MODEL`, `AGENT_KV_ADVANCED_MODEL`,
-   `AGENT_KV_LLM_API_KEY`, `AGENT_KV_LLMWHISPERER_API_KEY`,
-   `AGENT_KV_LLMWHISPERER_BASE_URL`, `AGENT_KV_MAX_TOKENS`, `AGENT_KV_PARALLEL_PAGES`,
-   `AGENT_KV_ENGINE_VERSION`. Of those, two are ESO (External Secrets Operator)
-   secrets rather than plain values — `AGENT_KV_LLM_API_KEY` and
-   `AGENT_KV_LLMWHISPERER_API_KEY`, mapped in `global.externalSecrets.groups.agentKv`
-   to the GCP Secret Manager suffixes `agent-kv-llm-api-key` /
-   `agent-kv-llmwhisperer-api-key`. `AGENT_KV_LLM_PROVIDER` is a v1 hard allowlist of
-   two values — `anthropic` and `openai` (`SUPPORTED_PROVIDERS` in the executor's LLM
-   adapter) — anything else raises `ConfigError` at dispatch, before any LLM call.
+   (`charts/unstract-platform/values.yaml`, cloud repo). Every key in it is a
+   non-secret operator knob, every one is optional with a code default, and
+   `AGENT_KV_PARALLEL_PAGES` lives in the `storage` group instead (one value for
+   both paths' readers). The group has no `global.externalSecrets.groups.agentKv`
+   entry, so it ships inline in every mode — cloud and on-prem alike.
 
-   **Rollout order is strict, and getting it wrong takes down the whole executor
-   fleet.** Both executor fleets mount this group with `envFrom: secretRef:
-   <release>-agent-kv`, so no executor pod of any kind — not just Agent-KV ones —
-   can start until that Secret exists: enabling the group ahead of its contents
-   leaves `workerExecutorV2` and `workerPgExecutor` in `CreateContainerConfigError`.
-   Per environment, in this order: (1) create the two GCP Secret Manager secrets
-   `<externalSecrets.prefix>-agent-kv-llm-api-key` and
-   `<externalSecrets.prefix>-agent-kv-llmwhisperer-api-key`; (2) set the three
-   non-secret keys — `AGENT_KV_LLM_PROVIDER`, `AGENT_KV_LITE_MODEL`,
-   `AGENT_KV_ADVANCED_MODEL` — in that environment's own values file (under ESO they
-   are emitted as inline literals in the ExternalSecret's `target.template`, and a nil
-   value is silently **dropped**, so leaving them unset ships a Secret without them and
-   every Agent-KV job then fails at dispatch with `ConfigError: Missing required
-   Agent-KV env vars`); (3) only then roll the fleets out. `cloud.values.yaml` enables
-   the group fleet-wide, so step 2 is a per-environment prerequisite, not an optional
-   extra. In inline (non-ESO) mode the same three keys are enforced at render time by a
-   `fail` guard in `charts/unstract-platform/templates/shared/agent-kv-secret.yaml`, so
-   a mistake there is a loud deploy-time failure instead of a per-job runtime one.
+   **Rollout is one step: set `global.sharedConfigs.agentKv.enabled: true` in that
+   environment's values file.** Nothing else, in no particular order. Dev
+   namespaces get it from `dev.base.values.yaml`; `cloud.values.yaml` holds it
+   `false`, so staging and production are the same one-line flip when wanted.
+
+   It used to be three strict steps, and the warning that went with them is worth
+   keeping in view because the blast radius has not changed: every executor fleet
+   mounts this group with `envFrom: secretRef: <release>-agent-kv` and **no
+   `optional: true`**, so no executor pod of any kind — not just Agent-KV ones —
+   can start until that Secret exists. Enabling the group ahead of its contents
+   left `workerPgExecutor` in `CreateContainerConfigError`: the whole fleet, every
+   workflow execution. That is why the credentials were deleted rather than
+   defaulted, and why `agentKv` was dropped from the External Secrets groups — an
+   ExternalSecret pointing at a GCP secret that was never created never syncs, the
+   Secret never appears, and that non-optional `secretRef` does the rest. With the
+   group empty of credentials, enabling it renders an empty Secret, which
+   satisfies the mount. Chart-side this is pinned by
+   `unittests/agent_kv_wiring_test.yaml::AKV-K4`, which renders the group enabled
+   with nothing set and asserts both that it does not fail and that none of the
+   six retired names is present.
 6. **Object storage**: `AGENT_KV_FILE_STORAGE_CREDENTIALS` must point at a real bucket
    in production (defaults to the same shared MinIO instance as workflow execution).
    Paths are prefix- and org-rooted
@@ -1397,20 +2082,32 @@ beyond `docker compose up`:
     `host.docker.internal` (the compose host-gateway mapping). The lane also
     covers sync-wait submits (`timeout` → 200 with the inline result) and an
     `.xlsx` document (`fixtures/invoice.xlsx`, the no-pre-OCR-page-count path).
-11. **Sandbox worker — calculations codegen fleet. NOT APPLICABLE TO THIS
-    RELEASE; do not action this item.** `calculations` belongs to the `kv`
-    extractor, and `EXTRACTOR_ROUTES` accepts only `table`, whose options
-    reject the field — so no job this release can accept reaches the sandbox,
-    whatever `AGENT_KV_CALCULATIONS_ENABLED` is set to. No sandbox fleet ships
-    here, and deploying one buys nothing until `kv` is routable.
+11. **Sandbox worker — calculations codegen fleet. APPLICABLE FROM THIS
+    RELEASE.** `calculations` belongs to the `kv` extractor, and `kv` is now in
+    `EXTRACTOR_ROUTES` with an options serializer that accepts the field — so a
+    job *can* reach the sandbox, and this release ships the fleet
+    (`docker/docker-compose.yaml`, `workers/sandbox/`).
 
-    Kept because it is the deployment order to follow WHEN that happens, and
-    the order is the part that is easy to get wrong. Everything below is
-    future KV-only work.
+    Two gates stand between that and a live calculation job, and both must be
+    open: `AGENT_KV_KV_EXTRACTOR_ENABLED` (whether this deployment accepts `kv`
+    at all) and `AGENT_KV_CALCULATIONS_ENABLED` (whether a `kv` job may ask for
+    codegen). Both default false.
+
+    An earlier revision of this item read "NOT APPLICABLE TO THIS RELEASE; do
+    not action this item", on the premise that `EXTRACTOR_ROUTES` accepted only
+    `table`. That premise is gone. An operator who followed it and then set
+    `AGENT_KV_CALCULATIONS_ENABLED=true` would get exactly the failure the
+    strict-order paragraph below warns about.
 
     The optional `calculations` field
     invokes out-of-process codegen and execution in a dedicated sandbox worker fleet
-    consuming the `sandbox_codegen` Celery queue. **Deployment order is strict:**
+    consuming the `sandbox_codegen` queue **on the PG transport** — not Celery.
+    The shipped service runs `pg-queue-consumer` with
+    `WORKER_PG_QUEUE_CONSUMER_WORKER_TYPE=sandbox` and
+    `WORKER_PG_QUEUE_CONSUMER_QUEUE=sandbox_codegen`; UN-4046 retired the broker
+    as a task transport, so a broker-only consumer provisioned from an earlier
+    reading of this line accepts work and drains none, silently.
+    **Deployment order is strict:**
     deploy the sandbox worker (Deployment healthy, actively consuming tasks from
     `sandbox_codegen`) **before** flipping `AGENT_KV_CALCULATIONS_ENABLED=true`.
     With the flag on but the sandbox down, calculation jobs fail user-safely at the
@@ -1418,10 +2115,14 @@ beyond `docker compose up`:
     without a healthy sandbox fleet**, as all jobs with `calculations` will eventually
     exceed their timeouts and return failures to callers.
 
-    **Security posture:** The sandbox pod carries no LLM, OCR, or storage secrets and
-    runs with default-deny egress — it only executes generated calculation code against
-    the extracted record in-memory. This no-secrets/deny-all-egress posture is the
-    **Kubernetes/chart deployment guarantee**. The reference `docker-compose.yaml`
+    **Security posture:** The sandbox pod carries no LLM, OCR or storage secret, and
+    not the platform `ENCRYPTION_KEY`, and runs with default-deny egress — it only
+    executes generated calculation code against the extracted record in-memory. The
+    **deny-all-egress** half is the Kubernetes/chart deployment guarantee.
+    **The pod is NOT secret-free**: `workerPgSandbox.additionalConfigs` is
+    `[database]`, so it necessarily mounts `DB_HOST/DB_USER/DB_PASSWORD/DB_NAME` —
+    on the PG transport the queue IS Postgres. An earlier revision called the whole
+    posture a guarantee; R12 in `docs/agent-kv-architecture.md` is the authority. The reference `docker-compose.yaml`
     included here is a best-effort dev mirror only, not that guarantee: its
     `worker-sandbox` service shares the same full worker env-file (`workers/.env`) as
     every other worker for operational simplicity, so on that stack the untrusted-code
@@ -1434,25 +2135,128 @@ beyond `docker compose up`:
     **best-effort** layer-1 control — a fail-closed denylist that closes the cheap,
     demonstrated bypasses and raises the cost of the rest, not a provably airtight
     sandbox by itself. The *enforced* containment is layers 2–5: the runner's
-    env-scrub + rlimits (layer 2) and the pod's non-root/read-only-rootfs/no-secrets/
-    deny-all-egress/per-job isolation (layers 3–5), with `runtimeClass: gvisor` as the
+    env-scrub + rlimits (layer 2) and the pod's non-root/read-only-rootfs/
+    deny-all-egress posture (layers 3–5), with `runtimeClass: gvisor` as the
     deferred syscall-sandbox mitigation (see the accepted v1 residual below). Do not
     treat an AST-gate pass alone as proof generated code is safe.
+
+    **This list no longer says "no-secrets" or "per-job isolation".** Both were in
+    an earlier revision of this item and both are false — see R12 in
+    `docs/agent-kv-architecture.md`, which establishes them by execution.
 
     **Accepted v1 residual (in-pod file reads):** because generated code
     legitimately needs the `open()` builtin for its input and output files, untrusted
     calculation code can read a world-readable file inside its own sandbox pod and
     return the contents to the submitter. The import allowlist is exactly `{json, math,
     statistics, decimal, datetime, re, collections, itertools, functools, sys}` —
-    `pathlib`, `os`, `io`, `socket` and `urllib` are all outside it, so this is a single
-    read of a known path, not directory traversal and not an exfiltration path. This is contained — not by the AST gate, but
-    by the pod's layers 2–5: no secrets in the pod (not even the platform
-    `ENCRYPTION_KEY`), non-root on a read-only rootfs, default-deny egress (no
-    exfiltration), per-job isolation, and results returned only to the submitting
-    key — so the worst case is disclosure of a non-sensitive container file to the
-    customer who submitted the job. The deferred hardening for this is a
-    `runtimeClass: gvisor` sandbox. Consequently the sandbox pod's default-deny egress
-    and no-secrets posture are load-bearing and must not be relaxed.
+    `pathlib`, `os`, `io`, `socket` and `urllib` are all outside it.
+
+    **Read R12 in `docs/agent-kv-architecture.md` before signing this item off.**
+    It is the authority for this residual, and it corrects four claims an earlier
+    revision of this paragraph made. The first and fourth are false by execution;
+    the second and third are false against the chart manifests. They are named
+    here so nobody restores them from an older copy:
+
+    - *"a single read of a known path, not an exfiltration path"* — `open()` needs
+      no import, so the allowlist does not bound which paths it reads.
+    - *"no secrets in the pod"* — `workerPgSandbox.additionalConfigs` is
+      `[database]`, because on the PG transport the queue **is** Postgres, so the
+      pod necessarily mounts `DB_HOST/DB_USER/DB_PASSWORD/DB_NAME`. **Only the
+      unqualified claim is false.** The parenthetical the old text carried —
+      "not even the platform `ENCRYPTION_KEY`" — is TRUE and R12 affirms it: no
+      *platform* secrets, and specifically not the master `ENCRYPTION_KEY`. Do
+      not read this bullet as licence to mount it.
+    - *"per-job isolation"* — there is none. The child runs as the **same UID** as
+      the worker, and the fleet runs `CONCURRENCY 2` sharing one PID namespace and
+      one `/tmp`, so co-resident lanes are two jobs of possibly different tenants
+      with no boundary between them. (`CONCURRENCY 2` is
+      `workerPgSandbox.env.WORKER_PG_QUEUE_CONSUMER_CONCURRENCY` on the chart
+      branch, unstract-cloud#1816 — a forward reference; the compose stacks here
+      pin 1.)
+    - *"the worst case is disclosure of a non-sensitive container file"* — the true
+      worst case is **credential disclosure plus database reach beyond the job's own
+      input**.
+
+    What does contain it is narrower than that list claimed: read-only rootfs,
+    non-root, a per-job tempdir, default-deny egress *except* Postgres and DNS, and
+    results returned only to the submitting key. **Default-deny egress is
+    load-bearing and must not be relaxed**; "no secrets" must not be cited as an
+    invariant for this pod until the credential is actually removed from it. The
+    deferred hardening for this is a
+    `runtimeClass: gvisor` sandbox, together with a distinct UID per child, which is
+    what would actually close the two residuals above.
+
+12. **The public path moved — and an existing `.env` keeps the old one.
+    APPLICABLE FROM THIS RELEASE.** `AGENT_KV_PATH_PREFIX` now defaults to
+    `api/v1/agentic-extract`, so every endpoint moves from
+    `/api/v1/agent-kv/...` to `/api/v1/agentic-extract/...` — submit, status,
+    result, cancel and delete alike. It was `api/v1/agent-kv` in every release
+    before the one carrying this change. There is **no alias**: the old path
+    stops being served, and every caller has to change its URL.
+
+    > **Deploy order:** nothing. The new prefix is still under `api/v1`, so the
+    > LB/ingress rule every deployment already has routes it, and the chart
+    > deliberately leaves `AGENT_KV_PATH_PREFIX` unset so it takes this default
+    > (`charts/unstract-platform/unittests/agent_kv_ingress_test.yaml`, `AKV-I5`).
+    > No ingress entry to add, no restart ordering.
+
+    **What a caller left on the old path sees, and why it misleads.** Not a 404.
+    `/api/v1/agent-kv/...` is still routed to Django, but the old prefix is no
+    longer in `WHITELISTED_PATHS`, so `CustomAuthMiddleware` runs before URL
+    resolution, takes its `Authorization: Bearer` branch, and tries the
+    `AgentKVKey` as a *Platform* API key. The caller gets
+    **`401 {"message": "Invalid or inactive API key"}`** — their credential
+    blamed for a stale URL. On this side it logs
+    `Platform key rejected (unknown or inactive key) … path /api/v1/agent-kv/…`,
+    which is the line reserved for credential traversal. **If you see that 401
+    or that log line after this release, grep the path before touching any
+    key.** It is also how you count who was still on the old URL.
+
+    **Who has to do something, and who does not.** The question is whether the
+    deployment carries the Agent-KV capability marker
+    (`backend/plugins/agent_kv/__init__.py`, item 1 above), because without it
+    every submit 501s whichever prefix is configured:
+
+    | Deployment | Action |
+    |---|---|
+    | **OSS-only compose** (`./run-platform.sh`, no marker) | None. It 501s on either prefix. |
+    | **Compose carrying the marker** — `copy_cloud_deps.py` copies it into an OSS checkout, and item 1 presents installing it as a supported step | **Set `AGENT_KV_PATH_PREFIX=api/v1/agentic-extract` in `backend/.env`.** See below. |
+    | **Cloud and enterprise on-prem** (Helm) | None, unless a values copy pins the key. The chart leaves it unset, so an untouched copy takes the new default. |
+
+    **Why the marker-bearing compose case needs a manual edit.**
+    `backend/sample.env` ships this key as an active assignment, so a
+    deployment set up the documented way has a value in `backend/.env` — and
+    `./run-platform.sh --update` (and `--only-env`) **preserves it**:
+    `docker/scripts/merge_env.py` keeps the existing value for any key outside
+    `PREFERRED_BASE_ENV_KEYS`, and re-appends it under `# Additional envs` even
+    if the sample drops the line. So the upgrade leaves that deployment serving
+    `/api/v1/agent-kv/` while these docs show the new path. Edit
+    **`backend/.env`** — not `docker/.env`, which no service reads.
+
+    **Rollback is config-only, and symmetric.** Set
+    `AGENT_KV_PATH_PREFIX=api/v1/agent-kv` and restart the backend: the mount,
+    the auth whitelist and the `status_url` in every submit response all derive
+    from this one setting, so they move together. No code deploy, no migration.
+    What it is not is free — every caller who already moved to the new path
+    then gets the identical `401 Invalid or inactive API key`, in the other
+    direction, until they move back.
+
+    > **On the release note.** There IS one:
+    > `docker/scripts/release-notes/release_notes.json`, keyed `v0.205.0`, which
+    > `./run-platform.sh --update` prints. That channel matters here because its
+    > audience is not only OSS-only stacks — a checkout with
+    > `copy_cloud_deps.py` applied carries the capability marker, so it both
+    > reads that file and serves this API.
+    >
+    > The key is the next **community** release (`vX.Y.Z` — a different series
+    > from the enterprise `ee-v*` line), computed from *Create Release*'s own
+    > `auto` rule rather than guessed. Its ACTION is "delete the
+    > `AGENT_KV_PATH_PREFIX` line", which is correct whether or not the reader's
+    > build has the rename yet, and it carries a no-auth `curl` that tells them
+    > which prefix their build actually serves. **Whoever cuts the release should
+    > confirm the rename is in `v0.205.0`** and move the key if it landed later;
+    > `docker/scripts/release-notes/README.md` explains why a mis-keyed note
+    > fails asymmetrically.
 
 ## 12. Environment reference
 
@@ -1461,11 +2265,15 @@ with the default shown:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `AGENT_KV_PATH_PREFIX` | `api/v1/agent-kv` | Top-level public URL prefix (whitelisted past tenant middleware). |
+| `AGENT_KV_PATH_PREFIX` | `api/v1/agentic-extract` | Public URL prefix, under the platform API prefix (whitelisted past tenant middleware). Pinned in an existing `.env`, it wins over this default — see §11. |
 | `AGENT_KV_MAX_FILE_SIZE_MB` | `50` | Submit-time file size cap. |
 | `AGENT_KV_ABANDONED_SLOT_GRACE_SECONDS` | `3600` | How long after CANCELLATION a cancelled job's executor is presumed dead, so the sweep's phase 3 may release the concurrency slot it still holds. Must stay **below** `rate_limiter.SLOT_TTL_SECONDS` (6 h) or the window is empty and the phase silently releases nothing. |
 | `AGENT_KV_MAX_PAGES` | `100` | Pre-OCR cap on the pages of the DOCUMENT for PDFs — checked against `pages_total`, **not** against the `page_start`/`page_end` range (§6.1), because the whole file is OCR'd and billed whatever the range. The cloud worker refuses on the same quantity. Excel has no pre-OCR page concept, so it takes the engine's post-OCR virtual-page cap instead; images are not accepted. |
 | `AGENT_KV_MAX_CALCULATIONS_BYTES` | `20000` | Byte cap on the optional `calculations` field. |
+| `AGENT_KV_MAX_CUSTOM_DATA_BYTES` | `20000` | Byte cap on the submit `custom_data` object. It is stored on the job row, echoed in every status and result response for a job that sent it, and substituted into billed prompt text, so it is capped for three separate reasons. The cap is re-checked on the RESOLVED text, because substitution can expand a within-cap template by the whole allowance per placeholder. |
+| `AGENT_KV_HIGHLIGHT_ENABLED` | `false` | Gates `enable_highlight` on both extractors and `enable_word_confidence` on `kv`, which is the only extractor that accepts it (`table` refuses the field outright — see §3); a submit asking for a gated option while off is a 400. Off ships the previous behaviour exactly: no highlight block in the result. Neither extractor pays an OCR or LLM call for these options in either state — both already request the OCR line metadata — so the gate exists to hold the result shape stable, not to hold spend down. |
+| `AGENT_KV_HITL_ENABLED` | `false` | Gates `hitl_queue_name` and `hitl_rules`. Off refuses both at submit rather than accepting them and never pushing. |
+| `AGENT_KV_MAX_HITL_RULES_BYTES` | `20000` | Byte cap on the submit `hitl_rules` object. Stored on the job row for the life of the job, and the decision text derived from it is stored and echoed too. |
 | `AGENT_KV_MAX_SCHEMA_BYTES` | `262144` | Byte cap on the raw `keys` JSON document (256 KiB). |
 | `AGENT_KV_RESULT_TTL_DAYS` | `7` | Result retention window (and a cancelled job's input, which rides the same TTL — a completed/failed job's input is deleted immediately at finalize instead), stamped at submit time (see [§6](#9-retention-and-ttl)). |
 | `AGENT_KV_MAX_TIMEOUT_SECONDS` | `300` | Upper bound on the submit `timeout` (synchronous-wait) field. |
@@ -1476,6 +2284,7 @@ with the default shown:
 | `AGENT_KV_STUCK_JOB_GRACE_SECONDS` | `21600` | Age (from `dispatched_at`) before a `DISPATCHED`/`RUNNING` job is eligible for the sweep's stuck-job phase — force-failed as `"Job timed out"` (6 hours). |
 | `AGENT_KV_CALCULATIONS_ENABLED` | `false` | Gates the submit `calculations` field; the engine cannot execute it yet, so submit 400s while this is off. |
 | `AGENT_KV_STRUCTURED_OUTPUT_ENABLED` | `false` | Gates the submit `structured_output` field; the engine cannot execute it yet, so submit 400s while this is off. |
+| `AGENT_KV_KV_EXTRACTOR_ENABLED` | `false` | Whether this deployment accepts `kv` submits at all. Set `true` only where the executor fleet drains `celery_executor_agentic_kv`; otherwise a `kv` submit 400s with `extractor 'kv' is not enabled on this deployment`. See §11 item 11. |
 | `AGENT_KV_STORAGE_DIR_PREFIX` | `unstract/agent_kv` | Bucket-rooted object-store root for staged inputs/results (`{prefix}/{org_id}/{job_id}/…`), mirroring `WORKFLOW_EXECUTION_DIR_PREFIX`/`API_EXECUTION_DIR_PREFIX`. The **first segment is the bucket** and must already exist. The cloud executor reads the same variable and keys its OCR cache under `{prefix}/{org_id}/cache/…`, so both fleets must agree. Trailing `/` is stripped. |
 | `AGENT_KV_FILE_STORAGE_CREDENTIALS` | *(none — must be set)* | JSON credentials for the `AGENT_KV` `FileStorageType` (`unstract/filesystem`), same shape as `WORKFLOW_EXECUTION_FILE_STORAGE_CREDENTIALS`: `{"provider": "minio", "credentials": {"endpoint_url": "...", "key": "...", "secret": "..."}}`. |
 

@@ -10,7 +10,13 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from agent_kv.constants import STAGE_NAMES_BY_EXTRACTOR
+from agent_kv import job_log
+from agent_kv.constants import (
+    LLM_WHISPERER_ADAPTER_ID,
+    STAGE_NAMES_BY_EXTRACTOR,
+    TABLE_EXTRACTOR_NAME,
+    V1_EXTRACTOR_NAME,
+)
 from agent_kv.dispatch import DispatchError, dispatch_cancelled_webhook, dispatch_job
 from agent_kv.exceptions import (
     EngineUnavailable,
@@ -18,10 +24,15 @@ from agent_kv.exceptions import (
     RateLimited,
     SubscriptionGateUnavailable,
 )
-from agent_kv.execution_serializers import _ADAPTERS_SERIALIZERS, SubmitSerializer
+from agent_kv.execution_serializers import (
+    _ADAPTERS_SERIALIZERS,
+    SubmitSerializer,
+    _never_selects_on_table,
+)
 from agent_kv.execution_views_result import result_payload
+from agent_kv.hitl_config import resolve as resolve_hitl
 from agent_kv.key_validator import AgentKVKeyValidator
-from agent_kv.models import AgentKVJob, JobStatus
+from agent_kv.models import AgentKVJob, AgentKVJobLog, JobStatus
 from agent_kv.rate_limiter import AgentKVConcurrencyLimiter, check_key_rate
 from agent_kv.storage import delete_job_files, stage_input
 from unstract.agent_kv_schema.compile import SchemaError, compile_schema
@@ -85,13 +96,38 @@ def _status_document(job) -> dict:
         # chose them and is paying for them: a run naming the wrong `llm` id
         # produces a correct-looking result at a different price, and without
         # this the only record is in `usage_v2`, which the caller cannot read.
-        # `{}` for an env-configured extractor.
+        # `{}` only for a job predating the field. Both shipped extractors
+        # now require all three roles, so a new job always carries them.
         "adapters": job.adapters or {},
         "created_at": job.created_at.isoformat() if job.created_at else None,
         "started_at": job.dispatched_at.isoformat() if job.dispatched_at else None,
         "completed_at": job.completed_at.isoformat() if job.completed_at else None,
         "pages_total": job.pages_total,
     }
+    # Echoed back because `custom_data` was accepted-and-ignored before this: a
+    # caller had no way to confirm the API had received what they sent, let
+    # alone that it had been substituted into the instructions. Omitted
+    # entirely for a job that sent none, so a caller who does not use the
+    # feature sees the document they saw before it existed.
+    if job.custom_data:
+        doc["custom_data"] = job.custom_data
+
+    # Only when a queue was named: its absence is the honest statement that
+    # this job has nothing to do with review.
+    if job.hitl_queue_name:
+        doc["hitl_queue_name"] = job.hitl_queue_name
+    # Only once a push has actually landed: it is the `{class}` the
+    # approved-results endpoint needs, and before that there is nothing to read.
+    if job.hitl_queue_class:
+        doc["hitl_queue_class"] = job.hitl_queue_class
+    # Only for a job that carried rules, so naming a queue alone gives the
+    # document it gave before rules existed. Its text says which way the
+    # decision went -- see `docs/agent-kv-api.md` §3d.
+    if job.hitl_push_decision:
+        doc["hitl_push_decision"] = job.hitl_push_decision
+    # Whether the job is in its review queue; absent until a push was tried.
+    if job.hitl_pushed is not None:
+        doc["hitl_pushed"] = job.hitl_pushed
     if job.status == JobStatus.FAILED:
         doc["error"] = job.error
     return doc
@@ -237,6 +273,7 @@ def _dispatch_or_fail(job, org_id: str, entry: dict, options: dict) -> Response 
             schema=entry["keys"],
             options=options,
             adapters=entry.get("adapters") or {},
+            custom_data=job.custom_data,
         )
     except DispatchError:
         logger.exception("agent-kv dispatch failed for job %s", job.id)
@@ -261,7 +298,7 @@ def _sync_wait_response(job, wait: float) -> Response | None:
     while time.monotonic() < deadline:
         job.refresh_from_db()
         if job.status in AgentKVJob.TERMINAL:
-            # A concurrent `DELETE /agent-kv/{job_id}` while this request is
+            # A concurrent `DELETE /api/v1/agentic-extract/{job_id}` while this request is
             # still waiting purges the job, and this is the second reader of a
             # stored result -- so it owes the same answer `JobResultView` gives
             # a purged job, for the same reason. Without it, the one caller who
@@ -511,6 +548,31 @@ def _resolved_adapters(entry: dict, agent_kv_key) -> dict:
                     )
                 }
             )
+        # Highlight data comes from LLMWhisperer's line metadata and from
+        # nowhere else: `enable_highlight` on that adapter sets both
+        # `ADD_LINE_NOS` and `INCLUDE_LINE_CONFIDENCE` and then fetches
+        # `get_highlight_data` (`sdk1/.../llm_whisperer_v2/src/helper.py`). No
+        # other x2text adapter has that path, so highlight on one of them would
+        # return an empty block on a job the caller asked for it on.
+        #
+        # Refused at submit, naming the adapter, for the same reason every
+        # other gate in this function is: before staging, before a slot, before
+        # anything is billed. Same rule Prompt Studio states as
+        # "LLMWhisperer only".
+        if (
+            role == "x2text"
+            and (entry.get("options") or {}).get("enable_highlight")
+            and adapter.adapter_id != LLM_WHISPERER_ADAPTER_ID
+        ):
+            raise ValidationError(
+                {
+                    "options": (
+                        "enable_highlight requires an LLMWhisperer x2text "
+                        f"adapter; '{adapter.adapter_name}' cannot produce "
+                        "highlight or confidence data"
+                    )
+                }
+            )
         # Deprecated: removed from the SDK registry, so resolving it raises
         # `InValidAdapterId` (adapter_processor.py:120) deep inside the engine
         # and surfaces to the caller as a mid-run extraction failure on a job
@@ -564,6 +626,63 @@ class SubmitView(APIView):
             v["extractors"][0], agent_kv_key
         )
 
+        # The request is only the narrowest of three sources; the key's own
+        # review configuration and the organisation default stand behind it.
+        # Resolved HERE rather than at finalize so the row records what
+        # governed it, and an administrator changing configuration tomorrow
+        # does not retroactively change a job running today.
+        hitl = resolve_hitl(
+            agent_kv_key,
+            requested_queue_name=v.get("hitl_queue_name", ""),
+            requested_rules=v.get("hitl_rules"),
+        )
+        # Rules that can reach no queue are refused. This cannot live in the
+        # submit serializer any more: a queue may come from configuration the
+        # serializer cannot see, so a request carrying rules and no queue name
+        # is legitimate and only the resolver knows whether it resolves.
+        #
+        # Reachable only for rules the REQUEST carried -- `resolve` drops
+        # config-sourced rules that reach no queue and logs instead, because
+        # 400ing a caller for an administrator's misconfiguration was the
+        # worst defect the first review of this feature found.
+        if hitl.rules and not hitl.queue_name:
+            # Keyed on the field, not a bare string: `drf_standardized_errors`
+            # renders a bare one with `attr: null`, which leaves a
+            # form-mapping caller nothing to attach the message to. Every
+            # other 400 on this endpoint carries its field name.
+            raise ValidationError(
+                {
+                    "hitl_rules": (
+                        "hitl_rules needs a review queue: name one as "
+                        "hitl_queue_name, or set a default queue on this key's "
+                        "review configuration"
+                    )
+                }
+            )
+        # `conditions` address per-key audit entries that `table` does not
+        # produce, so on a `table`-only job they can never match. The submit
+        # serializer refuses that for rules the REQUEST carried; rules that
+        # came from configuration bypass it, because the serializer never saw
+        # them. Re-applied here, against the RESOLVED rules, which is the
+        # first point where both the rules and the extractor are known.
+        #
+        # Without this, an organisation default carrying conditions silently
+        # turns review off for every `table` key in the org -- the outcome
+        # `hitl_rules`' own module docstring says submit-time validation
+        # exists to prevent.
+        if hitl.rules and _never_selects_on_table(hitl.rules):
+            named = {e.get("name") for e in v.get("extractors") or []}
+            if TABLE_EXTRACTOR_NAME in named and V1_EXTRACTOR_NAME not in named:
+                raise ValidationError(
+                    {
+                        "hitl_rules": (
+                            f"the review rules configured for this key use "
+                            f"'conditions', which '{TABLE_EXTRACTOR_NAME}' "
+                            f"cannot match: it returns no per-key entries"
+                        )
+                    }
+                )
+
         job = AgentKVJob(
             api_key=agent_kv_key,
             organization_id=agent_kv_key.organization_id,
@@ -576,6 +695,9 @@ class SubmitView(APIView):
             pages_total=serializer.pages_total,
             tags=v["tags"],
             custom_data=v["custom_data"],
+            hitl_queue_name=hitl.queue_name,
+            hitl_rules=hitl.rules,
+            hitl_ttl_hours=hitl.ttl_hours,
             webhook_url=v["webhook_url"],
             expires_at=timezone.now() + timedelta(days=settings.AGENT_KV_RESULT_TTL_DAYS),
         )
@@ -633,16 +755,22 @@ class ValidateView(APIView):
     """Dry-run schema compile. **NOT ROUTED ON THIS DEPLOYMENT.**
 
     ``execution_urls.py`` deliberately omits this view, and that file carries
-    the full rationale. The short version: it compiles a `kv` keys schema and
-    does nothing else, and `kv` is the one extractor this build refuses
-    (``EXTRACTOR_ROUTES`` carries `table` only), so publishing it would
-    advertise validation for an extractor every submit 400s. The `table`
-    extractor's ``keys`` is ``{"target_table": ...}``, validated by
+    the full rationale. It compiles a `kv` keys schema and does nothing else.
+    The `table` extractor's ``keys`` is ``{"target_table": ...}``, validated by
     ``TableKeysSerializer`` at submit instead.
 
-    Kept in the tree, not deleted: restoring the endpoint is one line in
-    ``execution_urls.py``, and deleting it would force a content merge in the
-    file the branch carrying the KV engine rewrites most.
+    **Its original reason for being unpublished no longer holds, and routing it
+    is now an open decision rather than a blocked one.** That reason was that
+    `kv` was the one extractor this build refused, so publishing this would
+    advertise validation for an extractor every submit 400s. `kv` is routable
+    now, so the endpoint would validate something a caller can actually run.
+
+    It stays unrouted because publishing it is a separate decision from
+    enabling the extractor: it is a new public, rate-limited, key-authenticated
+    surface, and whoever wants it should weigh that rather than acquire it as a
+    side effect. Routing it is one line in ``execution_urls.py``, and
+    ``test_validate_is_not_a_public_route_on_this_deployment`` will fail
+    deliberately when someone adds it -- read its message and update it.
 
     So read the code below as dormant. Nothing reaches it but the unit tests
     that keep it honest -- in particular, it is NOT a live surface for the
@@ -852,6 +980,56 @@ class JobResultView(APIView):
         ):
             raise JobNotFound()
         return Response(result_payload(job), status=200)
+
+
+def _int_param(request, name: str, default: int, lo: int, hi: int) -> int:
+    raw = request.query_params.get(name)
+    if raw in (None, ""):
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValidationError({name: "must be an integer"}) from None
+    if not lo <= value <= hi:
+        raise ValidationError({name: f"must be between {lo} and {hi}"})
+    return value
+
+
+class JobLogsView(APIView):
+    """GET a job's execution log, oldest first.
+
+    `after` is the last `seq` already seen, so a caller polling a running job
+    asks only for what is new. Served for as long as the job's result is: past
+    `expires_at`, or after a DELETE, the log is gone with the files.
+    """
+
+    authentication_classes: list = []
+    permission_classes: list = []
+
+    @AgentKVKeyValidator.validate_api_key
+    def get(self, request, *args, job_id=None, agent_kv_key=None, **kwargs):
+        job = _get_job(agent_kv_key, job_id)
+        if job.files_purged or (job.expires_at and job.expires_at < timezone.now()):
+            raise JobNotFound()
+        after = _int_param(request, "after", 0, 0, 2**63 - 1)
+        limit = _int_param(request, "limit", job_log.DEFAULT_PAGE, 1, job_log.MAX_PAGE)
+        level = request.query_params.get("level") or None
+        if level is not None:
+            level = level.upper()
+            if level not in AgentKVJobLog.LEVEL_ORDER:
+                raise ValidationError(
+                    {"level": f"must be one of {list(AgentKVJobLog.LEVEL_ORDER)}"}
+                )
+        lines = job_log.read(job, after=after, min_level=level, limit=limit)
+        return Response(
+            {
+                "job_id": str(job.id),
+                "status": job.status.lower(),
+                "logs": lines,
+                "next_after": lines[-1]["seq"] if lines else after,
+            },
+            status=200,
+        )
 
 
 class JobCancelView(APIView):

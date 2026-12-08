@@ -12,6 +12,7 @@ from tenant_account_v2.organization_member_service import OrganizationMemberServ
 from usage_v2.constants import UsageKeys
 from usage_v2.helper import UsageHelper
 from usage_v2.models import Usage
+from utils.cache_service import CACHE_UNAVAILABLE_ERRORS
 from utils.common_utils import CommonUtils
 from utils.models.base_model import BaseModel, BaseModelManager
 from utils.user_context import UserContext
@@ -630,7 +631,40 @@ class WorkflowExecution(BaseModel):
         """
         self.update_execution(status=ExecutionStatus.ERROR, error=err_msg)
 
-    def _handle_execution_cache(self):
+    def _handle_execution_cache(self) -> None:
+        """Mirror this row's status into the execution cache, best effort.
+
+        The cache is a read-through copy for the sync-wait poll
+        (WorkflowHelper._get_execution_status), which falls back to this row on a
+        miss. It is not a dedup or billing record, so a Redis outage must not fail
+        the save: the row is already written, and raising here turned a Redis
+        restart into a 500 on API deployments (UN-4706).
+
+        On failure the stale entry is dropped if Redis lets us, so the poll reads
+        the row instead of a status this save could not update. Accepted gap: if
+        the drop fails too and Redis comes back with persisted data, the poll can
+        read the old status until the sync wait times out. Before UN-4706 the save
+        raised and a caller's retry could repair the entry after recovery. The
+        status API reads the row, so the next status call is correct either way.
+        """
+        try:
+            self._sync_execution_cache()
+        except CACHE_UNAVAILABLE_ERRORS:
+            logger.warning(
+                "Execution cache unavailable; not updated for execution %s "
+                "(status %s). The DB row is the source of truth.",
+                self.id,
+                self.status,
+                exc_info=True,
+            )
+            try:
+                ExecutionCacheUtils.delete_execution(
+                    workflow_id=self.workflow.id, execution_id=self.id
+                )
+            except CACHE_UNAVAILABLE_ERRORS:
+                pass
+
+    def _sync_execution_cache(self) -> None:
         if not ExecutionCacheUtils.is_execution_exists(
             workflow_id=self.workflow.id, execution_id=self.id
         ):
