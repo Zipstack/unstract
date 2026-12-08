@@ -1171,8 +1171,8 @@ def _is_bedrock_mantle_model(model: str) -> bool:
 
     Claude ids are the one exception to the registry lookup: an unprefixed
     Claude id always keeps the classic route, even when LiteLLM lists it under
-    ``bedrock_mantle/`` (it does for ``anthropic.claude-haiku-4-5`` in the
-    bundled registry, and for the Claude 5 family in the remote one). Mantle
+    ``bedrock_mantle/`` (it does for the Claude 5 family in the remote
+    registry). Mantle
     serves Claude only through the Anthropic Messages API, while
     ``litellm.completion()`` sends every ``bedrock_mantle/`` model to
     ``/v1/chat/completions``, which AWS rejects with "does not support the
@@ -1207,17 +1207,19 @@ def _is_bedrock_claude_model_id(model: str) -> bool:
 def _reject_unroutable_bedrock_claude(model: str) -> None:
     """Fail validation for a Claude id that no Bedrock route here can serve.
 
-    Two cases can never succeed, so they are refused when the adapter is saved
-    rather than on every call:
+    Three cases can never succeed, so they are refused when the adapter is
+    saved rather than on every call:
 
     - an explicit ``bedrock_mantle/`` prefix: LiteLLM sends it to Mantle's
       ``/v1/chat/completions``, which AWS does not serve for Claude;
     - a ``claude-*-latest`` alias: LiteLLM cannot resolve it on the classic
-      route and raises before any request is made.
+      route and raises before any request is made;
+    - an id LiteLLM lists for Mantle only: ``bedrock-runtime`` rejects it as an
+      invalid model identifier.
     """
     hint = (
-        "Enter the Bedrock model ID or an inference profile ID, "
-        "e.g. 'us.anthropic.claude-opus-5'."
+        "Enter the full Bedrock model ID or inference profile ID as AWS lists "
+        "it, e.g. 'us.anthropic.claude-haiku-4-5-20251001-v1:0'."
     )
     if model.startswith(_BEDROCK_MANTLE_PREFIX):
         if _is_bedrock_claude_model_id(model):
@@ -1228,6 +1230,11 @@ def _reject_unroutable_bedrock_claude(model: str) -> None:
         return
     if _BEDROCK_CLAUDE_ALIAS.fullmatch(model.removeprefix(_BEDROCK_PREFIX)):
         raise ValueError(f"'{model}' is an alias, not a Bedrock model ID. {hint}")
+    if _is_bedrock_claude_listed_for_mantle_only(model):
+        raise ValueError(
+            f"'{model}' is not a model ID the standard Bedrock endpoint accepts, "
+            f"and Claude models are not supported on the Bedrock Mantle route. {hint}"
+        )
 
 
 def _is_bedrock_anthropic_model(metadata: dict[str, "Any"]) -> bool:
@@ -1243,28 +1250,25 @@ def _is_bedrock_anthropic_model(metadata: dict[str, "Any"]) -> bool:
     return "anthropic" in model_ids or "claude" in model_ids
 
 
-def _bedrock_claude_cost_model(model: str) -> str | None:
-    """Price key for a classic-route Claude id LiteLLM only prices on Mantle.
+def _is_bedrock_claude_listed_for_mantle_only(model: str) -> bool:
+    """Whether LiteLLM lists a Claude id for Mantle and not for the classic route.
 
-    Some Claude ids (``anthropic.claude-haiku-4-5``, ``anthropic.claude-mythos-5``)
-    have a ``bedrock_mantle/`` registry entry but none for the classic route
-    they are sent on. LiteLLM prices such a ``bedrock/`` id at $0 without
-    raising, so usage would be recorded as free with no warning. Returns the
-    Mantle key to price against in that case, else ``None``.
+    True for ``anthropic.claude-haiku-4-5`` and ``anthropic.claude-mythos-5``:
+    each has a ``bedrock_mantle/`` registry entry and none for ``bedrock/``.
+    ``bedrock-runtime`` rejects both as invalid model identifiers (checked
+    against AWS, us-east-1), so no route here can serve them.
     """
-    if model.startswith(_BEDROCK_MANTLE_PREFIX):
-        return None
     bare = model.removeprefix(_BEDROCK_PREFIX)
     if not _is_bedrock_claude_model_id(bare):
-        return None
+        return False
     import litellm
 
-    mantle_key = f"{_BEDROCK_MANTLE_PREFIX}{bare}"
-    if mantle_key not in litellm.model_cost:
-        return None
-    if bare in litellm.model_cost or f"{_BEDROCK_PREFIX}{bare}" in litellm.model_cost:
-        return None
-    return mantle_key
+    if f"{_BEDROCK_MANTLE_PREFIX}{bare}" not in litellm.model_cost:
+        return False
+    return (
+        bare not in litellm.model_cost
+        and f"{_BEDROCK_PREFIX}{bare}" not in litellm.model_cost
+    )
 
 
 def _apply_bedrock_reasoning_config(metadata: dict[str, "Any"]) -> bool:
@@ -1463,10 +1467,6 @@ class AWSBedrockLLMParameters(BaseChatCompletionParameters):
         # metadata strips it before Pydantic.
         validated = _resolve_bedrock_aws_credentials(result_metadata, validated)
         validated["enable_prompt_caching"] = enable_prompt_caching
-        # `LLM` sets `cost_model` aside and prices usage against it.
-        cost_model = _bedrock_claude_cost_model(validated.get("model", ""))
-        if cost_model:
-            validated["cost_model"] = cost_model
         return _strip_deprecated_sampling_params(validated)
 
     @staticmethod

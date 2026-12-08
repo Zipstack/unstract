@@ -119,19 +119,6 @@ def _converse_payload() -> dict[str, Any]:
     }
 
 
-def _invoke_payload() -> dict[str, Any]:
-    """Anthropic Messages response, as bedrock-runtime Invoke returns for Claude."""
-    return {
-        "id": "msg_test",
-        "type": "message",
-        "role": "assistant",
-        "model": "test",
-        "content": [{"type": "text", "text": "ok"}],
-        "stop_reason": "end_turn",
-        "usage": {"input_tokens": 1, "output_tokens": 1},
-    }
-
-
 def _complete(metadata: dict[str, Any]) -> dict[str, Any]:
     """Run adapter validation + litellm.completion against a patched transport.
 
@@ -154,8 +141,6 @@ def _complete(metadata: dict[str, Any]) -> dict[str, Any]:
             payload = _responses_payload()
         elif "/converse" in url:
             payload = _converse_payload()
-        elif "/invoke" in url:
-            payload = _invoke_payload()
         else:
             payload = _chat_completion_payload()
         return httpx.Response(200, json=payload, request=httpx.Request("POST", url))
@@ -277,22 +262,29 @@ def test_claude_still_routes_to_converse_with_guardrail() -> None:
     assert "messages" in req["body"]
 
 
-def test_claude_listed_on_mantle_still_goes_to_bedrock_runtime() -> None:
+def test_claude_listed_on_mantle_still_goes_to_bedrock_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A Claude id LiteLLM lists under `bedrock_mantle/` must not reach Mantle.
 
-    `bedrock_mantle/anthropic.claude-haiku-4-5` is in the bundled registry, so
-    a registry lookup alone sends this id to
-    `bedrock-mantle.../v1/chat/completions`. AWS rejects that for Claude with
-    "does not support the '/v1/chat/completions' API".
+    LiteLLM's remote registry lists `bedrock_mantle/anthropic.claude-opus-5`
+    (added here, since the bundled one does not), so a registry lookup alone
+    sends this id to `bedrock-mantle.../v1/chat/completions`. AWS rejects that
+    for Claude with "does not support the '/v1/chat/completions' API".
     """
-    req = _complete({**_BASE, "model": "anthropic.claude-haiku-4-5", "max_tokens": 64})
+    import litellm
+
+    monkeypatch.setitem(
+        litellm.model_cost,
+        "bedrock_mantle/anthropic.claude-opus-5",
+        {"litellm_provider": "bedrock_mantle", "mode": "chat"},
+    )
+    req = _complete({**_BASE, "model": "anthropic.claude-opus-5", "max_tokens": 64})
 
     assert req["url"] == (
         "https://bedrock-runtime.us-east-1.amazonaws.com/model/"
-        "anthropic.claude-haiku-4-5/invoke"
+        "anthropic.claude-opus-5/converse"
     )
-    # Anthropic Messages schema, signed for bedrock-runtime.
-    assert "anthropic_version" in req["body"]
     assert "/us-east-1/bedrock/aws4_request" in req["headers"]["Authorization"]
 
 
