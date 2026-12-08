@@ -40,6 +40,7 @@ import {
   LogOut,
   type LucideIcon,
   Monitor,
+  MonitorSmartphone,
   PanelLeft,
   Pencil,
   Play,
@@ -95,6 +96,7 @@ export const SHELL_ICONS = {
   railToggle: PanelLeft,
   back: ArrowLeft,
   signOut: LogOut,
+  signOutEverywhere: MonitorSmartphone,
   unsupportedWidth: Monitor,
 } as const satisfies Record<string, LucideIcon>;
 

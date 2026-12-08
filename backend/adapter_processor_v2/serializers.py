@@ -13,7 +13,9 @@ from tenant_account_v2.sharing_helpers import (
     serialize_group_refs,
     serialize_owner_refs,
 )
+from utils.exceptions import DestinationCheckUnavailable, InvalidEncryptionKey
 from utils.input_sanitizer import validate_name_field, validate_no_html_tags
+from utils.user_context import UserContext
 
 from adapter_processor_v2.adapter_processor import AdapterProcessor
 from adapter_processor_v2.constants import AdapterKeys
@@ -26,8 +28,14 @@ from adapter_processor_v2.exceptions import InValidAdapterId
 from adapter_processor_v2.image_output_gating import validate_image_output_allowed
 from backend.constants import FieldLengthConstants as FLC
 from backend.serializers import AuditSerializer
+from unstract.core.network.destination import Mode, current_mode
+from unstract.sdk1.adapters.destinations import (
+    check_adapter_destinations_by_id,
+    destinations_unchanged,
+)
 from unstract.sdk1.constants import AdapterTypes
 from unstract.sdk1.constants import Common as common
+from unstract.sdk1.exceptions import AdapterDestinationError
 
 from .models import AdapterInstance, UserDefaultAdapter
 
@@ -115,7 +123,43 @@ class AdapterInstanceSerializer(BaseAdapterSerializer):
                 {AdapterKeys.ADAPTER_ID: get_deprecation_message(adapter_id)}
             )
         self._reject_type_mismatch(attrs)
+        # A type change with no new metadata: another adapter class will read
+        # the stored metadata, so check it as that class.
+        instance = self.instance
+        if (
+            current_mode() is not Mode.OFF
+            and instance is not None
+            and adapter_id
+            and adapter_id != instance.adapter_id
+            and AdapterKeys.ADAPTER_METADATA_B not in attrs
+        ):
+            stored = self._stored_metadata(instance)
+            if stored is not None:  # unreadable metadata fails when used
+                self._check_destinations(adapter_id, stored)
         return attrs
+
+    @staticmethod
+    def _stored_metadata(instance: AdapterInstance) -> dict[str, Any] | None:
+        """The stored metadata, or None when it cannot be decrypted (encrypted
+        under an older key), so a save of fresh metadata can still repair it.
+        """
+        try:
+            return instance.metadata or {}
+        except InvalidEncryptionKey:
+            return None
+
+    @staticmethod
+    def _check_destinations(adapter_id: str, metadata: dict[str, Any]) -> None:
+        try:
+            check_adapter_destinations_by_id(
+                adapter_id,
+                metadata,
+                tenant=UserContext.get_organization_identifier() or "",
+            )
+        except AdapterDestinationError as e:
+            if e.retryable:
+                raise DestinationCheckUnavailable(str(e)) from e
+            raise ValidationError({AdapterKeys.ADAPTER_METADATA: str(e)}) from e
 
     def _reject_type_mismatch(self, attrs: dict[str, Any]) -> None:
         """Reject an ``adapter_type`` that is not the type of ``adapter_id``.
@@ -152,13 +196,31 @@ class AdapterInstanceSerializer(BaseAdapterSerializer):
 
     def to_internal_value(self, data: dict[str, Any]) -> dict[str, Any]:
         if data.get(AdapterKeys.ADAPTER_METADATA, None):
+            adapter_id = data.get(AdapterKeys.ADAPTER_ID) or getattr(
+                self.instance, "adapter_id", None
+            )
             # Reject image output mode on deployments without the cloud
             # consumer plugin, before the metadata is encrypted away.
-            validate_image_output_allowed(
-                data[AdapterKeys.ADAPTER_METADATA],
-                data.get(AdapterKeys.ADAPTER_ID)
-                or getattr(self.instance, "adapter_id", None),
-            )
+            validate_image_output_allowed(data[AdapterKeys.ADAPTER_METADATA], adapter_id)
+            # Refuse an internal destination before it is stored.
+            # An edit that resubmits the stored metadata unchanged (a rename)
+            # is not re-checked, as for connectors; the run-time check applies.
+            # With the guard off nothing is read, so metadata that cannot be
+            # decrypted can still be replaced.
+            if adapter_id and current_mode() is not Mode.OFF:
+                instance = self.instance
+                stored = (
+                    self._stored_metadata(instance)
+                    if instance is not None and adapter_id == instance.adapter_id
+                    else None
+                )
+                unchanged = stored is not None and destinations_unchanged(
+                    adapter_id, data[AdapterKeys.ADAPTER_METADATA], stored
+                )
+                if not unchanged:
+                    self._check_destinations(
+                        adapter_id, data[AdapterKeys.ADAPTER_METADATA]
+                    )
             encryption_secret: str = settings.ENCRYPTION_KEY
             f: Fernet = Fernet(encryption_secret.encode("utf-8"))
             json_string: str = json.dumps(data.pop(AdapterKeys.ADAPTER_METADATA))

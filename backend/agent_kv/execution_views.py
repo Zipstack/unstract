@@ -125,6 +125,9 @@ def _status_document(job) -> dict:
     # decision went -- see `docs/agent-kv-api.md` §3d.
     if job.hitl_push_decision:
         doc["hitl_push_decision"] = job.hitl_push_decision
+    # Whether the job is in its review queue; absent until a push was tried.
+    if job.hitl_pushed is not None:
+        doc["hitl_pushed"] = job.hitl_pushed
     if job.status == JobStatus.FAILED:
         doc["error"] = job.error
     return doc

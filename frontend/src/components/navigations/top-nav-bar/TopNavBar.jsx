@@ -3,6 +3,7 @@ import {
   ChevronDown,
   LogIn,
   LogOut,
+  MonitorSmartphone,
   Settings,
   User,
   UserRoundCog,
@@ -15,8 +16,7 @@ import { Col, Row, Space } from "@/components/ui/shims/antd-layout";
 import { Alert, Image } from "@/components/ui/shims/antd-leaves";
 import { Dropdown } from "@/components/ui/shims/antd-overlays";
 import { Typography } from "@/components/ui/shims/antd-typography";
-
-import { UnstractBlackLogo, UnstractLogo } from "../../../assets/index.js";
+import documentStudioMark from "../../../assets/document-studio.svg";
 import {
   getBaseUrl,
   homePagePath,
@@ -32,6 +32,8 @@ import config from "../../../config";
 import { useExceptionHandler } from "../../../hooks/useExceptionHandler.jsx";
 import { useAlertStore } from "../../../store/alert-store.js";
 import { openConfirm } from "../../widgets/confirm-modal/confirmStore.js";
+
+const SIGN_OUT_EVERYWHERE_TIMEOUT_MS = 30_000;
 
 let TrialDaysInfo;
 try {
@@ -76,9 +78,10 @@ try {
 
 /*
  * `Logo` is injected rather than hardcoded: the top bar is a light surface in
- * light mode and a dark one under `.dark`, and each product ships two marks
- * (white ink / dark ink) instead of one recolourable SVG -- the brand accent
- * dots are baked in, so a blanket `fill` override would flatten them.
+ * light mode and a dark one under `.dark`, and the API Hub and LLMWhisperer
+ * marks ship in two inks (white / dark) instead of one recolourable SVG -- the
+ * brand accent dots are baked in, so a blanket `fill` override would flatten
+ * them.
  */
 const CustomLogo = ({ onClick, className, Logo }) => {
   // Use Ant Design Image and config.logoUrl
@@ -96,8 +99,8 @@ const CustomLogo = ({ onClick, className, Logo }) => {
           background: "transparent",
         }}
         onError={() => {
-          // If image fails to load, component will re-render and use UnstractLogo
-          // since we'll set config.logoUrl to null
+          // If the image fails to load, the component re-renders with the
+          // product logo, since config.logoUrl is set to null
           if (config.logoUrl) {
             // Only modify if it's not already null to avoid infinite re-renders
             config.logoUrl = null;
@@ -108,6 +111,22 @@ const CustomLogo = ({ onClick, className, Logo }) => {
   }
   return <Logo className={className} onClick={onClick} />;
 };
+
+// The same mark works in both themes, so it needs no theme pick.
+const DocumentStudioLogo = ({ onClick, className }) => (
+  <button
+    type="button"
+    className={`${className} document-studio-logo`}
+    onClick={onClick}
+  >
+    <img
+      src={documentStudioMark}
+      alt=""
+      className="document-studio-logo-mark"
+    />
+    <span className="document-studio-logo-name">Unstract Document Studio</span>
+  </button>
+);
 // `APIHubLogo`/`WhispererLogo` are the WHITE-ink marks (named for the dark bar
 // they were drawn for); `APIHubDarkLogo`/`LlmWhispererLogo` are the dark-ink
 // ones. Both are pulled so the bar can pick by theme.
@@ -197,7 +216,6 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
   // theme (App.jsx only mirrors it onto next-themes), so the mark follows it.
   // In OSS the two plugin logos are undefined either way; the render guards.
   const isDarkTheme = sessionDetails?.currentTheme === THEME.DARK;
-  const ProductLogo = isDarkTheme ? UnstractLogo : UnstractBlackLogo;
   const APIHubBarLogo = isDarkTheme ? APIHubLogo : APIHubDarkLogo;
   const WhispererBarLogo = isDarkTheme ? WhispererLogo : WhispererDarkLogo;
 
@@ -255,6 +273,42 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
       setAlertDetails(handleException(err));
     }
   }, []);
+
+  // CASA 2.2.2: ends every session on the server, this one included, then
+  // leaves for the identity provider's logout.
+  const signOutEverywhere = useCallback(() => {
+    void openConfirm({
+      title: "Sign out of all devices?",
+      content: "This signs you out everywhere, including this browser.",
+      okText: "Sign out everywhere",
+      cancelText: "Cancel",
+      danger: true,
+      onOk: async () => {
+        const { orgId: currentOrgId, csrfToken } =
+          useSessionStore.getState().sessionDetails ?? {};
+        try {
+          const response = await axios({
+            method: "POST",
+            url: `/api/v1/unstract/${currentOrgId}/users/sessions/revoke-all/`,
+            headers: { "X-CSRFToken": csrfToken },
+            // A stalled request must end in the error below, not a dead menu.
+            timeout: SIGN_OUT_EVERYWHERE_TIMEOUT_MS,
+          });
+          // The session is already gone, so with no provider logout to open
+          // the browser goes to the landing page, not the GET logout.
+          logout(response?.data?.redirect_url, "/landing");
+        } catch (err) {
+          // Nothing confirms the other devices were signed out: stay and say so.
+          setAlertDetails(
+            handleException(
+              err,
+              "Could not sign out of all devices. Try again.",
+            ),
+          );
+        }
+      },
+    });
+  }, [logout, setAlertDetails, handleException]);
 
   // Prepare org list for switching
   const cascadeOptions = useMemo(() => {
@@ -380,6 +434,21 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
           </Button>
         ),
       },
+      // On the item, not the Button: Radix turns Enter/Space into a click on
+      // the item itself, which never reaches the Button's own handler.
+      isLoggedIn && {
+        key: "9",
+        onClick: signOutEverywhere,
+        label: (
+          <Button
+            icon={<MonitorSmartphone />}
+            className="logout-button"
+            type="text"
+          >
+            Sign out of all devices
+          </Button>
+        ),
+      },
     ].filter(Boolean);
   }, [
     isUnstract,
@@ -389,6 +458,8 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
     orgName,
     orgId,
     shouldDisableRouting,
+    isLoggedIn,
+    signOutEverywhere,
   ]);
 
   // Function to get the initials from the user name
@@ -409,7 +480,7 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
         ) : isUnstract ? (
           <CustomLogo
             className="topbar-logo cursor-pointer"
-            Logo={ProductLogo}
+            Logo={DocumentStudioLogo}
             onClick={() =>
               navigate(`/${sessionDetails?.orgName}/${homePagePath}`)
             }
@@ -440,7 +511,7 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
                     Your setup process is incomplete. Now, that&apos;s a bummer!
                   </span>
                   <a href={onBoardUrl} className="top-nav-alert-link">
-                    Complete it to start using Unstract
+                    Complete it to start using Document Studio
                   </a>
                 </>
               }
@@ -508,6 +579,11 @@ CustomLogo.propTypes = {
   onClick: PropTypes.func.isRequired,
   className: PropTypes.string.isRequired,
   Logo: PropTypes.elementType.isRequired,
+};
+
+DocumentStudioLogo.propTypes = {
+  onClick: PropTypes.func.isRequired,
+  className: PropTypes.string.isRequired,
 };
 
 export { TopNavBar };

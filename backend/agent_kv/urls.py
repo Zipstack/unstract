@@ -1,6 +1,7 @@
 from django.urls import path
 
 from agent_kv.hitl_config_views import AgentKVHitlConfigView, AgentKVHitlFieldsView
+from agent_kv.job_views import AgentKVJobLogViewSet, AgentKVJobViewSet
 from agent_kv.views import AgentKVKeyViewSet
 
 urlpatterns = [
@@ -37,5 +38,18 @@ urlpatterns = [
         "keys/<uuid:pk>/rotate/",
         AgentKVKeyViewSet.as_view({"post": "rotate"}),
         name="agent_kv_key_rotate",
+    ),
+    # Read-only, session-authenticated, and NOT the public
+    # `/api/v1/agentic-extract/...` surface -- see `job_views` for why the Logs
+    # screen cannot call that one.
+    path(
+        "jobs/",
+        AgentKVJobViewSet.as_view({"get": "list"}),
+        name="agent_kv_job_list",
+    ),
+    path(
+        "jobs/<uuid:pk>/logs/",
+        AgentKVJobLogViewSet.as_view({"get": "list"}),
+        name="agent_kv_job_logs",
     ),
 ]
