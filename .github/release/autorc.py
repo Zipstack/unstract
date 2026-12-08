@@ -137,9 +137,7 @@ def release_runs(slug, since):
     out = {wf: get(wf, "per_page=100") for wf in BUSY}
     day = dt.datetime.fromtimestamp(since, dt.UTC).strftime("%Y-%m-%d")
     seen = {r["html_url"] for r in out[TAKE_RC]}
-    out[
-        TAKE_RC
-    ] += [  # older than every run already listed, so the list stays newest first
+    out[TAKE_RC] += [
         r
         for r in get(TAKE_RC, f"per_page=100&created=>={day}", "--paginate")
         if r["html_url"] not in seen
@@ -164,13 +162,16 @@ def busy(runs, branch):
 
 
 def taken_since(runs, branch, since):
-    """The newest on-prem Take RC run of branch created after unix time since, or None."""
-    for r in runs[TAKE_RC]:
-        title = r["display_title"]
-        if title.startswith(f"Take RC · {branch} · ") and "on-prem" in title:
-            created = dt.datetime.fromisoformat(r["created_at"].replace("Z", "+00:00"))
-            return r if created.timestamp() > since else None
-    return None
+    """The newest on-prem Take RC run of branch created after unix time since, or None. Runs may be in any order."""
+    after = [
+        r
+        for r in runs[TAKE_RC]
+        if r["display_title"].startswith(f"Take RC · {branch} · ")
+        and "on-prem" in r["display_title"]
+        and dt.datetime.fromisoformat(r["created_at"].replace("Z", "+00:00")).timestamp()
+        > since
+    ]
+    return max(after, key=lambda r: r["created_at"], default=None)
 
 
 def _git_in(stdin, *args):

@@ -396,6 +396,21 @@ class Run(unittest.TestCase):
             summary,
         )
 
+    def test_take_rc_order_does_not_matter(self):
+        picked = self.now - dt.timedelta(hours=2)
+        self.repos.fix(CLOUD, "a", picked=picked)
+        self.runs = [  # an older run listed first, as the two listings can merge
+            take_rc(created=picked - dt.timedelta(hours=1)),
+            take_rc(created=self.now - dt.timedelta(minutes=90)),
+            take_rc(conclusion="success", created=self.now - dt.timedelta(hours=1)),
+        ]
+        summary, _ = self.run_()
+        self.assertEqual(self.dispatched, [])
+        self.assertIn(
+            "  on-prem Take RC https://x/take-rc/on-prem (success) ran after the fix",
+            summary,
+        )
+
     def test_take_rc_past_100_newer_runs_blocks(self):
         self.repos.fix(CLOUD, "a", picked=self.now - dt.timedelta(hours=2))
         self.runs = [take_rc(targets="cloud") for _ in range(100)]
