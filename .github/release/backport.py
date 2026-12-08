@@ -804,6 +804,9 @@ def rescan_plan(held_by_branch):
     return plan, unclassifiable
 
 
+_PICKED = []  # every row pick_row made this run, so a later failure still alerts on it
+
+
 def pick_row(slug, sha, b, cls, pr, title):
     """A failure never stalls the other branches."""
     try:
@@ -821,7 +824,7 @@ def pick_row(slug, sha, b, cls, pr, title):
         run("git", "cherry-pick", "--abort", check=False)
         outcome, detail = "failed", f"{type(e).__name__}: {e}"
     print(f"{sha[:7]} {cls} {b}: {outcome} {detail}")
-    return (
+    row = (
         sha,
         pr,
         cls,
@@ -829,6 +832,8 @@ def pick_row(slug, sha, b, cls, pr, title):
         f"{outcome}{':' if outcome in ('skipped', 'failed') else ''} {detail}",
         rel,
     )
+    _PICKED.append(row)
+    return row
 
 
 def _rescan_classes(slug, scan):
@@ -964,7 +969,10 @@ _AUTHORS = {}
 
 
 def fix_author(slug, src):
-    """(login, is_bot) of the fix PR's author, else None; cached per run so the PR and the alert agree."""
+    """(login, is_bot, merger) of the fix PR, else None; merger is "" when unmerged or a bot.
+
+    Cached per run so the PR and the alert agree.
+    """
     if not re.fullmatch(r"#\d+", src):
         return None
     if (slug, src) in _AUTHORS:
@@ -974,18 +982,22 @@ def fix_author(slug, src):
             "api",
             f"repos/{slug}/pulls/{src[1:]}",
             "--jq",
-            '.user.login + " " + .user.type',
+            '[.user.login, .user.type, .merged_by.login // "", .merged_by.type // ""] | join(" ")',
         )
     except RuntimeError as e:
         print(f"::warning::author of {src}: {str(e).splitlines()[0]}")
         out = ""
-    login, _, kind = out.partition(" ")
-    _AUTHORS[slug, src] = (login, kind == "Bot") if login else None
+    login, kind, merger, merger_kind = (out.split(" ") + [""] * 4)[:4]
+    merger = merger if merger_kind == "User" else ""
+    _AUTHORS[slug, src] = (login, kind == "Bot", merger) if login else None
     return _AUTHORS[slug, src]
 
 
 def conflict_alert(slug, rows, slack_ids):
-    """One Slack line per conflict PR this run opened; a person is mentioned by Slack ID when mapped."""
+    """One Slack line per conflict PR this run opened.
+
+    Mentions the fix's author by Slack ID when mapped, else whoever merged it when mapped; never a bot.
+    """
     out = []
     for _, src, _, _, res, _ in rows:
         if not res.startswith("pr "):
@@ -995,6 +1007,8 @@ def conflict_alert(slug, rows, slack_ids):
             by = ""
         elif not who[1] and slack_ids.get(who[0]):
             by = f" by <@{slack_ids[who[0]]}>"
+        elif slack_ids.get(who[2]):
+            by = f" by @{who[0]}, merged by <@{slack_ids[who[2]]}>"
         else:
             by = f" by @{who[0]}"
         out.append(f"⚠️ Backport conflict: {res[3:]} (original {src}{by})")
@@ -1354,16 +1368,18 @@ def main():
         listed = listed_branches(a.lines)
     except ValueError as e:
         sys.exit(f"::error::lines: {e}")
-    if a.rescan:
-        rows, missing, owed = rescan(slug, targets, listed)
-    else:
-        rows = dispatch(slug, targets, a.commits, listed)
-    # Written before the summary work, whose gh calls can end the run: a later run won't re-alert.
-    if (alert := conflict_alert(slug, rows, slack_ids())) and os.environ.get(
-        "GITHUB_OUTPUT"
-    ):
-        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-            f.write(f"conflicts<<{EOF}\n{alert}\n{EOF}\n")
+    # Written however the run ends, before the summary work: a later run won't re-alert.
+    try:
+        if a.rescan:
+            rows, missing, owed = rescan(slug, targets, listed)
+        else:
+            rows = dispatch(slug, targets, a.commits, listed)
+    finally:
+        if (alert := conflict_alert(slug, _PICKED, slack_ids())) and os.environ.get(
+            "GITHUB_OUTPUT"
+        ):
+            with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                f.write(f"conflicts<<{EOF}\n{alert}\n{EOF}\n")
     failed = sum(res.startswith("failed") for *_, res, _ in rows)
     # Every owed commit ends the run picked, declined, on a pick head, or not a fix; else the run is red.
     try:

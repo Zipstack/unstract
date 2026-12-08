@@ -1490,7 +1490,7 @@ class Pick(unittest.TestCase):
     def gh(self, *a, token=None, retry=True):
         self.calls.append(a)
         if a[:2] == ("api", "repos/o/r/pulls/5"):
-            if a[-1].startswith(".user"):
+            if ".user.login" in a[-1]:
                 if isinstance(self.author, Exception):
                     raise self.author
                 return self.author
@@ -1532,6 +1532,14 @@ class Pick(unittest.TestCase):
             "assignees[]=chandrasekharan-zipstack",
         )
 
+    def test_author_lookup_reads_the_merger(self):
+        self.conflict()
+        jq = next(a[-1] for a in self.calls if ".user.login" in a[-1])
+        self.assertEqual(
+            jq,
+            '[.user.login, .user.type, .merged_by.login // "", .merged_by.type // ""] | join(" ")',
+        )
+
     def test_conflict_pr_by_a_bot_assigns_no_one(self):
         self.author = "dependabot[bot] Bot"
         self.assertNotIn("@", self.conflict().split("\n", 1)[0])
@@ -1547,7 +1555,7 @@ class Pick(unittest.TestCase):
     def test_clean_pick_assigns_no_one(self):
         self.assertEqual(self.pick()[0], "merged")
         self.assertNotIn("assign", [c.args[0] for c in self.soft.call_args_list])
-        self.assertFalse(any(a[-1].startswith(".user") for a in self.calls))
+        self.assertFalse(any(".user.login" in a[-1] for a in self.calls))
 
     def squashed_message(self):
         with (
@@ -1740,6 +1748,10 @@ class OpenPR(unittest.TestCase):
 
 
 class PickRow(unittest.TestCase):
+    def setUp(self):
+        bp._PICKED.clear()
+        self.addCleanup(bp._PICKED.clear)
+
     def test_relevance_failure_never_fails_the_pick(self):
         with (
             mock.patch.object(
@@ -1751,6 +1763,7 @@ class PickRow(unittest.TestCase):
             row = bp.pick_row("o/r", "c" * 40, "release/1.0", "rc", "#5", "t")
         self.assertEqual(row[4], "merged abc1234 (#8)")
         self.assertEqual(row[5], "unknown (RuntimeError: bad \\| path)")
+        self.assertEqual(bp._PICKED, [row])  # kept for the alert if a later pick raises
 
     def test_failure_names_its_type(self):
         with (
@@ -2170,8 +2183,9 @@ class ConflictAlert(unittest.TestCase):
     URL = "https://github.com/Zipstack/unstract/pull/"
 
     def setUp(self):
-        bp._AUTHORS.clear()
-        self.addCleanup(bp._AUTHORS.clear)
+        for cache in (bp._AUTHORS, bp._PICKED):
+            cache.clear()
+            self.addCleanup(cache.clear)
 
     AUTHORS = {
         "repos/o/r/pulls/2561": "chandrasekharan-zipstack User",
@@ -2211,6 +2225,42 @@ class ConflictAlert(unittest.TestCase):
                 f"⚠️ Backport conflict: {self.URL}2606 (original #2561 by <@U01>)",
                 f"⚠️ Backport conflict: {self.URL}2608 (original #2562 by @ritwik-g)",  # unmapped
                 f"⚠️ Backport conflict: {self.URL}2609 (original #2563 by @dependabot[bot])",  # a bot
+            ],
+        )
+
+    def test_no_mappable_author_falls_back_to_the_merger(self):
+        authors = {
+            "1": "dependabot[bot] Bot ritwik-g User",  # a bot's fix: its merger
+            "2": "outsider User ritwik-g User",  # an unmapped or fork author: the merger
+            "3": "chandrasekharan-zipstack User ritwik-g User",  # a mapped author wins
+            "4": "outsider User someone User",  # neither mapped: names only
+            "5": "dependabot[bot] Bot renovate[bot] Bot",  # never a bot, even if mapped
+            "6": "outsider User",  # not merged
+        }
+        rows = [
+            ("a" * 40, f"#{n}", "0.190", "release/0.190", f"pr {self.URL}{n}", "-")
+            for n in authors
+        ]
+        with mock.patch.object(bp, "gh", lambda *a, **k: authors[a[1].rsplit("/", 1)[1]]):
+            text = bp.conflict_alert(
+                "o/r",
+                rows,
+                {
+                    "ritwik-g": "U03",
+                    "chandrasekharan-zipstack": "U01",
+                    "renovate[bot]": "U04",
+                    "dependabot[bot]": "U02",
+                },
+            )
+        self.assertEqual(
+            [line.split("(original ", 1)[1] for line in text.split("\n")],
+            [
+                "#1 by @dependabot[bot], merged by <@U03>)",
+                "#2 by @outsider, merged by <@U03>)",
+                "#3 by <@U01>)",
+                "#4 by @outsider)",
+                "#5 by @dependabot[bot])",
+                "#6 by @outsider)",
             ],
         )
 
@@ -2263,7 +2313,18 @@ class ConflictAlert(unittest.TestCase):
 
         self.assertRaises(RuntimeError, self.main, conflict_prs)
 
-    def main(self, conflict_prs):
+    def dispatch(self, *a):
+        bp._PICKED.extend(self.rows())
+        return self.rows()
+
+    def test_main_alerts_on_conflicts_opened_before_a_failure(self):
+        def dispatch(*a):
+            bp._PICKED.extend(self.rows()[:1])
+            raise RuntimeError("fix_class: HTTP 502")
+
+        self.assertRaises(RuntimeError, self.main, lambda slug: [], dispatch)
+
+    def main(self, conflict_prs, dispatch=None):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         state, out = (os.path.join(tmp.name, n) for n in ("state.json", "out"))
@@ -2280,7 +2341,7 @@ class ConflictAlert(unittest.TestCase):
             mock.patch("sys.argv", argv),
             mock.patch.dict(os.environ, env, clear=True),
             mock.patch.object(bp, "gh", self.gh),
-            mock.patch.object(bp, "dispatch", lambda *a: self.rows()),
+            mock.patch.object(bp, "dispatch", dispatch or self.dispatch),
             mock.patch.object(bp, "owed_now", lambda slug, targets: {}),
             mock.patch.object(bp, "backport_heads", lambda: set()),
             mock.patch.object(bp, "conflict_prs", conflict_prs),
@@ -2296,9 +2357,13 @@ class ConflictAlert(unittest.TestCase):
             text = f.read()
         self.assertEqual(text.count("conflicts<<"), 1)
         lines = text.split("\n")
+        opened = [r[4][3:] for r in bp._PICKED if r[4].startswith("pr ")]
         self.assertEqual(lines[0], f"conflicts<<{bp.EOF}")
-        self.assertEqual(lines[4:], [bp.EOF, ""])
-        self.assertIn("<@U03>", lines[2])
+        self.assertEqual(
+            [u for u, line in zip(opened, lines[1:], strict=False) if u in line], opened
+        )
+        self.assertEqual(lines[1 + len(opened) :], [bp.EOF, ""])
+        self.assertEqual("<@U03>" in text, len(opened) > 1)  # #2562's author is mapped
 
 
 class MainLeftUndone(unittest.TestCase):
