@@ -63,7 +63,6 @@ export function StatTile({
           )}
         >
           <Icon aria-hidden className="ui:size-3 ui:shrink-0" />
-          {/* The arrow is hidden, so the direction is spoken as a word. */}
           <span>
             <span className="ui:sr-only">{`${DELTA[delta.direction].spoken} `}</span>
             {delta.value}
