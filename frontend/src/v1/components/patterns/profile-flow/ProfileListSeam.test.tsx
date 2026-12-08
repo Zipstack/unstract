@@ -195,6 +195,39 @@ describe("ProfileListSeam", () => {
     await waitFor(() => expect(deletes).toEqual(["a1"]));
   });
 
+  it("does not refetch a profile deleted from its drawer", async () => {
+    const { path, deletes } = api(DEFAULT_SESSION);
+    let detailReads = 0;
+    mockApi(
+      http.get(path("/adapter/a1/"), () => {
+        detailReads += 1;
+        return deletes.length > 0
+          ? HttpResponse.json({ detail: "Not found." }, { status: 404 })
+          : HttpResponse.json(openaiDetail);
+      }),
+    );
+    const { user } = renderList();
+    await user.click(await screen.findByText("gpt prod"));
+    const drawer = await screen.findByTestId("profile-drawer");
+    await within(drawer).findByText("Stored encrypted");
+    const readsBefore = detailReads;
+    await user.click(
+      within(drawer).getByRole("button", { name: "Delete LLM profile" }),
+    );
+    const confirmDialog = await screen.findByRole("alertdialog", {
+      name: "Delete “gpt prod”?",
+    });
+    passGuard();
+    await user.click(
+      within(confirmDialog).getByRole("button", { name: "Delete LLM profile" }),
+    );
+    await waitFor(() => expect(deletes).toEqual(["a1"]));
+    await waitFor(() =>
+      expect(screen.queryByTestId("profile-drawer")).not.toBeInTheDocument(),
+    );
+    expect(detailReads).toBe(readsBefore);
+  });
+
   it("shows the server's reason in the blocked confirm when the profile is in use", async () => {
     const { path, deletes } = api(DEFAULT_SESSION);
     mockApi(

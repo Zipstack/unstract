@@ -61,7 +61,14 @@ export function useDeleteProfile(
         });
         return false;
       }
-      await queryClient.invalidateQueries({ queryKey: api.allKey() });
+      // The deleted profile's own settings are not refetched: they are gone,
+      // and its open drawer would only fetch a 404.
+      const gone = api.settings(profile.id).queryKey;
+      await queryClient.invalidateQueries({
+        queryKey: api.allKey(),
+        predicate: ({ queryKey }) =>
+          !gone.every((part, index) => queryKey[index] === part),
+      });
       toast.success(`Deleted “${profile.name}”`);
       return true;
     },
