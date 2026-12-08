@@ -140,9 +140,17 @@ class ConnectorProcessor:
             oauth_key = credentials.get(ConnectorAuthKey.OAUTH_KEY)
             if oauth_key:  # Only fetch from cache if oauth_key is provided
                 try:
-                    credentials = ConnectorAuthHelper.get_oauth_creds_from_cache(
+                    oauth_tokens = ConnectorAuthHelper.get_oauth_creds_from_cache(
                         cache_key=oauth_key, delete_key=False
                     )
+                    # The form's settings (SharePoint's site_url, drive_id) are
+                    # tested with the account's tokens, as a save stores them.
+                    form_settings = {
+                        key: value
+                        for key, value in credentials.items()
+                        if key != ConnectorAuthKey.OAUTH_KEY
+                    }
+                    credentials = {**form_settings, **(oauth_tokens or {})}
                 except Exception as exc:
                     logger.error(
                         "Error while testing file based OAuth supported "
