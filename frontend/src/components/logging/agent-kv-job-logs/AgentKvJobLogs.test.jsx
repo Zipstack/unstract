@@ -222,6 +222,20 @@ function replyBarePageNotFound({ job = {} } = {}) {
  */
 const settle = () => act(async () => undefined);
 
+/**
+ * Start a log request, then change the level filter while it is still open, so
+ * two fetches are in flight. Returns both pendings: `[0]` is the stale
+ * unfiltered one, `[1]` the newer filtered one.
+ */
+async function racingFetches(level = "ERROR") {
+  const pending = deferLogs({ job: kvJob("COMPLETED") });
+  const rendered = render(<AgentKvJobLogs />);
+  await waitFor(() => expect(pending.length).toBe(1));
+  pickLevel(rendered.container, level);
+  await waitFor(() => expect(pending.length).toBe(2));
+  return { ...rendered, pending };
+}
+
 /** Load a multi-page log and move the reader to page 2. */
 async function onPageTwo() {
   reply({ job: kvJob("COMPLETED"), lines: [line(1, "a line")], count: 120 });
@@ -804,15 +818,8 @@ describe("AgentKvJobLogs", () => {
      * page number the filter could not support, which the next poll then
      * re-requested and got a 404 for.
      */
-    const pending = deferLogs({
-      job: kvJob("COMPLETED"),
-    });
-    const { container } = render(<AgentKvJobLogs />);
-    await waitFor(() => expect(pending.length).toBe(1));
-
     // The reader filters while the first request is still open.
-    pickLevel(container, "ERROR");
-    await waitFor(() => expect(pending.length).toBe(2));
+    const { pending } = await racingFetches("ERROR");
 
     // The NEWER (filtered) response lands first...
     await act(async () => {
@@ -833,14 +840,7 @@ describe("AgentKvJobLogs", () => {
      * `setLines([])` and wiped rows a newer, successful request had already
      * put on screen -- and, having suppressed the alert, said nothing.
      */
-    const pending = deferLogs({
-      job: kvJob("COMPLETED"),
-    });
-    const { container } = render(<AgentKvJobLogs />);
-    await waitFor(() => expect(pending.length).toBe(1));
-
-    pickLevel(container, "WARN");
-    await waitFor(() => expect(pending.length).toBe(2));
+    const { pending } = await racingFetches("WARN");
 
     await act(async () => {
       pending[1].resolve([line(7, "a WARN line")], 1);
@@ -901,14 +901,7 @@ describe("AgentKvJobLogs", () => {
      * spurious toast, cleared the retention flag over a newer screen, and
      * charged the poll's budget.
      */
-    const pending = deferLogs({
-      job: kvJob("COMPLETED"),
-    });
-    const { container } = render(<AgentKvJobLogs />);
-    await waitFor(() => expect(pending.length).toBe(1));
-
-    pickLevel(container, "ERROR");
-    await waitFor(() => expect(pending.length).toBe(2));
+    const { container, pending } = await racingFetches("ERROR");
 
     await act(async () => {
       pending[1].resolve([line(3, "the newest line")], 1);
@@ -929,14 +922,7 @@ describe("AgentKvJobLogs", () => {
      * hoisting the write above the check offered pages the filter cannot
      * support -- which the next fetch then 404s on.
      */
-    const pending = deferLogs({
-      job: kvJob("COMPLETED"),
-    });
-    const { container } = render(<AgentKvJobLogs />);
-    await waitFor(() => expect(pending.length).toBe(1));
-
-    pickLevel(container, "ERROR");
-    await waitFor(() => expect(pending.length).toBe(2));
+    const { container, pending } = await racingFetches("ERROR");
 
     await act(async () => {
       pending[1].resolve([line(9, "one filtered line")], 1);
@@ -958,14 +944,7 @@ describe("AgentKvJobLogs", () => {
      * table rendered "No log lines for this job" for a job that has lines --
      * which reads as an answer rather than as a wait.
      */
-    const pending = deferLogs({
-      job: kvJob("COMPLETED"),
-    });
-    const { container } = render(<AgentKvJobLogs />);
-    await waitFor(() => expect(pending.length).toBe(1));
-
-    pickLevel(container, "WARN");
-    await waitFor(() => expect(pending.length).toBe(2));
+    const { pending } = await racingFetches("WARN");
 
     // The older request settles first; the newer one is still outstanding.
     await act(async () => {
