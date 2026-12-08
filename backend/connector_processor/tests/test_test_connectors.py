@@ -4,9 +4,11 @@ with the signed-in account's tokens, not replaced by them.
 
 from unittest import mock
 
+import pytest
 from connector_auth_v2.constants import ConnectorAuthKey
 
 from connector_processor.connector_processor import ConnectorProcessor
+from connector_processor.exceptions import OAuthTimeOut
 
 SHAREPOINT_ID = "sharepoint|c8f4a9e2-7b3d-4e5f-a1c6-9d8e7f6b5a4c"
 MODULE = "connector_processor.connector_processor"
@@ -66,3 +68,23 @@ def test_oauth_tokens_win_over_form_values():
 def test_without_a_sign_in_the_form_is_tested_as_sent():
     credentials = {"auth_type": "client_credentials", "client_id": "id"}
     assert _test(credentials, None) == credentials
+
+
+def test_an_expired_sign_in_is_not_tested_with_stored_tokens():
+    with (
+        mock.patch(
+            f"{MODULE}.fetch_connectors_by_key_value",
+            return_value=[{"id": SHAREPOINT_ID, "oauth": True}],
+        ),
+        mock.patch(
+            f"{MODULE}.ConnectorAuthHelper.get_oauth_creds_from_cache",
+            return_value=None,
+        ),
+        mock.patch(f"{MODULE}.Connectorkit") as kit,
+        pytest.raises(OAuthTimeOut),
+    ):
+        ConnectorProcessor.test_connectors(
+            SHAREPOINT_ID,
+            {"access_token": "other-account", ConnectorAuthKey.OAUTH_KEY: "gone"},
+        )
+    kit.assert_not_called()
