@@ -146,7 +146,10 @@ When Back, Forward or a link changes the sort, the URL wins: a
 one (it goes to page 1 when its sort changes, from an effect), and following
 it would push over the entry just restored and drop Forward. Any other page
 still goes through, so Pagination can bring a pasted page past the end into
-range.
+range. That correction comes from an effect, and a page asked for from a
+child's effect replaces the entry instead of pushing one: pushed, Back would
+land on the page past the end, which is corrected and pushed again, so Back
+could never leave the list.
 
 Writes from one hook compose, however many come before a render. Two
 writers in the same handler do not: a second list (`prefix`) or a drawer's

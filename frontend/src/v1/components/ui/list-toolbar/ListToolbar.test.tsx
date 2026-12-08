@@ -396,7 +396,9 @@ const SERVER_ROWS = [{ id: "a" }, { id: "b" }];
 let navigateTo: NavigateFunction = () => undefined;
 
 /** A server-paged table on the hook, as the README wires one; 100 rows over 4 pages. */
-function ServerList(): JSX.Element {
+function ServerList({
+  total = 100,
+}: Readonly<{ total?: number }>): JSX.Element {
   const list = useListState(DEPLOYMENT_LIST);
   navigateTo = useNavigate();
   return (
@@ -413,7 +415,7 @@ function ServerList(): JSX.Element {
           mode: "server",
           page: list.state.page,
           pageSize: list.state.pageSize,
-          total: 100,
+          total,
           onPageChange: list.setPage,
           onPageSizeChange: list.setPageSize,
         }}
@@ -440,6 +442,29 @@ describe("ListToolbar with a server-paged DataTable", () => {
     renderV1(<ServerList />, { route: "/?page=9" });
     // 100 rows at 25 a page: the last page is 4.
     expect(url()).toBe("?page=4");
+  });
+
+  it("corrects a page past the end in place, so Back leaves it", () => {
+    renderV1(<ServerList />, { route: "/?page=2" });
+    act(() => navigateTo("/?page=9"));
+    expect(url()).toBe("?page=4");
+    act(() => navigateTo(-1));
+    expect(url()).toBe("?page=2");
+  });
+
+  it("corrects in place when the count arrives or shrinks under the page", () => {
+    const { rerender } = renderV1(<ServerList total={0} />);
+    act(() => navigateTo("/?page=9"));
+    // No count yet: the page from the URL stays.
+    expect(url()).toBe("?page=9");
+    rerender(<ServerList total={100} />);
+    expect(url()).toBe("?page=4");
+    // Rows deleted: 50 rows make 2 pages.
+    rerender(<ServerList total={50} />);
+    expect(url()).toBe("?page=2");
+    // One entry, corrected twice: Back goes to where the list was before.
+    act(() => navigateTo(-1));
+    expect(url()).toBe("");
   });
 
   it("keeps the corrected page when Back restores a sort", async () => {

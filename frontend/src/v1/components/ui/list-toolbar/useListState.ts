@@ -140,11 +140,21 @@ export function useListState<
   // page that keeps the first row in view in the same handler, and that page
   // belongs to the size's entry, so one Back undoes both.
   const sizeWritten = useRef(false);
+  // True from this hook's layout effects to its passive effects: the window in
+  // which the children's effects run. A page asked for there is a correction,
+  // not a step: Pagination bringing a page past the end into range once the
+  // count arrives or shrinks. Pushing it would make Back land on the page past
+  // the end, which is corrected and pushed again, so Back could not leave.
+  const inEffects = useRef(false);
+  useLayoutEffect(() => {
+    inEffects.current = true;
+  });
   // After every commit. Effects run children first, so by now the table's
   // have seen the change.
   useEffect(() => {
     restoringSort.current = false;
     sizeWritten.current = false;
+    inEffects.current = false;
   });
 
   const write = useCallback(
@@ -260,7 +270,7 @@ export function useListState<
         return;
       }
       write((s) => ({ ...s, page: Math.max(1, Math.floor(page)) }), {
-        replace: sizeWritten.current,
+        replace: sizeWritten.current || inEffects.current,
       });
     },
     [write],
