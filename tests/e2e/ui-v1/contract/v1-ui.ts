@@ -24,13 +24,7 @@ export const THEME_ATTRIBUTE = "data-theme";
 export const APP_MOUNTED_SELECTOR = "#root *:visible";
 
 /**
- * Test ids of the one skeleton, empty state, error and no-permission view.
- * Still assumed: the core state components (P1) define the real ids, and the
- * selector convention for v1 tests is pending a team decision.
+ * Test ids of the one skeleton, empty state, error and no-permission view,
+ * from the frontend's own module, so they cannot drift.
  */
-export const STATE_TEST_IDS = {
-  loading: "v1-state-loading",
-  empty: "v1-state-empty",
-  error: "v1-state-error",
-  noPermission: "v1-state-no-permission",
-} as const;
+export { STATE_TEST_IDS } from "../../../../frontend/src/v1/lib/testIds.ts";
