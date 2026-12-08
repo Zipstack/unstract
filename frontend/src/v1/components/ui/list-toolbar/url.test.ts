@@ -6,6 +6,7 @@ import {
   listConfigProblems,
   listStateKey,
   parseListState,
+  sameValues,
   serializeListState,
   toOrdering,
 } from "./url";
@@ -206,6 +207,16 @@ describe("listStateKey", () => {
   });
 });
 
+describe("sameValues", () => {
+  it("compares the values as sets, in any order", () => {
+    expect(sameValues(["a", "b"], ["b", "a"])).toBe(true);
+    expect(sameValues(["a", "a"], ["a", "b"])).toBe(false);
+    expect(sameValues(["a", "b"], ["a", "a"])).toBe(false);
+    expect(sameValues(["a", "a"], ["a"])).toBe(true);
+    expect(sameValues([], [])).toBe(true);
+  });
+});
+
 describe("filtersAtDefault", () => {
   it("compares each facet with its default", () => {
     expect(filtersAtDefault(CONFIG, parse("").filters)).toBe(true);
@@ -245,6 +256,7 @@ describe("listConfigProblems", () => {
           many: { label: "Many", set: { single: ["a", "c"] } },
           rest: { label: "Rest", set: { stray: ["z"] } },
           echo: { label: "Echo", set: { twice: ["b", "b"] } },
+          odd: { label: "Odd", set: { stray: ["pending"] } },
         },
         sorts: [{ columnId: "name", label: "Name" }],
         defaultSort: { columnId: "other", direction: "asc" },
@@ -259,8 +271,10 @@ describe("listConfigProblems", () => {
       'facet "stray" defaults to a value it does not offer',
       'quick filter "ghost" sets unknown facet "missing"',
       'quick filter "many" sets several values on single-value facet "single"',
+      'quick filter "rest" sets a value "stray" does not offer',
       'quick filter "rest" sets only the facets\' defaults',
       'quick filter "echo" repeats a value on "twice"',
+      'quick filter "odd" sets a value "stray" does not offer',
       'default sort "other" is not in sorts',
       "default page size 30 is not in pageSizes",
     ]);

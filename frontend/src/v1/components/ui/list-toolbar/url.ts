@@ -126,9 +126,18 @@ function quickFilterProblems(
     }
     if (!facet) {
       problems.push(`quick filter "${id}" sets unknown facet "${facetId}"`);
-    } else if (!facet.multiple && values.length > 1) {
+      continue;
+    }
+    if (!facet.multiple && values.length > 1) {
       problems.push(
         `quick filter "${id}" sets several values on single-value facet "${facetId}"`,
+      );
+    }
+    // Normalising would drop it, so the quick filter could never turn on.
+    const offered = facet.options?.map((o) => o.value);
+    if (offered && values.some((v) => !offered.includes(v))) {
+      problems.push(
+        `quick filter "${id}" sets a value "${facetId}" does not offer`,
       );
     }
   }
@@ -271,12 +280,14 @@ export function parseListState<F extends FacetConfigs>(
   };
 }
 
-/** Whether two value lists hold the same values, in any order. */
+/** Whether two value lists hold the same values, in any order, repeats ignored. */
 export function sameValues(
   a: readonly string[],
   b: readonly string[],
 ): boolean {
-  return a.length === b.length && a.every((v) => b.includes(v));
+  const left = new Set(a);
+  const right = new Set(b);
+  return left.size === right.size && [...left].every((v) => right.has(v));
 }
 
 function sameSort(a: DataTableSort | null, b: DataTableSort | null): boolean {
@@ -352,7 +363,7 @@ export function serializeListState<F extends FacetConfigs>(
   return next;
 }
 
-/** Whether any facet differs from its default. */
+/** Whether every facet holds its default. */
 export function filtersAtDefault<F extends FacetConfigs>(
   config: ListStateConfig<F, QuickFilterConfigs<F>>,
   filters: ListFilters<F>,

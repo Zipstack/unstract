@@ -66,7 +66,13 @@ function CountSlot({
   if (counts === undefined || counts === "unavailable") {
     return null;
   }
-  const count = value === null ? counts.total : counts.values[value];
+  // Own keys only: a server option's value may be "constructor".
+  const count =
+    value === null
+      ? counts.total
+      : Object.hasOwn(counts.values, value)
+        ? counts.values[value]
+        : undefined;
   if (count === undefined) {
     return null;
   }

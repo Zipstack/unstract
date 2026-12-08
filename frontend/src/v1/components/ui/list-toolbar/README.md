@@ -111,7 +111,8 @@ back to, default none).
 
 `defineListState` throws on a facet id that is a reserved name (`q`,
 `sort`, `page`, `pageSize`), repeated or empty option values, defaults a
-facet does not offer, quick filters on unknown facets, and a default sort or
+facet does not offer, quick filters on unknown facets or with values a facet
+does not offer, and a default sort or
 page size the list does not offer. Declare configs at module scope: the hook
 re-parses when the config object changes.
 

@@ -179,6 +179,29 @@ describe("ListToolbar", () => {
     expect(screen.getByRole("menuitemradio", { name: "Deepak" })).toBeVisible();
   });
 
+  it("shows no count for a value named after an Object.prototype key", async () => {
+    function Owners(): JSX.Element {
+      const list = useListState(DEPLOYMENT_LIST);
+      return (
+        <ListToolbar
+          list={list}
+          label="API deployments"
+          options={{ owner: [{ value: "constructor", label: "Constructor" }] }}
+          counts={{
+            state: "ready",
+            facets: { owner: { total: 3, values: {} } },
+          }}
+        />
+      );
+    }
+    const { user } = renderV1(<Owners />);
+    await user.click(chip(/^Owner/));
+    expect(
+      screen.getByRole("menuitemradio", { name: "Constructor" }),
+    ).toBeVisible();
+    expect(screen.queryByText("NaN")).not.toBeInTheDocument();
+  });
+
   it("shows placeholders while counts load, and a note when they are unavailable", async () => {
     const loading = setup("/", { state: "loading" });
     await loading.user.click(chip(/^Status/));
