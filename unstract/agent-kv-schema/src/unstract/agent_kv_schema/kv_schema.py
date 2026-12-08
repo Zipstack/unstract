@@ -116,9 +116,9 @@ def _walk_array(
     """Compile an `_array` node into one ArraySpec.
 
     Column paths are row-LOCAL: each column walks with its own name as the
-    whole path and an empty `arrays` sink, so a nested array would have nowhere
-    to land -- which is why it is rejected explicitly first rather than left to
-    disappear into that sink.
+    whole path. A nested array has no place in a row, so it is rejected: a
+    direct `_array` column up front, and one under a group in the row once the
+    column's walk has collected it into a local sink.
     """
     extra = set(node.keys()) - RESERVED_NODE
     if extra:
@@ -137,14 +137,20 @@ def _walk_array(
             raise ValueError(
                 f"Nested array at {'.'.join(path_parts)}.{col_name} is P8b (not supported in P8a)"
             )
+        nested: list[ArraySpec] = []
         _walk(
             col_node,
             [col_name],
             item_specs,
-            [],
+            nested,
             max_depth=max_depth,
             depth=depth + 1,
         )
+        if nested:
+            raise ValueError(
+                f"Nested array at {'.'.join(path_parts)}.{nested[0].path} is not "
+                f"supported: a list inside a list row"
+            )
     arrays.append(
         ArraySpec(
             path=".".join(path_parts),

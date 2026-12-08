@@ -149,8 +149,9 @@ A schema node is one of three shapes, decided structurally:
   `_array`'s value is itself a flat object of leaf columns (row-local paths, not
   dotted). `description` is optional context; `_key` (optional) names a column used for
   row identity in downstream scoring, otherwise rows are matched positionally. A
-  nested array inside an array's row schema is rejected at compile time ("not supported
-  in P8a") — arrays are single-level only in v1.
+  list anywhere inside an array's row schema, including one under a group of columns,
+  is rejected at compile time ("Nested array at ...") — arrays are single-level only
+  in v1.
 
   `_dedup` (optional, default `true`) controls whether rows identical in **every**
   extracted column are collapsed to one. Leave it on for documents where
