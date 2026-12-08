@@ -731,4 +731,25 @@ describe("ProfileFlowDialog: review fixes", () => {
       await screen.findByText("openai · credentials are encrypted at rest"),
     ).toBeInTheDocument();
   });
+
+  it("holds test and save on an edit while a new sign-in is open", async () => {
+    connectorApi();
+    fakePopup();
+    const { user } = renderDialog({ target: CONNECTOR, editId: "c1" });
+    await screen.findByLabelText("Name of the connector *");
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
+    await user.click(
+      screen.getByRole("button", { name: "Sign in with Google" }),
+    );
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Test connection" }),
+    ).toBeDisabled();
+    signalOAuth("success");
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Save changes" }),
+      ).toBeEnabled(),
+    );
+  });
 });

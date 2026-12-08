@@ -61,7 +61,10 @@ function display(value: unknown): string {
   if (typeof value === "boolean") {
     return value ? "On" : "Off";
   }
-  return typeof value === "object" ? JSON.stringify(value) : String(value);
+  const text =
+    typeof value === "object" ? JSON.stringify(value) : String(value);
+  // A connection URL can carry a password: `postgresql://user:pass@host/db`.
+  return text.replace(/(\/\/[^/\s:@]*):[^@\s/]*@/g, "$1:••••@");
 }
 
 /** The settings as the schema labels them; secrets are never shown here. */

@@ -16,7 +16,7 @@ const DOT: Readonly<Record<Status, string>> = {
 
 /**
  * A profile's last recorded connection test, as the lists draw it (L16): a
- * dot and a word. P2-T12 adds the time and the failure's cause.
+ * dot and a word.
  */
 export function TestStatus({
   status,

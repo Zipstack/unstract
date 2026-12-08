@@ -231,8 +231,10 @@ function ConfigureForm({
     needsOAuth && oauth.state.status === "signed-in"
       ? oauth.state.cacheKey
       : undefined;
-  // A new connector cannot be tested or saved before it has signed in.
-  const blockedOnOAuth = needsOAuth && !editing && !oauthKey;
+  // A new connector cannot be tested or saved before it has signed in, and
+  // nothing is, while a sign-in is open: its account would be lost.
+  const blockedOnOAuth =
+    needsOAuth && ((!editing && !oauthKey) || oauth.state.status === "pending");
 
   // Shown fields, plus what the form does not show: OAuth tokens, object
   // settings and their defaults. Fields of hidden branches are dropped.

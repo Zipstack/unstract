@@ -1,7 +1,4 @@
-/*
- * The public API of the adapter and connector profile flows (P2-T05). P2-T09,
- * P3-T01…T05, P5-T06 and P5-T17 build on it: add to it, do not rename it.
- */
+/* The public API of the profile flows. Other pages build on it: add to it, do not rename it. */
 export {
   DEFAULT_CONNECTOR_MODES,
   type ProfileApi,

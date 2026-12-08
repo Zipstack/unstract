@@ -92,11 +92,7 @@ function ProviderGroup({
   );
 }
 
-/**
- * The grouped-by-provider view (L15): one section per provider, A–Z, with its
- * count. Group rows inside one table are a P1-T11 follow-up, so each group is
- * its own table for now.
- */
+/** The grouped-by-provider view (L15): one table per provider, A–Z, with counts. */
 export function GroupedProfiles({
   profiles,
   providerName,
