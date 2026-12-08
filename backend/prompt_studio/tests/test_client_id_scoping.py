@@ -1,8 +1,5 @@
-"""Prompt Studio run endpoints pin client-supplied ids to the authorized tool.
-
-A prompt_id / document_id / profile_manager from another project in the same
-org must answer 404, as if it did not exist, rather than being resolved
-org-wide and run against this tool.
+"""Run endpoints 404 a prompt_id / document_id / profile_manager from another
+project, instead of resolving it org-wide and running it against this tool.
 """
 
 import secrets

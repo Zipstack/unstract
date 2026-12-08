@@ -129,10 +129,8 @@ def _multi_var_lookup_block_response(custom_tool, prompt_ids=None):
 
 
 def _foreign_profile_response(profile_manager_id, custom_tool):
-    """404 when a client-supplied profile id is not in this project.
-
-    A profile from another project otherwise resolves org-wide and lends its
-    adapters to this run; answer as if it did not exist.
+    """404 for a profile id outside this project: it would otherwise resolve
+    org-wide and lend its adapters to the run.
     """
     if (
         profile_manager_id
@@ -686,8 +684,7 @@ class PromptStudioCoreView(
                 prompt_id__in=prompt_ids, tool_id=custom_tool
             ).order_by("sequence_number")
         )
-        # A prompt_id from another project is filtered out by the tool pin, so a
-        # short count means at least one id is foreign or missing: 404, as if absent.
+        # Short count means some prompt_id is foreign or missing: 404, as if absent.
         if len(prompts) != len(set(prompt_ids)):
             return Response(
                 {"error": "No matching prompts found for the provided prompt_ids."},
