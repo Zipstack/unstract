@@ -1,6 +1,5 @@
 import type { DataTableSort } from "@v1/components/ui/data-table";
 
-/** One value a facet offers. */
 export type FacetOption<V extends string = string> = Readonly<{
   value: V;
   label: string;

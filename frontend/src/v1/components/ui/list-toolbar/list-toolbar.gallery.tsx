@@ -226,6 +226,23 @@ const COLUMNS: DataTableColumn<GalleryDeployment>[] = [
   },
 ];
 
+/** The rows' "today", fixed so the example and its snapshot never drift. */
+const TODAY = Date.parse("2026-11-30");
+const DAY_MS = 86_400_000;
+const WINDOW_DAYS: Readonly<Record<string, number>> = {
+  "24h": 1,
+  "7d": 7,
+  "30d": 30,
+};
+
+function ranInWindow(lastRun: string | null, window: string | undefined) {
+  if (window === undefined) {
+    return true;
+  }
+  const days = WINDOW_DAYS[window] ?? 0;
+  return lastRun !== null && TODAY - Date.parse(lastRun) < days * DAY_MS;
+}
+
 /**
  * The toolbar and the DataTable on one list state, as P2-T04 composes them:
  * the table's header sort and the toolbar's sort menu are the same URL value,
@@ -239,7 +256,8 @@ export function DeploymentListWithTable(): JSX.Element {
       (search === "" ||
         row.name.toLowerCase().includes(search.toLowerCase())) &&
       (filters.status.length === 0 || filters.status.includes(row.status)) &&
-      (filters.owner.length === 0 || filters.owner.includes(row.owner)),
+      (filters.owner.length === 0 || filters.owner.includes(row.owner)) &&
+      ranInWindow(row.lastRun, filters.lastRun[0]),
   );
   return (
     <DataTable

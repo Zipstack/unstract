@@ -79,6 +79,9 @@ function facetProblems(id: string, facet: FacetConfig): string[] {
     problems.push(`facet "${id}" repeats an option value`);
   }
   const defaults = facet.defaultValue ?? [];
+  if (new Set(defaults).size !== defaults.length) {
+    problems.push(`facet "${id}" repeats a default value`);
+  }
   if (!facet.multiple && defaults.length > 1) {
     problems.push(`single-value facet "${id}" has several defaults`);
   }
@@ -99,6 +102,9 @@ function quickFilterProblems(
   );
   for (const [facetId, values] of entries) {
     const facet = config.filters?.[facetId];
+    if (new Set(values).size !== values.length) {
+      problems.push(`quick filter "${id}" repeats a value on "${facetId}"`);
+    }
     if (!facet) {
       problems.push(`quick filter "${id}" sets unknown facet "${facetId}"`);
     } else if (!facet.multiple && values.length > 1) {
@@ -131,11 +137,9 @@ export function listConfigProblems(config: AnyConfig): string[] {
   if (defaultSort !== undefined && sortIds && !sortIds.includes(defaultSort)) {
     problems.push(`default sort "${defaultSort}" is not in sorts`);
   }
-  const size = config.defaultPageSize;
-  if (
-    size !== undefined &&
-    !(config.pageSizes ?? DEFAULT_PAGE_SIZES).includes(size)
-  ) {
+  // The implicit default too: a table must offer the size it starts with.
+  const size = config.defaultPageSize ?? DEFAULT_PAGE_SIZE;
+  if (!(config.pageSizes ?? DEFAULT_PAGE_SIZES).includes(size)) {
     problems.push(`default page size ${size} is not in pageSizes`);
   }
   return problems;
