@@ -62,16 +62,6 @@ async function tick(times = 1) {
   }
 }
 
-/** Run a body on fake timers, restoring real ones however it ends. */
-async function onFakeTimers(body) {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  try {
-    await body();
-  } finally {
-    vi.useRealTimers();
-  }
-}
-
 /** One job row. The extractor is `kv` unless a test is about `table`. */
 function kvJob(status = "COMPLETED", extractor = "kv") {
   return { id: JOB_ID, status, extractor };
