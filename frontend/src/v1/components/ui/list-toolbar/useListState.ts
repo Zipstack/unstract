@@ -109,27 +109,33 @@ export function useListState<
   // The query this hook last wrote. A URL that differs came from outside:
   // Back, Forward or a link.
   const ownWrite = useRef<string | null>(null);
-  // Set while a commit applies an outside change, until its effects have run.
-  // The DataTable resets to page 1 from an effect when its sort changes; on
-  // Back that would push over the entry just restored and drop Forward, so
-  // `setPage` is ignored in that window: the URL already holds the page.
-  const syncingFromUrl = useRef(false);
+  // Set while a commit applies an outside change of sort, until its effects
+  // have run. The DataTable asks for page 1 from an effect when its sort
+  // changes; on Back that would push over the entry just restored and drop
+  // Forward, so `setPage(1)` is ignored in that window: the URL already holds
+  // the page. Other pages still go through, so Pagination can bring a pasted
+  // `?page=9` into range.
+  const restoringSort = useRef(false);
+  const sortKey = JSON.stringify(state.sort);
+  const lastSortKey = useRef(sortKey);
   useLayoutEffect(() => {
     paramsRef.current = params;
-    syncingFromUrl.current = params.toString() !== ownWrite.current;
+    const outside = params.toString() !== ownWrite.current;
     ownWrite.current = null;
-    if (syncingFromUrl.current) {
+    restoringSort.current = outside && sortKey !== lastSortKey.current;
+    lastSortKey.current = sortKey;
+    if (outside) {
       // The URL wins: a search still waiting would replace the entry just
       // restored, even when Back changed only a filter.
       cancelPending();
       latestInput.current = state.search;
       setSearchInput(state.search);
     }
-  }, [params, state.search, cancelPending]);
+  }, [params, sortKey, state.search, cancelPending]);
   // After every commit. Effects run children first, so by now the table's
   // have seen the change.
   useEffect(() => {
-    syncingFromUrl.current = false;
+    restoringSort.current = false;
   });
 
   const write = useCallback(
@@ -230,7 +236,7 @@ export function useListState<
 
   const setPage = useCallback(
     (page: number) => {
-      if (syncingFromUrl.current) {
+      if (restoringSort.current && page === 1) {
         return;
       }
       write((s) => ({ ...s, page: Math.max(1, Math.floor(page)) }));

@@ -392,6 +392,21 @@ describe("ListToolbar with a server-paged DataTable", () => {
     expect(url()).toBe("?sort=name");
   });
 
+  it("brings a pasted page past the end into range", () => {
+    renderV1(<ServerList />, { route: "/?page=9" });
+    // 100 rows at 25 a page: the last page is 4.
+    expect(url()).toBe("?page=4");
+  });
+
+  it("keeps the corrected page when Back restores a sort", async () => {
+    const { user } = renderV1(<ServerList />, { route: "/?sort=name&page=9" });
+    expect(url()).toBe("?sort=name&page=4");
+    await user.click(chip(/^Sort/));
+    await user.click(screen.getByRole("menuitemradio", { name: "Total runs" }));
+    act(() => navigateTo(-1));
+    expect(url()).toBe("?sort=name&page=4");
+  });
+
   it("goes to page 1 on a sort from the menu, in one history entry", async () => {
     const { user } = renderV1(<ServerList />, { route: "/?page=3" });
     await user.click(chip(/^Sort/));

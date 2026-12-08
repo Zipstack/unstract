@@ -134,11 +134,12 @@ change to search, filters or sort goes back to page 1. Back, Forward or a
 link resets the box to the URL's search and drops a search still waiting,
 even when only a filter changed.
 
-When Back, Forward or a link changes the URL, the URL wins: a `setPage`
-made while that change renders is ignored. The DataTable sends one (it goes
-to page 1 when its sort changes, from an effect), and following it would
-push over the entry just restored and drop Forward. Later page changes go
-through as usual.
+When Back, Forward or a link changes the sort, the URL wins: a
+`setPage(1)` made while that change renders is ignored. The DataTable sends
+one (it goes to page 1 when its sort changes, from an effect), and following
+it would push over the entry just restored and drop Forward. Any other page
+still goes through, so Pagination can bring a pasted page past the end into
+range.
 
 Writes from one hook compose, however many come before a render. Two
 writers in the same handler do not: a second list (`prefix`) or a drawer's
