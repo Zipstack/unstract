@@ -279,7 +279,12 @@ class TestLeadershipGating:
         with patch.object(reaper_mod, "recover_expired_barriers", return_value=[]):
             t = threading.Thread(target=reaper.run, kwargs={"install_signals": False})
             t.start()
-            time.sleep(0.05)
+            # A fixed sleep can stop the loop before its first tick on a loaded
+            # runner; then it never becomes leader and has nothing to release.
+            deadline = time.monotonic() + 5
+            while not reaper.is_leader and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert reaper.is_leader
             reaper.stop()
             t.join(timeout=5)
         assert not t.is_alive()
