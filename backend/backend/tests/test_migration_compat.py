@@ -1206,7 +1206,7 @@ class RuleTests(SimpleTestCase):
             # COLUMN is optional, and case does not matter.
             ("DO $$ BEGIN ALTER TABLE widget DROP note; END $$", "unclassified-drop"),
             ("do $$ begin alter table widget drop column note; end $$", "unclassified-drop"),
-            # CASCADE drops the columns, or the column defaults, that use what it drops.
+            # CASCADE drops the tables, columns or column defaults that use what it drops.
             ("DROP TYPE status_enum CASCADE", "unclassified-drop"),
             ("DROP SEQUENCE widget_id_seq CASCADE", "unclassified-drop"),
             ("DROP SCHEMA legacy CASCADE", "unclassified-drop"),
@@ -1232,12 +1232,13 @@ class RuleTests(SimpleTestCase):
             # Postgres lets ALTER INDEX rename a table, and ALTER VIEW a table's column.
             # Only the whole statement: what follows a rename is not exempt.
             ("ALTER SEQUENCE widget_id_seq RENAME TO widget_seq, DROP COLUMN code", "unclassified-drop"),
+            # A table name the guard cannot parse.
             ("ALTER TABLE db.public.widget RENAME TO gadget", "unclassified-drop"),
             ("ALTER INDEX widget RENAME TO gadget", "unclassified-drop"),
             ("ALTER INDEX widget_code_idx RENAME TO widget_sku_idx", "unclassified-drop"),
             ("ALTER VIEW widget RENAME COLUMN code TO sku", "unclassified-drop"),
             ("ALTER MATERIALIZED VIEW widget RENAME COLUMN code TO sku", "unclassified-drop"),
-            # Old writes of a renamed enum value fail; a moved object is not renamed.
+            # Only RENAME TO is exempt, and a move (SET SCHEMA) is not a rename.
             ("ALTER TYPE status_enum RENAME VALUE 'a' TO 'b'", "unclassified-drop"),
             ("ALTER TYPE address RENAME ATTRIBUTE a TO b CASCADE", "unclassified-drop"),
             ("ALTER FUNCTION tidy() SET SCHEMA archive", "unclassified-drop"),
@@ -1277,6 +1278,46 @@ class RuleTests(SimpleTestCase):
         self.assertEqual(
             _sql("ALTER TABLE widget_tags ALTER COLUMN tag_id SET NOT NULL"), []
         )
+        # A column this release adds to that table is not one Django created there.
+        added = "ALTER TABLE widget_tags ADD COLUMN note text"
+        self.assertEqual(
+            _lint(
+                migrations.RunSQL(
+                    [added, "ALTER TABLE widget_tags ALTER COLUMN note SET NOT NULL"]
+                )
+            ),
+            [("0", "add-not-null")],
+        )
+        self.assertEqual(
+            _lint(
+                migrations.RunSQL(
+                    [added, "ALTER TABLE widget_tags ALTER COLUMN note TYPE varchar"]
+                )
+            ),
+            [],
+        )
+        self.assertEqual(
+            _sql("ALTER TABLE widget_tags ALTER COLUMN id TYPE bigint"),
+            [("0", "alter-column-type")],
+        )
+        self.assertEqual(
+            _sql("ALTER TABLE widget_tags RENAME COLUMN widget_id TO item_id"),
+            [("0", "rename-column")],
+        )
+        # A many-to-many to its own model: Django names the columns from_ and to_.
+        released = _released(
+            migrations.AddField("widget", "parts", models.ManyToManyField("probe.Widget"))
+        )
+        for column, rule in (
+            ("from_widget_id", "rename-column"),
+            ("to_widget_id", "rename-column"),
+            ("widget_id", "contract-drop"),
+        ):
+            with self.subTest(column):
+                rename = migrations.RunSQL(
+                    f"ALTER TABLE widget_parts RENAME COLUMN {column} TO x"
+                )
+                self.assertEqual(_lint(rename, released=released), [("0", rule)])
         self.assertEqual(
             _sql('ALTER TABLE widget RENAME COLUMN "code" TO sku'),
             [("0", "rename-column")],

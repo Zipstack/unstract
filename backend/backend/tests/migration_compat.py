@@ -168,9 +168,10 @@ RULES: dict[str, tuple[str, str]] = {
         "Give RunSQL a list with one statement in each item, outside any DO block, "
         "without backslash escapes and with a plain table name, so that the guard "
         "classifies each one; then do what that finding says. For an index, use "
-        "RenameIndex or RemoveIndex. A DROP ... CASCADE, which also drops the columns "
-        "and column defaults that use what it drops, and a rename of an enum value "
-        "have no way through: they need a change to this check.",
+        "RenameIndex or RemoveIndex. Only the statements backend/README.md lists under "
+        "'Writing migrations' become waivable once split; any other that drops, renames "
+        "or moves an object (a DROP ... CASCADE, a rename of an enum value) has no way "
+        "through: it needs a change to this check.",
     ),
     "drop-unique": (
         "The previous release may name these columns in INSERT ... ON CONFLICT (raw SQL "
@@ -341,6 +342,16 @@ def _auto_m2m_table(model_state, field, name: str) -> str | None:
     return _norm(field.db_table or truncate_name(f"{_table(model_state)}_{name}", 63))
 
 
+def _auto_m2m_columns(model_key: Key, field) -> frozenset[str]:
+    """The columns of the table Django creates for a ManyToManyField: id and a foreign
+    key to each side, from_<model>_id and to_<model>_id when both sides are one model."""
+    source = model_key[1]
+    target = _target(field, model_key)[1]
+    if source == target:
+        source, target = f"from_{source}", f"to_{target}"
+    return frozenset({"id", f"{source}_id", f"{target}_id"})
+
+
 def _column_type(state: ProjectState, model_key: Key, name: str, depth: int = 0) -> str:
     """The database type of a column; a foreign key has the type of the key it points at."""
     field = state.models[model_key].fields[name]
@@ -412,8 +423,9 @@ _DROPS_OR_RENAMES = re.compile(r"\b(DROP|RENAME|SET\s+SCHEMA)\b", re.I)
 # one without CASCADE (Postgres then refuses if anything depends on it): raw-sql, so
 # the waiver says why the previous release does not use it. Matched only against one
 # statement the guard has read to the end. ALTER INDEX is left out because Postgres
-# lets it rename a table; RENAME COLUMN, VALUE and ATTRIBUTE are left out because
-# ALTER VIEW renames a table's column and a renamed enum value breaks old writes.
+# lets it rename a table. Only RENAME TO is exempt: ALTER VIEW ... RENAME COLUMN
+# renames a table's column, RENAME VALUE breaks old writes of the enum value, and
+# RENAME ATTRIBUTE ... CASCADE renames columns of typed tables.
 _OTHER_OBJECT = re.compile(
     r"ALTER\s+(?:SEQUENCE|VIEW|MATERIALIZED\s+VIEW|FUNCTION|PROCEDURE|TYPE|DOMAIN)\s+"
     rf"(?:IF\s+EXISTS\s+)?{_NAME}(?:\s*\([^()]*\))?\s+RENAME\s+TO\s+{_ID}"
@@ -614,11 +626,11 @@ class _Linter:
     def __init__(self, state: ProjectState):
         self.state = state  # running state; mutated as operations are applied
         self.schema = released_schema(state)  # the previous release's tables and columns
-        # Auto-created many-to-many tables of the previous release: the schema lists no
-        # columns for them, but that release joins on every one.
+        # Auto-created many-to-many tables of the previous release, with the columns
+        # Django creates in them: the schema lists none, but that release joins on each.
         self.released_m2m = {
-            through
-            for model_state in state.models.values()
+            through: _auto_m2m_columns(key, model_field)
+            for key, model_state in state.models.items()
             if _has_table(model_state)
             for name, model_field in model_state.fields.items()
             if model_field.many_to_many
@@ -1192,7 +1204,7 @@ class _Linter:
     ) -> None:
         """raw-sql, or unclassified-drop when the text says DROP, RENAME or SET SCHEMA
         anywhere, quoted bodies included (a DO block): a word in a literal costs a
-        split. The exception, _OTHER_OBJECT, needs `whole`: one statement read to its
+        split, and it may stay unclassified. The exception, _OTHER_OBJECT, needs `whole`: one statement read to its
         end, not text the guard could not split or a part of an ALTER TABLE."""
         other = whole and _OTHER_OBJECT.fullmatch(_without_literals(sql).strip())
         drops = not other and _DROPS_OR_RENAMES.search(sql)
@@ -1232,7 +1244,7 @@ class _Linter:
             column = _norm(drop.group(1))
             if not self._born_new(table, column):
                 known = released is not None and (
-                    column in released or table in self.released_m2m
+                    column in released or column in self.released_m2m.get(table, ())
                 )
                 self._report(
                     path, "drop-column" if known else "contract-drop", detail, table
@@ -1259,7 +1271,7 @@ class _Linter:
         elif rename := _RENAME_COLUMN.fullmatch(action):
             column = _norm(rename.group(1))
             if released is not None and not self._born_new(table, column):
-                known = column in released or table in self.released_m2m
+                known = column in released or column in self.released_m2m.get(table, ())
                 self._report(
                     path, "rename-column" if known else "contract-drop", detail, table
                 )
@@ -1291,8 +1303,9 @@ class _Linter:
         released = self.schema.get(table)
         # The field the previous release declares; None for a column it does not have.
         model_field = (released or {}).get(column)
-        # Every column of a released auto-created many-to-many table is used and NOT NULL.
-        m2m = table in self.released_m2m
+        # A column Django created in a released auto-created many-to-many table: used by
+        # the previous release, and NOT NULL.
+        m2m = column in self.released_m2m.get(table, ())
         if re.match(r"SET\s+NOT\s+NULL\b", change, re.I):
             if model_field is None and not m2m:
                 # A column added in this release: the same hazard as add-not-null.
@@ -1301,8 +1314,9 @@ class _Linter:
             elif model_field is not None and model_field.null:
                 self._report(path, "set-not-null", detail, table)
             else:
-                # The released model already says NOT NULL: the second step of the
-                # two-release recipe. Only another writer can still send NULL.
+                # Already NOT NULL in the previous release (its model says so, or Django
+                # created the column for a many-to-many). Only another writer can still
+                # send NULL.
                 self._report_if_shared(path, table, detail)
         elif re.match(r"(SET\s+DATA\s+)?TYPE\b", change, re.I):
             if model_field is not None or m2m:
