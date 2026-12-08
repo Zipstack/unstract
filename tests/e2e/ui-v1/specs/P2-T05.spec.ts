@@ -205,6 +205,7 @@ test.describe("P2-T05 profile flows", { tag: DIST.all }, () => {
     app,
     seed,
   }) => {
+    test.setTimeout(2 * TEST_TIMEOUT);
     const cacheKey = "e2e-oauth-key";
     // The provider is stubbed: the cache key, and a login page that reports
     // success the way v0's /oauth-status page does.
@@ -260,7 +261,11 @@ test.describe("P2-T05 profile flows", { tag: DIST.all }, () => {
     };
     expect(body.connector_metadata["oauth-key"]).toBe(cacheKey);
 
-    await dialog.getByRole("button", { name: "Cancel" }).click();
+    // The dialog cannot close while the test runs; the stub's key fails it.
+    await expect(dialog.getByTestId("test-result")).toBeVisible({
+      timeout: TEST_TIMEOUT,
+    });
+    await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
   });
 });

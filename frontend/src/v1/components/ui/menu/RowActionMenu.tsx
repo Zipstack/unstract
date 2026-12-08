@@ -73,7 +73,13 @@ const PARTS = {
 function ActionList({
   actions,
   kind,
-}: Readonly<{ actions: readonly MenuAction[]; kind: Kind }>): JSX.Element {
+  testId,
+}: Readonly<{
+  actions: readonly MenuAction[];
+  kind: Kind;
+  /** Each item derives `<testId>-item-<id>`. */
+  testId?: string;
+}>): JSX.Element {
   const { Item, Separator } = PARTS[kind];
   return (
     <>
@@ -81,7 +87,11 @@ function ActionList({
         <Fragment key={group[0].id}>
           {index > 0 && <Separator />}
           {group.map(({ id, label, group: _group, ...item }) => (
-            <Item key={id} {...item}>
+            <Item
+              key={id}
+              data-testid={testId && `${testId}-item-${id}`}
+              {...item}
+            >
               {label}
             </Item>
           ))}
@@ -109,6 +119,11 @@ export type RowActionMenuProps = Readonly<{
    * but the active one, so a long table is not a long Tab.
    */
   tabIndex?: number;
+  /**
+   * Lands on the kebab; the open menu derives `<id>-menu` and each item
+   * `<id>-item-<action id>`.
+   */
+  "data-testid"?: string;
 }>;
 
 /** A row's kebab and its action menu. */
@@ -121,6 +136,7 @@ export function RowActionMenu({
   onOpenChange,
   className,
   tabIndex,
+  "data-testid": testId,
 }: RowActionMenuProps): JSX.Element {
   return (
     <DropdownMenu open={open} onOpenChange={onOpenChange}>
@@ -130,10 +146,14 @@ export function RowActionMenu({
           disabled={disabled || actions.length === 0}
           className={className}
           tabIndex={tabIndex}
+          data-testid={testId}
         />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align={align}>
-        <ActionList actions={actions} kind="dropdown" />
+      <DropdownMenuContent
+        align={align}
+        data-testid={testId && `${testId}-menu`}
+      >
+        <ActionList actions={actions} kind="dropdown" testId={testId} />
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -144,6 +164,8 @@ export type RowContextMenuProps = Readonly<{
   /** The element right-click opens the menu on, e.g. the table row. */
   children: ReactElement;
   onOpenChange?: (open: boolean) => void;
+  /** Lands on the open menu; each item derives `<id>-item-<action id>`. */
+  "data-testid"?: string;
 }>;
 
 /**
@@ -155,14 +177,15 @@ export function RowContextMenu({
   actions,
   children,
   onOpenChange,
+  "data-testid": testId,
 }: RowContextMenuProps): JSX.Element {
   return (
     <ContextMenu onOpenChange={onOpenChange}>
       <ContextMenuTrigger asChild disabled={actions.length === 0}>
         {children}
       </ContextMenuTrigger>
-      <ContextMenuContent>
-        <ActionList actions={actions} kind="context" />
+      <ContextMenuContent data-testid={testId}>
+        <ActionList actions={actions} kind="context" testId={testId} />
       </ContextMenuContent>
     </ContextMenu>
   );

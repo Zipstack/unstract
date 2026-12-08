@@ -156,9 +156,16 @@ export type TestOutcome =
   | Readonly<{ ok: false; cause: string; requestId?: string }>;
 
 /** A failed test's cause, as the server words it. */
+// Connector test errors arrive wrapped in a Markdown code fence.
+const unfence = (text: string) => text.replaceAll(/`{3}\w*/g, "").trim();
+
 export function testFailure(error: unknown): TestOutcome {
   if (error instanceof ApiError) {
-    return { ok: false, cause: error.message, requestId: error.requestId };
+    return {
+      ok: false,
+      cause: unfence(error.message),
+      requestId: error.requestId,
+    };
   }
   return {
     ok: false,

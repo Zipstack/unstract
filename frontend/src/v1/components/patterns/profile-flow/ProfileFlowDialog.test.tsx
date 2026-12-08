@@ -198,6 +198,36 @@ describe("ProfileFlowDialog: add an adapter", () => {
     expect(calls.create).toHaveLength(0);
   });
 
+  it("shows a fenced test cause as plain text", async () => {
+    adapterApi();
+    mockApi(
+      http.post(path("/test_adapters/"), () =>
+        HttpResponse.json(
+          {
+            type: "client_error",
+            errors: [
+              {
+                code: "error",
+                detail: "Error from S3: ```\n[Errno 78] Wrong endpoint.\n```",
+                attr: null,
+              },
+            ],
+          },
+          { status: 400 },
+        ),
+      ),
+    );
+    const { user } = renderDialog({ providerId: OPENAI_ID });
+    await user.type(await screen.findByLabelText("Name *"), "n");
+    await user.type(screen.getByLabelText("API Key *"), "bad");
+    await user.click(screen.getByRole("button", { name: "Test connection" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "Error from S3: [Errno 78] Wrong endpoint.",
+    );
+    expect(alert).not.toHaveTextContent("```");
+  });
+
   it("shows a failed test's cause from the server", async () => {
     adapterApi();
     mockApi(
@@ -600,6 +630,21 @@ describe("ProfileFlowDialog: connectors", () => {
         key: null,
       },
     ]);
+  });
+
+  it("signs in first when an edited connector has no stored tokens", async () => {
+    connectorApi();
+    mockApi(
+      http.get(path("/connector/c1/"), () =>
+        HttpResponse.json({ ...gdriveDetail, connector_metadata: {} }),
+      ),
+    );
+    renderDialog({ target: CONNECTOR, editId: "c1" });
+    await screen.findByLabelText("Name of the connector *");
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Test connection" }),
+    ).toBeDisabled();
   });
 
   it("explains a connector with nothing to configure", async () => {
