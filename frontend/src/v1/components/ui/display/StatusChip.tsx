@@ -15,32 +15,31 @@ export const STATUS_TONES = [
 
 export type StatusTone = (typeof STATUS_TONES)[number];
 
-/** Text, border and tinted background per tone; RunHistoryBar shares them. */
+/**
+ * Border, tinted background and dot per tone; RunHistoryBar shares them. Text
+ * is foreground for every tone: tone text on its own tint falls under 4.5:1
+ * in at least one theme (tokens.test.ts checks the foreground pairs).
+ */
 export const TONE_CLASS: Record<
   StatusTone,
-  Readonly<{ text: string; bg: string; border: string; dot: string }>
+  Readonly<{ bg: string; border: string; dot: string }>
 > = {
   done: {
-    text: "ui:text-success",
     bg: "ui:bg-success/10",
     border: "ui:border-success",
     dot: "ui:bg-success",
   },
   waiting: {
-    text: "ui:text-warning",
     bg: "ui:bg-warning/10",
     border: "ui:border-warning",
     dot: "ui:bg-warning",
   },
   failed: {
-    text: "ui:text-destructive",
     bg: "ui:bg-destructive/10",
     border: "ui:border-destructive",
     dot: "ui:bg-destructive",
   },
   "not-started": {
-    // muted-foreground on `input` falls short of 4.5:1, so text is foreground.
-    text: "ui:text-foreground",
     bg: "ui:bg-input",
     border: "ui:border-border",
     dot: "ui:bg-muted-foreground",
@@ -68,9 +67,8 @@ export function StatusChip({
       // The transparent outline is the chip's edge in forced-colors mode,
       // which drops the tinted background.
       className={cn(
-        "ui:inline-flex ui:h-5 ui:max-w-full ui:shrink-0 ui:items-center ui:gap-1.5 ui:rounded-sm ui:px-2 ui:text-caption ui:font-medium ui:whitespace-nowrap ui:outline ui:-outline-offset-1 ui:outline-transparent",
+        "ui:inline-flex ui:h-5 ui:max-w-full ui:shrink-0 ui:items-center ui:gap-1.5 ui:rounded-sm ui:px-2 ui:text-caption ui:font-medium ui:text-foreground ui:whitespace-nowrap ui:outline ui:-outline-offset-1 ui:outline-transparent",
         toneClass.bg,
-        toneClass.text,
         className,
       )}
     >

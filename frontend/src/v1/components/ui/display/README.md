@@ -45,9 +45,10 @@ shows every variant.
 - **Status never relies on colour alone.** `StatusChip` always has a label;
   its dot is `aria-hidden`. `RunHistoryBar` pills show the status name.
 - **One status vocabulary.** `STATUS_TONES` is `done` (green), `waiting`
-  (amber), `failed` (red) and `not-started` (neutral), from the `success`,
-  `warning` and `destructive` tokens over a tint, and `foreground` over
-  `input` for `not-started`. It is
+  (amber), `failed` (red) and `not-started` (neutral). The dot, border and
+  tint carry the `success`, `warning` and `destructive` colour (`input` for
+  `not-started`); the text is `foreground` in every tone, because tone text
+  on its own tint falls under 4.5:1 in some theme. It is
   separate from the navigation `STEP_STATES`, which track a user's progress
   through steps.
 - **Badge or StatusChip.** A badge says what something is or how many; a

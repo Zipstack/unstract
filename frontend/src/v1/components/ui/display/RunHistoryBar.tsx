@@ -7,7 +7,10 @@ export const RUN_HISTORY_MAX = 5;
 
 export type RunHistoryRun = Readonly<{
   id: string;
-  /** The backend status (COMPLETED, ERROR, PARTIAL_SUCCESS, ...). */
+  /**
+   * The backend status (COMPLETED, ERROR, PARTIAL_SUCCESS, ...). The backend
+   * sends COMPLETED for a run whose every file failed; pass ERROR for it.
+   */
   status: string;
   /** Replaces the status name as the pill's text. */
   label?: string;
@@ -92,10 +95,9 @@ export function RunHistoryBar({
         const toneClass = TONE_CLASS[runStatusTone(run.status)];
         const text = run.label ?? runStatusName(run.status);
         const pill = cn(
-          "ui:rounded-sm ui:border ui:px-2.5 ui:py-1 ui:text-overline ui:uppercase",
+          "ui:rounded-sm ui:border ui:px-2.5 ui:py-1 ui:text-overline ui:text-foreground ui:uppercase",
           toneClass.border,
           toneClass.bg,
-          toneClass.text,
         );
         const name = run.at ? `${text}, run at ${run.at}` : text;
         return (
