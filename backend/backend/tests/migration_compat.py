@@ -168,10 +168,10 @@ RULES: dict[str, tuple[str, str]] = {
         "Give RunSQL a list with one statement in each item, outside any DO block, "
         "without backslash escapes and with a plain table name, so that the guard "
         "classifies each one; then do what that finding says. For an index, use "
-        "RenameIndex or RemoveIndex. Only the statements backend/README.md lists under "
-        "'Writing migrations' become waivable once split; any other that drops, renames "
-        "or moves an object (a DROP ... CASCADE, a rename of an enum value) has no way "
-        "through: it needs a change to this check.",
+        "RenameIndex or RemoveIndex. A statement still unclassified once split, other "
+        "than those backend/README.md lists under 'Writing migrations' (a DROP ... "
+        "CASCADE, a rename of an enum value), has no way through: it needs a change to "
+        "this check.",
     ),
     "drop-unique": (
         "The previous release may name these columns in INSERT ... ON CONFLICT (raw SQL "
@@ -627,7 +627,7 @@ class _Linter:
         self.state = state  # running state; mutated as operations are applied
         self.schema = released_schema(state)  # the previous release's tables and columns
         # Auto-created many-to-many tables of the previous release, with the columns
-        # Django creates in them: the schema lists none, but that release joins on each.
+        # Django creates in them: the schema lists none, but that release uses each.
         self.released_m2m = {
             through: _auto_m2m_columns(key, model_field)
             for key, model_state in state.models.items()
@@ -1204,8 +1204,9 @@ class _Linter:
     ) -> None:
         """raw-sql, or unclassified-drop when the text says DROP, RENAME or SET SCHEMA
         anywhere, quoted bodies included (a DO block): a word in a literal costs a
-        split, and it may stay unclassified. The exception, _OTHER_OBJECT, needs `whole`: one statement read to its
-        end, not text the guard could not split or a part of an ALTER TABLE."""
+        split, and may still leave the statement unclassified. The exception,
+        _OTHER_OBJECT, needs `whole`: one statement read to its end, not text the
+        guard could not split or a part of an ALTER TABLE."""
         other = whole and _OTHER_OBJECT.fullmatch(_without_literals(sql).strip())
         drops = not other and _DROPS_OR_RENAMES.search(sql)
         self._report(path, "unclassified-drop" if drops else "raw-sql", detail)

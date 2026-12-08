@@ -1229,11 +1229,11 @@ class RuleTests(SimpleTestCase):
             ("ALTER PROCEDURE tidy() RENAME TO tidy_up", "raw-sql"),
             ("ALTER TYPE status_enum RENAME TO status_kind", "raw-sql"),
             ("ALTER DOMAIN code_text RENAME TO sku_text", "raw-sql"),
-            # Postgres lets ALTER INDEX rename a table, and ALTER VIEW a table's column.
             # Only the whole statement: what follows a rename is not exempt.
             ("ALTER SEQUENCE widget_id_seq RENAME TO widget_seq, DROP COLUMN code", "unclassified-drop"),
             # A table name the guard cannot parse.
             ("ALTER TABLE db.public.widget RENAME TO gadget", "unclassified-drop"),
+            # Postgres lets ALTER INDEX rename a table, and ALTER VIEW a table's column.
             ("ALTER INDEX widget RENAME TO gadget", "unclassified-drop"),
             ("ALTER INDEX widget_code_idx RENAME TO widget_sku_idx", "unclassified-drop"),
             ("ALTER VIEW widget RENAME COLUMN code TO sku", "unclassified-drop"),
@@ -1318,6 +1318,9 @@ class RuleTests(SimpleTestCase):
                     f"ALTER TABLE widget_parts RENAME COLUMN {column} TO x"
                 )
                 self.assertEqual(_lint(rename, released=released), [("0", rule)])
+                drop = migrations.RunSQL(f"ALTER TABLE widget_parts DROP COLUMN {column}")
+                dropped = "drop-column" if rule == "rename-column" else rule
+                self.assertEqual(_lint(drop, released=released), [("0", dropped)])
         self.assertEqual(
             _sql('ALTER TABLE widget RENAME COLUMN "code" TO sku'),
             [("0", "rename-column")],
