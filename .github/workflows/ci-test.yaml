@@ -434,7 +434,8 @@ jobs:
             echo "::group::$t"
             echo "::stop-commands::$token"
             python3 "$t" || rc=1
-            echo "::$token::"
+            # A test's unterminated last line would swallow the resume command.
+            printf '\n::%s::\n' "$token"
             echo "::endgroup::"
           done
           for v in GITHUB_STEP_SUMMARY GITHUB_OUTPUT; do

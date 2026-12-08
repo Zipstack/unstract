@@ -7,7 +7,7 @@ from unittest import mock
 
 import backport_merge as bm
 
-# CI runs these with the job's own files set: a test reaching main() must not write them.
+# A test reaching main() must not write these; CI fails the run if one does.
 for _var in ("GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT"):
     os.environ.pop(_var, None)
 

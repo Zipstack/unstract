@@ -33,7 +33,7 @@ from test_backport_merge import (  # noqa: F401
     setUpModule,
 )
 
-# CI runs these with the job's own files set: a test reaching main() must not write them.
+# A test reaching main() must not write these; CI fails the run if one does.
 for _var in ("GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT"):
     os.environ.pop(_var, None)
 
@@ -2289,13 +2289,14 @@ class ConflictAlert(unittest.TestCase):
             mock.patch.object(bp, "gh", lambda *a, **k: authors[a[1].rsplit("/", 1)[1]]),
             mock.patch("sys.stdout", new_callable=io.StringIO),
         ):
-            by = lambda title, author="Some <One>": bp.commit_by(
+            by = lambda title, author="Some <One> & Co": bp.commit_by(
                 "o/r", title, author, ids
             )
             self.assertEqual(by("Fix x (#2561)"), " by @outsider, merged by <@U03>")
             self.assertEqual(by("Fix y (#2562) "), " by <@U01>")
-            self.assertEqual(by("Direct push"), " by @Some &lt;One&gt;")  # no (#N)
-            self.assertEqual(by("Fix (#2561) in the middle"), " by @Some &lt;One&gt;")
+            plain = " by @Some &lt;One&gt; &amp; Co"
+            self.assertEqual(by("Direct push"), plain)  # no (#N)
+            self.assertEqual(by("Fix (#2561) in the middle"), plain)
             self.assertEqual(by("Direct push", ""), "")
         with (
             mock.patch.object(bp, "gh", mock.Mock(side_effect=RuntimeError("HTTP 502"))),

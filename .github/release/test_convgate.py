@@ -18,13 +18,11 @@ import convgate as cg
 import relmgr as rm
 import relstate as rs
 
-# CI runs these with the job's own files set: a test reaching main() must not write them.
+# A test reaching main() must not write these; CI fails the run if one does.
 for _var in ("GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT"):
     os.environ.pop(_var, None)
 
 os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
-os.environ.pop("GITHUB_OUTPUT", None)
-os.environ.pop("GITHUB_STEP_SUMMARY", None)
 os.environ.pop("OSS_REPO", None)
 NOW = dt.datetime(2026, 9, 29, tzinfo=dt.UTC)
 DEV = ["-c", "user.name=Dev", "-c", "user.email=dev@example.com"]

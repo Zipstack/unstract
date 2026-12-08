@@ -1036,12 +1036,12 @@ def slack_ids():
         ids = json.loads(os.environ.get("RELEASE_SLACK_IDS") or "{}")
     except ValueError as e:
         print(
-            f"::warning::RELEASE_SLACK_IDS is not JSON ({e}); conflict alerts name GitHub logins"
+            f"::warning::RELEASE_SLACK_IDS is not JSON ({e}); Slack alerts name GitHub logins"
         )
         return {}
     if not isinstance(ids, dict):
         print(
-            "::warning::RELEASE_SLACK_IDS is not a JSON object; conflict alerts name GitHub logins"
+            "::warning::RELEASE_SLACK_IDS is not a JSON object; Slack alerts name GitHub logins"
         )
         return {}
     return ids
