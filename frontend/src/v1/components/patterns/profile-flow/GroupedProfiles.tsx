@@ -16,6 +16,8 @@ export type GroupedProfilesProps = Readonly<{
   rowActions?: (profile: Profile) => readonly DataTableRowAction[];
   /** "profiles", "connectors": the count's noun. */
   plural: string;
+  /** The count's noun for one; defaults to `plural` without its final "s". */
+  singular?: string;
 }>;
 
 type Group = Readonly<{
@@ -51,12 +53,14 @@ function ProviderGroup({
   onOpen,
   rowActions,
   plural,
+  singular,
 }: Readonly<{
   group: Group;
   columns: DataTableColumn<Profile>[];
   onOpen: (profile: Profile) => void;
   rowActions?: (profile: Profile) => readonly DataTableRowAction[];
   plural: string;
+  singular: string;
 }>): JSX.Element {
   const headingId = useId();
   return (
@@ -76,7 +80,7 @@ function ProviderGroup({
           {group.name}
         </h3>
         <span className="ui:text-caption ui:text-muted-foreground">
-          {group.rows.length} {plural}
+          {group.rows.length} {group.rows.length === 1 ? singular : plural}
         </span>
       </div>
       <DataTable
@@ -99,6 +103,7 @@ export function GroupedProfiles({
   onOpen,
   rowActions,
   plural,
+  singular = plural.replace(/s$/, ""),
 }: GroupedProfilesProps): JSX.Element {
   const groups = useMemo(
     () => groupByProvider(profiles, providerName),
@@ -118,6 +123,7 @@ export function GroupedProfiles({
           onOpen={onOpen}
           rowActions={rowActions}
           plural={plural}
+          singular={singular}
         />
       ))}
     </div>

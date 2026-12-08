@@ -283,7 +283,7 @@ describe("ProfileListSeam", () => {
       .getAllByRole("heading")
       .map((h) => h.textContent);
     expect(headings).toEqual(["Anthropic", "OpenAI"]);
-    expect(within(grouped).getAllByText("1 profiles")).toHaveLength(2);
+    expect(within(grouped).getAllByText("1 profile")).toHaveLength(2);
     expect(
       within(grouped).getByRole("table", { name: "OpenAI" }),
     ).toHaveTextContent("gpt prod");
@@ -356,6 +356,7 @@ describe("ProfileListSeam", () => {
             properties: {
               ...(openaiSchema.json_schema.properties as object),
               json_credentials: { type: "string", title: "Credentials" },
+              max_tokens: { type: "number", title: "Maximum Output Tokens" },
             },
           },
         }),
@@ -366,6 +367,7 @@ describe("ProfileListSeam", () => {
           adapter_metadata: {
             ...openaiDetail.adapter_metadata,
             json_credentials: '{"private_key":"pk"}',
+            max_tokens: 4096,
           },
         }),
       ),
@@ -377,6 +379,8 @@ describe("ProfileListSeam", () => {
       2,
     );
     expect(within(drawer).queryByText(/private_key/)).not.toBeInTheDocument();
+    // A token count is not a token.
+    expect(within(drawer).getByText("4096")).toBeInTheDocument();
   });
 
   it("hides the password inside a connection URL in the drawer", async () => {

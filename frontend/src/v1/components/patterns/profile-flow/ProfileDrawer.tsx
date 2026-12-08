@@ -134,7 +134,7 @@ function Configuration({
 
 // Not every credential is marked `format: password` (Vertex AI's and Document
 // AI's service-account JSON are not), so names are read too.
-const SENSITIVE_NAME = /credential|secret|token|password|private|key/i;
+const SENSITIVE_NAME = /credential|secret|password|private|(^|_)(key|token)$/i;
 
 const isSensitive = (field: Readonly<{ kind: string; name: string }>) =>
   field.kind === "secret" || SENSITIVE_NAME.test(field.name);
