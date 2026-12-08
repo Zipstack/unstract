@@ -10,7 +10,12 @@ import {
 import { useSession } from "@v1/lib/session";
 import { currentOrganizationId } from "@v1/services/context";
 import type { SearchResponse } from "@v1/services/globalSearch";
-import { SIDEBAR_ICON_BUTTON_CLASS } from "@v1/shell";
+import {
+  DOCUMENT_STUDIO,
+  LLM_WHISPERER,
+  type ShellProduct,
+  SIDEBAR_ICON_BUTTON_CLASS,
+} from "@v1/shell";
 import { UNAVAILABLE_HINT } from "@v1/shell/search/GlobalSearchPanel";
 import { useOldVersionStore } from "@v1/stores/oldVersion";
 import {
@@ -129,12 +134,12 @@ function renderGate(
     route = `/${ORG}/page`,
     wrap = (ui: ReactNode) => ui,
     page = access === "guest" ? <p>guest page</p> : <Page />,
-    shell = false,
+    shell = null,
   }: {
     route?: string;
     wrap?: (ui: ReactNode) => ReactNode;
     page?: ReactNode;
-    shell?: boolean;
+    shell?: ShellProduct | null;
   } = {},
 ) {
   const gate = (
@@ -413,7 +418,7 @@ describe("RouteGate", () => {
 describe("RouteGate shell", () => {
   it("wraps a signed-in organisation page in the shell", async () => {
     mockApi(...sessionHandlers(member));
-    renderGate("authenticated", { shell: true });
+    renderGate("authenticated", { shell: DOCUMENT_STUDIO });
     const content = await screen.findByText("page for Ada in Example Org");
     const { banner, rail, main } = shellParts();
     expect(banner).toBeInTheDocument();
@@ -423,7 +428,7 @@ describe("RouteGate shell", () => {
 
   it("puts global search in the top bar, styled for it", async () => {
     mockApi(...sessionHandlers(member));
-    renderGate("authenticated", { shell: true });
+    renderGate("authenticated", { shell: DOCUMENT_STUDIO });
     await screen.findByText("page for Ada in Example Org");
     const trigger = within(shellParts().banner as HTMLElement).getByRole(
       "button",
@@ -438,7 +443,7 @@ describe("RouteGate shell", () => {
   // an Apple platform, so here Ctrl+K is the modifier shortcut.
   it("mounts search once: one trigger, and Ctrl+K or / opens one panel", async () => {
     mockApi(...sessionHandlers(member));
-    renderGate("authenticated", { shell: true });
+    renderGate("authenticated", { shell: DOCUMENT_STUDIO });
     await screen.findByText("page for Ada in Example Org");
     expect(screen.getAllByRole("button", { name: "Search" })).toHaveLength(1);
     const palettes = () => screen.queryAllByRole("dialog", { name: "Search" });
@@ -454,7 +459,7 @@ describe("RouteGate shell", () => {
 
   it("does not open search over an open menu", async () => {
     mockApi(...sessionHandlers(member));
-    renderGate("authenticated", { shell: true });
+    renderGate("authenticated", { shell: DOCUMENT_STUDIO });
     await screen.findByText("page for Ada in Example Org");
     await userEvent.click(screen.getByRole("button", { name: "Account menu" }));
     await screen.findByRole("menu");
@@ -492,7 +497,7 @@ describe("RouteGate shell", () => {
         HttpResponse.json(searchAnswer),
       ),
     );
-    renderGate("authenticated", { shell: true });
+    renderGate("authenticated", { shell: DOCUMENT_STUDIO });
     await screen.findByText("page for Ada in Example Org");
     await userEvent.click(screen.getByRole("button", { name: "Search" }));
     await userEvent.keyboard("inv");
@@ -521,16 +526,25 @@ describe("RouteGate shell", () => {
     }
   });
 
-  it("renders a signed-in page with no shell when not asked for one", async () => {
+  it("frames a signed-in page in the shell of the product it is given", async () => {
     mockApi(...sessionHandlers(member));
-    renderGate("authenticated");
+    renderGate("authenticated", { shell: LLM_WHISPERER });
+    await screen.findByText("page for Ada in Example Org");
+    const { banner } = shellParts();
+    expect(banner).toHaveTextContent("LLMWhisperer");
+    expect(banner).not.toHaveTextContent("Document Studio");
+  });
+
+  it("renders a signed-in page with no shell when given none", async () => {
+    mockApi(...sessionHandlers(member));
+    renderGate("authenticated", { shell: null });
     await screen.findByText("page for Ada in Example Org");
     expect(shellParts()).toEqual({ banner: null, rail: null, main: null });
   });
 
   it("renders a guest page with no shell", async () => {
     mockApi(...guestHandlers());
-    renderGate("guest", { route: "/sign-in-page", shell: true });
+    renderGate("guest", { route: "/sign-in-page", shell: DOCUMENT_STUDIO });
     await screen.findByText("guest page");
     expect(shellParts()).toEqual({ banner: null, rail: null, main: null });
   });
@@ -543,7 +557,7 @@ describe("RouteGate shell", () => {
         default: () => <p>Your trial has ended</p>,
       }),
     });
-    renderGate("authenticated", { wrap, shell: true });
+    renderGate("authenticated", { wrap, shell: DOCUMENT_STUDIO });
     expect(await screen.findByText("Your trial has ended")).toBeInTheDocument();
     expect(shellParts()).toEqual({ banner: null, rail: null, main: null });
     expect(screen.queryByText(/page for/)).not.toBeInTheDocument();
@@ -558,7 +572,7 @@ describe("RouteGate shell", () => {
       report,
     );
     topBar.throws = true;
-    const { user } = renderGate("authenticated", { wrap, shell: true });
+    const { user } = renderGate("authenticated", { wrap, shell: DOCUMENT_STUDIO });
     const fallback = await boundaryFallback();
     expect(screen.getByText(/entitled:/)).toContainElement(fallback);
     expect(report).not.toHaveBeenCalled();
@@ -581,7 +595,7 @@ describe("RouteGate shell", () => {
       { "route.entitlement": passThrough("entitled") },
       report,
     );
-    renderGate("authenticated", { wrap, shell: true, page: <Broken /> });
+    renderGate("authenticated", { wrap, shell: DOCUMENT_STUDIO, page: <Broken /> });
     const fallback = await boundaryFallback();
     const { banner, rail, main } = shellParts();
     expect(main).toContainElement(fallback);
@@ -593,7 +607,7 @@ describe("RouteGate shell", () => {
   it("keeps a page error inside the shell, with the rail still there", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     mockApi(...sessionHandlers(member));
-    renderGate("authenticated", { shell: true, page: <Broken /> });
+    renderGate("authenticated", { shell: DOCUMENT_STUDIO, page: <Broken /> });
     const alert = await screen.findByText("This page could not be loaded.");
     expect(shellParts().main).toContainElement(alert);
     expect(shellParts().rail).toBeInTheDocument();

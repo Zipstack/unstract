@@ -28,7 +28,7 @@ import {
 } from "@v1/services/session";
 import {
   AppShell,
-  DOCUMENT_STUDIO,
+  type ShellProduct,
   SIDEBAR_ICON_BUTTON_CLASS,
   type UrlResolver,
 } from "@v1/shell";
@@ -132,7 +132,7 @@ function SignedIn({
 }: Readonly<{
   session: Session;
   platformAdmin: boolean;
-  shell: boolean;
+  shell: ShellProduct | null;
   children: ReactNode;
 }>) {
   const { pathname } = useLocation();
@@ -140,7 +140,7 @@ function SignedIn({
   const page = shell ? (
     <V1ErrorBoundary resetKey={pathname}>
       <AppShell
-        product={DOCUMENT_STUDIO}
+        product={shell}
         resolveUrl={resolveRailUrl}
         pluginDestinations={registry.rail}
         search={
@@ -177,7 +177,7 @@ function Allowed({
 }: Readonly<{
   load: SessionLoad;
   platformAdmin: boolean;
-  shell: boolean;
+  shell: ShellProduct | null;
   children: ReactNode;
 }>) {
   if (load.kind !== "signed-in") {
@@ -201,7 +201,7 @@ function Allowed({
 type Outcome = Readonly<{
   decision: GuardDecision;
   load: SessionLoad;
-  shell: boolean;
+  shell: ShellProduct | null;
   children: ReactNode;
 }>;
 
@@ -296,7 +296,7 @@ function Guarded({
 }: Readonly<{
   access: RouteAccess;
   load: SessionLoad;
-  shell: boolean;
+  shell: ShellProduct | null;
   children: ReactNode;
 }>) {
   const urlOrganization = useParams().orgName;
@@ -314,8 +314,8 @@ function Guarded({
 
 export type RouteGateProps = Readonly<{
   access: RouteAccess;
-  /** Frames a signed-in page in the app shell (V1App's `usesShell`). */
-  shell: boolean;
+  /** The product whose shell frames a signed-in page; null for none. */
+  shell: ShellProduct | null;
   children: ReactNode;
 }>;
 
