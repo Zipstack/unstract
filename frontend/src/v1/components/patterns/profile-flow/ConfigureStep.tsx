@@ -47,12 +47,13 @@ function OAuthPanel({
   backend,
   state,
   onStart,
-  editing,
+  signedIn,
 }: Readonly<{
   backend: string;
   state: OAuthState;
   onStart: () => void;
-  editing: boolean;
+  /** The saved connector carries an account already. */
+  signedIn: boolean;
 }>): JSX.Element {
   const provider = PROVIDER_LABELS[backend] ?? "the provider";
   if (state.status === "blocked") {
@@ -88,12 +89,12 @@ function OAuthPanel({
       )}
       <div className="ui:flex ui:items-center ui:justify-between ui:gap-4 ui:rounded-lg ui:border ui:border-border ui:px-4 ui:py-3">
         <p className="ui:text-body-small ui:text-muted-foreground">
-          {editing
+          {signedIn
             ? `Signed in already. Sign in with ${provider} again to change the account.`
             : `This connector signs in with ${provider}. A window opens for it.`}
         </p>
         <Button
-          variant={editing ? "outline" : "primary"}
+          variant={signedIn ? "outline" : "primary"}
           onClick={onStart}
           loading={state.status === "pending"}
         >
@@ -331,7 +332,7 @@ function ConfigureForm({
               test.reset();
               oauth.start();
             }}
-            editing={Boolean(editing)}
+            signedIn={storedTokens}
           />
         )}
         <SchemaForm
