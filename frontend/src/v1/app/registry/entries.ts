@@ -22,7 +22,7 @@ export const REGISTERED_PAGES: readonly PageKey[] = [];
 export const DEMO_PAGES: readonly RegistryEntry[] = [
   {
     page: "DEMO-PAGE",
-    // `/profiles` mounts the P2-T05 profile flows for their E2E run.
+    // `/profiles` mounts the profile flows.
     v1Routes: ["/:orgName/v1-demo", "/:orgName/v1-demo/profiles"],
     replaces: ["/:orgName/v0-demo"],
     access: "authenticated",
