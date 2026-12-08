@@ -7,6 +7,7 @@ A node mixing object and scalar values is a compile-time error. Reserved attribu
 words cannot be used as child-node key names.
 """
 
+from collections.abc import Mapping
 from typing import Any
 
 from .dataclasses import ArraySpec, KeySpec
@@ -225,6 +226,8 @@ def reassemble(
     specs: list[KeySpec],
     arrays: list[ArraySpec] = None,
     array_values: dict[str, Any] = None,
+    *,
+    nest_rows: bool = False,
 ) -> dict[str, Any]:
     """Rebuild the nested dict from flat {dotted_path: value}.
 
@@ -235,6 +238,10 @@ def reassemble(
     Arrays (P8a): for each ArraySpec in `arrays`, place its pre-rendered
     list-of-dicts (from `array_values[path]`) at its dotted path. Scalar-only
     callers (arrays/array_values=None) behave identically to before.
+
+    `nest_rows=True` also nests each row's grouped columns (`va.sole` ->
+    `{"va": {"sole": ...}}`) with `nest_dotted`. The default keeps rows flat,
+    which is what the production API returns.
     """
     out: dict[str, Any] = {}
     for spec in specs:
@@ -253,5 +260,32 @@ def reassemble(
         node = out
         for part in parts[:-1]:
             node = node.setdefault(part, {})
+        if nest_rows:
+            rows = [nest_dotted(row) for row in rows]
         node[parts[-1]] = rows  # list-of-dicts
+    return out
+
+
+def nest_dotted(flat: Mapping[str, Any]) -> dict[str, Any]:
+    """Nest a flat {dotted_key: value} mapping: {"va.sole": 1} -> {"va": {"sole": 1}}.
+
+    Keys keep their first-seen order at every level. A key that is both a value
+    and a group prefix (`a` and `a.b`) has no nested form and raises ValueError;
+    compiled specs never produce one, since a node is either a leaf or a group.
+    """
+    out: dict[str, Any] = {}
+    groups: set[int] = set()  # ids of the dicts this call created for groups
+    for key, value in flat.items():
+        parts = key.split(".")
+        node = out
+        for part in parts[:-1]:
+            if part not in node:
+                node[part] = {}
+                groups.add(id(node[part]))
+            elif id(node[part]) not in groups:  # a value (even None or {}), not a group
+                raise ValueError(f"{key!r} nests under the value at {part!r}")
+            node = node[part]
+        if parts[-1] in node:
+            raise ValueError(f"{key!r} is both a value and a group")
+        node[parts[-1]] = value
     return out
