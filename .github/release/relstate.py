@@ -109,7 +109,7 @@ def _ar_get(url, what):
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
     for attempt in range(1, AR_TRIES + 1):
         try:
-            with urllib.request.urlopen(req, timeout=60) as r:
+            with urllib.request.urlopen(req, timeout=30) as r:
                 return json.load(r)
         except urllib.error.HTTPError as e:
             if e.code == 404:
@@ -271,7 +271,7 @@ def used_tags(repo, line, registry=registry_tags):
     tags = set(line_tags(repo, line)) | {
         t for a in _artifacts() for t in _read(a, registry) if ver.fullmatch(t)
     }
-    return sorted(tags, key=_vkey)
+    return sorted(tags, key=vkey)
 
 
 def _artifacts(git=False):
@@ -287,7 +287,7 @@ def _key(line):
     return tuple(int(p) for p in line.split("."))
 
 
-def _vkey(tag):
+def vkey(tag):
     m = re.fullmatch(r"(?:[a-z]+-)?" + ver_re("").pattern, tag)
     return int(m[3]), int(m[4] or 0)
 
@@ -500,7 +500,7 @@ def _fill_ga(repo, t, builds, anchor, reg, refs, rows):
         tt = row["targets"].get(t)
         if not tt:
             continue
-        tt["rcs"].sort(key=_vkey)
+        tt["rcs"].sort(key=vkey)
         # ga: the anchor's first stable (state, window). promoted: the build artifact's latest stable (ships next).
         stable = re.compile(rf"{re.escape(PREFIX)}v{re.escape(row['line'])}\.\d+")
         for key, artifact, pick in (("ga", anchor, 0), ("promoted", builds, -1)):
@@ -514,7 +514,7 @@ def _fill_ga(repo, t, builds, anchor, reg, refs, rows):
                         repo, rm.rc_commit(repo, c, PREFIX), refs[row["branch"]]
                     )
                 ),
-                key=_vkey,
+                key=vkey,
             ):
                 tt[key] = {"tag": tags[pick], **reg[artifact][tags[pick]]}
 
@@ -697,7 +697,7 @@ def _by_version(tags):
     # carry no "v".
     def key(kv):
         t = kv[0] if VER_RE.fullmatch(kv[0]) else f"{PREFIX}v{kv[0]}"
-        return (_vkey(t) if VER_RE.fullmatch(t) else (-1, -1), kv[0])
+        return (vkey(t) if VER_RE.fullmatch(t) else (-1, -1), kv[0])
 
     for t, info in sorted(tags.items(), key=key):
         by_version.setdefault(
@@ -759,7 +759,7 @@ def abandon_plan(repo, branch, registry=registry_tags, services=rc_service_tags)
             for t in rm.git(repo, "tag", "-l", f"{PREFIX}v{x}.{y}.*").split()
             if rc_re.fullmatch(t)
         ),
-        key=_vkey,
+        key=vkey,
     )
     return {
         "ga": ga,

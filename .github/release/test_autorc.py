@@ -180,6 +180,9 @@ class Run(unittest.TestCase):
             p = mock.patch.object(autorc.bp, target_, fake)
             p.start()
             self.addCleanup(p.stop)
+        p = mock.patch.object(autorc.inflight.bm, "gh", self.gh)
+        p.start()
+        self.addCleanup(p.stop)
         p = mock.patch("builtins.print")
         p.start()
         self.addCleanup(p.stop)
@@ -581,6 +584,18 @@ class Lines(unittest.TestCase):
         self.assertEqual(autorc.lines(st), [("release/0.186", "v0.186.1-rc.10")])
         del st["branches"][0]["targets"]["on-prem"]
         self.assertEqual(autorc.lines(st), [])
+
+
+TAKE_RC_YAML = os.path.join(os.path.dirname(__file__), "..", "workflows", autorc.TAKE_RC)
+
+
+@unittest.skipUnless(os.path.exists(TAKE_RC_YAML), "take-rc-build.yaml is cloud-only")
+class RunName(unittest.TestCase):
+    def test_take_rc_run_name_matches_what_autorc_reads(self):
+        with open(TAKE_RC_YAML) as f:
+            name = re.search(r"^run-name: (.*)$", f.read(), re.M).group(1)
+        self.assertIn("'" + autorc.inflight.TAKE_RC_TITLE.format("{0}") + "{1}", name)
+        self.assertIn("'on-prem'", name)
 
 
 if __name__ == "__main__":

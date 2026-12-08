@@ -6,16 +6,9 @@ Usage: autorc.py --state state.json [--dry-run]
 Run from a full cloud clone with origin/release/* heads, with OSS_REPO a full OSS clone, and GH_TOKEN able to read
 both repos and dispatch workflows in GITHUB_REPOSITORY.
 
-A line is taken only when all of these hold:
-- its on-prem target is stabilized (lines still in RC take their own RCs);
-- a merged main PR labelled `security-update` is picked onto it, or onto the OSS line it pins, after its latest on-prem
-  RC or stable tag;
-- no backport conflict PR is open, no fix is owed there or on its OSS line, and Take RC's convergence gate passes
-  for the line's tip;
-- no on-prem Take RC of the line has run since that pick: one that failed waits for a person;
-- no Take RC of the line, and no Backport, Promote or Retire run, is unfinished.
-A blocked line is skipped; once its oldest such pick waits longer than backport.CONFLICT_GRACE, the line is an alert.
-A check that cannot run is an alert at once.
+An on-prem Take RC of the line since the fix was picked holds it, even one that failed: that one waits for a person.
+A blocked line is an alert once its oldest pick waits longer than backport.CONFLICT_GRACE; a check that cannot run is
+an alert at once.
 """
 
 import argparse
@@ -27,11 +20,12 @@ import sys
 
 import backport as bp
 import convgate
+import inflight
 import oss
 import relmgr as rm
 import relstate as rs
 
-TAKE_RC = "take-rc-build.yaml"
+TAKE_RC = inflight.TAKE_RC
 BUSY = (TAKE_RC, "backport.yaml", "promote.yaml", "retire.yaml")
 
 
@@ -45,7 +39,7 @@ def lines(state):
         # An RC sorts above its own stable tag, whose GA commit holds the same code.
         tags = t["rcs"] + [x["tag"] for x in (t["promoted"], t["ga"]) if x]
         if tags:
-            out.append((b["branch"], max(tags, key=rs._vkey)))
+            out.append((b["branch"], max(tags, key=rs.vkey)))
     return out
 
 
@@ -54,16 +48,12 @@ def picks(repo, since, branch):
     since. The newest commit per original decides, as in rm.trailer_states.
     """
     out = {}
-    for c in rm.git(repo, "rev-list", "--reverse", f"{since}..origin/{branch}").split():
-        kind = rm.classify_commit(repo, c, main=bp.MAIN)
-        if kind not in ("cherry-pick", "declined"):
-            continue
-        t = int(rm.git(repo, "log", "-1", "--format=%ct", c))
-        for o in rm.picked_from(repo, rm.reverted_pick(repo, c, bp.MAIN) or c):
-            if kind == "declined":
-                out.pop(o, None)
-            else:
-                out[o] = t
+    commits = rm.git(repo, "rev-list", "--reverse", f"{since}..origin/{branch}").split()
+    for c, kind, o in rm.trailer_walk(repo, commits, bp.MAIN):
+        if kind == "declined":
+            out.pop(o, None)
+        else:
+            out[o] = int(rm.git(repo, "log", "-1", "--format=%ct", c))
     return out
 
 
@@ -123,41 +113,26 @@ def release_runs(slug, since):
     """{workflow: runs, newest first}: the latest 100 of each, enough to see the unfinished ones, and every Take RC
     run created since unix time since (UTC day), for taken_since.
     """
-
-    def get(wf, query, *flags):
-        rows = bp.gh(
-            "api",
-            *flags,
-            f"repos/{slug}/actions/workflows/{wf}/runs?{query}",
-            "--jq",
-            ".workflow_runs[] | {status, conclusion, html_url, display_title, created_at}",
-        )
-        return [json.loads(r) for r in rows.splitlines() if r.strip()]
-
-    out = {wf: get(wf, "per_page=100") for wf in BUSY}
+    out = {wf: inflight.runs(slug, wf) for wf in BUSY}
     day = dt.datetime.fromtimestamp(since, dt.UTC).strftime("%Y-%m-%d")
     seen = {r["html_url"] for r in out[TAKE_RC]}
     out[TAKE_RC] += [
         r
-        for r in get(TAKE_RC, f"per_page=100&created=>={day}", "--paginate")
+        for r in inflight.runs(
+            slug, TAKE_RC, f"per_page=100&created=>={day}", "--paginate"
+        )
         if r["html_url"] not in seen
     ]
     return out
 
 
 def busy(runs, branch):
-    """Links to unfinished release runs that hold branch. Take RC serializes per line, so another line's run does
-    not count; a Retire dry run writes nothing, so it does not count either.
-    """
+    """Links to unfinished release runs that hold branch."""
     return [
         r["html_url"]
         for wf, wf_runs in runs.items()
         for r in wf_runs
-        if r["status"] != "completed"
-        and not (wf == "retire.yaml" and "(dry run)" in r["display_title"])
-        and not (
-            wf == TAKE_RC and not r["display_title"].startswith(f"Take RC · {branch} · ")
-        )
+        if inflight.holds(wf, r, branch)
     ]
 
 
@@ -166,7 +141,7 @@ def taken_since(runs, branch, since):
     after = [
         r
         for r in runs[TAKE_RC]
-        if r["display_title"].startswith(f"Take RC · {branch} · ")
+        if r["display_title"].startswith(inflight.TAKE_RC_TITLE.format(branch))
         and "on-prem" in r["display_title"]
         and dt.datetime.fromisoformat(r["created_at"].replace("Z", "+00:00")).timestamp()
         > since
@@ -184,7 +159,10 @@ def _git_in(stdin, *args):
 
 
 def _pinned(branch, pin):
-    """The tip of branch, or a local commit on it with its OSS pin moved to pin, as Take RC's OSS pin step makes it."""
+    """The tip of branch, or a local commit on it with its OSS pin moved to pin.
+
+    Twin of take-rc-build.yaml's "OSS pin" step, which makes and pushes that commit.
+    """
     ref = f"origin/{branch}"
     if oss.pin(".", ref) == pin:
         return ref
@@ -219,11 +197,8 @@ def converges(state, branch, oss_repo):
     """
     made = []
     try:
-        sha = oss.tip(oss_repo, branch)
-        if not sha:
-            raise RuntimeError(f"OSS {branch} does not exist")
-        if not (pin := oss.choose(oss.tags_on(oss_repo, sha, branch))):
-            pin = rm.rc_version(oss_repo, f"refs/remotes/origin/{branch}", oss.PREFIX)
+        sha, pin, new = oss.next_pin(oss_repo, branch)
+        if new:
             rm.git(oss_repo, "tag", pin, sha)
             made.append((oss_repo, pin))
         rm.git(".", "tag", "-f", "autorc-probe", _pinned(branch, pin))
@@ -312,9 +287,8 @@ def run(state, slug, oss_repo, now, summary, alerts, dry_run=False):
             why = held(runs, branch, oldest)
             if not why:
                 why, errors = blockers(state, slug, branch, oss_repo)
-                if not (
-                    why or errors
-                ):  # a run may have started, or even ended, while the checks ran
+                # A run may have started, or even ended, while the checks ran.
+                if not (why or errors):
                     why = held(release_runs(slug, since), branch, oldest)
             if not (why or errors or dry_run):
                 dispatch(slug, branch)
