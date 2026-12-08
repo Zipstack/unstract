@@ -480,6 +480,7 @@ class GetExecutionStatusNotFoundTest(TestCase):
     """The not-found path end to end, serializer included."""
 
     def setUp(self) -> None:
+        self.addCleanup(UserContext.set_organization_identifier, None)
         org_id = "org-mcp-status"
         Organization.objects.create(
             name=org_id, display_name="Org MCP", organization_id=org_id

@@ -26,6 +26,7 @@ ORG_ID = "org-exec-scope"
 )
 class DeploymentExecutionScopeTest(TestCase):
     def setUp(self) -> None:
+        self.addCleanup(UserContext.set_organization_identifier, None)
         Organization.objects.create(
             name=ORG_ID, display_name="Org Scope", organization_id=ORG_ID
         )
