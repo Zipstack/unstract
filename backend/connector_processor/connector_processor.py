@@ -143,14 +143,6 @@ class ConnectorProcessor:
                     oauth_tokens = ConnectorAuthHelper.get_oauth_creds_from_cache(
                         cache_key=oauth_key, delete_key=False
                     )
-                    # The form's settings (SharePoint's site_url, drive_id) are
-                    # tested with the account's tokens, as a save stores them.
-                    form_settings = {
-                        key: value
-                        for key, value in credentials.items()
-                        if key != ConnectorAuthKey.OAUTH_KEY
-                    }
-                    credentials = {**form_settings, **(oauth_tokens or {})}
                 except Exception as exc:
                     logger.error(
                         "Error while testing file based OAuth supported "
@@ -158,6 +150,18 @@ class ConnectorProcessor:
                         exc,
                     )
                     raise OAuthTimeOut()
+                # An expired sign-in fails: the form may carry another
+                # account's stored tokens, which must not pass for it.
+                if not oauth_tokens:
+                    raise OAuthTimeOut()
+                # The form's settings (SharePoint's site_url, drive_id) are
+                # tested with the account's tokens, as a save stores them.
+                form_settings = {
+                    key: value
+                    for key, value in credentials.items()
+                    if key != ConnectorAuthKey.OAUTH_KEY
+                }
+                credentials = {**form_settings, **oauth_tokens}
 
         try:
             connector_impl = Connectorkit().get_connector_by_id(connector_id, credentials)
