@@ -993,6 +993,29 @@ def fix_author(slug, src):
     return _AUTHORS[slug, src]
 
 
+def by_line(who, slack_ids):
+    """' by ...' for a fix_author result; never mentions a bot.
+
+    The author by Slack ID when mapped, else the merger when mapped, else the plain login.
+    """
+    if not who:
+        return ""
+    if not who[1] and slack_ids.get(who[0]):
+        return f" by <@{slack_ids[who[0]]}>"
+    if slack_ids.get(who[2]):
+        return f" by @{who[0]}, merged by <@{slack_ids[who[2]]}>"
+    return f" by @{who[0]}"
+
+
+def commit_by(slug, title, author, slack_ids):
+    """by_line for a main commit, via the (#N) its squash title ends in; else the plain author."""
+    m = re.search(r"\(#(\d+)\)\s*$", title)
+    who = fix_author(slug, f"#{m[1]}") if m else None
+    # Slack reads <, > and & as markup; a GitHub login never has them, a commit author name may.
+    plain = author.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return by_line(who, slack_ids) or (f" by @{plain}" if author else "")
+
+
 def conflict_alert(slug, rows, slack_ids):
     """One Slack line per conflict PR this run opened.
 
@@ -1002,15 +1025,7 @@ def conflict_alert(slug, rows, slack_ids):
     for _, src, _, _, res, _ in rows:
         if not res.startswith("pr "):
             continue
-        who = fix_author(slug, src)
-        if not who:
-            by = ""
-        elif not who[1] and slack_ids.get(who[0]):
-            by = f" by <@{slack_ids[who[0]]}>"
-        elif slack_ids.get(who[2]):
-            by = f" by @{who[0]}, merged by <@{slack_ids[who[2]]}>"
-        else:
-            by = f" by @{who[0]}"
+        by = by_line(fix_author(slug, src), slack_ids)
         out.append(f"⚠️ Backport conflict: {res[3:]} (original {src}{by})")
     return "\n".join(out)
 

@@ -33,6 +33,10 @@ from test_backport_merge import (  # noqa: F401
     setUpModule,
 )
 
+# CI runs these with the job's own files set: a test reaching main() must not write them.
+for _var in ("GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT"):
+    os.environ.pop(_var, None)
+
 
 def dev_git(repo, *a):
     return rm.git(repo, "-c", "user.name=Dev", "-c", "user.email=dev@example.com", *a)
@@ -2274,6 +2278,32 @@ class ConflictAlert(unittest.TestCase):
         ):
             text = bp.conflict_alert("o/r", self.rows()[:1], {})
         self.assertEqual(text, f"⚠️ Backport conflict: {self.URL}2606 (original #2561)")
+
+    def test_main_commit_mentions_the_fix_pr_author_else_the_commit_author(self):
+        authors = {
+            "2561": "outsider User ritwik-g User",
+            "2562": "chandrasekharan-zipstack User",
+        }
+        ids = {"ritwik-g": "U03", "chandrasekharan-zipstack": "U01"}
+        with (
+            mock.patch.object(bp, "gh", lambda *a, **k: authors[a[1].rsplit("/", 1)[1]]),
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            by = lambda title, author="Some <One>": bp.commit_by(
+                "o/r", title, author, ids
+            )
+            self.assertEqual(by("Fix x (#2561)"), " by @outsider, merged by <@U03>")
+            self.assertEqual(by("Fix y (#2562) "), " by <@U01>")
+            self.assertEqual(by("Direct push"), " by @Some &lt;One&gt;")  # no (#N)
+            self.assertEqual(by("Fix (#2561) in the middle"), " by @Some &lt;One&gt;")
+            self.assertEqual(by("Direct push", ""), "")
+        with (
+            mock.patch.object(bp, "gh", mock.Mock(side_effect=RuntimeError("HTTP 502"))),
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            self.assertEqual(
+                bp.commit_by("o/r", "Fix z (#9)", "ghost", ids), " by @ghost"
+            )
 
     def test_a_failed_author_lookup_is_not_retried(self):
         gh = mock.Mock(side_effect=[RuntimeError("HTTP 502"), "ritwik-g User"])

@@ -22,6 +22,10 @@ os.environ["GITHUB_SERVER_URL"] = (
 import relmgr as rm
 import relstate as rs
 
+# CI runs these with the job's own files set: a test reaching main() must not write them.
+for _var in ("GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT"):
+    os.environ.pop(_var, None)
+
 os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
 os.environ.pop("GITHUB_OUTPUT", None)
 NOW = dt.datetime(2026, 9, 29, tzinfo=dt.UTC)
