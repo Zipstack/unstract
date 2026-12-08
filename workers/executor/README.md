@@ -38,7 +38,7 @@ Key environment variables:
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `PG_EXECUTOR_CONCURRENCY` | `4` | Number of concurrent executor processes (compose) |
-| `WORKER_PG_EXECUTOR_VT_SECONDS` | `3660` | Must exceed the longest executor task; also the default shutdown drain budget, since the executor runs more than one process. A crashed worker's task is redelivered sooner, after the renewable lease expires (compose) |
+| `WORKER_PG_EXECUTOR_VT_SECONDS` | `3660` | Must exceed the longest executor task. While `PG_EXECUTOR_CONCURRENCY` is above 1 it is also the default shutdown drain budget, still capped by the container's stop grace (see [OPERATIONS.md](../OPERATIONS.md#long-tasks-redelivered-or-killed)). A crashed worker's task is redelivered sooner, after the renewable lease expires (compose) |
 | `EXECUTOR_RESULT_TIMEOUT` | `3600` | How long callers wait for results |
 
 ## Queues
