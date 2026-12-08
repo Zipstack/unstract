@@ -417,7 +417,7 @@ services:
     depends_on:
       - db
       - redis
-      - rabbitmq   # no task uses it since UN-4046 (PG is the only transport); kept until the broker leaves compose
+      - rabbitmq   # unused: nothing publishes to it; remove together with the rabbitmq service
     environment:
       - ENVIRONMENT=development
       - APPLICATION_NAME=unstract-worker-pg-fileproc
@@ -458,7 +458,7 @@ services:
     depends_on:
       - db
       - redis
-      - rabbitmq   # no task uses it since UN-4046 (PG is the only transport); kept until the broker leaves compose
+      - rabbitmq   # unused: nothing publishes to it; remove together with the rabbitmq service
     environment:
       - ENVIRONMENT=development
       - APPLICATION_NAME=unstract-worker-pg-callback
@@ -497,7 +497,7 @@ services:
     depends_on:
       - db
       - redis
-      - rabbitmq   # no task uses it since UN-4046 (PG is the only transport); kept until the broker leaves compose
+      - rabbitmq   # unused: nothing publishes to it; remove together with the rabbitmq service
     environment:
       - ENVIRONMENT=development
       - APPLICATION_NAME=unstract-worker-pg-scheduler
