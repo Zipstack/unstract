@@ -51,6 +51,7 @@ const PROFILE_LISTS: readonly Readonly<{
     title: "Text extractors",
     target: { kind: "adapter", adapterType: "X2TEXT" },
   },
+  { title: "OCR", target: { kind: "adapter", adapterType: "OCR" } },
   { title: "Connectors", target: { kind: "connector" } },
 ];
 

@@ -135,7 +135,7 @@ function toField(
     name,
     kind,
     label: schema.title ?? name,
-    description: schema.description,
+    description: schema?.description,
     placeholder:
       schema.placeholder ?? (typeof example === "string" ? example : undefined),
     required,
@@ -283,8 +283,8 @@ export function resolveSchema(
     walk(schema, values, acc, "root");
   }
   return {
-    title: schema.title,
-    description: schema.description,
+    title: schema?.title,
+    description: schema?.description,
     fields: acc.fields,
     variants: acc.variants,
   };

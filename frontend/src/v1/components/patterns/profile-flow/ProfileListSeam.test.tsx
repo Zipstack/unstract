@@ -1,0 +1,311 @@
+import { act, screen, waitFor, within } from "@testing-library/react";
+import { ConfirmHost } from "@v1/components/ui/dialog";
+import type { CapabilityKey } from "@v1/lib/permissions";
+import {
+  apiPath,
+  DEFAULT_SESSION,
+  expectNoA11yViolations,
+  HttpResponse,
+  http,
+  makeSession,
+  mockApi,
+  renderV1,
+  type TestSession,
+} from "@v1/test";
+import {
+  connectorProviders,
+  connectorRows,
+  gdriveDetail,
+  gdriveSchema,
+  llmProviders,
+  llmRows,
+  openaiDetail,
+  openaiSchema,
+} from "@v1/test/fixtures/profiles";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ProfileListSeam } from "./ProfileListSeam";
+import type { ProfileTarget } from "./types";
+
+const LLM: ProfileTarget = { kind: "adapter", adapterType: "LLM" };
+// A confirm ignores answers in its first 400 ms; only Date is faked to pass it.
+const passGuard = () => act(() => vi.setSystemTime(Date.now() + 400));
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+function api(
+  session: TestSession,
+  allowed: readonly CapabilityKey[] = [
+    "create_llm_adapters",
+    "create_connectors",
+  ],
+) {
+  const path = (p: `/${string}`) => apiPath(session, p);
+  const deletes: string[] = [];
+  mockApi(
+    http.get(path("/organization/capabilities/"), () =>
+      HttpResponse.json({
+        capabilities: (
+          [
+            "create_llm_adapters",
+            "create_connectors",
+            "create_other_adapters",
+          ] as const
+        ).map((key) => ({ key, allowed_for_me: allowed.includes(key) })),
+      }),
+    ),
+    http.get(path("/adapter/"), () => HttpResponse.json(llmRows)),
+    http.get(path("/supported_adapters/"), () =>
+      HttpResponse.json(llmProviders),
+    ),
+    http.get(path("/adapter_schema/"), () => HttpResponse.json(openaiSchema)),
+    http.get(path("/adapter/a1/"), () => HttpResponse.json(openaiDetail)),
+    http.delete(path("/adapter/:id/"), ({ params }) => {
+      deletes.push(String(params.id));
+      return new HttpResponse(null, { status: 204 });
+    }),
+    http.get(path("/connector/"), () =>
+      HttpResponse.json([
+        ...connectorRows,
+        {
+          ...connectorRows[0],
+          id: "c9",
+          connector_mode: "MANUAL_REVIEW",
+          connector_name: "hitl",
+        },
+      ]),
+    ),
+    http.get(path("/supported_connectors/"), () =>
+      HttpResponse.json(connectorProviders),
+    ),
+    http.get(path("/connector_schema/"), () => HttpResponse.json(gdriveSchema)),
+    http.get(path("/connector/c1/"), () => HttpResponse.json(gdriveDetail)),
+  );
+  return { path, deletes };
+}
+
+function renderList(
+  target: ProfileTarget = LLM,
+  session: TestSession = DEFAULT_SESSION,
+) {
+  return renderV1(
+    <>
+      <ProfileListSeam
+        target={target}
+        title={target.kind === "adapter" ? "LLMs" : "Connectors"}
+      />
+      <ConfirmHost />
+    </>,
+    { session, userEventOptions: { advanceTimers: () => undefined } },
+  );
+}
+
+describe("ProfileListSeam", () => {
+  it("lists profiles with their test status, and offers Add with the capability", async () => {
+    api(DEFAULT_SESSION);
+    renderList();
+    const table = await screen.findByRole("table", { name: "LLMs" });
+    expect(await within(table).findByText("gpt prod")).toBeInTheDocument();
+    expect(within(table).getByText("Never tested")).toBeInTheDocument();
+    expect(within(table).getAllByText("OpenAI").length).toBeGreaterThan(0);
+    expect(
+      await screen.findByRole("button", { name: "New LLM profile" }),
+    ).toBeInTheDocument();
+    await expectNoA11yViolations(document.body);
+  });
+
+  it("removes Add without the capability", async () => {
+    api(DEFAULT_SESSION, []);
+    renderList();
+    await screen.findByText("gpt prod");
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "New LLM profile" }),
+      ).not.toBeInTheDocument(),
+    );
+  });
+
+  it("removes Edit and Delete on a profile a member does not own", async () => {
+    const member = makeSession({ role: "user" });
+    api(member);
+    const { user } = renderList(LLM, member);
+    await user.click(
+      await screen.findByRole("button", { name: "Actions for gpt prod" }),
+    );
+    expect(
+      await screen.findByRole("menuitem", { name: "Edit" }),
+    ).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    // Both actions are removed; the table disables a kebab with nothing in it.
+    expect(
+      screen.getByRole("button", { name: "Actions for claude shared" }),
+    ).toBeDisabled();
+  });
+
+  it("opens the drawer with the configuration, secrets hidden, and edits from it", async () => {
+    api(DEFAULT_SESSION);
+    const { user } = renderList();
+    await user.click(await screen.findByText("gpt prod"));
+    const drawer = await screen.findByTestId("profile-drawer");
+    expect(within(drawer).getByText("Connected")).toBeInTheDocument();
+    expect(
+      await within(drawer).findByText("Stored encrypted"),
+    ).toBeInTheDocument();
+    expect(within(drawer).queryByText("sk-secret")).not.toBeInTheDocument();
+    expect(within(drawer).getByText("gpt-4o")).toBeInTheDocument();
+    await user.click(
+      within(drawer).getByRole("button", { name: "Edit LLM profile" }),
+    );
+    expect(
+      await screen.findByRole("dialog", { name: "Edit gpt prod" }),
+    ).toBeInTheDocument();
+  });
+
+  it("shows only the provider in the drawer to someone who may not edit", async () => {
+    const member = makeSession({ role: "user" });
+    api(member);
+    const { user } = renderList(LLM, member);
+    await user.click(await screen.findByText("claude shared"));
+    const drawer = await screen.findByTestId("profile-drawer");
+    expect(within(drawer).getAllByText("Anthropic").length).toBeGreaterThan(0);
+    expect(
+      within(drawer).queryByRole("button", { name: /Edit|Delete/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("deletes after the destructive confirm", async () => {
+    const { deletes } = api(DEFAULT_SESSION);
+    const { user } = renderList();
+    await user.click(
+      await screen.findByRole("button", { name: "Actions for gpt prod" }),
+    );
+    await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
+    const confirmDialog = await screen.findByRole("alertdialog", {
+      name: "Delete “gpt prod”?",
+    });
+    expect(confirmDialog).toHaveTextContent("This cannot be undone.");
+    passGuard();
+    await user.click(
+      within(confirmDialog).getByRole("button", { name: "Delete LLM profile" }),
+    );
+    await waitFor(() => expect(deletes).toEqual(["a1"]));
+  });
+
+  it("shows the server's reason in the blocked confirm when the profile is in use", async () => {
+    const { path, deletes } = api(DEFAULT_SESSION);
+    mockApi(
+      http.delete(path("/adapter/a1/"), () => {
+        deletes.push("refused");
+        return HttpResponse.json(
+          {
+            type: "client_error",
+            errors: [
+              {
+                code: "error",
+                detail:
+                  "Cannot delete 'gpt prod'. It is used in a workflow or a prompt studio project",
+                attr: null,
+              },
+            ],
+          },
+          { status: 409 },
+        );
+      }),
+    );
+    const { user } = renderList();
+    await user.click(await screen.findByText("gpt prod"));
+    const drawer = await screen.findByTestId("profile-drawer");
+    await user.click(
+      within(drawer).getByRole("button", { name: "Delete LLM profile" }),
+    );
+    passGuard();
+    await user.click(
+      within(
+        await screen.findByRole("alertdialog", { name: "Delete “gpt prod”?" }),
+      ).getByRole("button", { name: "Delete LLM profile" }),
+    );
+    const blocked = await screen.findByRole("alertdialog", {
+      name: "“gpt prod” is in use",
+    });
+    expect(blocked).toHaveTextContent(
+      "Cannot delete 'gpt prod'. It is used in a workflow or a prompt studio project",
+    );
+    expect(deletes).toEqual(["refused"]);
+    passGuard();
+    await user.click(
+      within(blocked)
+        .getAllByRole("button", { name: "Close" })
+        .at(-1) as HTMLElement,
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
+    );
+  });
+
+  it("keeps the confirm open with the error when the delete fails otherwise", async () => {
+    const { path } = api(DEFAULT_SESSION);
+    mockApi(
+      http.delete(path("/adapter/a1/"), () =>
+        HttpResponse.json(
+          {
+            type: "server_error",
+            errors: [{ code: "e", detail: "Database unavailable", attr: null }],
+          },
+          { status: 500 },
+        ),
+      ),
+    );
+    const { user } = renderList();
+    await user.click(
+      await screen.findByRole("button", { name: "Actions for gpt prod" }),
+    );
+    await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
+    const confirmDialog = await screen.findByRole("alertdialog");
+    passGuard();
+    await user.click(
+      within(confirmDialog).getByRole("button", { name: "Delete LLM profile" }),
+    );
+    expect(await within(confirmDialog).findByRole("alert")).toBeInTheDocument();
+    expect(confirmDialog).toBeInTheDocument();
+  });
+
+  it("groups by provider, A–Z with counts", async () => {
+    api(DEFAULT_SESSION);
+    const { user } = renderList();
+    await screen.findByText("gpt prod");
+    await user.click(screen.getByRole("radio", { name: "By provider" }));
+    const grouped = await screen.findByTestId("grouped-profiles");
+    const headings = within(grouped)
+      .getAllByRole("heading")
+      .map((h) => h.textContent);
+    expect(headings).toEqual(["Anthropic", "OpenAI"]);
+    expect(within(grouped).getAllByText("1 profiles")).toHaveLength(2);
+    expect(
+      within(grouped).getByRole("table", { name: "OpenAI" }),
+    ).toHaveTextContent("gpt prod");
+  });
+
+  it("lists file system and database connectors only", async () => {
+    api(DEFAULT_SESSION);
+    renderList({ kind: "connector" });
+    expect(await screen.findByText("drive in")).toBeInTheDocument();
+    expect(screen.queryByText("hitl")).not.toBeInTheDocument();
+    expect(screen.getByText("Failed")).toBeInTheDocument();
+    expect(
+      await screen.findByRole("button", { name: "New connector" }),
+    ).toBeInTheDocument();
+  });
+
+  it("shows a load failure with retry", async () => {
+    const { path } = api(DEFAULT_SESSION);
+    mockApi(
+      http.get(path("/adapter/"), () => HttpResponse.json({}, { status: 500 })),
+    );
+    renderList();
+    expect(await screen.findByText("Could not load LLMs")).toBeInTheDocument();
+  });
+});
