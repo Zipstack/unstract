@@ -1359,4 +1359,46 @@ describe("AgentKvJobLogs", () => {
       ).toBeInTheDocument();
     });
   });
+
+  it("bounds both requests, so a hung one cannot strand the poll or the spinner", async () => {
+    /**
+     * `useAxiosPrivate` sets no timeout. Without one a request can stay pending
+     * forever: the spinner never clears, and because a poll holds the in-flight
+     * flag until it settles, every later tick returns early while the switch
+     * still reads "on". Reported by review as P2.
+     */
+    reply({ job: kvJob("RUNNING") });
+    render(<AgentKvJobLogs />);
+    await waitFor(() => expect(logCalls().length).toBe(1));
+
+    const timeouts = get.mock.calls.map(([, config]) => config?.timeout);
+    // Every request, not just the log one.
+    expect(timeouts.length).toBeGreaterThanOrEqual(2);
+    for (const t of timeouts) {
+      expect(t).toBeGreaterThan(0);
+      // Under the interval, so a tick cannot outlive its own period.
+      expect(t).toBeLessThan(REFRESH_MS);
+    }
+  });
+
+  it("resumes polling after a failed tick releases the in-flight flag", async () => {
+    /**
+     * The flag is cleared in a `finally`, so a tick that fails -- as a timed-out
+     * request does -- must not block the next one.
+     */
+    await onFakeTimers(async () => {
+      replyLogsFail(500, "RUNNING");
+      render(<AgentKvJobLogs />);
+      await settle();
+      const before = logCalls().length;
+
+      await tick();
+      expect(logCalls().length).toBeGreaterThan(before);
+      const afterFirst = logCalls().length;
+
+      // A second tick must still run, i.e. the failed one let go of the flag.
+      await tick();
+      expect(logCalls().length).toBeGreaterThan(afterFirst);
+    });
+  });
 });

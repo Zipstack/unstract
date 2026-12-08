@@ -28,6 +28,14 @@ const ALL_LEVELS = "ALL";
 // failing route is re-requested for as long as the tab stays open.
 const MAX_POLL_FAILURES = 3;
 
+// Bound both requests, just under the poll interval. `useAxiosPrivate` sets no
+// timeout, so without this a request can stay pending forever: the spinner
+// never clears, and -- since a poll holds `pollInFlightRef` until it settles --
+// every later tick returns early while the switch still reads "on". A request
+// slower than this is reported as a failure, which is the honest answer: the
+// reader learns the route is not responding instead of watching a spinner.
+const REQUEST_TIMEOUT_MS = 25000;
+
 // The retention refusal's `code`, from `assert_logs_retained`.
 const RETENTION_CODE = "log_not_retained";
 const TERMINAL_STATES = new Set(["COMPLETED", "FAILED", "CANCELLED"]);
@@ -131,6 +139,7 @@ const AgentKvJobLogs = () => {
       // not have. One row is all this header needs.
       const response = await axiosPrivate.get(getUrl(`/agent-kv/jobs/`), {
         params: { id },
+        timeout: REQUEST_TIMEOUT_MS,
       });
       if (jobSeqRef.current !== seq) {
         return null;
@@ -157,7 +166,10 @@ const AgentKvJobLogs = () => {
       setLoading(true);
       const response = await axiosPrivate.get(
         getUrl(`/agent-kv/jobs/${id}/logs/`),
-        { params: { page, page_size: pagination.pageSize, level } },
+        {
+          params: { page, page_size: pagination.pageSize, level },
+          timeout: REQUEST_TIMEOUT_MS,
+        },
       );
       if (stale()) {
         return;
