@@ -138,7 +138,11 @@ def main(argv: list[str] | None = None) -> int:
     third_party = sorted(line for line in before if line.startswith("third-party "))
     for line in before:
         path = line.partition("  ")[2]
-        if path and path not in on_ref and not line.startswith(("#", "third-party ")):
+        if not line.strip() or line.startswith(("#", "third-party ")):
+            continue
+        if not path:
+            notes.append(f"not a '<sha256>  <path>' line, dropped: {line}")
+        elif path not in on_ref:
             notes.append(f"not on {args.ref}, dropped: {path}")
     body = sorted(lines, key=lambda line: line.split("  ", 1)[1]) + third_party
     command = f"python {SCRIPT} --ref origin/release/X.Y"

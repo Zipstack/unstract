@@ -1190,14 +1190,29 @@ class RuleTests(SimpleTestCase):
         """Waivable raw-sql would otherwise clear a drop or rename that NEVER_WAIVED
         exists to stop."""
         for statement, rule in (
-            # A backslash escape: the guard cannot tell where the string ends.
+            # An ALTER TABLE action it does not know.
             ("ALTER TABLE widget DROP COLUMN E'code'", "unclassified-drop"),
             ("ALTER TABLE widget RENAME code TO E'sku'", "unclassified-drop"),
+            ("ALTER TABLE widget * DROP note", "unclassified-drop"),
+            ("ALTER TABLE widget SET SCHEMA archive", "unclassified-drop"),
+            # A backslash escape: the guard cannot tell where the string ends.
             ("UPDATE widget SET code = E'a\\'b'", "raw-sql"),
             # A body the splitter leaves as one statement.
             ("DO $$ BEGIN ALTER TABLE widget RENAME code TO sku; END $$", "unclassified-drop"),
             ("DO $$ BEGIN DROP TABLE widget; END $$", "unclassified-drop"),
             ("DO $$ BEGIN UPDATE widget SET code = 'x'; END $$", "raw-sql"),
+            # COLUMN is optional, and case does not matter.
+            ("DO $$ BEGIN ALTER TABLE widget DROP note; END $$", "unclassified-drop"),
+            ("do $$ begin alter table widget drop column note; end $$", "unclassified-drop"),
+            # CASCADE drops the columns that use a type or sequence.
+            ("DROP TYPE status_enum CASCADE", "unclassified-drop"),
+            ("DROP SEQUENCE widget_id_seq CASCADE", "unclassified-drop"),
+            ("DROP SCHEMA legacy CASCADE", "unclassified-drop"),
+            # Other objects, renamed or dropped without CASCADE: waivable.
+            ("DROP TYPE status_enum", "raw-sql"),
+            ("DROP FUNCTION tidy()", "raw-sql"),
+            ("ALTER INDEX widget_code_idx RENAME TO widget_sku_idx", "raw-sql"),
+            ("ALTER SEQUENCE widget_id_seq RENAME TO widget_seq", "raw-sql"),
             # An ALTER TABLE action it does not know.
             ("ALTER TABLE widget RENAME COLUMN code TO sku TO x", "unclassified-drop"),
             ("ALTER TABLE widget OWNER TO someone", "raw-sql"),
@@ -1207,6 +1222,14 @@ class RuleTests(SimpleTestCase):
 
     def test_a_raw_sql_rename_of_a_column_released_code_does_not_know(self) -> None:
         """Only a column of the released model breaks the previous release."""
+        # Every column of a released auto-created many-to-many table is used.
+        self.assertEqual(
+            _sql("ALTER TABLE widget_tags RENAME COLUMN tag_id TO label_id"),
+            [("0", "rename-column")],
+        )
+        self.assertEqual(
+            _sql("ALTER TABLE widget_tags DROP COLUMN tag_id"), [("0", "drop-column")]
+        )
         self.assertEqual(
             _sql('ALTER TABLE widget RENAME COLUMN "code" TO sku'),
             [("0", "rename-column")],
@@ -1569,6 +1592,30 @@ class RuleTests(SimpleTestCase):
             "widget", "name", models.CharField(max_length=64, unique=True, db_index=True)
         )
         self.assertEqual(_lint(indexed, released=unique), [])
+
+    def test_renamemodel_and_its_own_many_to_many_fields(self) -> None:
+        """An auto-created table has an <model>_id column; a through model does not."""
+        auto = _released(
+            migrations.AddField("owner", "tags", models.ManyToManyField("probe.Tag"))
+        )
+        rename = migrations.RenameModel("Owner", "Holder")
+        self.assertEqual(_lint(rename, released=auto), [("0", "rename-table")])
+        through = _released(
+            migrations.CreateModel(
+                "Link",
+                [
+                    ("id", models.BigAutoField(primary_key=True)),
+                    ("owner", models.ForeignKey("probe.Owner", models.CASCADE)),
+                    ("tag", models.ForeignKey("probe.Tag", models.CASCADE)),
+                ],
+            ),
+            migrations.AddField(
+                "owner",
+                "tags",
+                models.ManyToManyField("probe.Tag", through="probe.Link"),
+            ),
+        )
+        self.assertEqual(_lint(rename, released=through), [])
 
     def test_renamemodel_and_the_many_to_many_tables_that_point_at_it(self) -> None:
         """Owner keeps its table (db_table), but tag_owners.owner_id is renamed."""
@@ -2005,9 +2052,8 @@ class WaiverTests(SimpleTestCase):
                         [
                             f"probe.0002_new: operations[0] {rule} cannot be waived, "
                             "whatever the reason. Change the migration as the "
-                            'finding\'s "Do instead" says: the two-release recipe '
-                            "for a drop; for a rename, keep the old database name "
-                            "or use the two-release recipe."
+                            'finding\'s "Do instead" says (for a drop of something '
+                            "the previous release uses, the two-release recipe)."
                         ],
                     )
                     rendered = next(
@@ -2617,7 +2663,10 @@ class BaselineScriptTests(SimpleTestCase):
             hand = f"{compat.sha256(squash)}  app/migrations/0003_squashed.py"
             two = hashlib.sha256(b"two\n").hexdigest()
             out.write_text(
-                out.read_text() + hand + f"\n{two}  app/migrations/0002_unreleased.py\n"
+                out.read_text()
+                + hand
+                + f"\n{two}  app/migrations/0002_unreleased.py\n"
+                + f"{two} app/migrations/0004_one_space.py\n\n"
             )
             code, output = self._run("--ref", "origin/release/0.1", "--repo", tmp)
             self.assertEqual(code, 0)
@@ -2628,8 +2677,13 @@ class BaselineScriptTests(SimpleTestCase):
             ):
                 self.assertIn(f"note: not on origin/release/0.1, dropped: {path}\n", output)
                 self.assertNotIn(path, out.read_text())
-            # Comment and third-party lines are not reported as dropped.
-            self.assertEqual(output.count("dropped"), 2, output)
+            self.assertIn(
+                f"note: not a '<sha256>  <path>' line, dropped: {two} "
+                "app/migrations/0004_one_space.py\n",
+                output,
+            )
+            # Comment, third-party and blank lines are not reported as dropped.
+            self.assertEqual(output.count("dropped"), 3, output)
             squash.unlink()
 
             # Hashes follow the working tree, which is what the guard reads.

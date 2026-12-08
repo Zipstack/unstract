@@ -58,7 +58,8 @@ jobs:
       # migration graph would not have it. A migration reaches a release branch as a pick from main.
       # The label makes the whole PR release-branch-only. Without it, a commit is release-branch-only when it carries
       # a Release-branch-only trailer (RBO_RE) and no pick line (PICK_RE, which relmgr checks first), so a pick from
-      # main in the same PR keeps its migration. --cc shows what a merge commit itself adds; --root, a root commit's.
+      # main in the same PR keeps its migration (though the squash then carries both lines and relmgr records it as a
+      # pick, which is why the labelled message says to keep the two apart). --cc shows what a merge commit itself adds; --root, a root commit's.
       # Accepted limits: unlike relmgr, a revert of a pick that also carries the trailer is checked here; a commit
       # that relmgr passes on the bot's author email alone is not (relmgr's trust assumption, with review as the
       # backstop); a commit after the first in a backport/X.Y/<sha7> PR carries neither line and relmgr judges only

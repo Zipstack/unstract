@@ -105,8 +105,10 @@ migration has to leave the previous release working. CI checks this in
 - builds an index on an existing table without `AddIndexConcurrently` (which needs
   `atomic = False`).
 - runs `RunPython`, or SQL the check does not recognise, without saying why the previous
-  release is unaffected. SQL it does not recognise that drops or renames something
-  cannot be waived: give `RunSQL` one plain statement per item so it is classified.
+  release is unaffected. SQL it does not recognise that says `DROP`, `RENAME` or
+  `SET SCHEMA` cannot be waived: give `RunSQL` one plain statement per item, outside
+  any `DO` block, so it is classified. A rename, or a `DROP` without `CASCADE`, of an
+  object that is not a table (an index, a sequence, a function) stays waivable.
 
 "New" means not listed in `backend/tests/migration_baseline.txt`, which holds the
 migrations on the newest release branch. A table created by a new migration is exempt.

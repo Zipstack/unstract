@@ -120,7 +120,7 @@ RULES: dict[str, tuple[str, str]] = {
         "the auto-created many-to-many tables and their <model>_id columns).",
         "Rename only in Python and pin Meta.db_table to the old name. A RenameModel "
         "still renames the <model>_id column of every auto-created many-to-many table "
-        "that points at the model: first give each such relation an explicit through "
+        "of the model or pointing at it: first give each such relation an explicit through "
         "model that keeps the table and column names (state-only "
         "SeparateDatabaseAndState). To really rename a table, create the new one and "
         "move over across releases.",
@@ -163,11 +163,13 @@ RULES: dict[str, tuple[str, str]] = {
         "migration gave the column a database default: the guard reads only this one.",
     ),
     "unclassified-drop": (
-        "This SQL drops or renames something, and the guard cannot tell what (the line "
-        "above says why), so it cannot tell whether the previous release still uses it.",
-        "Give RunSQL a list with one statement in each item, without backslash escapes "
-        "and with a plain table name, so that the guard classifies each one; then do "
-        "what that finding says.",
+        "This SQL says DROP, RENAME or SET SCHEMA, and the guard cannot classify it, so it "
+        "cannot tell whether the previous release still uses what it removes or moves.",
+        "Give RunSQL a list with one statement in each item, outside any DO block, "
+        "without backslash escapes and with a plain table name, so that the guard "
+        "classifies each one; then do what that finding says. For an index, use "
+        "RenameIndex or RemoveIndex. A DROP ... CASCADE of a type, sequence or schema "
+        "can drop columns and has no way through: it needs a change to this check.",
     ),
     "drop-unique": (
         "The previous release may name these columns in INSERT ... ON CONFLICT (raw SQL "
@@ -401,7 +403,19 @@ _ID = r'(?:"[^"]+"|[A-Za-z_][\w$]*)'
 _NAME = rf"(?:{_ID}\s*\.\s*)?({_ID})"  # optional schema, then the captured name
 # SQL the guard could not classify that still drops or renames something: no waiver
 # may clear it under the raw-sql rule, which would sidestep NEVER_WAIVED.
-_DROPS_OR_RENAMES = re.compile(r"\b(DROP\s+(COLUMN|TABLE)|RENAME)\b", re.I)
+# Any DROP, RENAME or SET SCHEMA counts: COLUMN is optional in ALTER TABLE ... DROP, and
+# DROP TYPE/SEQUENCE/SCHEMA ... CASCADE drops columns and tables too.
+_DROPS_OR_RENAMES = re.compile(r"\b(DROP|RENAME|SET\s+SCHEMA)\b", re.I)
+# One statement on an object that is not a table, which drops or renames nothing a
+# table or column of the previous release depends on: an ALTER ... RENAME, or a DROP
+# without CASCADE. raw-sql, so the waiver says why it is safe.
+_OTHER_OBJECT = re.compile(
+    r"(ALTER\s+(INDEX|SEQUENCE|VIEW|MATERIALIZED\s+VIEW|TRIGGER|FUNCTION|PROCEDURE"
+    r"|TYPE|DOMAIN)\b.*\bRENAME\b"
+    r"|DROP\s+(FUNCTION|PROCEDURE|TRIGGER|VIEW|MATERIALIZED\s+VIEW|SEQUENCE|TYPE"
+    r"|DOMAIN)\b(?!.*\bCASCADE\b))",
+    re.I | re.S,
+)
 _ALTER_TABLE = re.compile(
     rf"ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?{_NAME}\s+(.*)", re.I | re.S
 )
@@ -594,6 +608,16 @@ class _Linter:
     def __init__(self, state: ProjectState):
         self.state = state  # running state; mutated as operations are applied
         self.schema = released_schema(state)  # the previous release's tables and columns
+        # Auto-created many-to-many tables of the previous release: the schema lists no
+        # columns for them, but that release joins on every one.
+        self.released_m2m = {
+            through
+            for model_state in state.models.values()
+            if _has_table(model_state)
+            for name, model_field in model_state.fields.items()
+            if model_field.many_to_many
+            and (through := _auto_m2m_table(model_state, model_field, name))
+        }
         # Meta.indexes of the previous release's models: never unique.
         self.released_plain_indexes = {
             _norm(index.name)
@@ -1017,7 +1041,10 @@ class _Linter:
             return
         # The table keeps its name. Auto-created many-to-many tables still carry a
         # <model>_id column named after the model, which RenameModel renames.
-        touches_m2m = any(f.many_to_many for f in model_state.fields.values()) or any(
+        touches_m2m = any(
+            f.many_to_many and f.remote_field.through is None
+            for f in model_state.fields.values()
+        ) or any(
             f.many_to_many
             and f.remote_field.through is None
             and _target(f, other_key) == key
@@ -1157,7 +1184,8 @@ class _Linter:
     def _unclassified(self, path: str, sql: str, detail: str) -> None:
         """raw-sql, or unclassified-drop when the text names a drop or rename anywhere,
         quoted bodies included (a DO block): a word in a literal costs a split."""
-        drops = _DROPS_OR_RENAMES.search(sql)
+        other = _OTHER_OBJECT.match(_without_literals(sql).strip())
+        drops = not other and _DROPS_OR_RENAMES.search(sql)
         self._report(path, "unclassified-drop" if drops else "raw-sql", detail)
 
     def _drop_table(self, name: re.Match | None, detail: str, path: str) -> None:
@@ -1193,7 +1221,9 @@ class _Linter:
         if drop := _DROP_COLUMN.fullmatch(action):
             column = _norm(drop.group(1))
             if not self._born_new(table, column):
-                known = released is not None and column in released
+                known = released is not None and (
+                    column in released or table in self.released_m2m
+                )
                 self._report(
                     path, "drop-column" if known else "contract-drop", detail, table
                 )
@@ -1219,7 +1249,7 @@ class _Linter:
         elif rename := _RENAME_COLUMN.fullmatch(action):
             column = _norm(rename.group(1))
             if released is not None and not self._born_new(table, column):
-                known = column in released
+                known = column in released or table in self.released_m2m
                 self._report(
                     path, "rename-column" if known else "contract-drop", detail, table
                 )
@@ -1362,9 +1392,8 @@ def apply_waivers(migration, findings: list[Finding]) -> tuple[list[Finding], li
         elif waiver["rule"] in NEVER_WAIVED:
             problems.append(
                 f"{label}: {where} cannot be waived, whatever the reason. Change the "
-                "migration as the finding's \"Do instead\" says: the two-release "
-                "recipe for a drop; for a rename, keep the old database name or use "
-                "the two-release recipe."
+                "migration as the finding's \"Do instead\" says (for a drop of "
+                "something the previous release uses, the two-release recipe)."
             )
         elif not isinstance(reason, str) or len(reason.strip()) < MIN_REASON_LENGTH:
             problems.append(

@@ -623,6 +623,8 @@ class ReleaseBranchCiStep(unittest.TestCase):
             "cherry picked from main",
             "(cherry picked from commit xyz)",
             "(cherry picked from commit 0123ABC)",
+            "(cherry picked from commit 012345g)",
+            "cherry picked from commit 0123456)",
             "(cherry picked from commit abc1234",
             "(cherry picked from commit 012345)",
             "(cherry picked from commit 0123456789abcdef0123456789abcdef012345678)",
