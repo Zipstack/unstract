@@ -101,7 +101,7 @@ Now you can login with the new credentials.
 
 ## Asynchronous Execution
 
-ETL, Task and API Deployment executions, webhook notifications and scheduled jobs run asynchronously in the workers under [`workers/`](../workers/README.md), not in the backend process. The backend enqueues work onto PostgreSQL-backed queues (`pg_queue_message`), and `pg-queue-consumer` workers claim it with `SELECT ... FOR UPDATE SKIP LOCKED`. There is no separate message broker. RabbitMQ is still started by the compose stack, but no task runs through it.
+ETL, Task and API Deployment executions, webhook notifications and scheduled jobs run asynchronously in the workers under [`workers/`](../workers/README.md), not in the backend process. The backend enqueues work onto PostgreSQL-backed queues (`pg_queue_message`), and `pg-queue-consumer` workers claim it with `SELECT ... FOR UPDATE SKIP LOCKED`. There is no separate message broker.
 
 Execution logs take a different path: they are published to Redis (`LOG_TRANSPORT=redis`) and drained by `worker-log-stream-consumer`.
 
