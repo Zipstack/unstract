@@ -1195,6 +1195,8 @@ class RuleTests(SimpleTestCase):
             ("ALTER TABLE widget RENAME code TO E'sku'", "unclassified-drop"),
             ("ALTER TABLE widget * DROP note", "unclassified-drop"),
             ("ALTER TABLE widget SET SCHEMA archive", "unclassified-drop"),
+            ("ALTER TABLE widget RENAME COLUMN code TO sku TO x", "unclassified-drop"),
+            ("ALTER TABLE widget OWNER TO someone", "raw-sql"),
             # A backslash escape: the guard cannot tell where the string ends.
             ("UPDATE widget SET code = E'a\\'b'", "raw-sql"),
             # A body the splitter leaves as one statement.
@@ -1204,18 +1206,55 @@ class RuleTests(SimpleTestCase):
             # COLUMN is optional, and case does not matter.
             ("DO $$ BEGIN ALTER TABLE widget DROP note; END $$", "unclassified-drop"),
             ("do $$ begin alter table widget drop column note; end $$", "unclassified-drop"),
-            # CASCADE drops the columns that use a type or sequence.
+            # CASCADE drops the columns, or the column defaults, that use what it drops.
             ("DROP TYPE status_enum CASCADE", "unclassified-drop"),
             ("DROP SEQUENCE widget_id_seq CASCADE", "unclassified-drop"),
             ("DROP SCHEMA legacy CASCADE", "unclassified-drop"),
+            ("ALTER TYPE address DROP ATTRIBUTE zip CASCADE", "unclassified-drop"),
             # Other objects, renamed or dropped without CASCADE: waivable.
             ("DROP TYPE status_enum", "raw-sql"),
             ("DROP FUNCTION tidy()", "raw-sql"),
-            ("ALTER INDEX widget_code_idx RENAME TO widget_sku_idx", "raw-sql"),
+            ("DROP PROCEDURE tidy", "raw-sql"),
+            ("DROP TRIGGER tidy_on_save ON widget", "raw-sql"),
+            ("DROP VIEW widget_view", "raw-sql"),
+            ("DROP MATERIALIZED VIEW widget_totals", "raw-sql"),
+            ("DROP SEQUENCE widget_id_seq", "raw-sql"),
+            ("DROP DOMAIN code_text", "raw-sql"),
             ("ALTER SEQUENCE widget_id_seq RENAME TO widget_seq", "raw-sql"),
-            # An ALTER TABLE action it does not know.
-            ("ALTER TABLE widget RENAME COLUMN code TO sku TO x", "unclassified-drop"),
-            ("ALTER TABLE widget OWNER TO someone", "raw-sql"),
+            ("ALTER SEQUENCE IF EXISTS public.widget_id_seq RENAME TO widget_seq", "raw-sql"),
+            ("ALTER VIEW widget_view RENAME TO gadget_view", "raw-sql"),
+            ("ALTER MATERIALIZED VIEW widget_totals RENAME TO totals", "raw-sql"),
+            ("ALTER TRIGGER tidy_on_save ON widget RENAME TO tidy", "raw-sql"),
+            ("ALTER FUNCTION tidy(integer, text) RENAME TO tidy_up", "raw-sql"),
+            ("ALTER PROCEDURE tidy() RENAME TO tidy_up", "raw-sql"),
+            ("ALTER TYPE status_enum RENAME TO status_kind", "raw-sql"),
+            ("ALTER DOMAIN code_text RENAME TO sku_text", "raw-sql"),
+            # Postgres lets ALTER INDEX rename a table, and ALTER VIEW a table's column.
+            # Only the whole statement: what follows a rename is not exempt.
+            ("ALTER SEQUENCE widget_id_seq RENAME TO widget_seq, DROP COLUMN code", "unclassified-drop"),
+            ("ALTER TABLE db.public.widget RENAME TO gadget", "unclassified-drop"),
+            ("ALTER INDEX widget RENAME TO gadget", "unclassified-drop"),
+            ("ALTER INDEX widget_code_idx RENAME TO widget_sku_idx", "unclassified-drop"),
+            ("ALTER VIEW widget RENAME COLUMN code TO sku", "unclassified-drop"),
+            ("ALTER MATERIALIZED VIEW widget RENAME COLUMN code TO sku", "unclassified-drop"),
+            # Old writes of a renamed enum value fail; a moved object is not renamed.
+            ("ALTER TYPE status_enum RENAME VALUE 'a' TO 'b'", "unclassified-drop"),
+            ("ALTER TYPE address RENAME ATTRIBUTE a TO b CASCADE", "unclassified-drop"),
+            ("ALTER FUNCTION tidy() SET SCHEMA archive", "unclassified-drop"),
+            ("ALTER SEQUENCE widget_id_seq SET SCHEMA archive", "unclassified-drop"),
+            # Text the guard could not split: an exempt start does not cover the rest.
+            (
+                "ALTER TYPE st ADD VALUE 'a\\'; ALTER TABLE widget RENAME COLUMN code "
+                "TO sku; SELECT '\\'",
+                "unclassified-drop",
+            ),
+            (
+                "ALTER TYPE st RENAME VALUE 'a\\' TO 'b'; DROP TABLE widget; SELECT '\\'",
+                "unclassified-drop",
+            ),
+            ("DROP VIEW v WITH 'a\\'; DROP TABLE widget; SELECT '\\'", "unclassified-drop"),
+            ("ALTER TABLE widget RENAME COLUMN code TO E'a\\'b'", "unclassified-drop"),
+            ("DROP TABLE E'w\\'x'", "unclassified-drop"),
         ):
             with self.subTest(statement):
                 self.assertEqual(_sql(statement), [("0", rule)])
@@ -1229,6 +1268,14 @@ class RuleTests(SimpleTestCase):
         )
         self.assertEqual(
             _sql("ALTER TABLE widget_tags DROP COLUMN tag_id"), [("0", "drop-column")]
+        )
+        self.assertEqual(
+            _sql("ALTER TABLE widget_tags ALTER COLUMN tag_id TYPE integer"),
+            [("0", "alter-column-type")],
+        )
+        # Already NOT NULL: not a column this release added.
+        self.assertEqual(
+            _sql("ALTER TABLE widget_tags ALTER COLUMN tag_id SET NOT NULL"), []
         )
         self.assertEqual(
             _sql('ALTER TABLE widget RENAME COLUMN "code" TO sku'),

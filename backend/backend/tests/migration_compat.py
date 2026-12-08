@@ -168,8 +168,9 @@ RULES: dict[str, tuple[str, str]] = {
         "Give RunSQL a list with one statement in each item, outside any DO block, "
         "without backslash escapes and with a plain table name, so that the guard "
         "classifies each one; then do what that finding says. For an index, use "
-        "RenameIndex or RemoveIndex. A DROP ... CASCADE of a type, sequence or schema "
-        "can drop columns and has no way through: it needs a change to this check.",
+        "RenameIndex or RemoveIndex. A DROP ... CASCADE, which also drops the columns "
+        "and column defaults that use what it drops, and a rename of an enum value "
+        "have no way through: they need a change to this check.",
     ),
     "drop-unique": (
         "The previous release may name these columns in INSERT ... ON CONFLICT (raw SQL "
@@ -404,16 +405,21 @@ _NAME = rf"(?:{_ID}\s*\.\s*)?({_ID})"  # optional schema, then the captured name
 # SQL the guard could not classify that still drops or renames something: no waiver
 # may clear it under the raw-sql rule, which would sidestep NEVER_WAIVED.
 # Any DROP, RENAME or SET SCHEMA counts: COLUMN is optional in ALTER TABLE ... DROP, and
-# DROP TYPE/SEQUENCE/SCHEMA ... CASCADE drops columns and tables too.
+# DROP TYPE/SEQUENCE/SCHEMA ... CASCADE also drops the columns, column defaults and
+# tables that use what it drops.
 _DROPS_OR_RENAMES = re.compile(r"\b(DROP|RENAME|SET\s+SCHEMA)\b", re.I)
-# One statement on an object that is not a table, which drops or renames nothing a
-# table or column of the previous release depends on: an ALTER ... RENAME, or a DROP
-# without CASCADE. raw-sql, so the waiver says why it is safe.
+# A whole statement that renames an object that is not a table (RENAME TO), or drops
+# one without CASCADE (Postgres then refuses if anything depends on it): raw-sql, so
+# the waiver says why the previous release does not use it. Matched only against one
+# statement the guard has read to the end. ALTER INDEX is left out because Postgres
+# lets it rename a table; RENAME COLUMN, VALUE and ATTRIBUTE are left out because
+# ALTER VIEW renames a table's column and a renamed enum value breaks old writes.
 _OTHER_OBJECT = re.compile(
-    r"(ALTER\s+(INDEX|SEQUENCE|VIEW|MATERIALIZED\s+VIEW|TRIGGER|FUNCTION|PROCEDURE"
-    r"|TYPE|DOMAIN)\b.*\bRENAME\b"
-    r"|DROP\s+(FUNCTION|PROCEDURE|TRIGGER|VIEW|MATERIALIZED\s+VIEW|SEQUENCE|TYPE"
-    r"|DOMAIN)\b(?!.*\bCASCADE\b))",
+    r"ALTER\s+(?:SEQUENCE|VIEW|MATERIALIZED\s+VIEW|FUNCTION|PROCEDURE|TYPE|DOMAIN)\s+"
+    rf"(?:IF\s+EXISTS\s+)?{_NAME}(?:\s*\([^()]*\))?\s+RENAME\s+TO\s+{_ID}"
+    rf"|ALTER\s+TRIGGER\s+{_ID}\s+ON\s+{_NAME}\s+RENAME\s+TO\s+{_ID}"
+    r"|DROP\s+(?:FUNCTION|PROCEDURE|TRIGGER|VIEW|MATERIALIZED\s+VIEW|SEQUENCE|TYPE"
+    r"|DOMAIN)\b(?!.*\bCASCADE\b).*",
     re.I | re.S,
 )
 _ALTER_TABLE = re.compile(
@@ -1179,12 +1185,16 @@ class _Linter:
             if _norm(created.group(1)) not in self.schema:
                 self.new_sql_tables.add(_norm(created.group(1)))
         elif not _HARMLESS.match(bare) and not _read_only_block(statement):
-            self._unclassified(path, statement, detail)
+            self._unclassified(path, statement, detail, whole=True)
 
-    def _unclassified(self, path: str, sql: str, detail: str) -> None:
-        """raw-sql, or unclassified-drop when the text names a drop or rename anywhere,
-        quoted bodies included (a DO block): a word in a literal costs a split."""
-        other = _OTHER_OBJECT.match(_without_literals(sql).strip())
+    def _unclassified(
+        self, path: str, sql: str, detail: str, whole: bool = False
+    ) -> None:
+        """raw-sql, or unclassified-drop when the text says DROP, RENAME or SET SCHEMA
+        anywhere, quoted bodies included (a DO block): a word in a literal costs a
+        split. The exception, _OTHER_OBJECT, needs `whole`: one statement read to its
+        end, not text the guard could not split or a part of an ALTER TABLE."""
+        other = whole and _OTHER_OBJECT.fullmatch(_without_literals(sql).strip())
         drops = not other and _DROPS_OR_RENAMES.search(sql)
         self._report(path, "unclassified-drop" if drops else "raw-sql", detail)
 
@@ -1281,19 +1291,21 @@ class _Linter:
         released = self.schema.get(table)
         # The field the previous release declares; None for a column it does not have.
         model_field = (released or {}).get(column)
+        # Every column of a released auto-created many-to-many table is used and NOT NULL.
+        m2m = table in self.released_m2m
         if re.match(r"SET\s+NOT\s+NULL\b", change, re.I):
-            if model_field is None:
+            if model_field is None and not m2m:
                 # A column added in this release: the same hazard as add-not-null.
                 if released is not None and (table, column) not in self._kept_so_far:
                     self._report(path, "add-not-null", detail)
-            elif model_field.null:
+            elif model_field is not None and model_field.null:
                 self._report(path, "set-not-null", detail, table)
             else:
                 # The released model already says NOT NULL: the second step of the
                 # two-release recipe. Only another writer can still send NULL.
                 self._report_if_shared(path, table, detail)
         elif re.match(r"(SET\s+DATA\s+)?TYPE\b", change, re.I):
-            if model_field is not None:
+            if model_field is not None or m2m:
                 self._report(path, "alter-column-type", detail, table)
         elif not re.match(r"(SET\s+DEFAULT|DROP\s+NOT\s+NULL)\b", change, re.I):
             self._report(path, "raw-sql", detail)

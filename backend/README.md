@@ -107,8 +107,9 @@ migration has to leave the previous release working. CI checks this in
 - runs `RunPython`, or SQL the check does not recognise, without saying why the previous
   release is unaffected. SQL it does not recognise that says `DROP`, `RENAME` or
   `SET SCHEMA` cannot be waived: give `RunSQL` one plain statement per item, outside
-  any `DO` block, so it is classified. A rename, or a `DROP` without `CASCADE`, of an
-  object that is not a table (an index, a sequence, a function) stays waivable.
+  any `DO` block, so it is classified. One plain statement that renames (`RENAME TO`),
+  or drops without `CASCADE`, a sequence, view, materialized view, trigger, function,
+  procedure, type or domain stays waivable. Rename an index with `RenameIndex`.
 
 "New" means not listed in `backend/tests/migration_baseline.txt`, which holds the
 migrations on the newest release branch. A table created by a new migration is exempt.
