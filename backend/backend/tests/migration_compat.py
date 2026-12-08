@@ -12,7 +12,7 @@ under a ``tests`` directory, which the image build ignores.
 Terms
 -----
 released   A migration listed in a ``migration_baseline.txt``: it is on the newest
-           release branch. Released migrations are not checked. The state they build
+           release branch, or is a squash of migrations that are. Released migrations are not checked. The state they build
            is what the previous release's models look like.
 new        Any other first-party migration. Every operation in it is checked.
            A table or column that only new migrations created is exempt, because no
@@ -1497,7 +1497,14 @@ def new_migration_problems(project: Project) -> list[str]:
                 for app, name in migration.replaces
                 if f"{directory}/{name}.py" not in project.baseline
             ]
-            if unreleased:
+            if unreleased and len(unreleased) < len(migration.replaces):
+                problems.append(
+                    f"{label} replaces released migrations together with ones that "
+                    f"are not released: {', '.join(unreleased)}. Squash them "
+                    "separately. Keep `replaces` on a squash of released migrations: "
+                    "databases have applied those."
+                )
+            elif unreleased:
                 problems.append(
                     f"{label} replaces migrations that are not released: "
                     f"{', '.join(unreleased)}. Django runs this file in their place and "

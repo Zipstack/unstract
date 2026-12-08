@@ -2153,6 +2153,9 @@ class NewMigrationReportTests(SimpleTestCase):
         )
         [problem] = compat.new_migration_problems(_in_memory_project(_released(), squash))
         self.assertIn("not released: probe.0002_wip.", problem)
+        # Removing `replaces` would orphan the released half on every database.
+        self.assertIn("Squash them separately", problem)
+        self.assertNotIn("Remove `replaces`", problem)
 
     def test_a_squash_of_released_migrations_is_listed_not_checked(self) -> None:
         squash = _migration(
@@ -2496,26 +2499,43 @@ class BaselineScriptTests(SimpleTestCase):
                 sorted(line.split()[1] for line in body.splitlines()[1:3]),
             )
 
-            # A line listed by hand for a file the release branch lacks (a squash of
-            # released migrations) is kept while the file is unchanged.
+            # A squash listed by hand is kept while it is unchanged, although the
+            # release branch lacks it. Any other line for a file the branch lacks goes.
+            squash = repo / "backend/app/migrations/0003_squashed.py"
+            squash.write_text("class Migration:\n    replaces = [('app', '0001_initial')]\n")
+            hand = f"{compat.sha256(squash)}  app/migrations/0003_squashed.py"
             two = hashlib.sha256(b"two\n").hexdigest()
-            hand = f"{two}  app/migrations/0002_unreleased.py"
-            out.write_text(out.read_text() + hand + "\n")
+            out.write_text(
+                out.read_text() + hand + f"\n{two}  app/migrations/0002_unreleased.py\n"
+            )
             code, output = self._run("--ref", "origin/release/0.1", "--repo", tmp)
             self.assertEqual(code, 0)
             self.assertIn("2 migrations at origin/release/0.1", output)
             self.assertIn(
-                "note: not on origin/release/0.1, kept as listed by hand: "
-                "app/migrations/0002_unreleased.py",
+                "note: not on origin/release/0.1, kept: a squash listed by hand: "
+                "app/migrations/0003_squashed.py",
                 output,
             )
             self.assertIn(f"\n{hand}\n", out.read_text())
-            # A line for a file the release branch has is written once, from the branch.
-            self.assertEqual(out.read_text().count("app/migrations/0001_initial.py"), 1)
-            out.write_text(out.read_text().replace(two, "f" * 64))
+            self.assertNotIn("0002_unreleased.py", out.read_text())
+            # Once a release branch has the squash, its line comes from the branch.
+            commit({"backend/app/migrations/0003_squashed.py": squash.read_text()})
+            git("update-ref", "refs/remotes/origin/release/0.2", "HEAD")
+            code, output = self._run("--ref", "origin/release/0.2", "--repo", tmp)
+            self.assertEqual(code, 0)
+            self.assertNotIn("kept: a squash", output)
+            self.assertEqual(out.read_text().count("app/migrations/0003_squashed.py"), 1)
+            git("update-ref", "-d", "refs/remotes/origin/release/0.2")
+            squash.write_text(squash.read_text() + "# edited\n")
             code, output = self._run("--ref", "origin/release/0.1", "--repo", tmp)
             self.assertEqual(code, 0)
-            self.assertNotIn("0002_unreleased.py", out.read_text())
+            self.assertIn(
+                "note: a squash listed by hand has changed, dropped: "
+                "app/migrations/0003_squashed.py",
+                output,
+            )
+            self.assertNotIn("0003_squashed.py", out.read_text())
+            squash.unlink()
 
             # Hashes follow the working tree, which is what the guard reads.
             (repo / "backend/app/migrations/0001_initial.py").write_text("one, edited\n")

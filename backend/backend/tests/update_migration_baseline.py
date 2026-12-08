@@ -22,8 +22,8 @@ Accepted, until the release tooling runs this script itself:
   or a release cut or backport made since the last fetch is missed and Lint PR fails
   again.
 
-A line added by hand for a file the release branch does not have, such as a squash of
-released migrations, is kept while the file is unchanged.
+A squash of released migrations listed by hand (the guard asks for it) is kept while
+the file is unchanged, although the release branch does not have it yet.
 
 A repository that adds its own migrations to this backend keeps its own baseline. Run
 this copy of the script against it with ``--repo`` and ``--out``, after this
@@ -53,6 +53,7 @@ RELEASE_REF = re.compile(r"origin/release/(\d+)\.(\d+)")
 # Every module in a migrations package: the migrations, and the helper modules they
 # import, which change what a released migration does just the same.
 MIGRATION = re.compile(r"^backend/(.+/migrations/(?!__init__\.py$)[^/]+\.py)$")
+SQUASH = re.compile(r"^\s+replaces\s*=", re.M)
 HEADER = """\
 # Released migrations: the migration files on the newest release branch.
 # {test} checks every migration that is NOT
@@ -135,17 +136,22 @@ def main(argv: list[str] | None = None) -> int:
 
     before = out.read_text().splitlines() if out.exists() else []
     third_party = sorted(line for line in before if line.startswith("third-party "))
-    # Dropping a hand-listed squash would make it new, with its replaced files unlisted.
+    # Keep a squash listed by hand: dropped, it would be new with its replaced files
+    # unlisted. Any other line for a file --ref lacks goes, such as a reverted pick.
     on_ref = {line.split("  ", 1)[1] for line in lines}
     released = len(lines)
     for line in before:
         digest, _, path = line.partition("  ")
-        if line.startswith(("#", "third-party ")) or not path or path in on_ref:
-            continue
         local = repo / "backend" / path
-        if local.is_file() and hashlib.sha256(local.read_bytes()).hexdigest() == digest:
+        if line.startswith(("#", "third-party ")) or path in on_ref or not path:
+            continue
+        if not local.is_file() or not SQUASH.search(local.read_text(errors="replace")):
+            continue
+        if hashlib.sha256(local.read_bytes()).hexdigest() == digest:
             lines.append(line)
-            notes.append(f"not on {args.ref}, kept as listed by hand: {path}")
+            notes.append(f"not on {args.ref}, kept: a squash listed by hand: {path}")
+        else:
+            notes.append(f"a squash listed by hand has changed, dropped: {path}")
     body = sorted(lines, key=lambda line: line.split("  ", 1)[1]) + third_party
     command = f"python {SCRIPT} --ref origin/release/X.Y"
     test = TEST

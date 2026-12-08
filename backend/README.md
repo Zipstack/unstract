@@ -108,7 +108,8 @@ migration has to leave the previous release working. CI checks this in
 "New" means not listed in `backend/tests/migration_baseline.txt`, which holds the
 migrations on the newest release branch. A table created by a new migration is exempt.
 Do not edit a migration that is listed there; add a new one. A squash may only replace
-migrations that are listed there.
+migrations that are listed there, and is then listed there by hand, with a code owner's
+review.
 
 If a finding is a deliberate, safe exception, say so in the migration. `op` is the
 position in `operations` that the failure message prints, and one entry clears one
