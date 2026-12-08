@@ -93,7 +93,8 @@ migration has to leave the previous release working. CI checks this in
   or adds a unique, check or foreign-key constraint, on a table an earlier release
   created. Split the change over two releases: first stop using the old shape, then
   remove it. A drop or rename of something the previous release still uses cannot be
-  waived: only the two releases clear it. Except for NOT NULL, the second step is still
+  waived: only what the failure message's "Do instead" says clears it (for a rename,
+  keeping the old database name is enough). Except for NOT NULL, the second step is still
   reported; clear it with a waiver naming the release that stopped using the old shape
   (the failure message shows the waiver to add). On a table another service also uses (`SHARED_TABLES` in
   `backend/tests/migration_compat.py`), waiting a release does not make it safe: a
@@ -104,18 +105,20 @@ migration has to leave the previous release working. CI checks this in
 - builds an index on an existing table without `AddIndexConcurrently` (which needs
   `atomic = False`).
 - runs `RunPython`, or SQL the check does not recognise, without saying why the previous
-  release is unaffected.
+  release is unaffected. SQL it does not recognise that drops or renames something
+  cannot be waived: give `RunSQL` one plain statement per item so it is classified.
 
 "New" means not listed in `backend/tests/migration_baseline.txt`, which holds the
 migrations on the newest release branch. A table created by a new migration is exempt.
-Do not edit a migration that is listed there; add a new one. A squash (a migration
-with `replaces`) is refused, and no waiver clears that: none has been needed so far, and
-one needs a manual review and a change to the check.
+Do not edit a migration that is listed there; add a new one. A new squash (a migration
+with `replaces` that is not listed there) is refused, and no waiver clears that: one
+needs a manual review and a change to the check. A squash that is listed there, such
+as `pg_queue`'s, is released like any other migration.
 
 If a finding is a deliberate, safe exception, say so in the migration. `op` is the
 position in `operations` that the failure message prints, and one entry clears one
-finding. `drop-column`, `drop-table`, `rename-column`, `rename-table` and
-`state-drop-not-null` cannot be waived, whatever the reason:
+finding. `drop-column`, `drop-table`, `rename-column`, `rename-table`,
+`state-drop-not-null` and `unclassified-drop` cannot be waived, whatever the reason:
 
 ```python
 class Migration(migrations.Migration):

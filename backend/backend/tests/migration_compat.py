@@ -70,6 +70,7 @@ NEVER_WAIVED = frozenset(
         "rename-column",
         "rename-table",
         "state-drop-not-null",
+        "unclassified-drop",
     }
 )
 
@@ -109,14 +110,20 @@ RULES: dict[str, tuple[str, str]] = {
         "The previous release still reads and writes the old column name, so its "
         "queries on this model fail.",
         "Rename only in Python and keep the database name with db_column=<old name>. "
-        "To really rename: add the new column, write both, backfill, switch reads, and "
-        "drop the old column a release later.",
+        "For the join column of an auto-created many-to-many table, first give the "
+        "relation an explicit through model that keeps the column names (state-only "
+        "SeparateDatabaseAndState). To really rename: add the new column, write both, "
+        "backfill, switch reads, and drop the old column a release later.",
     ),
     "rename-table": (
         "The previous release still queries the old table name (for RenameModel also "
         "the auto-created many-to-many tables and their <model>_id columns).",
-        "Rename only in Python and pin Meta.db_table to the old name. To really rename "
-        "a table, create the new one and move over across releases.",
+        "Rename only in Python and pin Meta.db_table to the old name. A RenameModel "
+        "still renames the <model>_id column of every auto-created many-to-many table "
+        "that points at the model: first give each such relation an explicit through "
+        "model that keeps the table and column names (state-only "
+        "SeparateDatabaseAndState). To really rename a table, create the new one and "
+        "move over across releases.",
     ),
     "alter-column-type": (
         "The previous release reads and writes the old type, and most type changes "
@@ -152,7 +159,15 @@ RULES: dict[str, tuple[str, str]] = {
         "The field leaves the model but its column stays NOT NULL with no database "
         "default. This breaks the NEW release: its INSERTs no longer send the column.",
         "Add 'ALTER TABLE <table> ALTER COLUMN <column> DROP NOT NULL' to "
-        "database_operations of the same SeparateDatabaseAndState.",
+        "database_operations of the same SeparateDatabaseAndState, even if an earlier "
+        "migration gave the column a database default: the guard reads only this one.",
+    ),
+    "unclassified-drop": (
+        "This SQL drops or renames something, and the guard cannot tell what (the line "
+        "above says why), so it cannot tell whether the previous release still uses it.",
+        "Give RunSQL a list with one statement in each item, without backslash escapes "
+        "and with a plain table name, so that the guard classifies each one; then do "
+        "what that finding says.",
     ),
     "drop-unique": (
         "The previous release may name these columns in INSERT ... ON CONFLICT (raw SQL "
@@ -384,10 +399,16 @@ def released_schema(state: ProjectState) -> dict[str, dict[str, object]]:
 
 _ID = r'(?:"[^"]+"|[A-Za-z_][\w$]*)'
 _NAME = rf"(?:{_ID}\s*\.\s*)?({_ID})"  # optional schema, then the captured name
+# SQL the guard could not classify that still drops or renames something: no waiver
+# may clear it under the raw-sql rule, which would sidestep NEVER_WAIVED.
+_DROPS_OR_RENAMES = re.compile(r"\b(DROP\s+(COLUMN|TABLE)|RENAME)\b", re.I)
 _ALTER_TABLE = re.compile(
     rf"ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?{_NAME}\s+(.*)", re.I | re.S
 )
 _ALTER_COLUMN = re.compile(rf"ALTER\s+(?:COLUMN\s+)?({_ID})\s+(.*)", re.I | re.S)
+_RENAME_COLUMN = re.compile(
+    rf"RENAME\s+(?!TO\b|CONSTRAINT\b)(?:COLUMN\s+)?({_ID})\s+TO\s+{_ID}", re.I
+)
 _DROP_COLUMN = re.compile(
     rf"DROP\s+(?!CONSTRAINT\b)(?:COLUMN\s+)?(?:IF\s+EXISTS\s+)?({_ID})"
     r"(?:\s+(?:CASCADE|RESTRICT))?",
@@ -1091,15 +1112,15 @@ class _Linter:
         detail = f"RunSQL: {shown}"
         bare = _without_literals(statement)
         if "\\" in statement:
-            self._report(
+            self._unclassified(
                 path,
-                "raw-sql",
+                statement,
                 f"{detail} (a backslash escape: the guard cannot tell where the string ends)",
             )
         elif ";" in bare:
-            self._report(
+            self._unclassified(
                 path,
-                "raw-sql",
+                statement,
                 f"{detail} (more than one statement: give RunSQL a list with one "
                 "statement in each item)",
             )
@@ -1131,11 +1152,17 @@ class _Linter:
             if _norm(created.group(1)) not in self.schema:
                 self.new_sql_tables.add(_norm(created.group(1)))
         elif not _HARMLESS.match(bare) and not _read_only_block(statement):
-            self._report(path, "raw-sql", detail)
+            self._unclassified(path, statement, detail)
+
+    def _unclassified(self, path: str, sql: str, detail: str) -> None:
+        """raw-sql, or unclassified-drop when the text names a drop or rename anywhere,
+        quoted bodies included (a DO block): a word in a literal costs a split."""
+        drops = _DROPS_OR_RENAMES.search(sql)
+        self._report(path, "unclassified-drop" if drops else "raw-sql", detail)
 
     def _drop_table(self, name: re.Match | None, detail: str, path: str) -> None:
         if name is None:
-            self._report(path, "raw-sql", detail)
+            self._report(path, "unclassified-drop", detail)
             return
         table = _norm(name.group(1))
         if not self._born_new(table):
@@ -1189,9 +1216,13 @@ class _Linter:
         elif re.match(r"RENAME\s+TO\b", action, re.I):
             if released is not None:
                 self._report(path, "rename-table", detail, table)
-        elif re.match(r"RENAME\b", action, re.I):
-            if released is not None:
-                self._report(path, "rename-column", detail, table)
+        elif rename := _RENAME_COLUMN.fullmatch(action):
+            column = _norm(rename.group(1))
+            if released is not None and not self._born_new(table, column):
+                known = column in released
+                self._report(
+                    path, "rename-column" if known else "contract-drop", detail, table
+                )
         elif column := _ALTER_COLUMN.fullmatch(action):
             self._alter_column(
                 table, _norm(column.group(1)), column.group(2), detail, path
@@ -1212,7 +1243,7 @@ class _Linter:
             if re.search(r"\bCHECK\b", definition, re.I):
                 self._report(path, "add-constraint", detail)
         else:
-            self._report(path, "raw-sql", detail)
+            self._unclassified(path, action, detail)
 
     def _alter_column(
         self, table: str, column: str, change: str, detail: str, path: str
@@ -1331,8 +1362,9 @@ def apply_waivers(migration, findings: list[Finding]) -> tuple[list[Finding], li
         elif waiver["rule"] in NEVER_WAIVED:
             problems.append(
                 f"{label}: {where} cannot be waived, whatever the reason. Change the "
-                "migration as the finding's \"Do instead\" says: for a drop or a "
-                "rename, the two-release recipe."
+                "migration as the finding's \"Do instead\" says: the two-release "
+                "recipe for a drop; for a rename, keep the old database name or use "
+                "the two-release recipe."
             )
         elif not isinstance(reason, str) or len(reason.strip()) < MIN_REASON_LENGTH:
             problems.append(
@@ -1512,7 +1544,8 @@ def new_migration_problems(project: Project) -> list[str]:
         if migration.replaces:
             # Django runs a squash in place of the migrations it replaces and drops
             # those from the graph, so neither its operations nor theirs would be
-            # checked as they run. No squash has been needed so far; refuse them all.
+            # checked as they run. A squash already in a baseline (pg_queue's) is
+            # released like any other migration; a new one is refused.
             problems.append(
                 f"{path}\n{label}  [squash]\n"
                 "    It declares `replaces`. Django runs a squash in place of the "

@@ -61,7 +61,9 @@ jobs:
       # main in the same PR keeps its migration. --cc shows what a merge commit itself adds; --root, a root commit's.
       # Accepted limits: unlike relmgr, a revert of a pick that also carries the trailer is checked here; a commit
       # that relmgr passes on the bot's author email alone is not (relmgr's trust assumption, with review as the
-      # backstop); and a migration that one trailer commit adds and a later one removes still fails.
+      # backstop); a commit after the first in a backport/X.Y/<sha7> PR carries neither line and relmgr judges only
+      # the first, so review is its backstop; and a migration that one trailer commit adds and a later one removes
+      # still fails.
       - name: No migration in a release-branch-only PR
         if: github.event_name == 'pull_request'
         env:
@@ -70,7 +72,7 @@ jobs:
           # Assignments, so -e stops on a git failure.
           if [ "$RBO_LABEL" = true ]; then
             changed=$(git diff --name-only --no-renames "origin/$BRANCH...HEAD" -- '*/migrations/*.py')
-            fix="Merge it into main, where the migration guard checks it, and backport it as a pick. A pick from main that adds or changes a migration cannot sit in a labelled PR: remove the label and put a Release-branch-only: line on your own commits instead, or split the PR."
+            fix="Merge it into main, where the migration guard checks it, and backport it as a pick. A pick from main that adds or changes a migration cannot sit in a labelled PR: open the pick as its own backport PR. A pick and a Release-branch-only commit in one PR squash into one commit that relmgr reads as a pick, so keep them apart."
           else
             commits=$(git rev-list "origin/$BRANCH..HEAD")
             changed=

@@ -718,7 +718,8 @@ class RuleTests(SimpleTestCase):
             _sql("DROP TABLE left_behind, widget"),
             [("0", "contract-drop"), ("0", "drop-table")],
         )
-        self.assertEqual(_sql("DROP TABLE (widget)"), [("0", "raw-sql")])
+        # A DROP TABLE the guard cannot read is still a drop: never waivable.
+        self.assertEqual(_sql("DROP TABLE (widget)"), [("0", "unclassified-drop")])
 
     # -- renames --
     def test_renames(self) -> None:
@@ -1085,11 +1086,12 @@ class RuleTests(SimpleTestCase):
         )
         self.assertEqual(_sql(check % "false"), [])
         self.assertEqual(
-            _sql("DO $$ BEGIN EXECUTE 'DROP TABLE widget'; END $$"), [("0", "raw-sql")]
+            _sql("DO $$ BEGIN EXECUTE 'DROP TABLE widget'; END $$"),
+            [("0", "unclassified-drop")],
         )
         self.assertEqual(
             _sql("DO $$ BEGIN ALTER TABLE widget DROP COLUMN note; END $$"),
-            [("0", "raw-sql")],
+            [("0", "unclassified-drop")],
         )
         for write in (
             "ALTER TABLE widget RENAME TO gizmo",
@@ -1106,11 +1108,12 @@ class RuleTests(SimpleTestCase):
             "REVOKE SELECT ON widget FROM PUBLIC",
         ):
             with self.subTest(write):
-                self.assertEqual(_sql(f"DO $$ BEGIN {write}; END $$"), [("0", "raw-sql")])
+                rule = "unclassified-drop" if "DROP TABLE" in write or "RENAME" in write else "raw-sql"
+                self.assertEqual(_sql(f"DO $$ BEGIN {write}; END $$"), [("0", rule)])
         # The body is code even when it is written as a quoted string.
         self.assertEqual(
             _sql("DO 'BEGIN ALTER TABLE widget DROP COLUMN note; END'"),
-            [("0", "raw-sql")],
+            [("0", "unclassified-drop")],
         )
 
     def test_runsql_data_change_on_a_table_of_this_release(self) -> None:
@@ -1168,7 +1171,7 @@ class RuleTests(SimpleTestCase):
                 RAISE NOTICE 'done';
             END $$
         """
-        self.assertEqual(_sql(block), [("0", "raw-sql")])
+        self.assertEqual(_sql(block), [("0", "unclassified-drop")])
 
     def test_runsql_that_the_splitter_left_joined_is_not_trusted(self) -> None:
         """sqlparse does not split after a CREATE TABLE with a column named begin."""
@@ -1176,9 +1179,54 @@ class RuleTests(SimpleTestCase):
             CREATE TABLE probe_window (id bigint PRIMARY KEY, begin timestamptz, finish timestamptz);
             ALTER TABLE widget DROP COLUMN note;
         """
-        self.assertEqual(_sql(joined), [("0", "raw-sql")])
+        # It drops a column, so it cannot be waived as raw-sql.
+        self.assertEqual(_sql(joined), [("0", "unclassified-drop")])
         separate = "COMMENT ON TABLE widget IS 'x'; ALTER TABLE widget DROP COLUMN note"
         self.assertEqual(_sql(separate), [("0", "drop-column")])
+
+    def test_sql_the_guard_cannot_read_is_a_drop_when_it_drops_or_renames(
+        self,
+    ) -> None:
+        """Waivable raw-sql would otherwise clear a drop or rename that NEVER_WAIVED
+        exists to stop."""
+        for statement, rule in (
+            # A backslash escape: the guard cannot tell where the string ends.
+            ("ALTER TABLE widget DROP COLUMN E'code'", "unclassified-drop"),
+            ("ALTER TABLE widget RENAME code TO E'sku'", "unclassified-drop"),
+            ("UPDATE widget SET code = E'a\\'b'", "raw-sql"),
+            # A body the splitter leaves as one statement.
+            ("DO $$ BEGIN ALTER TABLE widget RENAME code TO sku; END $$", "unclassified-drop"),
+            ("DO $$ BEGIN DROP TABLE widget; END $$", "unclassified-drop"),
+            ("DO $$ BEGIN UPDATE widget SET code = 'x'; END $$", "raw-sql"),
+            # An ALTER TABLE action it does not know.
+            ("ALTER TABLE widget RENAME COLUMN code TO sku TO x", "unclassified-drop"),
+            ("ALTER TABLE widget OWNER TO someone", "raw-sql"),
+        ):
+            with self.subTest(statement):
+                self.assertEqual(_sql(statement), [("0", rule)])
+
+    def test_a_raw_sql_rename_of_a_column_released_code_does_not_know(self) -> None:
+        """Only a column of the released model breaks the previous release."""
+        self.assertEqual(
+            _sql('ALTER TABLE widget RENAME COLUMN "code" TO sku'),
+            [("0", "rename-column")],
+        )
+        # Released code no longer declares it: waivable, as a drop would be.
+        released = _released(
+            migrations.SeparateDatabaseAndState(
+                state_operations=[migrations.RemoveField("widget", "code")]
+            )
+        )
+        rename = migrations.RunSQL("ALTER TABLE widget RENAME code TO old_code")
+        self.assertEqual(_lint(rename, released=released), [("0", "contract-drop")])
+        # A column this release added: nothing to break.
+        add = migrations.AddField(
+            "widget", "draft", models.CharField(max_length=8, null=True)
+        )
+        self.assertEqual(
+            _lint(add, migrations.RunSQL("ALTER TABLE widget RENAME draft TO note")),
+            [],
+        )
 
     def test_database_operations_are_checked(self) -> None:
         split = migrations.SeparateDatabaseAndState(
@@ -1939,6 +1987,12 @@ class WaiverTests(SimpleTestCase):
                 ),
                 "state-drop-not-null",
             ),
+            (
+                migrations.RunSQL(
+                    "DO $$ BEGIN ALTER TABLE widget DROP COLUMN code; END $$"
+                ),
+                "unclassified-drop",
+            ),
         ):
             for reason in ("", REASON, "x" * 500):
                 with self.subTest(rule=rule, reason=len(reason)):
@@ -1951,8 +2005,9 @@ class WaiverTests(SimpleTestCase):
                         [
                             f"probe.0002_new: operations[0] {rule} cannot be waived, "
                             "whatever the reason. Change the migration as the "
-                            'finding\'s "Do instead" says: for a drop or a rename, '
-                            "the two-release recipe."
+                            'finding\'s "Do instead" says: the two-release recipe '
+                            "for a drop; for a rename, keep the old database name "
+                            "or use the two-release recipe."
                         ],
                     )
                     rendered = next(
@@ -1976,6 +2031,7 @@ class WaiverTests(SimpleTestCase):
                 "rename-column",
                 "rename-table",
                 "state-drop-not-null",
+                "unclassified-drop",
             },
         )
 
@@ -2171,7 +2227,7 @@ class NewMigrationReportTests(SimpleTestCase):
             self.assertTrue(problem.endswith("\n    nested/app/migrations/0002_more.py"))
 
     def test_every_rule_has_a_message(self) -> None:
-        self.assertEqual(len(compat.RULES), 18)
+        self.assertEqual(len(compat.RULES), 19)
         for rule, texts in compat.RULES.items():
             with self.subTest(rule):
                 rendered = compat.Finding("app", "0002_x", "0", rule, "detail").render()
@@ -2610,6 +2666,16 @@ class BaselineScriptTests(SimpleTestCase):
             self.assertIn(
                 "\n# <unstract>/backend/backend/tests/test_migration_compat.py ", other
             )
+            # The baseline that listed it: left out, which is not "not on --ref".
+            self.assertIn("app/migrations/_helper.py", out.read_text())
+            code, output = self._run("--ref", "origin/release/0.1", "--repo", tmp)
+            self.assertEqual(code, 0)
+            self.assertIn(
+                "note: on origin/release/0.1 but not in the working tree, left out: "
+                "backend/app/migrations/_helper.py",
+                output,
+            )
+            self.assertNotIn("dropped", output)
 
             # A branch the clone does not have is not the newest one it knows.
             code, output = self._run("--ref", "origin/release/9.9", "--repo", tmp)

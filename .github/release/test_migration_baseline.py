@@ -696,8 +696,8 @@ class ReleaseBranchCiStep(unittest.TestCase):
                     "::error title=Release branch CI::a release-branch-only change cannot add or change "
                     f"a migration ({next(iter(files))}). Merge it into main, where the migration guard checks "
                     "it, and backport it as a pick. A pick from main that adds or changes a migration cannot "
-                    "sit in a labelled PR: remove the "
-                    "label and put a Release-branch-only: line on your own commits instead, or split the PR.",
+                    "sit in a labelled PR: open the pick as its own backport PR. A pick and a Release-branch-only "
+                    "commit in one PR squash into one commit that relmgr reads as a pick, so keep them apart.",
                     out,
                 )
 

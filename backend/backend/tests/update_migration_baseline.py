@@ -115,12 +115,13 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"--ref {args.ref} is not the newest release branch: {newest} is")
 
     commit = git(repo, "rev-parse", "--short", f"{args.ref}^{{commit}}").strip()
-    lines, notes = [], []
+    lines, notes, on_ref = [], [], set()
     for entry in git(repo, "ls-tree", "-r", args.ref, "--", "backend").splitlines():
         meta, path = entry.split("\t", 1)
         match = MIGRATION.match(path)
         if not match:
             continue
+        on_ref.add(match.group(1))
         local = repo / path
         if not local.is_file():
             notes.append(f"on {args.ref} but not in the working tree, left out: {path}")
@@ -135,7 +136,6 @@ def main(argv: list[str] | None = None) -> int:
 
     before = out.read_text().splitlines() if out.exists() else []
     third_party = sorted(line for line in before if line.startswith("third-party "))
-    on_ref = {line.split("  ", 1)[1] for line in lines}
     for line in before:
         path = line.partition("  ")[2]
         if path and path not in on_ref and not line.startswith(("#", "third-party ")):
