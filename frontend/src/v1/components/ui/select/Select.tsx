@@ -35,6 +35,8 @@ export type SelectProps = Readonly<{
   className?: string;
   /** The trigger button, the focusable element. */
   ref?: Ref<HTMLButtonElement>;
+  /** Lands on the trigger; each option derives `<id>-option-<value>`. */
+  "data-testid"?: string;
 }>;
 
 /**
@@ -60,6 +62,7 @@ export function Select({
   "aria-describedby": ariaDescribedBy,
   className,
   ref,
+  "data-testid": testId,
 }: SelectProps): JSX.Element {
   const control = useFieldControl({
     id,
@@ -104,6 +107,7 @@ export function Select({
         aria-invalid={control["aria-invalid"]}
         data-invalid={control.invalid ? "" : undefined}
         data-slot="select-trigger"
+        data-testid={testId}
         className={cn(
           fieldFrameVariants({ focus: "self" }),
           "ui:cursor-pointer",
@@ -161,7 +165,11 @@ export function Select({
               </div>
             ) : null}
             {options.map((option) => (
-              <SelectItem key={option.value} option={option} />
+              <SelectItem
+                key={option.value}
+                option={option}
+                testId={testId && `${testId}-option-${option.value}`}
+              />
             ))}
           </SelectPrimitive.Viewport>
         </SelectPrimitive.Content>
@@ -177,10 +185,12 @@ export function Select({
  */
 function SelectItem({
   option,
-}: Readonly<{ option: SelectOption }>): JSX.Element {
+  testId,
+}: Readonly<{ option: SelectOption; testId?: string }>): JSX.Element {
   return (
     <SelectPrimitive.Item
       value={option.value}
+      data-testid={testId}
       textValue={option.label}
       disabled={option.disabled}
       data-slot="option"
