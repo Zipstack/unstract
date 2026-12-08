@@ -158,7 +158,7 @@ describe("closed-props components place data-testid", () => {
     const [first] = rows;
     expect(byId("deployments").getAttribute("data-slot")).toBe("data-table");
     expect(byId(`deployments-row-${first.id}`).tagName).toBe("TR");
-    // Row and control ids do not share a prefix (FRONTEND_DEV_GUIDE, Naming).
+    // Keep row and control IDs distinct.
     expect(
       document.querySelectorAll('[data-testid^="deployments-row-"]'),
     ).toHaveLength(rows.length);
