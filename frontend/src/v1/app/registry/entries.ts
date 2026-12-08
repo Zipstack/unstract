@@ -60,4 +60,20 @@ export const DEMO_PAGES: readonly RegistryEntry[] = [
     distributions: ["oss", "cloud", "onprem"],
     registeredBy: "P1-T21",
   },
+  {
+    // Proves the LLMWhisperer shell; cloud is the only build with LLMWhisperer.
+    page: "DEMO-LLMW",
+    v1Routes: ["/llm-whisperer/:orgName/v1-demo"],
+    replaces: ["/llm-whisperer/:orgName/v0-demo"],
+    access: "authenticated",
+    toV0: {
+      "/llm-whisperer/:orgName/v1-demo": "/llm-whisperer/:orgName/v0-demo",
+    },
+    toV1: {
+      "/llm-whisperer/:orgName/v0-demo": "/llm-whisperer/:orgName/v1-demo",
+    },
+    toggle: false,
+    distributions: ["cloud"],
+    registeredBy: "P2-T03",
+  },
 ];

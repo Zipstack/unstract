@@ -3,9 +3,10 @@
  * ship in every build but are reachable only with VITE_V1_DEV_ROUTES=true.
  * DemoReviewPage stands in for Human Review: its "Switch to old version"
  * control is the shape of the one P6-T07 builds. DemoPage also lists the
- * organisation's LLM adapters, the sample of the data layer (UN-4313). Both
- * render inside the app shell, which owns <main>: they put their title in a
- * ContextBar, and the review page its Queue and Details in a TabBar.
+ * organisation's LLM adapters, the sample of the data layer (UN-4313).
+ * DemoLlmWhispererPage, cloud only, renders in the LLMWhisperer shell. All
+ * render inside an app shell, which owns <main>: they put their title in a
+ * ContextBar, and their tabs in a TabBar.
  */
 
 import { useQuery } from "@tanstack/react-query";
@@ -13,7 +14,7 @@ import { QueryView } from "@v1/components/patterns/QueryView";
 import { adapterQueries } from "@v1/services/adapters";
 import { ContextBar, TabBar } from "@v1/shell";
 import { useOldVersionStore } from "@v1/stores/oldVersion";
-import type { JSX } from "react";
+import { type JSX, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 
 function LlmAdapters(): JSX.Element {
@@ -85,6 +86,39 @@ export function DemoReviewPage(): JSX.Element {
           Switch to old version
         </button>
       </div>
+    </div>
+  );
+}
+
+const RESULT_TABS = [
+  { value: "text", label: "Extracted text" },
+  { value: "confidence", label: "Confidence" },
+  { value: "raw", label: "Raw response" },
+] as const;
+
+export function DemoLlmWhispererPage(): JSX.Element {
+  const org = encodeURIComponent(useParams().orgName ?? "");
+  const [tab, setTab] = useState<string>(RESULT_TABS[0].value);
+  const label = RESULT_TABS.find((t) => t.value === tab)?.label;
+  return (
+    <div className="ui:flex ui:flex-col ui:gap-4">
+      <ContextBar
+        title="Sample_Acord_Form.pdf"
+        back={{
+          to: `/llm-whisperer/${org}/playground`,
+          label: "Back to Playground",
+        }}
+        subtitle={<span>2 pages</span>}
+      />
+      <TabBar
+        label="Result views"
+        tabs={RESULT_TABS}
+        value={tab}
+        onValueChange={setTab}
+      />
+      <p className="ui:text-body-small" data-testid="v1-demo-llmw">
+        LLMWhisperer demo page: {label}
+      </p>
     </div>
   );
 }
