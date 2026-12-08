@@ -37,6 +37,10 @@ export type Adapter = Readonly<{
   created_by_email?: string | null;
   last_test_status?: TestStatus;
   last_tested_at?: string | null;
+  /** Unstract-provisioned: no one may open or change it; any member may delete it. */
+  is_friction_less?: boolean;
+  /** Its provider is retired: it can no longer be edited. */
+  is_deprecated?: boolean;
 }>;
 
 /** `GET adapter/<id>/`: the row plus its decrypted settings. Owners and admins only. */

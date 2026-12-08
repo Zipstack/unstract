@@ -308,4 +308,74 @@ describe("ProfileListSeam", () => {
     renderList();
     expect(await screen.findByText("Could not load LLMs")).toBeInTheDocument();
   });
+
+  it("lets any member delete a provisioned adapter, and no one edit it", async () => {
+    const member = makeSession({ role: "user" });
+    const { path } = api(member);
+    mockApi(
+      http.get(path("/adapter/"), () =>
+        HttpResponse.json([
+          {
+            ...llmRows[1],
+            adapter_name: "unstract llm",
+            is_friction_less: true,
+          },
+          { ...llmRows[0], adapter_name: "retired", is_deprecated: true },
+        ]),
+      ),
+    );
+    const { user } = renderList(LLM, member);
+    await user.click(
+      await screen.findByRole("button", { name: "Actions for unstract llm" }),
+    );
+    expect(
+      await screen.findByRole("menuitem", { name: "Delete" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("menuitem", { name: "Edit" }),
+    ).not.toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    await user.click(
+      screen.getByRole("button", { name: "Actions for retired" }),
+    );
+    expect(
+      await screen.findByRole("menuitem", { name: "Delete" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("menuitem", { name: "Edit" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("hides credentials not marked as passwords in the drawer", async () => {
+    const { path } = api(DEFAULT_SESSION);
+    mockApi(
+      http.get(path("/adapter_schema/"), () =>
+        HttpResponse.json({
+          json_schema: {
+            ...openaiSchema.json_schema,
+            properties: {
+              ...(openaiSchema.json_schema.properties as object),
+              json_credentials: { type: "string", title: "Credentials" },
+            },
+          },
+        }),
+      ),
+      http.get(path("/adapter/a1/"), () =>
+        HttpResponse.json({
+          ...openaiDetail,
+          adapter_metadata: {
+            ...openaiDetail.adapter_metadata,
+            json_credentials: '{"private_key":"pk"}',
+          },
+        }),
+      ),
+    );
+    const { user } = renderList();
+    await user.click(await screen.findByText("gpt prod"));
+    const drawer = await screen.findByTestId("profile-drawer");
+    expect(await within(drawer).findAllByText("Stored encrypted")).toHaveLength(
+      2,
+    );
+    expect(within(drawer).queryByText(/private_key/)).not.toBeInTheDocument();
+  });
 });

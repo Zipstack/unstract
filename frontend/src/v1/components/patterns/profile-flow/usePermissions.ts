@@ -5,11 +5,13 @@ import { capabilityQueries } from "@v1/services/capabilities";
 import type { ProfileApi } from "./api";
 import type { Profile } from "./types";
 
+type Gate = Pick<Profile, "isOwner" | "provisioned" | "deprecated">;
+
 export type ProfilePermissions = Readonly<{
   /** The capability settings let the user add one; false until they load. */
   canAdd: boolean;
-  canEdit: (profile: Pick<Profile, "isOwner">) => boolean;
-  canDelete: (profile: Pick<Profile, "isOwner">) => boolean;
+  canEdit: (profile: Gate) => boolean;
+  canDelete: (profile: Gate) => boolean;
 }>;
 
 /**
@@ -19,12 +21,18 @@ export type ProfilePermissions = Readonly<{
 export function useProfilePermissions(api: ProfileApi): ProfilePermissions {
   const session = useSession();
   const capabilities = useQuery(capabilityQueries.list());
-  const ownership = (profile: Pick<Profile, "isOwner">) => ({
+  const ownership = (profile: Gate) => ({
     is_owner: profile.isOwner,
   });
   return {
     canAdd: canCreate(capabilities.data, api.texts.capability),
-    canEdit: (profile) => canEdit(session, ownership(profile)),
-    canDelete: (profile) => canDelete(session, ownership(profile)),
+    // As the backend and v0: a provisioned adapter is closed to everyone but
+    // any member may remove it, and a deprecated one is no longer editable.
+    canEdit: (profile) =>
+      !profile.provisioned &&
+      !profile.deprecated &&
+      canEdit(session, ownership(profile)),
+    canDelete: (profile) =>
+      Boolean(profile.provisioned) || canDelete(session, ownership(profile)),
   };
 }

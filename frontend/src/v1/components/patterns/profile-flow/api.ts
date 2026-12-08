@@ -87,6 +87,8 @@ function fromAdapter(row: Adapter): Profile {
     createdByEmail: row.created_by_email ?? null,
     createdAt: row.created_at,
     modifiedAt: row.modified_at,
+    provisioned: row.is_friction_less ?? false,
+    deprecated: row.is_deprecated ?? false,
   };
 }
 

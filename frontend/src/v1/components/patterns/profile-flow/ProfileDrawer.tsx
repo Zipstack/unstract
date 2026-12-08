@@ -115,7 +115,7 @@ function Configuration({
           key={field.name}
           label={field.label}
           value={
-            field.kind === "secret"
+            isSensitive(field)
               ? values[field.name]
                 ? "Stored encrypted"
                 : "—"
@@ -128,6 +128,13 @@ function Configuration({
     </dl>
   );
 }
+
+// Not every credential is marked `format: password` (Vertex AI's and Document
+// AI's service-account JSON are not), so names are read too.
+const SENSITIVE_NAME = /credential|secret|token|password|private|key/i;
+
+const isSensitive = (field: Readonly<{ kind: string; name: string }>) =>
+  field.kind === "secret" || SENSITIVE_NAME.test(field.name);
 
 /** A profile's details, with Edit and Delete for those who may (L05, C05). */
 export function ProfileDrawer({

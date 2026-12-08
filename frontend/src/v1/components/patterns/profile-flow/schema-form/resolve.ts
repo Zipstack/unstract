@@ -98,8 +98,22 @@ export function matches(schema: JsonSchema, values: FormValues): boolean {
       return false;
     }
   }
-  return (schema.required ?? []).every(
-    (name) => values[name] !== undefined && values[name] !== "",
+  if (
+    !(schema.required ?? []).every(
+      (name) => values[name] !== undefined && values[name] !== "",
+    )
+  ) {
+    return false;
+  }
+  if (schema.allOf && !schema.allOf.every((part) => matches(part, values))) {
+    return false;
+  }
+  if (schema.anyOf && !schema.anyOf.some((part) => matches(part, values))) {
+    return false;
+  }
+  return (
+    !schema.oneOf ||
+    schema.oneOf.filter((part) => matches(part, values)).length === 1
   );
 }
 
@@ -309,6 +323,15 @@ export function withDefaults(
       break;
     }
   }
+  // Settings the form cannot show still get their defaults, as v0 sends them.
+  eachProperty(schema, (name, property) => {
+    if (!kindOf(property) && next[name] === undefined) {
+      const fallback = objectDefault(property);
+      if (fallback !== undefined) {
+        next[name] = fallback;
+      }
+    }
+  });
   return next;
 }
 
@@ -344,34 +367,63 @@ export function validate(
   return errors;
 }
 
-/** Every property name the schema declares, in any branch. */
-export function schemaKeys(schema: JsonSchema): Set<string> {
-  const keys = new Set<string>();
-  const visit = (node: JsonSchema | undefined): void => {
+/** Calls `visit` with every property the schema declares, in any branch. */
+function eachProperty(
+  schema: JsonSchema,
+  visit: (name: string, property: JsonSchema) => void,
+): void {
+  const walk = (node: JsonSchema | undefined): void => {
     if (!isRecord(node)) {
       return;
     }
-    for (const name of Object.keys(node.properties ?? {})) {
-      keys.add(name);
+    for (const [name, property] of Object.entries(node.properties ?? {})) {
+      visit(name, property);
     }
     for (const part of [
       ...(node.allOf ?? []),
       ...(node.oneOf ?? []),
       ...(node.anyOf ?? []),
     ]) {
-      visit(part);
+      walk(part);
     }
-    visit(node.if);
-    visit(node.then);
-    visit(node.else);
+    walk(node.if);
+    walk(node.then);
+    walk(node.else);
     for (const dependency of Object.values(node.dependencies ?? {})) {
       if (!Array.isArray(dependency)) {
-        visit(dependency as JsonSchema);
+        walk(dependency as JsonSchema);
       }
     }
   };
-  visit(schema);
+  walk(schema);
+}
+
+/**
+ * The keys the form shows as fields, in any branch. Other keys in the values
+ * (OAuth tokens, object settings such as Vertex AI's `safety_settings`) are
+ * not the form's to change, so they pass through as they are.
+ */
+export function fieldKeys(schema: JsonSchema): Set<string> {
+  const keys = new Set<string>();
+  eachProperty(schema, (name, property) => {
+    if (kindOf(property)) {
+      keys.add(name);
+    }
+  });
   return keys;
+}
+
+/** An object property's default: its own, or its properties' defaults. */
+function objectDefault(property: JsonSchema): JsonValue | undefined {
+  if (property.default !== undefined) {
+    return property.default;
+  }
+  const entries = Object.entries(property.properties ?? {})
+    .map(([name, child]) => [name, objectDefault(child)] as const)
+    .filter(([, value]) => value !== undefined);
+  return entries.length
+    ? (Object.fromEntries(entries) as { [key: string]: JsonValue })
+    : undefined;
 }
 
 /** The values to send: shown fields only, with no variant keys. */

@@ -89,7 +89,9 @@ test.describe("P2-T05 profile flows", { tag: DIST.all }, () => {
       await dialog.getByLabel(/^Name/).fill(name);
       await dialog
         .getByLabel(/^URL/)
-        .fill("https://127.0.0.1:9/v1/projects/p/processors/x");
+        .fill(
+          "https://us-documentai.googleapis.com/v1/projects/e2e/locations/us/processors/e2e:process",
+        );
       await dialog
         .getByLabel(/^Google Service Account/)
         .fill('{"type":"service_account"}');
@@ -153,8 +155,8 @@ test.describe("P2-T05 profile flows", { tag: DIST.all }, () => {
       await dialog.getByLabel(/^Name of the connector/).fill(name);
       await dialog.getByLabel(/^Key/).fill("e2e-key");
       await dialog.getByLabel(/^Secret/).fill("e2e-secret");
-      // Nothing listens there, so the test fails fast.
-      await dialog.getByLabel(/^Endpoint URL/).fill("http://127.0.0.1:9");
+      // Public endpoints, so a destination guard accepts them; the fake keys fail.
+      await dialog.getByLabel(/^Endpoint URL/).fill("https://s3.amazonaws.com");
       await dialog.getByLabel(/^Bucket Name/).fill("e2e-bucket");
 
       await dialog.getByRole("button", { name: "Test connection" }).click();
@@ -239,10 +241,13 @@ test.describe("P2-T05 profile flows", { tag: DIST.all }, () => {
       dialog.getByRole("button", { name: "Test connection" }),
     ).toBeDisabled();
 
-    const popup = page.waitForEvent("popup");
+    const login = page
+      .context()
+      .waitForEvent("request", (req) =>
+        req.url().includes("/api/v1/oauth/login/google-oauth2"),
+      );
     await dialog.getByRole("button", { name: "Sign in with Google" }).click();
-    const opened = await popup;
-    expect(opened.url()).toBe("about:blank");
+    expect((await login).url()).toContain(`oauth-key=${cacheKey}`);
     await expect(dialog.getByText("Signed in with Google")).toBeVisible();
 
     const testCall = page.waitForRequest(

@@ -15,10 +15,11 @@ import { ApiError, mapFieldErrors } from "@v1/services/errors";
 import { type JSX, useMemo, useState } from "react";
 import type { ProfileApi, TestOutcome } from "./api";
 import {
+  fieldKeys,
   type JsonSchema,
   resolveSchema,
-  schemaKeys,
   submittable,
+  VARIANT_PREFIX,
   validate,
   withDefaults,
 } from "./schema-form/resolve";
@@ -233,17 +234,16 @@ function ConfigureForm({
   // A new connector cannot be tested or saved before it has signed in.
   const blockedOnOAuth = needsOAuth && !editing && !oauthKey;
 
+  // Shown fields, plus what the form does not show: OAuth tokens, object
+  // settings and their defaults. Fields of hidden branches are dropped.
   const payload = () => {
-    const shown = submittable(resolved, values);
-    if (!editing) {
-      return shown;
-    }
-    // Keep stored settings the schema does not declare, such as OAuth tokens.
-    const declared = schemaKeys(schema);
+    const fields = fieldKeys(schema);
     const kept = Object.fromEntries(
-      Object.entries(editing.values).filter(([key]) => !declared.has(key)),
+      Object.entries(values).filter(
+        ([key]) => !fields.has(key) && !key.startsWith(VARIANT_PREFIX),
+      ),
     );
-    return { ...kept, ...shown };
+    return { ...kept, ...submittable(resolved, values) };
   };
 
   const check = (): boolean => {
@@ -292,7 +292,8 @@ function ConfigureForm({
   const busy = test.isPending || save.isPending;
 
   const onChange = (next: Record<string, unknown>) => {
-    setValues(next);
+    // A field a change reveals starts at its default.
+    setValues(withDefaults(schema, next));
     // A result is about the settings it tested.
     setResult(null);
     test.reset();
@@ -317,7 +318,12 @@ function ConfigureForm({
           <OAuthPanel
             backend={oauthBackend}
             state={oauth.state}
-            onStart={oauth.start}
+            onStart={() => {
+              // A result is about the account it tested with.
+              setResult(null);
+              test.reset();
+              oauth.start();
+            }}
             editing={Boolean(editing)}
           />
         )}

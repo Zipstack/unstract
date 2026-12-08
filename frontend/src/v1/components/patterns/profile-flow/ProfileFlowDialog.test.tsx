@@ -426,7 +426,7 @@ function connectorApi() {
 }
 
 function fakePopup() {
-  const popup = { location: { href: "" }, close: vi.fn() };
+  const popup = { location: { href: "" }, close: vi.fn(), closed: false };
   const open = vi.fn(() => popup as unknown as Window);
   vi.stubGlobal("open", open);
   return { popup, open };
@@ -608,6 +608,127 @@ describe("ProfileFlowDialog: connectors", () => {
     renderDialog({ target: CONNECTOR, providerId: MINIO_ID });
     expect(
       await screen.findByText("S3 / MinIO has nothing to configure here"),
+    ).toBeInTheDocument();
+  });
+});
+
+describe("ProfileFlowDialog: review fixes", () => {
+  it("keeps settings the form cannot show when editing", async () => {
+    const calls = adapterApi();
+    const schema = {
+      json_schema: {
+        ...openaiSchema.json_schema,
+        properties: {
+          ...(openaiSchema.json_schema.properties as object),
+          safety_settings: {
+            type: "object",
+            properties: {
+              hate_speech: {
+                type: "string",
+                enum: ["BLOCK_NONE"],
+                default: "BLOCK_NONE",
+              },
+            },
+          },
+        },
+      },
+    };
+    mockApi(
+      http.get(path("/adapter_schema/"), () => HttpResponse.json(schema)),
+      http.get(path("/adapter/a1/"), () =>
+        HttpResponse.json({
+          ...openaiDetail,
+          adapter_metadata: {
+            ...openaiDetail.adapter_metadata,
+            safety_settings: { hate_speech: "BLOCK_LOW_AND_ABOVE" },
+          },
+        }),
+      ),
+    );
+    const { user, onSaved } = renderDialog({ editId: "a1" });
+    await screen.findByLabelText("Name *");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(calls.update).toMatchObject([
+      {
+        adapter_metadata: {
+          safety_settings: { hate_speech: "BLOCK_LOW_AND_ABOVE" },
+        },
+      },
+    ]);
+  });
+
+  it("gives a field a change reveals its default", async () => {
+    adapterApi();
+    mockApi(
+      http.get(path("/adapter_schema/"), () =>
+        HttpResponse.json({
+          json_schema: {
+            ...openaiSchema.json_schema,
+            properties: {
+              ...(openaiSchema.json_schema.properties as object),
+              thinking: { type: "boolean", title: "Thinking", default: false },
+            },
+            if: { properties: { thinking: { const: true } } },
+            // biome-ignore lint/suspicious/noThenProperty: JSON Schema's if/then keyword.
+            then: {
+              properties: {
+                budget_tokens: {
+                  type: "integer",
+                  title: "Budget",
+                  default: 1024,
+                },
+              },
+            },
+          },
+        }),
+      ),
+    );
+    const { user } = renderDialog({ providerId: OPENAI_ID });
+    await user.click(await screen.findByRole("switch", { name: "Thinking" }));
+    expect(await screen.findByLabelText("Budget")).toHaveValue(1024);
+  });
+
+  it("frees the sign-in when its window closes without an outcome", async () => {
+    connectorApi();
+    const { popup } = fakePopup();
+    const { user } = renderDialog({ target: CONNECTOR, providerId: GDRIVE_ID });
+    await user.click(
+      await screen.findByRole("button", { name: "Sign in with Google" }),
+    );
+    await waitFor(() => expect(popup.location.href).toContain("oauth-key="));
+    popup.closed = true;
+    expect(
+      await screen.findByText(
+        "The sign-in window closed before it finished.",
+        {},
+        { timeout: 2000 },
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+  });
+
+  it("clears a test result when the user signs in again", async () => {
+    connectorApi();
+    fakePopup();
+    const { user } = renderDialog({ target: CONNECTOR, editId: "c1" });
+    await screen.findByLabelText("Name of the connector *");
+    await user.click(screen.getByRole("button", { name: "Test connection" }));
+    expect(await screen.findByText("Connected")).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "Sign in with Google" }),
+    );
+    expect(screen.queryByText("Connected")).not.toBeInTheDocument();
+  });
+
+  it("names the provider, not the profile, when the provider is not listed", async () => {
+    adapterApi();
+    mockApi(
+      http.get(path("/supported_adapters/"), () => HttpResponse.json([])),
+    );
+    renderDialog({ editId: "a1" });
+    expect(
+      await screen.findByText("openai · credentials are encrypted at rest"),
     ).toBeInTheDocument();
   });
 });

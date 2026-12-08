@@ -21,6 +21,8 @@ export type OAuthState =
   | Readonly<{ status: "signed-in"; cacheKey: string }>
   | Readonly<{ status: "failed"; message: string }>;
 
+const POPUP_POLL_MS = 500;
+
 const POPUP_FEATURES =
   "toolbar=no,scrollbars=yes,resizable=yes,top=200,left=500,width=500,height=600";
 
@@ -31,6 +33,15 @@ export function useOAuthSignIn(
 ): Readonly<{ state: OAuthState; start: () => void; reset: () => void }> {
   const [state, setState] = useState<OAuthState>({ status: "idle" });
   const keyRef = useRef<string | null>(null);
+  const watchRef = useRef<number | null>(null);
+
+  const stopWatching = useCallback(() => {
+    if (watchRef.current !== null) {
+      window.clearInterval(watchRef.current);
+      watchRef.current = null;
+    }
+  }, []);
+  useEffect(() => stopWatching, [stopWatching]);
   const statusKey = oauthStatusKey(providerId);
 
   useEffect(() => {
@@ -39,6 +50,7 @@ export function useOAuthSignIn(
         return;
       }
       localStorage.removeItem(statusKey);
+      stopWatching();
       if (event.newValue === "success" && keyRef.current) {
         setState({ status: "signed-in", cacheKey: keyRef.current });
       } else {
@@ -50,7 +62,7 @@ export function useOAuthSignIn(
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
-  }, [statusKey]);
+  }, [statusKey, stopWatching]);
 
   const start = useCallback(() => {
     if (!backend) {
@@ -67,12 +79,35 @@ export function useOAuthSignIn(
       return;
     }
     setState({ status: "pending" });
+    stopWatching();
+    // A popup closed before it reports leaves nothing to wait for. The
+    // storage event can trail the close, so the outcome is read once more.
+    watchRef.current = window.setInterval(() => {
+      if (!popup.closed) {
+        return;
+      }
+      stopWatching();
+      const outcome = localStorage.getItem(statusKey);
+      localStorage.removeItem(statusKey);
+      setState((current) => {
+        if (current.status !== "pending") {
+          return current;
+        }
+        return outcome === "success" && keyRef.current
+          ? { status: "signed-in", cacheKey: keyRef.current }
+          : {
+              status: "failed",
+              message: "The sign-in window closed before it finished.",
+            };
+      });
+    }, POPUP_POLL_MS);
     getOAuthCacheKey(backend).then(
       (cacheKey) => {
         keyRef.current = cacheKey;
         popup.location.href = oauthLoginUrl(backend, cacheKey);
       },
       (error: unknown) => {
+        stopWatching();
         popup.close();
         setState({
           status: "failed",
@@ -83,12 +118,13 @@ export function useOAuthSignIn(
         });
       },
     );
-  }, [backend, providerId, statusKey]);
+  }, [backend, providerId, statusKey, stopWatching]);
 
   const reset = useCallback(() => {
+    stopWatching();
     keyRef.current = null;
     setState({ status: "idle" });
-  }, []);
+  }, [stopWatching]);
 
   return { state, start, reset };
 }

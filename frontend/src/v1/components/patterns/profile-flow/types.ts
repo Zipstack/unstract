@@ -39,6 +39,10 @@ export type Profile = Readonly<{
   createdByEmail: string | null;
   createdAt: string;
   modifiedAt: string;
+  /** Unstract-provisioned (adapters): no one may open or change it; any member may delete it. */
+  provisioned?: boolean;
+  /** Its provider is retired (adapters): it can no longer be edited. */
+  deprecated?: boolean;
 }>;
 
 /** A provider's form: its schema, and how it signs in when it uses OAuth. */

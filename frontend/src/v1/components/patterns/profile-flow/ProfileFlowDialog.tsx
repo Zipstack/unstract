@@ -79,10 +79,7 @@ function FlowContent({
   const fixed: Provider | null = fixedId
     ? (providers.data?.find((p) => p.id === fixedId) ?? {
         id: fixedId,
-        name: normaliseProviderName(
-          fixedId,
-          settings.data?.profile.name ?? fixedId,
-        ),
+        name: normaliseProviderName(fixedId, fixedId.split("|")[0] ?? fixedId),
         description: "",
         icon: settings.data?.profile.icon ?? "",
       })

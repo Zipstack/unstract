@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  fieldKeys,
   type JsonSchema,
   matches,
   resolveSchema,
-  schemaKeys,
   submittable,
   VARIANT_PREFIX,
   validate,
@@ -280,14 +280,88 @@ describe("submittable", () => {
   });
 });
 
-describe("schemaKeys", () => {
-  it("lists every declared property in any branch", () => {
-    expect([...schemaKeys(SHAREPOINT)].sort()).toEqual([
+const VERTEX: JsonSchema = {
+  type: "object",
+  properties: {
+    adapter_name: { type: "string", title: "Name" },
+    safety_settings: {
+      type: "object",
+      title: "Safety settings",
+      properties: {
+        hate_speech: {
+          type: "string",
+          enum: ["BLOCK_NONE", "BLOCK_ONLY_HIGH"],
+          default: "BLOCK_ONLY_HIGH",
+        },
+        harassment: {
+          type: "string",
+          enum: ["BLOCK_NONE", "BLOCK_ONLY_HIGH"],
+          default: "BLOCK_ONLY_HIGH",
+        },
+      },
+    },
+  },
+};
+
+describe("fieldKeys", () => {
+  it("lists every field the form can show, in any branch", () => {
+    expect([...fieldKeys(SHAREPOINT)].sort()).toEqual([
       "auth_type",
       "client_secret",
       "connectorName",
     ]);
-    expect(schemaKeys(POSTGRES).has("password")).toBe(true);
-    expect(schemaKeys(OPENAI).has("reasoning_effort")).toBe(true);
+    expect(fieldKeys(POSTGRES).has("password")).toBe(true);
+    expect(fieldKeys(OPENAI).has("reasoning_effort")).toBe(true);
+  });
+
+  it("leaves out object settings, which pass through instead", () => {
+    expect([...fieldKeys(VERTEX)]).toEqual(["adapter_name"]);
+  });
+});
+
+describe("object settings", () => {
+  it("default from their properties when absent, and are kept when set", () => {
+    expect(withDefaults(VERTEX, {}).safety_settings).toEqual({
+      hate_speech: "BLOCK_ONLY_HIGH",
+      harassment: "BLOCK_ONLY_HIGH",
+    });
+    const stored = { hate_speech: "BLOCK_NONE" };
+    expect(
+      withDefaults(VERTEX, { safety_settings: stored }).safety_settings,
+    ).toBe(stored);
+  });
+});
+
+describe("matches with combinators", () => {
+  const LOW_COST = { properties: { mode: { const: "low_cost" } } };
+  it("evaluates anyOf, allOf and oneOf inside a condition", () => {
+    expect(matches({ anyOf: [LOW_COST] }, { mode: "form" })).toBe(false);
+    expect(matches({ anyOf: [LOW_COST] }, { mode: "low_cost" })).toBe(true);
+    expect(
+      matches({ allOf: [LOW_COST, { required: ["x"] }] }, { mode: "low_cost" }),
+    ).toBe(false);
+    expect(matches({ oneOf: [LOW_COST, LOW_COST] }, { mode: "low_cost" })).toBe(
+      false,
+    );
+  });
+
+  it("hides an if/then branch whose anyOf condition fails", () => {
+    const schema: JsonSchema = {
+      properties: { mode: { type: "string", enum: ["form", "low_cost"] } },
+      allOf: [
+        {
+          if: { anyOf: [LOW_COST] },
+          // biome-ignore lint/suspicious/noThenProperty: JSON Schema's if/then keyword.
+          then: {
+            properties: { median_filter_size: { type: "integer" } },
+            required: ["median_filter_size"],
+          },
+        },
+      ],
+    };
+    const names = (mode: string) =>
+      resolveSchema(schema, { mode }).fields.map((f) => f.name);
+    expect(names("form")).toEqual(["mode"]);
+    expect(names("low_cost")).toEqual(["mode", "median_filter_size"]);
   });
 });

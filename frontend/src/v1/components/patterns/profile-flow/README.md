@@ -45,7 +45,11 @@ Every export takes a `ProfileTarget`, the one switch between kinds:
   the user signs in again. A blocked popup shows an inline instruction with a
   retry link. The popup reports through v0's `/oauth-status` page, unchanged.
 - **Edit** opens the same form prefilled with the saved settings. Settings the
-  schema does not declare (OAuth tokens) are kept.
+  form does not show are kept as stored: OAuth tokens, and object settings such
+  as Vertex AI's `safety_settings` (a new profile sends their defaults). Fields
+  of a branch that is no longer chosen are dropped. A field a change reveals
+  starts at its default.
+- A sign-in window closed before it reports frees the button again.
 - The dialog closes after a save, refreshes every query of the kind and calls
   `onSaved` with the saved `Profile`.
 
@@ -68,7 +72,9 @@ const remove = useDeleteProfile(api, { usedIn: (p) => openUsedIn(p.id) });
   confirm shows the server's reason, with a link to Used in when `usedIn` is
   given. Any other failure stays in the confirm with its message.
 - `useProfilePermissions`: `canAdd` from the capability settings (PB-T04),
-  `canEdit` / `canDelete` from ownership (P0-T06). Views remove what the user
+  `canEdit` / `canDelete` from ownership (P0-T06). As the backend and v0
+  allow: an Unstract-provisioned adapter can be deleted by any member and
+  edited by no one, and a deprecated one can no longer be edited. Views remove what the user
   may not do; they never show it disabled. The drawer shows an adapter's
   settings only to owners and admins, as the backend allows.
 - `ProfileListSeam` wires all of it to a plain list. It is a seam for P2-T04's
