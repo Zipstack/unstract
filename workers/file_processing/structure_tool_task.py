@@ -33,7 +33,6 @@ from shared.utils.manual_review_factory import (
     HIGHLIGHT_AUTO_ENABLED_MESSAGE,
     HIGHLIGHT_IMAGE_MODE_MESSAGE,
 )
-
 from unstract.sdk1.constants import LogLevel, ToolEnv, UsageKwargs
 from unstract.sdk1.execution.context import ExecutionContext
 from unstract.sdk1.execution.result import ExecutionResult
@@ -43,6 +42,10 @@ logger = logging.getLogger(__name__)
 # Timeout for executor worker calls (seconds).
 # Reads from EXECUTOR_RESULT_TIMEOUT env, defaults to 3600.
 EXECUTOR_TIMEOUT = int(os.environ.get("EXECUTOR_RESULT_TIMEOUT", 3600))
+# Agentic look-ups ride the cloud ``lookup_test`` executor as a second
+# operation (see the lookup_enrichment plugin).
+AGENTIC_LOOKUP_EXECUTOR = "lookup_test"
+AGENTIC_LOOKUP_OPERATION = "agentic_lookup_enrich"
 
 
 # NOTE: `_fairness_headers()` lived here and was passed as `headers=` to every
@@ -920,6 +923,17 @@ def _run_agentic_extraction(
         return agentic_result.to_dict()
 
     structured_output = agentic_result.data
+    lookup_links = tool_metadata.get("lookup_links") or []
+    if lookup_links:
+        structured_output = _apply_agentic_lookups(
+            structured_output=structured_output,
+            lookup_links=lookup_links,
+            dispatcher=dispatcher,
+            platform_api_key=platform_service_api_key,
+            file_execution_id=file_execution_id,
+            execution_id=execution_id,
+            organization_id=organization_id,
+        )
     elapsed = time.monotonic() - start_time
 
     # Write output files (matches regular pipeline path)
@@ -941,6 +955,68 @@ def _run_agentic_extraction(
     _write_tool_result(fs, execution_data_dir, structured_output, elapsed)
 
     return ExecutionResult(success=True, data=structured_output).to_dict()
+
+
+def _apply_agentic_lookups(
+    structured_output: dict,
+    lookup_links: list[dict],
+    dispatcher: PgExecutionDispatcher,
+    platform_api_key: str,
+    file_execution_id: str,
+    execution_id: str,
+    organization_id: str,
+) -> dict:
+    """Run the project's exported look-ups on the agentic output.
+
+    The exported project carries ``lookup_links`` (one entry per linked schema
+    field). Each look-up rewrites its field's value; fields it could not
+    resolve keep what was extracted. A failed run keeps the whole extracted
+    output, since a look-up is an enrichment and never the reason a file
+    fails. What ran is recorded under ``metadata.lookups``.
+    """
+    output = structured_output.get("output")
+    if not isinstance(output, (dict, list)):
+        return structured_output
+    lookup_ctx = ExecutionContext(
+        executor_name=AGENTIC_LOOKUP_EXECUTOR,
+        operation=AGENTIC_LOOKUP_OPERATION,
+        run_id=file_execution_id,
+        execution_source="tool",
+        organization_id=organization_id,
+        request_id=file_execution_id,
+        log_events_id=StateStore.get("LOG_EVENTS_ID") or "",
+        execution_id=execution_id,
+        file_execution_id=file_execution_id,
+        executor_params={
+            "data": output,
+            "links": lookup_links,
+            "platform_api_key": platform_api_key,
+        },
+    )
+    try:
+        lookup_result = dispatcher.dispatch(lookup_ctx, timeout=EXECUTOR_TIMEOUT)
+    except Exception as e:
+        logger.warning("Look-ups failed, keeping extracted output: %s", e)
+        return structured_output
+    if not lookup_result.success:
+        logger.warning(
+            "Look-ups failed, keeping extracted output: %s", lookup_result.error
+        )
+        return structured_output
+    data = lookup_result.data or {}
+    if "enriched" not in data:
+        return structured_output
+    metadata = dict(structured_output.get("metadata") or {})
+    metadata["lookups"] = [
+        {
+            "field_path": result.get("field_path"),
+            "original": result.get("original"),
+            "enriched": result.get("enriched"),
+            "error": result.get("error"),
+        }
+        for result in data.get("results") or []
+    ]
+    return {**structured_output, "output": data["enriched"], "metadata": metadata}
 
 
 def _write_pipeline_outputs(

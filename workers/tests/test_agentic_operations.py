@@ -116,9 +116,7 @@ class TestAgenticQueueRouting:
     @pytest.mark.parametrize("op", AGENTIC_OPERATIONS)
     def test_dispatch_sends_to_agentic_queue(self, op):
         transport = FakeExecutorTransport(
-            result=ExecutionResult(
-                success=True, data={"output": {}}
-            ).to_dict()
+            result=ExecutionResult(success=True, data={"output": {}}).to_dict()
         )
         dispatcher = PgExecutionDispatcher(transport)
         ctx = ExecutionContext(
@@ -397,3 +395,94 @@ class TestAgenticExtractionMetrics:
         from executor.executors.constants import PromptServiceConstants as PSKeys
 
         assert " " not in PSKeys.FILE
+
+
+# ---------------------------------------------------------------------------
+# Look-ups on the agentic output (UN-3946)
+# ---------------------------------------------------------------------------
+
+
+class TestAgenticLookups:
+    LINKS = [{"link_id": "l1", "field_path": "vendor.name", "config": {}}]
+
+    def _run(self, tmp_path, dispatch_results, tool_metadata=None):
+        from file_processing.structure_tool_task import _run_agentic_extraction
+
+        dispatcher = MagicMock()
+        dispatcher.dispatch.side_effect = dispatch_results
+        fs = MagicMock()
+        with patch("unstract.sdk1.x2txt.X2Text") as x2text_cls:
+            x2text_cls.return_value.process.return_value = MagicMock(
+                extracted_text="text"
+            )
+            result = _run_agentic_extraction(
+                tool_metadata=tool_metadata or {"lookup_links": self.LINKS},
+                input_file_path=str(tmp_path / "test.pdf"),
+                output_dir_path=str(tmp_path / "output"),
+                tool_instance_metadata={},
+                dispatcher=dispatcher,
+                shim=MagicMock(platform_api_key="key-1"),
+                file_execution_id="fe-1",
+                execution_id="ex-1",
+                organization_id="org-1",
+                source_file_name="test.pdf",
+                fs=fs,
+            )
+        written = fs.json_dump.call_args_list[0].kwargs["data"]
+        return dispatcher, result, written
+
+    @staticmethod
+    def _extracted():
+        return ExecutionResult(
+            success=True,
+            data={"output": {"vendor": {"name": "Acme"}}, "metadata": {"m": 1}},
+        )
+
+    def test_enriched_output_is_written(self, tmp_path):
+        enriched = ExecutionResult(
+            success=True,
+            data={
+                "enriched": {"vendor": {"name": "ACME Corporation"}},
+                "results": [
+                    {
+                        "field_path": "vendor.name",
+                        "original": "Acme",
+                        "enriched": "ACME Corporation",
+                        "error": None,
+                    }
+                ],
+            },
+        )
+        dispatcher, result, written = self._run(tmp_path, [self._extracted(), enriched])
+
+        lookup_ctx = dispatcher.dispatch.call_args_list[1][0][0]
+        assert lookup_ctx.executor_name == "lookup_test"
+        assert lookup_ctx.operation == "agentic_lookup_enrich"
+        assert lookup_ctx.executor_params["data"] == {"vendor": {"name": "Acme"}}
+        assert lookup_ctx.executor_params["links"] == self.LINKS
+        assert lookup_ctx.executor_params["platform_api_key"] == "key-1"
+
+        assert written["output"] == {"vendor": {"name": "ACME Corporation"}}
+        assert written["metadata"]["m"] == 1
+        assert written["metadata"]["lookups"][0]["original"] == "Acme"
+        assert result["data"]["output"] == written["output"]
+
+    @pytest.mark.parametrize(
+        "lookup_outcome",
+        [
+            ExecutionResult.failure(error="executor down"),
+            RuntimeError("queue timeout"),
+        ],
+    )
+    def test_a_failed_lookup_keeps_the_extracted_output(self, tmp_path, lookup_outcome):
+        _, result, written = self._run(tmp_path, [self._extracted(), lookup_outcome])
+        assert result["success"] is True
+        assert written["output"] == {"vendor": {"name": "Acme"}}
+        assert "lookups" not in written["metadata"]
+
+    def test_no_links_dispatches_no_lookup(self, tmp_path):
+        dispatcher, _, written = self._run(
+            tmp_path, [self._extracted()], tool_metadata={"name": "t"}
+        )
+        assert dispatcher.dispatch.call_count == 1
+        assert written["output"] == {"vendor": {"name": "Acme"}}
