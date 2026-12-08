@@ -30,10 +30,29 @@ import { ToolNavBar } from "../../navigations/tool-nav-bar/ToolNavBar";
 // vocabulary's ERROR/STOPPED. `AgentKVJob.TERMINAL` is the backend's list.
 const TERMINAL_JOB_STATES = new Set(["COMPLETED", "FAILED", "CANCELLED"]);
 
+// A key is also the `:type` segment of `logs/:type/:id`: every tab navigates to
+// `${activeTab}/${id}` (`LogsTable.jsx`), which is why `TAB_KEYS` below derives
+// from this list rather than restating it.
+const TABS = [
+  { key: "ETL", label: "ETL Executions", Icon: ETLIcon },
+  { key: "API", label: "API Executions", Icon: ApiDeployments },
+  { key: "WF", label: "Workflow Executions", Icon: Workflows },
+  { key: "TASK", label: "Task Executions", Icon: Task },
+  { key: AGENT_KV_TAB, label: "Agentic Extraction", Icon: ScanText },
+];
+const TAB_KEYS = new Set(TABS.map((tab) => tab.key));
+
 function ExecutionLogs() {
   const { RangePicker } = DatePicker;
-  const [activeTab, setActiveTab] = useState("ETL");
   const { id, type } = useParams();
+  // Seeded from the route, so a drill-down opened directly -- a shared link, or
+  // a reload -- highlights the tab it belongs to. Coming from a list the state
+  // is already set and survives the navigation; on a cold load there was
+  // nothing to carry, so every tab's log page claimed to be ETL, and the back
+  // arrow then returned to the ETL list.
+  const [activeTab, setActiveTab] = useState(() =>
+    TAB_KEYS.has(type) ? type : "ETL",
+  );
   const location = useLocation();
   const axiosPrivate = useAxiosPrivate();
   const { sessionDetails } = useSessionStore();
@@ -61,55 +80,13 @@ function ExecutionLogs() {
     `/${sessionDetails?.orgName}/logs`,
   );
 
-  const items = [
-    {
-      key: "ETL",
-      label: "ETL Executions",
-      icon: (
-        <ETLIcon
-          className={`log-tab-icon ${activeTab === "ETL" ? "active" : ""}`}
-        />
-      ),
-    },
-    {
-      key: "API",
-      label: "API Executions",
-      icon: (
-        <ApiDeployments
-          className={`log-tab-icon ${activeTab === "API" ? "active" : ""}`}
-        />
-      ),
-    },
-    {
-      key: "WF",
-      label: "Workflow Executions",
-      icon: (
-        <Workflows
-          className={`log-tab-icon ${activeTab === "WF" ? "active" : ""}`}
-        />
-      ),
-    },
-    {
-      key: "TASK",
-      label: "Task Executions",
-      icon: (
-        <Task
-          className={`log-tab-icon ${activeTab === "TASK" ? "active" : ""}`}
-        />
-      ),
-    },
-    {
-      key: AGENT_KV_TAB,
-      label: "Agentic Extraction",
-      icon: (
-        <ScanText
-          className={`log-tab-icon ${
-            activeTab === AGENT_KV_TAB ? "active" : ""
-          }`}
-        />
-      ),
-    },
-  ];
+  const items = TABS.map(({ key, label, Icon }) => ({
+    key,
+    label,
+    icon: (
+      <Icon className={`log-tab-icon ${activeTab === key ? "active" : ""}`} />
+    ),
+  }));
   const onChange = (key) => {
     navigate(`/${sessionDetails?.orgName}/logs`);
     setPagination((prev) => ({ ...prev, current: 1 }));
@@ -277,6 +254,22 @@ function ExecutionLogs() {
   useEffect(() => {
     setAutoRefresh(false);
   }, [activeTab]);
+
+  // Keep the tab in step with the route after mount too: both log routes render
+  // the same component at the same position (`useMainAppRoutes.jsx`), so React
+  // reconciles rather than remounts and the initialiser runs only once.
+  //
+  // It resets the page and the sort because the tabs share one
+  // `pagination`/`ordering`, and asking a tab for another tab's page number is
+  // a 404 once it has fewer rows.
+  useEffect(() => {
+    if (!TAB_KEYS.has(type) || type === activeTab) {
+      return;
+    }
+    setActiveTab(type);
+    setPagination((prev) => ({ ...prev, current: 1 }));
+    setOrdering(null);
+  }, [type, activeTab]);
 
   return (
     <>

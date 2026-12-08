@@ -33,6 +33,10 @@ from agent_kv.models import AgentKVJobLog  # noqa: E402
 
 JOB_ID = "11111111-2222-3333-4444-555555555555"
 
+# Must equal `RETENTION_CODE` in
+# frontend/src/components/logging/agent-kv-job-logs/AgentKvJobLogs.jsx.
+RETENTION_CODE = "log_not_retained"
+
 
 @pytest.fixture
 def org():
@@ -273,11 +277,32 @@ class TestRetention:
 
     def test_an_expired_job_is_refused(self):
         past = timezone.now() - timedelta(seconds=1)
-        with pytest.raises(NotFound):
+        with pytest.raises(NotFound) as refusal:
             access.assert_logs_retained(self._job(expires_at=past))
+        assert refusal.value.detail.code == RETENTION_CODE
 
     def test_a_purged_job_is_refused_even_before_its_ttl(self):
         """`DELETE` purges immediately, and keeps a future `expires_at`."""
         future = timezone.now() + timedelta(hours=1)
-        with pytest.raises(NotFound):
+        with pytest.raises(NotFound) as refusal:
             access.assert_logs_retained(self._job(purged=True, expires_at=future))
+        assert refusal.value.detail.code == RETENTION_CODE
+
+    def test_the_refusal_is_distinguishable_from_every_other_404(self):
+        """The Logs screen keys on this code, so a rename here is a silent break.
+
+        A bare `NotFound` is ambiguous on this route: DRF's pagination raises one
+        for a page past the end, and an id that is not a UUID misses the
+        `<uuid:pk>` converter and gets Django's. The screen absorbs ONLY this
+        code and reports every other 404; dropping the kwarg would restore the
+        bug of telling a reader their files were deleted when the real fault was
+        a stale page number -- and without this assertion, nothing on either
+        side of the wire would fail.
+        """
+        past = timezone.now() - timedelta(seconds=1)
+        with pytest.raises(NotFound) as refusal:
+            access.assert_logs_retained(self._job(expires_at=past))
+        # Not the DRF default, which is what every other NotFound carries.
+        assert refusal.value.detail.code != "not_found"
+        # The literal the frontend compares against (AgentKvJobLogs.jsx).
+        assert refusal.value.detail.code == "log_not_retained"
