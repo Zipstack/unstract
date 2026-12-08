@@ -68,6 +68,25 @@ beforeEach(() => {
 });
 
 describe("AppShell", () => {
+  it("hands its search and notification controls to the top bar", () => {
+    renderV1(
+      <AppShell
+        product={DOCUMENT_STUDIO}
+        resolveUrl={() => null}
+        pluginDestinations={[]}
+        search={<Button>Search</Button>}
+        notifications={<Button>Notifications</Button>}
+      >
+        <p>Page</p>
+      </AppShell>,
+      { route: "/acme/tools" },
+    );
+    const banner = screen.getByRole("banner");
+    for (const name of ["Search", "Notifications"]) {
+      expect(within(banner).getByRole("button", { name })).toBeInTheDocument();
+    }
+  });
+
   it("renders a page's context bar inside the shell's bar, above the content", () => {
     const { container } = renderV1(
       <Shell>

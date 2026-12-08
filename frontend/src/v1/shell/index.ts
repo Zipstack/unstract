@@ -12,4 +12,5 @@ export {
   type ShellProduct,
   type UrlResolver,
 } from "./destinations";
+export { SIDEBAR_ICON_BUTTON_CLASS } from "./sidebar";
 export { UnsupportedWidth } from "./UnsupportedWidth";

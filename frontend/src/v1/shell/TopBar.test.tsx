@@ -1,15 +1,29 @@
 import { screen } from "@testing-library/react";
+import { IconButton } from "@v1/components/ui/button";
+import { SearchField } from "@v1/components/ui/form";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@v1/components/ui/overlay";
+import { SHELL_ICONS } from "@v1/lib/icons";
 import { buildRegistry, makeSlot, PluginProvider } from "@v1/lib/plugins";
 import { makeSession, renderV1 } from "@v1/test";
 import type { ReactNode } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { DOCUMENT_STUDIO } from "./destinations";
+import { SIDEBAR_ICON_BUTTON_CLASS } from "./sidebar";
 import { TopBar, type TopBarProps } from "./TopBar";
 
 const session = makeSession({
   organization: { id: "org-7", name: "Zipstack Inc", urlName: "zip stack" },
   user: { displayName: "Tanushree Daga" },
 });
+
+const SEARCH = <IconButton aria-label="Search" icon={SHELL_ICONS.search} />;
+const BELL = (
+  <IconButton aria-label="Notifications" icon={SHELL_ICONS.notifications} />
+);
 
 function setup(props: Partial<TopBarProps> = {}, wrap = (n: ReactNode) => n) {
   return renderV1(wrap(<TopBar product={DOCUMENT_STUDIO} {...props} />), {
@@ -57,7 +71,7 @@ describe("TopBar", () => {
     expect(screen.queryByText("Document Studio")).not.toBeInTheDocument();
   });
 
-  it("without handlers there is no Search or Notifications button and no divider (R3)", () => {
+  it("without controls there is no Search or Notifications control and no divider", () => {
     const { container } = setup();
     expect(
       screen.queryByRole("button", { name: "Search" }),
@@ -68,37 +82,22 @@ describe("TopBar", () => {
     expect(divider(container)).toBeNull();
   });
 
-  it("each trigger calls its own handler, and the divider shows", async () => {
-    const onOpenSearch = vi.fn();
-    const onOpenNotifications = vi.fn();
-    const { user, container } = setup({ onOpenSearch, onOpenNotifications });
-    await user.click(screen.getByRole("button", { name: "Search" }));
-    expect(onOpenSearch).toHaveBeenCalledOnce();
-    expect(onOpenNotifications).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "Notifications" }));
-    expect(onOpenNotifications).toHaveBeenCalledOnce();
-    expect(divider(container)).not.toBeNull();
+  it("renders the consumer's controls before the divider", () => {
+    const { container } = setup({ search: SEARCH, notifications: BELL });
+    const search = screen.getByRole("button", { name: "Search" });
+    const bell = screen.getByRole("button", { name: "Notifications" });
+    const line = divider(container);
+    expect(line).not.toBeNull();
+    expect(search.compareDocumentPosition(bell)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(bell.compareDocumentPosition(line as Node)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
   });
 
-  it("draws both triggers in the sidebar tokens, as the rail toggle", () => {
-    setup({ onOpenSearch: vi.fn(), onOpenNotifications: vi.fn() });
-    for (const name of ["Search", "Notifications"]) {
-      const trigger = screen.getByRole("button", { name });
-      expect(trigger).toHaveClass(
-        "ui:text-sidebar-muted-foreground",
-        "ui:not-disabled:hover:bg-sidebar-accent",
-        "ui:not-disabled:hover:text-sidebar-foreground",
-      );
-      // The page-token ghost colours are replaced, not stacked.
-      expect(trigger).not.toHaveClass(
-        "ui:text-muted-foreground",
-        "ui:not-disabled:hover:bg-accent",
-      );
-    }
-  });
-
-  it("one handler shows only its trigger, with the divider", () => {
-    const { container } = setup({ onOpenNotifications: vi.fn() });
+  it("one control shows alone, with the divider", () => {
+    const { container } = setup({ notifications: BELL });
     expect(
       screen.queryByRole("button", { name: "Search" }),
     ).not.toBeInTheDocument();
@@ -108,8 +107,34 @@ describe("TopBar", () => {
     expect(divider(container)).not.toBeNull();
   });
 
+  it("a consumer's popover anchors to its own trigger and returns focus to it", async () => {
+    const search = (
+      <Popover>
+        <PopoverTrigger asChild>
+          <IconButton
+            aria-label="Search"
+            icon={SHELL_ICONS.search}
+            className={SIDEBAR_ICON_BUTTON_CLASS}
+          />
+        </PopoverTrigger>
+        <PopoverContent title="Search">
+          <SearchField aria-label="Search everything" />
+        </PopoverContent>
+      </Popover>
+    );
+    const { user } = setup({ search });
+    const trigger = screen.getByRole("button", { name: "Search" });
+    await user.click(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    const popover = await screen.findByRole("dialog", { name: "Search" });
+    expect(popover).toContainElement(document.activeElement as HTMLElement);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(trigger).toHaveFocus();
+  });
+
   it("shows the session's organisation and the account menu, in that order", () => {
-    setup({ onOpenSearch: vi.fn() });
+    setup({ search: SEARCH });
     const org = screen.getByRole("button", {
       name: "Organisation: Zipstack Inc",
     });
@@ -132,14 +157,11 @@ describe("TopBar", () => {
     ).toHaveAttribute("href", "/zip%20stack/profile");
   });
 
-  it("has no axe violations, with and without the triggers", async () => {
+  it("has no axe violations, with and without the controls", async () => {
     const bare = setup();
     await expect(bare.container).toHaveNoA11yViolations();
     bare.unmount();
-    const full = setup({
-      onOpenSearch: vi.fn(),
-      onOpenNotifications: vi.fn(),
-    });
+    const full = setup({ search: SEARCH, notifications: BELL });
     await expect(full.container).toHaveNoA11yViolations();
   });
 });

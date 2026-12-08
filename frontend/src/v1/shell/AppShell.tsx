@@ -24,8 +24,8 @@ export type AppShellProps = Readonly<{
   resolveUrl: UrlResolver;
   /** Rail destinations this build's plugins provide (`registry.rail`). */
   pluginDestinations: readonly RailDestination[];
-  onOpenSearch?: () => void;
-  onOpenNotifications?: () => void;
+  search?: ReactNode;
+  notifications?: ReactNode;
   children: ReactNode;
 }>;
 
@@ -48,8 +48,8 @@ export function AppShell({
   product,
   resolveUrl,
   pluginDestinations,
-  onOpenSearch,
-  onOpenNotifications,
+  search,
+  notifications,
   children,
 }: AppShellProps): JSX.Element {
   const { user, organization } = useSession();
@@ -88,11 +88,7 @@ export function AppShell({
       >
         Skip to content
       </a>
-      <TopBar
-        product={product}
-        onOpenSearch={onOpenSearch}
-        onOpenNotifications={onOpenNotifications}
-      />
+      <TopBar product={product} search={search} notifications={notifications} />
       <div className="ui:flex ui:min-h-0 ui:flex-1 ui:overflow-hidden">
         <Rail
           groups={groups}

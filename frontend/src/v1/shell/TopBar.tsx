@@ -1,20 +1,19 @@
 import { ProductMark } from "@v1/components/ui/BrandMark";
-import { IconButton } from "@v1/components/ui/button";
-import { SHELL_ICONS } from "@v1/lib/icons";
 import { Slot } from "@v1/lib/plugins";
 import { useSession } from "@v1/lib/session";
-import type { JSX } from "react";
+import type { JSX, ReactNode } from "react";
 import { AccountMenu } from "./AccountMenu";
 import type { ShellProduct } from "./destinations";
 import { OrganizationSwitcher } from "./OrganizationSwitcher";
-import { SIDEBAR_ICON_BUTTON_CLASS } from "./sidebar";
 
 export type TopBarProps = Readonly<{
   product: Pick<ShellProduct, "name" | "mark">;
-  /** The Search trigger renders only when given (R3). */
-  onOpenSearch?: () => void;
-  /** The Notifications trigger renders only when given (R3). */
-  onOpenNotifications?: () => void;
+  /**
+   * The consumer's own controls, so its popover can anchor to them; style
+   * them with SIDEBAR_ICON_BUTTON_CLASS.
+   */
+  search?: ReactNode;
+  notifications?: ReactNode;
 }>;
 
 /**
@@ -24,8 +23,8 @@ export type TopBarProps = Readonly<{
  */
 export function TopBar({
   product,
-  onOpenSearch,
-  onOpenNotifications,
+  search,
+  notifications,
 }: TopBarProps): JSX.Element {
   const { user, organization } = useSession();
   const identity = (
@@ -40,23 +39,9 @@ export function TopBar({
     <header className="ui:flex ui:h-14 ui:shrink-0 ui:items-center ui:justify-between ui:border-b ui:border-sidebar-border ui:bg-sidebar ui:px-3">
       <Slot id="shell.product-switcher" props={{}} fallback={identity} />
       <div className="ui:flex ui:items-center ui:gap-1.5">
-        {onOpenSearch && (
-          <IconButton
-            aria-label="Search"
-            icon={SHELL_ICONS.search}
-            onClick={onOpenSearch}
-            className={SIDEBAR_ICON_BUTTON_CLASS}
-          />
-        )}
-        {onOpenNotifications && (
-          <IconButton
-            aria-label="Notifications"
-            icon={SHELL_ICONS.notifications}
-            onClick={onOpenNotifications}
-            className={SIDEBAR_ICON_BUTTON_CLASS}
-          />
-        )}
-        {(onOpenSearch || onOpenNotifications) && (
+        {search}
+        {notifications}
+        {(search || notifications) && (
           <span
             aria-hidden
             data-slot="top-bar-divider"

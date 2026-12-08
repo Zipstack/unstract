@@ -352,10 +352,15 @@ a login.
   under its `v0Path`, add it to `activeOn` so the item shows as active
   there; for a row, that also makes the flyout's rail item (Platform)
   active.
-- **Search and notifications (R3).** The top bar shows its search and
-  notification triggers only when `AppShell` gets `onOpenSearch` /
-  `onOpenNotifications`. Nothing passes them until P2-T10 and P2-T11, so
-  neither shows yet: a control that does nothing is not shown.
+- **Search and notifications (R3).** `AppShell` takes `search` and
+  `notifications` as nodes and the top bar renders them before the
+  organisation pill, with a divider only when at least one is given. The
+  consumer owns the control and its state, e.g. a `Popover` whose
+  `PopoverTrigger asChild` wraps an `IconButton` (`SHELL_ICONS.search` /
+  `SHELL_ICONS.notifications`, styled with `SIDEBAR_ICON_BUTTON_CLASS` from
+  `@v1/shell`), so the popover anchors to the trigger and returns focus to
+  it. Nothing passes them until P2-T10 and P2-T11, so neither shows yet: a
+  control that does nothing is not shown.
 - **Plugin routes (R6).** `pluginRoutes()` stays unmounted: no plugin
   declares a route yet, and mounting them means teaching `VersionSwitch` to
   match them. The first plugin route's task does that.
