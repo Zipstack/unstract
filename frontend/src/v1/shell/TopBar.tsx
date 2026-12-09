@@ -6,13 +6,15 @@ import { AccountMenu } from "./AccountMenu";
 import type { ShellProduct } from "./destinations";
 import { OrganizationSwitcher } from "./OrganizationSwitcher";
 
+/**
+ * `search` and `notifications` are the consumer's own controls, so its
+ * popover can anchor to them.
+ */
 export type TopBarProps = Readonly<{
   product: Pick<ShellProduct, "name" | "mark">;
-  /**
-   * The consumer's own controls, so its popover can anchor to them; style
-   * them with SIDEBAR_ICON_BUTTON_CLASS.
-   */
+  /** The consumer's search control; style it with SIDEBAR_ICON_BUTTON_CLASS. */
   search?: ReactNode;
+  /** The consumer's notifications control; style it with SIDEBAR_ICON_BUTTON_CLASS. */
   notifications?: ReactNode;
 }>;
 
