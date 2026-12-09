@@ -7,16 +7,26 @@ of the rules.
 
 ``is_safe_webhook_url`` answers the yes/no question and logs the reason;
 ``webhook_url_refusal`` returns the reason, so a sink can tell a resolver
-outage (retryable) from a URL that will never be allowed.
+outage (retryable) from a URL that will never be allowed. ``host_refusal`` is
+the host-level half on its own, for callers that hold a host rather than a
+URL; ``destination.py`` builds the adapter and connector guard on it.
 
 Note the ceiling: resolve-then-connect cannot cover a name that is re-resolved
-to an internal address between the check and the socket. The control for that
-is an egress policy on the worker pods, not application code.
+to an internal address between the check and the socket, and nothing else
+closes that in OSS or on-prem deployments. A sink must close it itself by
+connecting to an address ``checked_addresses`` returned, above all one that
+returns the response to the requester. Unstract Cloud can add an egress
+NetworkPolicy as a backstop (off by default in the chart); it is not the
+control. The same holds for a name that has no addresses when it is checked
+and gains one before the connection: there is no checked address to connect
+to, so a sink must refuse it rather than dial the name (``destination.py``
+does).
 """
 
 import ipaddress
 import logging
 import socket
+from collections.abc import Iterable
 from urllib.parse import urlparse
 
 import idna
@@ -52,6 +62,7 @@ _LOOPBACK_NAMES = ("localhost",)
 _NOT_GLOBALLY_REACHABLE = (
     ipaddress.ip_network("192.88.99.0/24"),  # NOSONAR - 6to4 relay anycast (RFC 7526)
     ipaddress.ip_network("5f00::/16"),  # NOSONAR - SRv6 SIDs (RFC 9602)
+    ipaddress.ip_network("fec0::/10"),  # NOSONAR - site-local, deprecated (RFC 3879)
 )
 
 # Ranges that carry an IPv4 address in their low 32 bits. ``is_global`` judges
@@ -69,6 +80,7 @@ _NOT_GLOBALLY_REACHABLE = (
 _EMBEDS_IPV4 = (
     ipaddress.ip_network("64:ff9b::/96"),  # NOSONAR - NAT64 well-known prefix (RFC 6052)
     ipaddress.ip_network("::/96"),  # NOSONAR - IPv4-compatible, deprecated (RFC 4291)
+    ipaddress.ip_network("::ffff:0:0:0/96"),  # NOSONAR - IPv4-translated (RFC 2765)
 )
 
 
@@ -110,31 +122,44 @@ def _as_ip(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     reads ``2130706433``, ``0177.0.0.1`` and ``127.1`` as hostnames — all three
     are ``127.0.0.1`` to the resolver. ``inet_aton`` accepts the same legacy
     forms the C resolver does, which is what the transport ends up using.
+
+    ``inet_aton`` also stops at the first whitespace (``8.8.8.8 x`` is 8.8.8.8
+    to it), so a host with whitespace in it is not read as an address.
     """
     try:
         return ipaddress.ip_address(host)
     except ValueError:
         pass
+    if any(c.isspace() for c in host):
+        return None
     try:
         return ipaddress.IPv4Address(socket.inet_aton(host))
-    except (OSError, ipaddress.AddressValueError):
+    except (OSError, ValueError):
+        # ValueError: a host that is not encodable (a lone surrogate) raises
+        # UnicodeEncodeError rather than OSError.
         return None
 
 
-def _resolve(host: str) -> set[str]:
-    """Return every IP the host resolves to, or an empty set on failure."""
+def _resolve(host: str) -> tuple[str, ...]:
+    """Every IP the host resolves to, de-duplicated in resolver order, or
+    empty on failure.
+    """
     literal = _as_ip(host)
     if literal is not None:
-        return {str(literal)}
+        return (str(literal),)
     try:
-        return {
-            sockaddr[0]
-            for *_, sockaddr in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-        }
+        return tuple(
+            dict.fromkeys(
+                sockaddr[0]
+                for *_, sockaddr in socket.getaddrinfo(
+                    host, None, type=socket.SOCK_STREAM
+                )
+            )
+        )
     except (OSError, UnicodeError):
         # UnicodeError: getaddrinfo IDNA-encodes internally and raises, not
         # returns, on an over-long or empty label. Unresolvable either way.
-        return set()
+        return ()
 
 
 def _is_public(addr: str) -> bool:
@@ -182,28 +207,52 @@ def webhook_url_refusal(
     :data:`UNRESOLVABLE` to separate a resolver outage, which may clear, from a
     refusal that never will.
     """
+    return _evaluate(url, allowed_schemes, resolve)[0]
+
+
+def checked_addresses(
+    url: str | None,
+    allowed_schemes: tuple[str, ...] = DEFAULT_ALLOWED_SCHEMES,
+) -> tuple[str | None, tuple[str, ...]]:
+    """The refusal for ``url`` as :func:`webhook_url_refusal` gives it, and,
+    when there is none, the addresses that were checked, in resolver order.
+
+    A sink that connects to one of these addresses instead of letting the
+    transport resolve the name again closes the gap the module header
+    describes: a name re-resolved between the check and the connect.
+    """
+    reason, addrs = _evaluate(url, allowed_schemes, resolve=True)
+    return reason, addrs if reason is None else ()
+
+
+def _evaluate(
+    url: str | None,
+    allowed_schemes: tuple[str, ...],
+    resolve: bool,
+) -> tuple[str | None, tuple[str, ...]]:
+    """The refusal reason (or None) and the addresses resolved, if any."""
     if not url:
-        return REFUSED_EMPTY_URL
+        return REFUSED_EMPTY_URL, ()
 
     try:
         parsed = urlparse(url)
     except ValueError:
-        return REFUSED_UNPARSEABLE
+        return REFUSED_UNPARSEABLE, ()
 
     if parsed.scheme not in allowed_schemes:
-        return REFUSED_SCHEME
+        return REFUSED_SCHEME, ()
 
     # Credentials in the URL are the vehicle for the parser confusion below and
     # have no legitimate use on a webhook target.
     if parsed.username or parsed.password or "@" in (parsed.netloc or ""):
-        return REFUSED_CREDENTIALS
+        return REFUSED_CREDENTIALS, ()
 
     try:
         transport_host = parse_url(url).host
     except LocationParseError:
         # The transport cannot parse it, so nothing here can predict where it
         # would connect.
-        return REFUSED_UNPARSEABLE
+        return REFUSED_UNPARSEABLE, ()
 
     # ``urlparse`` decided the host above; urllib3 is what the transport under
     # ``requests`` actually dials. Where the two disagree, the host approved
@@ -212,16 +261,48 @@ def webhook_url_refusal(
     # either parser changes.
     host = _normalize_host(parsed.hostname)
     if host != _normalize_host(transport_host):
-        return REFUSED_PARSER_DISAGREEMENT
+        return REFUSED_PARSER_DISAGREEMENT, ()
 
+    return _host_check(host, resolve)
+
+
+def host_refusal(
+    host: str | None,
+    resolve: bool = True,
+    *,
+    addresses: Iterable[str] | None = None,
+) -> str | None:
+    """Why a bare host may not be dialled, or None if it may.
+
+    The host-level half of :func:`webhook_url_refusal`, for callers that hold a
+    host rather than a URL: a database ``host`` field, a host parsed out of a
+    DSN. ``host`` may be a name or an address literal in any form ``_as_ip``
+    understands, with or without IPv6 brackets.
+
+    ``addresses`` are the name's addresses when the caller looked it up itself,
+    so it can bound or cache the lookup and tell a failed lookup from a name
+    that does not exist; empty means the name does not exist. A literal is
+    always judged as itself.
+    """
+    return _host_check(_normalize_host(host), resolve, addresses)[0]
+
+
+def _host_check(
+    host: str,
+    resolve: bool,
+    addresses: Iterable[str] | None = None,
+) -> tuple[str | None, tuple[str, ...]]:
+    """The refusal reason (or None) for a normalized host, and the addresses
+    checked when it is allowed after a lookup.
+    """
     if not host:
-        return REFUSED_EMPTY_HOST
+        return REFUSED_EMPTY_HOST, ()
 
     # A control character (NUL above all) is not part of any host. Both parsers
     # pass it through, the resolver truncates at a NUL, and ``inet_aton``
     # raises on one, so nothing below could judge such a host reliably.
     if any(ord(c) < 0x20 or ord(c) == 0x7F for c in host):
-        return REFUSED_UNPARSEABLE
+        return REFUSED_UNPARSEABLE, ()
 
     literal = _as_ip(host)
 
@@ -233,7 +314,7 @@ def webhook_url_refusal(
     # UNRESOLVABLE, which is the one reason sinks retry, so a webhook aimed at
     # ``api.localhost`` would burn every attempt before dead-lettering.
     if host in _LOOPBACK_NAMES or host.endswith(".localhost"):
-        return REFUSED_INTERNAL_LITERAL
+        return REFUSED_INTERNAL_LITERAL, ()
 
     if not resolve:
         # No DNS on this path. An address literal is still checked, since that
@@ -241,19 +322,26 @@ def webhook_url_refusal(
         # of the encodings ``_as_ip`` understands, not just dotted-quad. A
         # hostname is accepted here and caught at the sink.
         if literal is not None and not _is_public(str(literal)):
-            return REFUSED_INTERNAL_LITERAL
-        return None
+            return REFUSED_INTERNAL_LITERAL, ()
+        return None, ()
 
     # Resolve the normalized host: that is the canonical form the transport
-    # ends up dialling, so the addresses checked here are the ones used.
-    addrs = _resolve(host)
+    # ends up dialling, so the addresses checked here are the ones used. A
+    # literal is its own answer whatever the caller looked up.
+    # tuple(): a test double may hand back a set.
+    if literal is not None:
+        addrs: tuple[str, ...] = (str(literal),)
+    elif addresses is not None:
+        addrs = tuple(addresses)
+    else:
+        addrs = tuple(_resolve(host))
     if not addrs:
-        return UNRESOLVABLE
+        return UNRESOLVABLE, ()
 
     if not all(_is_public(addr) for addr in addrs):
-        return REFUSED_NON_PUBLIC
+        return REFUSED_NON_PUBLIC, ()
 
-    return None
+    return None, addrs
 
 
 def is_safe_webhook_url(

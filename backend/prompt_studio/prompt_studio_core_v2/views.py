@@ -11,7 +11,7 @@ from account_v2.custom_exceptions import DuplicateData
 from celery import signature
 from django.db import IntegrityError, transaction
 from django.db.models import Count, OuterRef, QuerySet, Subquery
-from django.http import HttpRequest, HttpResponse
+from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from file_management.constants import FileInformationKey as FileKey
@@ -126,6 +126,31 @@ def _multi_var_lookup_block_response(custom_tool, prompt_ids=None):
         },
         status=status.HTTP_400_BAD_REQUEST,
     )
+
+
+def _foreign_profile_response(profile_manager_id, custom_tool):
+    """404 for a profile id outside this project: it would otherwise resolve
+    org-wide and lend its adapters to the run.
+    """
+    if (
+        profile_manager_id
+        and not ProfileManager.objects.filter(
+            pk=profile_manager_id, prompt_studio_tool=custom_tool
+        ).exists()
+    ):
+        return Response(
+            {"error": f"Profile {profile_manager_id} not found."},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+    return None
+
+
+def _scoped_document(document_id, custom_tool):
+    """Return this project's document, or 404."""
+    try:
+        return DocumentManager.objects.get(pk=document_id, tool=custom_tool)
+    except DocumentManager.DoesNotExist:
+        raise Http404
 
 
 class PromptStudioCoreView(
@@ -408,7 +433,7 @@ class PromptStudioCoreView(
         serializer = PromptStudioIndexSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         document_id: str = serializer.validated_data.get(ToolStudioPromptKeys.DOCUMENT_ID)
-        document: DocumentManager = DocumentManager.objects.get(pk=document_id)
+        document: DocumentManager = _scoped_document(document_id, tool)
         file_name: str = document.document_name
         run_id = CommonUtils.generate_uuid()
 
@@ -493,13 +518,15 @@ class PromptStudioCoreView(
         profile_manager_id: str = request.data.get(
             ToolStudioPromptKeys.PROFILE_MANAGER_ID
         )
+        if err := _foreign_profile_response(profile_manager_id, custom_tool):
+            return err
         if not run_id:
             run_id = CommonUtils.generate_uuid()
 
         org_id = UserSessionUtils.get_organization_id(request)
         user_id = custom_tool.created_by.user_id
         try:
-            prompt = ToolStudioPrompt.objects.get(pk=prompt_id)
+            prompt = ToolStudioPrompt.objects.get(pk=prompt_id, tool_id=custom_tool)
         except ToolStudioPrompt.DoesNotExist:
             return Response(
                 {"error": f"Prompt {prompt_id} not found."},
@@ -513,7 +540,7 @@ class PromptStudioCoreView(
             user_id=user_id,
             tool_id=str(custom_tool.tool_id),
         )
-        document: DocumentManager = DocumentManager.objects.get(pk=document_id)
+        document: DocumentManager = _scoped_document(document_id, custom_tool)
         doc_path = str(Path(doc_path) / document.document_name)
 
         # Agentic table prompts have their own executor — build payload via
@@ -648,6 +675,8 @@ class PromptStudioCoreView(
         profile_manager_id: str = request.data.get(
             ToolStudioPromptKeys.PROFILE_MANAGER_ID
         )
+        if err := _foreign_profile_response(profile_manager_id, custom_tool):
+            return err
         if not run_id:
             run_id = CommonUtils.generate_uuid()
 
@@ -655,11 +684,12 @@ class PromptStudioCoreView(
         user_id = custom_tool.created_by.user_id
 
         prompts = list(
-            ToolStudioPrompt.objects.filter(prompt_id__in=prompt_ids).order_by(
-                "sequence_number"
-            )
+            ToolStudioPrompt.objects.filter(
+                prompt_id__in=prompt_ids, tool_id=custom_tool
+            ).order_by("sequence_number")
         )
-        if not prompts:
+        # Short count means some prompt_id is foreign or missing: 404, as if absent.
+        if len(prompts) != len(set(prompt_ids)):
             return Response(
                 {"error": "No matching prompts found for the provided prompt_ids."},
                 status=status.HTTP_404_NOT_FOUND,
@@ -677,7 +707,9 @@ class PromptStudioCoreView(
                 status=status.HTTP_400_BAD_REQUEST,
             )
         try:
-            document: DocumentManager = DocumentManager.objects.get(pk=document_id)
+            document: DocumentManager = DocumentManager.objects.get(
+                pk=document_id, tool=custom_tool
+            )
         except DocumentManager.DoesNotExist:
             return Response(
                 {"error": f"Document {document_id} not found."},
@@ -768,7 +800,7 @@ class PromptStudioCoreView(
             user_id=user_id,
             tool_id=str(custom_tool.tool_id),
         )
-        document: DocumentManager = DocumentManager.objects.get(pk=document_id)
+        document: DocumentManager = _scoped_document(document_id, custom_tool)
         doc_path = str(Path(doc_path) / document.document_name)
 
         # Fetch prompts eligible for single-pass extraction.
@@ -958,7 +990,7 @@ class PromptStudioCoreView(
         serializer = FileInfoIdeSerializer(data=request.GET)
         serializer.is_valid(raise_exception=True)
         document_id: str = serializer.validated_data.get("document_id")
-        document: DocumentManager = DocumentManager.objects.get(pk=document_id)
+        document: DocumentManager = _scoped_document(document_id, custom_tool)
         file_name: str = document.document_name
         view_type: str = serializer.validated_data.get("view_type")
         file_converter_plugin = get_plugin("file_converter")
@@ -1128,14 +1160,8 @@ class PromptStudioCoreView(
         )
         org_id = UserSessionUtils.get_organization_id(request)
         user_id = custom_tool.created_by.user_id
-        # Scope to the tool the caller already passed authz on — tighter than
-        # org scope. self.get_object() above is filtered by the backend, but
-        # this lookup is a raw .objects query and would not be.
-        # get_object_or_404 keeps a non-matching id a 404 rather than an
-        # unhandled DoesNotExist, which the DRF handler turns into a 500.
-        document: DocumentManager = get_object_or_404(
-            DocumentManager, pk=document_id, tool=custom_tool
-        )
+        # Scope to the tool the caller already passed authz on, not just org.
+        document: DocumentManager = _scoped_document(document_id, custom_tool)
 
         try:
             # Delete indexed flags in redis

@@ -1,4 +1,4 @@
-# Unstract Runner
+# Unstract Document Studio Runner
 
 This module contains the logic for how Tools are executed in DND mode.
 
@@ -17,7 +17,7 @@ docker push unstract/runner:1.1.1
 
 ## Run docker compose
 
-To expose the Unstract runner service.
+To expose the Document Studio runner service.
 
 ```
 docker compose -f docker-compose.yaml up

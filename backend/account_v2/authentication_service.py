@@ -3,7 +3,7 @@ import uuid
 from typing import Any
 
 from django.conf import settings
-from django.contrib.auth import authenticate, login, logout
+from django.contrib.auth import authenticate, login
 from django.contrib.auth.hashers import make_password
 from django.http import HttpRequest
 from django.shortcuts import redirect, render
@@ -457,7 +457,12 @@ class AuthenticationService:
         return f"{name} organization"
 
     def user_logout(self, request: HttpRequest) -> Response:
-        """Log out the user.
+        """Where the browser goes once signed out.
+
+        Does not end the session: `AuthenticationController.user_logout` flushes
+        it after this, having read the organization from it, and sign out
+        everywhere ends it through `SessionTracker.revoke_all`. Ending it here
+        would leave sign out everywhere with no user to sign out.
 
         Args:
             request (HttpRequest): The HTTP request object.
@@ -465,7 +470,6 @@ class AuthenticationService:
         Returns:
             Response: The redirect response to the web app origin URL.
         """
-        logout(request)
         return redirect(settings.WEB_APP_ORIGIN_URL)
 
     def get_organization_members_by_org_id(

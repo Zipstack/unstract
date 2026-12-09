@@ -5,8 +5,8 @@ run-name: >-
       && format('record #{0}', github.event.pull_request.number)
       || format('picks {0}', inputs.commits || github.sha) }}
 
-# A released line gets a fix only with patch_released_lines; Lines narrows which. Closing a pick PR declines it;
-# the close comment is the reason. pull_request_target because GitHub runs no pull_request workflow
+# A fix goes onto every supported line its label covers, released lines included; Lines narrows a dispatch. Closing a
+# pick PR declines it; the close comment is the reason. pull_request_target because GitHub runs no pull_request workflow
 # on a PR that conflicts with its base; it runs the base line's copy of this file, checks out main and never runs
 # head code.
 on:
@@ -18,13 +18,9 @@ on:
   workflow_dispatch:
     inputs:
       commits:
-        description: "Fixes to pick: PR numbers or SHAs, comma or space separated"
+        description: "Fixes to pick: PR numbers or SHAs, comma or space separated. Push runs pick owed fixes; dispatch only to retry a fix a push run left owed. A line older than the fix's label is never picked: relabel the PR instead"
         type: string
         required: false
-      patch_released_lines:
-        description: "Also pick onto released lines the fix's label covers (backport/X.Y and newer); a line older than the label is never picked: relabel the PR instead"
-        type: boolean
-        default: false
       lines:
         description: "Only these lines X.Y, e.g. 0.186,0.188. Include every newer released line, or Promote blocks."
         type: string
@@ -38,7 +34,8 @@ jobs:
     permissions:
       contents: read
     concurrency:
-      # Each dispatch has its own group, since it may carry patch_released_lines.
+      # Each dispatch has its own group: in the rescan group a newer pending run would replace it and drop the commits
+      # it names.
       # Known limit: concurrent runs race on a pick head and can open a duplicate PR.
       group: backport-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'rescan' }}
     env:
@@ -80,16 +77,27 @@ jobs:
           python3 "$RUNNER_TEMP/relstate.py" > "$RUNNER_TEMP/state.json"
 
       - name: Pick
+        id: pick
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           RELEASE_BOT_APP_SLUG: ${{ steps.bot.outputs.app-slug }} # a leftover pick PR is squashed only if this App opened it
           COMMITS: ${{ inputs.commits }}
-          PATCH_RELEASED_LINES: ${{ inputs.patch_released_lines }}
           LINES: ${{ inputs.lines }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = push ]; then args=(--rescan); else args=(--commits="$COMMITS"); fi
-          if [ "$PATCH_RELEASED_LINES" = true ]; then args+=(--patch-released-lines); fi
           python3 "$RUNNER_TEMP/backport.py" --state "$RUNNER_TEMP/state.json" "${args[@]}" --lines="$LINES"
+
+      # A conflict is an expected outcome, so it warns and never fails the run.
+      - name: Alert conflicts
+        if: always() && steps.pick.outputs.conflicts
+        continue-on-error: true
+        uses: slackapi/slack-github-action@af78098f536edbc4de71162a307590698245be95 # v3.0.1
+        with:
+          webhook-type: incoming-webhook
+          payload: |
+            { "text": ${{ toJSON(steps.pick.outputs.conflicts) }} }
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
 
   record:
     if: >-

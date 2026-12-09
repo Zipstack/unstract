@@ -345,6 +345,7 @@ def test_validate_is_not_a_public_route_on_this_deployment():
         "agent_kv_status",
         "agent_kv_result",
         "agent_kv_cancel",
+        "agent_kv_logs",
     }, (
         "the public route set changed. If `/validate` was added: that is a real "
         "decision, not a typo -- it is a new public, rate-limited, "

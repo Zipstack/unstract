@@ -17,9 +17,10 @@ from unittest.mock import patch
 from django.conf import settings
 from django.contrib.sessions.models import Session
 from django.core.cache import cache, caches
-from django.db import connection, transaction
+from django.db import DatabaseError, connection, transaction
 from django.db.models.signals import post_save
-from django.test import SimpleTestCase, override_settings
+from django.http import HttpRequest, HttpResponseRedirect
+from django.test import SimpleTestCase, TransactionTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import include, path
 from django.utils import timezone
@@ -34,10 +35,15 @@ from account_v2.session_tracking import (
     SessionTracker,
     _location_resolver,
     parse_user_agent,
+    sign_out,
 )
 from account_v2.session_views import _require_browser_session
 
 ORG = "org-a"
+# Pinned: the built-in sign-out redirects here, and a cloud build's settings
+# leave it None when the variable is unset.
+WEB_APP_ORIGIN = "https://app.example.com"
+IDP_LOGOUT_URL = "https://id.example.com/v2/logout?returnTo=https%3A%2F%2Fapp"
 SESSIONS_URL = f"/api/v1/unstract/{ORG}/users/sessions/"
 REVOKE_ALL_URL = f"{SESSIONS_URL}revoke-all/"
 CHROME_MAC = (
@@ -104,7 +110,9 @@ def _isolate_side_effects(test) -> None:
         test.addCleanup(cache.delete_pattern, f"{test.touch_prefix}*")
 
 
-@override_settings(ROOT_URLCONF=__name__, MIDDLEWARE=_MIDDLEWARE)
+@override_settings(
+    ROOT_URLCONF=__name__, MIDDLEWARE=_MIDDLEWARE, WEB_APP_ORIGIN_URL=WEB_APP_ORIGIN
+)
 class SessionEndpointsTest(APITestCase):
     def setUp(self) -> None:
         Organization.objects.create(name=ORG, display_name="Org A", organization_id=ORG)
@@ -325,7 +333,7 @@ class SessionEndpointsTest(APITestCase):
 
         response = laptop.post(REVOKE_ALL_URL)
 
-        self.assertEqual(response.status_code, 204)
+        self.assertEqual(response.status_code, 200)
         self.assertEqual(laptop.get(SESSIONS_URL).status_code, 401)
         self.assertEqual(desktop.get(SESSIONS_URL).status_code, 401)
         self.assertFalse(SessionRecord.objects.filter(user=self.user).exists())
@@ -337,6 +345,34 @@ class SessionEndpointsTest(APITestCase):
 
         cookie = response.cookies[settings.SESSION_COOKIE_NAME]
         self.assertEqual(cookie.value, "")
+
+    def test_revoke_all_returns_the_logout_redirect(self) -> None:
+        laptop = self._sign_in(self.user)
+
+        response = laptop.post(REVOKE_ALL_URL)
+
+        self.assertEqual(response.json(), {"redirect_url": WEB_APP_ORIGIN})
+
+    def test_revoke_all_records_when_it_ran(self) -> None:
+        laptop = self._sign_in(self.user)
+        before = timezone.now()
+
+        laptop.post(REVOKE_ALL_URL)
+
+        self.user.refresh_from_db()
+        self.assertIsNotNone(self.user.sessions_revoked_at)
+        self.assertGreaterEqual(self.user.sessions_revoked_at, before)
+
+    def test_revoke_all_clears_the_membership_cache_as_logout_does(self) -> None:
+        laptop = self._sign_in(self.user)
+
+        with patch(
+            "account_v2.authentication_controller.OrganizationMemberService."
+            "remove_user_membership_in_organization_cache"
+        ) as clear:
+            laptop.post(REVOKE_ALL_URL)
+
+        clear.assert_called_once_with(user_id=str(self.user.pk), organization_id=ORG)
 
     def test_revoke_all_leaves_other_users_alone(self) -> None:
         laptop = self._sign_in(self.user)
@@ -402,6 +438,8 @@ class SessionEndpointsTest(APITestCase):
         loaded_earlier.refresh_from_db()
         self.assertEqual(loaded_earlier.first_name, "Alice")
         self.assertEqual(loaded_earlier.session_generation, 1)
+        # Nor may it clear the revoked-at time the provider plugin checks.
+        self.assertIsNotNone(loaded_earlier.sessions_revoked_at)
 
     def test_revoke_all_survives_a_secret_key_rotation(self) -> None:
         old_key, new_key = "a" * 50, "b" * 50
@@ -471,6 +509,47 @@ class SessionEndpointsTest(APITestCase):
 
         self.user.refresh_from_db()
         self.assertEqual(self.user.session_generation, 5)
+        self.assertEqual(loaded_earlier.session_generation, 5)
+        self.assertEqual(
+            loaded_earlier.get_session_auth_hash(), self.user.get_session_auth_hash()
+        )
+
+    def test_update_fields_listing_the_columns_keeps_a_concurrent_revoke(
+        self,
+    ) -> None:
+        loaded_earlier = User.objects.get(pk=self.user.pk)
+        revoked_at = timezone.now()
+        User.objects.filter(pk=self.user.pk).update(
+            session_generation=5, sessions_revoked_at=revoked_at
+        )
+
+        loaded_earlier.first_name = "Alice"
+        loaded_earlier.save(
+            update_fields=["first_name", "session_generation", "sessions_revoked_at"]
+        )
+
+        self.user.refresh_from_db()
+        self.assertEqual(
+            (
+                self.user.first_name,
+                self.user.session_generation,
+                self.user.sessions_revoked_at,
+            ),
+            ("Alice", 5, revoked_at),
+        )
+        self.assertEqual(
+            (loaded_earlier.session_generation, loaded_earlier.sessions_revoked_at),
+            (5, revoked_at),
+        )
+
+    def test_full_save_of_a_deleted_user_raises_database_error(self) -> None:
+        loaded_earlier = User.objects.get(pk=self.user.pk)
+        User.objects.filter(pk=self.user.pk).delete()
+
+        with self.assertRaises(DatabaseError), transaction.atomic():
+            loaded_earlier.save()
+
+        self.assertFalse(User.objects.filter(pk=self.user.pk).exists())
         self.assertEqual(loaded_earlier.session_generation, 0)
 
     def test_revoke_all_completes_when_clearing_logs_fails(self) -> None:
@@ -486,7 +565,7 @@ class SessionEndpointsTest(APITestCase):
         ):
             response = laptop.post(REVOKE_ALL_URL)
 
-        self.assertEqual(response.status_code, 204)
+        self.assertEqual(response.status_code, 200)
         self.assertEqual(response.cookies[settings.SESSION_COOKIE_NAME].value, "")
         self.assertEqual(desktop.get(SESSIONS_URL).status_code, 401)
         self.assertFalse(SessionRecord.objects.filter(user=self.user).exists())
@@ -525,7 +604,7 @@ class SessionEndpointsTest(APITestCase):
         with patch.object(SessionTracker, "_end", classmethod(end_failing_for_the_first)):
             response = laptop.post(REVOKE_ALL_URL)
 
-        self.assertEqual(response.status_code, 204)
+        self.assertEqual(response.status_code, 200)
         self.assertEqual(response.cookies[settings.SESSION_COOKIE_NAME].value, "")
         (failing,) = failed
         (other,) = others - {failing}
@@ -581,6 +660,29 @@ class SessionEndpointsTest(APITestCase):
         laptop.logout()
 
         self.assertFalse(SessionRecord.objects.filter(session_key=key).exists())
+
+    def test_logout_disconnects_only_that_sessions_sockets(self) -> None:
+        laptop = self._sign_in(self.user)
+        self._sign_in(self.user)
+        key = self._key(laptop)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            laptop.logout()
+
+        self.disconnected_sessions.assert_called_once_with(key)
+        # The per-user room is shared with the sessions that remain.
+        self.closed_rooms.assert_not_called()
+
+    def test_logout_socket_cleanup_waits_for_the_commit(self) -> None:
+        laptop = self._sign_in(self.user)
+
+        with self.captureOnCommitCallbacks(execute=False) as callbacks:
+            laptop.logout()
+            self.disconnected_sessions.assert_not_called()
+
+        for callback in callbacks:
+            callback()
+        self.disconnected_sessions.assert_called_once()
 
     def test_activity_is_refreshed_at_most_once_a_minute(self) -> None:
         laptop = self._sign_in(self.user)
@@ -700,7 +802,7 @@ class SessionEndpointsTest(APITestCase):
         self,
     ) -> None:
         # Under ATOMIC_REQUESTS a swallowed database error outside a savepoint
-        # would roll back the bump and every deletion behind a 204.
+        # would roll back the bump and every deletion behind a 200.
         laptop = self._sign_in(self.user)
         desktop = self._sign_in(self.user)
         laptop_key = self._key(laptop)
@@ -719,7 +821,7 @@ class SessionEndpointsTest(APITestCase):
         ):
             response = laptop.post(REVOKE_ALL_URL)
 
-        self.assertEqual(response.status_code, 204)
+        self.assertEqual(response.status_code, 200)
         self.user.refresh_from_db()
         self.assertEqual(self.user.session_generation, 1)
         self.assertEqual(desktop.get(SESSIONS_URL).status_code, 401)
@@ -889,7 +991,7 @@ class SessionEndpointsTest(APITestCase):
         with self._cache_delete_fails():
             response = laptop.post(REVOKE_ALL_URL)
 
-        self.assertEqual(response.status_code, 204)
+        self.assertEqual(response.status_code, 200)
         self.assertEqual(response.cookies[settings.SESSION_COOKIE_NAME].value, "")
         self.assertEqual(desktop.get(SESSIONS_URL).status_code, 401)
 
@@ -950,7 +1052,7 @@ class SessionEndpointsTest(APITestCase):
         ):
             laptop.delete(f"{SESSIONS_URL}{desktop_id}/")
 
-        remove_logs.assert_called_once_with(session_id=desktop_key)
+        remove_logs.assert_called_once_with(session_key=desktop_key)
 
     def test_sign_out_survives_a_failure_to_forget_the_session(self) -> None:
         laptop = self._sign_in(self.user)
@@ -982,7 +1084,9 @@ class SessionEndpointsTest(APITestCase):
         self.assertEqual(APIClient().get(SESSIONS_URL).status_code, 401)
 
 
-@override_settings(ROOT_URLCONF=__name__, MIDDLEWARE=_MIDDLEWARE)
+@override_settings(
+    ROOT_URLCONF=__name__, MIDDLEWARE=_MIDDLEWARE, WEB_APP_ORIGIN_URL=WEB_APP_ORIGIN
+)
 class IdentityProviderSessionTest(APITestCase):
     """Cloud plugins authenticate on `session[Z_SESSION]`, not just the user.
 
@@ -1018,6 +1122,11 @@ class IdentityProviderSessionTest(APITestCase):
             self.revoked.append(session_id)
             return True
 
+        def user_logout(self, request):
+            # What the plugin could still read from the session when asked.
+            self.logout_saw = dict(request.session)
+            return HttpResponseRedirect(IDP_LOGOUT_URL)
+
     def setUp(self) -> None:
         Organization.objects.create(name=ORG, display_name="Org A", organization_id=ORG)
         self.user = User.objects.create_user(
@@ -1030,6 +1139,7 @@ class IdentityProviderSessionTest(APITestCase):
         for target in (
             "account_v2.custom_auth_middleware.AuthenticationPluginRegistry",
             "account_v2.session_tracking.AuthenticationPluginRegistry",
+            "account_v2.authentication_controller.AuthenticationPluginRegistry",
         ):
             registry = patch(
                 target,
@@ -1060,11 +1170,40 @@ class IdentityProviderSessionTest(APITestCase):
         laptop = self._sign_in()
         desktop = self._sign_in()
 
-        self.assertEqual(laptop.post(REVOKE_ALL_URL).status_code, 204)
+        self.assertEqual(laptop.post(REVOKE_ALL_URL).status_code, 200)
 
         self.assertEqual(desktop.get(SESSIONS_URL).status_code, 401)
         self.assertEqual(laptop.get(SESSIONS_URL).status_code, 401)
         self.assertEqual(self.plugin.revoked, [None])
+
+    def test_revoke_all_returns_the_provider_logout_built_before_the_flush(
+        self,
+    ) -> None:
+        laptop = self._sign_in()
+
+        response = laptop.post(REVOKE_ALL_URL)
+
+        self.assertEqual(response.json(), {"redirect_url": IDP_LOGOUT_URL})
+        # Built from the live session, which revoke-all then ended.
+        self.assertEqual(self.plugin.logout_saw.get("z_session"), "token")
+        self.assertEqual(laptop.get(SESSIONS_URL).status_code, 401)
+
+    def test_revoke_all_signs_everyone_out_when_the_provider_logout_fails(
+        self,
+    ) -> None:
+        laptop = self._sign_in()
+        desktop = self._sign_in()
+
+        with patch.object(
+            self.plugin, "user_logout", side_effect=RuntimeError("no SSO session")
+        ):
+            response = laptop.post(REVOKE_ALL_URL)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"redirect_url": None})
+        self.assertEqual(response.cookies[settings.SESSION_COOKIE_NAME].value, "")
+        self.assertEqual(desktop.get(SESSIONS_URL).status_code, 401)
+        self.assertEqual(laptop.get(SESSIONS_URL).status_code, 401)
 
     def test_provider_failures_do_not_fail_the_request(self) -> None:
         laptop = self._sign_in()
@@ -1076,7 +1215,7 @@ class IdentityProviderSessionTest(APITestCase):
             patch.object(self.plugin, "revoke_idp_sessions", side_effect=broken),
         ):
             self.assertEqual(len(laptop.get(SESSIONS_URL).json()), 2)
-            self.assertEqual(laptop.post(REVOKE_ALL_URL).status_code, 204)
+            self.assertEqual(laptop.post(REVOKE_ALL_URL).status_code, 200)
 
         self.assertEqual(desktop.get(SESSIONS_URL).status_code, 401)
 
@@ -1212,7 +1351,9 @@ class BrowserSessionGuardTest(SimpleTestCase):
         )
 
 
-@override_settings(ROOT_URLCONF=__name__, MIDDLEWARE=_MIDDLEWARE)
+@override_settings(
+    ROOT_URLCONF=__name__, MIDDLEWARE=_MIDDLEWARE, WEB_APP_ORIGIN_URL=WEB_APP_ORIGIN
+)
 class SocketAfterRevokeTest(APITestCase):
     """A socket reconnecting with a revoked session must not regain the user room.
 
@@ -1242,3 +1383,95 @@ class SocketAfterRevokeTest(APITestCase):
         Session.objects.filter(session_key=key).delete()
 
         self.assertIsNone(log_events._get_user_id("sid-1", key))
+
+
+class SignOutTest(TransactionTestCase):
+    """Sign-out with no enclosing transaction, as production runs it.
+
+    `APITestCase` wraps each test in a transaction that is rolled back, so
+    `on_commit` callbacks never run on their own and when cleanup runs is hidden.
+    """
+
+    def test_sockets_are_disconnected_only_after_the_session_is_gone(self) -> None:
+        user = User.objects.create_user(
+            username="erin@example.com",
+            email="erin@example.com",
+            password=secrets.token_urlsafe(),
+        )
+        client = APIClient()
+        client.force_login(user)
+        key = client.cookies[settings.SESSION_COOKIE_NAME].value
+        request = HttpRequest()
+        request.session = import_module(settings.SESSION_ENGINE).SessionStore(
+            session_key=key
+        )
+        request.user = user
+        # Whether the session row still existed when cleanup ran. While it does,
+        # a reconnecting socket passes the connect checks and joins after cleanup.
+        row_existed: list[bool] = []
+
+        with patch(
+            "account_v2.session_tracking._disconnect_session_sockets",
+            side_effect=lambda session_key: row_existed.append(
+                Session.objects.filter(session_key=session_key).exists()
+            ),
+        ):
+            sign_out(request)
+
+        self.assertEqual(row_existed, [False])
+
+    def test_sockets_are_disconnected_even_when_forgetting_the_record_fails(
+        self,
+    ) -> None:
+        user = User.objects.create_user(
+            username="gail@example.com",
+            email="gail@example.com",
+            password=secrets.token_urlsafe(),
+        )
+        client = APIClient()
+        client.force_login(user)
+        key = client.cookies[settings.SESSION_COOKIE_NAME].value
+        request = HttpRequest()
+        request.session = import_module(settings.SESSION_ENGINE).SessionStore(
+            session_key=key
+        )
+        request.user = user
+
+        with (
+            patch.object(SessionTracker, "forget", side_effect=RuntimeError("db")),
+            patch("account_v2.session_tracking._disconnect_session_sockets") as gone,
+        ):
+            sign_out(request)
+
+        gone.assert_called_once_with(key)
+
+    def test_the_refresh_window_closes_after_the_session_is_gone(self) -> None:
+        # A request that loaded the session between the flush and the commit
+        # re-caches it; only a closed window sends that copy to the row check.
+        user = User.objects.create_user(
+            username="finn@example.com",
+            email="finn@example.com",
+            password=secrets.token_urlsafe(),
+        )
+        client = APIClient()
+        client.force_login(user)
+        key = client.cookies[settings.SESSION_COOKIE_NAME].value
+        request = HttpRequest()
+        request.session = import_module(settings.SESSION_ENGINE).SessionStore(
+            session_key=key
+        )
+        request.user = user
+        row_existed: list[bool] = []
+
+        with (
+            patch("account_v2.session_tracking._disconnect_session_sockets"),
+            patch(
+                "account_v2.session_tracking._close_refresh_window",
+                side_effect=lambda session_key: row_existed.append(
+                    Session.objects.filter(session_key=session_key).exists()
+                ),
+            ),
+        ):
+            sign_out(request)
+
+        self.assertEqual(row_existed, [False])

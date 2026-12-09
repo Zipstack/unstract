@@ -1,5 +1,7 @@
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, ClassVar
 
+from unstract.core.network.destination import DestinationKind
 from unstract.sdk1.adapters.base1 import BaseAdapter, NvidiaBuildEmbeddingParameters
 from unstract.sdk1.adapters.enums import AdapterTypes
 
@@ -10,6 +12,10 @@ DESCRIPTION = (
 
 
 class NvidiaBuildEmbeddingAdapter(NvidiaBuildEmbeddingParameters, BaseAdapter):
+    DESTINATIONS: ClassVar[Mapping[str, DestinationKind]] = {
+        "api_base": DestinationKind.URL,
+    }
+
     @staticmethod
     def get_id() -> str:
         return "nvidiabuild|2afcdf59-5323-4086-97fb-d9a0432e7795"

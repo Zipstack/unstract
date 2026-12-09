@@ -6,6 +6,7 @@ from django.conf import settings
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from utils.constants import Account
 from utils.local_context import StateStore
+from utils.log_channel import log_channel_id
 from utils.user_context import UserContext
 from utils.user_session import UserSessionUtils
 
@@ -13,7 +14,6 @@ from account_v2.authentication_plugin_registry import AuthenticationPluginRegist
 from account_v2.authentication_service import AuthenticationService
 from account_v2.constants import Common
 from account_v2.session_tracking import SessionTracker
-from backend.constants import RequestHeader
 from backend.internal_api_constants import INTERNAL_API_PREFIX
 
 logger = logging.getLogger(__name__)
@@ -69,14 +69,6 @@ class CustomAuthMiddleware:
         if request.path.startswith(f"{INTERNAL_API_PREFIX}/"):
             return self.get_response(request)
 
-        # Authenticating With API_KEY
-        x_api_key = request.headers.get(RequestHeader.X_API_KEY)
-        if (
-            settings.INTERNAL_SERVICE_API_KEY
-            and x_api_key == settings.INTERNAL_SERVICE_API_KEY
-        ):  # Should API Key be in settings or just env alone?
-            return self.get_response(request)
-
         # Authenticate with Bearer token (Platform API Key)
         auth_header = request.headers.get("Authorization", "")
         if auth_header.startswith("Bearer "):
@@ -103,7 +95,11 @@ class CustomAuthMiddleware:
                 return JsonResponse({"message": "Organization access denied"}, status=403)
             if not SessionTracker.touch(request):
                 return JsonResponse({"message": "Unauthorized"}, status=401)
-            StateStore.set(Common.LOG_EVENTS_ID, request.session.session_key)
+            # Never the session key itself: it is the HttpOnly cookie's value,
+            # and this id reaches API responses, payloads, the DB and logs.
+            StateStore.set(
+                Common.LOG_EVENTS_ID, log_channel_id(request.session.session_key)
+            )
             StateStore.set(Account.ORGANIZATION_ID, organization_id)
             response = self.get_response(request)
             StateStore.clear(Account.ORGANIZATION_ID)

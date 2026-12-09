@@ -315,9 +315,15 @@ def ci_commits(
 
 
 # `backport/X.Y` names the oldest release line that needs the fix; it is owed there and on every newer line.
-LINE_LABEL_RE = re.compile(r"backport/(\d+\.\d+)")
+# `patch/X.Y` is the same label under the name developers are told to use.
+LINE_LABEL_RE = re.compile(r"(?:backport|patch)/(\d+\.\d+)")
+LINE_LABEL_PREFIXES = ("backport", "patch")
+# Stands for backport/<oldest active line>, so the fix reaches every supported line.
+SECURITY_UPDATE = "security-update"
 RETIRED_LABELS = ("backport/rc", "backport/ga")
 MAIN_ONLY = "main-only"
+# Title types that must say where the change goes; any other type without a label stays on main.
+LABEL_REQUIRED_TYPES = ("FIX", "HOT-FIX", "MISC")
 
 
 def _ticks(names):
@@ -333,12 +339,25 @@ def owes(label_line, branch):
     return bool(label_line) and _vkey(label_line) <= _vkey(line(branch))
 
 
-def line_labels(labels):
-    return sorted({m[1] for l in labels if (m := LINE_LABEL_RE.fullmatch(l))}, key=_vkey)
+def line_sources(labels, oldest=None):
+    """{X.Y: the labels naming it}, oldest line first. oldest: the oldest active line, which `security-update`
+    names; without it that label names no line.
+    """
+    out = {}
+    for l in labels:
+        m = LINE_LABEL_RE.fullmatch(l)
+        x_y = m[1] if m else oldest if l == SECURITY_UPDATE else None
+        if x_y:
+            out.setdefault(x_y, []).append(l)
+    return {k: out[k] for k in sorted(out, key=_vkey)}
+
+
+def line_labels(labels, oldest=None):
+    return list(line_sources(labels, oldest))
 
 
 def _menu(active):
-    return ", ".join(f"`backport/{a}`" for a in active)
+    return ", ".join(f"`patch/{a}`" for a in active)
 
 
 def _active(active):
@@ -364,15 +383,27 @@ def active_lines(slug, gh):
 
 
 def line_label(slug, x_y, gh, retired=None):
-    """Create backport/X.Y in slug, or with retired (a reason) only re-describe it: deleting a label strips it from
-    every old PR. gh(*args) -> stdout, raising RuntimeError. Fails loudly with the command to run by hand.
+    """Create backport/X.Y and patch/X.Y in slug, and make sure security-update exists; with retired (a reason) only
+    re-describe the line's two labels: deleting a label strips it from every old PR. gh(*args) -> stdout, raising
+    RuntimeError. Fails loudly with the command to run by hand.
     """
-    name = f"backport/{x_y}"
-    desc = (
-        f"Retired line release/{x_y} ({retired}); kept so old PRs keep their label"
-        if retired
-        else f"Also copy to release/{x_y} and every newer active line"
-    )[:100]  # GitHub's limit
+    names = [f"{p}/{x_y}" for p in LINE_LABEL_PREFIXES]
+    if retired:
+        desc = f"Retired line release/{x_y} ({retired}); kept so old PRs keep their label"
+        return "; ".join(_label(slug, n, desc, gh, retired) for n in names)
+    descs = (
+        f"Advanced: same as patch/{x_y}, copied to release/{x_y} and every newer active line",
+        f"Fix for release/{x_y}: also copied to every newer active line",
+    )
+    # Cut makes it: it already writes labels, and a security-update needs a release line to stand for.
+    security = (SECURITY_UPDATE, "Security fix: copy to every active release line")
+    return "; ".join(
+        _label(slug, n, d, gh) for n, d in (*zip(names, descs, strict=True), security)
+    )
+
+
+def _label(slug, name, desc, gh, retired=None):
+    desc = desc[:100]  # GitHub's limit
     url = f"repos/{slug}/labels/{name.replace('/', '%2F')}"
     try:
         # PATCH first: an existing label (a re-cut minor, one made by hand) gets the right description back.
@@ -404,85 +435,120 @@ def line_label(slug, x_y, gh, retired=None):
     return f"label `{name}` {'marked retired' if retired else 'updated'} in {slug}"
 
 
-def pr_fix_class(title, labels=(), active=None):
-    """The oldest line X.Y a PR's `backport/X.Y` label names; None without one. active: the release lines a new label
-    may name (Lint PR on a PR into main); None checks the form only, so a merged PR keeps its line after the line
-    retires, and a pick or conflict PR into a release line, which carries its source PR's labels, may keep a retired
-    one: there it is inert. main_fix_class refuses retired labels itself.
+def pr_fix_class(title, labels=(), active=None, oldest=None):
+    """The oldest line X.Y a PR's `patch/X.Y`, `backport/X.Y` or `security-update` label names; None without one.
+    active: the release lines a new label may name (Lint PR on a PR into main); None checks the form only, so a merged
+    PR keeps its line after the line retires, and a pick or conflict PR into a release line, which carries its source
+    PR's labels, may keep a retired one: there it is inert. main_fix_class refuses retired labels itself.
+    oldest: the oldest active line, which `security-update` stands for; taken from active when not given.
     """
+    if oldest is None and active:
+        oldest = min(active, key=_vkey)
     retired = [l for l in labels if l in RETIRED_LABELS]
     if retired and active is not None:
         raise ValueError(
             f"{_ticks(retired)} is no longer used: label the oldest release line that needs the fix, as "
-            f"`backport/X.Y`{_active(active)}"
+            f"`patch/X.Y`{_active(active)}"
         )
-    # Near misses (backport/x, backport-0.187, fix/<x>, typos) so a typo cannot drop the fix.
+    # Near misses (backport/x, backport-0.187, Patch/0.188, fix/<x>, typos) so a typo cannot drop the fix.
     bad = [
         l
         for l in labels
         if not LINE_LABEL_RE.fullmatch(l)
         and l not in RETIRED_LABELS
+        and l != SECURITY_UPDATE
         and re.match(
-            r"\s*(backports?\s*(/|[\W_]+\s*(rc|ga|\d)(?![a-z]))|fix(\w{0,3}[\W_]*class(?![a-z])|\s*/))",
+            r"\s*(backports?\s*(/|[\W_]+\s*(rc|ga|\d)(?![a-z]))|patch(es)?\s*(/|[\W_]+\s*\d)"
+            r"|security[\W_]*updates?\s*$|fix(\w{0,3}[\W_]*class(?![a-z])|\s*/))",
             l,
             re.I,
         )
     ]
     if bad:
         raise ValueError(
-            f"unknown label(s) {_ticks(bad)}: use `backport/X.Y`{_active(active)} or `{MAIN_ONLY}`"
+            f"unknown label(s) {_ticks(bad)}: use `patch/X.Y`{_active(active)}, `{SECURITY_UPDATE}` or `{MAIN_ONLY}`"
         )
-    found = line_labels(labels)
-    if len(found) > 1:
+    sources = line_sources(labels, oldest)
+    named = [l for l in labels if LINE_LABEL_RE.fullmatch(l)]
+    # Once the oldest line retires, security-update names the next one, and a line label beside it becomes a second line.
+    if active is not None and SECURITY_UPDATE in labels and named:
         raise ValueError(
-            f"more than one backport label ({_ticks('backport/' + f for f in found)}): keep only the oldest line "
-            "that needs the fix"
+            f"`{SECURITY_UPDATE}` already reaches every active line: remove {_ticks(named)}"
+        )
+    if len(sources) > 1:
+        raise ValueError(
+            f"more than one backport label ({_ticks(l for ls in sources.values() for l in ls)}): keep only the "
+            "oldest line that needs the fix"
         )
     if active is not None:
-        gone = [f for f in found if f not in active]
+        gone = [ls[0] for f, ls in sources.items() if f not in active]
         if gone:
             raise ValueError(
-                f"`backport/{gone[0]}` names no active release line: use one of {_menu(active)}, or `{MAIN_ONLY}`"
+                f"`{gone[0]}` names no active release line: use one of {_menu(active)}, or `{MAIN_ONLY}`"
             )
-    # The changelogs read the title, so no label excuses it. strip: GitHub keeps a leading space.
+    # The changelogs read the title, so no label excuses it.
+    if not PR_TITLE_RE.match(_unrevert(title)):
+        raise ValueError(f"no recognised '[TYPE]' or 'TICKET [TYPE]' prefix: {title!r}")
+    if MAIN_ONLY in labels and sources:
+        raise ValueError(
+            f"conflicting labels {_ticks([MAIN_ONLY, *next(iter(sources.values()))])}: keep one"
+        )
+    return next(iter(sources), None)
+
+
+def _unrevert(title):
+    # strip: GitHub keeps a leading space.
     inner = title.strip()
     while r := REVERT_RE.match(inner):
         inner = r.group(1).strip()
-    if not PR_TITLE_RE.match(inner):
-        raise ValueError(f"no recognised '[TYPE]' or 'TICKET [TYPE]' prefix: {title!r}")
-    if MAIN_ONLY in labels and found:
-        raise ValueError(
-            f"conflicting labels {_ticks([MAIN_ONLY, 'backport/' + found[0]])}: keep one"
-        )
-    return found[0] if found else None
+    return inner
 
 
-def main_fix_class(title, labels=()):
-    """pr_fix_class for a PR merged into main, which must say whether it is backported."""
+def main_fix_class(title, labels=(), oldest=None):
+    """pr_fix_class for a PR merged into main, which must say whether it is backported. oldest: as pr_fix_class's,
+    needed when the PR carries `security-update`.
+    """
     if retired := [l for l in labels if l in RETIRED_LABELS]:
         raise ValueError(
-            f"{_ticks(retired)} is no longer used: label the oldest release line that needs the fix, as `backport/X.Y`"
+            f"{_ticks(retired)} is no longer used: label the oldest release line that needs the fix, as `patch/X.Y`"
         )
-    cls = pr_fix_class(title, labels)
-    if refusal := release_only_refusal("main", labels):
+    if SECURITY_UPDATE in labels and oldest is None:
+        raise ValueError(
+            f"`{SECURITY_UPDATE}` needs the active release lines, which could not be read"
+        )
+    cls = pr_fix_class(title, labels, oldest=oldest)
+    if refusal := release_only_refusal("main", labels, title):
         raise ValueError(refusal)
     return cls
 
 
-def release_only_refusal(base, labels):
-    """Label errors that depend on the base. Lint PR on every branch calls this by name, old workflow copies included."""
+def release_only_refusal(base, labels, title=None):
+    """Label errors that depend on the base. Lint PR on every branch calls this by name, old workflow copies included.
+    title: a PR into main whose type is not in LABEL_REQUIRED_TYPES may go without a label (it stays on main); None
+    requires one.
+    """
     if "release-branch-only" in labels and not base.startswith("release/"):
         return (
             "label `release-branch-only` is for PRs into a release/X.Y branch; remove it here "
             "(a main change reaches release branches through Backport)"
         )
-    if MAIN_ONLY in labels and base.startswith("release/"):
-        return f"label `{MAIN_ONLY}` is for PRs into main; remove it here"
-    if not base.startswith("release/") and not (
-        MAIN_ONLY in labels or line_labels(labels) or set(labels) & set(RETIRED_LABELS)
+    for only_main in (MAIN_ONLY, SECURITY_UPDATE):
+        if only_main in labels and base.startswith("release/"):
+            return f"label `{only_main}` is for PRs into main; remove it here"
+    if base.startswith("release/") or (
+        MAIN_ONLY in labels
+        or SECURITY_UPDATE in labels
+        or line_labels(labels)
+        or set(labels) & set(RETIRED_LABELS)
     ):
-        return f"no backport label: add `backport/X.Y` (the oldest release line that needs the fix) or `{MAIN_ONLY}`"
-    return None
+        return None
+    m = title is not None and PR_TITLE_RE.match(_unrevert(title))
+    if m and m["type"] not in LABEL_REQUIRED_TYPES:
+        return None
+    return (
+        f"no backport label: add `patch/X.Y` (the oldest release line that needs the fix), `{SECURITY_UPDATE}` "
+        f"or `{MAIN_ONLY}`"
+    )
 
 
 def rbo_key(title, pr):
@@ -671,16 +737,24 @@ def is_converged(repo, c_main, branch, main="main"):
     )
 
 
+def trailer_walk(repo, commits, main="main"):
+    """(commit, kind, original) for each original a pick or decline among commits names; a revert of a pick names
+    the pick's originals.
+    """
+    for c in commits:
+        kind = classify_commit(repo, c, main=main)
+        if kind in ("cherry-pick", "declined"):
+            for o in picked_from(repo, reverted_pick(repo, c, main) or c):
+                yield c, kind, o
+
+
 def trailer_states(repo, branch, main="main"):
     """The newest commit per original wins: a pick after a decline ships the fix again (a reopened PR merged), a
     revert of a pick declines it.
     """
     state = {}
-    for c in branch_range(repo, branch, main):
-        kind = classify_commit(repo, c, main=main)
-        if kind in ("cherry-pick", "declined"):
-            for o in picked_from(repo, reverted_pick(repo, c, main) or c):
-                state[o] = kind
+    for _, kind, o in trailer_walk(repo, branch_range(repo, branch, main), main):
+        state[o] = kind
     return state
 
 
@@ -692,20 +766,17 @@ def declined_originals(repo, branch, main="main"):
 
 def decline_records(repo, branch, main="main"):
     rec = {}
-    for c in branch_range(repo, branch, main):
-        kind = classify_commit(repo, c, main=main)
-        if kind in ("cherry-pick", "declined"):
-            _record_decline(repo, c, kind, main, rec)
+    for c, kind, o in trailer_walk(repo, branch_range(repo, branch, main), main):
+        rec[o] = (c, _decline_reason(repo, c, main)) if kind == "declined" else None
     return {o: r for o, r in rec.items() if r}
 
 
-def _record_decline(repo, c, kind, main, rec):
-    rp = reverted_pick(repo, c, main)
+def _decline_reason(repo, c, main):
     body = message(repo, c)
     reasons = DECLINED_RE.findall(body)
-    reason = reasons[-1].strip() if reasons and not rp else body.splitlines()[0]
-    for o in picked_from(repo, rp or c):
-        rec[o] = (c, reason) if kind == "declined" else None
+    if reasons and not reverted_pick(repo, c, main):
+        return reasons[-1].strip()
+    return body.splitlines()[0]
 
 
 def shipped_prs(repo, tags, main="main", lookup=None, line=None):

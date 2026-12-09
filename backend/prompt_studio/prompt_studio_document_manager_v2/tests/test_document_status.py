@@ -269,16 +269,14 @@ class AccessTests(_ToolWithDocument):
         (row,) = self._list(user)
         return [(s["status"], s["failure_reason"]) for s in row["index_status"]]
 
-    def test_an_org_member_without_access_sees_the_status_not_the_reason(
-        self,
-    ) -> None:
+    def test_an_org_member_without_access_sees_no_documents(self) -> None:
         stranger = User.objects.create_user(
             username=f"s-{secrets.token_hex(3)}@example.com",
             email=f"s-{secrets.token_hex(3)}@example.com",
             password=secrets.token_urlsafe(),
         )
         self._fail(self.default)
-        self.assertIn(("failed", None), self._reasons(stranger))
+        self.assertEqual(self._list(stranger), [])
         self.assertIn(("failed", "Extractor timed out"), self._reasons())
 
     def test_the_serializer_hides_the_reason_without_the_flag(self) -> None:

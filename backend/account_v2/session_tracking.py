@@ -19,6 +19,7 @@ from importlib import import_module
 from typing import Any
 
 from django.conf import settings
+from django.contrib.auth import logout as django_logout
 from django.contrib.sessions.models import Session
 from django.core.cache import cache as django_cache
 from django.db import transaction
@@ -122,6 +123,19 @@ def _session_store_class() -> type:
     return import_module(settings.SESSION_ENGINE).SessionStore
 
 
+def sign_out(request: HttpRequest) -> None:
+    """Django's `logout()`, run so that socket cleanup follows the session's end.
+
+    `logout()` sends `user_logged_out` before it flushes the session. The
+    receiver defers disconnecting the session's sockets with `on_commit`, so in
+    this transaction that runs only after the flush has committed. Outside one
+    it would run before the flush, and a socket reconnecting in between would
+    still pass the connect checks and outlive the sign-out.
+    """
+    with transaction.atomic():
+        django_logout(request)
+
+
 def _auth_service() -> Any:
     if AuthenticationPluginRegistry.is_plugin_available():
         return AuthenticationPluginRegistry.get_plugin()
@@ -211,6 +225,11 @@ def _close_refresh_window(session_key: str) -> None:
     """
     with contextlib.suppress(Exception):
         django_cache.delete(f"{_TOUCH_CACHE_PREFIX}{session_key}")
+
+
+def _after_sign_out(session_key: str) -> None:
+    _close_refresh_window(session_key)
+    _disconnect_session_sockets(session_key)
 
 
 class SessionTracker:
@@ -451,6 +470,19 @@ class SessionTracker:
         _close_refresh_window(session_key)
         cls.forget(session_key)
 
+    @staticmethod
+    def after_sign_out_on_commit(session_key: str) -> None:
+        """Finish a sign-out once it commits, as `_after_end` finishes a revoke.
+
+        Sockets are authenticated only when they connect, so without the
+        disconnect a signed-out session's socket stays in its user's room.
+        Closing the refresh window matters as much: a request that loaded the
+        session between the flush and the commit re-caches it, and only the row
+        check `touch()` runs once the window is closed refuses that copy.
+        After the commit for the reason `_after_end_on_commit` gives.
+        """
+        transaction.on_commit(partial(_after_sign_out, session_key))
+
     @classmethod
     def _after_end_on_commit(cls, request: HttpRequest, session_key: str) -> None:
         # Socket cleanup must follow the commit: before it, a reconnecting socket
@@ -467,7 +499,7 @@ class SessionTracker:
         _close_refresh_window(session_key)
         _disconnect_session_sockets(session_key)
         try:
-            LogService.remove_logs_on_logout(session_id=session_key)
+            LogService.remove_logs_on_logout(session_key=session_key)
         except Exception:
             logger.warning(
                 "Failed to clear logs of an ended session of user %s",
@@ -499,8 +531,11 @@ class SessionTracker:
         # Ends the sessions with no record too: one signed in before recording
         # existed, or whose recording failed at sign-in, still carries the old
         # generation's auth hash and is refused on its next request.
+        # The revoked-at time lets the identity provider plugin refuse a sign-in
+        # it authenticated earlier, such as a silent SSO on another device.
         User.objects.filter(pk=user.pk).update(
-            session_generation=F("session_generation") + 1
+            session_generation=F("session_generation") + 1,
+            sessions_revoked_at=timezone.now(),
         )
         # Every session of the user is refused once this commits, including any
         # with no record (whose sockets cannot be found by session), so empty the

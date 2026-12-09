@@ -211,12 +211,17 @@ class PgBatchDedup(models.Model):
     decrement"; a conflict means "already claimed — a redelivery → caller
     skips". Pairing the claim with the decrement is what keeps the barrier
     decremented exactly once per batch even though the queue may deliver the
-    task more than once. Rows for an execution are cleared when its barrier
-    finalises (``remaining`` → 0, via ``clear_execution_batches``).
+    task more than once. Rows for an execution are cleared by
+    ``clear_execution_batches`` when header dispatch fails and on abort unless
+    the markers are preserved; re-arming the barrier for the same
+    ``execution_id`` also deletes them, in the same transaction as the barrier
+    reset. A finalised barrier keeps them, so a redelivery before the execution
+    is terminal is still skipped; they are then reclaimed by the sweep below.
 
-    Orphan reclaim — markers left behind by an execution that never finalises
-    (the reaper's ``sweep_expired_barriers`` deletes only the ``pg_barrier_state``
-    row, with no FK / cascade to this table) are swept by the reaper's
+    Orphan reclaim — there is no FK / cascade to this table. The reaper's
+    ``recover_expired_barriers`` deletes a stranded execution's markers along
+    with its ``pg_barrier_state`` row; any left over without a barrier (after
+    finalise or an over-decrement) are swept by the reaper's
     ``sweep_orphan_dedup``, which deletes markers older than the retention window
     by ``created_at`` age (wired into the reaper's periodic ``_maybe_sweep``).
 
@@ -232,8 +237,9 @@ class PgBatchDedup(models.Model):
     batch_index = models.IntegerField()
     # When the marker was claimed. Read by the reaper's dedup-orphan sweep
     # (``sweep_orphan_dedup``), which deletes markers older than the retention
-    # window by this column's age. Deliberately UNINDEXED — the sweep seq-scans a
-    # normally-near-empty table at a ~5-min cadence; add an index if it grows.
+    # window by this column's age. Deliberately UNINDEXED — the sweep seq-scans
+    # at a ~5-min cadence a table holding about one retention window of batch
+    # markers (finalised barriers keep theirs); add an index if that grows large.
     created_at = models.DateTimeField(default=timezone.now)
 
     class Meta:
@@ -527,8 +533,7 @@ class PgOrchestrationClaim(models.Model):
     redelivery → no-op". Claimed BEFORE the work; the claim is **released on
     failure** (the orchestrator's error path deletes it) so a redelivery/retry can
     re-orchestrate. It persists only after a SUCCESSFUL orchestration, as a
-    tombstone — deliberately kept past barrier finalise (unlike the per-batch
-    markers, which ``clear_execution_batches`` reclaims), so a redelivery AFTER
+    tombstone — deliberately kept past barrier finalise, so a redelivery AFTER
     completion (when the barrier row is already gone) can't re-orchestrate a
     finished execution.
 
@@ -552,8 +557,7 @@ class PgOrchestrationClaim(models.Model):
 
     # One row per execution; the claim's ON CONFLICT target and the writer-proof
     # single-winner invariant (the worker SQL can't import this model). Tombstone:
-    # deliberately never deleted at barrier finalise (there is no orchestration-
-    # claim analog of clear_execution_batches) — that is what blocks a
+    # deliberately never deleted at barrier finalise — that is what blocks a
     # post-completion redelivery from re-orchestrating. Only the reaper's
     # sweep_orphan_claims deletes it (GC terminal / recover crash-window); a future
     # maintainer must NOT add a finalise-time DELETE here.
