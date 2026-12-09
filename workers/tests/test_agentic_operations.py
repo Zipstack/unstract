@@ -483,6 +483,7 @@ class TestAgenticLookups:
             if c.kwargs.get("level") == LogLevel.WARN
         ]
         assert warnings == []
+        self.shim.stream_log.assert_any_call("Look-ups updated 1 of 1 linked fields.")
 
     @staticmethod
     def _link_meta(**extra):
@@ -596,6 +597,10 @@ class TestAgenticLookups:
         )
         _, _, written = self._run(tmp_path, [self._extracted(), enriched])
         assert written["metadata"]["lookups"][0]["status"] == status
+        updated = 1 if status == "partial" else 0
+        self.shim.stream_log.assert_any_call(
+            f"Look-ups updated {updated} of 1 linked fields."
+        )
         warnings = [
             c
             for c in self.shim.stream_log.call_args_list
@@ -658,16 +663,15 @@ class TestAgenticLookups:
     def test_the_lookups_get_what_the_extraction_left_of_the_timeout(
         self, tmp_path, elapsed
     ):
-        from file_processing.structure_tool_task import EXECUTOR_TIMEOUT
-
         enriched = ExecutionResult(
             success=True, data={"enriched": {"vendor": {"name": "A"}}, "results": []}
         )
         dispatcher, _, _ = self._run_with_elapsed(
             tmp_path, elapsed, [self._extracted(), enriched]
         )
+        timeout = structure_tool_task.EXECUTOR_TIMEOUT
         timeouts = [c.kwargs["timeout"] for c in dispatcher.dispatch.call_args_list]
-        assert timeouts == [EXECUTOR_TIMEOUT, EXECUTOR_TIMEOUT - elapsed]
+        assert timeouts == [timeout, timeout - elapsed]
 
     @pytest.mark.parametrize("past_budget", [1, 600])
     def test_no_lookups_are_dispatched_without_time_left(self, tmp_path, past_budget):

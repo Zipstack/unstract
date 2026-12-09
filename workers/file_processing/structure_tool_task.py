@@ -1080,6 +1080,13 @@ def _apply_agentic_lookups(
         }
         for result in data.get("results") or []
     ]
+    if shim is not None:
+        updated = sum(
+            entry["status"] in ("enriched", "partial") for entry in metadata["lookups"]
+        )
+        shim.stream_log(
+            f"Look-ups updated {updated} of {len(metadata['lookups'])} linked fields."
+        )
     # A look-up that found no match did not fail: only entries carrying an
     # error are reported.
     failed = {
