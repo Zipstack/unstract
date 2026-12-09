@@ -6,9 +6,14 @@ AGENTIC_EXTRACTION enum stays removed.
 
 import itertools
 import logging
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+# Imported here, not lazily: its first import configures worker logging and
+# clears the root handlers, which would drop a caplog handler set up before it.
+from file_processing import structure_tool_task
 
 from unstract.sdk1.constants import LogLevel
 from unstract.sdk1.execution.context import ExecutionContext, Operation
@@ -598,30 +603,71 @@ class TestAgenticLookups:
         ]
         assert warnings == []
 
+    def test_the_warning_names_only_the_links_that_failed(self, tmp_path):
+        failed = {
+            "field_path": "vendor.name",
+            "per_row": False,
+            "original": "Acme",
+            "enriched": None,
+            "error": "The look-up's model call failed.",
+            "meta": self._link_meta(),
+        }
+        no_match = {
+            "field_path": "items[].sku",
+            "per_row": True,
+            "original": ["SKU-1", "SKU-2"],
+            "enriched": ["P-1", None],
+            "error": None,
+            "meta": self._link_meta(no_match=1, row_errors=[None, None], rows=2),
+        }
+        links = [
+            {"link_id": "l1", "field_path": "vendor.name", "config": {}},
+            {"link_id": "l2", "field_path": "items[].sku", "config": {}},
+        ]
+        enriched = ExecutionResult(
+            success=True,
+            data={
+                "enriched": {"vendor": {"name": "Acme"}},
+                "results": [failed, no_match],
+            },
+        )
+        self._run(
+            tmp_path,
+            [self._extracted(), enriched],
+            tool_metadata={"lookup_links": links},
+        )
+        message = self.shim.stream_log.call_args.args[0]
+        assert "vendor.name" in message
+        assert "items[].sku" not in message
+
     def _run_with_elapsed(self, tmp_path, elapsed, dispatch_results):
         """Run with the extraction taking ``elapsed`` seconds of its budget."""
         clock = itertools.chain([1000.0], itertools.repeat(1000.0 + elapsed))
-        with patch(
-            "file_processing.structure_tool_task.time.monotonic",
-            side_effect=lambda: next(clock),
-        ):
+        fake_time = SimpleNamespace(monotonic=lambda: next(clock))
+        with patch.object(structure_tool_task, "time", fake_time):
             return self._run(tmp_path, dispatch_results)
 
-    def test_the_lookups_get_what_the_extraction_left_of_the_timeout(self, tmp_path):
-        from file_processing.structure_tool_task import (
-            EXECUTOR_TIMEOUT,
-            LOOKUP_MIN_TIMEOUT,
-        )
+    @pytest.mark.parametrize(
+        "elapsed",
+        [
+            structure_tool_task.EXECUTOR_TIMEOUT // 2,
+            # The last moment the look-ups still run.
+            structure_tool_task.EXECUTOR_TIMEOUT - structure_tool_task.LOOKUP_MIN_TIMEOUT,
+        ],
+    )
+    def test_the_lookups_get_what_the_extraction_left_of_the_timeout(
+        self, tmp_path, elapsed
+    ):
+        from file_processing.structure_tool_task import EXECUTOR_TIMEOUT
 
         enriched = ExecutionResult(
             success=True, data={"enriched": {"vendor": {"name": "A"}}, "results": []}
         )
-        elapsed = EXECUTOR_TIMEOUT - LOOKUP_MIN_TIMEOUT
         dispatcher, _, _ = self._run_with_elapsed(
             tmp_path, elapsed, [self._extracted(), enriched]
         )
         timeouts = [c.kwargs["timeout"] for c in dispatcher.dispatch.call_args_list]
-        assert timeouts == [EXECUTOR_TIMEOUT, LOOKUP_MIN_TIMEOUT]
+        assert timeouts == [EXECUTOR_TIMEOUT, EXECUTOR_TIMEOUT - elapsed]
 
     @pytest.mark.parametrize("past_budget", [1, 600])
     def test_no_lookups_are_dispatched_without_time_left(self, tmp_path, past_budget):
@@ -643,7 +689,7 @@ class TestAgenticLookups:
                 "status": "failed",
                 "original": None,
                 "enriched": None,
-                "error": "The extraction left no time for the look-ups.",
+                "error": "Too little time was left for the look-ups.",
             }
         ]
 
@@ -662,6 +708,14 @@ class TestAgenticLookups:
             (
                 ExecutionResult.failure(
                     error="OperationalError: connection to server failed"
+                ),
+                "The look-up run failed.",
+            ),
+            # The executor raised TimeoutError itself (the orchestrator wraps
+            # it as "TimeoutError: ..."): a crash, not a timed-out wait.
+            (
+                ExecutionResult.failure(
+                    error="TimeoutError: The read operation timed out"
                 ),
                 "The look-up run failed.",
             ),

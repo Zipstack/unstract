@@ -986,8 +986,9 @@ def _apply_agentic_lookups(
 
     What ran is recorded under ``metadata.lookups``. That list reaches the
     caller only where metadata is delivered: an API deployment called with
-    ``include_metadata=true``, or a file system destination. Database
-    destinations keep the output and drop the metadata.
+    ``include_metadata=true``, or a file system destination. A file sent to
+    Manual Review keeps the whole result, metadata included, in its queue.
+    Database destinations keep the output and drop the metadata.
 
     The look-up dispatch waits up to ``timeout``: what the extraction left of
     its ``EXECUTOR_TIMEOUT``. Below ``LOOKUP_MIN_TIMEOUT`` the run is not
@@ -1007,7 +1008,7 @@ def _apply_agentic_lookups(
         return _lookups_failed(
             structured_output,
             lookup_links,
-            "The extraction left no time for the look-ups.",
+            "Too little time was left for the look-ups.",
             shim=shim,
             file_execution_id=file_execution_id,
         )
@@ -1101,7 +1102,9 @@ def _apply_agentic_lookups(
 
 def _run_failure_reason(error: str | None) -> str:
     """The user-facing reason for a look-up run the dispatcher reported failed."""
-    if (error or "").startswith("TimeoutError"):
+    # The dispatcher's own wording: an executor that raised TimeoutError
+    # crashed, it did not time out.
+    if (error or "").startswith("TimeoutError: executor reply not received"):
         return "The look-up run timed out."
     return "The look-up run failed."
 
