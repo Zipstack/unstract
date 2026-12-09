@@ -26,6 +26,7 @@ it("falls back to OSS, with a console error, on an unknown distribution", async 
   expect(LIVE_REGISTRY.entries.map((e) => e.page)).toEqual([
     "DEMO-PAGE",
     "DEMO-REVIEW",
+    "DEMO-VIEWER",
     "DEMO-SEARCH",
   ]);
 });

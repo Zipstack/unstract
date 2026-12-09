@@ -144,14 +144,12 @@ Copy the value of `ENCRYPTION_KEY` from `backend/.env` or `platform-service/.env
 ┌────────────────────────────────────────────────────────────┐
 │                  Unstract Document Studio                  │
 ├─────────────┬─────────────┬─────────────┬──────────────────┤
-│  Frontend   │   Backend   │   Worker    │ Platform Service │
-│  (React)    │  (Django)   │  (Celery)   │   (FastAPI)      │
+│  Frontend   │   Backend   │   Workers   │ Platform Service │
+│  (React)    │  (Django)   │ (PG Queue)  │    (Flask)       │
 ├─────────────┴─────────────┴─────────────┴──────────────────┤
-│                      Cache (Redis)                         │
+│              Cache & Log Streaming (Redis)                 │
 ├────────────────────────────────────────────────────────────┤
-│                  Message Queue (RabbitMQ)                  │
-├────────────────────────────────────────────────────────────┤
-│                   Database (PostgreSQL)                    │
+│        Database & Task Queue (PostgreSQL, pg_queue)        │
 ├────────────────────────────────────────────────────────────┤
 │  LLM Adapters    │  Vector DBs    │  Text Extractors       │
 │  (OpenAI, etc.)  │ (Qdrant, etc.) │  (LLMWhisperer)        │
