@@ -4,9 +4,7 @@
  * DemoReviewPage stands in for Human Review: its "Switch to old version"
  * control is the shape of the one P6-T07 builds. DemoPage also lists the
  * organisation's LLM adapters, the sample of the data layer (UN-4313).
- * DemoLlmWhispererPage, cloud only, renders in the LLMWhisperer shell. All
- * render inside an app shell, which owns <main>: they put their title in a
- * ContextBar, and their tabs in a TabBar.
+ * DemoLlmWhispererPage, cloud only, renders in the LLMWhisperer shell.
  */
 
 import { useQuery } from "@tanstack/react-query";
