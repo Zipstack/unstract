@@ -37,7 +37,8 @@ class ArraySpec:
     """One compiled FLAT-array node (P8a). `path` = dotted array location (e.g. 'line_items',
     'invoice.lines'). `item_specs` = the declared columns as row-LOCAL scalar KeySpecs (their
     `path` is the bare column name). `key_column` (optional) is a column used for row identity in
-    scoring; '' = positional. Nested arrays inside an item are P8b and rejected at compile.
+    scoring; '' = positional. Lists of records inside a row are `nested_arrays`
+    (only with `nested_rows`; refused at compile otherwise).
     """
 
     path: str
@@ -62,3 +63,9 @@ class ArraySpec:
     #: trade a known-wrong case for an untested one on the corpus this was
     #: built for.
     dedup_rows: bool = True
+    #: Lists of records inside this list's rows (only with `nested_rows`). Each
+    #: has a row-LOCAL path (`line_items`, or `carrier.legs` under a group) and
+    #: row-local columns, and may hold nested lists of its own, up to three
+    #: list levels in all. Nested lists take no `_key` or `_dedup`: duplicate
+    #: rows are judged on whole top-level rows.
+    nested_arrays: list["ArraySpec"] = field(default_factory=list)

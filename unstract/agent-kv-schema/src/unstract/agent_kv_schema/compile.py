@@ -103,7 +103,9 @@ def _check_constraint_syntax(expr: str) -> None:
                 )
 
 
-def _max_depth(node: object, max_depth: int, depth: int = 0) -> int:
+def _max_depth(
+    node: object, max_depth: int, depth: int = 0, *, nested_rows: bool = False
+) -> int:
     # HARD ceiling FIRST -- before the `_array` short-circuit and before any
     # further recursion. Two bugs this closes: (a) a pathologically deep plain
     # schema (256 KiB of JSON nests ~40k deep, far past Python's ~1000
@@ -116,11 +118,22 @@ def _max_depth(node: object, max_depth: int, depth: int = 0) -> int:
     if not isinstance(node, dict):
         return depth
     if "_array" in node:
-        return depth + 1  # array columns are row-local, not nesting
+        items = node["_array"]
+        if not nested_rows or not isinstance(items, dict):
+            return depth + 1  # array columns are row-local, not nesting
+        # With nested_rows a row can hold lists of its own, so the walk goes
+        # on into the row's columns; the hard ceiling above still bounds it.
+        cols = [v for v in items.values() if isinstance(v, dict)]
+        return max(
+            [depth + 1]
+            + [_max_depth(v, max_depth, depth + 1, nested_rows=True) for v in cols]
+        )
     child = [v for v in node.values() if isinstance(v, dict)]
     if not child:
         return depth + 1
-    return max(_max_depth(v, max_depth, depth + 1) for v in child)
+    return max(
+        _max_depth(v, max_depth, depth + 1, nested_rows=nested_rows) for v in child
+    )
 
 
 # Quantified groups that themselves contain a quantifier, e.g. `(a+)+`, `(a*)*`,
@@ -330,9 +343,16 @@ def _reject_unknown_key_columns(array_specs) -> None:
             )
 
 
+def row_leaf_specs(aspec):
+    """Every column of a list's row tree: its own, then each nested list's, recursively."""
+    yield from aspec.item_specs
+    for nested in aspec.nested_arrays:
+        yield from row_leaf_specs(nested)
+
+
 def _every_leaf(key_specs, array_specs):
     """Scalar leaves and array columns, which carry the same per-leaf rules."""
-    return list(key_specs) + [s for a in array_specs for s in a.item_specs]
+    return list(key_specs) + [s for a in array_specs for s in row_leaf_specs(a)]
 
 
 def compile_schema(spec: dict, caps: SchemaCaps | None = None) -> CompiledSchema:
@@ -340,7 +360,7 @@ def compile_schema(spec: dict, caps: SchemaCaps | None = None) -> CompiledSchema
     if not isinstance(spec, dict):
         raise SchemaError("Top-level key schema must be a JSON object")
     cleaned = {k: v for k, v in spec.items() if k != "_constraints"}
-    if _max_depth(cleaned, caps.max_depth) > caps.max_depth:
+    if _max_depth(cleaned, caps.max_depth, nested_rows=caps.nested_rows) > caps.max_depth:
         raise SchemaError(f"schema exceeds max_depth={caps.max_depth}")
     # The compile.py `_max_depth` pre-check does not count array-column
     # nesting (arrays are row-local there, by design) and cannot see a decoy
@@ -364,22 +384,23 @@ def compile_schema(spec: dict, caps: SchemaCaps | None = None) -> CompiledSchema
     _reject_unusable_formats(key_specs, array_specs)
     _reject_unknown_key_columns(array_specs)
     constraints = _validated_constraints(spec, caps)
-    reject_aggregates_over_value_lists(constraints, array_specs)
+    reject_aggregates_over_nested_parts(constraints, array_specs)
 
     return CompiledSchema(
         key_specs=key_specs, array_specs=array_specs, constraints=list(constraints)
     )
 
 
-def reject_aggregates_over_value_lists(constraints, array_specs) -> None:
-    """Refuse an aggregate whose column is a value list (SchemaError).
+def reject_aggregates_over_nested_parts(constraints, array_specs) -> None:
+    """Refuse an aggregate over a value list or a nested list (SchemaError).
 
     Public because a caller that compiles with the uncapped kv_schema functions
     (which do not see constraints) must run it itself.
 
-    `sum`/`count`/... read one string per row; over a list they would fail at
-    run time, and the evaluator treats a failing constraint as "no violation",
-    so the check would pass silently.
+    `sum`/`count`/... read one string per top-level row; over a value list, or
+    over a list of records inside a row or anything under one, they would fail
+    at run time, and the evaluator treats a failing constraint as "no
+    violation", so the check would pass silently.
     """
     value_lists = {
         f"{aspec.path}.{col.path}"
@@ -387,17 +408,30 @@ def reject_aggregates_over_value_lists(constraints, array_specs) -> None:
         for col in aspec.item_specs
         if col.value_list
     }
-    if not value_lists:
+    nested_lists = {
+        f"{aspec.path}.{nested.path}"
+        for aspec in array_specs
+        for nested in aspec.nested_arrays
+    }
+    if not value_lists and not nested_lists:
         return
     for expr in constraints:
         for node in ast.walk(ast.parse(expr, mode="eval")):
-            if isinstance(node, ast.Call) and node.args:
-                arg = node.args[0]
-                if isinstance(arg, ast.Constant) and arg.value in value_lists:
-                    raise SchemaError(
-                        f"constraint aggregates over the value list {arg.value!r}, "
-                        f"which is not supported: {expr!r}"
-                    )
+            if not (isinstance(node, ast.Call) and node.args):
+                continue
+            arg = node.args[0]
+            if not (isinstance(arg, ast.Constant) and isinstance(arg.value, str)):
+                continue
+            if arg.value in value_lists:
+                raise SchemaError(
+                    f"constraint aggregates over the value list {arg.value!r}, "
+                    f"which is not supported: {expr!r}"
+                )
+            if any(arg.value == p or arg.value.startswith(p + ".") for p in nested_lists):
+                raise SchemaError(
+                    f"constraint aggregates over the nested list {arg.value!r}, "
+                    f"which is not supported: {expr!r}"
+                )
 
 
 def _reject_empty(key_specs, array_specs) -> None:
@@ -426,7 +460,8 @@ def _enforce_shape_caps(key_specs, array_specs, caps: SchemaCaps) -> None:
     if len(array_specs) > caps.max_arrays:
         raise SchemaError(f"schema exceeds max_arrays={caps.max_arrays}")
     for aspec in array_specs:
-        if len(aspec.item_specs) > caps.max_columns_per_array:
+        # Every leaf of the row tree, since that is what sizes the prompt.
+        if sum(1 for _ in row_leaf_specs(aspec)) > caps.max_columns_per_array:
             raise SchemaError(
                 f"array '{aspec.path}' exceeds "
                 f"max_columns_per_array={caps.max_columns_per_array}"
