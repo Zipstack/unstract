@@ -1,0 +1,178 @@
+# Agent-KV Rate Limiting
+
+Operator reference for the limits on the Agentic Extraction API
+(`/api/v1/agentic-extract/`): what they are, how to change one for a single
+organization, and what a caller sees when one bites.
+
+The caller-facing contract — request fields, response bodies, batch and queue
+semantics — is [`agent-kv-api.md`](agent-kv-api.md). This document does not
+restate it, and where the two disagree that one is right about the API and this
+one is right about the operations.
+
+The sibling document [`API_DEPLOYMENT_RATE_LIMITING.md`](API_DEPLOYMENT_RATE_LIMITING.md)
+covers the API-deployment endpoint, which is a **different** limiter with a
+different design. The differences are called out below rather than left for an
+operator to discover: the two look alike enough to be confused, and three of
+their behaviours are opposites.
+
+## The three limits
+
+| Limit | Scope | Default | What exceeding it does |
+|---|---|---|---|
+| Concurrent extractions | one organization | 5 | **Queues.** The job is accepted `PENDING` and dispatched when a slot frees |
+| Concurrent extractions | the whole installation | disabled (`0`) | Queues, exactly as above |
+| Requests per minute | one API key | 60 | **Refuses** with a `429` |
+
+"Concurrent" means *extracting*, not *submitted*. A caller may submit a 32-file
+batch against a ceiling of 5; five extract and twenty-seven wait.
+
+The per-minute limit counts **requests**, not jobs, and applies to submit only
+— status, result, logs and cancel are not rate limited, which is what makes a
+polling loop safe. (The dry-run validate view is also limited, but it is
+deliberately unrouted on this deployment, so no caller reaches it.)
+
+## Per-organization ceilings
+
+An organization with no `AgentKVOrganizationRateLimit` row runs on
+`AGENT_KV_CONCURRENT_LIMIT`. A row overrides it, so that setting is the
+**default**, not the limit.
+
+```bash
+# Raise one customer's ceiling. Takes effect immediately -- saving the row
+# invalidates the cached value.
+python manage.py agent_kv_set_org_limit acme-corp 25
+
+# What is this organization's ceiling, where did it come from, and what is
+# in flight right now?
+python manage.py agent_kv_get_org_limit acme-corp
+
+# Every organization that has a custom ceiling.
+python manage.py agent_kv_list_org_limits
+
+# Back to the installation default.
+python manage.py agent_kv_delete_org_limit acme-corp
+
+# Only needed after changing the row in the database directly, or after
+# changing AGENT_KV_CONCURRENT_LIMIT without a restart.
+python manage.py agent_kv_clear_org_limit_cache acme-corp
+```
+
+Each takes an organization **ID or name**. The ceiling is cached for
+`AGENT_KV_ORG_LIMIT_CACHE_TTL_SECONDS` (600 by default) and the TTL is
+refreshed on read, so a busy organization never pays for the lookup and an
+idle one's entry expires. The commands above invalidate on write; the cache TTL
+is the bound only for a change made outside them.
+
+**A missing row is cached too.** Without that, every submit from every
+organization on the default ceiling would be a database query that always
+returns nothing.
+
+**Resolving a ceiling degrades to the setting rather than raising.** A database
+or cache failure must not turn into a 500 on a submit that is otherwise fine.
+That under-admits an organization whose row *raised* its limit, rather than
+over-admitting one whose row *lowered* it.
+
+## The platform ceiling
+
+`AGENT_KV_GLOBAL_CONCURRENT_LIMIT` caps in-flight extractions across every
+organization. **`0` disables it, and `0` is the default**: the per-org setting
+is in no values file and no Terraform today, so every deployment has only ever
+run the code default — shipping a non-zero platform ceiling here would start
+queueing work on installations whose chart does not set one.
+
+The chart derives the real figure from the worker pool that serves the jobs.
+**It is a guard against oversubscribing that pool, not a measured capacity:**
+the pool's `maxReplicas` is the template every pool inherits, and no load test
+chose it.
+
+Unlike the API-deployment limiter, this ceiling is enforced **inside the same
+Lua script** as the per-org one, so it is exact. That limiter's own
+documentation concedes its global limit may be exceeded by 1–2% because it
+checks and claims in separate round trips.
+
+## Queueing
+
+A submit that cannot get a slot is accepted and left `PENDING` **with its
+dispatch payload persisted**, and a promoter dispatches it when a slot frees.
+Promotion has two triggers, deliberately:
+
+1. **On release.** Finalize promotes the oldest waiting job for that
+   organization immediately after releasing its slot. This is what keeps queue
+   latency near zero.
+2. **In the sweep.** `agent_kv_sweep` promotes as well, which is what
+   guarantees liveness when the release path never ran — a pod evicted between
+   the release and the promote would otherwise leave a queue nothing drains.
+
+FIFO by `created_at`. A queued job that waits longer than
+`AGENT_KV_MAX_QUEUE_WAIT_SECONDS` (one hour) is failed with a clear error,
+because a queue without a bound means a batch submitted into a saturated
+organization sits until the result TTL reaps it with the caller told nothing.
+
+**A queued job is not a stuck job.** The sweep's never-dispatched phase would
+otherwise fail every one of them after an hour — which is exactly what a queued
+row looks like. `dispatch_payload IS NOT NULL` is what distinguishes them.
+
+**Cancelling a queued job releases no slot**, because it holds none. Getting
+that wrong hands the organization a free slot on every cancel of a queued job.
+
+## When Redis is unreachable
+
+Both limiters **fail closed**: the request is refused with a `429`.
+
+`AGENT_KV_LIMITER_FAIL_OPEN=true` restores the old behaviour, in which an
+unreachable Redis silently removed the concurrency ceiling *and* the per-key
+rate ceiling at once while the API went on accepting billable LLM work. That
+state cannot be observed from outside. A 429 is recoverable by the caller; an
+unbounded fan-out is not. The waiver remains available because
+availability-over-accounting is a legitimate operational choice — it now has to
+be made deliberately, in config, where it is visible.
+
+This is the **opposite** default from the API-deployment limiter, which fails
+open.
+
+## What a caller sees
+
+Every `429` carries a machine-readable code in `errors[0].code`, because the
+two conditions that produce one need opposite responses and the status cannot
+tell them apart.
+
+| `code` | Means | What the caller should do |
+|---|---|---|
+| `key_rate_limit_exceeded` | The API key is over its 60/minute | Wait out `Retry-After`, then retry. Nothing was accepted or billed |
+| `limiter_unavailable` | A limiter's backend is unreachable; the request was refused rather than run unmetered | Back off and retry. **This is a deployment problem, not the caller's** |
+
+```http
+HTTP/1.1 429 Too Many Requests
+Retry-After: 17
+
+{
+  "type": "client_error",
+  "errors": [
+    {
+      "code": "key_rate_limit_exceeded",
+      "detail": "Too many requests for this API key",
+      "attr": null
+    }
+  ]
+}
+```
+
+`Retry-After` on `key_rate_limit_exceeded` is **exact** — the remainder of the
+current minute window, and never `0`. On `limiter_unavailable` it is a fixed
+backoff and the only guess here: nothing knows how long a Redis failover takes.
+
+A full ceiling produces **no 429 at all** any more; it produces a `202` with
+the job queued. An operator reading a 429 rate as a capacity signal will see
+nothing when the platform is saturated — watch the `PENDING` count and queue
+wait for that instead.
+
+## Where the behaviour lives
+
+| Concern | File |
+|---|---|
+| Both ceilings, the Lua script, the per-key rate | [`backend/agent_kv/rate_limiter.py`](../backend/agent_kv/rate_limiter.py) |
+| The ceiling override row | [`backend/agent_kv/models.py`](../backend/agent_kv/models.py) |
+| Promotion, the queue predicate, the timeout | [`backend/agent_kv/queueing.py`](../backend/agent_kv/queueing.py) |
+| The 429s and their codes | [`backend/agent_kv/exceptions.py`](../backend/agent_kv/exceptions.py) |
+| Operator commands | `backend/agent_kv/management/commands/agent_kv_*_org_limit*.py` |
+| Settings and their defaults | §12 of [`agent-kv-api.md`](agent-kv-api.md) |

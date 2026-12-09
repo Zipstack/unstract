@@ -7,8 +7,73 @@ class EngineUnavailable(APIException):
 
 
 class RateLimited(APIException):
+    """429, with a machine-readable code and an optional `Retry-After`.
+
+    Two quite different conditions reach a caller as 429 and they need
+    opposite responses -- one is the caller's own budget, the other is this
+    deployment failing closed -- so each subclass below carries its own
+    ``default_code``. The error handler renders it as the `code` of the
+    response's error entry (`drf_standardized_errors`' formatter reads
+    `ErrorDetail.code`), which is what makes them distinguishable without
+    parsing message text.
+
+    ``retry_after`` is stored as ``wait`` because that is the attribute the
+    handler looks for when setting the `Retry-After` header -- the name comes
+    from DRF's own `Throttled`, and it is read off any `APIException`, so this
+    does not have to subclass it. Left unset there is no header, which is the
+    honest answer when nothing here knows how long the condition lasts.
+    """
+
     status_code = 429
     default_detail = "Too many requests"
+    default_code = "rate_limited"
+
+    def __init__(self, detail=None, code=None, *, retry_after=None):
+        super().__init__(detail, code)
+        self.wait = retry_after
+
+
+class KeyRateLimited(RateLimited):
+    """The API key is over `AGENT_KV_KEY_RATE_LIMIT_PER_MINUTE`.
+
+    Recoverable by waiting, and `Retry-After` says exactly how long: the
+    remainder of the current minute window. Nothing was accepted or billed.
+    """
+
+    default_detail = "Too many requests for this API key"
+    default_code = "key_rate_limit_exceeded"
+
+
+class LimiterUnavailable(RateLimited):
+    """A limiter's backend is unreachable, so the request fails closed.
+
+    NOT the caller's fault and not their budget -- the deployment cannot
+    account for the request, and admitting billable work it cannot meter is
+    the one outcome worse than refusing it (`AGENT_KV_LIMITER_FAIL_OPEN` is
+    the deliberate waiver). A 429 rather than a 503 because the caller's
+    action is the same as for any other 429 and the status is what every
+    existing client already handles here.
+
+    The `Retry-After` is a guess and is the only one here that is: nothing
+    knows how long a Redis failover takes. It is set long enough that a
+    retrying client does not hammer a recovering backend, and short enough
+    that an ordinary failover is over before the caller comes back.
+    """
+
+    default_detail = "Rate limiter unavailable; request refused rather than unmetered"
+    default_code = "limiter_unavailable"
+
+    #: Seconds. A Sentinel failover is usually a few seconds; a pool exhausted
+    #: by a traffic spike can last longer, and a client returning in 5 seconds
+    #: would be part of what keeps it exhausted.
+    RETRY_AFTER_SECONDS = 30
+
+    def __init__(self, detail=None, code=None, *, retry_after=None):
+        super().__init__(
+            detail,
+            code,
+            retry_after=self.RETRY_AFTER_SECONDS if retry_after is None else retry_after,
+        )
 
 
 class JobNotFound(APIException):

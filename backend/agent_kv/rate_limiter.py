@@ -261,14 +261,64 @@ return 1
             logger.warning("agent-kv slot release failed", exc_info=True)
 
 
-def check_key_rate(key_id: str) -> bool:
+#: The per-key rate limit's window. `AGENT_KV_KEY_RATE_LIMIT_PER_MINUTE` names
+#: the same minute, and a refused caller waits out the remainder of it -- so
+#: the window arithmetic and the `Retry-After` it implies are derived from this
+#: one constant rather than spelled out twice.
+_RATE_WINDOW_SECONDS = 60
+
+
+def seconds_until_rate_window_resets(now: float | None = None) -> int:
+    """How long a per-key refusal stays in force: the `Retry-After` value.
+
+    Never 0. At the last instant of a window the answer is 1 second, not
+    "retry now" -- a `Retry-After: 0` would send a refused caller straight back
+    into the same window it just exhausted.
+    """
+    now = time.time() if now is None else now
+    return _RATE_WINDOW_SECONDS - int(now % _RATE_WINDOW_SECONDS)
+
+
+@dataclass(frozen=True)
+class RateDecision:
+    """Whether a request is within the per-key rate, and why not.
+
+    Two conditions refuse, and a caller has to respond to them differently: a
+    key over its minute is over its own budget and should wait out the window,
+    while an unreachable limiter means this deployment cannot account for the
+    request at all and is failing closed. Both were a bare `False` before, and
+    reached the caller as the same 429 with the same message.
+
+    ``__bool__`` is deliberate: every refusal check reads `if not decision`,
+    exactly as it read against the bool this replaced, so the allow/deny
+    behaviour cannot be changed by accident while the reason is being added.
+    ``limit_type`` is what a refusal path reads to choose its error code.
+    """
+
+    allowed: bool
+    limit_type: str = ""
+    retry_after: int = 0
+
+    def __bool__(self) -> bool:
+        return self.allowed
+
+
+def check_key_rate(key_id: str) -> RateDecision:
     try:
         r = _redis()
-        window = int(time.time() // 60)
+        window = int(time.time() // _RATE_WINDOW_SECONDS)
         key = f"agent_kv:rate:{key_id}:{window}"
         count = r.incr(key)
-        r.expire(key, 120)
-        return count <= settings.AGENT_KV_KEY_RATE_LIMIT_PER_MINUTE
+        r.expire(key, 2 * _RATE_WINDOW_SECONDS)
+        if count <= settings.AGENT_KV_KEY_RATE_LIMIT_PER_MINUTE:
+            return RateDecision(allowed=True)
+        return RateDecision(
+            allowed=False,
+            limit_type="key",
+            retry_after=seconds_until_rate_window_resets(),
+        )
     except Exception:
         logger.exception("agent-kv key rate limiter unavailable")
-        return _limiter_failure_allows_request()
+        if _limiter_failure_allows_request():
+            return RateDecision(allowed=True)
+        return RateDecision(allowed=False, limit_type="unavailable")

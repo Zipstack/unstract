@@ -610,8 +610,11 @@ costs a click, and a document that needed review and never arrived is gone.
 endpoint, and shaped by the same three query parameters (§5b).
 
 `501`: [engine unavailable](#10-when-the-engine-is-unavailable-501-behavior).
-`429`: rate-limited (per-key request rate, or per-org concurrent-job limit — see
-[§6](#12-environment-reference)).
+`429`: the API key is over its per-minute request rate (`key_rate_limit_exceeded`,
+with an exact `Retry-After`), or a limiter's backend is unreachable and the request
+was refused rather than run unmetered (`limiter_unavailable`). A full concurrency
+ceiling is **not** a 429 — it queues (§3f). Operator reference:
+[`AGENT_KV_RATE_LIMITING.md`](AGENT_KV_RATE_LIMITING.md).
 `402`: the organization's subscription does not permit the request — its trial has
 expired, or the subscription is inactive. Nothing is dispatched and nothing is
 billed. This is the same gate, the same policy and the same response bodies an
@@ -2443,8 +2446,11 @@ with the default shown:
 | `AGENT_KV_MAX_SCHEMA_BYTES` | `262144` | Byte cap on the raw `keys` JSON document (256 KiB). |
 | `AGENT_KV_RESULT_TTL_DAYS` | `7` | Result retention window (and a cancelled job's input, which rides the same TTL — a completed/failed job's input is deleted immediately at finalize instead), stamped at submit time (see [§6](#9-retention-and-ttl)). |
 | `AGENT_KV_MAX_TIMEOUT_SECONDS` | `300` | Upper bound on the submit `timeout` (synchronous-wait) field. |
-| `AGENT_KV_CONCURRENT_LIMIT` | `5` | Per-organization concurrent in-flight job cap (own Redis namespace). Fails **closed** (429) when Redis is unreachable — see `AGENT_KV_LIMITER_FAIL_OPEN`. |
-| `AGENT_KV_KEY_RATE_LIMIT_PER_MINUTE` | `60` | Per-key request rate limit (submit + validate). Fails **closed** (429) when Redis is unreachable — see `AGENT_KV_LIMITER_FAIL_OPEN`. |
+| `AGENT_KV_CONCURRENT_LIMIT` | `5` | **Default** ceiling on an organization's concurrently-extracting jobs (own Redis namespace); an `AgentKVOrganizationRateLimit` row overrides it per organization. Exceeding it **queues** rather than refusing — see [`AGENT_KV_RATE_LIMITING.md`](AGENT_KV_RATE_LIMITING.md) for the operator commands. Fails **closed** (429 `limiter_unavailable`) when Redis is unreachable, since a job accepted then could not be promoted either — see `AGENT_KV_LIMITER_FAIL_OPEN`. |
+| `AGENT_KV_GLOBAL_CONCURRENT_LIMIT` | `0` *(disabled)* | Platform-wide ceiling across every organization, enforced in the same atomic script as the per-org one. `0` disables it, and is the default because no deployment has ever set the per-org sibling — the chart derives the real figure from the worker pool that serves the jobs. A guard against oversubscribing that pool, not a measured capacity. Exceeding it queues, and an unreachable Redis fails **closed**, exactly as above. |
+| `AGENT_KV_ORG_LIMIT_CACHE_TTL_SECONDS` | `600` | How long a resolved per-organization ceiling is cached. Read-refreshed, so a busy organization never pays the lookup; saving or deleting the row invalidates immediately, so this bounds only a change made outside the management commands. |
+| `AGENT_KV_MAX_QUEUE_WAIT_SECONDS` | `3600` | How long an accepted job may wait for a free slot before it is failed. Matches `AGENT_KV_SWEEP_GRACE_SECONDS` because the two answer the same operator question. |
+| `AGENT_KV_KEY_RATE_LIMIT_PER_MINUTE` | `60` | Per-key request rate limit (submit, and the unrouted validate view). Refused with a 429 whose code is `key_rate_limit_exceeded`, carrying an exact `Retry-After`. Fails **closed** when Redis is unreachable — see `AGENT_KV_LIMITER_FAIL_OPEN`. |
 | `AGENT_KV_LIMITER_FAIL_OPEN` | `false` | What both limiters above do when Redis is unreachable. Default `false` = fail **closed**: the request is refused with a 429. Set `true` to restore the old fail-open behaviour, where an unreachable Redis removed the concurrency ceiling **and** the per-key rate ceiling at once while the API went on accepting billable work — a state that cannot be observed from the outside. A 429 is recoverable by the caller; an unbounded fan-out is not. |
 | `AGENT_KV_SWEEP_GRACE_SECONDS` | `3600` | Age (from `created_at`) before a never-dispatched `PENDING` job is eligible for the sweep. |
 | `AGENT_KV_STUCK_JOB_GRACE_SECONDS` | `21600` | Age (from `dispatched_at`) before a `DISPATCHED`/`RUNNING` job is eligible for the sweep's stuck-job phase — force-failed as `"Job timed out"` (6 hours). |

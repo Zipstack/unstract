@@ -19,7 +19,7 @@ from rest_framework.test import APIRequestFactory  # noqa: E402
 from agent_kv import execution_views as ev  # noqa: E402
 from agent_kv.hitl_config import ResolvedHitl  # noqa: E402
 from agent_kv.models import AgentKVJob, AgentKVKey, JobStatus  # noqa: E402
-from agent_kv.rate_limiter import SlotDecision  # noqa: E402
+from agent_kv.rate_limiter import RateDecision, SlotDecision  # noqa: E402
 from agent_kv.tests._factories import kv_key  # noqa: E402
 
 
@@ -223,7 +223,11 @@ def test_absent_plugin_501s_before_anything(m_keys, m_plugin):
 # ---------------------------------------------------------------------------
 # 429: per-key rate limit refusal.
 # ---------------------------------------------------------------------------
-@mock.patch.object(ev, "check_key_rate", return_value=False)
+@mock.patch.object(
+    ev,
+    "check_key_rate",
+    return_value=RateDecision(allowed=False, limit_type="key", retry_after=17),
+)
 @mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
 @mock.patch.object(AgentKVKey, "objects")
 def test_key_rate_limited_429s(m_keys, m_plugin, m_rate):

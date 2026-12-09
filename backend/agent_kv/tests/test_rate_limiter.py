@@ -110,7 +110,9 @@ def test_key_rate_over_limit(m_time, m_redis):
     mock_redis = m_redis.return_value
     mock_redis.incr.return_value = 61
 
-    assert rl.check_key_rate("key1") is False
+    decision = rl.check_key_rate("key1")
+    assert decision.allowed is False
+    assert decision.limit_type == "key"
 
     expected_window = int(1_700_000_000.0 // 60)
     expected_key = f"agent_kv:rate:key1:{expected_window}"
@@ -124,7 +126,7 @@ def test_key_rate_under_limit(m_time, m_redis):
     mock_redis = m_redis.return_value
     mock_redis.incr.return_value = 3
 
-    assert rl.check_key_rate("key1") is True
+    assert rl.check_key_rate("key1").allowed is True
 
     expected_window = int(1_700_000_000.0 // 60)
     expected_key = f"agent_kv:rate:key1:{expected_window}"
@@ -150,7 +152,7 @@ def test_concurrency_limiter_fails_closed_by_default(m_redis):
 @mock.patch.object(rl, "_redis", side_effect=OSError("redis down"))
 def test_key_rate_limiter_fails_closed_by_default(m_redis):
     with mock.patch.object(settings, "AGENT_KV_LIMITER_FAIL_OPEN", False):
-        assert rl.check_key_rate("key1") is False
+        assert rl.check_key_rate("key1").allowed is False
 
 
 @mock.patch.object(rl, "_redis", side_effect=OSError("redis down"))
@@ -161,7 +163,7 @@ def test_limiters_fail_open_only_when_the_setting_says_so(m_redis):
     """
     with mock.patch.object(settings, "AGENT_KV_LIMITER_FAIL_OPEN", True):
         assert rl.AgentKVConcurrencyLimiter.check_and_acquire("org1", "job1") is True
-        assert rl.check_key_rate("key1") is True
+        assert rl.check_key_rate("key1").allowed is True
 
 
 # `_org_limit` is pinned here so the assertion stays exactly two records: the
@@ -204,7 +206,11 @@ _DOCS = pathlib.Path(__file__).resolve().parents[3] / "docs" / "agent-kv-api.md"
 
 @pytest.mark.parametrize(
     "variable",
-    ["AGENT_KV_CONCURRENT_LIMIT", "AGENT_KV_KEY_RATE_LIMIT_PER_MINUTE"],
+    [
+        "AGENT_KV_CONCURRENT_LIMIT",
+        "AGENT_KV_GLOBAL_CONCURRENT_LIMIT",
+        "AGENT_KV_KEY_RATE_LIMIT_PER_MINUTE",
+    ],
 )
 def test_the_docs_do_not_describe_either_limiter_as_failing_open(variable):
     row = next(line for line in _DOCS.read_text().splitlines() if f"`{variable}`" in line)

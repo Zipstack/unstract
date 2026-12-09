@@ -22,7 +22,8 @@ from agent_kv.dispatch import DispatchError, dispatch_cancelled_webhook, dispatc
 from agent_kv.exceptions import (
     EngineUnavailable,
     JobNotFound,
-    RateLimited,
+    KeyRateLimited,
+    LimiterUnavailable,
     SubscriptionGateUnavailable,
 )
 from agent_kv.execution_serializers import (
@@ -318,6 +319,19 @@ def _dispatch_or_abandon(job, org_id: str, entry: dict, options: dict) -> str | 
         return None
     _abandon_job(job, org_id, _NOT_DISPATCHED, job_saved=True)
     return _NOT_DISPATCHED
+
+
+def _rate_refusal(decision) -> KeyRateLimited | LimiterUnavailable:
+    """The 429 a refused per-key rate check should raise.
+
+    Both are 429, and that is the whole reason this exists: a caller over
+    their own minute should wait out the window, while a caller refused by an
+    unreachable limiter is looking at a degraded deployment. The status cannot
+    tell them apart, so the error code does.
+    """
+    if decision.limit_type == "unavailable":
+        return LimiterUnavailable("Request rate limiter unavailable")
+    return KeyRateLimited(retry_after=decision.retry_after)
 
 
 def _sync_wait_response(job, wait: float, shape=None) -> Response | None:
@@ -687,7 +701,8 @@ def _accept_one_file(
     the batch fails per file instead.
 
     Raises:
-        RateLimited: the limiter is unusable and nothing has been accepted.
+        LimiterUnavailable: the limiter is unusable and nothing has been
+            accepted.
     """
     job = AgentKVJob(
         api_key=agent_kv_key,
@@ -717,9 +732,10 @@ def _accept_one_file(
     # so accepting the job would hand the caller a 202 followed by a
     # queue-timeout failure instead of a 429 they can retry.
     if not decision.acquired and decision.limit_type == "unavailable":
+        unusable = "Concurrency limiter unavailable"
         if not accepted_any:
-            raise RateLimited("Concurrency limiter unavailable")
-        return {"job": job, "queued": False, "error": "Concurrency limiter unavailable"}
+            raise LimiterUnavailable(unusable)
+        return {"job": job, "queued": False, "error": unusable}
     queued = not decision.acquired
 
     # The slot is held BEFORE the download, not after.
@@ -844,8 +860,9 @@ class SubmitView(APIView):
         plugin = get_plugin("agent_kv")
         if not plugin:
             raise EngineUnavailable()
-        if not check_key_rate(str(agent_kv_key.id)):
-            raise RateLimited()
+        rate = check_key_rate(str(agent_kv_key.id))
+        if not rate:
+            raise _rate_refusal(rate)
 
         denied = _subscription_denial(plugin, agent_kv_key, request)
         if denied is not None:
@@ -1030,8 +1047,9 @@ class ValidateView(APIView):
 
     @AgentKVKeyValidator.validate_api_key
     def post(self, request, *args, agent_kv_key=None, **kwargs):
-        if not check_key_rate(str(agent_kv_key.id)):
-            raise RateLimited()
+        rate = check_key_rate(str(agent_kv_key.id))
+        if not rate:
+            raise _rate_refusal(rate)
         spec = request.data.get("keys")
         if spec is None:
             return Response({"detail": "body must include 'keys'"}, status=400)
