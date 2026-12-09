@@ -471,6 +471,12 @@ class TestAgenticLookups:
         assert lookup_ctx.executor_params["data"] == {"vendor": {"name": "Acme"}}
         assert lookup_ctx.executor_params["links"] == self.LINKS
         assert lookup_ctx.executor_params["platform_api_key"] == "key-1"
+        # The look-ups' usage is billed to the organisation and counted with
+        # the file's own tokens.
+        assert lookup_ctx.organization_id == "org-1"
+        assert lookup_ctx.run_id == "fe-1"
+        assert lookup_ctx.execution_id == "ex-1"
+        assert lookup_ctx.file_execution_id == "fe-1"
 
         assert written["output"] == {"vendor": {"name": "ACME Corporation"}}
         assert written["metadata"]["m"] == 1
@@ -539,6 +545,10 @@ class TestAgenticLookups:
             _, result, written = self._run(tmp_path, [self._extracted(), enriched])
         assert result["success"] is True
         assert written["metadata"]["lookups"][0]["status"] == status
+        updated = 1 if status == "partial" else 0
+        self.shim.stream_log.assert_any_call(
+            f"Look-ups updated {updated} of 1 linked fields."
+        )
         call = self.shim.stream_log.call_args
         assert call.kwargs["level"] == LogLevel.WARN
         assert link_result["field_path"] in call.args[0]

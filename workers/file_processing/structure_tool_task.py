@@ -984,16 +984,14 @@ def _apply_agentic_lookups(
     failed run keeps the whole extracted output and records a ``failed`` entry
     per link so the caller can tell.
 
-    What ran is recorded under ``metadata.lookups``. That list reaches the
-    caller only where metadata is delivered: an API deployment called with
-    ``include_metadata=true``, or a file system destination. A file sent to
-    Manual Review keeps the whole result, metadata included, in its queue.
-    Database destinations keep the output and drop the metadata.
+    What ran is recorded under ``metadata.lookups``, which reaches the caller
+    wherever the destination delivers result metadata.
 
     The look-up dispatch waits up to ``timeout``: what the extraction left of
-    its ``EXECUTOR_TIMEOUT``. Below ``LOOKUP_MIN_TIMEOUT`` the run is not
-    dispatched: the executor would still run and bill every look-up after the
-    wait gave up on it.
+    its ``EXECUTOR_TIMEOUT``. The executor is not told that budget, so a run
+    that outlasts the wait still makes, and bills, every look-up while the
+    file keeps what was extracted. Below ``LOOKUP_MIN_TIMEOUT`` that is the
+    likely end, so the run is not dispatched.
     """
     output = structured_output.get("output")
     if not isinstance(output, (dict, list)):
@@ -1154,7 +1152,7 @@ def _lookups_failed(
 
 
 def _lookup_status(result: dict) -> str:
-    """One word per look-up for API consumers: what happened to the field.
+    """One word per look-up: what happened to the field.
 
     ``enriched`` (value replaced), ``no_match`` (nothing matched; extracted
     value kept), ``failed`` (look-up errored; extracted value kept) or
