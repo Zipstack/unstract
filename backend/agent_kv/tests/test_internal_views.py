@@ -1261,6 +1261,36 @@ def test_finalize_success_sends_the_review_text_to_review_and_not_to_storage(
 
 
 @mock.patch.object(iv.AgentKVConcurrencyLimiter, "release")
+@mock.patch.object(iv, "push_completed_job")
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(iv, "delete_input")
+@mock.patch.object(iv, "write_result", return_value="org/o/agent_kv/j/result.json")
+@mock.patch.object(AgentKVJob, "objects")
+def test_finalize_success_without_a_review_queue_stores_no_review_text(
+    m_jobs, m_write, m_delete_input, m_mark_terminal, m_push, m_release
+):
+    stored = _record_stored(m_write)
+    m_jobs.filter.return_value.first.return_value = AgentKVJob(
+        status=JobStatus.RUNNING, hitl_queue_name=""
+    )
+
+    resp = iv.FinalizeView.as_view()(
+        _post(
+            "/x",
+            {
+                "org_id": "org1",
+                "success": True,
+                "result": {"record": {"a": 1}, "_review_text": "L1:    Pasta COA"},
+            },
+        ),
+        job_id=uuid.uuid4(),
+    )
+
+    assert resp.status_code == 200
+    assert stored == [{"record": {"a": 1}}]
+
+
+@mock.patch.object(iv.AgentKVConcurrencyLimiter, "release")
 @mock.patch.object(iv, "delete_result_file")
 @mock.patch.object(AgentKVJob, "attach_result_to_cancelled", return_value=True)
 @mock.patch.object(iv, "write_result", return_value="org/o/agent_kv/j/result.json")
