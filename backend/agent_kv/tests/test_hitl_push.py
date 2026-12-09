@@ -1070,10 +1070,10 @@ class TestRawViewGetsTheOcrText:
     def test_the_text_goes_as_extracted_text(self):
         plugin = _plugin()
         with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
-            hitl.push_completed_job(_job(), {}, review_text="1: Pasta COA")
+            hitl.push_completed_job(_job(), {}, review_text="L1:    Pasta COA")
 
         assert (
-            plugin.enqueue_api_record.call_args.kwargs["extracted_text"] == "1: Pasta COA"
+            plugin.enqueue_api_record.call_args.kwargs["extracted_text"] == "L1:    Pasta COA"
         )
 
     def test_no_text_means_no_keyword(self):
@@ -1087,16 +1087,16 @@ class TestRawViewGetsTheOcrText:
         older = mock.MagicMock()
         older.enqueue_api_record = _without_ttl_seconds()
         with mock.patch.object(hitl, "_review_plugin", return_value=older):
-            assert hitl.push_completed_job(_job(), {}, review_text="1: a") is True
+            assert hitl.push_completed_job(_job(), {}, review_text="L1:    a") is True
 
         assert "extracted_text" not in older.enqueue_api_record.call_args.kwargs
 
 
 class TestPopReviewText:
     def test_it_is_removed_from_the_result_and_returned(self):
-        result = {"record": {}, "_review_text": "1: a"}
+        result = {"record": {}, "_review_text": "L1:    a"}
 
-        assert hitl.pop_review_text(result) == "1: a"
+        assert hitl.pop_review_text(result) == "L1:    a"
         assert result == {"record": {}}
 
     @pytest.mark.parametrize(

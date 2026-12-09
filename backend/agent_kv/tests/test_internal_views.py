@@ -1233,7 +1233,7 @@ def test_finalize_success_sends_the_review_text_to_review_and_not_to_storage(
             {
                 "org_id": "org1",
                 "success": True,
-                "result": {"record": {"a": 1}, "_review_text": "1: Pasta COA"},
+                "result": {"record": {"a": 1}, "_review_text": "L1:    Pasta COA"},
             },
         ),
         job_id=job_id,
@@ -1241,7 +1241,7 @@ def test_finalize_success_sends_the_review_text_to_review_and_not_to_storage(
 
     assert resp.status_code == 200
     m_write.assert_called_once_with("org1", str(job_id), {"record": {"a": 1}})
-    m_push.assert_called_once_with(job, {"record": {"a": 1}}, review_text="1: Pasta COA")
+    m_push.assert_called_once_with(job, {"record": {"a": 1}}, review_text="L1:    Pasta COA")
 
 
 @mock.patch.object(iv.AgentKVConcurrencyLimiter, "release")
@@ -1262,7 +1262,7 @@ def test_finalize_for_a_cancelled_job_stores_no_review_text(
             {
                 "org_id": "org1",
                 "success": True,
-                "result": {"record": {"a": 1}, "_review_text": "1: Pasta COA"},
+                "result": {"record": {"a": 1}, "_review_text": "L1:    Pasta COA"},
             },
         ),
         job_id=job_id,
