@@ -24,6 +24,7 @@ from django.db import transaction
 from django.urls import path
 
 from agent_kv.execution_views import (
+    BatchStatusView,
     JobCancelView,
     JobLogsView,
     JobResultView,
@@ -54,6 +55,14 @@ urlpatterns = [
         "",
         transaction.non_atomic_requests(SubmitView.as_view()),
         name="agent_kv_submit",
+    ),
+    # BEFORE the `<uuid:job_id>` pattern is irrelevant to matching -- `batches`
+    # is not a UUID, so the converter rejects it either way -- but it keeps the
+    # batch route next to the submit that mints the id.
+    path(
+        "batches/<uuid:batch_id>",
+        BatchStatusView.as_view(),
+        name="agent_kv_batch_status",
     ),
     path("<uuid:job_id>", JobStatusView.as_view(), name="agent_kv_status"),
     path("<uuid:job_id>/result", JobResultView.as_view(), name="agent_kv_result"),

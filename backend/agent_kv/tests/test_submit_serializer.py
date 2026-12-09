@@ -237,7 +237,7 @@ def test_both_extractors_are_supported():
 def test_valid_submit_counts_pages_and_defaults_its_options():
     s = SubmitSerializer(data=_data())
     assert s.is_valid(), s.errors
-    assert s.pages_total == 2
+    assert s.file_specs[0]["pages_total"] == 2
     entry = s.validated_data["extractors"][0]
     assert entry["name"] == "table"
     assert entry["keys"]["target_table"] == "Rent roll"
@@ -308,7 +308,7 @@ def test_real_spreadsheets_pass_the_content_check(fixture, name):
     # workbooks do, so this also covers the path re-classification.
     s = SubmitSerializer(data=_data(file=_fixture_upload(fixture, name)))
     assert s.is_valid(), s.errors
-    assert s.validated_data["file"].tell() == 0
+    assert s.validated_data["files"][0].tell() == 0
 
 
 def test_an_xlsx_whose_content_types_member_is_not_first_still_passes():
@@ -376,7 +376,7 @@ def test_an_xlsx_libmagic_calls_octet_stream_still_passes(tmp_path):
     )
     s = SubmitSerializer(data=_data(file=upload))
     assert s.is_valid(), s.errors
-    assert s.validated_data["file"].tell() == 0
+    assert s.validated_data["files"][0].tell() == 0
 
 
 def test_an_octet_stream_file_that_is_not_a_zip_is_still_rejected():
@@ -537,8 +537,8 @@ def test_an_open_ended_range_is_capped_at_the_last_page():
         m.AGENT_KV_MAX_PAGES = 2
         s = SubmitSerializer(data=_data(page_start=2, page_end=999))
         assert s.is_valid(), s.errors
-        assert s.pages_selected == 1
-        assert s.pages_total == 2
+        assert s.file_specs[0]["pages_selected"] == 1
+        assert s.file_specs[0]["pages_total"] == 2
 
 
 def test_the_submit_cap_and_the_worker_cap_compare_the_same_quantity():

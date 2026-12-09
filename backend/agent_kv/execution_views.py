@@ -1,5 +1,6 @@
 import logging
 import time
+import uuid
 from datetime import timedelta
 
 from django.conf import settings
@@ -191,7 +192,7 @@ def _never_dispatched(job) -> bool:
     )
 
 
-def _fail_job_response(job, org_id: str, message: str, *, job_saved: bool) -> Response:
+def _abandon_job(job, org_id: str, message: str, *, job_saved: bool) -> None:
     """Shared cleanup for any post-acquire submit failure (spec §5.3/§5.4).
 
     Always releases the concurrency slot acquired earlier in the request.
@@ -199,12 +200,22 @@ def _fail_job_response(job, org_id: str, message: str, *, job_saved: bool) -> Re
     it against a job_id with no row is harmless (the guarded UPDATE just
     matches zero rows), but ``job_saved`` keeps the write guard's intent
     (only terminalize rows that exist) obvious at the call site.
+
+    Separate from ``_fail_job_response`` because a multi-file submit owes the
+    same cleanup for one failed file while still answering 202 for the files
+    that were accepted: there the message goes into that file's entry in the
+    batch body, not into the HTTP response.
     """
     if job_saved:
         AgentKVJob.mark_terminal(
             job.id, job.organization_id, JobStatus.FAILED, error=message
         )
     AgentKVConcurrencyLimiter.release(org_id, str(job.id))
+
+
+def _fail_job_response(job, org_id: str, message: str, *, job_saved: bool) -> Response:
+    """``_abandon_job`` plus the single-file 500 body it has always returned."""
+    _abandon_job(job, org_id, message, job_saved=job_saved)
     return Response(
         {"job_id": str(job.id), "status": JobStatus.FAILED.lower(), "error": message},
         status=500,
@@ -225,6 +236,18 @@ def _subscription_denial(plugin, agent_kv_key, request) -> Response | None:
     ``get_organization_id`` returns None for these requests, finds no
     subscription row, and admits every one of them. The view is the first point
     where the org is actually known.
+
+    **Once per request, not once per file, and that is deliberate.** A batch
+    submits N billable jobs, so the obvious reading is that the gate owes N
+    checks -- but what it checks is the organisation's SUBSCRIPTION:
+    ``get_subscription`` reads one row and ``verify_subscription`` tests
+    ``is_active`` / ``is_paid`` / ``end_date`` against it. There is no counter,
+    nothing is consumed, and quota admission is not wired at all (the gate
+    itself logs that against UN-4216). So the second through thirty-second
+    calls would hit the database for an answer identical to the first and
+    change no outcome. If quota admission ever does land, THAT is the point at
+    which this needs a per-file unit -- and it will need a count, not a
+    repeated boolean.
 
     ``organization.organization_id`` is the org SLUG -- the CharField
     ``Subscription.organization_id`` is keyed on, and what the deployment URL
@@ -260,8 +283,14 @@ def _subscription_denial(plugin, agent_kv_key, request) -> Response | None:
     return gate_factory().check(agent_kv_key.organization.organization_id, request)
 
 
-def _dispatch_or_fail(job, org_id: str, entry: dict, options: dict) -> Response | None:
-    """Dispatch the job, or return the failure response. ``None`` means sent.
+#: What the caller is told when staging or the row insert failed.
+_NOT_ACCEPTED = "Job could not be accepted; nothing was billed."
+#: What the caller is told when the row landed but the enqueue failed.
+_NOT_DISPATCHED = "Job could not be dispatched; nothing was billed."
+
+
+def _dispatch_or_abandon(job, org_id: str, entry: dict, options: dict) -> str | None:
+    """Dispatch the job, or clean up and return the error. ``None`` means sent.
 
     Both failure paths terminalize the job and release the concurrency slot.
     The bare ``except`` is belt-and-braces: ``dispatch_job`` wraps its own
@@ -284,9 +313,8 @@ def _dispatch_or_fail(job, org_id: str, entry: dict, options: dict) -> Response 
         logger.exception("agent-kv dispatch raised unexpectedly for job %s", job.id)
     else:
         return None
-    return _fail_job_response(
-        job, org_id, "Job could not be dispatched; nothing was billed.", job_saved=True
-    )
+    _abandon_job(job, org_id, _NOT_DISPATCHED, job_saved=True)
+    return _NOT_DISPATCHED
 
 
 def _sync_wait_response(job, wait: float) -> Response | None:
@@ -592,6 +620,150 @@ def _resolved_adapters(entry: dict, agent_kv_key) -> dict:
     return requested
 
 
+def _accept_one_file(
+    *,
+    agent_kv_key,
+    org_id: str,
+    v: dict,
+    entry: dict,
+    options: dict,
+    hitl,
+    spec: dict,
+    batch_id,
+    accepted_any: bool,
+) -> dict:
+    """Create, stage, slot and dispatch the job for ONE uploaded document.
+
+    Returns ``{"job": job, "queued": bool, "error": str | None}``. On a
+    non-None ``error`` the job has already been terminalized and its slot
+    released, so the caller only has to report it.
+
+    ``accepted_any`` says whether an earlier file in this request was already
+    accepted, and decides what an UNUSABLE limiter does. With nothing accepted
+    yet, Redis being unreachable refuses the whole request as a 429 the caller
+    can retry -- the behaviour a single-file submit has always had. Once a job
+    IS accepted, raising would hand the caller a 429 and no handle at all for
+    work that is already dispatched and already costing money, so the rest of
+    the batch fails per file instead.
+
+    Raises:
+        RateLimited: the limiter is unusable and nothing has been accepted.
+    """
+    job = AgentKVJob(
+        api_key=agent_kv_key,
+        organization_id=agent_kv_key.organization_id,
+        batch_id=batch_id,
+        extractor=entry["name"],
+        # The gate in `post` validated these against this org, their expected
+        # types, and usability -- so what lands here is exactly what the run
+        # will spend. Ids only, never `adapter_metadata`: this column is
+        # returned to the caller.
+        adapters=entry.get("adapters") or {},
+        pages_total=spec["pages_total"],
+        tags=v["tags"],
+        custom_data=v["custom_data"],
+        hitl_queue_name=hitl.queue_name,
+        hitl_rules=hitl.rules,
+        hitl_ttl_hours=hitl.ttl_hours,
+        webhook_url=v["webhook_url"],
+        expires_at=timezone.now() + timedelta(days=settings.AGENT_KV_RESULT_TTL_DAYS),
+    )
+
+    decision = AgentKVConcurrencyLimiter.acquire_slot(org_id, str(job.id))
+    # A ceiling being full no longer refuses the job -- it queues it, and a
+    # promoter dispatches it when a slot frees. That is what makes a batch
+    # usable at all: 32 files against a ceiling of 5 would otherwise have had
+    # 27 of them refused at the door. The limiter being UNUSABLE is different
+    # and still refuses: with Redis gone the promoter cannot acquire either,
+    # so accepting the job would hand the caller a 202 followed by a
+    # queue-timeout failure instead of a 429 they can retry.
+    if not decision.acquired and decision.limit_type == "unavailable":
+        if not accepted_any:
+            raise RateLimited("Concurrency limiter unavailable")
+        return {"job": job, "queued": False, "error": "Concurrency limiter unavailable"}
+    queued = not decision.acquired
+
+    job_saved = False
+    try:
+        job.input_ref = stage_input(org_id, str(job.id), spec["upload"])
+        if queued:
+            job.dispatch_payload = queueing.payload_for(entry["keys"], options)
+        job.save()
+        job_saved = True
+    except Exception:
+        logger.exception("agent-kv staging/save failed for job %s", job.id)
+        _discard_orphaned_input(job)
+        _abandon_job(job, org_id, _NOT_ACCEPTED, job_saved=job_saved)
+        return {"job": job, "queued": False, "error": _NOT_ACCEPTED}
+
+    # A queued job is dispatched by a promoter, not here.
+    if not queued:
+        error = _dispatch_or_abandon(job, org_id, entry, options)
+        if error is not None:
+            return {"job": job, "queued": False, "error": error}
+
+    return {"job": job, "queued": queued, "error": None}
+
+
+def _job_handle(job, queued: bool) -> dict:
+    """One accepted job, as the single-file 202 reports it.
+
+    Unchanged from what this endpoint has always returned; `_batch_response`
+    adds the keys a batch entry needs on top.
+    """
+    return {
+        "job_id": str(job.id),
+        # Lowercased for cross-endpoint consistency (spec §7.2) -- the 202
+        # body used to leak the raw uppercase status.
+        "status": job.status.lower(),
+        "status_url": f"/{settings.AGENT_KV_PATH_PREFIX}/{job.id}",
+        "created_at": job.created_at.isoformat(),
+        # Additive, and necessary: `pending` used to mean "accepted,
+        # dispatching now" and now also means "waiting for a slot". A caller
+        # sizing its poll interval cannot tell those apart from the status
+        # alone.
+        "queued": queued,
+    }
+
+
+def _batch_response(outcomes: list, batch_id) -> Response:
+    """The `files` form's 202, or a 500 when not one file was accepted.
+
+    Per-item errors rather than one verdict for the whole request, because by
+    the time a later file fails the earlier ones are staged and dispatched:
+    there is nothing to roll back, and refusing the request wholesale would
+    leave the caller with no handle for work that is already running and
+    already being billed. Validation is unaffected -- a malformed request is
+    still a 400 for the whole batch, before anything is staged or slotted.
+    """
+    jobs = [
+        (
+            {**_job_handle(o["job"], o["queued"]), "error": None}
+            if o["error"] is None
+            else {
+                "job_id": str(o["job"].id),
+                "status": JobStatus.FAILED.lower(),
+                "status_url": None,
+                "created_at": None,
+                "queued": False,
+                "error": o["error"],
+            }
+        )
+        for o in outcomes
+    ]
+    accepted = sum(1 for o in outcomes if o["error"] is None)
+    return Response(
+        {
+            "batch_id": str(batch_id),
+            "batch_url": f"/{settings.AGENT_KV_PATH_PREFIX}/batches/{batch_id}",
+            "submitted": len(jobs),
+            "accepted": accepted,
+            "jobs": jobs,
+        },
+        status=202 if accepted else 500,
+    )
+
+
 class SubmitView(APIView):
     authentication_classes: list = []
     permission_classes: list = []
@@ -686,32 +858,16 @@ class SubmitView(APIView):
                     }
                 )
 
-        job = AgentKVJob(
-            api_key=agent_kv_key,
-            organization_id=agent_kv_key.organization_id,
-            extractor=v["extractors"][0]["name"],
-            # The gate above validated these against this org, their expected
-            # types, and usability -- so what lands here is exactly what the
-            # run will spend. Ids only, never `adapter_metadata`: this column
-            # is returned to the caller.
-            adapters=v["extractors"][0].get("adapters") or {},
-            pages_total=serializer.pages_total,
-            tags=v["tags"],
-            custom_data=v["custom_data"],
-            hitl_queue_name=hitl.queue_name,
-            hitl_rules=hitl.rules,
-            hitl_ttl_hours=hitl.ttl_hours,
-            webhook_url=v["webhook_url"],
-            expires_at=timezone.now() + timedelta(days=settings.AGENT_KV_RESULT_TTL_DAYS),
-        )
         # Unpack the single extractor entry into the FROZEN OSS<->cloud
         # executor_params contract (`schema` + `options`). The wire format
         # changed at the API edge only: the engine still receives exactly the
         # option names it always did, so no cloud change is required.
         #
-        # Built BEFORE the slot decision now, because a job that has to queue
-        # must persist these -- `dispatch_job` cannot reconstruct them from the
-        # row, and this request is the only place they exist.
+        # Built BEFORE the slot decision, because a job that has to queue must
+        # persist these -- `dispatch_job` cannot reconstruct them from the row,
+        # and this request is the only place they exist. Built ONCE for the
+        # whole request, not per file: `extractors` and the page range are
+        # job-level, so every file in a batch runs the same schema and knobs.
         entry = v["extractors"][0]
         options = dict(entry["options"])
         # Job-level, but the engine reads them from `options` (§7.1: the page
@@ -719,59 +875,53 @@ class SubmitView(APIView):
         options["page_start"] = v["page_start"]
         options["page_end"] = v["page_end"]
 
-        decision = AgentKVConcurrencyLimiter.acquire_slot(org_id, str(job.id))
-        # A ceiling being full no longer refuses the job -- it queues it, and a
-        # promoter dispatches it when a slot frees. The limiter being UNUSABLE
-        # is different and still refuses: with Redis gone the promoter cannot
-        # acquire either, so accepting the job would hand the caller a 202
-        # followed by a queue-timeout failure instead of a 429 they can retry.
-        if not decision.acquired and decision.limit_type == "unavailable":
-            raise RateLimited("Concurrency limiter unavailable")
-        queued = not decision.acquired
+        # A batch id is minted only for the `files` form. A legacy `file`
+        # submit gets no batch handle in its response, so giving its row one
+        # would make `GET /batches/{id}` answer for a job whose caller was
+        # never told the id.
+        batched = serializer.uploads_field == "files"
+        batch_id = uuid.uuid4() if batched else None
 
-        job_saved = False
-        try:
-            job.input_ref = stage_input(org_id, str(job.id), v["file"])
-            if queued:
-                job.dispatch_payload = queueing.payload_for(entry["keys"], options)
-            job.save()
-            job_saved = True
-        except Exception:
-            logger.exception("agent-kv staging/save failed for job %s", job.id)
-            _discard_orphaned_input(job)
-            return _fail_job_response(
-                job,
-                org_id,
-                "Job could not be accepted; nothing was billed.",
-                job_saved=job_saved,
+        outcomes: list[dict] = []
+        for spec in serializer.file_specs:
+            outcomes.append(
+                _accept_one_file(
+                    agent_kv_key=agent_kv_key,
+                    org_id=org_id,
+                    v=v,
+                    entry=entry,
+                    options=options,
+                    hitl=hitl,
+                    spec=spec,
+                    batch_id=batch_id,
+                    accepted_any=any(o["error"] is None for o in outcomes),
+                )
             )
 
-        # A queued job is dispatched by a promoter, not here.
-        if not queued:
-            failed = _dispatch_or_fail(job, org_id, entry, options)
-            if failed is not None:
-                return failed
+        if batched:
+            return _batch_response(outcomes, batch_id)
 
+        only = outcomes[0]
+        if only["error"] is not None:
+            # The cleanup already ran inside `_accept_one_file`; this is the
+            # body a single-file submit has always answered with.
+            return Response(
+                {
+                    "job_id": str(only["job"].id),
+                    "status": JobStatus.FAILED.lower(),
+                    "error": only["error"],
+                },
+                status=500,
+            )
+
+        job = only["job"]
+        # Sync mode is single-file only (refused in the serializer for a
+        # batch), so there is exactly one job to wait on here.
         inline = _sync_wait_response(job, v["timeout"])
         if inline is not None:
             return inline
 
-        return Response(
-            {
-                "job_id": str(job.id),
-                # Lowercased for cross-endpoint consistency (spec §7.2) -- the
-                # 202 body used to leak the raw uppercase status.
-                "status": job.status.lower(),
-                "status_url": f"/{settings.AGENT_KV_PATH_PREFIX}/{job.id}",
-                "created_at": job.created_at.isoformat(),
-                # Additive, and necessary: `pending` used to mean "accepted,
-                # dispatching now" and now also means "waiting for a slot". A
-                # caller sizing its poll interval cannot tell those apart from
-                # the status alone.
-                "queued": queued,
-            },
-            status=202,
-        )
+        return Response(_job_handle(job, only["queued"]), status=202)
 
 
 class ValidateView(APIView):
@@ -822,6 +972,49 @@ class ValidateView(APIView):
                 "leaves": len(compiled.key_specs),
                 "arrays": len(compiled.array_specs),
                 "constraints": len(compiled.constraints),
+            },
+            status=200,
+        )
+
+
+class BatchStatusView(APIView):
+    """GET the status of every job one multi-file submit created.
+
+    The handle a batch caller is given back. Each entry is the SAME status
+    document `GET /{job_id}` returns -- not a reduced summary -- because the
+    whole point of a batch handle is that the caller kept one id instead of
+    N, and a summary would send them back to N requests to learn anything
+    useful.
+
+    Org-scoped like every other job-scoped route, and for the same reason: a
+    batch id belonging to another organisation and a batch id that never
+    existed must be indistinguishable, so both are a 404.
+    """
+
+    authentication_classes: list = []
+    permission_classes: list = []
+
+    @AgentKVKeyValidator.validate_api_key
+    def get(self, request, *args, batch_id=None, agent_kv_key=None, **kwargs):
+        jobs = list(
+            AgentKVJob.objects.filter(
+                batch_id=batch_id, organization_id=agent_kv_key.organization_id
+            ).order_by("created_at", "id")
+        )
+        if not jobs:
+            # Deliberately the same 404 a job-scoped route gives. A batch whose
+            # rows have all passed AGENT_KV_RESULT_TTL_DAYS and been reaped
+            # reads as "no such batch", which is accurate: there is nothing
+            # left to report on.
+            raise JobNotFound()
+        # `id` breaks the tie on `created_at`: the N rows of one batch are
+        # inserted inside a single request, and `auto_now_add` can stamp two of
+        # them identically, which would leave the order of the response
+        # unstable between calls for no reason the caller could see.
+        return Response(
+            {
+                "batch_id": str(batch_id),
+                "jobs": [_status_document(job) for job in jobs],
             },
             status=200,
         )

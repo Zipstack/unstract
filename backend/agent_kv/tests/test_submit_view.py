@@ -53,6 +53,7 @@ def _authed_post(data=None):
 # still reads as "submit with this one thing changed".
 _JOB_LEVEL = {
     "file",
+    "files",
     "extractors",
     "page_start",
     "page_end",
@@ -92,7 +93,10 @@ def _valid_validated_data(**overrides):
     }
     options.update({k: overrides.pop(k) for k in list(overrides) if k not in _JOB_LEVEL})
     data = {
-        "file": mock.Mock(name="uploaded_file"),
+        # The normalized shape: `SubmitSerializer.validate` collapses `file`
+        # and `files` into this one key, and `uploads_field` below is what
+        # remembers which spelling the request used.
+        "files": [mock.Mock(name="uploaded_file")],
         "extractors": [
             {"name": "table", "keys": keys, "adapters": adapters, "options": options}
         ],
@@ -110,10 +114,22 @@ def _valid_validated_data(**overrides):
 
 
 def _mock_serializer(m_cls, **overrides):
+    """A stand-in for a validated `SubmitSerializer`, single-file by default.
+
+    `file_specs` and `uploads_field` are set EXPLICITLY rather than left as
+    auto-attributes. A `MagicMock`'s `__iter__` yields nothing, so an unset
+    `file_specs` makes `SubmitView` loop zero times, accept no job, and then
+    index an empty list -- a 500 that looks nothing like the thing under test.
+    """
+    uploads_field = overrides.pop("uploads_field", "file")
     instance = m_cls.return_value
     instance.is_valid.return_value = True
     instance.validated_data = _valid_validated_data(**overrides)
-    instance.pages_total = 3
+    instance.uploads_field = uploads_field
+    instance.file_specs = [
+        {"upload": f, "pages_total": 3, "pages_selected": 3}
+        for f in instance.validated_data["files"]
+    ]
     return instance
 
 

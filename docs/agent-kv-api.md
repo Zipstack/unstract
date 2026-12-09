@@ -222,10 +222,11 @@ The request is **extractor-scoped**: a per-extractor schema and its knobs live i
 
 | Field | Required | Notes |
 |---|---|---|
-| `file` | yes | One document per job (D12). |
+| `file` | one of these two | **One document.** The shape this endpoint shipped with, kept so callers written against it keep working. Response: the flat job body (`job_id`, `status`, `status_url`, `created_at`, `queued`), and the row's `batch_id` is NULL. |
+| `files` | one of these two | **A batch, up to 32 documents.** One job per document — each keeps its own job id, status, result, concurrency slot and billing attribution. Response: the batch body (§3f). Passing BOTH `file` and `files` is a 400: concatenating them would submit and bill the same document twice. |
 | `extractors` | yes | JSON array (file part or inline JSON string), one entry per extractor. Compiled synchronously; invalid ⇒ 400, nothing billed. |
 | `page_start`, `page_end` | no | 1-based inclusive range. **Job-level, not per-extractor**: the range drives the shared OCR pass and the page cap, so it cannot differ between extractors reading the same document. |
-| `timeout` | no | Omitted or `0` = pure async (immediate 202). `1–300`: the view polls the job row up to the deadline and returns the result inline if the job completes, else 202 with the job id. |
+| `timeout` | no | Omitted or `0` = pure async (immediate 202). `1–300`: the view polls the job row up to the deadline and returns the result inline if the job completes, else 202 with the job id. **Single-document only** — a positive `timeout` with more than one file in `files` is a 400. Most of a batch is queued behind the per-organisation ceiling, so an inline wait for N documents outlives both the cap and any proxy in front of this, and the caller is left with a dropped connection and no handle to jobs that are already running and being billed. |
 | `tags` | no | Echoed through. |
 | `custom_data` | no | A JSON **object**, capped at `AGENT_KV_MAX_CUSTOM_DATA_BYTES` (20 KB). Echoed in the status document and in the terminal result (omitted entirely when you sent none), **and** substituted into instruction text as `{{custom_data.<path>}}` — see §3b. Arrays and scalars are a 400: a dotted path has no key to address on them. |
 | `hitl_queue_name` | no | Names a human-review queue; the completed extraction is pushed to it as well as being returned normally, unless `hitl_rules` says otherwise. **May instead come from the key's review configuration** (§3e), so omitting it does not mean no review. `[A-Za-z0-9_-]`, 1–50 chars. 400 when `AGENT_KV_HITL_ENABLED` is off — refused rather than accepted and dropped. See §3c. |
@@ -736,6 +737,79 @@ Two things do change meaning, and both are about absence rather than presence:
 one the request named, and an absent `hitl_push_decision` means "nothing
 governed this job" rather than "you sent no rules". "I sent nothing, so I get
 nothing" is no longer true.
+
+### 3f. `files` — a batch of up to 32 documents
+
+**N files become N jobs under one batch id.** Each document keeps its own job
+id, status, result, concurrency slot and billing row; the batch id is a handle
+for polling them together, not a unit of execution. Everything else in the
+request is job-level and shared: one `extractors` entry, one page range, one
+set of tags, one review configuration.
+
+That decision is what keeps a batch from touching anything else — `input_ref`
+and `result_ref` stay the scalars the OSS↔cloud `executor_params` contract
+requires, and `run_id` stays the unit of billing attribution.
+
+Validation is still all-or-nothing and still free: a malformed request is a
+400 for the whole batch before anything is staged, slotted or billed, and a
+refusal names the upload it is about (`{"files": {"2": [...]}}`).
+
+The 202 body:
+
+```json
+{
+  "batch_id": "6f1c...",
+  "batch_url": "/api/v1/agentic-extract/batches/6f1c...",
+  "submitted": 3,
+  "accepted": 3,
+  "jobs": [
+    {"job_id": "a1...", "status": "dispatched", "status_url": "/api/v1/agentic-extract/a1...",
+     "created_at": "2026-12-09T06:00:00+00:00", "queued": false, "error": null},
+    {"job_id": "b2...", "status": "pending", "status_url": "/api/v1/agentic-extract/b2...",
+     "created_at": "2026-12-09T06:00:00+00:00", "queued": true, "error": null},
+    {"job_id": "c3...", "status": "pending", "status_url": "/api/v1/agentic-extract/c3...",
+     "created_at": "2026-12-09T06:00:00+00:00", "queued": true, "error": null}
+  ]
+}
+```
+
+Every entry carries every key, `error` included, so a caller reads one field
+per item rather than probing for which keys exist. `queued: true` means the
+job is accepted and waiting for a concurrency slot — a promoter dispatches it
+when one frees, and the per-organisation ceiling therefore bounds how many
+documents are *extracting*, not how many may be submitted.
+
+**A per-file `error` is possible on a 202, and that is deliberate.** Staging
+or the row insert can fail for one document after earlier ones are already
+staged, dispatched and costing money. There is nothing to roll back, so
+refusing the request wholesale would leave the caller with no handle for work
+that is already running. The failed document's job is marked `failed` and its
+slot released; `accepted` says how many got through. The response is a **500**
+only when `accepted` is 0 — a 202 there would claim work was accepted when
+none was.
+
+### 3g. Batch status — `GET /api/v1/agentic-extract/batches/{batch_id}`
+
+```json
+{"batch_id": "6f1c...", "jobs": [ <the §4 status document>, ... ]}
+```
+
+Each entry is the **full** §4 status document, not a reduced summary: the
+point of the handle is that the caller kept one id instead of N, and a summary
+would send them back to N requests to learn anything useful. Ordered by
+`created_at` then `id` — all N rows are inserted inside one request and can
+share a timestamp, so the tie-break is what makes the order stable between
+calls.
+
+Organisation-scoped like every job route: a batch id belonging to another
+organisation and one that never existed are the same 404. A batch whose rows
+have all passed `AGENT_KV_RESULT_TTL_DAYS` and been reaped is also a 404,
+which is accurate — there is nothing left to report on.
+
+**Only `files` submits have one.** A `file` submit's response carries no batch
+handle, so its row's `batch_id` is NULL rather than being backfilled with the
+job's own id: a non-NULL value means "this job came from a batch submit", and
+this endpoint must not answer for a job whose caller was never told an id.
 
 
 ## 4. Status — `GET /api/v1/agentic-extract/{job_id}`

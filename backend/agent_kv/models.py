@@ -213,6 +213,29 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
             "promoter claims the job."
         ),
     )
+    #: Groups the N jobs one multi-file submit created.
+    #:
+    #: The "N files -> N jobs" decision is what keeps a batch from touching
+    #: anything else on this row: each file keeps its own id, status, result,
+    #: concurrency slot and billing attribution, and `input_ref` /
+    #: `result_ref` stay the scalars the OSS<->cloud `executor_params`
+    #: contract requires. This column is the only thing a batch adds, and it
+    #: exists so a caller holding one handle can poll N jobs it did not keep
+    #: ids for.
+    #:
+    #: NULL for a job submitted through the legacy single-file `file` field,
+    #: whose response carries no batch handle to look it up by. Not defaulted
+    #: to the job's own id: a non-NULL value here means "this job came from a
+    #: batch submit", and `GET /batches/{id}` must not answer for a job whose
+    #: caller was never given a batch id.
+    batch_id = models.UUIDField(
+        null=True,
+        blank=True,
+        db_comment=(
+            "Groups the jobs created by one multi-file submit. NULL for a "
+            "single-file submit through the legacy `file` field."
+        ),
+    )
     tags = models.JSONField(default=list, blank=True)
     custom_data = models.JSONField(null=True, blank=True)
     # The review queue the caller named at submit, empty when they named none.
@@ -276,6 +299,11 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
             # query removed the NULLS FIRST rather than adding a second index
             # with a non-default null order.
             models.Index(fields=["cleanup_failed_at", "expires_at"]),
+            # `GET /batches/{batch_id}`: equality on a UUID, so one column is
+            # enough to make the lookup selective. The organisation predicate
+            # the view adds for tenancy filters the handful of rows this
+            # returns rather than needing to lead the index.
+            models.Index(fields=["batch_id"], name="agent_kv_job_batch_idx"),
             # The rules screen's field-suggestion lookup: newest completed
             # job for one key. `api_key` leads because it is the equality
             # predicate that selects the fewest rows, `status` is the second

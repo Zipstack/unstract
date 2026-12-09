@@ -342,6 +342,7 @@ def test_validate_is_not_a_public_route_on_this_deployment():
     names = {p.name for p in execution_urls.urlpatterns}
     assert names == {
         "agent_kv_submit",
+        "agent_kv_batch_status",
         "agent_kv_status",
         "agent_kv_result",
         "agent_kv_cancel",
