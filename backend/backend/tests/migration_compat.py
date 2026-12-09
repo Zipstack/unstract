@@ -470,9 +470,9 @@ _DATA = re.compile(r"(UPDATE|INSERT|DELETE|TRUNCATE|MERGE|COPY|WITH)\b", re.I)
 _DATA_TARGET = re.compile(
     rf"(?:UPDATE|INSERT\s+INTO|DELETE\s+FROM)\s+(?:ONLY\s+)?{_NAME}", re.I
 )
-# A NULL default value, however it is written: NULL, (NULL), NULL::type, CAST(NULL AS
-# type). An INSERT that omits the column gets NULL from it, as with no default.
-_NULL_VALUE = r"[\s(]*(?:CAST\s*\(\s*[\s(]*)?NULL\b"
+# A NULL default value: NULL, (NULL), NULL::type, CAST(NULL AS type). An INSERT that
+# omits the column gets NULL from it, as with no default.
+_NULL_VALUE = r"[\s(]*(?:CAST\s*\([\s(]*)?NULL\b"
 # What lets an INSERT that omits the column succeed. A NULL default does not.
 _SETS_DEFAULT = re.compile(rf"SET\s+DEFAULT\b(?!{_NULL_VALUE})", re.I)
 _DROPS_NOT_NULL = re.compile(r"DROP\s+NOT\s+NULL\b", re.I)
@@ -1301,9 +1301,10 @@ class _Linter:
                     path,
                     "add-unique",
                     detail
-                    if not_null
+                    if not_null or re.search(r"\bPRIMARY\s+KEY\b", definition, re.I)
                     else f"{detail} (the previous release does not write this column: "
-                    "a default, now or later, gives each of its INSERTs the same value)",
+                    "a constant default, now or later, gives each of its INSERTs the "
+                    "same value)",
                 )
             if re.search(r"\bCHECK\b", definition, re.I):
                 self._report(path, "add-constraint", detail)
@@ -1342,7 +1343,7 @@ class _Linter:
             if _REMOVES_DEFAULT.match(change):
                 detail += (
                     " (removes the default: an INSERT that leaves the column out "
-                    "now gets NULL)"
+                    "now sends NULL, which fails if the column is NOT NULL)"
                 )
             self._report(path, "raw-sql", detail)
         if _REMOVES_DEFAULT.match(change):

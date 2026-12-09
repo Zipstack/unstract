@@ -343,6 +343,8 @@ class RuleTests(SimpleTestCase):
             "SET DEFAULT (NULL)",
             "SET DEFAULT ( (null) )",
             "SET DEFAULT CAST(NULL AS boolean)",
+            "SET DEFAULT CAST (NULL AS boolean)",
+            "SET DEFAULT CAST((NULL) AS boolean)",
             "SET DEFAULT(NULL)",
             "DROP DEFAULT",
         ):
@@ -358,11 +360,24 @@ class RuleTests(SimpleTestCase):
                 self.assertEqual(_lint(keep, change), [])
         # A NULL default on ADD COLUMN is no default: NOT NULL then breaks old INSERTs.
         add = "ALTER TABLE widget ADD COLUMN flag boolean NOT NULL DEFAULT"
-        for value in ("NULL", "(NULL)", "NULL::boolean", "CAST(NULL AS boolean)"):
+        for value in (
+            "NULL",
+            "(NULL)",
+            "NULL::boolean",
+            "CAST(NULL AS boolean)",
+            "CAST ((NULL) AS boolean)",
+        ):
             with self.subTest(value):
                 self.assertEqual(_sql(f"{add} {value}"), [("0", "add-not-null")])
         self.assertEqual(_sql(f"{add} false"), [])
-        # Lower case, as Django writes it: making the column nullable needs no review.
+        # A word that starts with "default" is not a DEFAULT.
+        self.assertEqual(
+            _sql(
+                "ALTER TABLE widget ADD COLUMN n integer NOT NULL CHECK (defaultish > 0)"
+            ),
+            [("0", "add-not-null"), ("0", "add-constraint")],
+        )
+        # Any case: making the column nullable needs no review.
         self.assertEqual(
             _sql("alter table widget alter column note drop not null"), []
         )
@@ -1614,13 +1629,16 @@ class RuleTests(SimpleTestCase):
             new = _migration("0002_new", [migrations.RunSQL(statement)])
             return compat.lint([_released(), new], RELEASED)[0].detail
 
-        self.assertIn("a default, now or later", detail(f"{add} token text UNIQUE"))
-        self.assertNotIn(
-            "a default, now or later",
-            detail(f"{add} serial integer NOT NULL DEFAULT 0 UNIQUE"),
-        )
+        self.assertIn("a constant default", detail(f"{add} token text UNIQUE"))
+        # NOT NULL, or a primary key (NOT NULL implicitly): the suffix does not apply.
+        for definition in (
+            "serial integer NOT NULL DEFAULT 0 UNIQUE",
+            "token integer PRIMARY KEY",
+        ):
+            with self.subTest(definition):
+                self.assertNotIn("a constant default", detail(f"{add} {definition}"))
         self.assertIn(
-            "removes the default",
+            "removes the default: an INSERT that leaves the column out now sends NULL",
             detail("ALTER TABLE widget ALTER COLUMN code SET DEFAULT (NULL)"),
         )
         self.assertNotIn(
