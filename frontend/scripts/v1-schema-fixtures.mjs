@@ -1,0 +1,197 @@
+#!/usr/bin/env node
+/*
+ * Writes src/v1/test/fixtures/schemas.fixture.json: every JSON schema the
+ * adapter, connector, tool-settings and workflow endpoint schema endpoints
+ * return, as they return it, for the schema-form contract test (P1-T20).
+ *
+ *   adapter_schema/?id=        the SDK adapter's static JSON schema
+ *   connector_schema/?id=      the connector's static json_schema.json
+ *   tool_settings_schema/<id>/ Spec.from_dict(registry spec).to_dict(), with
+ *                              every `adapterType` property given its enum of
+ *                              the org's adapters (ToolProcessor), and the
+ *                              Prompt Studio export's spec (frame_spec)
+ *   workflow endpoint settings backend/workflow_manager/endpoint_v2/static/
+ *
+ *   node scripts/v1-schema-fixtures.mjs          rewrite the fixture (then
+ *                                                `biome format --write` it)
+ *   node scripts/v1-schema-fixtures.mjs --check  fail if it is stale
+ */
+import fs from "node:fs";
+import path from "node:path";
+
+const FRONTEND = path.join(import.meta.dirname, "..");
+const REPO = path.join(FRONTEND, "..");
+const OUT = path.join(FRONTEND, "src/v1/test/fixtures/schemas.fixture.json");
+
+const read = (rel) => JSON.parse(fs.readFileSync(path.join(REPO, rel), "utf8"));
+
+/** Every file under `dir` (relative to the repo) whose path matches `test`. */
+function find(dir, test) {
+  const found = [];
+  const visit = (rel) => {
+    for (const entry of fs.readdirSync(path.join(REPO, rel), {
+      withFileTypes: true,
+    })) {
+      const child = path.posix.join(rel, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name !== "node_modules" && entry.name !== "__pycache__") {
+          visit(child);
+        }
+      } else if (test.test(child)) {
+        found.push(child);
+      }
+    }
+  };
+  visit(dir);
+  return found.sort();
+}
+
+// What ToolProcessor puts in an `adapterType` property: the org's adapters of that type.
+const SAMPLE_ADAPTERS = {
+  enum: [
+    "5f2b8c8e-0000-4000-8000-000000000001",
+    "5f2b8c8e-0000-4000-8000-000000000002",
+  ],
+  enumNames: ["Team GPT", "Claude for extraction"],
+};
+
+/** The tool-settings endpoint's output for a registry spec (dto.Spec round trip plus adapter enums). */
+function toolSettings(spec) {
+  const properties = Object.fromEntries(
+    Object.entries(spec.properties ?? {}).map(([key, prop]) =>
+      prop.adapterType ? [key, { ...prop, ...SAMPLE_ADAPTERS }] : [key, prop],
+    ),
+  );
+  return {
+    title: spec.title ?? "",
+    description: spec.description ?? "",
+    type: spec.type ?? "",
+    required: spec.required ?? [],
+    properties,
+  };
+}
+
+// backend/prompt_studio/prompt_studio_registry_v2/prompt_studio_registry_helper.py, frame_spec.
+const PROMPT_STUDIO_SPEC = {
+  title: "1b4a3c3e-0000-4000-8000-0000000000aa",
+  description: "Extracts invoice fields",
+  type: "object",
+  required: ["challenge_llm"],
+  properties: {
+    challenge_llm: {
+      type: "string",
+      title: "Challenger LLM",
+      adapterType: "LLM",
+      description: "LLM to use for LLMChallenge",
+      adapterIdKey: "challenge_llm_adapter_id",
+      default: SAMPLE_ADAPTERS.enum[0],
+    },
+    enable_challenge: {
+      type: "boolean",
+      title: "Enable LLMChallenge",
+      default: false,
+      description: "Enables LLMChallenge",
+    },
+    summarize_as_source: {
+      type: "boolean",
+      title: "Enable SummarizedExtraction",
+      default: false,
+      description: "Enables SummarizedExtraction",
+    },
+    single_pass_extraction_mode: {
+      type: "boolean",
+      title: "Enable SinglePass Extraction",
+      default: false,
+      description: "Enables SinglePass Extraction",
+    },
+    enable_highlight: {
+      type: "boolean",
+      title: "Enable highlight",
+      default: false,
+      description: "Enables highlight",
+    },
+    enable_word_confidence: {
+      type: "boolean",
+      title: "Enable word confidence",
+      default: false,
+      description:
+        "Enables word-level confidence (depends on enable_highlight)",
+    },
+  },
+};
+
+function build() {
+  const entries = [];
+  const sdk = "unstract/sdk1/src/unstract/sdk1/adapters";
+  for (const file of find(
+    sdk,
+    /\/(llm1|embedding1)\/static\/[^/]+\.json$|\/src\/static\/json_schema\.json$/,
+  )) {
+    const rel = file.slice(sdk.length + 1);
+    const id = rel.includes("/src/static/")
+      ? rel.replace("/src/static/json_schema.json", "")
+      : rel.replace("/static/", "/").replace(/\.json$/, "");
+    entries.push({ endpoint: "adapter", id, source: file, schema: read(file) });
+  }
+  const connectors = "unstract/connectors/src/unstract/connectors";
+  for (const file of find(connectors, /\/static\/json_schema\.json$/)) {
+    const id = file
+      .slice(connectors.length + 1)
+      .replace("/static/json_schema.json", "");
+    // RedisQueue is not offered (ConnectorProcessor's unsupported list).
+    if (id.startsWith("queues/")) {
+      continue;
+    }
+    entries.push({
+      endpoint: "connector",
+      id,
+      source: file,
+      schema: read(file),
+    });
+  }
+  const registry =
+    "unstract/tool-registry/tool_registry_config/public_tools.json";
+  for (const [id, tool] of Object.entries(read(registry))) {
+    entries.push({
+      endpoint: "tool-settings",
+      id,
+      source: registry,
+      schema: toolSettings(tool.spec),
+    });
+  }
+  entries.push({
+    endpoint: "tool-settings",
+    id: "prompt-studio-export",
+    source:
+      "backend/prompt_studio/prompt_studio_registry_v2/prompt_studio_registry_helper.py",
+    schema: toolSettings(PROMPT_STUDIO_SPEC),
+  });
+  const endpoint = "backend/workflow_manager/endpoint_v2/static";
+  for (const file of find(endpoint, /\.json$/)) {
+    entries.push({
+      endpoint: "workflow-endpoint",
+      id: file.slice(endpoint.length + 1).replace(/\.json$/, ""),
+      source: file,
+      schema: read(file),
+    });
+  }
+  return `${JSON.stringify(entries, null, 2)}\n`;
+}
+
+const text = build();
+if (process.argv.includes("--check")) {
+  // Compared as data: Biome reformats the written file.
+  const current = fs.existsSync(OUT) ? fs.readFileSync(OUT, "utf8") : "null";
+  if (
+    JSON.stringify(JSON.parse(current)) !== JSON.stringify(JSON.parse(text))
+  ) {
+    console.error(
+      "v1-schema-fixtures: stale; run node scripts/v1-schema-fixtures.mjs",
+    );
+    process.exit(1);
+  }
+  console.log("v1-schema-fixtures: ok");
+} else {
+  fs.writeFileSync(OUT, text);
+  console.log(`v1-schema-fixtures: wrote ${path.relative(FRONTEND, OUT)}`);
+}
