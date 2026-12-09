@@ -76,7 +76,7 @@ def _plugin(returns=None):
 
 
 def _without_ttl_seconds():
-    """A review app whose `enqueue_api_record` predates `ttl_seconds` and `extracted_text`.
+    """A review app whose `enqueue_api_record` takes only the original keywords.
 
     A bare `MagicMock` has signature `(*args, **kwargs)`, which `inspect`
     reports as taking no named `ttl_seconds` -- so it already stands in for
@@ -1084,6 +1084,17 @@ class TestRawViewGetsTheOcrText:
 
         assert "extracted_text" not in plugin.enqueue_api_record.call_args.kwargs
 
+    def test_no_text_is_logged_once(self, caplog):
+        plugin = _plugin()
+        with (
+            mock.patch.object(hitl, "_review_plugin", return_value=plugin),
+            caplog.at_level(logging.INFO, logger=hitl.logger.name),
+        ):
+            hitl.push_completed_job(_job(), {})
+            hitl.push_completed_job(_job(), {})
+
+        assert caplog.text.count("without OCR text") == 1
+
     def test_a_review_app_that_cannot_take_it_still_gets_the_push(self):
         older = mock.MagicMock()
         older.enqueue_api_record = _without_ttl_seconds()
@@ -1096,7 +1107,9 @@ class TestRawViewGetsTheOcrText:
         older = mock.MagicMock()
         older.enqueue_api_record = _without_ttl_seconds()
         hitl._MISSING_LOGGED.discard("text")
-        hitl._MISSING_LOGGED.add("file")  # the file_content warning must not silence this one
+        hitl._MISSING_LOGGED.add(
+            "file"
+        )  # the file_content warning must not silence this one
         with (
             mock.patch.object(hitl, "_review_plugin", return_value=older),
             caplog.at_level(logging.WARNING, logger=hitl.logger.name),
