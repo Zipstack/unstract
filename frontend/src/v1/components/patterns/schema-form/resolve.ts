@@ -90,19 +90,22 @@ const UI_WIDGETS: Readonly<Record<string, FieldKind>> = {
   file: "file",
 };
 
+function arrayKind(schema: JsonSchema): FieldKind | null {
+  const items = schema.items ?? {};
+  if (items.enum) {
+    return schema["ui:widget"] === "checkboxes" ? "checkboxes" : "multi-choice";
+  }
+  return typesOf(items).includes("string") || items.type === undefined
+    ? "tags"
+    : null;
+}
+
 /** The widget for a property, or null when the form cannot show it. */
 export function kindOf(schema: JsonSchema): FieldKind | null {
   const types = typesOf(schema);
   const widget = schema["ui:widget"];
   if (types.includes("array")) {
-    const items = schema.items ?? {};
-    if (items.enum) {
-      return widget === "checkboxes" ? "checkboxes" : "multi-choice";
-    }
-    const itemTypes = typesOf(items);
-    return itemTypes.includes("string") || items.type === undefined
-      ? "tags"
-      : null;
+    return arrayKind(schema);
   }
   if (widget && UI_WIDGETS[widget]) {
     return UI_WIDGETS[widget];
@@ -125,14 +128,17 @@ export function kindOf(schema: JsonSchema): FieldKind | null {
   return null;
 }
 
+/** An enum value as text; an object or list one as its JSON. */
+const asOptionText = (raw: JsonValue): string =>
+  typeof raw === "object" && raw !== null ? JSON.stringify(raw) : String(raw);
+
 function optionsOf(schema: JsonSchema): FieldOption[] {
   const source = schema.enum ?? schema.items?.enum ?? [];
   const names = schema.enumNames ?? schema.items?.enumNames;
-  return source.map((raw, index) => ({
-    value: String(raw),
-    label: names?.[index] ?? String(raw),
-    raw,
-  }));
+  return source.map((raw, index) => {
+    const value = asOptionText(raw);
+    return { value, label: names?.[index] ?? value, raw };
+  });
 }
 
 /** v0 drops a required field's blank default (`removeBlankDefault`), and so does the form. */
@@ -158,7 +164,7 @@ function toField(
     return null;
   }
   const example = schema.examples?.[0];
-  const nested = values[name];
+  const nested = isRecord(values[name]) ? values[name] : {};
   return {
     name,
     kind,
@@ -182,10 +188,7 @@ function toField(
     uniqueItems: schema.uniqueItems === true,
     default: usableDefault(schema, required),
     options: optionsOf(schema),
-    form:
-      kind === "object"
-        ? resolveSchema(schema, isRecord(nested) ? nested : {})
-        : undefined,
+    form: kind === "object" ? resolveSchema(schema, nested) : undefined,
   };
 }
 
@@ -244,11 +247,10 @@ function pickVariant(
   return Math.max(0, touched);
 }
 
-function walk(
+function walkProperties(
   schema: JsonSchema,
   values: FormValues,
   acc: Acc,
-  path: string,
 ): void {
   const required = schema.required ?? [];
   for (const [name, prop] of Object.entries(schema.properties ?? {})) {
@@ -267,6 +269,69 @@ function walk(
     }
   }
   markRequired(acc, required);
+}
+
+function walkVariants(
+  choice: readonly JsonSchema[],
+  values: FormValues,
+  acc: Acc,
+  path: string,
+): void {
+  const key = `${VARIANT_PREFIX}${path}`;
+  const selected = pickVariant(key, choice, values);
+  const before = acc.fields.length;
+  walk(choice[selected], values, acc, `${path}.oneOf${selected}`);
+  acc.variants.push({
+    key,
+    options: choice.map(
+      (option, index) => option.title ?? `Option ${index + 1}`,
+    ),
+    selected,
+    fieldNames: acc.fields.slice(before).map((f) => f.name),
+  });
+}
+
+function walkDependency(
+  name: string,
+  dependency: JsonSchema | readonly string[],
+  values: FormValues,
+  acc: Acc,
+  path: string,
+): void {
+  if (Array.isArray(dependency)) {
+    // A property dependency: once `name` is filled, these are required.
+    if (!isBlank(values[name])) {
+      markRequired(acc, dependency as readonly string[]);
+    }
+    return;
+  }
+  const sub = dependency as JsonSchema;
+  if (!sub.oneOf) {
+    if (!isBlank(values[name])) {
+      walk(sub, values, acc, `${path}.dep.${name}`);
+    }
+    return;
+  }
+  const value =
+    values[name] ?? acc.fields.find((f) => f.name === name)?.default;
+  const branch = sub.oneOf.find((b) =>
+    matches(
+      { properties: { [name]: b.properties?.[name] ?? {} } },
+      { [name]: value },
+    ),
+  );
+  if (branch) {
+    walk(branch, values, acc, `${path}.dep.${name}`);
+  }
+}
+
+function walk(
+  schema: JsonSchema,
+  values: FormValues,
+  acc: Acc,
+  path: string,
+): void {
+  walkProperties(schema, values, acc);
 
   (schema.allOf ?? []).forEach((part, index) => {
     walk(part, values, acc, `${path}.allOf${index}`);
@@ -281,46 +346,11 @@ function walk(
 
   const choice = schema.oneOf ?? schema.anyOf;
   if (choice && choice.length > 0) {
-    const key = `${VARIANT_PREFIX}${path}`;
-    const selected = pickVariant(key, choice, values);
-    const before = acc.fields.length;
-    walk(choice[selected], values, acc, `${path}.oneOf${selected}`);
-    acc.variants.push({
-      key,
-      options: choice.map(
-        (option, index) => option.title ?? `Option ${index + 1}`,
-      ),
-      selected,
-      fieldNames: acc.fields.slice(before).map((f) => f.name),
-    });
+    walkVariants(choice, values, acc, path);
   }
 
   for (const [name, dependency] of Object.entries(schema.dependencies ?? {})) {
-    if (Array.isArray(dependency)) {
-      // A property dependency: once `name` is filled, these are required.
-      if (!isBlank(values[name])) {
-        markRequired(acc, dependency as readonly string[]);
-      }
-      continue;
-    }
-    const sub = dependency as JsonSchema;
-    if (!sub.oneOf) {
-      if (!isBlank(values[name])) {
-        walk(sub, values, acc, `${path}.dep.${name}`);
-      }
-      continue;
-    }
-    const value =
-      values[name] ?? acc.fields.find((f) => f.name === name)?.default;
-    const branch = sub.oneOf.find((b) =>
-      matches(
-        { properties: { [name]: b.properties?.[name] ?? {} } },
-        { [name]: value },
-      ),
-    );
-    if (branch) {
-      walk(branch, values, acc, `${path}.dep.${name}`);
-    }
+    walkDependency(name, dependency, values, acc, path);
   }
 }
 
@@ -360,6 +390,14 @@ export function resolveSchema(
   };
 }
 
+/** An object field's own values: what it holds, else its default, else none. */
+function objectValues(field: FieldSpec, value: unknown): FormValues {
+  if (isRecord(value)) {
+    return value as FormValues;
+  }
+  return isRecord(field.default) ? (field.default as FormValues) : {};
+}
+
 /** Fills each shown field that has no value with its default, objects included. */
 function fillDefaults(
   form: ResolvedForm,
@@ -374,12 +412,10 @@ function fillDefaults(
   }
   for (const field of form.fields) {
     if (field.kind === "object" && field.form) {
-      const own = isRecord(next[field.name])
-        ? (next[field.name] as FormValues)
-        : isRecord(field.default)
-          ? (field.default as FormValues)
-          : {};
-      next[field.name] = fillDefaults(field.form, own);
+      next[field.name] = fillDefaults(
+        field.form,
+        objectValues(field, next[field.name]),
+      );
     } else if (next[field.name] === undefined && field.default !== undefined) {
       next[field.name] = field.default;
     }

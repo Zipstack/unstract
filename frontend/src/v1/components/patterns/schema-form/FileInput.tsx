@@ -26,9 +26,10 @@ export function fileNameOf(value: string | undefined): string | undefined {
 export function readAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = () => reject(reader.error);
+    reader.onerror = () =>
+      reject(reader.error ?? new Error(`Could not read ${file.name}`));
     reader.onload = () => {
-      const url = String(reader.result);
+      const url = typeof reader.result === "string" ? reader.result : "";
       const name = `;name=${encodeURIComponent(file.name)}`;
       resolve(url.replace(/;base64,/, `${name};base64,`));
     };

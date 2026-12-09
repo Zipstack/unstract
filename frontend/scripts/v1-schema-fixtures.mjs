@@ -43,7 +43,8 @@ function find(dir, test) {
     }
   };
   visit(dir);
-  return found.sort();
+  // Code-unit order, the same on every machine (localeCompare is not).
+  return found.sort((a, b) => Number(a > b) - Number(a < b));
 }
 
 // What ToolProcessor puts in an `adapterType` property: the org's adapters of that type.

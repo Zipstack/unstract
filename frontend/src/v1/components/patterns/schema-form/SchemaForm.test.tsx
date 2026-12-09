@@ -421,6 +421,7 @@ describe("SchemaForm", () => {
         errors={{ name: "Name is required.", "safety.level": "Pick one." }}
       />,
     );
+    expect(screen.getByText("Name is required.")).toBeInTheDocument();
     await expectNoA11yViolations(document.body);
   });
 });
