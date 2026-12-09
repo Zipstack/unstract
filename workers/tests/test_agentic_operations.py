@@ -11,6 +11,7 @@ from unstract.sdk1.execution.context import ExecutionContext, Operation
 from unstract.sdk1.execution.executor import BaseExecutor
 from unstract.sdk1.execution.registry import ExecutorRegistry
 from unstract.sdk1.execution.result import ExecutionResult
+from unstract.sdk1.constants import LogLevel
 from unstract.workflow_execution.executor_rpc import PgExecutionDispatcher
 
 from .executor_dispatch_fakes import FakeExecutorTransport, queue_for
@@ -411,6 +412,7 @@ class TestAgenticLookups:
         dispatcher = MagicMock()
         dispatcher.dispatch.side_effect = dispatch_results
         fs = MagicMock()
+        self.shim = MagicMock(platform_api_key="key-1")
         with patch("unstract.sdk1.x2txt.X2Text") as x2text_cls:
             x2text_cls.return_value.process.return_value = MagicMock(
                 extracted_text="text"
@@ -421,7 +423,7 @@ class TestAgenticLookups:
                 output_dir_path=str(tmp_path / "output"),
                 tool_instance_metadata={},
                 dispatcher=dispatcher,
-                shim=MagicMock(platform_api_key="key-1"),
+                shim=self.shim,
                 file_execution_id="fe-1",
                 execution_id="ex-1",
                 organization_id="org-1",
@@ -479,7 +481,28 @@ class TestAgenticLookups:
         _, result, written = self._run(tmp_path, [self._extracted(), lookup_outcome])
         assert result["success"] is True
         assert written["output"] == {"vendor": {"name": "Acme"}}
-        assert "lookups" not in written["metadata"]
+        assert written["metadata"]["m"] == 1
+        assert written["metadata"]["lookups"] == [
+            {
+                "field_path": "vendor.name",
+                "status": "failed",
+                "original": None,
+                "enriched": None,
+                "error": str(lookup_outcome.error)
+                if isinstance(lookup_outcome, ExecutionResult)
+                else "queue timeout",
+            }
+        ]
+        assert self.shim.stream_log.call_args.kwargs["level"] == LogLevel.WARN
+        assert "Look-ups failed" in self.shim.stream_log.call_args.args[0]
+
+    def test_a_reply_without_enriched_output_is_a_failure(self, tmp_path):
+        empty = ExecutionResult(success=True, data={"results": []})
+        _, result, written = self._run(tmp_path, [self._extracted(), empty])
+        assert result["success"] is True
+        assert written["output"] == {"vendor": {"name": "Acme"}}
+        assert written["metadata"]["lookups"][0]["status"] == "failed"
+        assert written["metadata"]["lookups"][0]["field_path"] == "vendor.name"
 
     def test_no_links_dispatches_no_lookup(self, tmp_path):
         dispatcher, _, written = self._run(
@@ -489,15 +512,54 @@ class TestAgenticLookups:
         assert written["output"] == {"vendor": {"name": "Acme"}}
 
 
+def _row_result(original, enriched, error=None, no_match=0):
+    """A per-row result as the look-up executor returns it."""
+    return {
+        "field_path": "items[].sku",
+        "per_row": True,
+        "original": original,
+        "enriched": enriched,
+        "error": error,
+        "meta": {"no_match": no_match, "rows": len(original)},
+    }
+
+
+def _scalar_result(original, enriched, error=None, no_match=0):
+    return {
+        "field_path": "vendor.name",
+        "per_row": False,
+        "original": original,
+        "enriched": enriched,
+        "error": error,
+        "meta": {"no_match": no_match},
+    }
+
+
 @pytest.mark.parametrize(
     ("result", "status"),
     [
-        ({"enriched": "X"}, "enriched"),
-        ({"enriched": None, "meta": {"no_match": 1}}, "no_match"),
-        ({"enriched": None, "error": "boom"}, "failed"),
-        ({"enriched": None}, "skipped"),
-        ({"enriched": ["a", None]}, "partial"),
-        ({"enriched": [None], "error": "1 of 1 rows failed"}, "failed"),
+        # Scalar links.
+        (_scalar_result("Acme", "ACME Corp"), "enriched"),
+        (_scalar_result("Acme", None, no_match=1), "no_match"),
+        (_scalar_result("Acme", None, error="boom"), "failed"),
+        (_scalar_result(None, None), "skipped"),
+        (_scalar_result("", None), "skipped"),
+        # A scalar field whose value is a list is still one look-up.
+        (_scalar_result(["a", "b"], ["A", "B"]), "enriched"),
+        # Per-row links.
+        (_row_result(["a", "b"], ["A", "B"]), "enriched"),
+        (_row_result(["a", "b"], ["A", None], no_match=1), "partial"),
+        (_row_result(["a", None], ["A", None]), "enriched"),
+        (_row_result(["a", ""], ["A", None]), "enriched"),
+        (_row_result([None, ""], [None, None]), "skipped"),
+        (_row_result([], []), "skipped"),
+        (_row_result(["a"], [None], error="1 of 1 rows failed: x"), "failed"),
+        (_row_result(["a", "b"], [None, None], no_match=2), "no_match"),
+        (_row_result([0, False], ["zero", "no"]), "enriched"),
+        (
+            _row_result(["a", "b"], ["A", None], error="1 of 2 rows failed: x"),
+            "partial",
+        ),
     ],
 )
 def test_lookup_status(result, status):

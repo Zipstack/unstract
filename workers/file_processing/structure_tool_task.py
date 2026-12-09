@@ -934,6 +934,7 @@ def _run_agentic_extraction(
             file_execution_id=file_execution_id,
             execution_id=execution_id,
             organization_id=organization_id,
+            shim=shim,
         )
     elapsed = time.monotonic() - start_time
 
@@ -966,6 +967,7 @@ def _apply_agentic_lookups(
     file_execution_id: str,
     execution_id: str,
     organization_id: str,
+    shim: Any = None,
 ) -> dict:
     """Run the project's exported look-ups on the agentic output.
 
@@ -973,11 +975,26 @@ def _apply_agentic_lookups(
     field). Each look-up rewrites its field's value; fields it could not
     resolve keep what was extracted. A failed run keeps the whole extracted
     output, since a look-up is an enrichment and never the reason a file
-    fails. What ran is recorded under ``metadata.lookups``.
+    fails, and records a ``failed`` entry per link so the caller can tell.
+
+    What ran is recorded under ``metadata.lookups``. That list reaches the
+    caller only where metadata is delivered: an API deployment called with
+    ``include_metadata=true``, or a file system destination. Database
+    destinations keep the output and drop the metadata.
+
+    The look-up dispatch waits up to ``EXECUTOR_TIMEOUT`` on its own, but it
+    runs inside the file-processing task, so its time counts against that
+    task's limit too.
     """
     output = structured_output.get("output")
     if not isinstance(output, (dict, list)):
-        return structured_output
+        return _lookups_failed(
+            structured_output,
+            lookup_links,
+            "The extracted output is not a JSON object or list.",
+            shim=shim,
+            file_execution_id=file_execution_id,
+        )
     lookup_ctx = ExecutionContext(
         executor_name=AGENTIC_LOOKUP_EXECUTOR,
         operation=AGENTIC_LOOKUP_OPERATION,
@@ -997,16 +1014,35 @@ def _apply_agentic_lookups(
     try:
         lookup_result = dispatcher.dispatch(lookup_ctx, timeout=EXECUTOR_TIMEOUT)
     except Exception as e:
-        logger.warning("Look-ups failed, keeping extracted output: %s", e)
-        return structured_output
-    if not lookup_result.success:
-        logger.warning(
-            "Look-ups failed, keeping extracted output: %s", lookup_result.error
+        logger.exception(
+            "Look-ups failed for file execution %s (execution %s)",
+            file_execution_id,
+            execution_id,
         )
-        return structured_output
+        return _lookups_failed(
+            structured_output,
+            lookup_links,
+            str(e) or type(e).__name__,
+            shim=shim,
+            file_execution_id=file_execution_id,
+        )
+    if not lookup_result.success:
+        return _lookups_failed(
+            structured_output,
+            lookup_links,
+            lookup_result.error or "The look-up run failed.",
+            shim=shim,
+            file_execution_id=file_execution_id,
+        )
     data = lookup_result.data or {}
     if "enriched" not in data:
-        return structured_output
+        return _lookups_failed(
+            structured_output,
+            lookup_links,
+            "The look-up run returned no enriched output.",
+            shim=shim,
+            file_execution_id=file_execution_id,
+        )
     metadata = dict(structured_output.get("metadata") or {})
     metadata["lookups"] = [
         {
@@ -1021,23 +1057,81 @@ def _apply_agentic_lookups(
     return {**structured_output, "output": data["enriched"], "metadata": metadata}
 
 
+def _lookups_failed(
+    structured_output: dict,
+    lookup_links: list[dict],
+    reason: str,
+    *,
+    shim: Any,
+    file_execution_id: str,
+) -> dict:
+    """Keep the extracted output and say, per link, that its look-up failed.
+
+    Every early exit of ``_apply_agentic_lookups`` goes through here, so a run
+    that never happened is not mistaken for one with nothing to enrich.
+    """
+    logger.warning(
+        "Look-ups failed for file execution %s, keeping extracted output: %s",
+        file_execution_id,
+        reason,
+    )
+    if shim is not None:
+        shim.stream_log(
+            f"Look-ups failed, keeping the extracted values: {reason}",
+            level=LogLevel.WARN,
+        )
+    metadata = dict(structured_output.get("metadata") or {})
+    metadata["lookups"] = [
+        {
+            "field_path": link.get("field_path"),
+            "status": "failed",
+            "original": None,
+            "enriched": None,
+            "error": reason,
+        }
+        for link in lookup_links
+    ]
+    return {**structured_output, "metadata": metadata}
+
+
+def _is_blank(value: Any) -> bool:
+    """Nothing to look up: None, a blank string or an empty list or dict.
+
+    Matches the look-up executor's rule, so False and 0 are values.
+    """
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return not value.strip()
+    if isinstance(value, (list, dict)):
+        return not value
+    return False
+
+
 def _lookup_status(result: dict) -> str:
     """One word per look-up for API consumers: what happened to the field.
 
     ``enriched`` (value replaced), ``no_match`` (nothing matched; extracted
     value kept), ``failed`` (look-up errored; extracted value kept) or
     ``skipped`` (no value to look up). A per-row field with some rows enriched
-    and some not is ``partial``.
+    and some not is ``partial``. Blank rows have nothing to look up, so they
+    count toward neither.
     """
-    enriched = result.get("enriched")
     meta = result.get("meta") or {}
-    if isinstance(enriched, list):
-        done = sum(1 for value in enriched if value is not None)
-        if done and done == len(enriched):
+    if result.get("per_row"):
+        originals = result.get("original") or []
+        enriched = result.get("enriched") or []
+        rows = [
+            value
+            for original, value in zip(originals, enriched, strict=False)
+            if not _is_blank(original)
+        ]
+        done = sum(1 for value in rows if value is not None)
+        if rows and done == len(rows):
             return "enriched"
         if done:
             return "partial"
-    elif enriched is not None:
+    elif result.get("enriched") is not None:
         return "enriched"
     if result.get("error"):
         return "failed"
