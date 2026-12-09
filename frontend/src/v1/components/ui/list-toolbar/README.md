@@ -40,7 +40,13 @@ function DeploymentList() {
   const list = useListState(DEPLOYMENTS);
   const { search, filters, sort, page, pageSize } = list.state; // typed from the config
   const query = useQuery(
-    deploymentQueries.list({ search, status: filters.status, ordering: toOrdering(sort), page, pageSize }),
+    deploymentQueries.list({
+      search,
+      status: filters.status.length > 0 ? filters.status : undefined, // [] is "All": leave it out
+      ordering: toOrdering(sort, { lastRun: "last_run_at" }), // column id → API field
+      page,
+      pageSize,
+    }),
   );
   return (
     <DataTable
@@ -86,8 +92,14 @@ The toolbar and the table both work from it:
   config's `pageSizes`: a list that sets `pageSizes` passes
   `pageSizeOptions: list.config.pageSizes` (the defaults already match).
   `setPageSize` ignores any other size and logs a warning, since the URL
-  would drop it. Client mode passes `resetKey: list.key`, which
-  changes with search and filters, so the table goes back to page 1.
+  would drop it. Pagination brings a page past the end into range, so the
+  `total` must be the count of the list on screen. Keep placeholder data to
+  the same list with `previousPageOfList` (`@v1/services/page`), which keeps
+  the previous page only across page and page size; placeholder data kept
+  across a filter pairs an old total with a page Back just restored, and that
+  page gets corrected away. A total of 0 is "no count yet": it is left
+  alone. Client mode passes `resetKey: list.key`, which changes with search
+  and filters, so the table goes back to page 1.
 - **Filtered**: pass `list.isFiltered` as the table's `filtered`, so no rows
   shows `noResults`, not `empty`.
 - **Server params**: `list.state` is typed from the config (`filters.status`
@@ -126,7 +138,7 @@ re-parses when the config object changes.
 | --- | --- |
 | `state` | `{ search, filters, sort, page, pageSize }` as the URL holds it |
 | `searchInput` | the search box's text, ahead of `state.search` while typing |
-| `key` | a stable string of search and filters (table `resetKey`, query key) |
+| `key` | a stable string of search and filters, for the table's `resetKey` in client mode. Not a query key: it leaves out sort, page and page size, so key a query on the whole `state` |
 | `isFiltered` | search or a filter differs from the defaults |
 | `activeQuickFilters` | quick filters whose values are all set |
 | `setSearch`, `commitSearch` | typing reaches the URL 300 ms after the last key (`SEARCH_DEBOUNCE_MS`), at once on Enter or when emptied |

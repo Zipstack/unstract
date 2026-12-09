@@ -384,8 +384,8 @@ function byText(a: string, b: string): number {
 
 /**
  * A stable string of what narrows the rows (search and filters), for the
- * DataTable's `pagination.resetKey` and a query key. Sort and page are left
- * out: the table handles those itself.
+ * DataTable's `pagination.resetKey`. Sort and pages are left out: the table
+ * handles those itself. Not a query key, since a server query depends on them.
  */
 export function listStateKey<F extends FacetConfigs>(
   state: ListState<F>,
