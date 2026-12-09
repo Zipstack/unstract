@@ -143,8 +143,8 @@ HITL_QUEUE_NAME_RE = r"^[A-Za-z0-9_-]{1,50}$"
 #: it -- the review app resolves the queue identity itself.
 HITL_QUEUE_TYPE_API = "api"
 
-#: Executor param asking for the OCR text on the result, sent for a job with a
-#: review queue. The executor puts the text under `REVIEW_TEXT_KEY`, and
+#: Executor param asking for the OCR text on the result; true when the job has
+#: a review queue. The executor puts the text under `REVIEW_TEXT_KEY`, and
 #: finalize takes it off before storing the result, so it reaches the review
 #: record's Raw View and never the API caller.
 INCLUDE_REVIEW_TEXT_PARAM = "include_review_text"

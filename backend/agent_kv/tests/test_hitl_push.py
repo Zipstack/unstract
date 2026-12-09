@@ -76,7 +76,7 @@ def _plugin(returns=None):
 
 
 def _without_ttl_seconds():
-    """A review app whose `enqueue_api_record` predates `ttl_seconds`.
+    """A review app whose `enqueue_api_record` predates `ttl_seconds` and `extracted_text`.
 
     A bare `MagicMock` has signature `(*args, **kwargs)`, which `inspect`
     reports as taking no named `ttl_seconds` -- so it already stands in for
@@ -1065,7 +1065,7 @@ class TestTheResolvedTtlReachesThePush:
 
 @pytest.mark.usefixtures("hitl_on")
 class TestRawViewGetsTheOcrText:
-    """QA's empty Raw View: the push never sent the OCR text."""
+    """The OCR text reaches the push as `extracted_text`, for Raw View."""
 
     def test_the_text_goes_as_extracted_text(self):
         plugin = _plugin()
@@ -1073,7 +1073,8 @@ class TestRawViewGetsTheOcrText:
             hitl.push_completed_job(_job(), {}, review_text="L1:    Pasta COA")
 
         assert (
-            plugin.enqueue_api_record.call_args.kwargs["extracted_text"] == "L1:    Pasta COA"
+            plugin.enqueue_api_record.call_args.kwargs["extracted_text"]
+            == "L1:    Pasta COA"
         )
 
     def test_no_text_means_no_keyword(self):
@@ -1090,6 +1091,18 @@ class TestRawViewGetsTheOcrText:
             assert hitl.push_completed_job(_job(), {}, review_text="L1:    a") is True
 
         assert "extracted_text" not in older.enqueue_api_record.call_args.kwargs
+
+    def test_a_review_app_that_cannot_take_it_is_logged(self, caplog):
+        older = mock.MagicMock()
+        older.enqueue_api_record = _without_ttl_seconds()
+        hitl._MISSING_LOGGED.discard("text")
+        with (
+            mock.patch.object(hitl, "_review_plugin", return_value=older),
+            caplog.at_level(logging.WARNING, logger=hitl.logger.name),
+        ):
+            hitl.push_completed_job(_job(), {}, review_text="L1:    a")
+
+        assert "opens without Raw View" in caplog.text
 
 
 class TestPopReviewText:

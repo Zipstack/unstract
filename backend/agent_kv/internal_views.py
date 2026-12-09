@@ -410,6 +410,7 @@ class FinalizeView(APIView):
         # it ("an untested branch that cannot change the outcome is worse than
         # no branch") -- so the same standard is applied here.
         salvaged = body.get("result") or {}
+        pop_review_text(salvaged)  # a failed job is never reviewed
         result_ref = write_result(org_id, str(job_id), salvaged) if salvaged else ""
         finalized = AgentKVJob.mark_terminal(
             job_id,

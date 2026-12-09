@@ -205,7 +205,16 @@ def pop_review_text(result: dict | None) -> str | None:
 
 def _extracted_text_kwarg(review_text: str | None) -> dict:
     """`{"extracted_text": ...}` for the review screen's Raw View, when the app takes it."""
-    if not review_text or not _push_accepts("extracted_text"):
+    if not review_text:
+        return {}
+    if not _push_accepts("extracted_text"):
+        if "text" not in _MISSING_LOGGED:
+            _MISSING_LOGGED.add("text")
+            logger.warning(
+                "agentic-extract: this deployment's review app does not accept "
+                "the OCR text; the review record opens without Raw View. "
+                "Logged once per process."
+            )
         return {}
     return {"extracted_text": review_text}
 

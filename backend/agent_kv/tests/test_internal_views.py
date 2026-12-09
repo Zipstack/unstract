@@ -1241,7 +1241,9 @@ def test_finalize_success_sends_the_review_text_to_review_and_not_to_storage(
 
     assert resp.status_code == 200
     m_write.assert_called_once_with("org1", str(job_id), {"record": {"a": 1}})
-    m_push.assert_called_once_with(job, {"record": {"a": 1}}, review_text="L1:    Pasta COA")
+    m_push.assert_called_once_with(
+        job, {"record": {"a": 1}}, review_text="L1:    Pasta COA"
+    )
 
 
 @mock.patch.object(iv.AgentKVConcurrencyLimiter, "release")
@@ -1262,6 +1264,33 @@ def test_finalize_for_a_cancelled_job_stores_no_review_text(
             {
                 "org_id": "org1",
                 "success": True,
+                "result": {"record": {"a": 1}, "_review_text": "L1:    Pasta COA"},
+            },
+        ),
+        job_id=job_id,
+    )
+
+    m_write.assert_called_once_with("org1", str(job_id), {"record": {"a": 1}})
+
+
+@mock.patch.object(iv.AgentKVConcurrencyLimiter, "release")
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(iv, "write_result", return_value="org/o/agent_kv/j/result.json")
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_failure_finalize_stores_no_review_text(
+    m_jobs, m_write, m_mark_terminal, m_release
+):
+    job = AgentKVJob(status=JobStatus.RUNNING, webhook_url="", hitl_queue_name="coa")
+    m_jobs.filter.return_value.first.return_value = job
+
+    job_id = uuid.uuid4()
+    iv.FinalizeView.as_view()(
+        _post(
+            "/x",
+            {
+                "org_id": "org1",
+                "success": False,
+                "error": "boom",
                 "result": {"record": {"a": 1}, "_review_text": "L1:    Pasta COA"},
             },
         ),
