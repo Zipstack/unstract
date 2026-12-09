@@ -1101,8 +1101,9 @@ class TestRawViewGetsTheOcrText:
             caplog.at_level(logging.WARNING, logger=hitl.logger.name),
         ):
             hitl.push_completed_job(_job(), {}, review_text="L1:    a")
+            hitl.push_completed_job(_job(), {}, review_text="L1:    a")
 
-        assert "opens without Raw View" in caplog.text
+        assert caplog.text.count("opens without Raw View") == 1
 
 
 class TestPopReviewText:
