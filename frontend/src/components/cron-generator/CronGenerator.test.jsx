@@ -94,7 +94,7 @@ describe("CronGenerator", () => {
   });
 
   // A schedule the backend would reject must not escape the dialog.
-   it.each([
+  it.each([
     ["0 0 9 * * *", /enter five fields/i],
     ["not a cron", /enter five fields/i],
     ["abc 9 * * *", /not a valid cron/i],
