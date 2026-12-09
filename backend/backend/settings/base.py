@@ -1279,6 +1279,15 @@ SPECTACULAR_SETTINGS = {
                     "cannot execute an API deployment."
                 ),
             },
+            "agentKvKey": {
+                "type": "http",
+                "scheme": "bearer",
+                "description": (
+                    "An Agent-KV API key, minted under Settings. It carries "
+                    "the organisation an extraction is billed to, and is the "
+                    "only credential the Agentic Extraction endpoints take."
+                ),
+            },
         }
     },
     # Without this the enum component is named after the field that holds it,
@@ -1304,6 +1313,14 @@ SPECTACULAR_SETTINGS = {
             "description": (
                 "Resolve what a platform API key is scoped to, so a client can "
                 "discover its organisation rather than being told it."
+            ),
+        },
+        {
+            "name": "agentic-extract",
+            "description": (
+                "Run agentic extraction over documents: submit one or a batch, "
+                "poll status, read the result and the execution log, and cancel "
+                "or delete a job."
             ),
         },
     ],

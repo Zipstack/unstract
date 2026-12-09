@@ -38,6 +38,15 @@ from agent_kv.execution_views_result import result_payload
 from agent_kv.hitl_config import resolve as resolve_hitl
 from agent_kv.key_validator import AgentKVKeyValidator
 from agent_kv.models import AgentKVJob, AgentKVJobLog, JobStatus
+from agent_kv.openapi_schema import (
+    BATCH_STATUS_SCHEMA,
+    CANCEL_SCHEMA,
+    LOGS_SCHEMA,
+    RESULT_SCHEMA,
+    STATUS_SCHEMA,
+    SUBMIT_SCHEMA,
+    AgentKVAutoSchema,
+)
 from agent_kv.rate_limiter import (
     AgentKVConcurrencyLimiter,
     check_key_rate,
@@ -852,9 +861,13 @@ def _batch_response(outcomes: list, batch_id) -> Response:
     )
 
 
+@SUBMIT_SCHEMA
 class SubmitView(APIView):
     authentication_classes: list = []
     permission_classes: list = []
+    # Drops the handler-shaped examples `drf_standardized_errors` injects
+    # into the statuses this endpoint answers with a body of its own.
+    schema = AgentKVAutoSchema()
 
     @AgentKVKeyValidator.validate_api_key
     def post(self, request, *args, agent_kv_key=None, **kwargs):
@@ -1070,6 +1083,7 @@ class ValidateView(APIView):
         )
 
 
+@BATCH_STATUS_SCHEMA
 class BatchStatusView(APIView):
     """GET the status of every job one multi-file submit created.
 
@@ -1086,6 +1100,9 @@ class BatchStatusView(APIView):
 
     authentication_classes: list = []
     permission_classes: list = []
+    # Drops the handler-shaped examples `drf_standardized_errors` injects
+    # into the statuses this endpoint answers with a body of its own.
+    schema = AgentKVAutoSchema()
 
     @AgentKVKeyValidator.validate_api_key
     def get(self, request, *args, batch_id=None, agent_kv_key=None, **kwargs):
@@ -1113,6 +1130,7 @@ class BatchStatusView(APIView):
         )
 
 
+@STATUS_SCHEMA
 class JobStatusView(APIView):
     """GET status document; DELETE purges the job's staged/result files.
 
@@ -1125,6 +1143,9 @@ class JobStatusView(APIView):
 
     authentication_classes: list = []
     permission_classes: list = []
+    # Drops the handler-shaped examples `drf_standardized_errors` injects
+    # into the statuses this endpoint answers with a body of its own.
+    schema = AgentKVAutoSchema()
 
     @AgentKVKeyValidator.validate_api_key
     def get(self, request, *args, job_id=None, agent_kv_key=None, **kwargs):
@@ -1261,9 +1282,13 @@ class JobStatusView(APIView):
 JobDeleteView = JobStatusView
 
 
+@RESULT_SCHEMA
 class JobResultView(APIView):
     authentication_classes: list = []
     permission_classes: list = []
+    # Drops the handler-shaped examples `drf_standardized_errors` injects
+    # into the statuses this endpoint answers with a body of its own.
+    schema = AgentKVAutoSchema()
 
     @AgentKVKeyValidator.validate_api_key
     def get(self, request, *args, job_id=None, agent_kv_key=None, **kwargs):
@@ -1306,6 +1331,7 @@ def _int_param(request, name: str, default: int, lo: int, hi: int) -> int:
     return value
 
 
+@LOGS_SCHEMA
 class JobLogsView(APIView):
     """GET a job's execution log, oldest first.
 
@@ -1316,6 +1342,9 @@ class JobLogsView(APIView):
 
     authentication_classes: list = []
     permission_classes: list = []
+    # Drops the handler-shaped examples `drf_standardized_errors` injects
+    # into the statuses this endpoint answers with a body of its own.
+    schema = AgentKVAutoSchema()
 
     @AgentKVKeyValidator.validate_api_key
     def get(self, request, *args, job_id=None, agent_kv_key=None, **kwargs):
@@ -1343,9 +1372,13 @@ class JobLogsView(APIView):
         )
 
 
+@CANCEL_SCHEMA
 class JobCancelView(APIView):
     authentication_classes: list = []
     permission_classes: list = []
+    # Drops the handler-shaped examples `drf_standardized_errors` injects
+    # into the statuses this endpoint answers with a body of its own.
+    schema = AgentKVAutoSchema()
 
     @AgentKVKeyValidator.validate_api_key
     def post(self, request, *args, job_id=None, agent_kv_key=None, **kwargs):

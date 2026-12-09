@@ -8,6 +8,8 @@ import tempfile
 import magic
 import pdfplumber
 from django.conf import settings
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from agent_kv import custom_data, presigned
@@ -347,6 +349,15 @@ def page_counts(f, start: int, end: int | None) -> tuple[int | None, int | None]
     return pages_total, last_page - start + 1
 
 
+# Without this the field renders as `format: uri` -- right for a response,
+# wrong for a multipart request body, and the generated clients then emit
+# `str` for it. The direction-aware rule in drf-spectacular only emits
+# `binary` under `COMPONENT_SPLIT_REQUEST`, which this project does not set,
+# so the annotation is the only thing that produces it. `api_v2.serializers`
+# carries the same decorator on its own `UploadField`, for the same reason;
+# this class's docstring claimed the fix for years while the decorator was
+# missing, which nothing caught until these views reached the published spec.
+@extend_schema_field(OpenApiTypes.BINARY)
 class UploadField(serializers.FileField):
     """A multipart upload, gated by ``validated_upload`` as it is read in.
 
