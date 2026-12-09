@@ -186,6 +186,21 @@ describe("useListState", () => {
     expect(result.current.location.search).toBe("?page=2&pageSize=50");
   });
 
+  it("keeps the first row in view on a page size change Pagination sends no page for", () => {
+    const SIZED = defineListState({ pageSizes: [20, 25] });
+    const { result } = renderHookV1(
+      () => ({ list: useListState(SIZED), location: useLocation() }),
+      { route: "/list?page=2", path: "/list" },
+    );
+    // Row 26 at 20 a page is still on page 2, so Pagination calls only
+    // onPageSizeChange.
+    act(() => result.current.list.setPageSize(20));
+    expect(result.current.location.search).toBe("?page=2&pageSize=20");
+    // Row 21 at 25 a page is on page 1.
+    act(() => result.current.list.setPageSize(25));
+    expect(result.current.location.search).toBe("");
+  });
+
   it("still adds a history entry for a page change after a page size change", () => {
     const { result } = setup("/list");
     act(() => result.current.list.setPageSize(50));
@@ -231,8 +246,9 @@ describe("useListState", () => {
     expect(result.current.location.search).toBe("?page=3");
     expect(result.current.list.state.pageSize).toBe(25);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("page size 20"));
+    // Row 51 at 50 a page is on page 2.
     act(() => result.current.list.setPageSize(50));
-    expect(result.current.location.search).toBe("?pageSize=50");
+    expect(result.current.location.search).toBe("?page=2&pageSize=50");
     expect(warn).toHaveBeenCalledTimes(1);
   });
 
@@ -366,7 +382,7 @@ describe("useListState", () => {
     expect(result.current.list.isFiltered).toBe(true);
   });
 
-  it("goes back to page 1 on a new sort or page size, and keeps the page otherwise", () => {
+  it("goes back to page 1 on a new sort, and keeps the first row in view on a new page size", () => {
     const { result } = setup("/list?page=3");
     act(() => result.current.list.setPage(5));
     expect(result.current.list.state.page).toBe(5);

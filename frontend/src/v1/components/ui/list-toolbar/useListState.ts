@@ -86,7 +86,8 @@ function quickFilterActive(
  *
  * Search replaces the history entry (typing is not a step back); filters,
  * sort, page and page size add one, so Back undoes them. Any change to
- * search, filters or sort goes back to page 1.
+ * search, filters or sort goes back to page 1; a page size change keeps the
+ * first row on screen in view.
  */
 export function useListState<
   F extends FacetConfigs,
@@ -287,7 +288,15 @@ export function useListState<
         );
         return;
       }
-      if (write((s) => ({ ...s, pageSize, page: 1 }))) {
+      // Keep the first row on screen in view, as Pagination does. Pagination
+      // sends that page only when it differs from the current one, so the
+      // size must not reset the page on its own.
+      const update = (s: ListState<F>): ListState<F> => ({
+        ...s,
+        pageSize,
+        page: Math.floor(((s.page - 1) * s.pageSize) / pageSize) + 1,
+      });
+      if (write(update)) {
         sizeWritten.current = true;
       }
     },
