@@ -48,8 +48,8 @@ services:
       - ${TOOL_REGISTRY_CONFIG_SRC_PATH}:/data/tool_registry_config
     environment:
       - APPLICATION_NAME=unstract-backend
-      # Redis log transport — set on EVERY publisher: backend, runner and the
-      # workers. Redis is also the code default; stating it here keeps an older
+      # Redis log transport — set on EVERY publisher: backend, runner and each
+      # worker that publishes execution logs. Redis is also the code default; stating it here keeps an older
       # image, whose default was "celery", from publishing execution logs to a
       # broker this stack no longer runs (LogPublisher swallows those errors, so
       # the only symptom is execution logs that stay empty).

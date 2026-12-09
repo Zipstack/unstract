@@ -429,7 +429,8 @@ class WorkerConfig:
             logging.warning("Using Docker default for INTERNAL_API_BASE_URL")
 
         # No broker check: tasks travel over PostgreSQL queues, so CELERY_BROKER_*
-        # is optional (needed only with LOG_TRANSPORT=celery).
+        # is optional (needed only with LOG_TRANSPORT=celery or a hand-started
+        # Celery worker type).
         if not self.celery_result_backend:
             errors.append(
                 "CELERY_RESULT_BACKEND could not be built. Please set the following environment variables: "

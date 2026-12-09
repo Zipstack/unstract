@@ -236,10 +236,10 @@ for _p in "${WORKER_HEALTH_PORTS[@]}"; do
 done
 unset _p
 
-# Opt-in workers: experimental and NOT part of the 'pg' set, so
-# they're started only on explicit request. Status shows them only when they
-# are actually running, so a deliberate non-start isn't reported as a STOPPED
-# failure.
+# Workers that status shows only while they run, so a deliberate non-start isn't
+# reported as a STOPPED failure: the generic consumer and the Celery sandbox
+# start only on explicit request, and the reaper starts with the 'pg' set or on
+# its own.
 declare -A OPTIN_WORKERS=(
     ["$PG_QUEUE_CONSUMER_TYPE"]=1
     ["$PG_QUEUE_REAPER_TYPE"]=1
@@ -305,7 +305,8 @@ OPTIONS:
     -s, --status          Show status of running workers
     -L, --logs [WORKER]   Live-tail worker log files (all if WORKER omitted).
                           WORKER may also be the set 'pg' (every PG-queue
-                          role + the reaper).
+                          role + the reaper), or 'celery' (every worker except
+                          the PG-queue members, for hand-started Celery workers).
     -C, --clear-logs      Delete worker .log files created by -d / 'pg' runs
     -h, --help            Show this help message
 
@@ -365,8 +366,8 @@ ENVIRONMENT:
     Required variables:
     - INTERNAL_SERVICE_API_KEY
     - INTERNAL_API_BASE_URL
-    - CELERY_BROKER_BASE_URL, only when LOG_TRANSPORT=celery (the default is redis)
-      or a Celery worker type is started
+    - CELERY_BROKER_BASE_URL, unless LOG_TRANSPORT=redis (the default) and only
+      PG-queue workers are started
     - DB_HOST, DB_USER, DB_PASSWORD, DB_NAME (for PostgreSQL result backend)
 
     Plugin availability is detected dynamically via plugin registry.
@@ -686,7 +687,12 @@ tail_logs() {
 # Function to delete worker log files (-C|--clear-logs)
 clear_logs() {
     local count=0
-    for d in $(list_core_worker_dirs) $(list_pluggable_worker_dirs); do
+    # The PG roles too: 'pg' starts some (pg-ide-callback, pg-notification) that
+    # the WORKERS map behind list_core_worker_dirs does not list.
+    local seen=" "
+    for d in $(list_core_worker_dirs) $(list_pluggable_worker_dirs) "${!PG_CONSUMER_ROLES[@]}" "$PG_QUEUE_REAPER_TYPE"; do
+        [[ "$seen" == *" $d "* ]] && continue
+        seen="$seen$d "
         local f
         f=$(resolve_log_file "$d")
         if [[ -n "$f" ]]; then
@@ -766,8 +772,8 @@ show_status() {
         local pids
         pids=$(get_worker_pids_oneline "$worker")
 
-        # Opt-in workers aren't part of `all`; only surface them when running
-        # so an intentional non-start doesn't read as a STOPPED failure.
+        # OPTIN_WORKERS only surface when running, so an intentional
+        # non-start doesn't read as a STOPPED failure.
         if [[ -z "$pids" && -n "${OPTIN_WORKERS[$worker]:-}" ]]; then
             continue
         fi
@@ -1027,9 +1033,7 @@ run_worker() {
         # / bad-config faults (sub-second), NOT a connectivity check: a worker
         # that dies slowly (e.g. a broker connect timing out after >1s) still
         # passes here and surfaces later via its health port / --status. Run all
-        # detached workers share it — an immediate crash can hit any worker type;
-        # in `all` the subshells are backgrounded, so this 1s overlaps the
-        # inter-launch sleep rather than serializing.
+        # detached workers share it — an immediate crash can hit any worker type.
         sleep 1
         if ! kill -0 "$pid" 2>/dev/null; then
             print_status $RED "$worker_type worker failed to start (PID $pid exited) — last log lines:"
@@ -1107,9 +1111,9 @@ SHOW_STATUS=false
 LOGS_MODE=false
 CLEAR_LOGS_MODE=false
 RESTART_MODE=false
-# Multiple positional worker types may be given (e.g. `all pg` to start both the
-# Celery and PG sets in one shot). WORKER_TYPE stays the first for the
-# single-target paths (-r/validation); the launch path loops WORKER_TYPES.
+# Multiple positional worker types may be given (e.g. `-d pg-fileproc
+# pg-callback`). WORKER_TYPE stays the first for the single-target paths
+# (-r/validation); the launch path loops WORKER_TYPES.
 WORKER_TYPES=()
 
 while [[ $# -gt 0 ]]; do
@@ -1210,6 +1214,15 @@ if [[ "$CLEAR_LOGS_MODE" == "true" ]]; then
     exit 0
 fi
 
+# The Celery worker set is gone; say so for both launch and restart (-r all)
+# before either path reads WORKER_TYPE. (-L all / -L celery stay log aliases.)
+for wt in "${WORKER_TYPES[@]}"; do
+    if [[ "$wt" == "all" || "$wt" == "$CELERY_SET" ]]; then
+        print_status $RED "Error: the '$wt' Celery worker set was removed with the RabbitMQ broker; use 'pg' to start every PG-queue role + the reaper"
+        exit 1
+    fi
+done
+
 # Restart = kill matching + fall through to the normal launch path.
 # - If WORKER_TYPE is set, kill only that worker.
 # - Otherwise kill everything and relaunch the PG-queue set.
@@ -1278,10 +1291,6 @@ discover_pluggable_workers
 
 # Validate every requested worker type (core or pluggable) up front.
 for wt in "${WORKER_TYPES[@]}"; do
-    if [[ "$wt" == "all" || "$wt" == "$CELERY_SET" ]]; then
-        print_status $RED "Error: the '$wt' Celery worker set was removed with the RabbitMQ broker; use 'pg' to start every PG-queue role + the reaper"
-        exit 1
-    fi
     if [[ -z "${WORKERS[$wt]:-}" && -z "${PLUGGABLE_WORKERS[$wt]:-}" ]]; then
         print_status $RED "Error: Unknown worker type: $wt"
         print_status $BLUE "Available core workers: ${!WORKERS[*]}"

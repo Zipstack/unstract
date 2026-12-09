@@ -132,14 +132,14 @@ That's it!
 ```
 
 > [!NOTE]
-> Earlier releases also ran a RabbitMQ container (and an optional Celery Flower), which the platform no longer uses. After upgrading an existing setup, remove those containers and the broker's data volume:
+> Earlier releases also ran a RabbitMQ container (and an optional Celery Flower), which the platform no longer uses. After upgrading an existing setup, remove those containers and their volumes:
 >
 > ```bash
-> docker compose -f docker/docker-compose.yaml up -d --remove-orphans
-> docker volume rm docker_rabbitmq_data
+> docker rm -f unstract-rabbitmq unstract-celery-flower
+> docker volume rm docker_rabbitmq_data docker_unstract_data
 > ```
 >
-> `docker_rabbitmq_data` is the name under the default project name; run `docker volume ls | grep rabbitmq` to find it if you set `COMPOSE_PROJECT_NAME`. Leftover `RABBITMQ_*` and `CELERY_BROKER_*` entries in your `.env` files are ignored and can be deleted.
+> The volume names assume the default project name (`docker`); run `docker volume ls` to find them if you set `COMPOSE_PROJECT_NAME`. Leftover `RABBITMQ_*` and `CELERY_BROKER_*` entries in your `.env` files are ignored and can be deleted.
 
 ## 🔐 Backup Encryption Key
 
