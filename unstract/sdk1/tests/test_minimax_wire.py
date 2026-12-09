@@ -103,9 +103,7 @@ def test_always_thinking_models_reject_unsupported_thinking(
     setting: dict[str, Any], model: str
 ) -> None:
     with pytest.raises(ValueError, match="requires adaptive thinking"):
-        MiniMaxLLMParameters.validate(
-            {"model": model, "api_key": "test-key", **setting}
-        )
+        MiniMaxLLMParameters.validate({"model": model, "api_key": "test-key", **setting})
 
 
 @pytest.mark.parametrize("service_tier", [None, "standard", "priority"])
