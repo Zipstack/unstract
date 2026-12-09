@@ -188,6 +188,25 @@ describe("resolveSchema", () => {
     expect(resolved.variants[0].selected).toBe(1);
   });
 
+  it("keeps a saved profile's variant while one of its required fields is cleared", () => {
+    expect(
+      resolveSchema(POSTGRES, { host: "", password: "x" }).variants[0].selected,
+    ).toBe(1);
+    const loaded = withDefaults(POSTGRES, { host: "db", password: "x" });
+    const key = resolveSchema(POSTGRES, {}).variants[0].key;
+    expect(loaded[key]).toBe(1);
+    const cleared = withDefaults(POSTGRES, {
+      ...loaded,
+      host: "",
+      password: "",
+    });
+    expect(names(POSTGRES, cleared)).toEqual([
+      "connectorName",
+      "host",
+      "password",
+    ]);
+  });
+
   it("adds a dependency branch for the chosen enum value, defaults included", () => {
     expect(names(SHAREPOINT, {})).toEqual(["connectorName", "auth_type"]);
     const fields = resolveSchema(SHAREPOINT, {

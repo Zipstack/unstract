@@ -5,7 +5,6 @@
  * schema shows every field, fills what is blank, and validates and submits
  * each branch the user can reach.
  */
-import { screen } from "@testing-library/react";
 import { renderV1 } from "@v1/test";
 import fixtures from "@v1/test/fixtures/schemas.fixture.json";
 import { describe, expect, it } from "vitest";
@@ -154,9 +153,19 @@ function unshowable(schema: JsonSchema): string[] {
   return out;
 }
 
-// Testing Library collapses whitespace in the text it reads, so the label must too.
+const collapse = (text: string | null) =>
+  (text ?? "").replace(/\s+/g, " ").trim();
+
+/** The text of every label and legend on screen; the required asterisk sits in its own span. */
+const shownLabels = () =>
+  new Set(
+    Array.from(document.querySelectorAll("label, legend"), (e) =>
+      collapse(e.textContent),
+    ),
+  );
+
 const label = (field: FieldSpec) =>
-  (field.required ? `${field.label} *` : field.label).replace(/\s+/g, " ");
+  collapse(field.required ? `${field.label} *` : field.label);
 
 describe("schema fixtures", () => {
   it("cover the four endpoints", () => {
@@ -208,11 +217,9 @@ describe("schema fixtures", () => {
         form.fields.flatMap((f) =>
           f.form ? [f, ...shown(f.form)] : f.kind === "hidden" ? [] : [f],
         );
+      const labels = shownLabels();
       for (const field of shown(resolveSchema(schema, values))) {
-        expect(
-          screen.getAllByText(label(field)).length,
-          field.name,
-        ).toBeGreaterThan(0);
+        expect(labels.has(label(field)), field.name).toBe(true);
       }
     });
 

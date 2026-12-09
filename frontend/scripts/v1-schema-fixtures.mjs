@@ -55,11 +55,44 @@ const SAMPLE_ADAPTERS = {
   enumNames: ["Team GPT", "Claude for extraction"],
 };
 
+// dto.Spec's get_*_adapter_properties_keys: the AdapterTypes values.
+const ADAPTER_TYPES = new Set([
+  "LLM",
+  "EMBEDDING",
+  "VECTOR_DB",
+  "X2TEXT",
+  "OCR",
+]);
+
+/**
+ * adapter_processor_v2/image_output_gating.py, filter_image_output_mode:
+ * without the cloud VLM plugin (OSS), LLMWhisperer's `image` output mode and
+ * every allOf block conditioned on it are dropped.
+ */
+function withoutImageMode(schema) {
+  const copy = structuredClone(schema);
+  const mode = copy.properties?.output_mode;
+  const index = mode?.enum?.indexOf("image") ?? -1;
+  if (index === -1) {
+    return copy;
+  }
+  mode.enum.splice(index, 1);
+  mode.enumNames?.splice(index, 1);
+  if (copy.allOf) {
+    copy.allOf = copy.allOf.filter(
+      (block) => block.if?.properties?.output_mode?.const !== "image",
+    );
+  }
+  return copy;
+}
+
 /** The tool-settings endpoint's output for a registry spec (dto.Spec round trip plus adapter enums). */
 function toolSettings(spec) {
   const properties = Object.fromEntries(
     Object.entries(spec.properties ?? {}).map(([key, prop]) =>
-      prop.adapterType ? [key, { ...prop, ...SAMPLE_ADAPTERS }] : [key, prop],
+      ADAPTER_TYPES.has(prop.adapterType)
+        ? [key, { ...prop, ...SAMPLE_ADAPTERS }]
+        : [key, prop],
     ),
   );
   return {
@@ -132,14 +165,27 @@ function build() {
       ? rel.replace("/src/static/json_schema.json", "")
       : rel.replace("/static/", "/").replace(/\.json$/, "");
     entries.push({ endpoint: "adapter", id, source: file, schema: read(file) });
+    if (id === "x2text/llm_whisperer_v2") {
+      entries.push({
+        endpoint: "adapter",
+        id: `${id} (oss, image mode filtered)`,
+        source: file,
+        schema: withoutImageMode(read(file)),
+      });
+    }
   }
   const connectors = "unstract/connectors/src/unstract/connectors";
   for (const file of find(connectors, /\/static\/json_schema\.json$/)) {
     const id = file
       .slice(connectors.length + 1)
       .replace("/static/json_schema.json", "");
-    // RedisQueue is not offered (ConnectorProcessor's unsupported list).
-    if (id.startsWith("queues/")) {
+    // ConnectorProcessor: RedisQueue and OracleDB are not offered, and
+    // UnstractCloudStorage's schema endpoint returns {} (no form to show).
+    if (
+      id.startsWith("queues/") ||
+      id === "databases/oracle_db" ||
+      id === "filesystems/ucs"
+    ) {
       continue;
     }
     entries.push({

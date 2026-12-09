@@ -18,6 +18,7 @@ type ControlBase = Readonly<{
   readOnly?: boolean;
   invalid?: boolean;
   "aria-describedby"?: string;
+  "aria-required"?: boolean;
 }>;
 
 /** A field's description, which the schemas write in Markdown (links, code, lists). */
@@ -97,6 +98,7 @@ export function TagsInput({
         readOnly={base.readOnly}
         invalid={base.invalid}
         aria-describedby={base["aria-describedby"]}
+        aria-required={base["aria-required"]}
         placeholder={placeholder ?? "Type an item and press Enter"}
         onChange={(event) => setDraft(event.target.value)}
         onBlur={add}

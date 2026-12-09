@@ -4,6 +4,7 @@
 import { Button } from "@v1/components/ui/button";
 import { useFieldControl } from "@v1/components/ui/form";
 import { ACTION_ICONS } from "@v1/lib/icons";
+import { toast } from "@v1/lib/notify";
 import { type JSX, useRef } from "react";
 
 export type FileInputProps = Readonly<{
@@ -74,10 +75,17 @@ export function FileInput({
         data-testid="schema-form-file"
         onChange={async (event) => {
           const file = event.target.files?.[0];
+          const input = event.target;
           if (file) {
-            onValue(await readAsDataUrl(file));
+            try {
+              onValue(await readAsDataUrl(file));
+            } catch {
+              toast.error("Could not read the file", {
+                description: "Choose it again, or another file.",
+              });
+            }
           }
-          event.target.value = "";
+          input.value = "";
         }}
       />
       {name && (

@@ -99,6 +99,7 @@ const JOB_COMMANDS = {
     "node scripts/check-v1.mjs --code",
     "node scripts/check-v1-styles.mjs",
     "node scripts/check-v1-icons.mjs",
+    "node scripts/v1-schema-fixtures.mjs --check",
   ],
   unit: ["./node_modules/.bin/vitest run --config vitest.v1.config.mts"],
   build: [

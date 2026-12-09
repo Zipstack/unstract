@@ -84,6 +84,7 @@ function Control({
     readOnly: field.readOnly || undefined,
     invalid,
     "aria-describedby": describedBy,
+    "aria-required": field.required || undefined,
   };
   switch (field.kind) {
     case "choice": {
@@ -163,7 +164,9 @@ function Control({
           step={field.integer ? 1 : (field.multipleOf ?? "any")}
           min={field.minimum}
           max={field.maximum}
-          value={asText(value)}
+          // A number, not its text: React then leaves "1.0" as typed rather
+          // than rewriting it to "1" on the way to "1.05".
+          value={typeof value === "number" ? value : asText(value)}
           onChange={(event) =>
             onValue(event.target.value === "" ? "" : Number(event.target.value))
           }
@@ -281,7 +284,13 @@ function SchemaField({
     <Description id={descriptionId}>{field.description}</Description>
   ) : null;
   const describedBy = field.description ? descriptionId : undefined;
-  const label = field.required ? `${field.label} *` : field.label;
+  // The asterisk is for the eye; the control carries aria-required.
+  const label = (
+    <>
+      {field.label}
+      {field.required && <span aria-hidden> *</span>}
+    </>
+  );
 
   if (field.kind === "hidden") {
     return <input type="hidden" name={field.name} value={asText(value)} />;

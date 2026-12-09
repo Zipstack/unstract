@@ -234,7 +234,14 @@ function pickVariant(
       (option.required ?? []).length > 0 &&
       (option.required ?? []).every((name) => !isBlank(values[name])),
   );
-  return Math.max(0, filled);
+  if (filled !== -1) {
+    return filled;
+  }
+  // A variant with any of its own fields filled: a saved profile mid-edit.
+  const touched = options.findIndex((option) =>
+    Object.keys(option.properties ?? {}).some((name) => !isBlank(values[name])),
+  );
+  return Math.max(0, touched);
 }
 
 function walk(
@@ -359,6 +366,12 @@ function fillDefaults(
   values: FormValues,
 ): Record<string, unknown> {
   const next: Record<string, unknown> = { ...values };
+  // Pin each inferred variant, so clearing one of its fields does not switch it.
+  for (const group of form.variants) {
+    if (next[group.key] === undefined) {
+      next[group.key] = group.selected;
+    }
+  }
   for (const field of form.fields) {
     if (field.kind === "object" && field.form) {
       const own = isRecord(next[field.name])

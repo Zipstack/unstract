@@ -37,7 +37,9 @@ function compile(pattern: string | undefined): RegExp | null {
 /** Whether `value` is a multiple of `step`, within floating-point error. */
 function isMultiple(value: number, step: number): boolean {
   const ratio = value / step;
-  return Math.abs(ratio - Math.round(ratio)) < 1e-9 * Math.max(1, ratio);
+  return (
+    Math.abs(ratio - Math.round(ratio)) < 1e-9 * Math.max(1, Math.abs(ratio))
+  );
 }
 
 export function isCron(value: string): boolean {
@@ -87,12 +89,11 @@ function numberSchema(field: FieldSpec): z.ZodType {
 
 function stringSchema(field: FieldSpec): z.ZodType {
   const { label } = field;
-  let schema =
-    field.kind === "email"
-      ? z.email({ error: `${label} must be a valid email address.` })
-      : field.kind === "url"
-        ? z.url({ error: `${label} must be a valid URL.` })
-        : z.string({ error: `${label} must be text.` });
+  let schema = z.string({ error: `${label} must be text.` });
+  if (field.kind === "url") {
+    // z.url trims what it checks, but the value is sent as typed.
+    schema = schema.regex(/^\S+$/, { error: `${label} must be a valid URL.` });
+  }
   if (field.minLength !== undefined) {
     schema = schema.min(field.minLength, {
       error: `${label} must be at least ${field.minLength} characters.`,
@@ -113,6 +114,14 @@ function stringSchema(field: FieldSpec): z.ZodType {
     return schema.refine(isCron, {
       error: `${label} must be a valid cron schedule.`,
     });
+  }
+  if (field.kind === "email") {
+    return schema.pipe(
+      z.email({ error: `${label} must be a valid email address.` }),
+    );
+  }
+  if (field.kind === "url") {
+    return schema.pipe(z.url({ error: `${label} must be a valid URL.` }));
   }
   return schema;
 }
@@ -185,8 +194,9 @@ function fieldSchema(field: FieldSpec): z.ZodType {
   if (field.kind === "object") {
     return present;
   }
+  // An empty list is a value, as ajv's `required` saw it; minItems limits it.
   const blankToUndefined = (value: unknown) =>
-    isBlank(value) ? undefined : value;
+    isBlank(value) && !Array.isArray(value) ? undefined : value;
   if (field.required) {
     return z.preprocess(
       blankToUndefined,

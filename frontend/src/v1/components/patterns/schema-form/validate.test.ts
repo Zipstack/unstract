@@ -29,9 +29,17 @@ describe("validate", () => {
       expect(check(property, undefined)).toBeUndefined();
       expect(check(property, "")).toBeUndefined();
     }
-    expect(check({ type: "array", items: { type: "string" } }, [], true)).toBe(
-      "F is required.",
-    );
+    // An empty list is present, as ajv's `required` saw it; minItems limits it.
+    expect(
+      check({ type: "array", items: { type: "string" } }, [], true),
+    ).toBeUndefined();
+    expect(
+      check(
+        { type: "array", items: { type: "string" }, minItems: 1 },
+        [],
+        true,
+      ),
+    ).toBe("F needs at least 1 item.");
     expect(check({ type: "boolean" }, false, true)).toBeUndefined();
   });
 
@@ -43,6 +51,9 @@ describe("validate", () => {
       "F must be less than 1.",
     );
     expect(check({ type: "number", multipleOf: 0.01 }, 0.3)).toBeUndefined();
+    expect(
+      check({ type: "number", multipleOf: 0.01 }, -1234567.89),
+    ).toBeUndefined();
     expect(check({ type: "number", multipleOf: 0.01 }, 0.305)).toBe(
       "F must be a multiple of 0.01.",
     );
@@ -87,6 +98,10 @@ describe("validate", () => {
     expect(
       check({ type: "string", format: "uri" }, "http://localhost:11434"),
     ).toBeUndefined();
+    // Sent as typed, so surrounding spaces would reach the server.
+    expect(check({ type: "string", format: "uri" }, " https://x.io ")).toBe(
+      "F must be a valid URL.",
+    );
     expect(check({ type: "string", format: "cron" }, "every day")).toBe(
       "F must be a valid cron schedule.",
     );

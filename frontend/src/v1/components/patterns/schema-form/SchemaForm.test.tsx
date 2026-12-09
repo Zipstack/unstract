@@ -1,4 +1,5 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { Toaster } from "@v1/components/ui/feedback";
 import { expectNoA11yViolations, renderV1 } from "@v1/test";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -356,6 +357,55 @@ describe("SchemaForm", () => {
     expect(
       screen.getByRole("button", { name: "Sign in with Google" }),
     ).toBeDisabled();
+  });
+
+  it("keeps a decimal as typed on the way to its value", async () => {
+    const schema: JsonSchema = {
+      properties: { tolerance: { type: "number", title: "Tolerance" } },
+    };
+    const { user } = renderV1(<Harness schema={schema} />);
+    const box = screen.getByLabelText("Tolerance");
+    // user-event tidies a number box's text itself, so set it as a browser
+    // does mid-typing. Rewritten to "1" here, the next keystroke makes "15".
+    fireEvent.change(box, { target: { value: "1.0" } });
+    expect(values().tolerance).toBe(1);
+    expect((box as HTMLInputElement).value).toBe("1.0");
+    await user.type(box, "5");
+    expect(box).toHaveValue(1.05);
+    expect(values().tolerance).toBe(1.05);
+  });
+
+  it("marks required controls for assistive technology, not only with an asterisk", () => {
+    renderV1(<Harness />);
+    expect(screen.getByRole("textbox", { name: "Name" })).toHaveAttribute(
+      "aria-required",
+      "true",
+    );
+    expect(screen.getByLabelText("Contact")).not.toHaveAttribute(
+      "aria-required",
+    );
+  });
+
+  it("says so when a chosen file cannot be read", async () => {
+    vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(
+      function (this: FileReader) {
+        this.onerror?.(new ProgressEvent("error") as ProgressEvent<FileReader>);
+      },
+    );
+    const { user } = renderV1(
+      <>
+        <Harness />
+        <Toaster />
+      </>,
+    );
+    await user.upload(
+      screen.getByTestId("schema-form-file"),
+      new File(["x"], "a.txt", { type: "text/plain" }),
+    );
+    expect(
+      await screen.findByText("Could not read the file"),
+    ).toBeInTheDocument();
+    expect(values().upload).toBeUndefined();
   });
 
   it("is accessible with every widget shown, filled and in error", async () => {
