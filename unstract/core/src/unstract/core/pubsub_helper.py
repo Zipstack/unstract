@@ -13,8 +13,9 @@ from unstract.core.cache.redis_client import create_redis_client
 from unstract.core.constants import LogEventArgument, LogProcessingTask
 
 #: Transport for the log-streaming hop between this publisher and the log consumer.
-#: ``celery`` (default) publishes a Celery-protocol message to RabbitMQ; ``redis``
-#: RPUSHes onto a Redis list drained by the PG-era log consumer.
+#: ``redis`` (default) RPUSHes onto a Redis list drained by the log-stream consumer;
+#: ``celery`` publishes a Celery-protocol message over the ``CELERY_BROKER_*`` broker,
+#: which only a deployment that still runs a broker and a Celery log consumer reads.
 #:
 #: Deliberately an env var rather than the ``pg_queue_enabled`` Flipt flag. The flag
 #: routes *per execution*, which is meaningless here: the consumer is a single
@@ -39,7 +40,10 @@ _LOG_STREAM_MAX_SIZE_DEFAULT = 10000
 
 
 def use_redis_log_transport() -> bool:
-    return os.getenv(_LOG_TRANSPORT_ENV, "celery").strip().lower() == _LOG_TRANSPORT_REDIS
+    return (
+        os.getenv(_LOG_TRANSPORT_ENV, _LOG_TRANSPORT_REDIS).strip().lower()
+        == _LOG_TRANSPORT_REDIS
+    )
 
 
 class LogPublisher:

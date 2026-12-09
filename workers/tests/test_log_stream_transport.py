@@ -1,9 +1,9 @@
 """Tests for the log-streaming transport branch (UN-3755).
 
 ``LogPublisher.publish`` is the hop that lets the log consumer stop being a Celery
-worker. What matters is that the flag-off path is untouched (it is what staging and
-production run), that the flag-on envelope carries the task **name** so the consumer can
-dispatch it, and that a logging fault can never break an execution.
+worker. What matters is that Redis is the default, that the Celery transport is still
+there for a deployment that sets it, that the Redis envelope carries the task **name**
+so the consumer can dispatch it, and that a logging fault can never break an execution.
 """
 
 from __future__ import annotations
@@ -33,13 +33,23 @@ def kombu():
         yield conn.Producer.return_value.__enter__.return_value
 
 
-class TestFlagOff:
-    """Default transport must remain exactly what it is on main."""
+class TestDefault:
+    def test_unset_publishes_to_the_redis_stream_and_never_touches_amqp(
+        self, monkeypatch, kombu, redis_client
+    ):
+        # The stack no longer ships a broker, so an unset variable must not send
+        # logs to one.
+        monkeypatch.delenv("LOG_TRANSPORT", raising=False)
+        assert LogPublisher.publish("chan-1", _PAYLOAD) is True
+        kombu.publish.assert_not_called()
+        redis_client.rpush.assert_called_once()
 
+
+class TestCeleryTransport:
     def test_publishes_to_amqp_and_never_touches_the_redis_stream(
         self, monkeypatch, kombu, redis_client
     ):
-        monkeypatch.delenv("LOG_TRANSPORT", raising=False)
+        monkeypatch.setenv("LOG_TRANSPORT", "celery")
         assert LogPublisher.publish("chan-1", _PAYLOAD) is True
 
         kombu.publish.assert_called_once()
@@ -51,14 +61,15 @@ class TestFlagOff:
     def test_an_unrelated_transport_value_still_uses_celery(
         self, monkeypatch, kombu, redis_client
     ):
-        # Fail closed: only the exact opt-in switches transport.
+        # Only the exact value "redis" selects Redis; anything else set explicitly
+        # keeps the broker path, as before.
         monkeypatch.setenv("LOG_TRANSPORT", "rabbit")
         LogPublisher.publish("chan-1", _PAYLOAD)
         kombu.publish.assert_called_once()
         redis_client.rpush.assert_not_called()
 
 
-class TestFlagOn:
+class TestRedisTransport:
     @pytest.fixture(autouse=True)
     def _enable(self, monkeypatch):
         monkeypatch.setenv("LOG_TRANSPORT", "redis")
@@ -100,7 +111,7 @@ class TestEnvelopeParity:
     depending on how the log arrived."""
 
     def test_kwargs_match_across_transports(self, monkeypatch, kombu, redis_client):
-        monkeypatch.delenv("LOG_TRANSPORT", raising=False)
+        monkeypatch.setenv("LOG_TRANSPORT", "celery")
         LogPublisher.publish("chan-1", _PAYLOAD)
         celery_kwargs = kombu.publish.call_args.kwargs["body"]["kwargs"]
 

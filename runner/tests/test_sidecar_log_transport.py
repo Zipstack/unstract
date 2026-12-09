@@ -5,11 +5,10 @@
 here is silently absent at runtime — no error, no warning.
 
 That matters for ``LOG_TRANSPORT`` specifically: the sidecar is a ``LogPublisher``
-producer (``tool_sidecar/log_processor.py:165``), and ``LogPublisher`` defaults to the
-Celery/RabbitMQ transport when the variable is unset. Miss it and tool logs keep going
-to ``celery_log_task_queue`` while every other publisher moves to Redis — and once the
-Celery log consumer is scaled to zero those logs are simply dropped, with live
-streaming and ``execution_log`` rows both silently missing for container-based tools.
+producer (``tool_sidecar/log_processor.py:165``). Miss it and a deployment that sets a
+non-default transport on every other publisher leaves the tool logs on the default
+one — where nothing drains them, so live streaming and ``execution_log`` rows both go
+silently missing for container-based tools.
 """
 
 from __future__ import annotations
@@ -50,12 +49,12 @@ def sidecar_env(monkeypatch):
 
 
 class TestSidecarLogTransport:
-    def test_defaults_to_celery_when_unset(self, sidecar_env, monkeypatch):
+    def test_defaults_to_redis_when_unset(self, sidecar_env, monkeypatch):
         monkeypatch.delenv(Env.LOG_TRANSPORT, raising=False)
         envs = sidecar_env()
         # Present and explicit, not merely absent — the sidecar's LogPublisher reads
-        # this key, and an explicit default documents the flag-off state.
-        assert envs[Env.LOG_TRANSPORT] == "celery"
+        # this key, and an explicit value keeps it in step with the runner's default.
+        assert envs[Env.LOG_TRANSPORT] == "redis"
 
     def test_forwards_an_explicit_celery_transport(self, sidecar_env):
         envs = sidecar_env(LOG_TRANSPORT="celery")
