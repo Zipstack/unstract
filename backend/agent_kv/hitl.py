@@ -195,14 +195,15 @@ def _ttl_kwarg(job) -> dict:
 NO_RULES_REASON = "review queue named with no rules: every job is reviewed"
 
 
-def pop_review_text(result: dict | None) -> str | None:
+def pop_review_text(result: dict | None, job_id=None) -> str | None:
     """Remove and return the OCR text the executor attached for review."""
     if not isinstance(result, dict):
         return None
     text = result.pop(REVIEW_TEXT_KEY, None)
     if text is not None and not isinstance(text, str):
         logger.warning(
-            "agentic-extract: review text arrived as %s, not str; dropped",
+            "agentic-extract: job %s review text arrived as %s, not str; dropped",
+            job_id,
             type(text).__name__,
         )
         return None
@@ -213,15 +214,14 @@ def pop_review_text(result: dict | None) -> str | None:
     return text.encode("utf-8", "replace").decode("utf-8").replace("\x00", "")
 
 
-def _extracted_text_kwarg(review_text: str | None) -> dict:
+def _extracted_text_kwarg(job, review_text: str | None) -> dict:
     """`{"extracted_text": ...}` for the review screen's Raw View, when the app takes it."""
     if not review_text:
-        if "no_text" not in _MISSING_LOGGED:
-            _MISSING_LOGGED.add("no_text")
-            logger.info(
-                "agentic-extract: a review record is being made without OCR "
-                "text, so it opens without Raw View. Logged once per process."
-            )
+        logger.info(
+            "agentic-extract: job %s has no OCR text; its review record opens "
+            "without Raw View",
+            job.id,
+        )
         return {}
     if not _push_accepts("extracted_text"):
         if "text" not in _MISSING_LOGGED:
@@ -450,7 +450,7 @@ def push_completed_job(
         pushed = plugin.enqueue_api_record(
             **_ttl_kwarg(job),
             **_reason_kwarg(decision),
-            **_extracted_text_kwarg(review_text),
+            **_extracted_text_kwarg(job, review_text),
             organization_id=job.organization.organization_id,
             hitl_queue_name=queue,
             # The approved-results reader REQUIRES `file` and `status`, and

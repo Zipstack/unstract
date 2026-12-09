@@ -1084,16 +1084,26 @@ class TestRawViewGetsTheOcrText:
 
         assert "extracted_text" not in plugin.enqueue_api_record.call_args.kwargs
 
-    def test_no_text_is_logged_once(self, caplog):
+    def test_no_text_is_logged_for_each_job(self, caplog):
         plugin = _plugin()
+        first, second = _job(), _job()
+        second.id = "99999999-2222-3333-4444-555555555555"
         with (
             mock.patch.object(hitl, "_review_plugin", return_value=plugin),
             caplog.at_level(logging.INFO, logger=hitl.logger.name),
         ):
-            hitl.push_completed_job(_job(), {})
-            hitl.push_completed_job(_job(), {})
+            hitl.push_completed_job(first, {})
+            hitl.push_completed_job(second, {})
 
-        assert caplog.text.count("without OCR text") == 1
+        logged = [
+            r.getMessage() for r in caplog.records if "has no OCR text" in r.getMessage()
+        ]
+        assert logged == [
+            f"agentic-extract: job {first.id} has no OCR text; its review record "
+            "opens without Raw View",
+            f"agentic-extract: job {second.id} has no OCR text; its review record "
+            "opens without Raw View",
+        ]
 
     def test_a_review_app_that_cannot_take_it_still_gets_the_push(self):
         older = mock.MagicMock()
@@ -1136,9 +1146,9 @@ class TestPopReviewText:
 
     def test_a_value_that_is_not_text_is_logged_by_type(self, caplog):
         with caplog.at_level(logging.WARNING, logger=hitl.logger.name):
-            assert hitl.pop_review_text({"_review_text": ["L1:    a"]}) is None
+            assert hitl.pop_review_text({"_review_text": ["L1:    a"]}, "job-7") is None
 
-        assert "arrived as list" in caplog.text
+        assert "job job-7 review text arrived as list" in caplog.text
         assert "L1:" not in caplog.text
 
     def test_nul_is_removed(self):

@@ -325,7 +325,7 @@ class FinalizeView(APIView):
         return value decides, rather than the fact that the guard was lost.
         """
         result = body.get("result") or {}
-        review_text = pop_review_text(result)
+        review_text = pop_review_text(result, job_id)
         result_ref = write_result(org_id, str(job_id), result)
         finalized = AgentKVJob.mark_terminal(
             job_id,
@@ -410,7 +410,7 @@ class FinalizeView(APIView):
         # it ("an untested branch that cannot change the outcome is worse than
         # no branch") -- so the same standard is applied here.
         salvaged = body.get("result") or {}
-        pop_review_text(salvaged)  # a failed job is never reviewed
+        pop_review_text(salvaged, job_id)  # a failed job is never reviewed
         result_ref = write_result(org_id, str(job_id), salvaged) if salvaged else ""
         finalized = AgentKVJob.mark_terminal(
             job_id,
@@ -499,7 +499,7 @@ class FinalizeView(APIView):
             return False
         result = body.get("result") or {}
         # A cancelled job gets no review record, so the text is only dropped.
-        pop_review_text(result)
+        pop_review_text(result, job_id)
         result_ref = write_result(org_id, str(job_id), result)
         return _attach_or_discard(job_id, org_id, result_ref, body.get("usage_summary"))
 
