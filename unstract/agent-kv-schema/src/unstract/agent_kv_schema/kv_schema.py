@@ -27,6 +27,10 @@ RESERVED_NODE = {
 # compile_schema always passes the real, much smaller cap from SchemaCaps.
 _DEFAULT_MAX_DEPTH = 100
 
+# Lists of records nest at most this many list levels (a top-level list plus
+# two nested ones), with `nested_rows` on.
+MAX_LIST_LEVELS = 3
+
 
 def _parse_dedup(raw: Any, path: str) -> bool:
     """Validate the per-array `_dedup` flag.
@@ -60,7 +64,17 @@ def _walk(
     max_depth: int = _DEFAULT_MAX_DEPTH,
     depth: int = 0,
     nested_rows: bool = False,
+    list_depth: int = 1,
+    crumb: tuple[str, ...] = (),
+    where: str = "",
 ) -> None:
+    """Walk one schema node into `out` (leaves) and `arrays` (lists).
+
+    `list_depth` is the list level a list found here would sit at (1 = top
+    level). `crumb` prefixes leaf breadcrumbs inside nested lists, and `where`
+    is the full path of the enclosing list row, for messages only; both stay
+    empty outside nested lists.
+    """
     # HARD structural-depth ceiling at the TOP of the recursive walk. This is
     # the real backstop the compile.py `_max_depth` pre-check can't provide:
     # that check treats array columns as row-local (not nesting) and is blind
@@ -84,6 +98,9 @@ def _walk(
             max_depth=max_depth,
             depth=depth,
             nested_rows=nested_rows,
+            list_depth=list_depth,
+            crumb=crumb,
+            where=where,
         )
         return
 
@@ -109,10 +126,13 @@ def _walk(
                 max_depth=max_depth,
                 depth=depth + 1,
                 nested_rows=nested_rows,
+                list_depth=list_depth,
+                crumb=crumb,
+                where=where,
             )
         return
 
-    _append_leaf(node, path_parts, scalar_keys, out, nested_rows=nested_rows)
+    _append_leaf(node, path_parts, scalar_keys, out, nested_rows=nested_rows, crumb=crumb)
 
 
 def _walk_array(
@@ -123,30 +143,51 @@ def _walk_array(
     max_depth: int,
     depth: int,
     nested_rows: bool = False,
+    list_depth: int = 1,
+    crumb: tuple[str, ...] = (),
+    where: str = "",
 ) -> None:
     """Compile an `_array` node into one ArraySpec.
 
     Column paths are row-LOCAL: each column walks with its own name as the
-    whole path. A nested array has no place in a row, so it is rejected: a
-    direct `_array` column up front, and one under a group in the row once the
-    column's walk has collected it into a local sink.
+    whole path. Without `nested_rows` a list has no place in a row and is
+    rejected: a direct `_array` column up front, and one under a group in the
+    row once the column's walk has collected it into a local sink. With
+    `nested_rows` both become the row's `nested_arrays`, to MAX_LIST_LEVELS.
     """
+    path = ".".join(path_parts)
+    shown = f"{where}.{path}" if where else path
     extra = set(node.keys()) - RESERVED_NODE
     if extra:
         raise ValueError(
-            f"Array node at {'.'.join(path_parts) or '<root>'} has unexpected keys {sorted(extra)}; "
+            f"Array node at {shown or '<root>'} has unexpected keys {sorted(extra)}; "
             f"allowed: {sorted(RESERVED_NODE)}"
         )
+    nested_list = nested_rows and list_depth > 1
+    if nested_list:
+        if list_depth > MAX_LIST_LEVELS:
+            raise ValueError(
+                f"List at {shown} exceeds max_depth: lists nest at most "
+                f"{MAX_LIST_LEVELS} levels (a list plus two nested lists)"
+            )
+        for attr in ("_key", "_dedup"):
+            if attr in node:
+                raise ValueError(
+                    f"Nested list at {shown} declares {attr}, which a nested list "
+                    f"does not take: duplicate rows are judged on whole top-level rows"
+                )
     item_schema = node["_array"]
     if not isinstance(item_schema, dict) or not item_schema:
-        raise ValueError(
-            f"Array item schema at {'.'.join(path_parts)} must be a non-empty object"
-        )
+        raise ValueError(f"Array item schema at {shown} must be a non-empty object")
     item_specs: list[KeySpec] = []
+    nested_arrays: list[ArraySpec] = []
+    # Leaves inside a nested list carry the list's name in their breadcrumb, so
+    # the model can tell `line_items > amount` from the row's own `amount`.
+    col_crumb = (*crumb, *path_parts) if nested_list else ()
     for col_name, col_node in item_schema.items():
-        if isinstance(col_node, dict) and "_array" in col_node:
+        if not nested_rows and isinstance(col_node, dict) and "_array" in col_node:
             raise ValueError(
-                f"Nested array at {'.'.join(path_parts)}.{col_name} is P8b (not supported in P8a)"
+                f"Nested array at {shown}.{col_name} is P8b (not supported in P8a)"
             )
         nested: list[ArraySpec] = []
         _walk(
@@ -157,19 +198,24 @@ def _walk_array(
             max_depth=max_depth,
             depth=depth + 1,
             nested_rows=nested_rows,
+            list_depth=list_depth + 1,
+            crumb=col_crumb,
+            where=shown if nested_rows else "",
         )
-        if nested:
+        if nested and not nested_rows:
             raise ValueError(
-                f"Nested array at {'.'.join(path_parts)}.{nested[0].path} is not "
+                f"Nested array at {shown}.{nested[0].path} is not "
                 f"supported: a list inside a list row"
             )
+        nested_arrays.extend(nested)
     arrays.append(
         ArraySpec(
-            path=".".join(path_parts),
+            path=path,
             description=str(node.get("description", "")),
             item_specs=item_specs,
             key_column=str(node.get("_key", "")),
-            dedup_rows=_parse_dedup(node.get("_dedup", True), ".".join(path_parts)),
+            dedup_rows=_parse_dedup(node.get("_dedup", True), shown),
+            nested_arrays=nested_arrays,
         )
     )
 
@@ -181,6 +227,7 @@ def _append_leaf(
     out: list[KeySpec],
     *,
     nested_rows: bool = False,
+    crumb: tuple[str, ...] = (),
 ) -> None:
     """Compile a leaf node (scalar attributes only) into one KeySpec.
 
@@ -198,7 +245,7 @@ def _append_leaf(
         raise ValueError(f"Leaf at {'.'.join(path_parts)} is missing a 'description'")
 
     kind, enum_values, regex_pattern = _parse_format(str(node.get("format", "string")))
-    breadcrumb = " > ".join(path_parts)
+    breadcrumb = " > ".join([*crumb, *path_parts])
     value_list = nested_rows and node.get("multivalued") == "list"
     out.append(
         KeySpec(
@@ -320,6 +367,10 @@ def nest_dotted(flat: Mapping[str, Any]) -> dict[str, Any]:
     Keys keep their first-seen order at every level. A key that is both a value
     and a group prefix (`a` and `a.b`) has no nested form and raises ValueError;
     compiled specs never produce one, since a node is either a leaf or a group.
+
+    A value that is a non-empty list of mappings is a list of records (a nested
+    list's sub-rows): each sub-row is nested the same way. Value lists (lists
+    of strings) pass through unchanged.
     """
     out: dict[str, Any] = {}
     groups: set[int] = set()  # ids of the dicts this call created for groups
@@ -335,5 +386,11 @@ def nest_dotted(flat: Mapping[str, Any]) -> dict[str, Any]:
             node = node[part]
         if parts[-1] in node:
             raise ValueError(f"{key!r} is both a value and a group")
+        if (
+            isinstance(value, list)
+            and value
+            and all(isinstance(v, Mapping) for v in value)
+        ):
+            value = [nest_dotted(v) for v in value]
         node[parts[-1]] = value
     return out
