@@ -168,10 +168,10 @@ RULES: dict[str, tuple[str, str]] = {
         "Give RunSQL a list with one statement in each item, outside any DO block, "
         "without backslash escapes and with a plain table name, so that the guard "
         "classifies each one; then do what that finding says. For an index, use "
-        "RenameIndex or RemoveIndex. A statement still unclassified once split, other "
-        "than those backend/README.md lists under 'Writing migrations' (a DROP ... "
-        "CASCADE, a rename of an enum value), has no way through: it needs a change to "
-        "this check.",
+        "RenameIndex or RemoveIndex. A statement still unclassified once split (a "
+        "DROP ... CASCADE, a rename of an enum value) has no way through unless "
+        "backend/README.md lists it as waivable under 'Writing migrations': it needs a "
+        "change to this check.",
     ),
     "drop-unique": (
         "The previous release may name these columns in INSERT ... ON CONFLICT (raw SQL "
