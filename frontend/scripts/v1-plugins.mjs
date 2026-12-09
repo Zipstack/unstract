@@ -6,8 +6,8 @@
  * this with Bun before any dependency is installed. Runs the registry's
  * shape and conflict checks for every distribution, including plugin routes
  * on pages the v1 route registry declares, route paths its pattern rule
- * rejects, and page homes its home rule rejects or OSS already gives, and
- * returns the distribution matrix.
+ * rejects, and page homes its home rule rejects, OSS already gives, or a
+ * declared page does not replace, and returns the distribution matrix.
  * vite.config.js runs it in every build and publishes the matrix as
  * plugin-matrix.json.
  *
@@ -124,7 +124,7 @@ export async function check(dir = DEFAULT_DIR) {
     { PAGES, DEMO_PAGES, V0_HOMES },
     { patternProblem, patternsOverlap },
     { DISTRIBUTIONS },
-    { homeProblem },
+    { homeProblem, homesProblems },
   ] = await Promise.all([
     loadSource(REGISTRY),
     loadSource(ROUTE_ENTRIES),
@@ -141,10 +141,28 @@ export async function check(dir = DEFAULT_DIR) {
     ossHomes: Object.keys(V0_HOMES),
     homeProblem,
   };
+  const declared = [...PAGES, ...DEMO_PAGES];
   // Throws on any conflict in any distribution.
-  const offered = (d) => [...buildRegistry(manifests, d, rules).plugins];
+  const offered = (d) => {
+    const registry = buildRegistry(manifests, d, rules);
+    // Dev builds check the merged homes when the registry loads; release
+    // builds skip that, so a plugin home a declared page does not replace is
+    // caught here.
+    const problems = homesProblems(
+      { ...V0_HOMES, ...registry.pageHomes },
+      declared,
+    );
+    if (problems.length) {
+      throw new Error(
+        `invalid v0 page homes for ${d}:\n${problems.join("\n")}`,
+      );
+    }
+    return [...registry.plugins];
+  };
   return {
-    distributions: Object.fromEntries(DISTRIBUTIONS.map((d) => [d, offered(d)])),
+    distributions: Object.fromEntries(
+      DISTRIBUTIONS.map((d) => [d, offered(d)]),
+    ),
     plugins: manifests.map((m) => ({
       id: m.id,
       distributions: [...m.distributions],

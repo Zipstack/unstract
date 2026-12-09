@@ -15,7 +15,7 @@ export const PAGES: readonly RegistryEntry[] = [];
 export const REGISTERED_PAGES: readonly PageKey[] = [];
 
 /**
- * The v0 page each OSS page opens while it has no v1 routes (UN-4647): one
+ * The v0 page each OSS page opens while it has no v1 routes: one
  * table for the rail, search and menus. UN01 (app shell) and UN19
  * (organisation switcher) have no route of their own, so no home. Cloud-only
  * pages (UN04, UN11, UN20, LW…) come from the cloud overlay's plugin

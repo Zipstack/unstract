@@ -252,9 +252,9 @@ only when a v1 page first renders.
 - **Link** to a page with `resolveUrl(page, v1Pattern, params)`, or, with no
   v1 pattern (the rail, search, menus), `resolveHome(page, params)`. Both
   give the v1 URL once the page is live and its v0 URL until then. A page
-  that is not declared yet opens its v0 home: `V0_HOMES` in `entries.ts`
-  (UN-4647), e.g. UN06 → `/:orgName/api`. `pageHomeParams(page)` lists the
-  params a home needs. Cloud-only pages (UN04, UN11, UN20, LW…) get their
+  that is not declared yet opens its v0 home: `V0_HOMES` in `entries.ts`,
+  e.g. UN06 → `/:orgName/api`. `pageHomeParams(page)` lists the params a
+  home needs. Cloud-only pages (UN04, UN11, UN20, LW…) get their
   homes from a cloud plugin manifest's `pageHomes`, so an OSS build has none
   and both return null for them. A home is a pattern without `*`, and a
   declared page's home must be one of the v0 routes it `replaces`, so it

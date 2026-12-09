@@ -105,6 +105,10 @@ function assertShape(
       fail(`${m.id} route ${path} is not accepted: ${problem}`);
     }
   }
+  assertHomes(m, homeProblem);
+}
+
+function assertHomes(m: PluginManifest, homeProblem: HomeProblem): void {
   const homes: unknown = m.pageHomes;
   if (homes === undefined) {
     return;

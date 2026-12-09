@@ -17,7 +17,7 @@ describe("the app's registry", () => {
     expect(homesProblems(V0_HOMES, declared)).toEqual([]);
   });
 
-  // Cloud-only pages get their homes from the cloud overlay (UN-4647).
+  // Cloud-only pages get their homes from the cloud overlay.
   it("gives no OSS home to a cloud-only page", () => {
     expect(
       Object.keys(V0_HOMES).filter((k) => /^(UN04|UN11|UN20|LW)/.test(k)),

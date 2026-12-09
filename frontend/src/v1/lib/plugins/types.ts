@@ -65,7 +65,7 @@ export interface PluginManifest {
   routes?: readonly PluginRoute[];
   /**
    * Page key -> the v0 route pattern that opens that cloud page, for links
-   * to it before its v1 routes exist (UN-4647), e.g. `{ UN11: "/:orgName/review" }`.
+   * to it before its v1 routes exist, e.g. `{ UN11: "/:orgName/review" }`.
    * The route registry merges them with its own `V0_HOMES`.
    */
   pageHomes?: Readonly<Record<string, string>>;

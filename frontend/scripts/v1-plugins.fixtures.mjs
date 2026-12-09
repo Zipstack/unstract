@@ -74,16 +74,28 @@ test("the matrix lists each plugin per distribution", async () => {
   });
 });
 
-test("a page home the route registry's home rule refuses, or OSS already gives, fails", async () => {
-  for (const [homes, why] of [
-    [`{ agentic_project: "/:orgName/agentic-prompt-studio" }`, /agentic_project: not a page key/],
-    [`{ UN11: "/:orgName/review/*" }`, /UN11: home \/:orgName\/review\/\* may not end in \*/],
-    [`{ UN06: "/:orgName/api" }`, /v0 home of UN06 is given by both OSS and odd/],
-  ]) {
-    const dir = plugins({ odd: manifest("odd", ["cloud"], `pageHomes: ${homes},`) });
+for (const [homes, why] of [
+  [
+    `{ agentic_project: "/:orgName/agentic-prompt-studio" }`,
+    /agentic_project: not a page key/,
+  ],
+  [
+    `{ UN11: "/:orgName/review/*" }`,
+    /UN11: home \/:orgName\/review\/\* may not end in \*/,
+  ],
+  [`{ UN06: "/:orgName/api" }`, /v0 home of UN06 is given by both OSS and odd/],
+  [
+    `{ "DEMO-PAGE": "/:orgName/elsewhere" }`,
+    /invalid v0 page homes for cloud:\nDEMO-PAGE: home \/:orgName\/elsewhere is not one of the v0 routes it replaces/,
+  ],
+]) {
+  test(`a plugin page home ${homes} the route registry refuses fails`, async () => {
+    const dir = plugins({
+      odd: manifest("odd", ["cloud"], `pageHomes: ${homes},`),
+    });
     await assert.rejects(check(dir), why);
-  }
-});
+  });
+}
 
 test("no plugins directory gives an empty matrix", async () => {
   const none = path.join(tempDir("v1-plugins-"), "none");
@@ -133,8 +145,14 @@ test("a manifest whose slot or route is not a loader fails, naming the plugin", 
       `slots: { "shell.product-switcher": undefined },`,
       /odd fills slot shell\.product-switcher with undefined/,
     ],
-    [`routes: [{ path: "/odd", load: "./Odd" }],`, /odd route \/odd has no load/],
-    [`routes: [{ load: () => import("./X") }],`, /odd route 0 has no string path/],
+    [
+      `routes: [{ path: "/odd", load: "./Odd" }],`,
+      /odd route \/odd has no load/,
+    ],
+    [
+      `routes: [{ load: () => import("./X") }],`,
+      /odd route 0 has no string path/,
+    ],
   ]) {
     const dir = plugins({ odd: manifest("odd", ["cloud"], extra) });
     await assert.rejects(check(dir), why);
