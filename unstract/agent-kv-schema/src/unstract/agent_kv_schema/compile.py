@@ -404,6 +404,9 @@ def _enforce_leaf_caps(key_specs, array_specs, caps: SchemaCaps) -> None:
             raise SchemaError(
                 f"'{kspec.path}' regex exceeds max_regex_len={caps.max_regex_len}"
             )
+        # Counted AFTER `kv_schema._parse_aliases` has de-duplicated: the cap
+        # bounds how many distinct labels reach the prompt, and ten copies of
+        # one alias is one label.
         if len(kspec.aliases) > caps.max_aliases:
             raise SchemaError(f"'{kspec.path}' exceeds max_aliases={caps.max_aliases}")
         if len(kspec.effective_description) > caps.max_description_len:

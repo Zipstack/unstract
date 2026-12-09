@@ -27,6 +27,80 @@ RESERVED_NODE = {
 _DEFAULT_MAX_DEPTH = 100
 
 
+#: A single alias's length. Aliases reach the extraction prompt verbatim, so an
+#: unbounded one is an unbounded prompt insertion; descriptions have carried a
+#: cap for that reason since this compiled anything. Deliberately generous --
+#: an alias is a label as it appears on the page, and a few of those are long
+#: ("Total amount due including applicable taxes") -- and deliberately not the
+#: same number as `max_description_len`, because reusing a cap named for one
+#: field to bound another is how a later edit to either silently moves both.
+MAX_ALIAS_LEN = 100
+
+
+def _parse_aliases(raw: Any, path: str) -> list[str]:
+    """Validate and normalise a leaf's `aliases`.
+
+    Strict about the type, like `_dedup` above and `_constraints` in
+    `compile.py`, and for a sharper reason than tidiness: this used to be
+    `list(node.get("aliases", []))`, which
+
+    * turned the single most likely author mistake, `"aliases": "Vendor"`,
+      into SIX one-character aliases -- under the ten-alias cap, so it
+      compiled, and every one of them reached the prompt;
+    * turned `"aliases": {"Vendor": 1}` into `["Vendor"]`, reading a key out
+      of a mapping nobody meant as a list; and
+    * raised `TypeError` on `"aliases": 5`, which `compile_schema` does not
+      catch (it maps `ValueError`), so a one-character typo in a submitted
+      schema was a 500 rather than a 400.
+
+    None of that mattered while nothing read the field. It matters now that
+    the prompt does.
+
+    Normalisation is whitespace-stripping and exact de-duplication, both for
+    the prompt's sake: a repeated alias is repeated instruction, and a
+    leading-space alias is a different string for no reason an author could
+    see.
+    """
+    if not isinstance(raw, list):
+        raise ValueError(
+            f"'{path}' aliases must be a list of strings " f"(got {type(raw).__name__})"
+        )
+    seen: list[str] = []
+    for item in raw:
+        if not isinstance(item, str):
+            raise ValueError(
+                f"'{path}' aliases must be a list of strings; one entry is "
+                f"{type(item).__name__}"
+            )
+        alias = item.strip()
+        if not alias:
+            raise ValueError(f"'{path}' has a blank alias")
+        if len(alias) > MAX_ALIAS_LEN:
+            raise ValueError(
+                f"'{path}' alias exceeds {MAX_ALIAS_LEN} characters: {alias[:40]!r}..."
+            )
+        if alias not in seen:
+            seen.append(alias)
+    return seen
+
+
+def _parse_key_column(raw: Any, path: str) -> str:
+    """Validate an array's `_key`.
+
+    `str(raw)` accepted anything, and the names it produced for a non-string
+    -- `"5"`, `"{'sku': 1}"` -- were then rejected by
+    `compile._reject_unknown_key_columns` with a message quoting that
+    rendering back at the author, which is a worse error than naming the real
+    problem. Row identity for `_dedup` reads this, so a value that is not a
+    column name is a schema error here.
+    """
+    if not isinstance(raw, str):
+        raise ValueError(
+            f"'{path}' _key must be a column name (got {type(raw).__name__})"
+        )
+    return raw.strip()
+
+
 def _parse_dedup(raw: Any, path: str) -> bool:
     """Validate the per-array `_dedup` flag.
 
@@ -150,7 +224,9 @@ def _walk_array(
             path=".".join(path_parts),
             description=str(node.get("description", "")),
             item_specs=item_specs,
-            key_column=str(node.get("_key", "")),
+            key_column=_parse_key_column(
+                node.get("_key", ""), ".".join(path_parts) or "<root>"
+            ),
             dedup_rows=_parse_dedup(node.get("_dedup", True), ".".join(path_parts)),
         )
     )
@@ -182,7 +258,7 @@ def _append_leaf(
             enum_values=enum_values,
             regex_pattern=regex_pattern,
             required=bool(node.get("required", False)),
-            aliases=list(node.get("aliases", [])),
+            aliases=_parse_aliases(node.get("aliases", []), ".".join(path_parts)),
             multivalued=bool(node.get("multivalued", False)),
         )
     )

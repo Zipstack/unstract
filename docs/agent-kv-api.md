@@ -145,7 +145,7 @@ A schema node is one of three shapes, decided structurally:
   | `description` | **yes** | Prompted to the extractor; also fed to the breadcrumb-prefixed `effective_description`. |
   | `format` | no (default `string`) | `string` \| `number` \| `currency` \| `date` \| `enum:v1,v2,…` \| `regex:<pattern>` \| any other free-text hint. `number`/`currency` parse via a strip-then-`float()` check; `date` accepts a fixed set of common formats; `enum` matches case-insensitively, and an `enum:true,false` key comes back in `record` and `normalized_record` as a JSON boolean (`true`/`false`; a blank value stays `""`); `regex` is `re.fullmatch`. |
   | `required` | no (default `false`) | Completeness is checked separately from format. |
-  | `aliases` | no (default `[]`) | Alternate names/labels to help the extractor recognize the field. |
+  | `aliases` | no (default `[]`) | Other labels the same field appears under on the page (`"Supplier"` for `vendor_name`). They are given to the extractor alongside the `description`, so they are worth setting wherever your documents disagree on wording. **A list of non-blank strings**, each at most 100 characters: a bare string (`"aliases": "Supplier"`) is a 400, not eight one-letter aliases. Stripped and de-duplicated, and the 10-alias cap counts what is left. |
   | `multivalued` | no (default `false`) | Value is a comma-separated string, also when the model answers with a list (`["Moisture", "Ash"]` comes back as `"Moisture, Ash"`); each element is format-checked independently. |
 
   A node mixing object values and scalar attributes is a **compile-time error**
@@ -166,10 +166,18 @@ A schema node is one of three shapes, decided structurally:
   ```
 
   `_array`'s value is itself a flat object of leaf columns (row-local paths, not
-  dotted). `description` is optional context; `_key` (optional) names a column used for
-  row identity in downstream scoring, otherwise rows are matched positionally. A
-  nested array inside an array's row schema is rejected at compile time ("not supported
-  in P8a") — arrays are single-level only in v1.
+  dotted). `description` is optional context. A nested array inside an array's row
+  schema is rejected at compile time ("not supported in P8a") — arrays are
+  single-level only in v1.
+
+  `_key` (optional) names **the column that identifies a row**, and it must be one
+  of the array's own columns. What it changes is `_dedup` below: with a `_key`, two
+  rows agreeing on that column are the same row and the later one is dropped even
+  where their other cells differ; without one, only rows identical in every extracted
+  column collapse. Set it when a column really is an identifier — a SKU, a line
+  number, an account code — and leave it off when no column is, because dropping a
+  row on a non-identifying column loses data. `_dedup: false` turns the whole thing
+  off and `_key` is then irrelevant.
 
   `_dedup` (optional, default `true`) controls whether rows identical in **every**
   extracted column are collapsed to one. Leave it on for documents where
@@ -215,7 +223,8 @@ Enforced by `compile_schema` regardless of the byte-size cap below (`SchemaCaps`
 | Max columns per array | 40 |
 | Max nesting depth | 6 |
 | Max regex pattern length | 200 |
-| Max aliases per field | 10 |
+| Max aliases per field | 10 (distinct, after stripping and de-duplication) |
+| Max length of one alias | 100 |
 | Max description length | 500 |
 | Max constraints | 30 |
 

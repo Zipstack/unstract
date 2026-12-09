@@ -519,3 +519,169 @@ class TestASchemaMustNameSomething:
         """A table-only schema declares no scalar leaf and is still a schema."""
         compiled = compile_schema({"rows": {"_array": {"sku": {"description": "s"}}}})
         assert not compiled.key_specs and len(compiled.array_specs) == 1
+
+
+# ---------------------------------------------------------------------------
+# `aliases` and `_key`: the two attributes this compiler has always accepted
+# and validated while nothing downstream read either. The cloud engine's
+# prompt generator and its row dedup now do, so the shape of what reaches them
+# is part of the contract. Neither had a single test before.
+# ---------------------------------------------------------------------------
+def _leaf_with(**attrs) -> dict:
+    return {"vendor_name": {"description": "Who issued it", **attrs}}
+
+
+def test_aliases_reach_the_compiled_leaf():
+    out = compile_schema(_leaf_with(aliases=["Supplier", "Issued by"]))
+
+    assert out.key_specs[0].aliases == ["Supplier", "Issued by"]
+
+
+def test_a_leaf_with_no_aliases_compiles_to_none():
+    # The default has to stay a list: the prompt generator iterates it.
+    assert compile_schema(_leaf_with()).key_specs[0].aliases == []
+
+
+def test_aliases_as_a_bare_string_is_refused_rather_than_split_into_letters():
+    # The single most likely author mistake. `list("Supplier")` is eight
+    # one-character aliases, under the ten-alias cap, so it used to compile --
+    # and every one of those letters reached the prompt.
+    with pytest.raises(SchemaError, match="must be a list of strings"):
+        compile_schema(_leaf_with(aliases="Supplier"))
+
+
+def test_aliases_as_a_mapping_is_refused_rather_than_read_for_its_keys():
+    """Refused EARLIER, by the leaf/interior rule, and that is worth pinning.
+
+    `list({"Supplier": 1})` is `["Supplier"]` -- a mapping read for its keys,
+    which is the other half of the bare-string mistake -- but it never reaches
+    the alias check: a node whose `aliases` value is an object mixes object
+    children with scalar attributes, so the walk rejects the node itself.
+
+    So the guard in `_parse_aliases` is genuinely unreachable for this one
+    shape. Asserted here rather than left implied, because the obvious reading
+    of that guard is that it is what refuses this, and a later change to the
+    leaf/interior rule is what would make it true.
+    """
+    with pytest.raises(SchemaError, match="mixes object children"):
+        compile_schema(_leaf_with(aliases={"Supplier": 1}))
+
+
+def test_a_non_iterable_aliases_is_a_schema_error_not_a_crash():
+    # `list(5)` raises TypeError, which `compile_schema` does not catch -- so
+    # this was a 500 on the submit endpoint rather than a 400.
+    with pytest.raises(SchemaError, match="must be a list of strings"):
+        compile_schema(_leaf_with(aliases=5))
+
+
+@pytest.mark.parametrize("entry", [1, None, True, ["Supplier"], {"a": 1}])
+def test_a_non_string_alias_entry_is_refused(entry):
+    with pytest.raises(SchemaError, match="must be a list of strings"):
+        compile_schema(_leaf_with(aliases=["Supplier", entry]))
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\t\n"])
+def test_a_blank_alias_is_refused(blank):
+    # Nothing on a page is labelled with whitespace, and an empty alias in the
+    # prompt is an instruction to match nothing in particular.
+    with pytest.raises(SchemaError, match="blank alias"):
+        compile_schema(_leaf_with(aliases=[blank]))
+
+
+def test_aliases_are_stripped_and_exactly_deduplicated():
+    out = compile_schema(
+        _leaf_with(aliases=["  Supplier  ", "Supplier", "Issued by", "Supplier"])
+    )
+
+    # Order is the author's, first occurrence wins.
+    assert out.key_specs[0].aliases == ["Supplier", "Issued by"]
+
+
+def test_the_alias_cap_counts_distinct_aliases_not_repeats():
+    # Eleven entries, one distinct label: under the cap, because the cap bounds
+    # what reaches the prompt.
+    out = compile_schema(_leaf_with(aliases=["Supplier"] * 11))
+
+    assert out.key_specs[0].aliases == ["Supplier"]
+
+
+def test_too_many_distinct_aliases_is_refused():
+    caps = SchemaCaps()
+    too_many = [f"Label {n}" for n in range(caps.max_aliases + 1)]
+
+    with pytest.raises(SchemaError, match=f"max_aliases={caps.max_aliases}"):
+        compile_schema(_leaf_with(aliases=too_many))
+
+
+def test_an_overlong_alias_is_refused():
+    from unstract.agent_kv_schema.kv_schema import MAX_ALIAS_LEN
+
+    with pytest.raises(SchemaError, match="alias exceeds"):
+        compile_schema(_leaf_with(aliases=["x" * (MAX_ALIAS_LEN + 1)]))
+
+    # The bound itself is inclusive, so the cap is a cap and not an off-by-one.
+    assert compile_schema(_leaf_with(aliases=["x" * MAX_ALIAS_LEN])).key_specs[
+        0
+    ].aliases == ["x" * MAX_ALIAS_LEN]
+
+
+def test_aliases_on_an_array_column_are_compiled_too():
+    # Array columns walk through the same leaf compiler, and the dedup and
+    # prompt paths both read the column specs -- so a column alias has to
+    # arrive the same way a scalar's does.
+    out = compile_schema(
+        {
+            "line_items": {
+                "description": "One row per line",
+                "_array": {"sku": {"description": "SKU", "aliases": ["Item code"]}},
+            }
+        }
+    )
+
+    assert out.array_specs[0].item_specs[0].aliases == ["Item code"]
+
+
+def test_the_key_column_reaches_the_compiled_array():
+    assert compile_schema(VALID).array_specs[0].key_column == "sku"
+
+
+def test_an_array_with_no_key_column_compiles_to_positional():
+    out = compile_schema(
+        {"rows": {"description": "r", "_array": {"a": {"description": "A"}}}}
+    )
+
+    assert out.array_specs[0].key_column == ""
+
+
+def test_the_key_column_is_stripped():
+    out = compile_schema(
+        {
+            "rows": {
+                "description": "r",
+                "_key": "  sku  ",
+                "_array": {"sku": {"description": "SKU"}},
+            }
+        }
+    )
+
+    assert out.array_specs[0].key_column == "sku"
+
+
+@pytest.mark.parametrize("bad", [5, ["sku"], {"sku": 1}, None, True])
+def test_a_non_string_key_column_is_refused_by_name(bad):
+    """Not left to the unknown-column check.
+
+    `str(raw)` accepted anything, and the name it produced -- `"5"`,
+    `"{'sku': 1}"` -- was then rejected with a message quoting that rendering
+    back at the author instead of naming the real problem.
+    """
+    with pytest.raises(SchemaError, match="_key must be a column name"):
+        compile_schema(
+            {
+                "rows": {
+                    "description": "r",
+                    "_key": bad,
+                    "_array": {"sku": {"description": "SKU"}},
+                }
+            }
+        )
