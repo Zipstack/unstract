@@ -332,17 +332,40 @@ class RuleTests(SimpleTestCase):
         self.assertEqual(
             _lint(ADD_ACTIVE, null), [("0", "add-not-null"), ("1", "raw-sql")]
         )
-        # A default kept by the same release, removed again by a later migration of it:
+        # A default kept earlier in the release, removed again by a later statement:
         # the previous release's INSERTs omit the column and now fail.
         keep = migrations.RunSQL(
             "ALTER TABLE widget ADD COLUMN flag boolean NOT NULL DEFAULT false"
         )
-        for removal in ("SET DEFAULT NULL", "SET DEFAULT null::boolean", "DROP DEFAULT"):
+        for removal in (
+            "SET DEFAULT NULL",
+            "SET DEFAULT null::boolean",
+            "SET DEFAULT (NULL)",
+            "SET DEFAULT ( (null) )",
+            "SET DEFAULT CAST(NULL AS boolean)",
+            "SET DEFAULT(NULL)",
+            "DROP DEFAULT",
+        ):
             with self.subTest(removal):
                 remove = migrations.RunSQL(
                     f"ALTER TABLE widget ALTER COLUMN flag {removal}"
                 )
                 self.assertEqual(_lint(keep, remove), [("1", "raw-sql")])
+        # Still a default: not removed, nothing to review.
+        for kept in ("SET DEFAULT NULLIF(1, 2)", "SET DEFAULT(0)", "set default 'NULL'"):
+            with self.subTest(kept):
+                change = migrations.RunSQL(f"ALTER TABLE widget ALTER COLUMN flag {kept}")
+                self.assertEqual(_lint(keep, change), [])
+        # A NULL default on ADD COLUMN is no default: NOT NULL then breaks old INSERTs.
+        add = "ALTER TABLE widget ADD COLUMN flag boolean NOT NULL DEFAULT"
+        for value in ("NULL", "(NULL)", "NULL::boolean", "CAST(NULL AS boolean)"):
+            with self.subTest(value):
+                self.assertEqual(_sql(f"{add} {value}"), [("0", "add-not-null")])
+        self.assertEqual(_sql(f"{add} false"), [])
+        # Lower case, as Django writes it: making the column nullable needs no review.
+        self.assertEqual(
+            _sql("alter table widget alter column note drop not null"), []
+        )
 
     def test_a_comma_inside_a_default_is_not_an_action_separator(self) -> None:
         meta = migrations.AddField("widget", "meta", models.JSONField(default=dict))
@@ -436,6 +459,9 @@ class RuleTests(SimpleTestCase):
             "ALTER TABLE probe_gadget RENAME COLUMN label TO title",
             "ALTER TABLE probe_gadget ALTER COLUMN label TYPE text",
             "ALTER TABLE probe_gadget ALTER COLUMN label SET NOT NULL",
+            "ALTER TABLE probe_gadget ALTER COLUMN label DROP DEFAULT",
+            "ALTER TABLE probe_gadget ALTER COLUMN label SET DEFAULT NULL",
+            "ALTER TABLE probe_gadget ALTER COLUMN label SET STORAGE EXTERNAL",
             "ALTER TABLE probe_gadget RENAME TO probe_gizmo",
         ):
             with self.subTest(statement):
@@ -1559,7 +1585,7 @@ class RuleTests(SimpleTestCase):
                     _sql(f"{add} serial integer NOT NULL DEFAULT 0 {unique}"),
                     [("0", "add-unique")],
                 )
-        # Nullable too: a default from this or a later statement gives every INSERT
+        # Without NOT NULL too: a default from this or a later statement gives every INSERT
         # of the previous release the same value.
         for definition in (
             "token text UNIQUE",
@@ -1571,7 +1597,41 @@ class RuleTests(SimpleTestCase):
             with self.subTest(definition):
                 self.assertEqual(_sql(f"{add} {definition}"), [("0", "add-unique")])
         self.assertEqual(_sql(f"{add} token text DEFAULT 'UNIQUE'"), [])
-        self.assertEqual(_sql(f"{add} token text DEFAULT make_unique_token()"), [])
+        for definition in (
+            "token text DEFAULT make_unique_token()",
+            "token text DEFAULT nonunique()",
+            "token text DEFAULT uniqueness()",
+        ):
+            with self.subTest(definition):
+                self.assertEqual(_sql(f"{add} {definition}"), [])
+        # A default set later in the release is the case the nullable rule is for.
+        later = migrations.RunSQL(
+            [f"{add} token text UNIQUE", "ALTER TABLE widget ALTER COLUMN token SET DEFAULT 'x'"]
+        )
+        self.assertEqual(_lint(later), [("0", "add-unique")])
+        # The finding says why a nullable unique column is reported; NOT NULL needs not.
+        def detail(statement: str) -> str:
+            new = _migration("0002_new", [migrations.RunSQL(statement)])
+            return compat.lint([_released(), new], RELEASED)[0].detail
+
+        self.assertIn("a default, now or later", detail(f"{add} token text UNIQUE"))
+        self.assertNotIn(
+            "a default, now or later",
+            detail(f"{add} serial integer NOT NULL DEFAULT 0 UNIQUE"),
+        )
+        self.assertIn(
+            "removes the default",
+            detail("ALTER TABLE widget ALTER COLUMN code SET DEFAULT (NULL)"),
+        )
+        self.assertNotIn(
+            "removes the default",
+            detail("ALTER TABLE widget ALTER COLUMN code SET STORAGE EXTERNAL"),
+        )
+        # Both constraints of one definition are reported.
+        self.assertEqual(
+            _sql(f"{add} size integer UNIQUE CHECK (size > 0)"),
+            [("0", "add-unique"), ("0", "add-constraint")],
+        )
         # A table of this release is exempt.
         on_new = "ALTER TABLE probe_gadget ADD COLUMN size integer NOT NULL UNIQUE CHECK (size > 0)"
         self.assertEqual(_lint(GADGET, migrations.RunSQL(on_new)), [])

@@ -470,10 +470,15 @@ _DATA = re.compile(r"(UPDATE|INSERT|DELETE|TRUNCATE|MERGE|COPY|WITH)\b", re.I)
 _DATA_TARGET = re.compile(
     rf"(?:UPDATE|INSERT\s+INTO|DELETE\s+FROM)\s+(?:ONLY\s+)?{_NAME}", re.I
 )
-# What lets an INSERT that omits the column succeed. SET DEFAULT NULL does not.
-_SETS_DEFAULT = re.compile(r"SET\s+DEFAULT\s+(?!NULL\b)", re.I)
+# A NULL default value, however it is written: NULL, (NULL), NULL::type, CAST(NULL AS
+# type). An INSERT that omits the column gets NULL from it, as with no default.
+_NULL_VALUE = r"[\s(]*(?:CAST\s*\(\s*[\s(]*)?NULL\b"
+# What lets an INSERT that omits the column succeed. A NULL default does not.
+_SETS_DEFAULT = re.compile(rf"SET\s+DEFAULT\b(?!{_NULL_VALUE})", re.I)
 _DROPS_NOT_NULL = re.compile(r"DROP\s+NOT\s+NULL\b", re.I)
-_REMOVES_DEFAULT = re.compile(r"(DROP\s+DEFAULT|SET\s+DEFAULT\s+NULL)\b", re.I)
+_REMOVES_DEFAULT = re.compile(
+    rf"DROP\s+DEFAULT\b|SET\s+DEFAULT\b(?={_NULL_VALUE})", re.I
+)
 # What a DO block may not contain to count as read-only. An assignment or a sequence
 # function writes without any statement keyword: v := setval(...). SELECT ... INTO a
 # variable stays allowed, because the index checks use it (workflow_v2 0029).
@@ -1282,7 +1287,7 @@ class _Linter:
             # Without quoted names: COLLATE pg_catalog."default" is not a DEFAULT.
             definition = re.sub(r'"[^"]*"', " ", add.group(2))
             not_null = re.search(r"\bNOT\s+NULL\b", definition, re.I)
-            default = re.search(r"\bDEFAULT\b", definition, re.I)
+            default = re.search(rf"\bDEFAULT\b(?!{_NULL_VALUE})", definition, re.I)
             kept = (table, _norm(add.group(1))) in self._kept
             if released is None:
                 return  # a table of this release
@@ -1292,7 +1297,14 @@ class _Linter:
             # can get a default from this or a later statement, and then every INSERT
             # of the previous release that omits it sends the same value.
             if re.search(r"\b(UNIQUE|PRIMARY\s+KEY)\b", definition, re.I):
-                self._report(path, "add-unique", detail)
+                self._report(
+                    path,
+                    "add-unique",
+                    detail
+                    if not_null
+                    else f"{detail} (the previous release does not write this column: "
+                    "a default, now or later, gives each of its INSERTs the same value)",
+                )
             if re.search(r"\bCHECK\b", definition, re.I):
                 self._report(path, "add-constraint", detail)
         else:
@@ -1302,15 +1314,17 @@ class _Linter:
         self, table: str, column: str, change: str, detail: str, path: str
     ) -> None:
         released = self.schema.get(table)
+        if released is None:
+            return  # a table of this release: the previous release never writes it
         # The field the previous release declares; None for a column it does not have.
-        model_field = (released or {}).get(column)
+        model_field = released.get(column)
         # A column Django created in a released auto-created many-to-many table: used by
         # the previous release, and NOT NULL.
         m2m = column in self.released_m2m.get(table, ())
         if re.match(r"SET\s+NOT\s+NULL\b", change, re.I):
             if model_field is None and not m2m:
                 # A column added in this release: the same hazard as add-not-null.
-                if released is not None and (table, column) not in self._kept_so_far:
+                if (table, column) not in self._kept_so_far:
                     self._report(path, "add-not-null", detail)
             elif model_field is not None and model_field.null:
                 self._report(path, "set-not-null", detail, table)
@@ -1323,8 +1337,13 @@ class _Linter:
             if model_field is not None or m2m:
                 self._report(path, "alter-column-type", detail, table)
         elif not (_SETS_DEFAULT.match(change) or _DROPS_NOT_NULL.match(change)):
-            # DROP DEFAULT and SET DEFAULT NULL included: an INSERT that omits the
+            # DROP DEFAULT and a NULL default included: an INSERT that omits the
             # column may rely on the default.
+            if _REMOVES_DEFAULT.match(change):
+                detail += (
+                    " (removes the default: an INSERT that leaves the column out "
+                    "now gets NULL)"
+                )
             self._report(path, "raw-sql", detail)
         if _REMOVES_DEFAULT.match(change):
             # Another writer's INSERT may leave the column out and rely on the default.
