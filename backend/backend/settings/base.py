@@ -365,6 +365,16 @@ AGENT_KV_ORG_LIMIT_CACHE_TTL_SECONDS = int(
 AGENT_KV_KEY_RATE_LIMIT_PER_MINUTE = int(
     os.environ.get("AGENT_KV_KEY_RATE_LIMIT_PER_MINUTE", 60)
 )
+# How long an accepted job may wait for a free concurrency slot before it is
+# failed. A queue needs a bound, or a batch submitted into a saturated
+# organisation sits until the result TTL reaps it with the caller told nothing.
+#
+# An hour, matching AGENT_KV_SWEEP_GRACE_SECONDS, because the two answer the
+# same operator question -- "how long before I should assume this is not
+# happening?" -- and two different answers to it would be arbitrary.
+AGENT_KV_MAX_QUEUE_WAIT_SECONDS = int(
+    os.environ.get("AGENT_KV_MAX_QUEUE_WAIT_SECONDS", 3600)
+)
 # When Redis is unreachable, do requests proceed? Default False = fail CLOSED
 # (429). Both Agent-KV limiters used to fail open implicitly, inside an `except`
 # block, so a Sentinel failover removed the concurrency ceiling and the per-key

@@ -16,7 +16,7 @@ from django.db.models.expressions import CombinedExpression
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from agent_kv import job_log
+from agent_kv import job_log, queueing
 from agent_kv.dispatch import dispatch_terminal_webhook
 from agent_kv.hitl import push_completed_job
 from agent_kv.maintenance import run_sweep, run_ttl_cleanup
@@ -567,6 +567,16 @@ class FinalizeView(APIView):
                 result_attached = self._salvage(job_id, org_id, body)
         finally:
             AgentKVConcurrencyLimiter.release(org_id, str(job_id))
+            # A freed slot is the moment a queued job can run, so promote here
+            # rather than waiting for the sweep: a sweep-only queue would add
+            # up to a whole tick of latency to every job in it.
+            #
+            # Inside the `finally` with the release, so the two cannot drift
+            # apart, and swallowing its own failures (see
+            # `promote_after_release`) because this job's own accounting is
+            # already done and must not be turned into an error by a failure
+            # to drain someone else's backlog. The sweep is the backstop.
+            queueing.promote_after_release(org_id)
 
         if job is None:
             logger.warning(

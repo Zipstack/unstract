@@ -28,6 +28,7 @@ from django.db.models import Q
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
+from agent_kv import queueing
 from agent_kv.dispatch import dispatch_terminal_webhook
 from agent_kv.models import AgentKVJob, JobStatus
 from agent_kv.rate_limiter import SLOT_TTL_SECONDS, AgentKVConcurrencyLimiter
@@ -62,9 +63,16 @@ _CACHE_SWEEP_LIMIT = 500
 #:
 #: The age cutoff is deliberately NOT in here: `created_at` never changes, so
 #: re-checking it would be noise. Only the two columns a dispatch mutates are.
+#: `dispatch_payload__isnull` is what separates a STUCK job from a QUEUED one.
+#: Both are PENDING with no `dispatched_at`, so without this clause every job
+#: waiting for a free slot would be force-failed as "never dispatched" one
+#: grace period after it was accepted -- the queue would work for an hour and
+#: then start killing its own backlog. Queued jobs have their own bound and
+#: their own error; see `queueing.fail_expired_queued_jobs`.
 _NEVER_DISPATCHED = {
     "status": JobStatus.PENDING,
     "dispatched_at__isnull": True,
+    "dispatch_payload__isnull": True,
 }
 _NEVER_DISPATCHED_ERROR = "Job was never dispatched"
 _STUCK_JOB_ERROR = "Job timed out"
@@ -333,7 +341,33 @@ def run_sweep() -> dict:
     # that frees it. Without this key, "the cap is being hit and the sweep is
     # recovering slots" and "the cap is being hit and nothing is recovering
     # anything" produce identical output.
-    return {"swept": swept, "timed_out": timed_out, "released": released}
+    # Phase 4 -- the queue. Two halves, both here rather than on the release
+    # path, because the release path is best-effort by design: it runs inside
+    # finalize's `finally` and must never turn a completed job into an error.
+    #
+    # `fail_expired` runs BEFORE `promote`, so a tick never promotes a job it
+    # is about to fail for having waited too long -- which would dispatch
+    # billable work and then terminalize it.
+    queue_expired = queueing.fail_expired_queued_jobs()
+    promoted = queueing.promote_all_organizations()
+    if queue_expired:
+        logger.warning(
+            "agent-kv sweep failed %s queued job(s) past "
+            "AGENT_KV_MAX_QUEUE_WAIT_SECONDS; the organisation's ceiling is "
+            "too low for its submit rate, or jobs are not completing",
+            queue_expired,
+        )
+    if promoted:
+        # INFO, not warning: the sweep promoting is normal when a release-path
+        # promote was missed, and only becomes interesting in volume.
+        logger.info("agent-kv sweep promoted %s queued job(s)", promoted)
+    return {
+        "swept": swept,
+        "timed_out": timed_out,
+        "released": released,
+        "promoted": promoted,
+        "queue_expired": queue_expired,
+    }
 
 
 def run_ttl_cleanup() -> dict:

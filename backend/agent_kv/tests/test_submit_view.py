@@ -19,6 +19,7 @@ from rest_framework.test import APIRequestFactory  # noqa: E402
 from agent_kv import execution_views as ev  # noqa: E402
 from agent_kv.hitl_config import ResolvedHitl  # noqa: E402
 from agent_kv.models import AgentKVJob, AgentKVKey, JobStatus  # noqa: E402
+from agent_kv.rate_limiter import SlotDecision  # noqa: E402
 from agent_kv.tests._factories import kv_key  # noqa: E402
 
 
@@ -217,9 +218,82 @@ def test_key_rate_limited_429s(m_keys, m_plugin, m_rate):
 
 
 # ---------------------------------------------------------------------------
-# 429: concurrency-slot refusal. No job row must be persisted (save() never
-# called) and staging must never run.
+# A FULL ceiling no longer refuses -- it queues. The 429 that used to come back
+# here is why a multi-file submit would have been useless (a 32-file batch
+# against a ceiling of 5 would have had 27 files rejected at the door) and why
+# every client had to implement its own bounded pool.
+#
+# The limiter being UNUSABLE is a different case and still refuses, because
+# with Redis gone the promoter cannot acquire either: accepting the job would
+# hand the caller a 202 followed by a queue-timeout failure instead of a 429
+# they can act on.
 # ---------------------------------------------------------------------------
+@mock.patch.object(ev, "dispatch_job")
+@mock.patch.object(AgentKVJob, "save", autospec=True)
+@mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@mock.patch.object(ev, "SubmitSerializer")
+@mock.patch.object(ev, "check_key_rate", return_value=True)
+@mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
+@mock.patch.object(AgentKVKey, "objects")
+def test_a_full_ceiling_queues_the_job_instead_of_refusing_it(
+    m_keys, m_plugin, m_rate, m_serializer_cls, m_limiter, m_stage, m_save, m_dispatch
+):
+    m_keys.get.return_value = kv_key()
+    _mock_serializer(m_serializer_cls)
+    m_limiter.acquire_slot.return_value = SlotDecision(
+        acquired=False, limit_type="organization", limit=5
+    )
+    m_save.side_effect = _stamp_created_at
+
+    resp = ev.SubmitView.as_view()(_authed_post())
+
+    assert resp.status_code == 202
+    assert resp.data["queued"] is True
+    # Accepted: the file IS staged and the row IS persisted, because a promoter
+    # has to be able to dispatch it later.
+    assert m_stage.called
+    assert m_save.called
+    # ...but nothing is dispatched in this request.
+    assert not m_dispatch.called
+
+
+@mock.patch.object(ev, "dispatch_job")
+@mock.patch.object(AgentKVJob, "save", autospec=True)
+@mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@mock.patch.object(ev, "SubmitSerializer")
+@mock.patch.object(ev, "check_key_rate", return_value=True)
+@mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
+@mock.patch.object(AgentKVKey, "objects")
+def test_a_queued_job_persists_what_it_needs_to_be_dispatched_later(
+    m_keys, m_plugin, m_rate, m_serializer_cls, m_limiter, m_stage, m_save, m_dispatch
+):
+    """The schema and options exist only in this request. A queued row without
+    them could never be dispatched, and the job would sit until it timed out.
+    """
+    m_keys.get.return_value = kv_key()
+    _mock_serializer(m_serializer_cls)
+    m_limiter.acquire_slot.return_value = SlotDecision(
+        acquired=False, limit_type="organization", limit=5
+    )
+    saved = []
+    def _capture(job, *a, **kw):
+        saved.append(job.dispatch_payload)
+        _stamp_created_at(job, *a, **kw)
+    m_save.side_effect = _capture
+
+    ev.SubmitView.as_view()(_authed_post())
+
+    assert len(saved) == 1
+    payload = saved[0]
+    assert payload is not None
+    assert "schema" in payload and "options" in payload
+    # The page range rides in `options`, exactly as dispatch expects it.
+    assert "page_start" in payload["options"]
+    assert "page_end" in payload["options"]
+
+
 @mock.patch.object(AgentKVJob, "save")
 @mock.patch.object(ev, "stage_input")
 @mock.patch.object(ev, "AgentKVConcurrencyLimiter")
@@ -227,12 +301,14 @@ def test_key_rate_limited_429s(m_keys, m_plugin, m_rate):
 @mock.patch.object(ev, "check_key_rate", return_value=True)
 @mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
 @mock.patch.object(AgentKVKey, "objects")
-def test_concurrency_limited_429s_with_no_job_row(
+def test_an_unusable_limiter_still_429s_with_no_job_row(
     m_keys, m_plugin, m_rate, m_serializer_cls, m_limiter, m_stage, m_save
 ):
     m_keys.get.return_value = kv_key()
     _mock_serializer(m_serializer_cls)
-    m_limiter.check_and_acquire.return_value = False
+    m_limiter.acquire_slot.return_value = SlotDecision(
+        acquired=False, limit_type="unavailable"
+    )
 
     resp = ev.SubmitView.as_view()(_authed_post())
 
@@ -322,7 +398,11 @@ def test_happy_path_returns_202_with_job_id_status_and_status_url(
     )
     assert resp.data["status"] == JobStatus.DISPATCHED.lower()
 
-    assert m_limiter.check_and_acquire.called
+    # `queued` is part of the 202 now: `pending` alone cannot tell "accepted,
+    # dispatching" from "waiting for a slot".
+    assert resp.data["queued"] is False
+
+    assert m_limiter.acquire_slot.called
     assert m_stage.called
     assert m_save.called
     assert m_dispatch.called

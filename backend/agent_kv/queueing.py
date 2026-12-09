@@ -1,0 +1,194 @@
+"""Server-side queueing for Agent-KV submits.
+
+Before this, the concurrency ceiling was enforced by REFUSING work: the sixth
+concurrent submit got a 429 and the caller had to hold the backlog itself and
+retry. Nothing queued server-side. That made a multi-file submit close to
+useless -- a 32-file batch against a ceiling of 5 would have had 27 files
+rejected at the door -- and it pushed a bounded-pool implementation into every
+client.
+
+So the ceiling now means "concurrently EXTRACTING" rather than "submitted". A
+submit that cannot get a slot is accepted and left `PENDING` with its dispatch
+payload, and a promoter dispatches it when a slot frees.
+
+**Two promotion triggers, deliberately.** Finalize promotes immediately after
+it releases a slot, which is what keeps queue latency near zero; the sweep
+promotes as well, which is what guarantees liveness when the release path never
+ran -- a pod evicted between the release and the promote would otherwise leave
+a queue that nothing ever drains.
+
+**A queued job is NOT a stuck job**, and the sweep's phase 1 would have failed
+every one of them as "never dispatched" after an hour, since that is exactly
+what a queued row looks like. `dispatch_payload IS NOT NULL` is what tells the
+two apart, which is why that predicate is declared here and imported there
+rather than spelled twice.
+"""
+
+import logging
+from datetime import timedelta
+
+from django.conf import settings
+from django.utils import timezone
+
+from agent_kv.dispatch import dispatch_job
+from agent_kv.models import AgentKVJob, JobStatus
+from agent_kv.rate_limiter import AgentKVConcurrencyLimiter
+
+logger = logging.getLogger(__name__)
+
+#: What "waiting for a slot" means. Declared once because it is applied in
+#: three places: selecting jobs to promote, the guarded UPDATE that claims one,
+#: and the sweep's phase 1 exclusion. A fourth spelling is how one of them
+#: drifts.
+QUEUED = {
+    "status": JobStatus.PENDING,
+    "dispatched_at__isnull": True,
+    "dispatch_payload__isnull": False,
+}
+
+QUEUE_TIMEOUT_ERROR = "Job waited too long for a free concurrency slot"
+
+#: Promotions attempted per sweep tick. Bounded for the same reason the other
+#: sweep phases are: a backlog must not turn one tick into an unbounded run.
+_PROMOTE_BATCH_LIMIT = 100
+
+
+def payload_for(schema, options: dict) -> dict:
+    """The dispatch payload a queued job carries.
+
+    Only what `dispatch_job` cannot get from the row. `extractor`, `adapters`
+    and `custom_data` are already columns, so storing them here too would give
+    two sources for one fact.
+    """
+    return {"schema": schema, "options": options}
+
+
+def promote_for_organization(organization_id, budget: int = 1) -> int:
+    """Dispatch up to `budget` queued jobs for one organisation, oldest first.
+
+    FIFO by `created_at`, so a caller's first file is not starved by their
+    latest. Stops at the first refusal rather than trying the whole queue:
+    a refusal means there is no capacity, and the next job would be refused
+    for the same reason.
+
+    Returns the number actually dispatched.
+    """
+    org_id = str(organization_id)
+    promoted = 0
+    candidates = AgentKVJob.objects.filter(
+        organization_id=organization_id, **QUEUED
+    ).order_by("created_at")[:budget]
+
+    for job in candidates:
+        # The payload must be read BEFORE the claim, because claiming is what
+        # clears it.
+        payload = job.dispatch_payload or {}
+        decision = AgentKVConcurrencyLimiter.acquire_slot(org_id, str(job.id))
+        if not decision.acquired:
+            break
+
+        # Atomic claim. Two promoters can run at once -- a finalize and a sweep
+        # tick, or two finalizes -- and without this both would dispatch the
+        # same job, paying twice for one document.
+        claimed = AgentKVJob.objects.filter(id=job.id, **QUEUED).update(
+            dispatch_payload=None
+        )
+        if claimed != 1:
+            # Someone else took it, or it was cancelled between the select and
+            # here. Give the slot straight back; holding it would shrink the
+            # organisation's ceiling by one for six hours.
+            AgentKVConcurrencyLimiter.release(org_id, str(job.id))
+            continue
+
+        try:
+            dispatch_job(
+                job,
+                extractor=job.extractor,
+                schema=payload.get("schema"),
+                options=payload.get("options") or {},
+                adapters=job.adapters or {},
+                custom_data=job.custom_data,
+            )
+        except Exception:
+            # The payload is already cleared, so this job will not be promoted
+            # again -- which is correct: a dispatch failure is terminal here
+            # exactly as it is on the submit path.
+            logger.exception("agent-kv promotion dispatch failed for job %s", job.id)
+            AgentKVJob.mark_terminal(
+                job.id,
+                job.organization_id,
+                JobStatus.FAILED,
+                error="Job could not be dispatched; nothing was billed.",
+            )
+            AgentKVConcurrencyLimiter.release(org_id, str(job.id))
+            continue
+
+        promoted += 1
+        logger.info("agent-kv promoted queued job %s", job.id)
+    return promoted
+
+
+def promote_after_release(organization_id) -> int:
+    """Promote one job after a slot was freed.
+
+    One, because one slot was freed. Never raises: every caller is on a
+    terminal path (finalize, cancel) where the job's own accounting is already
+    done, and failing to drain the queue must not turn that into an error the
+    caller sees. The sweep covers whatever this misses.
+    """
+    try:
+        return promote_for_organization(organization_id, budget=1)
+    except Exception:
+        logger.exception(
+            "agent-kv queue promotion failed for organization %s", organization_id
+        )
+        return 0
+
+
+def promote_all_organizations() -> int:
+    """Sweep-side promotion: drain what the release-triggered path missed.
+
+    Grouped by organisation because the ceiling is per organisation: trying
+    jobs in global `created_at` order would let one saturated organisation's
+    backlog consume the whole batch budget and starve every other.
+    """
+    org_ids = (
+        AgentKVJob.objects.filter(**QUEUED)
+        .values_list("organization_id", flat=True)
+        .distinct()[:_PROMOTE_BATCH_LIMIT]
+    )
+    promoted = 0
+    for org_id in org_ids:
+        promoted += promote_for_organization(org_id, budget=_PROMOTE_BATCH_LIMIT)
+    return promoted
+
+
+def fail_expired_queued_jobs() -> int:
+    """Terminalize queued jobs that waited past `AGENT_KV_MAX_QUEUE_WAIT_SECONDS`.
+
+    A queue needs a bound, or a batch submitted into a saturated organisation
+    sits until the result TTL reaps it and the caller is told nothing. The
+    error names the real cause rather than reusing phase 1's "never
+    dispatched", which would send an operator looking for a lost dispatch that
+    never happened.
+
+    No slot to release: an expired job never acquired one.
+    """
+    cutoff = timezone.now() - timedelta(seconds=settings.AGENT_KV_MAX_QUEUE_WAIT_SECONDS)
+    expired = AgentKVJob.objects.filter(created_at__lt=cutoff, **QUEUED).order_by(
+        "created_at"
+    )[:_PROMOTE_BATCH_LIMIT]
+    failed = 0
+    for job in expired:
+        # `require=QUEUED` re-checks in the UPDATE, so a job promoted between
+        # the select and the write is not failed out from under its executor --
+        # the same race phase 1 closes the same way.
+        if AgentKVJob.mark_terminal(
+            job.id,
+            job.organization_id,
+            JobStatus.FAILED,
+            error=QUEUE_TIMEOUT_ERROR,
+            require=QUEUED,
+        ):
+            failed += 1
+    return failed

@@ -10,7 +10,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from agent_kv import job_log
+from agent_kv import job_log, queueing
 from agent_kv.constants import (
     LLM_WHISPERER_ADAPTER_ID,
     STAGE_NAMES_BY_EXTRACTOR,
@@ -33,7 +33,10 @@ from agent_kv.execution_views_result import result_payload
 from agent_kv.hitl_config import resolve as resolve_hitl
 from agent_kv.key_validator import AgentKVKeyValidator
 from agent_kv.models import AgentKVJob, AgentKVJobLog, JobStatus
-from agent_kv.rate_limiter import AgentKVConcurrencyLimiter, check_key_rate
+from agent_kv.rate_limiter import (
+    AgentKVConcurrencyLimiter,
+    check_key_rate,
+)
 from agent_kv.storage import delete_job_files, stage_input
 from unstract.agent_kv_schema.compile import SchemaError, compile_schema
 
@@ -701,12 +704,36 @@ class SubmitView(APIView):
             webhook_url=v["webhook_url"],
             expires_at=timezone.now() + timedelta(days=settings.AGENT_KV_RESULT_TTL_DAYS),
         )
-        if not AgentKVConcurrencyLimiter.check_and_acquire(org_id, str(job.id)):
-            raise RateLimited("Concurrent job limit reached")
+        # Unpack the single extractor entry into the FROZEN OSS<->cloud
+        # executor_params contract (`schema` + `options`). The wire format
+        # changed at the API edge only: the engine still receives exactly the
+        # option names it always did, so no cloud change is required.
+        #
+        # Built BEFORE the slot decision now, because a job that has to queue
+        # must persist these -- `dispatch_job` cannot reconstruct them from the
+        # row, and this request is the only place they exist.
+        entry = v["extractors"][0]
+        options = dict(entry["options"])
+        # Job-level, but the engine reads them from `options` (§7.1: the page
+        # range drives the shared OCR pass, so it cannot be per-extractor).
+        options["page_start"] = v["page_start"]
+        options["page_end"] = v["page_end"]
+
+        decision = AgentKVConcurrencyLimiter.acquire_slot(org_id, str(job.id))
+        # A ceiling being full no longer refuses the job -- it queues it, and a
+        # promoter dispatches it when a slot frees. The limiter being UNUSABLE
+        # is different and still refuses: with Redis gone the promoter cannot
+        # acquire either, so accepting the job would hand the caller a 202
+        # followed by a queue-timeout failure instead of a 429 they can retry.
+        if not decision.acquired and decision.limit_type == "unavailable":
+            raise RateLimited("Concurrency limiter unavailable")
+        queued = not decision.acquired
 
         job_saved = False
         try:
             job.input_ref = stage_input(org_id, str(job.id), v["file"])
+            if queued:
+                job.dispatch_payload = queueing.payload_for(entry["keys"], options)
             job.save()
             job_saved = True
         except Exception:
@@ -719,20 +746,11 @@ class SubmitView(APIView):
                 job_saved=job_saved,
             )
 
-        # Unpack the single extractor entry into the FROZEN OSS<->cloud
-        # executor_params contract (`schema` + `options`). The wire format
-        # changed at the API edge only: the engine still receives exactly the
-        # option names it always did, so no cloud change is required.
-        entry = v["extractors"][0]
-        options = dict(entry["options"])
-        # Job-level, but the engine reads them from `options` (§7.1: the page
-        # range drives the shared OCR pass, so it cannot be per-extractor).
-        options["page_start"] = v["page_start"]
-        options["page_end"] = v["page_end"]
-
-        failed = _dispatch_or_fail(job, org_id, entry, options)
-        if failed is not None:
-            return failed
+        # A queued job is dispatched by a promoter, not here.
+        if not queued:
+            failed = _dispatch_or_fail(job, org_id, entry, options)
+            if failed is not None:
+                return failed
 
         inline = _sync_wait_response(job, v["timeout"])
         if inline is not None:
@@ -746,6 +764,11 @@ class SubmitView(APIView):
                 "status": job.status.lower(),
                 "status_url": f"/{settings.AGENT_KV_PATH_PREFIX}/{job.id}",
                 "created_at": job.created_at.isoformat(),
+                # Additive, and necessary: `pending` used to mean "accepted,
+                # dispatching now" and now also means "waiting for a slot". A
+                # caller sizing its poll interval cannot tell those apart from
+                # the status alone.
+                "queued": queued,
             },
             status=202,
         )

@@ -187,6 +187,32 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
     # as purged. "The caller asked for this to be destroyed" is a fact about the
     # request, so it is recorded as one instead of being re-derived later.
     files_purged = models.BooleanField(default=False)
+    #: What a QUEUED job needs in order to be dispatched later, and the marker
+    #: that it is queued at all.
+    #:
+    #: `dispatch_job` needs the compiled `schema` and the `options`, and both
+    #: arrive in the submit request and were previously passed straight
+    #: through to dispatch -- nothing on this row held them. A job that waits
+    #: for a free slot therefore had nothing to be dispatched FROM.
+    #:
+    #: Written ONLY when a slot was refused, and cleared the moment a promoter
+    #: claims the job. So a job dispatched in its own request never stores it,
+    #: which matters: a schema may be AGENT_KV_MAX_SCHEMA_BYTES (256 KiB), and
+    #: a 32-file batch would otherwise persist 8 MiB of identical schemas.
+    #:
+    #: Clearing it is also the ATOMIC CLAIM. `UPDATE ... WHERE status=PENDING
+    #: AND dispatch_payload IS NOT NULL` returning 1 is what makes two
+    #: concurrent promoters unable to dispatch the same job twice, so this
+    #: column is load-bearing for correctness and not just storage.
+    dispatch_payload = models.JSONField(
+        null=True,
+        blank=True,
+        db_comment=(
+            "Schema and options for a job awaiting a concurrency slot. NULL "
+            "for every job that is not queued; cleared atomically when a "
+            "promoter claims the job."
+        ),
+    )
     tags = models.JSONField(default=list, blank=True)
     custom_data = models.JSONField(null=True, blank=True)
     # The review queue the caller named at submit, empty when they named none.
