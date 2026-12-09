@@ -1,3 +1,4 @@
+import copy
 import os
 import uuid
 from unittest import mock
@@ -1214,6 +1215,18 @@ def test_an_enqueue_that_failed_hands_delivery_back_to_the_worker(
 # (7f) The OCR text for the review record's Raw View rides on the result only
 # as far as finalize: it is taken off before the result is stored, so an API
 # caller never reads it, and handed to the review push instead.
+def _record_stored(m_write):
+    """What storage received, copied at the call: the pop mutates the same dict."""
+    stored = []
+
+    def write(org_id, job_id, result):
+        stored.append(copy.deepcopy(result))
+        return "org/o/agent_kv/j/result.json"
+
+    m_write.side_effect = write
+    return stored
+
+
 @mock.patch.object(iv.AgentKVConcurrencyLimiter, "release")
 @mock.patch.object(iv, "push_completed_job")
 @mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
@@ -1223,6 +1236,7 @@ def test_an_enqueue_that_failed_hands_delivery_back_to_the_worker(
 def test_finalize_success_sends_the_review_text_to_review_and_not_to_storage(
     m_jobs, m_write, m_delete_input, m_mark_terminal, m_push, m_release
 ):
+    stored = _record_stored(m_write)
     job = AgentKVJob(status=JobStatus.RUNNING, hitl_queue_name="coa")
     m_jobs.filter.return_value.first.return_value = job
 
@@ -1240,7 +1254,7 @@ def test_finalize_success_sends_the_review_text_to_review_and_not_to_storage(
     )
 
     assert resp.status_code == 200
-    m_write.assert_called_once_with("org1", str(job_id), {"record": {"a": 1}})
+    assert stored == [{"record": {"a": 1}}]
     m_push.assert_called_once_with(
         job, {"record": {"a": 1}}, review_text="L1:    Pasta COA"
     )
@@ -1254,6 +1268,7 @@ def test_finalize_success_sends_the_review_text_to_review_and_not_to_storage(
 def test_finalize_for_a_cancelled_job_stores_no_review_text(
     m_jobs, m_write, m_salvage, m_delete_result, m_release
 ):
+    stored = _record_stored(m_write)
     job = AgentKVJob(status=JobStatus.CANCELLED, hitl_queue_name="coa")
     m_jobs.filter.return_value.first.return_value = job
 
@@ -1270,7 +1285,7 @@ def test_finalize_for_a_cancelled_job_stores_no_review_text(
         job_id=job_id,
     )
 
-    m_write.assert_called_once_with("org1", str(job_id), {"record": {"a": 1}})
+    assert stored == [{"record": {"a": 1}}]
 
 
 @mock.patch.object(iv.AgentKVConcurrencyLimiter, "release")
@@ -1280,6 +1295,7 @@ def test_finalize_for_a_cancelled_job_stores_no_review_text(
 def test_a_failure_finalize_stores_no_review_text(
     m_jobs, m_write, m_mark_terminal, m_release
 ):
+    stored = _record_stored(m_write)
     job = AgentKVJob(status=JobStatus.RUNNING, webhook_url="", hitl_queue_name="coa")
     m_jobs.filter.return_value.first.return_value = job
 
@@ -1297,4 +1313,4 @@ def test_a_failure_finalize_stores_no_review_text(
         job_id=job_id,
     )
 
-    m_write.assert_called_once_with("org1", str(job_id), {"record": {"a": 1}})
+    assert stored == [{"record": {"a": 1}}]
