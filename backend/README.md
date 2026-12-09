@@ -109,9 +109,9 @@ migration has to leave the previous release working. CI checks this in
   `SET SCHEMA` cannot be waived: give `RunSQL` one plain statement per item, outside
   any `DO` block, so it is classified. One plain statement that renames (`RENAME TO`),
   or drops without `CASCADE`, a sequence, view, materialized view, trigger, function,
-  procedure, type or domain stays waivable. Rename an index with `RenameIndex`. Any
-  other statement that says `DROP`, `RENAME` or `SET SCHEMA` and is still
-  unrecognised once split has no way through but a change to the check.
+  procedure, type or domain stays waivable. Rename an index with `RenameIndex`. A
+  statement still reported as `unclassified-drop` once split has no way through but a
+  change to the check.
 
 "New" means not listed in `backend/tests/migration_baseline.txt`, which holds the
 migrations on the newest release branch. A table created by a new migration is exempt.
