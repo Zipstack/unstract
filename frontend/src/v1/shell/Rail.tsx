@@ -28,9 +28,21 @@ export type RailProps = Readonly<{
   store?: StoreApi<RailStore>;
 }>;
 
+function isApple(platform: string): boolean {
+  return /Mac|iPhone|iPad|iPod/.test(platform);
+}
+
 /** The toggle shortcut as its tooltip shows it: ⌘B on Apple platforms, Ctrl+B elsewhere. */
 export function railShortcutLabel(platform: string): string {
-  return /Mac|iPhone|iPad|iPod/.test(platform) ? "⌘B" : "Ctrl+B";
+  return isApple(platform) ? "⌘B" : "Ctrl+B";
+}
+
+/** ⌘ alone on Apple platforms, Ctrl alone elsewhere, as the tooltip says. */
+function hasShortcutModifier(event: KeyboardEvent): boolean {
+  const apple = isApple(globalThis.navigator?.platform ?? "");
+  return apple
+    ? event.metaKey && !event.ctrlKey
+    : event.ctrlKey && !event.metaKey;
 }
 
 /** True when B there belongs to text editing ("bold"), not to the rail. */
@@ -44,20 +56,22 @@ function isEditable(target: EventTarget | null): boolean {
 }
 
 /**
- * Ctrl+B or ⌘B anywhere outside a text field toggles the rail; a held key
- * toggles once. A key another handler has already claimed, or one pressed
- * while a modal layer is open, is left alone (and not prevented).
+ * ⌘B on Apple platforms, Ctrl+B elsewhere, anywhere outside a text field
+ * toggles the rail; a held key toggles once. It reads the physical B key, so
+ * it works on any keyboard layout. A key another handler has already
+ * claimed, or one pressed while a modal layer is open, is left alone (and
+ * not prevented).
  */
 function useToggleShortcut(toggle: () => void): void {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (
         !event.defaultPrevented &&
-        (event.metaKey || event.ctrlKey) &&
+        hasShortcutModifier(event) &&
         !event.repeat &&
         !event.altKey &&
         !event.shiftKey &&
-        event.key.toLowerCase() === "b" &&
+        event.code === "KeyB" &&
         !isEditable(event.target) &&
         !underModalLayer()
       ) {

@@ -3,7 +3,7 @@ import { Drawer } from "@v1/components/ui/overlay";
 import { RAIL_NARROW_QUERY } from "@v1/lib/rail";
 import { createRailStore } from "@v1/stores/rail";
 import { renderV1 } from "@v1/test";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DOCUMENT_STUDIO,
   LLM_WHISPERER,
@@ -250,12 +250,65 @@ describe("Rail", () => {
     expect(railShortcutLabel("")).toBe("Ctrl+B");
   });
 
-  it("toggles on Ctrl+B and on Meta+B", async () => {
-    const { user, store } = setup();
-    await user.keyboard("{Control>}b{/Control}");
-    expect(store.getState().state).toBe("collapsed");
-    await user.keyboard("{Meta>}b{/Meta}");
-    expect(store.getState().state).toBe("expanded");
+  describe("the platform's modifier", () => {
+    const onPlatform = (platform: string) =>
+      vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+    afterEach(() => vi.restoreAllMocks());
+
+    it("toggles on ⌘B on Apple platforms, and ignores Ctrl+B there", async () => {
+      onPlatform("MacIntel");
+      const { user, store } = setup();
+      await user.keyboard("{Control>}b{/Control}");
+      expect(store.getState().state).toBe("expanded");
+      await user.keyboard("{Meta>}b{/Meta}");
+      expect(store.getState().state).toBe("collapsed");
+    });
+
+    it("toggles on Ctrl+B elsewhere, and ignores the Meta key there", async () => {
+      onPlatform("Win32");
+      const { user, store } = setup();
+      await user.keyboard("{Meta>}b{/Meta}");
+      expect(store.getState().state).toBe("expanded");
+      await user.keyboard("{Control>}b{/Control}");
+      expect(store.getState().state).toBe("collapsed");
+    });
+
+    it("ignores ⌘ and Ctrl held together", async () => {
+      onPlatform("MacIntel");
+      const { user, store } = setup();
+      await user.keyboard("{Meta>}{Control>}b{/Control}{/Meta}");
+      expect(store.getState().state).toBe("expanded");
+    });
+
+    it("reads the physical B key, so a non-Latin layout toggles too", () => {
+      onPlatform("Linux x86_64");
+      const { store } = setup();
+      act(() => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "и",
+            code: "KeyB",
+            ctrlKey: true,
+          }),
+        );
+      });
+      expect(store.getState().state).toBe("collapsed");
+    });
+
+    it("ignores another key that types b on its layout", () => {
+      onPlatform("Linux x86_64");
+      const { store } = setup();
+      act(() => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "b",
+            code: "KeyN",
+            ctrlKey: true,
+          }),
+        );
+      });
+      expect(store.getState().state).toBe("expanded");
+    });
   });
 
   it("ignores a held Ctrl+B's repeated keydowns", () => {
@@ -263,7 +316,12 @@ describe("Rail", () => {
     const press = (repeat: boolean) =>
       act(() => {
         window.dispatchEvent(
-          new KeyboardEvent("keydown", { key: "b", ctrlKey: true, repeat }),
+          new KeyboardEvent("keydown", {
+            key: "b",
+            code: "KeyB",
+            ctrlKey: true,
+            repeat,
+          }),
         );
       });
     press(false);
@@ -275,6 +333,7 @@ describe("Rail", () => {
     setup();
     const event = new KeyboardEvent("keydown", {
       key: "b",
+      code: "KeyB",
       ctrlKey: true,
       bubbles: true,
       cancelable: true,
@@ -311,6 +370,7 @@ describe("Rail", () => {
       inner.dispatchEvent(
         new KeyboardEvent("keydown", {
           key: "b",
+          code: "KeyB",
           ctrlKey: true,
           bubbles: true,
         }),
@@ -323,6 +383,7 @@ describe("Rail", () => {
   const ctrlB = () =>
     new KeyboardEvent("keydown", {
       key: "b",
+      code: "KeyB",
       ctrlKey: true,
       bubbles: true,
       cancelable: true,
