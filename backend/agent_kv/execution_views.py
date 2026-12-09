@@ -11,7 +11,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from agent_kv import job_log, queueing
+from agent_kv import job_log, presigned, queueing
 from agent_kv.constants import (
     LLM_WHISPERER_ADAPTER_ID,
     STAGE_NAMES_BY_EXTRACTOR,
@@ -28,7 +28,10 @@ from agent_kv.exceptions import (
 from agent_kv.execution_serializers import (
     _ADAPTERS_SERIALIZERS,
     SubmitSerializer,
+    UploadRefused,
     _never_selects_on_table,
+    page_counts,
+    validated_upload,
 )
 from agent_kv.execution_views_result import result_payload
 from agent_kv.hitl_config import resolve as resolve_hitl
@@ -620,6 +623,38 @@ def _resolved_adapters(entry: dict, agent_kv_key) -> dict:
     return requested
 
 
+def _document_for(spec: dict, v: dict) -> tuple:
+    """``(upload, error)`` for one `file_specs` entry.
+
+    An uploaded document is already here and was already gated at validation
+    time, so this hands it straight back. A presigned one is fetched now and
+    runs the SAME gates -- extension, size, content type read from the bytes,
+    and the §6.1 page cap -- because the only difference between the two is
+    when the bytes arrived, not what is allowed to be in them.
+
+    ``spec`` is updated in place with the fetched document's page counts: they
+    are what the job row records and what the status document reports, and
+    there was nothing to measure until now.
+
+    A refusal comes back as ``(upload, message)`` rather than being raised,
+    with the upload still attached so the caller can drop its temporary file.
+    """
+    if spec["upload"] is not None:
+        return spec["upload"], None
+    upload = presigned.fetch(spec["url"])
+    try:
+        validated_upload(upload)
+        spec["pages_total"], spec["pages_selected"] = page_counts(
+            upload, v["page_start"], v["page_end"]
+        )
+    except UploadRefused as refusal:
+        # Prefixed with the URL, minus its query string. In a batch this is
+        # the only thing distinguishing one presigned document's refusal from
+        # another's, and the index alone would not say which URL it was.
+        return upload, f"{presigned.sanitized(spec['url'])}: {refusal.message}"
+    return upload, None
+
+
 def _accept_one_file(
     *,
     agent_kv_key,
@@ -632,7 +667,7 @@ def _accept_one_file(
     batch_id,
     accepted_any: bool,
 ) -> dict:
-    """Create, stage, slot and dispatch the job for ONE uploaded document.
+    """Create, stage, slot and dispatch the job for ONE document.
 
     Returns ``{"job": job, "queued": bool, "error": str | None}``. On a
     non-None ``error`` the job has already been terminalized and its slot
@@ -659,7 +694,6 @@ def _accept_one_file(
         # will spend. Ids only, never `adapter_metadata`: this column is
         # returned to the caller.
         adapters=entry.get("adapters") or {},
-        pages_total=spec["pages_total"],
         tags=v["tags"],
         custom_data=v["custom_data"],
         hitl_queue_name=hitl.queue_name,
@@ -683,18 +717,50 @@ def _accept_one_file(
         return {"job": job, "queued": False, "error": "Concurrency limiter unavailable"}
     queued = not decision.acquired
 
+    # The slot is held BEFORE the download, not after.
+    #
+    # The REST deployment view fetches first, but only because it already
+    # holds the uploaded bytes by then and has nothing to gain from waiting;
+    # `mcp_server/tools/execution.py` takes the slot first and is the ordering
+    # to copy. Downloading first would let a caller pull 32 documents through
+    # this worker with no claim on their organisation's capacity, which is a
+    # bandwidth and memory cost with no ceiling in front of it.
     job_saved = False
+    fetched = None
     try:
-        job.input_ref = stage_input(org_id, str(job.id), spec["upload"])
+        upload, doc_error = _document_for(spec, v)
+        # Assigned BEFORE the error check: a document that was fetched and
+        # then refused still has a temporary file to drop.
+        fetched = upload if (spec["url"] and upload is not None) else None
+        if doc_error is not None:
+            _abandon_job(job, org_id, doc_error, job_saved=False)
+            return {"job": job, "queued": False, "error": doc_error}
+        job.pages_total = spec["pages_total"]
+        job.input_ref = stage_input(org_id, str(job.id), upload)
         if queued:
             job.dispatch_payload = queueing.payload_for(entry["keys"], options)
         job.save()
         job_saved = True
+    except presigned.PresignedFetchError as refusal:
+        # The URL passed validation and the fetch still failed -- an expired
+        # signature, a deleted object, a timeout. Reported with the reason,
+        # which carries no query string, so the caller can tell a bad
+        # signature from a bad document.
+        logger.warning("agent-kv presigned fetch refused for job %s", job.id)
+        _abandon_job(job, org_id, refusal.message, job_saved=False)
+        return {"job": job, "queued": False, "error": refusal.message}
     except Exception:
         logger.exception("agent-kv staging/save failed for job %s", job.id)
         _discard_orphaned_input(job)
         _abandon_job(job, org_id, _NOT_ACCEPTED, job_saved=job_saved)
         return {"job": job, "queued": False, "error": _NOT_ACCEPTED}
+    finally:
+        # A document we downloaded is in a temporary file nothing else will
+        # delete: it was not created by Django's upload handling, so it is not
+        # in the request's cleanup. An uploaded file is the request's and is
+        # left alone.
+        if fetched is not None:
+            fetched.close()
 
     # A queued job is dispatched by a promoter, not here.
     if not queued:

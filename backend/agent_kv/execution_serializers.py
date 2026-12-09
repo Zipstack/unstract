@@ -10,7 +10,7 @@ import pdfplumber
 from django.conf import settings
 from rest_framework import serializers
 
-from agent_kv import custom_data
+from agent_kv import custom_data, presigned
 from agent_kv.constants import (
     EXTRACTOR_ROUTES,
     HITL_QUEUE_NAME_RE,
@@ -230,35 +230,125 @@ def _content_mime_type(f) -> str:
     return resolve_inconclusive_mime_type(mime_type, sample)
 
 
-def _validated_upload(f):
-    """Extension, size and content-type gate for one upload (spec §6.1).
+class UploadRefused(Exception):
+    """One document failed a §6.1 gate, carrying the caller-facing message.
 
-    Lifted out of ``SubmitSerializer.validate_file`` so the single `file` field
-    and every element of the `files` list run the identical gate. Keeping two
+    Not a ``serializers.ValidationError``, because the SAME gates now run in
+    two places that owe the caller different things. A multipart upload is
+    present at validation time, so its refusal is a 400 keyed by field and
+    index. A document fetched from a presigned URL does not exist until the
+    view has taken a concurrency slot and downloaded it, by which point
+    earlier documents in the batch may already be dispatched and billed -- so
+    its refusal is that file's `error` in the 202 body.
+
+    Each side translates; neither owns a second copy of the rules.
+
+    ``field`` names the REQUEST field at fault when it is not the document:
+    "page_start 9 is past the end of a 2-page document" is a complaint about
+    the range, not about the file, and keying it under the upload would send
+    the caller looking at the wrong thing.
+    """
+
+    def __init__(self, message: str, *, field: str | None = None):
+        super().__init__(message)
+        self.message = message
+        self.field = field
+
+
+def validated_upload(f):
+    """Extension, size and content-type gate for one document (spec §6.1).
+
+    Lifted out of ``SubmitSerializer.validate_file`` so every path that can
+    produce a document -- the single `file` field, each element of `files`, and
+    each file fetched from `presigned_urls` -- runs the identical gate. Keeping
     copies would have let them drift, and the drift would be invisible: a
     15-file batch whose third file is a renamed `.exe` would reach staging.
+
+    The content type is read from the BYTES, never from the name or from a
+    server's `Content-Type` header, which is what makes this safe to run on a
+    file fetched from a URL.
+
+    Raises:
+        UploadRefused: the document fails one of the three gates.
     """
     name = (f.name or "").lower()
     ext = "." + name.rsplit(".", 1)[-1] if "." in name else ""
     if ext not in ALLOWED_EXTENSIONS:
-        raise serializers.ValidationError(
+        raise UploadRefused(
             f"Unsupported file type '{ext}'; allowed: {sorted(ALLOWED_EXTENSIONS)}"
         )
     max_bytes = settings.AGENT_KV_MAX_FILE_SIZE_MB * 1024 * 1024
     if f.size > max_bytes:
-        raise serializers.ValidationError(
-            f"File exceeds {settings.AGENT_KV_MAX_FILE_SIZE_MB}MB limit"
-        )
+        raise UploadRefused(f"File exceeds {settings.AGENT_KV_MAX_FILE_SIZE_MB}MB limit")
     mime_type = _content_mime_type(f)
     if mime_type not in CONTENT_TYPES_BY_EXTENSION[ext]:
-        raise serializers.ValidationError(
+        raise UploadRefused(
             f"File content ({mime_type}) does not match its '{ext}' extension"
         )
     return f
 
 
+def page_counts(f, start: int, end: int | None) -> tuple[int | None, int | None]:
+    """``(pages_total, pages_selected)`` for one document, with §6.1 applied.
+
+    Per document, not per request: the page range is job-level but the counts
+    are not, so a batch pairing a 3-page PDF with a 300-page one must refuse
+    the second on its own count.
+
+    Both are None for Excel, which has no page concept pre-OCR (spec §6.1):
+    the size cap is already enforced and the engine enforces the post-OCR cap.
+
+    Raises:
+        UploadRefused: the document is over the page cap, unreadable, or the
+            requested range starts past its end.
+    """
+    ext = "." + (f.name or "").lower().rsplit(".", 1)[-1]
+    if ext not in PDF_LIKE:
+        return None, None
+    try:
+        with pdfplumber.open(f) as pdf:
+            pages_total = len(pdf.pages)
+    except Exception:
+        raise UploadRefused("Unreadable PDF") from None
+    finally:
+        f.seek(0)
+    if start > pages_total:
+        raise UploadRefused(
+            f"page_start {start} is past the end of a {pages_total}-page document",
+            field="page_start",
+        )
+    # The cap is on the DOCUMENT, not on the selected range, and the reason is
+    # billing rather than tidiness.
+    #
+    # This briefly compared `pages_selected` instead, on the premise that
+    # "pages 1-5 of a 400-page PDF is five pages of OCR". That premise is
+    # false. The engine renders EVERY page (`convert_pdf_to_images(
+    # file_content, dir)`) and OCRs the whole file -- `X2Text.process` takes
+    # `input_file_path` and no range at all -- and `load_pages(starting_page=,
+    # ending_page=)` filters afterwards, choosing only which rendered pages
+    # the agents look at. So pages 1-5 of a 400-page document costs 400 pages
+    # of OCR and is billed for 400.
+    #
+    # It also disagreed with the worker, which has always refused on
+    # `pages_total` (cloud `api_binding.py`). The caller got a 202, a
+    # concurrency slot and a staged upload, and then a failure -- the worst of
+    # both, since the refusal still arrived but only after the request looked
+    # accepted. Caught in review on #2317 / unstract-cloud#1828.
+    if pages_total > settings.AGENT_KV_MAX_PAGES:
+        raise UploadRefused(
+            f"Document has {pages_total} pages; max is "
+            f"{settings.AGENT_KV_MAX_PAGES} (§6.1). A page range does not "
+            "reduce this: the whole document is OCR'd and billed regardless "
+            "of page_start/page_end"
+        )
+    # `pages_selected` is the honest count of what will be EXTRACTED, which is
+    # what the status document reports.
+    last_page = pages_total if end is None else min(end, pages_total)
+    return pages_total, last_page - start + 1
+
+
 class UploadField(serializers.FileField):
-    """A multipart upload, gated by ``_validated_upload`` as it is read in.
+    """A multipart upload, gated by ``validated_upload`` as it is read in.
 
     The gate lives in the FIELD rather than in a ``validate_<name>`` method
     because `files` is a ``ListField``: a list field's child runs per element,
@@ -273,7 +363,10 @@ class UploadField(serializers.FileField):
     """
 
     def to_internal_value(self, data):
-        return _validated_upload(super().to_internal_value(data))
+        try:
+            return validated_upload(super().to_internal_value(data))
+        except UploadRefused as refusal:
+            raise serializers.ValidationError(refusal.message) from None
 
 
 def _never_selects_on_table(rules: dict) -> bool:
@@ -851,6 +944,20 @@ class SubmitSerializer(serializers.Serializer):
     # caller gets the batch body, whether it passed one file or thirty-two.
     file = UploadField(required=False)
     files = serializers.ListField(child=UploadField(), required=False)
+    # Documents the caller already has in their own S3 bucket. Combined with
+    # `files` against MAX_FILES_ALLOWED, because what the cap bounds is
+    # documents per request, not uploads per request.
+    #
+    # Only the URL is checked here. The DOCUMENT is checked after the view has
+    # taken a concurrency slot and fetched it -- it does not exist before
+    # then, and fetching at validation time would mean downloading up to 32
+    # documents before this request held any claim on the organisation's
+    # capacity. So a bad URL is a 400 and a bad document behind a good URL is
+    # that file's `error` in the 202.
+    presigned_urls = serializers.ListField(
+        child=serializers.CharField(max_length=2048, allow_blank=False),
+        required=False,
+    )
     extractors = serializers.CharField()  # JSON array string, or a file part
     # Job-level: the page range drives the shared OCR pass and the §6.1 page
     # cap, so it cannot differ between extractors reading the same document.
@@ -913,6 +1020,17 @@ class SubmitSerializer(serializers.Serializer):
                 f"{settings.AGENT_KV_MAX_CUSTOM_DATA_BYTES}-byte limit"
             )
         return value
+
+    def validate_presigned_urls(self, urls):
+        """Scheme, host and egress checks per URL, keyed by index."""
+        refusals = {
+            i: refusal
+            for i, refusal in ((i, presigned.url_refusal(u)) for i, u in enumerate(urls))
+            if refusal is not None
+        }
+        if refusals:
+            raise serializers.ValidationError(refusals)
+        return urls
 
     def validate_hitl_queue_name(self, value):
         """Refused when the feature is off, rather than accepted and dropped.
@@ -1006,25 +1124,31 @@ class SubmitSerializer(serializers.Serializer):
             )
         return value
 
-    #: One entry per accepted upload, in request order, each a dict of
-    #: ``upload`` / ``pages_total`` / ``pages_selected``:
+    #: One entry per document the request asks for, in request order -- every
+    #: upload first, then every presigned URL. Each is a dict of:
     #:
+    #: * ``upload`` -- the uploaded file, or None for a presigned URL, whose
+    #:   document does not exist until the view fetches it.
+    #: * ``url`` -- the presigned URL, or None for an upload.
     #: * ``pages_total`` -- measured page count of the document. None for
-    #:   Excel, which has no pre-OCR page concept. This is what metering and
-    #:   the status document report, and it is NOT what the page cap is
+    #:   Excel, which has no pre-OCR page concept, and None for a presigned
+    #:   URL until the view has fetched and measured it. This is what metering
+    #:   and the status document report, and it is NOT what the page cap is
     #:   compared against.
     #: * ``pages_selected`` -- how many pages the request actually asks to
-    #:   process, after `page_start` / `page_end`. None for Excel.
+    #:   process, after `page_start` / `page_end`. None in the same two cases.
     #:
     #: A list rather than two scalars because the page range is job-level but
     #: the counts are per document: files 1 and 2 of a batch can be a 3-page
     #: and a 300-page PDF, and the second must be refused on its own count.
-    #: ``SubmitView`` reads this positionally alongside ``validated_data`` to
-    #: build each job row. ``None`` until ``validate`` has run.
+    #: ``SubmitView`` iterates this to build each job row. ``None`` until
+    #: ``validate`` has run.
     file_specs: list | None = None
-    #: Which of `file` / `files` the request used. Decides both the error key
-    #: for a per-upload refusal and the shape of the 202 body. Read by
-    #: ``SubmitView``, so it is deliberately not name-mangled or private.
+    #: Which document field the request used: "file" for the legacy single
+    #: upload, "files" for anything that is a batch (`files`, `presigned_urls`
+    #: or both). Decides both the error key for a per-document refusal and the
+    #: shape of the 202 body. Read by ``SubmitView``, so it is deliberately
+    #: not name-mangled or private.
     uploads_field: str = "files"
 
     def validate_timeout(self, v):
@@ -1101,21 +1225,29 @@ class SubmitSerializer(serializers.Serializer):
             return {"file": detail}
         return {"files": {index: detail}}
 
-    def _normalized_uploads(self, data) -> list:
-        """The uploads as a list, from whichever of the two fields was used.
+    def _normalized_uploads(self, data) -> tuple[list, list]:
+        """``(uploads, urls)``, after deciding which document fields were used.
 
-        Exactly one of them, never both: accepting both and concatenating
-        would make `{"file": a, "files": [a]}` -- the obvious shape for a
-        caller mid-migration -- submit and bill the same document twice.
+        `file` is the legacy single-document form and combines with nothing:
+        `file` plus `files` would make `{"file": a, "files": [a]}` -- the
+        obvious shape mid-migration -- submit and bill the same document
+        twice, and `file` plus `presigned_urls` would be N+1 documents
+        answered with the flat single-job body, which has nowhere to report
+        the other N.
+
+        `files` and `presigned_urls` DO combine: they are two ways of handing
+        over a document, and the cap bounds documents per request rather than
+        uploads per request.
         """
         single = data.pop("file", None)
         listed = data.pop("files", None)
-        if single is not None and listed is not None:
+        urls = list(data.get("presigned_urls") or [])
+        if single is not None and (listed is not None or urls):
             raise serializers.ValidationError(
                 {
-                    "files": (
-                        "pass either `file` (one document) or `files` (a batch), "
-                        "not both"
+                    "file": (
+                        "`file` takes one document and combines with nothing: "
+                        "use `files` and/or `presigned_urls` for a batch"
                     )
                 }
             )
@@ -1125,20 +1257,27 @@ class SubmitSerializer(serializers.Serializer):
         else:
             self.uploads_field = "files"
             uploads = list(listed or [])
-        if not uploads:
-            raise serializers.ValidationError(
-                {"files": "at least one document is required: pass `file` or `files`"}
-            )
-        if len(uploads) > self.MAX_FILES_ALLOWED:
+        total = len(uploads) + len(urls)
+        if not total:
             raise serializers.ValidationError(
                 {
                     "files": (
-                        f"{len(uploads)} documents were submitted; the maximum is "
-                        f"{self.MAX_FILES_ALLOWED}"
+                        "at least one document is required: pass `file`, "
+                        "`files` or `presigned_urls`"
                     )
                 }
             )
-        if len(uploads) > 1 and data.get("timeout"):
+        if total > self.MAX_FILES_ALLOWED:
+            raise serializers.ValidationError(
+                {
+                    "files": (
+                        f"{total} documents were submitted; the maximum is "
+                        f"{self.MAX_FILES_ALLOWED} (uploads and presigned URLs "
+                        "combined)"
+                    )
+                }
+            )
+        if total > 1 and data.get("timeout"):
             # Sync mode holds the request open until the job terminalizes, and
             # with a per-organisation ceiling most of a batch is QUEUED rather
             # than running -- so waiting inline for N documents reliably
@@ -1157,79 +1296,33 @@ class SubmitSerializer(serializers.Serializer):
                 }
             )
         # Normalized back onto `data` under one key, so `validated_data` has a
-        # single shape for `SubmitView` to iterate regardless of which spelling
-        # arrived. `self.uploads_field` is what remembers the difference.
+        # single shape regardless of which spelling arrived.
+        # `self.uploads_field` is what remembers the difference.
         data["files"] = uploads
-        return uploads
+        return uploads, urls
 
     def _file_spec(self, f, start: int, end: int | None, *, index: int) -> dict:
-        """Page counts for one upload, and the §6.1 page cap applied to it.
+        """One upload's entry in `file_specs`, with the §6.1 page cap applied.
 
-        Per file rather than per request because the page range is job-level
-        while the counts are not: a batch's second document can be the one
-        that blows the cap, and it must be named.
+        The rules live in `page_counts`; this only decides whose 400 a refusal
+        becomes. A range complaint keys itself, a document complaint keys the
+        upload it is about.
         """
-        ext = "." + f.name.lower().rsplit(".", 1)[-1]
-        if ext not in PDF_LIKE:
-            # Excel: no page concept pre-OCR (spec §6.1); both counts stay
-            # None, the size cap is already enforced, and the engine enforces
-            # the post-OCR cap.
-            return {"upload": f, "pages_total": None, "pages_selected": None}
         try:
-            with pdfplumber.open(f) as pdf:
-                pages_total = len(pdf.pages)
-        except Exception:
+            pages_total, pages_selected = page_counts(f, start, end)
+        except UploadRefused as refusal:
+            if refusal.field:
+                raise serializers.ValidationError(
+                    {refusal.field: refusal.message}
+                ) from None
             raise serializers.ValidationError(
-                self._upload_error(index, "Unreadable PDF")
+                self._upload_error(index, refusal.message)
             ) from None
-        finally:
-            f.seek(0)
-        if start > pages_total:
-            raise serializers.ValidationError(
-                {
-                    "page_start": (
-                        f"page_start {start} is past the end of a "
-                        f"{pages_total}-page document"
-                    )
-                }
-            )
-        # The cap is on the DOCUMENT, not on the selected range, and the
-        # reason is billing rather than tidiness.
-        #
-        # This briefly compared `pages_selected` instead, on the premise
-        # that "pages 1-5 of a 400-page PDF is five pages of OCR". That
-        # premise is false. The engine renders EVERY page
-        # (`convert_pdf_to_images(file_content, dir)`) and OCRs the whole
-        # file -- `X2Text.process` takes `input_file_path` and no range at
-        # all -- and `load_pages(starting_page=, ending_page=)` filters
-        # afterwards, choosing only which rendered pages the agents look
-        # at. So pages 1-5 of a 400-page document costs 400 pages of OCR
-        # and is billed for 400.
-        #
-        # It also disagreed with the worker, which has always refused on
-        # `pages_total` (cloud `api_binding.py`). The caller got a 202,
-        # a concurrency slot and a staged upload, and then a failure --
-        # the worst of both, since the refusal still arrived but only
-        # after the request looked accepted. Caught in review on #2317 /
-        # unstract-cloud#1828.
-        #
-        # `pages_selected` is still computed: it is the honest count of
-        # what will be EXTRACTED, which is what the status document reports.
-        if pages_total > settings.AGENT_KV_MAX_PAGES:
-            raise serializers.ValidationError(
-                self._upload_error(
-                    index,
-                    f"Document has {pages_total} pages; max is "
-                    f"{settings.AGENT_KV_MAX_PAGES} (§6.1). A page range does "
-                    "not reduce this: the whole document is OCR'd and billed "
-                    "regardless of page_start/page_end",
-                )
-            )
-        last_page = pages_total if end is None else min(end, pages_total)
         return {
             "upload": f,
+            "url": None,
             "pages_total": pages_total,
-            "pages_selected": last_page - start + 1,
+            "pages_selected": pages_selected,
         }
 
     def validate(self, data):
@@ -1264,9 +1357,15 @@ class SubmitSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 {"page_end": "page_end must be >= page_start"}
             )
-        uploads = self._normalized_uploads(data)
+        uploads, urls = self._normalized_uploads(data)
+        # Uploads first, then URLs, which is also the order the view accepts
+        # them in. The page counts for a URL stay None here: its document does
+        # not exist until the view has taken a slot and fetched it.
         self.file_specs = [
             self._file_spec(f, start, end, index=i) for i, f in enumerate(uploads)
+        ] + [
+            {"upload": None, "url": u, "pages_total": None, "pages_selected": None}
+            for u in urls
         ]
         # Substitute `{{custom_data.*}}` in the instruction text, HERE rather
         # than in the engines. Both halves are in this one request, so a

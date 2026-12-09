@@ -120,7 +120,7 @@ def test_passing_both_spellings_is_refused_rather_than_concatenated():
         data=_form(file=_pdf(), files=[_pdf()], extractors=_EXTRACTORS)
     )
     assert not s.is_valid()
-    assert "not both" in _errs(s)
+    assert "combines with nothing" in _errs(s)
 
 
 def test_a_submit_with_no_document_at_all_is_refused():
@@ -282,7 +282,7 @@ def _mock_serializer(m_cls, n: int, *, uploads_field="files"):
     instance.validated_data = _validated(n)
     instance.uploads_field = uploads_field
     instance.file_specs = [
-        {"upload": f, "pages_total": 3, "pages_selected": 3}
+        {"upload": f, "url": None, "pages_total": 3, "pages_selected": 3}
         for f in instance.validated_data["files"]
     ]
     return instance

@@ -222,8 +222,9 @@ The request is **extractor-scoped**: a per-extractor schema and its knobs live i
 
 | Field | Required | Notes |
 |---|---|---|
-| `file` | one of these two | **One document.** The shape this endpoint shipped with, kept so callers written against it keep working. Response: the flat job body (`job_id`, `status`, `status_url`, `created_at`, `queued`), and the row's `batch_id` is NULL. |
-| `files` | one of these two | **A batch, up to 32 documents.** One job per document — each keeps its own job id, status, result, concurrency slot and billing attribution. Response: the batch body (§3f). Passing BOTH `file` and `files` is a 400: concatenating them would submit and bill the same document twice. |
+| `file` | one of these three | **One document.** The shape this endpoint shipped with, kept so callers written against it keep working. Response: the flat job body (`job_id`, `status`, `status_url`, `created_at`, `queued`), and the row's `batch_id` is NULL. |
+| `files` | see below | **A batch, up to 32 documents.** One job per document — each keeps its own job id, status, result, concurrency slot and billing attribution. Response: the batch body (§3f). |
+| `presigned_urls` | see below | **Documents fetched from your own S3 bucket**, instead of uploaded. Combines with `files`; the 32-document cap counts the two together. Only the URL is checked at submit (a 400); the document behind it is fetched and checked after the view has a concurrency slot, so a bad document behind a good URL is that file's `error` in the 202 (§3f). See §3h. |
 | `extractors` | yes | JSON array (file part or inline JSON string), one entry per extractor. Compiled synchronously; invalid ⇒ 400, nothing billed. |
 | `page_start`, `page_end` | no | 1-based inclusive range. **Job-level, not per-extractor**: the range drives the shared OCR pass and the page cap, so it cannot differ between extractors reading the same document. |
 | `timeout` | no | Omitted or `0` = pure async (immediate 202). `1–300`: the view polls the job row up to the deadline and returns the result inline if the job completes, else 202 with the job id. **Single-document only** — a positive `timeout` with more than one file in `files` is a 400. Most of a batch is queued behind the per-organisation ceiling, so an inline wait for N documents outlives both the cap and any proxy in front of this, and the caller is left with a dropped connection and no handle to jobs that are already running and being billed. |
@@ -232,6 +233,14 @@ The request is **extractor-scoped**: a per-extractor schema and its knobs live i
 | `hitl_queue_name` | no | Names a human-review queue; the completed extraction is pushed to it as well as being returned normally, unless `hitl_rules` says otherwise. **May instead come from the key's review configuration** (§3e), so omitting it does not mean no review. `[A-Za-z0-9_-]`, 1–50 chars. 400 when `AGENT_KV_HITL_ENABLED` is off — refused rather than accepted and dropped. See §3c. |
 | `hitl_rules` | no | Decides **which** of the jobs that named a queue are actually pushed. Omitted = whatever the key's review configuration says (§3e), and absent that, every completed job — which is what `hitl_queue_name` alone has always meant. Needs a queue from somewhere; rules that reach none are a 400. `conditions` on a `table`-only submit is a 400. Capped at `AGENT_KV_MAX_HITL_RULES_BYTES` (20 KB). See §3d. |
 | `webhook_url` | no | Terminal-state POST `{job_id, status}` only — no result payload. **https, public host**; anything the delivery guard would refuse is a 400 at submit (§8). |
+
+**Exactly one document field, or a batch of two that combine.** `file` is the
+legacy single-document form and combines with nothing — `file` plus `files`
+would make `{"file": a, "files": [a]}` (the obvious shape mid-migration)
+submit and bill the same document twice, and `file` plus `presigned_urls`
+would be N+1 documents answered with the flat single-job body, which has
+nowhere to report the other N. `files` and `presigned_urls` do combine: they
+are two ways of handing over a document. Anything else is a 400 on `file`.
 
 **Each `extractors` entry:**
 
@@ -810,6 +819,43 @@ which is accurate — there is nothing left to report on.
 handle, so its row's `batch_id` is NULL rather than being backfilled with the
 job's own id: a non-NULL value means "this job came from a batch submit", and
 this endpoint must not answer for a job whose caller was never told an id.
+
+
+### 3h. `presigned_urls` — documents already in your S3 bucket
+
+Ported from the API-deployment endpoint, which has had it since it shipped: a
+caller who already pushes documents to their own bucket should not have to
+download and re-upload them through a second request.
+
+**S3 only, https only.** `s3.amazonaws.com`, `<bucket>.s3.amazonaws.com` and
+the regional forms (`<bucket>.s3.<region>.amazonaws.com`,
+`<bucket>.s3-<region>.amazonaws.com`). Anything else is a 400, keyed by index
+(`{"presigned_urls": {"1": "..."}}`). The host comes from the URL's
+`hostname`, not its `netloc`, so `https://s3.amazonaws.com@evil.com/x` cannot
+pass the host check by ending in the right suffix. S3-only is a **product**
+limit, not a security floor.
+
+**Bounded by `AGENT_KV_MAX_FILE_SIZE_MB`** — this endpoint's existing §6.1
+cap, not a second setting of its own. An honestly-declared oversized
+`Content-Length` is refused before a byte is read; a response that declares
+nothing, or lies, is stopped by a running byte count. Redirects are not
+followed, and only HTTP 200 is accepted.
+
+**No message or log line ever contains the query string**, because a
+presigned URL's entire credential *is* the query string. A refusal names the
+URL with its query removed.
+
+**The concurrency slot is taken before the download, not after.** Downloading
+first would let a caller pull 32 documents through a worker with no claim on
+their organisation's capacity. The consequence is that a URL that passes
+validation and then fails to fetch — an expired signature, a deleted object, a
+timeout — is reported as that document's `error` in the 202 rather than as a
+request-level failure, exactly as a mid-batch staging failure is (§3f).
+
+A fetched document runs the **same** §6.1 gates as an uploaded one:
+extension, size, content type read from the bytes (never from the server's
+`Content-Type`), and the page cap. A URL is a way of handing over a document,
+not a way around the rules about what may be in one.
 
 
 ## 4. Status — `GET /api/v1/agentic-extract/{job_id}`

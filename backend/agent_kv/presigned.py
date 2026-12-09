@@ -1,0 +1,213 @@
+"""Fetch a submit's documents from presigned URLs.
+
+Ported from the API-deployment endpoint (`api_v2.serializers`'s
+`_validate_presigned_url` / `validate_presigned_urls` and
+`api_v2.deployment_helper`'s `fetch_presigned_file` / `load_presigned_files`),
+because a caller who already pushes documents to their own S3 bucket should
+not have to download and re-upload them through a second request to use this
+endpoint.
+
+Every piece of hardening comes across: HTTPS only, `hostname` rather than
+`netloc` (so `https://evil.com#@s3.amazonaws.com/` cannot pass the host
+check), no redirects followed, separate connect and read timeouts, the
+`Content-Length` pre-check AND the running byte count, and the query string
+stripped from every message and log line so a signature never reaches either.
+
+Four things are deliberately NOT like `api_v2`'s copy:
+
+* **The size limit is `AGENT_KV_MAX_FILE_SIZE_MB`**, this endpoint's existing
+  §6.1 cap, not a second `API_DEPL_PRESIGNED_URL_MAX_FILE_SIZE_MB`. Two caps
+  for "how big a document may be" would eventually disagree, and the caller
+  would have no way to know which one refused them.
+* **The body spills to a temporary file**, not to a `BytesIO`. `api_v2`'s
+  `InMemoryUploadedFile` holds the whole document in the worker's heap; at 32
+  documents times a 50 MB cap that is 1.6 GB per request, which is one
+  request per worker away from an OOM. A `TemporaryUploadedFile` is what
+  Django itself uses for large multipart uploads, and `_content_mime_type`
+  already has a `temporary_file_path` fast path for exactly that type.
+* **Only HTTP 200 is accepted.** `raise_for_status()` alone passes a 3xx
+  through, and with redirects disabled the "document" is then the redirect
+  page's body -- which would fail the MIME gate, but with a message about
+  content type rather than about the redirect that actually happened.
+* **`resolve=False` on the shared egress guard**, matching the webhook
+  validator: DNS has no timeout and this runs on the request thread. The
+  host allowlist is the real control here, and an `*.amazonaws.com` name
+  cannot be an internal address literal.
+
+The S3-only restriction is a PRODUCT limit, not a security floor. If it is
+ever widened, keep the two independent predicates (`is_aws` and
+`looks_like_s3`) rather than loosening the regex: either one alone admits
+hosts the other rejects.
+"""
+
+import logging
+import re
+from urllib.parse import urlparse
+
+import requests
+from django.conf import settings
+from django.core.files.uploadedfile import TemporaryUploadedFile
+
+from unstract.core.network.ssrf import webhook_url_refusal
+
+logger = logging.getLogger(__name__)
+
+#: Connect and read timeouts. A presigned GET that has not connected in 5
+#: seconds is not going to, and a read that stalls for 30 would otherwise hold
+#: a concurrency slot and a request thread indefinitely.
+_TIMEOUTS = (5, 30)
+
+#: Streamed in 1 MiB chunks, so the running size check below can refuse a
+#: body that lies about its `Content-Length` before much of it is on disk.
+_CHUNK_BYTES = 1024 * 1024
+
+_S3_REGIONAL_HOST = re.compile(r"(^|.*\.)s3[.-]([a-z0-9-]+)\.amazonaws\.com$")
+
+
+class PresignedFetchError(Exception):
+    """A URL could not be turned into a document, with the reason to report.
+
+    ``message`` never contains the query string, so a signed URL's credentials
+    cannot reach a response body or a log line through it.
+    """
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
+
+
+def sanitized(url: str) -> str:
+    """``url`` with its query string removed, for logs and error messages.
+
+    A presigned URL's entire credential IS the query string, so this is what
+    makes the URL safe to repeat back.
+    """
+    try:
+        return urlparse(url)._replace(query="").geturl()
+    except ValueError:
+        # Unparseable: say nothing rather than echo the raw string, which
+        # would put the signature straight into the message this is here to
+        # keep it out of.
+        return "<unparseable url>"
+
+
+def url_refusal(url: str) -> str | None:
+    """Why ``url`` may not be fetched, or None when it may.
+
+    Checked at SUBMIT, before anything is staged or slotted, so a malformed or
+    disallowed URL is a 400 that costs nothing.
+    """
+    reason = webhook_url_refusal(url, allowed_schemes=("https",), resolve=False)
+    if reason is not None:
+        return f"must be an https URL on a public host ({reason})"
+    # `hostname`, NOT `netloc`. `netloc` carries any userinfo and port, so
+    # `https://s3.amazonaws.com@evil.com/x` has a netloc ENDING in the allowed
+    # suffix while the request goes to `evil.com`.
+    host = (urlparse(url).hostname or "").lower()
+    is_aws = host.endswith(".amazonaws.com")
+    looks_like_s3 = (
+        host == "s3.amazonaws.com"
+        or host.endswith(".s3.amazonaws.com")
+        or _S3_REGIONAL_HOST.match(host) is not None
+    )
+    if not (is_aws and looks_like_s3):
+        return (
+            f"host '{host}' is not an S3 endpoint; only S3 presigned URLs are "
+            "supported"
+        )
+    return None
+
+
+def _filename(parsed) -> str:
+    """The document's name, from the URL path.
+
+    `validated_upload` derives the extension from this, so a path with no
+    final segment lands on a name with no extension and is refused by the
+    extension gate -- which is the honest outcome: nothing in the request says
+    what kind of document it is.
+    """
+    return parsed.path.rsplit("/", 1)[-1] if parsed.path else "presigned-document"
+
+
+def fetch(url: str) -> TemporaryUploadedFile:
+    """Download ``url`` into a temporary file and return it as an upload.
+
+    The caller owns the returned file and must ``close()`` it, which is what
+    deletes the temporary file -- nothing else will, because this one was not
+    created by Django's upload handling and so is not in the request's
+    cleanup.
+
+    Bounded twice on purpose. `Content-Length` refuses an honestly-declared
+    oversized body before a single chunk is read; the running count refuses
+    one that declared nothing, or lied. Dropping either leaves a hole: a
+    chunked response has no `Content-Length` at all.
+
+    Raises:
+        PresignedFetchError: the URL could not be fetched, or the body is over
+            the §6.1 size cap.
+    """
+    parsed = urlparse(url)
+    safe = sanitized(url)
+    max_bytes = settings.AGENT_KV_MAX_FILE_SIZE_MB * 1024 * 1024
+    too_large = (
+        f"Document at {safe} exceeds the " f"{settings.AGENT_KV_MAX_FILE_SIZE_MB}MB limit"
+    )
+
+    upload = TemporaryUploadedFile(
+        name=_filename(parsed),
+        content_type="application/octet-stream",
+        size=0,
+        charset=None,
+    )
+    downloaded = 0
+    delivered = False
+    try:
+        with requests.get(
+            url, stream=True, timeout=_TIMEOUTS, allow_redirects=False
+        ) as resp:
+            if resp.status_code != 200:
+                # Not `raise_for_status()`: that passes a 3xx through, and with
+                # redirects disabled the body would then be the redirect page,
+                # refused later for its content type with a message that says
+                # nothing about the redirect that actually happened.
+                raise PresignedFetchError(
+                    f"Fetching {safe} returned HTTP {resp.status_code}"
+                )
+            declared = resp.headers.get("Content-Length")
+            if declared:
+                try:
+                    if int(declared) > max_bytes:
+                        raise PresignedFetchError(too_large)
+                except ValueError:
+                    # A non-integer `Content-Length` says nothing; the running
+                    # count below is the check that cannot be fooled.
+                    pass
+            for chunk in resp.iter_content(chunk_size=_CHUNK_BYTES):
+                if not chunk:
+                    continue
+                downloaded += len(chunk)
+                if downloaded > max_bytes:
+                    raise PresignedFetchError(too_large)
+                upload.write(chunk)
+        upload.size = downloaded
+        upload.seek(0)
+        logger.info("agent-kv fetched %s bytes from %s", downloaded, safe)
+        delivered = True
+        return upload
+    except requests.Timeout as exc:
+        raise PresignedFetchError(f"Fetching {safe} timed out") from exc
+    except requests.RequestException as exc:
+        # The exception's own text can quote the request URL, signature and
+        # all, so the reason is described by class rather than by `str(exc)`.
+        logger.warning(
+            "agent-kv presigned fetch failed for %s: %s", safe, type(exc).__name__
+        )
+        raise PresignedFetchError(
+            f"Fetching {safe} failed: {type(exc).__name__}"
+        ) from exc
+    finally:
+        # Nothing else will delete the temporary file: this one was not made
+        # by Django's upload handling, so it is not in the request's cleanup.
+        # Once it is returned the caller owns it and closes it instead.
+        if not delivered:
+            upload.close()

@@ -127,7 +127,7 @@ def _mock_serializer(m_cls, **overrides):
     instance.validated_data = _valid_validated_data(**overrides)
     instance.uploads_field = uploads_field
     instance.file_specs = [
-        {"upload": f, "pages_total": 3, "pages_selected": 3}
+        {"upload": f, "url": None, "pages_total": 3, "pages_selected": 3}
         for f in instance.validated_data["files"]
     ]
     return instance

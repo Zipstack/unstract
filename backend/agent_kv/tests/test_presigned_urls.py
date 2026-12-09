@@ -1,0 +1,735 @@
+"""`presigned_urls`: which URLs are allowed, how they are fetched, and when.
+
+Three halves: the URL gate (a 400 at submit, before anything is billed), the
+fetch itself (bounds, timeouts, and never echoing a signature), and the view's
+ordering -- the concurrency slot is held BEFORE the download, so a caller
+cannot pull 32 documents through a worker with no claim on their
+organisation's capacity.
+"""
+
+import json
+import os
+from unittest import mock
+
+import django
+import pytest
+from django.apps import apps
+
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "backend.settings.test")
+if not apps.ready:
+    django.setup()
+
+import requests  # noqa: E402
+from django.core.files.uploadedfile import SimpleUploadedFile  # noqa: E402
+from django.http import QueryDict  # noqa: E402
+from django.test import override_settings  # noqa: E402
+from rest_framework.test import APIRequestFactory  # noqa: E402
+
+from agent_kv import execution_views as ev  # noqa: E402
+from agent_kv import presigned  # noqa: E402
+from agent_kv.execution_serializers import SubmitSerializer  # noqa: E402
+from agent_kv.models import AgentKVJob, AgentKVKey, JobStatus  # noqa: E402
+from agent_kv.rate_limiter import SlotDecision  # noqa: E402
+from agent_kv.tests._factories import kv_key  # noqa: E402
+
+FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")
+
+#: A signature-shaped query string. Nothing in a message or a log line may
+#: ever contain it -- that is the whole point of `presigned.sanitized`.
+SIG = "X-Amz-Credential=AKIAEXAMPLE&X-Amz-Signature=deadbeefcafe"
+URL = f"https://my-bucket.s3.us-east-1.amazonaws.com/invoices/doc.pdf?{SIG}"
+
+TABLE_ADAPTERS = {
+    "llm": "11111111-1111-1111-1111-111111111111",
+    "lite_llm": "22222222-2222-2222-2222-222222222222",
+    "x2text": "33333333-3333-3333-3333-333333333333",
+}
+_EXTRACTORS = json.dumps(
+    [
+        {
+            "name": "table",
+            "keys": {"target_table": "Rent roll"},
+            "adapters": TABLE_ADAPTERS,
+            "options": {},
+        }
+    ]
+)
+
+
+def _pdf_bytes() -> bytes:
+    with open(os.path.join(FIXTURES, "two_page.pdf"), "rb") as f:
+        return f.read()
+
+
+def _pdf(name="doc.pdf"):
+    return SimpleUploadedFile(name, _pdf_bytes(), content_type="application/pdf")
+
+
+def _form(**fields):
+    data = QueryDict(mutable=True)
+    for key, value in fields.items():
+        data.setlist(key, value if isinstance(value, list) else [value])
+    return data
+
+
+def _errs(s) -> str:
+    return json.dumps(s.errors, default=str)
+
+
+# --------------------------------------------------------------------------
+# The URL gate
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://s3.amazonaws.com/bucket/doc.pdf",
+        "https://my-bucket.s3.amazonaws.com/doc.pdf",
+        "https://my-bucket.s3.us-east-1.amazonaws.com/doc.pdf",
+        "https://my-bucket.s3-us-west-2.amazonaws.com/doc.pdf",
+    ],
+)
+def test_s3_endpoints_are_allowed(url):
+    assert presigned.url_refusal(url) is None
+
+
+def test_an_explicit_default_port_is_still_an_s3_endpoint():
+    """This is the case that makes `hostname` rather than `netloc` load-bearing.
+
+    `netloc` carries the port, so `my-bucket.s3.amazonaws.com:443` does not
+    end in `.amazonaws.com` and a perfectly ordinary presigned URL would be
+    refused. The userinfo trick in the refusal table below is caught by the
+    shared egress guard before the host check runs, so it does not exercise
+    this distinction at all.
+    """
+    assert presigned.url_refusal("https://my-bucket.s3.amazonaws.com:443/doc.pdf") is None
+
+
+@pytest.mark.parametrize(
+    "url,because",
+    [
+        ("http://my-bucket.s3.amazonaws.com/doc.pdf", "https"),
+        ("https://storage.googleapis.com/bucket/doc.pdf", "S3 endpoint"),
+        ("https://evil.com/doc.pdf", "S3 endpoint"),
+        # `netloc` ends in the allowed suffix; the request goes to evil.com.
+        # This is why the host comes from `hostname`, not from `netloc`.
+        ("https://s3.amazonaws.com@evil.com/doc.pdf", "("),
+        # Not an S3 host even though it is AWS, and not AWS even though it
+        # contains "s3" -- the two predicates are independent on purpose.
+        ("https://lambda.us-east-1.amazonaws.com/doc.pdf", "S3 endpoint"),
+        ("https://s3.amazonaws.com.evil.com/doc.pdf", "S3 endpoint"),
+        ("https://127.0.0.1/doc.pdf", "("),
+        ("https://localhost/doc.pdf", "("),
+    ],
+)
+def test_everything_else_is_refused(url, because):
+    refusal = presigned.url_refusal(url)
+    assert refusal is not None
+    assert because in refusal
+
+
+def test_a_refusal_never_contains_the_signature():
+    refusal = presigned.url_refusal(f"https://evil.com/doc.pdf?{SIG}")
+    assert refusal is not None
+    assert "X-Amz-Signature" not in refusal
+
+
+def test_sanitized_drops_the_query_string():
+    assert presigned.sanitized(URL) == (
+        "https://my-bucket.s3.us-east-1.amazonaws.com/invoices/doc.pdf"
+    )
+
+
+def test_the_validator_keys_each_refusal_by_index():
+    s = SubmitSerializer(
+        data=_form(
+            presigned_urls=[URL, "https://evil.com/x.pdf", URL],
+            extractors=_EXTRACTORS,
+        )
+    )
+    assert not s.is_valid()
+    assert set(s.errors["presigned_urls"]) == {1}
+
+
+def test_urls_alone_make_a_batch_with_nothing_measured_yet():
+    s = SubmitSerializer(data=_form(presigned_urls=[URL, URL], extractors=_EXTRACTORS))
+    assert s.is_valid(), s.errors
+    # A batch, so the batch response shape -- `presigned_urls` has nowhere to
+    # report a second document in the flat single-job body.
+    assert s.uploads_field == "files"
+    assert [spec["url"] for spec in s.file_specs] == [URL, URL]
+    # Not yet fetched, so there is nothing to count. The view measures them
+    # after it has a slot.
+    assert all(spec["upload"] is None for spec in s.file_specs)
+    assert all(spec["pages_total"] is None for spec in s.file_specs)
+
+
+def test_uploads_come_before_urls_in_request_order():
+    s = SubmitSerializer(
+        data=_form(files=[_pdf("a.pdf")], presigned_urls=[URL], extractors=_EXTRACTORS)
+    )
+    assert s.is_valid(), s.errors
+    assert s.file_specs[0]["upload"] is not None and s.file_specs[0]["url"] is None
+    assert s.file_specs[1]["upload"] is None and s.file_specs[1]["url"] == URL
+
+
+def test_the_cap_counts_uploads_and_urls_together():
+    """What the cap bounds is DOCUMENTS per request, not uploads per request.
+
+    Counting them separately would let 32 uploads plus 32 URLs through as 64
+    documents and 64 billable jobs.
+    """
+    cap = SubmitSerializer.MAX_FILES_ALLOWED
+    s = SubmitSerializer(
+        data=_form(
+            files=[_pdf(f"f{i}.pdf") for i in range(cap - 1)],
+            presigned_urls=[URL, URL],
+            extractors=_EXTRACTORS,
+        )
+    )
+    assert not s.is_valid()
+    assert f"{cap + 1} documents were submitted" in _errs(s)
+
+
+def test_the_legacy_file_field_does_not_combine_with_urls():
+    """1 + N documents answered with the flat single-job body is incoherent.
+
+    The flat body has exactly one job in it and nowhere to report the others.
+    """
+    s = SubmitSerializer(
+        data=_form(file=_pdf(), presigned_urls=[URL], extractors=_EXTRACTORS)
+    )
+    assert not s.is_valid()
+    assert "combines with nothing" in _errs(s)
+
+
+def test_sync_mode_is_refused_once_urls_push_past_one_document():
+    s = SubmitSerializer(
+        data=_form(
+            files=[_pdf()], presigned_urls=[URL], extractors=_EXTRACTORS, timeout="30"
+        )
+    )
+    assert not s.is_valid()
+    assert "sync mode supports one document" in _errs(s)
+
+
+# --------------------------------------------------------------------------
+# The fetch
+# --------------------------------------------------------------------------
+
+
+class _FakeResponse:
+    def __init__(self, *, status=200, headers=None, chunks=()):
+        self.status_code = status
+        self.headers = headers or {}
+        self._chunks = list(chunks)
+        self.chunks_read = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def iter_content(self, chunk_size=None):
+        for chunk in self._chunks:
+            self.chunks_read += 1
+            yield chunk
+
+
+def _get(resp):
+    return mock.patch.object(presigned.requests, "get", return_value=resp)
+
+
+def test_a_fetched_document_comes_back_as_an_upload_named_from_the_path():
+    body = _pdf_bytes()
+    resp = _FakeResponse(headers={"Content-Length": str(len(body))}, chunks=[body])
+    with _get(resp) as m_get:
+        upload = presigned.fetch(URL)
+    try:
+        assert upload.name == "doc.pdf"
+        assert upload.size == len(body)
+        # Rewound, because every reader after this starts at the beginning.
+        assert upload.tell() == 0
+        assert upload.read() == body
+        # Spilled to disk, not held in the worker's heap: 32 documents at the
+        # 50 MB cap would be 1.6 GB per request in memory.
+        assert upload.temporary_file_path()
+    finally:
+        upload.close()
+    # No redirects, and separate connect/read timeouts.
+    assert m_get.call_args.kwargs["allow_redirects"] is False
+    assert m_get.call_args.kwargs["timeout"] == (5, 30)
+    assert m_get.call_args.kwargs["stream"] is True
+
+
+@override_settings(AGENT_KV_MAX_FILE_SIZE_MB=1)
+def test_an_honest_content_length_is_refused_before_a_byte_is_read():
+    resp = _FakeResponse(
+        headers={"Content-Length": str(2 * 1024 * 1024)}, chunks=[b"x" * 1024]
+    )
+    with _get(resp), pytest.raises(presigned.PresignedFetchError) as exc:
+        presigned.fetch(URL)
+    assert "1MB limit" in exc.value.message
+    # The point of the pre-check: nothing was downloaded at all.
+    assert resp.chunks_read == 0
+
+
+@override_settings(AGENT_KV_MAX_FILE_SIZE_MB=1)
+def test_a_body_that_declares_nothing_is_still_bounded():
+    """A chunked response has no `Content-Length`, so the running count is
+    the only check standing between the caller and an unbounded download."""
+    resp = _FakeResponse(chunks=[b"x" * (1024 * 1024)] * 3)
+    with _get(resp), pytest.raises(presigned.PresignedFetchError) as exc:
+        presigned.fetch(URL)
+    assert "1MB limit" in exc.value.message
+    # Stopped at the first chunk that crossed the bound, not after all three.
+    assert resp.chunks_read == 2
+
+
+@override_settings(AGENT_KV_MAX_FILE_SIZE_MB=1)
+def test_a_lying_content_length_is_caught_by_the_running_count():
+    resp = _FakeResponse(
+        headers={"Content-Length": "10"}, chunks=[b"x" * (1024 * 1024)] * 3
+    )
+    with _get(resp), pytest.raises(presigned.PresignedFetchError):
+        presigned.fetch(URL)
+
+
+def test_a_non_integer_content_length_falls_through_to_the_running_count():
+    body = _pdf_bytes()
+    resp = _FakeResponse(headers={"Content-Length": "banana"}, chunks=[body])
+    with _get(resp):
+        upload = presigned.fetch(URL)
+    try:
+        assert upload.size == len(body)
+    finally:
+        upload.close()
+
+
+@pytest.mark.parametrize("status", [301, 302, 307, 403, 404, 500])
+def test_only_http_200_is_accepted(status):
+    """`raise_for_status()` alone passes a 3xx through.
+
+    With redirects disabled the "document" would then be the redirect page's
+    body -- refused later for its content type, with a message that says
+    nothing about the redirect that actually happened.
+    """
+    resp = _FakeResponse(status=status, chunks=[b"<html>moved</html>"])
+    with _get(resp), pytest.raises(presigned.PresignedFetchError) as exc:
+        presigned.fetch(URL)
+    assert f"HTTP {status}" in exc.value.message
+
+
+def test_a_timeout_is_reported_as_one():
+    with mock.patch.object(
+        presigned.requests, "get", side_effect=requests.ConnectTimeout("boom")
+    ), pytest.raises(presigned.PresignedFetchError) as exc:
+        presigned.fetch(URL)
+    assert "timed out" in exc.value.message
+
+
+def test_a_transport_failure_is_described_by_class_not_by_its_text():
+    """`str(exc)` from `requests` can quote the request URL, signature included."""
+    with mock.patch.object(
+        presigned.requests,
+        "get",
+        side_effect=requests.ConnectionError(f"failed for url: {URL}"),
+    ), pytest.raises(presigned.PresignedFetchError) as exc:
+        presigned.fetch(URL)
+    assert "ConnectionError" in exc.value.message
+    assert "X-Amz-Signature" not in exc.value.message
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        {"status": 404, "chunks": []},
+        {"headers": {"Content-Length": str(500 * 1024 * 1024)}, "chunks": []},
+    ],
+)
+def test_no_refusal_leaks_the_signature(failure):
+    with _get(_FakeResponse(**failure)), pytest.raises(
+        presigned.PresignedFetchError
+    ) as exc:
+        presigned.fetch(URL)
+    assert "X-Amz-Signature" not in exc.value.message
+    assert "X-Amz-Credential" not in exc.value.message
+
+
+def test_a_refused_fetch_leaves_no_temporary_file_behind():
+    """Nothing else will delete it: this file was not created by Django's
+    upload handling, so it is not in the request's cleanup."""
+    created = []
+    real = presigned.TemporaryUploadedFile
+
+    def _track(*args, **kwargs):
+        f = real(*args, **kwargs)
+        created.append(f)
+        return f
+
+    resp = _FakeResponse(status=404)
+    with mock.patch.object(presigned, "TemporaryUploadedFile", _track), _get(resp):
+        with pytest.raises(presigned.PresignedFetchError):
+            presigned.fetch(URL)
+
+    assert len(created) == 1
+    assert not os.path.exists(created[0].file.name)
+
+
+# --------------------------------------------------------------------------
+# The view: slot first, then download
+# --------------------------------------------------------------------------
+
+
+def _plugin_with_gate(denial=None):
+    gate = mock.Mock()
+    gate.check.return_value = denial
+    return {"module": object(), "service_class": lambda: gate}
+
+
+def _authed_post():
+    req = APIRequestFactory().post("/api/v1/agentic-extract/", {}, format="multipart")
+    req.META["HTTP_AUTHORIZATION"] = "Bearer 123e4567-e89b-12d3-a456-426614174001"
+    return req
+
+
+def _mock_serializer(m_cls, specs):
+    instance = m_cls.return_value
+    instance.is_valid.return_value = True
+    instance.validated_data = {
+        "files": [s["upload"] for s in specs if s["upload"] is not None],
+        "extractors": [
+            {
+                "name": "table",
+                "keys": {"target_table": "Rent roll"},
+                "adapters": {},
+                "options": {
+                    "instructions": "",
+                    "json_structure": "",
+                    "enable_header_mapping": False,
+                    "correct_number_separators": False,
+                    "number_format": "US",
+                },
+            }
+        ],
+        "page_start": 1,
+        "page_end": None,
+        "timeout": 0,
+        "tags": [],
+        "custom_data": None,
+        "webhook_url": "",
+        "hitl_queue_name": "",
+        "hitl_rules": None,
+    }
+    instance.uploads_field = "files"
+    instance.file_specs = specs
+    return instance
+
+
+def _url_spec(url=URL):
+    return {"upload": None, "url": url, "pages_total": None, "pages_selected": None}
+
+
+def _stamp_created_at(job, *a, **kw):
+    from django.utils import timezone
+
+    job.created_at = timezone.now()
+
+
+@mock.patch.object(ev, "dispatch_job")
+@mock.patch.object(AgentKVJob, "save", autospec=True)
+@mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")
+@mock.patch.object(ev.presigned, "fetch")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@mock.patch.object(ev, "SubmitSerializer")
+@mock.patch.object(ev, "check_key_rate", return_value=True)
+@mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
+@mock.patch.object(AgentKVKey, "objects")
+def test_the_slot_is_taken_before_the_download(
+    m_keys,
+    m_plugin,
+    m_rate,
+    m_serializer_cls,
+    m_limiter,
+    m_fetch,
+    m_stage,
+    m_save,
+    m_dispatch,
+):
+    """Downloading first would let a caller pull 32 documents through this
+    worker with no claim on their organisation's capacity -- a bandwidth and
+    memory cost with no ceiling in front of it.
+
+    The REST deployment view fetches first, but only because it already holds
+    the uploaded bytes by then; `mcp_server/tools/execution.py` takes the slot
+    first and is the ordering copied here.
+    """
+    order = []
+    m_keys.get.return_value = kv_key()
+    _mock_serializer(m_serializer_cls, [_url_spec()])
+    m_limiter.acquire_slot.side_effect = lambda *a, **k: (
+        order.append("slot") or SlotDecision(acquired=True, limit_type=None, limit=5)
+    )
+    m_fetch.side_effect = lambda url: (order.append("fetch") or _pdf())
+    m_save.side_effect = _stamp_created_at
+
+    resp = ev.SubmitView.as_view()(_authed_post())
+
+    assert resp.status_code == 202
+    assert order == ["slot", "fetch"]
+
+
+@mock.patch.object(ev, "dispatch_job")
+@mock.patch.object(AgentKVJob, "save", autospec=True)
+@mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")
+@mock.patch.object(ev.presigned, "fetch")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@mock.patch.object(ev, "SubmitSerializer")
+@mock.patch.object(ev, "check_key_rate", return_value=True)
+@mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
+@mock.patch.object(AgentKVKey, "objects")
+def test_a_fetched_document_gets_its_page_count_onto_the_row(
+    m_keys,
+    m_plugin,
+    m_rate,
+    m_serializer_cls,
+    m_limiter,
+    m_fetch,
+    m_stage,
+    m_save,
+    m_dispatch,
+):
+    """The serializer could not measure it; there was nothing to measure yet.
+
+    `pages_total` is what metering and the status document report, so a
+    presigned job with a NULL count would look like an Excel job.
+    """
+    m_keys.get.return_value = kv_key()
+    _mock_serializer(m_serializer_cls, [_url_spec()])
+    m_limiter.acquire_slot.return_value = SlotDecision(
+        acquired=True, limit_type=None, limit=5
+    )
+    m_fetch.return_value = _pdf()
+    m_save.side_effect = _stamp_created_at
+
+    ev.SubmitView.as_view()(_authed_post())
+
+    assert m_save.call_args_list[0].args[0].pages_total == 2
+
+
+@mock.patch.object(ev, "dispatch_job")
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(AgentKVJob, "save", autospec=True)
+@mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")
+@mock.patch.object(ev.presigned, "fetch")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@mock.patch.object(ev, "SubmitSerializer")
+@mock.patch.object(ev, "check_key_rate", return_value=True)
+@mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
+@mock.patch.object(AgentKVKey, "objects")
+def test_a_failed_fetch_is_that_documents_error_and_releases_its_slot(
+    m_keys,
+    m_plugin,
+    m_rate,
+    m_serializer_cls,
+    m_limiter,
+    m_fetch,
+    m_stage,
+    m_save,
+    m_terminal,
+    m_dispatch,
+):
+    """The URL passed validation; the signature expired between then and now.
+
+    Reported with the reason so the caller can tell a bad signature from a bad
+    document, and the slot goes back -- holding it would shrink the
+    organisation's ceiling by one for the slot's whole TTL.
+    """
+    m_keys.get.return_value = kv_key()
+    _mock_serializer(m_serializer_cls, [_url_spec(), _url_spec()])
+    m_limiter.acquire_slot.return_value = SlotDecision(
+        acquired=True, limit_type=None, limit=5
+    )
+    m_fetch.side_effect = [
+        _pdf(),
+        presigned.PresignedFetchError("Fetching https://b/doc.pdf returned HTTP 403"),
+    ]
+    m_save.side_effect = _stamp_created_at
+
+    resp = ev.SubmitView.as_view()(_authed_post())
+
+    assert resp.status_code == 202
+    assert resp.data["accepted"] == 1
+    assert "HTTP 403" in resp.data["jobs"][1]["error"]
+    assert resp.data["jobs"][1]["status"] == JobStatus.FAILED.lower()
+    # No row for the refused document, and its slot released.
+    assert m_save.call_count == 1
+    assert m_limiter.release.call_count == 1
+
+
+@mock.patch.object(ev, "dispatch_job")
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(AgentKVJob, "save", autospec=True)
+@mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")
+@mock.patch.object(ev.presigned, "fetch")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@mock.patch.object(ev, "SubmitSerializer")
+@mock.patch.object(ev, "check_key_rate", return_value=True)
+@mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
+@mock.patch.object(AgentKVKey, "objects")
+def test_a_fetched_document_runs_the_same_gates_as_an_upload(
+    m_keys,
+    m_plugin,
+    m_rate,
+    m_serializer_cls,
+    m_limiter,
+    m_fetch,
+    m_stage,
+    m_save,
+    m_terminal,
+    m_dispatch,
+):
+    """A URL is a way of handing over a document, not a way around §6.1.
+
+    The content type is read from the BYTES, so a `.pdf` path serving an
+    executable is refused exactly as an uploaded one is -- and the message
+    names the URL, minus its query string, because in a batch the index alone
+    would not say which URL it was.
+    """
+    m_keys.get.return_value = kv_key()
+    _mock_serializer(m_serializer_cls, [_url_spec()])
+    m_limiter.acquire_slot.return_value = SlotDecision(
+        acquired=True, limit_type=None, limit=5
+    )
+    m_fetch.return_value = SimpleUploadedFile("doc.pdf", b"MZ\x00\x00" * 64)
+
+    resp = ev.SubmitView.as_view()(_authed_post())
+
+    assert resp.status_code == 500  # nothing was accepted
+    error = resp.data["jobs"][0]["error"]
+    assert "does not match its '.pdf' extension" in error
+    assert presigned.sanitized(URL) in error
+    assert "X-Amz-Signature" not in error
+    assert m_stage.call_count == 0
+
+
+@mock.patch.object(ev, "dispatch_job")
+@mock.patch.object(AgentKVJob, "save", autospec=True)
+@mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")
+@mock.patch.object(ev.presigned, "fetch")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@mock.patch.object(ev, "SubmitSerializer")
+@mock.patch.object(ev, "check_key_rate", return_value=True)
+@mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
+@mock.patch.object(AgentKVKey, "objects")
+def test_the_temporary_file_is_dropped_once_the_document_is_staged(
+    m_keys,
+    m_plugin,
+    m_rate,
+    m_serializer_cls,
+    m_limiter,
+    m_fetch,
+    m_stage,
+    m_save,
+    m_dispatch,
+):
+    """`stage_input` has already copied the bytes to the bucket by then, and
+    dispatch needs only `input_ref` -- so there is nothing left to read."""
+    m_keys.get.return_value = kv_key()
+    _mock_serializer(m_serializer_cls, [_url_spec()])
+    m_limiter.acquire_slot.return_value = SlotDecision(
+        acquired=True, limit_type=None, limit=5
+    )
+    fetched = mock.Mock(name="fetched", size=1024)
+    fetched.name = "doc.pdf"
+    m_fetch.return_value = fetched
+    m_save.side_effect = _stamp_created_at
+
+    with mock.patch.object(ev, "validated_upload"), mock.patch.object(
+        ev, "page_counts", return_value=(2, 2)
+    ):
+        resp = ev.SubmitView.as_view()(_authed_post())
+
+    assert resp.status_code == 202
+    fetched.close.assert_called_once_with()
+
+
+@mock.patch.object(ev, "dispatch_job")
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(AgentKVJob, "save", autospec=True)
+@mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")
+@mock.patch.object(ev.presigned, "fetch")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@mock.patch.object(ev, "SubmitSerializer")
+@mock.patch.object(ev, "check_key_rate", return_value=True)
+@mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
+@mock.patch.object(AgentKVKey, "objects")
+def test_a_document_refused_after_being_fetched_is_still_dropped(
+    m_keys,
+    m_plugin,
+    m_rate,
+    m_serializer_cls,
+    m_limiter,
+    m_fetch,
+    m_stage,
+    m_save,
+    m_terminal,
+    m_dispatch,
+):
+    """Otherwise a batch of 32 refused documents leaks 32 temporary files."""
+    m_keys.get.return_value = kv_key()
+    _mock_serializer(m_serializer_cls, [_url_spec()])
+    m_limiter.acquire_slot.return_value = SlotDecision(
+        acquired=True, limit_type=None, limit=5
+    )
+    fetched = mock.Mock(name="fetched", size=1024)
+    fetched.name = "doc.exe"
+    m_fetch.return_value = fetched
+
+    resp = ev.SubmitView.as_view()(_authed_post())
+
+    assert resp.status_code == 500
+    assert "Unsupported file type" in resp.data["jobs"][0]["error"]
+    fetched.close.assert_called_once_with()
+
+
+@mock.patch.object(ev, "dispatch_job")
+@mock.patch.object(AgentKVJob, "save", autospec=True)
+@mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")
+@mock.patch.object(ev.presigned, "fetch")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@mock.patch.object(ev, "SubmitSerializer")
+@mock.patch.object(ev, "check_key_rate", return_value=True)
+@mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
+@mock.patch.object(AgentKVKey, "objects")
+def test_an_uploaded_document_is_never_closed_by_this_code(
+    m_keys,
+    m_plugin,
+    m_rate,
+    m_serializer_cls,
+    m_limiter,
+    m_fetch,
+    m_stage,
+    m_save,
+    m_dispatch,
+):
+    """It belongs to the request, which closes it. Closing it here would also
+    close it for anything later in the request that still holds it."""
+    m_keys.get.return_value = kv_key()
+    upload = mock.Mock(name="upload", size=1024)
+    upload.name = "doc.pdf"
+    _mock_serializer(
+        m_serializer_cls,
+        [{"upload": upload, "url": None, "pages_total": 2, "pages_selected": 2}],
+    )
+    m_limiter.acquire_slot.return_value = SlotDecision(
+        acquired=True, limit_type=None, limit=5
+    )
+    m_save.side_effect = _stamp_created_at
+
+    ev.SubmitView.as_view()(_authed_post())
+
+    assert m_fetch.call_count == 0
+    assert upload.close.call_count == 0
