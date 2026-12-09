@@ -1358,7 +1358,7 @@ class RuleTests(SimpleTestCase):
         )
         self.assertEqual(_lint(both), [("0.db.0", "drop-column")])
 
-    # -- found by the independent verification --
+    # -- edge cases: state-only fields, raw SQL details, renames, settings --
     def test_a_state_only_addfield_does_not_make_a_released_column_new(self) -> None:
         """A foreign key detached state-only keeps its column; the column is released."""
         detach = migrations.SeparateDatabaseAndState(
