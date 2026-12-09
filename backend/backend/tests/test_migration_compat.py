@@ -1647,6 +1647,7 @@ class RuleTests(SimpleTestCase):
         # Nullable or NOT NULL, with a default or without one.
         for definition in (
             "token text UNIQUE",
+            "token text DEFAULT 'legacy' UNIQUE",
             "token text NOT NULL UNIQUE",
             "serial integer NOT NULL DEFAULT 0 UNIQUE",
             "token integer PRIMARY KEY",
