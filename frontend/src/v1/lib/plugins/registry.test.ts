@@ -193,4 +193,58 @@ describe("buildRegistry", () => {
       /billing route billing is not accepted: must start with \//,
     );
   });
+
+  describe("page homes", () => {
+    const homes: PluginManifest = {
+      id: "homes",
+      distributions: ["cloud"],
+      pageHomes: {
+        UN11: "/:orgName/review",
+        LW02: "/llm-whisperer/:orgName/dashboard",
+      },
+    };
+
+    it("collects the offered plugins' page homes", () => {
+      expect(buildRegistry([homes, switcher], "cloud").pageHomes).toEqual({
+        UN11: "/:orgName/review",
+        LW02: "/llm-whisperer/:orgName/dashboard",
+      });
+      expect(buildRegistry([homes], "onprem").pageHomes).toEqual({});
+      expect(buildRegistry([homes], "oss").pageHomes).toEqual({});
+    });
+
+    it("fails on a page given a home twice, naming both owners", () => {
+      const twin = { ...homes, id: "twin", pageHomes: { UN11: "/:orgName/x" } };
+      expect(() => buildRegistry([homes, twin], "cloud")).toThrow(
+        /v0 home of UN11 is given by both homes and twin/,
+      );
+      expect(() =>
+        buildRegistry([homes], "cloud", { ossHomes: ["LW02"] }),
+      ).toThrow(/v0 home of LW02 is given by both OSS and homes/);
+    });
+
+    it("checks homes in every distribution, not only the offered one", () => {
+      const twin = { ...homes, id: "twin", pageHomes: { UN11: "/:orgName/x" } };
+      expect(() => buildRegistry([homes, twin], "oss")).toThrow(
+        PluginConflictError,
+      );
+    });
+
+    it("checks each home with the given rule, naming the plugin", () => {
+      const rule = (page: string) => (page === "LW02" ? "LW02: nope" : null);
+      expect(() =>
+        buildRegistry([homes], "cloud", { homeProblem: rule }),
+      ).toThrow(/homes page home is not accepted: LW02: nope/);
+    });
+
+    it.each([
+      [{ UN11: "review" }, /must start with \//],
+      [{ UN11: 7 }, /home is number/],
+      [["/:orgName/review"], /pageHomes is not an object/],
+      ["/:orgName/review", /pageHomes is not an object/],
+    ])("rejects a malformed pageHomes (%o) by default", (pageHomes, message) => {
+      const bad = { ...homes, pageHomes } as unknown as PluginManifest;
+      expect(() => buildRegistry([bad], "cloud")).toThrow(message);
+    });
+  });
 });

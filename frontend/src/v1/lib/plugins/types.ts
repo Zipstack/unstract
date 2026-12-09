@@ -63,4 +63,10 @@ export interface PluginManifest {
   distributions: readonly PluginDistribution[];
   slots?: { [K in SlotId]?: ComponentLoader<SlotProps[K]> };
   routes?: readonly PluginRoute[];
+  /**
+   * Page key -> the v0 route pattern that opens that cloud page, for links
+   * to it before its v1 routes exist (UN-4647), e.g. `{ UN11: "/:orgName/review" }`.
+   * The route registry merges them with its own `V0_HOMES`.
+   */
+  pageHomes?: Readonly<Record<string, string>>;
 }

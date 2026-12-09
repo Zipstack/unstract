@@ -1,6 +1,6 @@
 import { generatePath, matchRoutes, type Params } from "react-router-dom";
 import { paramNames } from "./patterns";
-import type { Distribution, PageKey, RegistryEntry } from "./types";
+import type { Distribution, PageHomes, PageKey, RegistryEntry } from "./types";
 
 /** What the version switch does with a URL. */
 export type Resolution =
@@ -17,6 +17,8 @@ export type ResolveContext = Readonly<{
    * v0 can load the session (and with it the preference).
    */
   oldVersion: boolean | null;
+  /** Each page's v0 home, for links to a page that is not declared. */
+  homes?: PageHomes;
 }>;
 
 type RouteLocation = Readonly<{
@@ -120,13 +122,29 @@ export function resolveRoute(
   return target ? redirect(target, found.params, location) : { kind: "v0" };
 }
 
+// generatePath throws on a missing param and drops an empty one's segment
+// (`/:orgName/x` with "" gives `/x`), so neither can build a right URL.
+function lacksParams(
+  pattern: string,
+  params: Readonly<Record<string, string>>,
+): boolean {
+  return paramNames(pattern).some((name) => name !== "*" && !params[name]);
+}
+
+/** True when the user gets the page's v1 version. */
+function getsV1(entry: RegistryEntry, ctx: ResolveContext): boolean {
+  const live = ctx.entries.some((e) => e.page === entry.page);
+  return live && !(entry.toggle && ctx.oldVersion === true);
+}
+
 /**
  * The URL that opens a page's v1 route in the version the user gets: the v1
  * URL when the page is live (unless it is a toggle page and the user chose the
- * old version), else its mapped v0 URL. Params are raw values; they are
- * encoded here. Null when the page is not declared, the pattern is not one
- * of its v1 routes, or a `:param` of the pattern is missing or empty (a final
- * `*` may be omitted).
+ * old version), else its mapped v0 URL. A page that is not declared opens its
+ * v0 home (`ctx.homes`), filled from the same params. Params are raw values;
+ * they are encoded here. Null when the page is neither declared nor has a
+ * home, the pattern is not one of a declared page's v1 routes, or a `:param`
+ * of the pattern used is missing or empty (a final `*` may be omitted).
  */
 export function resolvePageUrl(
   page: PageKey,
@@ -136,19 +154,41 @@ export function resolvePageUrl(
   ctx: ResolveContext,
 ): string | null {
   const entry = pages.find((e) => e.page === page);
-  if (!entry?.v1Routes.includes(v1Pattern)) {
+  if (!entry) {
+    const home = ctx.homes?.[page];
+    return home && !lacksParams(home, params)
+      ? fillPattern(home, params)
+      : null;
+  }
+  if (!entry.v1Routes.includes(v1Pattern) || lacksParams(v1Pattern, params)) {
     return null;
   }
-  // generatePath throws on a missing param and drops an empty one's segment
-  // (`/:orgName/x` with "" gives `/x`), so neither can build a right URL.
-  if (paramNames(v1Pattern).some((name) => name !== "*" && !params[name])) {
-    return null;
-  }
-  const live = ctx.entries.some((e) => e.page === page);
-  const useV0 = !live || (entry.toggle && ctx.oldVersion === true);
-  if (!useV0) {
+  if (getsV1(entry, ctx)) {
     return fillPattern(v1Pattern, params);
   }
   const target = entry.toV0[v1Pattern];
   return target ? fillPattern(target, params) : null;
+}
+
+/**
+ * The URL that opens a page at its v0 home, for a caller with no v1 pattern
+ * (a link to a page that may not be declared yet). While the user gets v1,
+ * the home's `toV1` route; otherwise the home itself, which a live page's
+ * version switch would redirect anyway. Null when the page has no home or a
+ * `:param` of the pattern used is missing or empty.
+ */
+export function resolvePageHome(
+  page: PageKey,
+  params: Readonly<Record<string, string>>,
+  pages: readonly RegistryEntry[],
+  ctx: ResolveContext,
+): string | null {
+  const home = ctx.homes?.[page];
+  if (!home) {
+    return null;
+  }
+  const entry = pages.find((e) => e.page === page);
+  const v1 = entry && getsV1(entry, ctx) ? entry.toV1[home] : undefined;
+  const target = v1 ?? home;
+  return lacksParams(target, params) ? null : fillPattern(target, params);
 }

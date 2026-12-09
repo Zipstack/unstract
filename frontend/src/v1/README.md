@@ -249,6 +249,16 @@ only when a v1 page first renders.
   `admin` page shipped to `oss`, a page on `/landing` or `/setOrg` (the guard
   sends users there), or `toggle` on any page but Human Review (UN11, D14) and
   its demo stand-in.
+- **Link** to a page with `resolveUrl(page, v1Pattern, params)`, or, with no
+  v1 pattern (the rail, search, menus), `resolveHome(page, params)`. Both
+  give the v1 URL once the page is live and its v0 URL until then. A page
+  that is not declared yet opens its v0 home: `V0_HOMES` in `entries.ts`
+  (UN-4647), e.g. UN06 → `/:orgName/api`. `pageHomeParams(page)` lists the
+  params a home needs. Cloud-only pages (UN04, UN11, UN20, LW…) get their
+  homes from a cloud plugin manifest's `pageHomes`, so an OSS build has none
+  and both return null for them. A home is a pattern without `*`, and a
+  declared page's home must be one of the v0 routes it `replaces`, so it
+  follows the page to v1; `validate.test.ts` checks both.
 - Human Review's old-version preference is per user, per browser, in
   localStorage (`unstract.v1.oldVersion.<userId>`). `setOldVersion(on)` sets
   it, and the switch then moves the user to the mapped screen without a
@@ -318,6 +328,12 @@ Every folder may import from itself. Test files (`*.test.ts(x)`,
 `lib/plugins/` is the extension-point contract. Pages and the shell import `Slot` from `@v1/lib/plugins`. `plugins/index.ts` builds the registry from the manifests and exports `PluginSlot` and `pluginRoutes()`. `V1App` wraps the v1 tree in `PluginProvider` with `PluginSlot`; nothing adds `pluginRoutes()` to the v1 router yet (the v1 shell). With no provider, as in unit tests, every slot shows its fallback.
 
 - `types.ts` names every slot and its props. Adding a slot is one line there.
+- A manifest's optional `pageHomes` (page key → v0 route pattern) gives the
+  v0 home of a cloud-only page, for links to it before its v1 routes exist
+  (see Version switch and route registry). `plugins/manifests.ts` loads the
+  manifests for both this registry and the route registry, which v0 loads
+  eagerly. A page key OSS already gives a home, or two plugins give, fails
+  the build check, as does a home the route registry's `homeProblem` rejects.
 - A plugin is `plugins/<id>/manifest.ts` exporting `manifest` (`satisfies PluginManifest`), with `distributions` (`cloud`, `onprem`) and lazy `slots` and `routes`. The folder name is the id. A manifest may only `import type`: the build check loads it without bundling.
 - `<Slot id props fallback />` shows the fallback when no plugin fills the slot, silently. While a filler loads it shows `loading` if given, else the fallback; a route gate passes `loading` so the page does not show before the gate decides. A filler that fails to load or render shows `failed` if given, else the fallback (a route gate passes `failed`, so it never fails open), and is logged; outside a route gate, which shows its own alert, it also raises an error notification; each slot has its own error boundary. A failed load is reported once per slot until a load succeeds, and the slot waits 30 seconds (`SLOT_RETRY_MS`) before fetching the chunk again. A render error is reported each time a boundary catches one.
 - `VITE_DISTRIBUTION` (`oss`, the default, `cloud` or `onprem`) picks the plugins the build offers. The frontend Dockerfile takes it as a build arg in both the `development` and `builder` stages, and `vite build` fails on any other value.

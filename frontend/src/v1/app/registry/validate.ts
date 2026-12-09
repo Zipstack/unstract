@@ -1,5 +1,10 @@
 import { paramNames, patternProblem, patternsOverlap } from "./patterns";
-import { type PageKey, type RegistryEntry, ROUTE_ACCESS } from "./types";
+import {
+  type PageHomes,
+  type PageKey,
+  type RegistryEntry,
+  ROUTE_ACCESS,
+} from "./types";
 
 /** Pages allowed to honour the old-version preference: Human Review (D14) and its demo stand-in. */
 export const TOGGLE_PAGES: readonly PageKey[] = ["UN11", "DEMO-REVIEW"];
@@ -133,6 +138,54 @@ function checkEntry(entry: RegistryEntry, problems: string[]): void {
     (p) => `v1 route ${p} has no v0 route to map back to`,
     problems,
   );
+}
+
+/**
+ * Why `pattern` cannot be the v0 home of `page`, or null. A home is a route
+ * pattern without a `*`: a link opens one page, not a subtree. The plugin
+ * registry runs it on the homes a manifest adds.
+ */
+export function homeProblem(page: string, pattern: unknown): string | null {
+  if (!isPageKey(page)) {
+    return `${page}: not a page key (UN01–UN20, LW01–LW07 or DEMO-…)`;
+  }
+  if (typeof pattern !== "string") {
+    return `${page}: home is ${typeof pattern}, not a route pattern`;
+  }
+  const problem = patternProblem(pattern);
+  if (problem) {
+    return `${page}: home ${pattern} ${problem}`;
+  }
+  if (paramNames(pattern).includes("*")) {
+    return `${page}: home ${pattern} may not end in *`;
+  }
+  return null;
+}
+
+/**
+ * Every problem with a table of v0 homes, as readable lines. A declared
+ * page's home must be one of the v0 routes it `replaces`, so the home follows
+ * the page to v1 through `toV1` once it goes live.
+ */
+export function homesProblems(
+  homes: PageHomes,
+  pages: readonly RegistryEntry[],
+): string[] {
+  const problems: string[] = [];
+  for (const [page, pattern] of Object.entries(homes)) {
+    const problem = homeProblem(page, pattern);
+    if (problem) {
+      problems.push(problem);
+      continue;
+    }
+    const entry = pages.find((e) => e.page === page);
+    if (entry && !entry.replaces.includes(pattern as string)) {
+      problems.push(
+        `${page}: home ${pattern} is not one of the v0 routes it replaces`,
+      );
+    }
+  }
+  return problems;
 }
 
 /**

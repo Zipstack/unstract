@@ -1,18 +1,22 @@
 /*
  * The registry this build and browser run with: the pure data in ./entries,
- * narrowed by build flags and the dev/test preview override.
+ * narrowed by build flags and the dev/test preview override, plus the page
+ * homes the cloud overlay's plugin manifests add.
  */
 
-import { DEMO_PAGES, PAGES, REGISTERED_PAGES } from "./entries";
+import { buildRegistry } from "@v1/lib/plugins";
+import { MANIFESTS, ROUTE_RULES } from "@v1/plugins/manifests";
+import { DEMO_PAGES, PAGES, REGISTERED_PAGES, V0_HOMES } from "./entries";
 import { activeEntries } from "./resolve";
 import {
   DISTRIBUTIONS,
   type Distribution,
+  type PageHomes,
   type PageKey,
   PREVIEW_STORAGE_KEY,
   type RegistryEntry,
 } from "./types";
-import { isPageKey, registryProblems } from "./validate";
+import { homesProblems, isPageKey, registryProblems } from "./validate";
 
 /**
  * VITE_V1_DEV_ROUTES=true registers the demo pages and honours the preview
@@ -56,14 +60,18 @@ export type LiveRegistry = Readonly<{
   pages: readonly RegistryEntry[];
   /** The pages that render as v1. */
   entries: readonly RegistryEntry[];
+  /** Each page's v0 home: OSS's V0_HOMES and the plugins' `pageHomes`. */
+  homes: PageHomes;
 }>;
 
 export function buildLiveRegistry(options: {
   devRoutes: boolean;
   distribution: Distribution;
   storage: Pick<Storage, "getItem"> | null;
+  /** The page homes this build's plugins add, already checked. */
+  pluginHomes?: Readonly<Record<string, string>>;
 }): LiveRegistry {
-  const { devRoutes, distribution, storage } = options;
+  const { devRoutes, distribution, storage, pluginHomes = {} } = options;
   const pages = devRoutes ? [...PAGES, ...DEMO_PAGES] : [...PAGES];
   const live = new Set<PageKey>(REGISTERED_PAGES);
   if (devRoutes) {
@@ -74,7 +82,28 @@ export function buildLiveRegistry(options: {
       live.add(key);
     }
   }
-  return { pages, entries: activeEntries(pages, live, distribution) };
+  return {
+    pages,
+    entries: activeEntries(pages, live, distribution),
+    homes: { ...V0_HOMES, ...(pluginHomes as PageHomes) },
+  };
+}
+
+/**
+ * The page homes the distribution's plugins add. A manifest the build check
+ * would reject gives none: v0 loads this module eagerly, so never blank the
+ * app over it. Development builds throw instead.
+ */
+function pluginHomes(distribution: Distribution): Record<string, string> {
+  try {
+    return { ...buildRegistry(MANIFESTS, distribution, ROUTE_RULES).pageHomes };
+  } catch (error) {
+    if (import.meta.env.DEV) {
+      throw error;
+    }
+    console.error("v1 plugin page homes ignored", error);
+    return {};
+  }
 }
 
 function browserStorage(): Storage | null {
@@ -99,11 +128,15 @@ function load(): LiveRegistry {
     devRoutes: V1_DEV_ROUTES,
     distribution,
     storage: browserStorage(),
+    pluginHomes: pluginHomes(distribution),
   });
   // CI rejects an invalid registry through validate.test.ts; development
   // builds fail loudly too. Release builds skip the check (and its code).
   if (import.meta.env.DEV) {
-    const problems = registryProblems(registry.pages);
+    const problems = [
+      ...registryProblems(registry.pages),
+      ...homesProblems(registry.homes, registry.pages),
+    ];
     if (problems.length) {
       throw new Error(`Invalid v1 route registry:\n${problems.join("\n")}`);
     }

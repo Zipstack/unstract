@@ -5,8 +5,6 @@
  * reported. `V1App` provides `PluginSlot`; nothing adds `pluginRoutes()` to
  * the v1 router yet (the v1 shell).
  */
-import { DEMO_PAGES, PAGES } from "@v1/app/registry/entries";
-import { patternProblem, patternsOverlap } from "@v1/app/registry/patterns";
 import { DISTRIBUTIONS } from "@v1/app/registry/types";
 import { notify } from "@v1/lib/notify";
 import {
@@ -20,6 +18,7 @@ import {
   type RouteEntry,
   type SlotId,
 } from "@v1/lib/plugins";
+import { MANIFESTS, ROUTE_RULES } from "./manifests";
 
 function currentDistribution(): Distribution {
   // Empty means oss: the frontend image passes the build arg through even when unset.
@@ -34,32 +33,19 @@ function currentDistribution(): Distribution {
   return distribution;
 }
 
-const manifests = Object.values(
-  import.meta.glob<PluginManifest>("./*/manifest.ts", {
-    eager: true,
-    import: "manifest",
-  }),
-);
-
-// Demo pages count: an E2E build registers them.
-const OSS_ROUTES = [...PAGES, ...DEMO_PAGES].flatMap((page) => page.v1Routes);
-
 /**
- * The registry for these manifests. A plugin route on an OSS page, or one the
- * route registry's pattern rule rejects, throws.
+ * The registry for these manifests. A plugin route on an OSS page, a route or
+ * page home the route registry's rules reject, or a home for a page OSS
+ * already gives one, throws.
  */
 export function pluginRegistry(
   list: readonly PluginManifest[],
   distribution: Distribution,
 ): PluginRegistry {
-  return buildRegistry(list, distribution, {
-    ossRoutes: OSS_ROUTES,
-    overlaps: patternsOverlap,
-    patternProblem,
-  });
+  return buildRegistry(list, distribution, ROUTE_RULES);
 }
 
-export const registry = pluginRegistry(manifests, currentDistribution());
+export const registry = pluginRegistry(MANIFESTS, currentDistribution());
 
 const isGate = (slot: SlotId): boolean =>
   (GATE_SLOT_IDS as readonly SlotId[]).includes(slot);

@@ -44,7 +44,8 @@ test("the matrix lists each plugin per distribution", async () => {
       "billing",
       ["cloud"],
       `slots: { "account-menu.plan-billing": () => import("./Billing") },
-       routes: [{ path: "/billing", load: () => import("./Billing") }],`,
+       routes: [{ path: "/billing", load: () => import("./Billing") }],
+       pageHomes: { UN20: "/:orgName/pricing" },`,
     ),
     switcher: manifest("switcher", ["cloud", "onprem"]),
   });
@@ -60,15 +61,28 @@ test("the matrix lists each plugin per distribution", async () => {
         distributions: ["cloud"],
         slots: ["account-menu.plan-billing"],
         routes: ["/billing"],
+        pageHomes: ["UN20"],
       },
       {
         id: "switcher",
         distributions: ["cloud", "onprem"],
         slots: [],
         routes: [],
+        pageHomes: [],
       },
     ],
   });
+});
+
+test("a page home the route registry's home rule refuses, or OSS already gives, fails", async () => {
+  for (const [homes, why] of [
+    [`{ agentic_project: "/:orgName/agentic-prompt-studio" }`, /agentic_project: not a page key/],
+    [`{ UN11: "/:orgName/review/*" }`, /UN11: home \/:orgName\/review\/\* may not end in \*/],
+    [`{ UN06: "/:orgName/api" }`, /v0 home of UN06 is given by both OSS and odd/],
+  ]) {
+    const dir = plugins({ odd: manifest("odd", ["cloud"], `pageHomes: ${homes},`) });
+    await assert.rejects(check(dir), why);
+  }
 });
 
 test("no plugins directory gives an empty matrix", async () => {

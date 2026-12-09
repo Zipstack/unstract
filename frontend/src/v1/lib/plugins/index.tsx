@@ -10,6 +10,7 @@ import type { SlotId } from "./types";
 
 export {
   buildRegistry,
+  type HomeProblem,
   type PatternProblem,
   PluginConflictError,
   type PluginRegistry,

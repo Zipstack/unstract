@@ -5,8 +5,9 @@
  * it transpiles with esbuild, loaded only then, because the cloud overlay runs
  * this with Bun before any dependency is installed. Runs the registry's
  * shape and conflict checks for every distribution, including plugin routes
- * on pages the v1 route registry declares and route paths its pattern rule
- * rejects, and returns the distribution matrix.
+ * on pages the v1 route registry declares, route paths its pattern rule
+ * rejects, and page homes its home rule rejects or OSS already gives, and
+ * returns the distribution matrix.
  * vite.config.js runs it in every build and publishes the matrix as
  * plugin-matrix.json.
  *
@@ -27,6 +28,7 @@ const REGISTRY = path.join(SRC, "lib/plugins/registry.ts");
 const ROUTE_ENTRIES = path.join(SRC, "app/registry/entries.ts");
 const ROUTE_PATTERNS = path.join(SRC, "app/registry/patterns.ts");
 const ROUTE_TYPES = path.join(SRC, "app/registry/types.ts");
+const ROUTE_VALIDATE = path.join(SRC, "app/registry/validate.ts");
 
 const dataUrl = (code) =>
   `data:text/javascript;base64,${Buffer.from(code).toString("base64")}`;
@@ -119,20 +121,25 @@ export async function check(dir = DEFAULT_DIR) {
   );
   const [
     { buildRegistry },
-    { PAGES, DEMO_PAGES },
+    { PAGES, DEMO_PAGES, V0_HOMES },
     { patternProblem, patternsOverlap },
     { DISTRIBUTIONS },
+    { homeProblem },
   ] = await Promise.all([
     loadSource(REGISTRY),
     loadSource(ROUTE_ENTRIES),
     loadSource(ROUTE_PATTERNS),
     loadSource(ROUTE_TYPES),
+    loadSource(ROUTE_VALIDATE),
   ]);
+  // The same rules as src/v1/plugins/manifests.ts (ROUTE_RULES).
   const rules = {
     // Demo pages count: an E2E build registers them.
     ossRoutes: [...PAGES, ...DEMO_PAGES].flatMap((p) => p.v1Routes),
     overlaps: patternsOverlap,
     patternProblem,
+    ossHomes: Object.keys(V0_HOMES),
+    homeProblem,
   };
   // Throws on any conflict in any distribution.
   const offered = (d) => [...buildRegistry(manifests, d, rules).plugins];
@@ -143,6 +150,7 @@ export async function check(dir = DEFAULT_DIR) {
       distributions: [...m.distributions],
       slots: Object.keys(m.slots ?? {}),
       routes: (m.routes ?? []).map((r) => r.path),
+      pageHomes: Object.keys(m.pageHomes ?? {}),
     })),
   };
 }

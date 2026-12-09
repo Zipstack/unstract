@@ -3,6 +3,7 @@ import { DEMO_PAGES, PAGES } from "./entries";
 import {
   activeEntries,
   fillPattern,
+  resolvePageHome,
   resolvePageUrl,
   resolveRoute,
 } from "./resolve";
@@ -258,6 +259,108 @@ describe("resolvePageUrl", () => {
         oldVersion: false,
       }),
     ).toBe("/acme/flows/9");
+  });
+});
+
+const homes = {
+  UN05: "/:orgName/workflows",
+  UN06: "/:orgName/api",
+  UN11: "/:orgName/review",
+} as const;
+
+describe("v0 homes", () => {
+  const acme = { orgName: "acme" };
+  const states = {
+    undeclared: { pages: [] as RegistryEntry[], live: [] as RegistryEntry[] },
+    declared: { pages: entries, live: [] as RegistryEntry[] },
+    live: { pages: entries, live: entries },
+  };
+
+  describe("resolvePageUrl", () => {
+    const url = (state: keyof typeof states, page: "UN05" | "UN06") =>
+      resolvePageUrl(
+        page,
+        "/:orgName/flows/:id/*",
+        { ...acme, id: "9" },
+        states[state].pages,
+        { entries: states[state].live, oldVersion: false, homes },
+      );
+
+    it("opens the v0 home while undeclared, the mapped v0 URL once declared, the v1 URL once live", () => {
+      expect(url("undeclared", "UN05")).toBe("/acme/workflows");
+      expect(url("declared", "UN05")).toBe("/acme/workflows/9");
+      expect(url("live", "UN05")).toBe("/acme/flows/9");
+    });
+
+    it("never lets the home override a declared page's mapping", () => {
+      // A pattern that is not one of the declared page's v1 routes stays null.
+      expect(
+        resolvePageUrl("UN05", "/:orgName/nope", acme, entries, {
+          entries: [],
+          oldVersion: false,
+          homes,
+        }),
+      ).toBeNull();
+    });
+
+    it("is null with no home, or a home param missing or empty", () => {
+      const ctx = { entries: [], oldVersion: false };
+      expect(resolvePageUrl("UN06", "/:orgName/x", acme, [], ctx)).toBeNull();
+      for (const params of [{}, { orgName: "" }] as Record<string, string>[]) {
+        expect(
+          resolvePageUrl("UN06", "/:orgName/x", params, [], {
+            ...ctx,
+            homes,
+          }),
+        ).toBeNull();
+      }
+    });
+  });
+
+  describe("resolvePageHome", () => {
+    const home = (
+      state: keyof typeof states,
+      page: "UN05" | "UN06" | "UN11",
+      oldVersion: boolean | null = false,
+    ) =>
+      resolvePageHome(page, acme, states[state].pages, {
+        entries: states[state].live,
+        oldVersion,
+        homes,
+      });
+
+    it("opens the v0 home until the page is live, then the home's v1 route", () => {
+      expect(home("undeclared", "UN05")).toBe("/acme/workflows");
+      expect(home("declared", "UN05")).toBe("/acme/workflows");
+      expect(home("live", "UN05")).toBe("/acme/workflows");
+      expect(home("live", "UN11")).toBe("/acme/hitl");
+      expect(home("undeclared", "UN06")).toBe("/acme/api");
+    });
+
+    it("keeps a toggle page on its v0 home in old-version mode", () => {
+      expect(home("live", "UN11", true)).toBe("/acme/review");
+      expect(home("live", "UN11", null)).toBe("/acme/hitl");
+    });
+
+    it("is null for a page with no home, or a home param missing or empty", () => {
+      expect(
+        resolvePageHome("UN07", acme, [], {
+          entries: [],
+          oldVersion: false,
+          homes,
+        }),
+      ).toBeNull();
+      expect(
+        resolvePageHome("UN06", acme, [], { entries: [], oldVersion: false }),
+      ).toBeNull();
+      expect(
+        resolvePageHome("UN06", { orgName: "" }, [], {
+          entries: [],
+          oldVersion: false,
+          homes,
+        }),
+      ).toBeNull();
+    });
   });
 });
 

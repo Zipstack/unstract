@@ -6,13 +6,39 @@
  * reverting it, is that one line.
  */
 
-import type { PageKey, RegistryEntry } from "./types";
+import type { PageHomes, PageKey, RegistryEntry } from "./types";
 
 /** Every declared v1 page, live or not. */
 export const PAGES: readonly RegistryEntry[] = [];
 
 /** The pages users get as v1 (D9): a page's go-live task adds its key here. */
 export const REGISTERED_PAGES: readonly PageKey[] = [];
+
+/**
+ * The v0 page each OSS page opens while it has no v1 routes (UN-4647): one
+ * table for the rail, search and menus. UN01 (app shell) and UN19
+ * (organisation switcher) have no route of their own, so no home. Cloud-only
+ * pages (UN04, UN11, UN20, LW…) come from the cloud overlay's plugin
+ * manifests (`pageHomes`), so an OSS build has none. A declared page's home
+ * must be one of the v0 routes it `replaces`.
+ */
+export const V0_HOMES: PageHomes = {
+  UN02: "/landing",
+  UN03: "/:orgName/tools",
+  UN05: "/:orgName/workflows",
+  UN06: "/:orgName/api",
+  UN07: "/:orgName/etl",
+  UN08: "/:orgName/task",
+  UN09: "/:orgName/dashboard",
+  UN10: "/:orgName/logs",
+  UN12: "/:orgName/settings/llms",
+  UN13: "/:orgName/settings/vectorDbs",
+  UN14: "/:orgName/settings/embedding",
+  UN15: "/:orgName/settings/textExtractor",
+  UN16: "/:orgName/settings/connectors",
+  UN17: "/:orgName/settings/platform",
+  UN18: "/:orgName/profile",
+};
 
 /**
  * Development-only demo pages that prove the switch. Registered only in a

@@ -1,3 +1,4 @@
+import { PREVIEW_STORAGE_KEY } from "@v1/app/registry/types";
 import {
   LAST_USER_STORAGE_KEY,
   OLD_VERSION_ON,
@@ -14,10 +15,16 @@ vi.mock("@v1/app/registry/entries", async (importOriginal) => {
     PAGES: [
       {
         page: "UN05",
-        v1Routes: ["/:orgName/flows/:id"],
-        replaces: ["/:orgName/workflows/:id"],
-        toV0: { "/:orgName/flows/:id": "/:orgName/workflows/:id" },
-        toV1: { "/:orgName/workflows/:id": "/:orgName/flows/:id" },
+        v1Routes: ["/:orgName/flows", "/:orgName/flows/:id"],
+        replaces: ["/:orgName/workflows", "/:orgName/workflows/:id"],
+        toV0: {
+          "/:orgName/flows": "/:orgName/workflows",
+          "/:orgName/flows/:id": "/:orgName/workflows/:id",
+        },
+        toV1: {
+          "/:orgName/workflows": "/:orgName/flows",
+          "/:orgName/workflows/:id": "/:orgName/flows/:id",
+        },
         toggle: false,
         access: "authenticated",
         distributions: ["oss", "cloud", "onprem"],
@@ -78,8 +85,53 @@ describe("resolveUrl", () => {
     ).toBe("/acme/workflows/9");
   });
 
-  it("is null for a page this build does not declare", async () => {
+  it("links a page with no v1 routes yet to its v0 home", async () => {
     const { resolveUrl } = await loadApi();
+    // The caller's v1 pattern is a guess; only the home's params are used.
+    expect(
+      resolveUrl("UN06", "/:orgName/api/:id", { orgName: "acme", id: "3" }),
+    ).toBe("/acme/api");
+    expect(resolveUrl("UN06", "/:orgName/api", { orgName: "" })).toBeNull();
+  });
+
+  it("is null for a page with neither v1 routes nor a home in this build", async () => {
+    const { resolveUrl } = await loadApi();
+    // UN11 is cloud only: its home comes from a cloud plugin manifest.
     expect(resolveUrl("UN11", "/:orgName/hitl", acme)).toBeNull();
+  });
+});
+
+describe("resolveHome", () => {
+  it("opens an undeclared page's v0 home", async () => {
+    const { resolveHome } = await loadApi();
+    expect(resolveHome("UN12", acme)).toBe("/acme/settings/llms");
+    expect(resolveHome("UN12", { orgName: "a/b" })).toBe(
+      "/a%2Fb/settings/llms",
+    );
+  });
+
+  it("opens a declared page's v0 home until it goes live, then its v1 route", async () => {
+    const notLive = await loadApi();
+    expect(notLive.resolveHome("UN05", acme)).toBe("/acme/workflows");
+
+    window.localStorage.setItem(PREVIEW_STORAGE_KEY, '["UN05"]');
+    const live = await loadApi();
+    expect(live.resolveHome("UN05", acme)).toBe("/acme/flows");
+  });
+
+  it("is null without a home or a param the home needs", async () => {
+    const { resolveHome } = await loadApi();
+    expect(resolveHome("UN11", acme)).toBeNull();
+    expect(resolveHome("UN01", acme)).toBeNull();
+    expect(resolveHome("UN12", {})).toBeNull();
+  });
+});
+
+describe("pageHomeParams", () => {
+  it("lists the params a page's home needs", async () => {
+    const { pageHomeParams } = await loadApi();
+    expect(pageHomeParams("UN12")).toEqual(["orgName"]);
+    expect(pageHomeParams("UN02")).toEqual([]);
+    expect(pageHomeParams("UN11")).toBeNull();
   });
 });
