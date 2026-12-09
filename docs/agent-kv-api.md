@@ -607,7 +607,7 @@ costs a click, and a document that needed review and never arrived is gone.
 
 `200` (when `timeout` was set and the job finished before the deadline): the full
 [result payload](#5-result--get-apiv1agentic-extractjob_idresult), same shape as the result
-endpoint.
+endpoint, and shaped by the same three query parameters (§5b).
 
 `501`: [engine unavailable](#10-when-the-engine-is-unavailable-501-behavior).
 `429`: rate-limited (per-key request rate, or per-org concurrent-job limit — see
@@ -999,9 +999,10 @@ Re-readable until `expires_at` (D11), plus explicit `DELETE`.
 - **`COMPLETED`**: `200` with the engine's full result object, unchanged (record,
   normalized_record, per-field audit trail, `qa_passed`, `challenge_passed`,
   `consistency_violations`, `cost_summary`, `timing`, plus the advisory markers that
-  qualify `qa_passed`/`challenge_passed` — spec §4; this repo does not shape or
-  re-validate that payload, it stores and replays exactly what the executor's finalize
-  call sent, so **this document is the only deprecation path for a change to it**).
+  qualify `qa_passed`/`challenge_passed` — spec §4; this repo does not re-validate or
+  rewrite that payload, it stores and replays exactly what the executor's finalize
+  call sent, minus whatever the §5b flags asked to omit, so **this document is the
+  only deprecation path for a change to it**).
 - **`FAILED`**: `200` with
   `{"success": false, "status": "failed", "error": "<user-safe message>"}` —
   **plus `extraction_salvaged: true` and an `extractors` block when the run
@@ -1487,6 +1488,51 @@ from `timing`, which is an internal structure rather than a contract. There is *
 > `{"header_mapping": {...}, "rows": [...]}`. That is a breaking shape change between
 > two settings of one option: a client that sets the flag must read `tables.rows`
 > instead of iterating `tables`.
+
+### 5b. Choosing what the result carries
+
+Three query parameters shrink the response. They are a property of the
+**representation**, not of the job, so they are read per request and nothing is
+recorded on the row — fetch the same result twice at two shapes if you like.
+
+| Parameter | Default | What it governs |
+|---|---|---|
+| `include_metadata` | `true` | `extractors.<name>.keys`, the per-key audit trail |
+| `include_metrics` | `true` | `usage_summary` |
+| `include_extracted_text` | `false` | `extractors.<name>.extracted_text`, the document's full OCR text |
+
+```bash
+curl "https://api.unstract.example/api/v1/agentic-extract/5b6e9b0a-.../result?include_metadata=false&include_metrics=false" \
+  -H "Authorization: Bearer 5c9e2c9e-1234-4a5b-9c6d-abcdef012345"
+```
+
+**The first two default to `true`, which is the opposite of the API-deployment
+endpoint's.** There they are opt-in; here the audit trail and the usage summary
+have always been returned, so opting them out by default would delete fields
+from every existing integration's responses. Only `include_extracted_text` is
+new, and it is off unless you ask — it is the single largest field a result can
+carry.
+
+`include_metadata=false` drops diagnostics, never extracted value: `record` and
+`normalized_record` carry every key, and what you lose is the QA and challenger
+history for each one. On a `table` job it is a no-op — only `kv` produces that
+list.
+
+**No flag strips the advisory markers** (`qa_passed`, `qa_unchecked`,
+`qa_partial`, `extraction_degraded`, `extraction_dropped`, `budget_exhausted`,
+`budget_skipped_stages`, `challenge_passed`). They are tiny, and they are
+assertions about whether the answer is *whole* — a client branching on
+`extraction_degraded` to decide whether to trust a record must not lose that by
+asking for a smaller response.
+
+A value these parameters cannot read is a **400** naming the parameter, not a
+silent `false`: `?include_metadata=flase` must not quietly delete the audit
+trail. `true`/`false`, `1`/`0` and `yes`/`no` are all accepted.
+
+**The same three work on submit**, where they shape the inline body a
+`timeout` request gets back (§7.1) — so the caller who waits instead of polling
+can ask for the same shape.
+
 
 ## 6. Cancel — `POST /api/v1/agentic-extract/{job_id}/cancel`
 

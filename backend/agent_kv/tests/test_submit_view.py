@@ -724,6 +724,71 @@ def test_sync_wait_returns_200_with_failure_body_when_job_fails_mid_wait(
 
 
 # ---------------------------------------------------------------------------
+# The sync-wait branch serves the same §7.3 body as the result endpoint, so the
+# response-shaping flags (§5b) have to be read off the SUBMIT request's query
+# string. Without this, the one caller who cannot poll -- they are holding the
+# submit open -- is the one caller who cannot ask for a smaller response.
+#
+# `test_result_shape.py` covers the shaping itself; this covers only that the
+# call site reads the request rather than passing None.
+# ---------------------------------------------------------------------------
+@mock.patch("agent_kv.execution_views.time.sleep")
+@mock.patch.object(ev, "dispatch_job")
+@mock.patch.object(AgentKVJob, "save", autospec=True)
+@mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@mock.patch.object(ev, "SubmitSerializer")
+@mock.patch.object(ev, "check_key_rate", return_value=True)
+@mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
+@mock.patch.object(AgentKVKey, "objects")
+def test_sync_wait_reads_the_shaping_flags_off_the_submit_query_string(
+    m_keys,
+    m_plugin,
+    m_rate,
+    m_serializer_cls,
+    m_limiter,
+    m_stage,
+    m_save,
+    m_dispatch,
+    m_sleep,
+):
+    m_keys.get.return_value = kv_key()
+    _mock_serializer(m_serializer_cls, timeout=5)
+    m_limiter.check_and_acquire.return_value = True
+    m_save.side_effect = _stamp_created_at
+
+    req = APIRequestFactory().post(
+        "/api/v1/agentic-extract/?include_metrics=false", {}, format="multipart"
+    )
+    req.META["HTTP_AUTHORIZATION"] = "Bearer 123e4567-e89b-12d3-a456-426614174001"
+
+    def _refresh_side_effect(job, *args, **kwargs):
+        job.status = JobStatus.COMPLETED
+        job.result_ref = "org/o/agent_kv/j/result.json"
+        job.usage_summary = {"pages": 3}
+
+    with (
+        mock.patch.object(
+            AgentKVJob,
+            "refresh_from_db",
+            autospec=True,
+            side_effect=_refresh_side_effect,
+        ),
+        mock.patch(
+            "agent_kv.execution_views_result.read_result",
+            return_value={"success": True, "record": {}},
+        ),
+    ):
+        resp = ev.SubmitView.as_view()(req)
+
+    assert resp.status_code == 200
+    # The body IS the result payload -- without this the assertion below would
+    # also pass on a 202 handshake, which carries no `usage_summary` either.
+    assert resp.data["extractors"] == {"table": {"success": True, "record": {}}}
+    assert "usage_summary" not in resp.data
+
+
+# ---------------------------------------------------------------------------
 # Subscription admission (§6.6, following the API deployment path).
 #
 # Deployments are billed-gated by cloud's SubscriptionMiddleware, which resolves

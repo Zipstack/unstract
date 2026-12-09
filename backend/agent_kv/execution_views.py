@@ -11,7 +11,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from agent_kv import job_log, presigned, queueing
+from agent_kv import job_log, presigned, queueing, result_shape
 from agent_kv.constants import (
     LLM_WHISPERER_ADAPTER_ID,
     STAGE_NAMES_BY_EXTRACTOR,
@@ -320,11 +320,16 @@ def _dispatch_or_abandon(job, org_id: str, entry: dict, options: dict) -> str | 
     return _NOT_DISPATCHED
 
 
-def _sync_wait_response(job, wait: float) -> Response | None:
+def _sync_wait_response(job, wait: float, shape=None) -> Response | None:
     """Poll until the job is terminal or ``wait`` elapses (§7.1 sync mode).
 
-    Returns the full result payload if it terminalized in time, else ``None``
-    so the caller falls through to the normal 202 handshake.
+    Returns the result payload if it terminalized in time, else ``None`` so
+    the caller falls through to the normal 202 handshake.
+
+    ``shape`` is read from the SUBMIT request's query string, because these
+    flags describe the result representation rather than the job -- the same
+    `?include_metadata=false` works here and on the result endpoint, and
+    neither is recorded on the row.
     """
     if not wait:
         return None
@@ -343,7 +348,7 @@ def _sync_wait_response(job, wait: float) -> Response | None:
                 raise JobNotFound()
             from agent_kv.execution_views_result import result_payload
 
-            return Response(result_payload(job), status=200)
+            return Response(result_payload(job, shape), status=200)
         time.sleep(1)
     return None
 
@@ -983,7 +988,9 @@ class SubmitView(APIView):
         job = only["job"]
         # Sync mode is single-file only (refused in the serializer for a
         # batch), so there is exactly one job to wait on here.
-        inline = _sync_wait_response(job, v["timeout"])
+        inline = _sync_wait_response(
+            job, v["timeout"], result_shape.from_request(request)
+        )
         if inline is not None:
             return inline
 
@@ -1261,7 +1268,9 @@ class JobResultView(APIView):
             or (job.status == JobStatus.COMPLETED and not job.result_ref)
         ):
             raise JobNotFound()
-        return Response(result_payload(job), status=200)
+        return Response(
+            result_payload(job, result_shape.from_request(request)), status=200
+        )
 
 
 def _int_param(request, name: str, default: int, lo: int, hi: int) -> int:
