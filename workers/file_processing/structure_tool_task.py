@@ -45,6 +45,9 @@ logger = logging.getLogger(__name__)
 EXECUTOR_TIMEOUT = int(os.environ.get("EXECUTOR_RESULT_TIMEOUT", 3600))
 # Below this many seconds of budget left, look-ups are not dispatched.
 LOOKUP_MIN_TIMEOUT = 30
+# The executor stops starting look-ups this many seconds before the wait ends,
+# leaving that long for its reply to arrive.
+LOOKUP_REPLY_MARGIN = 10
 # Agentic look-ups ride the cloud ``lookup_test`` executor as a second
 # operation (see the lookup_enrichment plugin).
 AGENTIC_LOOKUP_EXECUTOR = "lookup_test"
@@ -980,18 +983,21 @@ def _apply_agentic_lookups(
 
     The exported project carries ``lookup_links`` (one entry per linked schema
     field). Each look-up rewrites its field's value; fields it could not
-    resolve keep what was extracted. A look-up error never fails the file: a
-    failed run keeps the whole extracted output and records a ``failed`` entry
-    per link so the caller can tell.
+    resolve keep what was extracted. A run that fails, is skipped, or replies
+    without ``enriched`` does not fail the file: it keeps the whole extracted
+    output and records a ``failed`` entry per link so the caller can tell.
 
     What ran is recorded under ``metadata.lookups``, which reaches the caller
     wherever the destination delivers result metadata.
 
     The look-up dispatch waits up to ``timeout``: what the extraction left of
-    its ``EXECUTOR_TIMEOUT``. The executor is not told that budget, so a run
-    that outlasts the wait still makes, and bills, every look-up while the
-    file keeps what was extracted. Below ``LOOKUP_MIN_TIMEOUT`` that is the
-    likely end, so the run is not dispatched.
+    its ``EXECUTOR_TIMEOUT``. The executor gets a ``deadline``
+    ``LOOKUP_REPLY_MARGIN`` seconds before the wait ends, after which it starts
+    no look-up and replies with what finished, so look-ups that would arrive
+    too late are not made or billed. A look-up already running at the deadline
+    finishes, and a reply later than the wait is still dropped. Below
+    ``LOOKUP_MIN_TIMEOUT`` too little would finish, so the run is not
+    dispatched.
     """
     output = structured_output.get("output")
     if not isinstance(output, (dict, list)):
@@ -1024,6 +1030,8 @@ def _apply_agentic_lookups(
             "data": output,
             "links": lookup_links,
             "platform_api_key": platform_api_key,
+            # Wall-clock time, read on the executor's host.
+            "deadline": time.time() + timeout - LOOKUP_REPLY_MARGIN,
         },
     )
     try:
@@ -1159,6 +1167,10 @@ def _lookup_status(result: dict) -> str:
     ``skipped`` (no value to look up). A per-row field with some rows enriched
     and some not is ``partial``. Blank rows have nothing to look up, so they
     count toward neither.
+
+    Agentic Studio shows the same statuses from its own copy of this rule
+    (``overlay`` in the cloud ``agentic_studio_v1`` look-up service), so a
+    change here is made there too.
     """
     from executor.executors.lookup_enrichment import is_blank
 

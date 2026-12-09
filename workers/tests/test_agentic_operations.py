@@ -658,7 +658,7 @@ class TestAgenticLookups:
     def _run_with_elapsed(self, tmp_path, elapsed, dispatch_results):
         """Run with the extraction taking ``elapsed`` seconds of its budget."""
         clock = itertools.chain([1000.0], itertools.repeat(1000.0 + elapsed))
-        fake_time = SimpleNamespace(monotonic=lambda: next(clock))
+        fake_time = SimpleNamespace(monotonic=lambda: next(clock), time=lambda: 5000.0)
         with patch.object(structure_tool_task, "time", fake_time):
             return self._run(tmp_path, dispatch_results)
 
@@ -682,6 +682,11 @@ class TestAgenticLookups:
         timeout = structure_tool_task.EXECUTOR_TIMEOUT
         timeouts = [c.kwargs["timeout"] for c in dispatcher.dispatch.call_args_list]
         assert timeouts == [timeout, timeout - elapsed]
+        # The executor stops starting look-ups before the wait ends.
+        lookup_ctx = dispatcher.dispatch.call_args_list[1][0][0]
+        assert lookup_ctx.executor_params["deadline"] == (
+            5000.0 + timeout - elapsed - structure_tool_task.LOOKUP_REPLY_MARGIN
+        )
 
     @pytest.mark.parametrize("past_budget", [1, 600])
     def test_no_lookups_are_dispatched_without_time_left(self, tmp_path, past_budget):
