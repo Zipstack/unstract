@@ -480,10 +480,16 @@ class TestAgenticLookups:
                 ExecutionResult.failure(
                     error="TimeoutError: executor reply not received within 3600s"
                 ),
-                "TimeoutError: executor reply not received within 3600s",
+                "The look-up run timed out.",
             ),
-            # A raise can only be a bug in the call itself (UN-4046 was a
-            # stray kwarg); the user gets a fixed reason, not the Python text.
+            # What it returns when the enqueue or the executor itself failed.
+            (
+                ExecutionResult.failure(
+                    error="OperationalError: connection to server failed"
+                ),
+                "The look-up run failed.",
+            ),
+            # A raise can only be a bug in the call itself.
             (
                 TypeError("dispatch() got an unexpected keyword argument 'headers'"),
                 "The look-up run could not be dispatched.",
@@ -508,6 +514,7 @@ class TestAgenticLookups:
         ]
         assert self.shim.stream_log.call_args.kwargs["level"] == LogLevel.WARN
         assert reason in self.shim.stream_log.call_args.args[0]
+        assert "Error" not in self.shim.stream_log.call_args.args[0]
 
     def test_a_non_json_output_is_not_sent_to_the_lookups(self, tmp_path):
         # Guards a contract break: the agentic executor returns a JSON object
@@ -520,6 +527,21 @@ class TestAgenticLookups:
         assert result["success"] is True
         assert written["output"] == "plain text"
         assert written["metadata"]["lookups"][0]["status"] == "failed"
+        assert (
+            written["metadata"]["lookups"][0]["error"]
+            == "The extracted output is not a JSON object or list."
+        )
+
+    def test_a_list_output_is_sent_to_the_lookups(self, tmp_path):
+        rows = [{"vendor": {"name": "Acme"}}]
+        extracted = ExecutionResult(success=True, data={"output": rows, "metadata": {}})
+        enriched = ExecutionResult(
+            success=True, data={"enriched": [{"vendor": {"name": "ACME"}}], "results": []}
+        )
+        dispatcher, _, written = self._run(tmp_path, [extracted, enriched])
+        assert dispatcher.dispatch.call_count == 2
+        assert dispatcher.dispatch.call_args_list[1][0][0].executor_params["data"] == rows
+        assert written["output"] == [{"vendor": {"name": "ACME"}}]
 
     def test_a_reply_without_enriched_output_is_a_failure(self, tmp_path):
         empty = ExecutionResult(success=True, data={"results": []})
@@ -579,6 +601,7 @@ def _scalar_result(original, enriched, error=None, no_match=0):
         (_row_result(["a", ""], ["A", None]), "enriched"),
         (_row_result(["a", "  "], ["A", None]), "enriched"),
         (_row_result(["a", []], ["A", None]), "enriched"),
+        (_row_result(["a", {}], ["A", None]), "enriched"),
         (_row_result([None, ""], [None, None]), "skipped"),
         (_row_result([], []), "skipped"),
         (_row_result(["a"], [None], error="1 of 1 rows failed: x"), "failed"),

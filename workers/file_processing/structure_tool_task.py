@@ -982,9 +982,8 @@ def _apply_agentic_lookups(
     ``include_metadata=true``, or a file system destination. Database
     destinations keep the output and drop the metadata.
 
-    The look-up dispatch waits up to ``EXECUTOR_TIMEOUT`` on its own, but it
-    runs inside the file-processing task, so its time counts against that
-    task's time limit, which still applies.
+    The look-up dispatch waits up to ``EXECUTOR_TIMEOUT``, on top of the
+    extraction's own wait.
     """
     output = structured_output.get("output")
     if not isinstance(output, (dict, list)):
@@ -1015,8 +1014,7 @@ def _apply_agentic_lookups(
         lookup_result = dispatcher.dispatch(lookup_ctx, timeout=EXECUTOR_TIMEOUT)
     except Exception:
         # dispatch() returns failures rather than raising, so anything caught
-        # here is a bug in this call. The traceback goes to the worker log; the
-        # user gets a fixed reason, not the Python error text.
+        # here is a bug in this call.
         logger.exception(
             "Look-ups failed for file execution %s (execution %s)",
             file_execution_id,
@@ -1030,10 +1028,18 @@ def _apply_agentic_lookups(
             file_execution_id=file_execution_id,
         )
     if not lookup_result.success:
+        # The dispatcher's error is Python text ("TimeoutError: ...",
+        # "OperationalError: ..."): it goes to the worker log, and the user
+        # gets a fixed reason.
+        logger.warning(
+            "Look-up run for file execution %s returned an error: %s",
+            file_execution_id,
+            lookup_result.error,
+        )
         return _lookups_failed(
             structured_output,
             lookup_links,
-            lookup_result.error or "The look-up run failed.",
+            _run_failure_reason(lookup_result.error),
             shim=shim,
             file_execution_id=file_execution_id,
         )
@@ -1058,6 +1064,13 @@ def _apply_agentic_lookups(
         for result in data.get("results") or []
     ]
     return {**structured_output, "output": data["enriched"], "metadata": metadata}
+
+
+def _run_failure_reason(error: str | None) -> str:
+    """The user-facing reason for a look-up run the dispatcher reported failed."""
+    if (error or "").startswith("TimeoutError"):
+        return "The look-up run timed out."
+    return "The look-up run failed."
 
 
 def _lookups_failed(
