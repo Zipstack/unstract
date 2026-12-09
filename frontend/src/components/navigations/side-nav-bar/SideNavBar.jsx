@@ -114,7 +114,7 @@ const getSettingsMenuItems = (orgName, isAdmin) => [
         },
         {
           key: "agentKvKeys",
-          label: "Agent-KV API Keys",
+          label: "SuperExtract API Keys",
           path: `/${orgName}/settings/agent-kv-keys`,
         },
       ]
