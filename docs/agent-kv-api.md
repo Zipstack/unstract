@@ -910,11 +910,17 @@ packet is you saying *this document goes in that packet*; there is nothing
 left for a rule to decide. The API-deployment endpoint enforces the same
 order, packet before queue before rules.
 
-Three consequences:
+Four consequences:
 
-* **No queue name is needed.** A packet is a destination in its own right.
-  Name one anyway if you want the ordinary review copy's read-back coordinate
-  as well — it is kept, not overridden.
+* **No queue name is needed, and naming one gets you nothing.** A packet is a
+  destination in its own right, and it is the *only* destination: a request
+  carrying both produces one review copy, in the packet. Two copies of one
+  document in two places would be two reviewers' work and two approved results.
+* **The packet's own retention wins.** A review record in a packet lives for the
+  packet's lifetime, not for the `hitl_ttl_hours` configured on your key (§3f) —
+  a per-document expiry inside a shared container would delete part of a packet
+  a reviewer is working through. The field is accepted on a packet submit and
+  has no effect on it.
 * **`hitl_rules` in the same request is a 400**, naming `hitl_rules`. Rules
   that can never be consulted are the accepted-and-ignored failure this API
   refuses everywhere else. Rules that reach the job from *configuration* are
