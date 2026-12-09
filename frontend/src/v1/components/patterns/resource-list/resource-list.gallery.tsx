@@ -21,6 +21,7 @@ import type {
   ResourceAccess,
   ResourceCreateDialogProps,
   ResourceListData,
+  ResourceListProps,
   ResourceListState,
 } from "./types";
 
@@ -210,6 +211,8 @@ export type MockResourceListProps = Readonly<{
   /** Called with a row's id when its delete runs. */
   onDelete?: (id: string) => void;
   onRetry?: () => void;
+  /** Turns on selection; the bulk bar shows what it would act on. */
+  bulkActions?: ResourceListProps<MockDeployment>["bulkActions"];
 }>;
 
 /** The mock resource on the pattern: what a page supplies, and nothing more. */
@@ -220,6 +223,7 @@ export function MockResourceList({
   clientLimit,
   onDelete,
   onRetry = () => undefined,
+  bulkActions,
 }: MockResourceListProps): JSX.Element {
   const list = useMockListState();
   const { search, page, pageSize } = list.state;
@@ -306,6 +310,7 @@ export function MockResourceList({
         },
       }}
       access={access}
+      bulkActions={bulkActions}
       empty={{
         title: "No API deployments yet",
         description:

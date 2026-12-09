@@ -6,7 +6,7 @@ import {
 } from "@v1/components/ui/data-table";
 import { ACTION_ICONS } from "@v1/lib/icons";
 import { type JSX, useCallback, useMemo, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { ContextBar } from "./ContextBar";
 import { clientRows } from "./clientRows";
 import { ResourceDrawerHost } from "./ResourceDrawerHost";
@@ -15,6 +15,8 @@ import { EmptyState, NoResults } from "./states";
 import type { ResourceListProps, ResourceRowAction } from "./types";
 
 const DELETE_ACTION_ID = "delete";
+/** The history state key marking a drawer entry this list pushed. */
+const DRAWER_STATE = "resourceListDrawer";
 
 /**
  * The resource list page (P2-T04): the context bar's title and primary
@@ -52,22 +54,41 @@ export function ResourceList<TRow>(
     pageSizeOptions,
   } = props;
   const [params, setParams] = useSearchParams();
+  const location = useLocation();
+  const navigate = useNavigate();
   const [creating, setCreating] = useState(false);
+  // Held here so ids of deleted rows, and in client mode rows the search hides, never reach a bulk action.
+  const [selected, setSelected] = useState<readonly string[]>([]);
+  // The row whose delete is under way: its drawer keeps the row it shows and stops fetching it.
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const readOnly = access !== "full";
   const openId = drawer ? params.get(drawerParam) : null;
 
-  // Open pushes a history entry, so Back closes the drawer; close replaces it.
+  // Open pushes a history entry marked as this list's, so Back closes the
+  // drawer. Close goes back over that entry; a drawer that arrived by link
+  // has no entry of ours, so its id is replaced away instead.
   const openDrawer = useCallback(
     (row: TRow) => {
-      setParams((prev) => {
-        const next = new URLSearchParams(prev);
-        next.set(drawerParam, getRowId(row));
-        return next;
-      });
+      const id = getRowId(row);
+      setParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.set(drawerParam, id);
+          return next;
+        },
+        { state: { [DRAWER_STATE]: id } },
+      );
     },
     [drawerParam, getRowId, setParams],
   );
+  const pushedId = (location.state as Record<string, unknown> | null)?.[
+    DRAWER_STATE
+  ];
   const closeDrawer = useCallback(() => {
+    if (pushedId !== undefined && pushedId === openId) {
+      navigate(-1);
+      return;
+    }
     setParams(
       (prev) => {
         const next = new URLSearchParams(prev);
@@ -76,7 +97,7 @@ export function ResourceList<TRow>(
       },
       { replace: true },
     );
-  }, [drawerParam, setParams]);
+  }, [drawerParam, setParams, navigate, pushedId, openId]);
 
   const canRemove = useCallback(
     (row: TRow) =>
@@ -88,9 +109,22 @@ export function ResourceList<TRow>(
       if (!remove) {
         return false;
       }
-      const gone = await deleteResource(remove, row, getRowLabel(row), noun);
-      if (gone && openId === getRowId(row)) {
-        closeDrawer();
+      const id = getRowId(row);
+      setDeletingId(id);
+      let gone = false;
+      try {
+        gone = await deleteResource(remove, row, getRowLabel(row), noun);
+      } finally {
+        // A deleted row stays frozen: its id leaves the URL a render later.
+        if (!gone) {
+          setDeletingId(null);
+        }
+      }
+      if (gone) {
+        setSelected((ids) => ids.filter((held) => held !== id));
+        if (openId === id) {
+          closeDrawer();
+        }
       }
       return gone;
     },
@@ -152,6 +186,19 @@ export function ResourceList<TRow>(
       : null;
   const rows = shown ? shown.rows : (data.rows ?? []);
   const total = shown ? shown.total : (data.total ?? 0);
+  // Client mode: only rows matching the search and filters count as selected,
+  // as the table does with client pagination; hidden ones come back when the
+  // search clears.
+  const matchingIds = shown ? new Set(shown.matching.map(getRowId)) : null;
+  const selectedIds = matchingIds
+    ? selected.filter((id) => matchingIds.has(id))
+    : selected;
+  const onSelectionChange = (ids: readonly string[]) =>
+    setSelected(
+      matchingIds
+        ? [...selected.filter((id) => !matchingIds.has(id)), ...ids]
+        : ids,
+    );
   const noResultsCopy = noResults?.(search) ?? {
     title: search ? `Nothing matches “${search}”` : `No ${title} match`,
     description: search
@@ -186,6 +233,8 @@ export function ResourceList<TRow>(
           rowActions={actionsFor}
           selectable={bulkActions !== undefined && !readOnly}
           bulkActions={readOnly ? undefined : bulkActions}
+          selectedIds={selectedIds}
+          onSelectionChange={onSelectionChange}
           sort={sort}
           onSortChange={list.setSort}
           pagination={{
@@ -252,6 +301,7 @@ export function ResourceList<TRow>(
           listSettled={data.status !== "pending"}
           getRowId={getRowId}
           onClose={closeDrawer}
+          frozen={deletingId === openId}
           remove={(row) => (canRemove(row) ? () => removeRow(row) : undefined)}
         />
       )}

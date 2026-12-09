@@ -3,7 +3,7 @@ import { QueryView } from "@v1/components/patterns/QueryView";
 import { InlineAlert, SkeletonText } from "@v1/components/ui/feedback";
 import { Drawer } from "@v1/components/ui/overlay";
 import { STATE_TEST_IDS } from "@v1/lib/testIds";
-import type { JSX } from "react";
+import { type JSX, useRef } from "react";
 import type { ResourceDrawer } from "./types";
 
 export type ResourceDrawerHostProps<TRow> = Readonly<{
@@ -17,6 +17,8 @@ export type ResourceDrawerHostProps<TRow> = Readonly<{
   listSettled: boolean;
   getRowId: (row: TRow) => string;
   onClose: () => void;
+  /** Its delete is under way: keep the row shown and fetch nothing, as it is going. */
+  frozen: boolean;
   /** The delete for this row, when the user may delete it. */
   remove: (row: TRow) => (() => Promise<boolean>) | undefined;
 }>;
@@ -37,17 +39,25 @@ export function ResourceDrawerHost<TRow>({
   listSettled,
   getRowId,
   onClose,
+  frozen,
   remove,
 }: ResourceDrawerHostProps<TRow>): JSX.Element {
+  const last = useRef<TRow | undefined>(undefined);
   const listed = rows?.find((row) => getRowId(row) === id);
-  const fetchOwn = listed === undefined && drawer.rowQuery !== undefined;
+  const fetchOwn =
+    !frozen && listed === undefined && drawer.rowQuery !== undefined;
   const own = drawer.rowQuery?.(id);
   const query = useQuery({
     queryKey: own?.queryKey ?? ["resource-list", "no-row-query", id],
     queryFn: fetchOwn && own?.queryFn ? own.queryFn : skipToken,
     staleTime: own?.staleTime,
   });
-  const row = listed ?? (fetchOwn ? query.data : undefined);
+  const found = listed ?? (fetchOwn ? query.data : undefined);
+  const row =
+    frozen && last.current !== undefined && getRowId(last.current) === id
+      ? last.current
+      : found;
+  last.current = row;
   const onOpenChange = (open: boolean) => {
     if (!open) {
       onClose();

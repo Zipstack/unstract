@@ -22,6 +22,8 @@ export type ClientRows<TRow> = Readonly<{
   rows: readonly TRow[];
   /** Rows that match, across every page. */
   total: number;
+  /** Every row that matches the search and filters, sorted. */
+  matching: readonly TRow[];
   /** The endpoint returned more than the stated limit; the rest are not shown. */
   truncated: boolean;
 }>;
@@ -122,6 +124,7 @@ export function clientRows<TRow>(
   return {
     rows: sorted.slice(start, start + pageSize),
     total: sorted.length,
+    matching: sorted,
     truncated,
   };
 }

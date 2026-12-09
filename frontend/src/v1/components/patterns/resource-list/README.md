@@ -85,10 +85,17 @@ are a contract: add to them, do not rename them.
   table does: text case-blind and numeric-aware, missing values last) and
   pages in the browser, up to `limit`, the limit the page spec states. Past
   it, the footer says only the first `limit` are shown.
+- **Selection** (with `bulkActions`) is held by the pattern. A deleted row
+  leaves it. In client mode only selected rows that match the search and
+  filters reach `bulkActions`' `selectedIds`, as the table does with client
+  pagination; hidden ones come back when the search clears. With server
+  paging, act on `selectedIds` (it spans pages).
 - **Rows.** One kebab per row, which also opens on right-click. A row click
   (or Enter on it) opens the drawer. Row expansion is the table's.
-- **Drawer.** Opening it pushes `?id=<row id>` (Back closes it); closing
-  replaces the entry without the id. A row on the page opens at once. A row
+- **Drawer.** Opening it pushes `?id=<row id>`, marked in the history state
+  as this list's, so Back closes it. Closing goes back over that entry, so
+  no dead entry is left; a drawer that arrived by link has no entry of ours,
+  and closing it replaces the id away. A row on the page opens at once. A row
   that is not (a deep link to another page) loads through `drawer.rowQuery`;
   without one, or while the list still loads, the drawer shows a skeleton,
   then "{Noun} not found". The drawer is one element throughout, so a row
@@ -100,7 +107,9 @@ are a contract: add to them, do not rename them.
   a reason (default: a 409 `ApiError`'s message, as P2-T05 reads it), the
   blocked confirm shows the server's reason, with `blockedLink` when given.
   Any other failure stays in the confirm, worded by the app's `ConfirmHost`.
-  On success: a toast, and the row's drawer closes. `run` refreshes the list
+  While a delete runs, its drawer keeps showing the row and stops fetching
+  it, so the list refresh `run` triggers never asks for the deleted row. On
+  success: a toast, the row leaves the selection, and its drawer closes. `run` refreshes the list
   (invalidate the list query in the mutation).
 - **Permissions** remove actions, never disable them: `allowed: false` on a
   row action, `remove.allowed(row)` false, `create.allowed` false.

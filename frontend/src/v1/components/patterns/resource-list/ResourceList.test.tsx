@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { screen, waitFor, within } from "@testing-library/react";
 import { ConfirmHost } from "@v1/components/ui/dialog";
 import { Toaster } from "@v1/components/ui/feedback";
@@ -5,7 +6,7 @@ import { STATE_TEST_IDS } from "@v1/lib/testIds";
 import { ApiError } from "@v1/services/errors";
 import { renderV1 } from "@v1/test";
 import type { JSX, ReactElement } from "react";
-import { useLocation } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ResourceList } from "./ResourceList";
 import {
@@ -30,8 +31,23 @@ const passGuard = () => vi.setSystemTime(Date.now() + 1000);
 
 function Location(): JSX.Element {
   const location = useLocation();
-  return <output data-testid="location">{location.search}</output>;
+  const navigate = useNavigate();
+  return (
+    <>
+      <output data-testid="location" data-key={location.key}>
+        {location.search}
+      </output>
+      <button
+        type="button"
+        data-testid="browser-back"
+        onClick={() => navigate(-1)}
+      >
+        Browser back
+      </button>
+    </>
+  );
 }
+const locationKey = () => screen.getByTestId("location").dataset.key;
 const search = () => screen.getByTestId("location").textContent;
 
 function render(element: ReactElement, route = "/") {
@@ -330,6 +346,221 @@ describe("delete", () => {
       within(blocked).queryByRole("button", { name: /Delete/ }),
     ).toBeNull();
     expect(onDelete).not.toHaveBeenCalled();
+  });
+});
+
+describe("review follow-ups", () => {
+  it("offers no Delete in the drawer for a row the user may not delete", async () => {
+    render(<MockResourceList />, "/?id=dep-4");
+    const drawer = await screen.findByRole("dialog", {
+      name: "masa_eob_extraction",
+    });
+    expect(within(drawer).queryByRole("button", { name: "Delete" })).toBeNull();
+  });
+
+  it("offers no Delete in the drawer of a read-only list", async () => {
+    render(<MockResourceList access="read-only" />, "/?id=dep-1");
+    const drawer = await screen.findByRole("dialog", {
+      name: "health-monitoring API",
+    });
+    expect(within(drawer).queryByRole("button", { name: "Delete" })).toBeNull();
+  });
+
+  it("closes the drawer on Back after a row click opened it", async () => {
+    const { user } = render(<MockResourceList />);
+    await user.click(within(rowOf("dep-3")).getByText("masa_cms"));
+    await screen.findByRole("dialog", { name: "masa_cms" });
+    await user.click(screen.getByTestId("browser-back"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(search()).toBe("");
+  });
+
+  it("leaves no extra history entry when the drawer closes", async () => {
+    const { user } = render(<MockResourceList />);
+    const before = locationKey();
+    await user.click(within(rowOf("dep-3")).getByText("masa_cms"));
+    const drawer = await screen.findByRole("dialog", { name: "masa_cms" });
+    await user.click(within(drawer).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    // Back over the drawer's own entry: the list's first entry again.
+    expect(locationKey()).toBe(before);
+  });
+
+  it("keeps the drawer open when the server refuses its delete", async () => {
+    const onDelete = vi.fn();
+    const { user } = render(
+      <MockResourceList onDelete={onDelete} />,
+      "/?id=dep-3",
+    );
+    const drawer = await screen.findByRole("dialog", { name: "masa_cms" });
+    await user.click(within(drawer).getByRole("button", { name: "Delete" }));
+    const confirm = await screen.findByRole("alertdialog", {
+      name: "Delete “masa_cms”?",
+    });
+    passGuard();
+    await user.click(
+      within(confirm).getByRole("button", { name: "Delete API deployment" }),
+    );
+    const blocked = await screen.findByRole("alertdialog", {
+      name: "“masa_cms” can't be deleted",
+    });
+    passGuard();
+    // The footer's Close, after the header's.
+    const closes = within(blocked).getAllByRole("button", { name: "Close" });
+    await user.click(closes[closes.length - 1]);
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(
+      screen.getByRole("dialog", { name: "masa_cms" }),
+    ).toBeInTheDocument();
+    expect(search()).toBe("?id=dep-3");
+    expect(screen.queryByText(/Deleted “masa_cms”/)).toBeNull();
+    expect(onDelete).not.toHaveBeenCalled();
+  });
+
+  it("offers selection only when the list is not read-only", () => {
+    const bulk = () => <span>bulk</span>;
+    const { unmount } = render(<MockResourceList bulkActions={bulk} />);
+    expect(screen.getAllByRole("checkbox").length).toBeGreaterThan(0);
+    unmount();
+    render(<MockResourceList access="read-only" bulkActions={bulk} />);
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+  it("acts in client mode only on selected rows the search shows", async () => {
+    const bulk = ({ selectedIds }: { selectedIds: readonly string[] }) => (
+      <output data-testid="bulk">{selectedIds.join(",")}</output>
+    );
+    function Search({ q }: Readonly<{ q: string }>): JSX.Element {
+      return <Link to={q ? `/?q=${q}` : "/"}>{`search ${q || "none"}`}</Link>;
+    }
+    const { user } = render(
+      <>
+        <MockResourceList clientLimit={100} bulkActions={bulk} />
+        <Search q="invoice" />
+        <Search q="" />
+      </>,
+    );
+    await user.click(
+      screen.getByRole("checkbox", { name: "Select health-monitoring API" }),
+    );
+    await user.click(screen.getByRole("link", { name: "search invoice" }));
+    await user.click(
+      await screen.findByRole("checkbox", { name: "Select invoice-parser" }),
+    );
+    expect(screen.getByTestId("bulk")).toHaveTextContent(/^dep-7$/);
+    await user.click(screen.getByRole("link", { name: "search none" }));
+    expect(await screen.findByTestId("bulk")).toHaveTextContent(
+      /^dep-1,dep-7$/,
+    );
+  });
+
+  it("drops a deleted row from the selection", async () => {
+    const bulk = ({ selectedIds }: { selectedIds: readonly string[] }) => (
+      <output data-testid="bulk">{selectedIds.join(",")}</output>
+    );
+    const { user } = render(<MockResourceList bulkActions={bulk} />);
+    await user.click(
+      screen.getByRole("checkbox", { name: "Select health-monitoring API" }),
+    );
+    await user.click(screen.getByRole("checkbox", { name: "Select masa_cms" }));
+    const menu = await openMenu(user, "dep-1");
+    await user.click(
+      within(menu).getByRole("menuitem", { name: "Delete API deployment" }),
+    );
+    const confirm = await screen.findByRole("alertdialog");
+    passGuard();
+    await user.click(
+      within(confirm).getByRole("button", { name: "Delete API deployment" }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("bulk")).toHaveTextContent(/^dep-3$/),
+    );
+  });
+
+  it("does not fetch the row its drawer is deleting", async () => {
+    const far: MockDeployment = {
+      ...ROWS[0],
+      id: "dep-900",
+      name: "far-away API",
+    };
+    const fetchRow = vi.fn(async (id: string) => {
+      if (fetchRow.mock.calls.length > 1) {
+        throw new ApiError({
+          kind: "not_found",
+          status: 404,
+          message: "Not found.",
+        });
+      }
+      return { ...far, id };
+    });
+    function Page(): JSX.Element {
+      const list = useMockListState();
+      const queryClient = useQueryClient();
+      return (
+        <ResourceList
+          title="API deployments"
+          noun="API deployment"
+          list={list}
+          data={{
+            status: "success",
+            rows: ROWS,
+            total: 900,
+            refetch: () => undefined,
+          }}
+          paging={{ mode: "server" }}
+          columns={MOCK_COLUMNS}
+          getRowId={(row) => row.id}
+          getRowLabel={(row) => row.name}
+          drawer={{
+            title: (row) => row.name,
+            content: (row) => row.workflow,
+            actions: (_row, { remove }) =>
+              remove ? (
+                <button type="button" onClick={() => void remove()}>
+                  Delete
+                </button>
+              ) : null,
+            rowQuery: (id) => ({
+              queryKey: ["mock", id],
+              queryFn: () => fetchRow(id),
+            }),
+          }}
+          remove={{
+            confirm: () => ({ description: "Gone." }),
+            run: async () => {
+              await queryClient.invalidateQueries({ queryKey: ["mock"] });
+            },
+          }}
+          empty={{ title: "None", description: "None yet." }}
+        />
+      );
+    }
+    const { user } = render(<Page />, "/?id=dep-900");
+    const drawer = await screen.findByRole("dialog", { name: "far-away API" });
+    await user.click(within(drawer).getByRole("button", { name: "Delete" }));
+    const confirm = await screen.findByRole("alertdialog");
+    passGuard();
+    await user.click(
+      within(confirm).getByRole("button", { name: "Delete API deployment" }),
+    );
+    await waitFor(() => expect(search()).toBe(""));
+    expect(fetchRow).toHaveBeenCalledOnce();
+    expect(screen.queryByText("Not found.")).toBeNull();
+  });
+});
+
+describe("client paging", () => {
+  it("pages in the browser from the URL and never shows a row past its limit", () => {
+    render(
+      <MockResourceList rows={mockDeployments(40)} clientLimit={30} />,
+      "/?page=3&pageSize=10",
+    );
+    expect(rowOf("dep-21")).toBeInTheDocument();
+    expect(rowOf("dep-30")).toBeInTheDocument();
+    expect(screen.queryByTestId("mock-deployment-list-row-dep-20")).toBeNull();
+    expect(screen.queryByTestId("mock-deployment-list-row-dep-31")).toBeNull();
+    // Three pages of ten: the limit, not the 40 the endpoint returned.
+    expect(screen.getByLabelText("Page number, 1 to 3")).toBeInTheDocument();
   });
 });
 
