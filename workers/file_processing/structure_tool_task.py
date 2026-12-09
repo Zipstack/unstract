@@ -926,10 +926,14 @@ def _run_agentic_extraction(
     structured_output = agentic_result.data
     lookup_links = tool_metadata.get("lookup_links") or []
     if lookup_links:
+        # The look-ups share the extraction's wait budget, so a file never
+        # waits on the executor for more than one EXECUTOR_TIMEOUT.
+        lookup_timeout = max(1, int(EXECUTOR_TIMEOUT - (time.monotonic() - start_time)))
         structured_output = _apply_agentic_lookups(
             structured_output=structured_output,
             lookup_links=lookup_links,
             dispatcher=dispatcher,
+            timeout=lookup_timeout,
             platform_api_key=platform_service_api_key,
             file_execution_id=file_execution_id,
             execution_id=execution_id,
@@ -963,6 +967,7 @@ def _apply_agentic_lookups(
     structured_output: dict,
     lookup_links: list[dict],
     dispatcher: PgExecutionDispatcher,
+    timeout: int,
     platform_api_key: str,
     file_execution_id: str,
     execution_id: str,
@@ -982,8 +987,8 @@ def _apply_agentic_lookups(
     ``include_metadata=true``, or a file system destination. Database
     destinations keep the output and drop the metadata.
 
-    The look-up dispatch waits up to ``EXECUTOR_TIMEOUT``, on top of the
-    extraction's own wait.
+    The look-up dispatch waits up to ``timeout``: what the extraction left of
+    its ``EXECUTOR_TIMEOUT``.
     """
     output = structured_output.get("output")
     if not isinstance(output, (dict, list)):
@@ -1011,7 +1016,7 @@ def _apply_agentic_lookups(
         },
     )
     try:
-        lookup_result = dispatcher.dispatch(lookup_ctx, timeout=EXECUTOR_TIMEOUT)
+        lookup_result = dispatcher.dispatch(lookup_ctx, timeout=timeout)
     except Exception:
         # dispatch() returns failures rather than raising, so anything caught
         # here is a bug in this call.
@@ -1028,9 +1033,8 @@ def _apply_agentic_lookups(
             file_execution_id=file_execution_id,
         )
     if not lookup_result.success:
-        # The dispatcher's error is Python text ("TimeoutError: ...",
-        # "OperationalError: ..."): it goes to the worker log, and the user
-        # gets a fixed reason.
+        # The dispatcher's error is internal text (exception names, reply
+        # keys): it goes to the worker log, and the user gets a fixed reason.
         logger.warning(
             "Look-up run for file execution %s returned an error: %s",
             file_execution_id,
@@ -1063,6 +1067,23 @@ def _apply_agentic_lookups(
         }
         for result in data.get("results") or []
     ]
+    incomplete = [
+        entry["field_path"]
+        for entry in metadata["lookups"]
+        if entry["status"] in ("failed", "partial")
+    ]
+    if incomplete:
+        logger.warning(
+            "Look-ups did not complete for file execution %s: %s",
+            file_execution_id,
+            incomplete,
+        )
+        if shim is not None:
+            shim.stream_log(
+                "Look-ups failed for some values, which keep what was extracted: "
+                + ", ".join(str(path) for path in incomplete),
+                level=LogLevel.WARN,
+            )
     return {**structured_output, "output": data["enriched"], "metadata": metadata}
 
 
@@ -1110,20 +1131,6 @@ def _lookups_failed(
     return {**structured_output, "metadata": metadata}
 
 
-def _is_blank(value: Any) -> bool:
-    """Nothing to look up: None, a blank string or an empty list or dict.
-
-    Matches the look-up executor's rule, so False and 0 are values.
-    """
-    if value is None:
-        return True
-    if isinstance(value, str):
-        return not value.strip()
-    if isinstance(value, (list, dict)):
-        return not value
-    return False
-
-
 def _lookup_status(result: dict) -> str:
     """One word per look-up for API consumers: what happened to the field.
 
@@ -1133,6 +1140,8 @@ def _lookup_status(result: dict) -> str:
     and some not is ``partial``. Blank rows have nothing to look up, so they
     count toward neither.
     """
+    from executor.executors.lookup_enrichment import is_blank
+
     meta = result.get("meta") or {}
     if result.get("per_row"):
         originals = result.get("original") or []
@@ -1140,7 +1149,7 @@ def _lookup_status(result: dict) -> str:
         rows = [
             value
             for original, value in zip(originals, enriched, strict=False)
-            if not _is_blank(original)
+            if not is_blank(original)
         ]
         done = sum(1 for value in rows if value is not None)
         if rows and done == len(rows):

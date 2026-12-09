@@ -470,6 +470,68 @@ class TestAgenticLookups:
         assert written["metadata"]["lookups"][0]["original"] == "Acme"
         assert written["metadata"]["lookups"][0]["status"] == "enriched"
         assert result["data"]["output"] == written["output"]
+        warnings = [
+            c
+            for c in self.shim.stream_log.call_args_list
+            if c.kwargs.get("level") == LogLevel.WARN
+        ]
+        assert warnings == []
+
+    @pytest.mark.parametrize(
+        ("link_result", "status"),
+        [
+            (
+                {
+                    "per_row": False,
+                    "original": "Acme",
+                    "enriched": None,
+                    "error": "The model's answer was not JSON.",
+                },
+                "failed",
+            ),
+            (
+                {
+                    "per_row": True,
+                    "original": ["Acme", "Beta"],
+                    "enriched": ["ACME", None],
+                    "error": "1 of 2 rows failed: not JSON",
+                },
+                "partial",
+            ),
+        ],
+    )
+    def test_a_link_that_fails_in_a_successful_run_is_logged(
+        self, tmp_path, link_result, status
+    ):
+        enriched = ExecutionResult(
+            success=True,
+            data={
+                "enriched": {"vendor": {"name": "Acme"}},
+                "results": [{"field_path": "vendor.name", "meta": {}, **link_result}],
+            },
+        )
+        _, result, written = self._run(tmp_path, [self._extracted(), enriched])
+        assert result["success"] is True
+        assert written["metadata"]["lookups"][0]["status"] == status
+        call = self.shim.stream_log.call_args
+        assert call.kwargs["level"] == LogLevel.WARN
+        assert "vendor.name" in call.args[0]
+
+    def test_the_lookups_get_what_the_extraction_left_of_the_timeout(self, tmp_path):
+        from file_processing.structure_tool_task import EXECUTOR_TIMEOUT
+
+        enriched = ExecutionResult(
+            success=True, data={"enriched": {"vendor": {"name": "A"}}, "results": []}
+        )
+        # The extraction took 600s of its budget.
+        clock = iter([1000.0, 1600.0, 1600.0])
+        with patch(
+            "file_processing.structure_tool_task.time.monotonic",
+            side_effect=lambda: next(clock),
+        ):
+            dispatcher, _, _ = self._run(tmp_path, [self._extracted(), enriched])
+        timeouts = [c.kwargs["timeout"] for c in dispatcher.dispatch.call_args_list]
+        assert timeouts == [EXECUTOR_TIMEOUT, EXECUTOR_TIMEOUT - 600]
 
     @pytest.mark.parametrize(
         ("lookup_outcome", "reason"),

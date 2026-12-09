@@ -87,6 +87,8 @@ class TestSharedDispatchContract:
         d = PgExecutionDispatcher(_FakeTransport(wait_return=None))
         res = d.dispatch(_ctx(), timeout=3)
         assert res.success is False and "within 3s" in res.error
+        # structure_tool_task labels a look-up timeout by this prefix.
+        assert res.error.startswith("TimeoutError")
 
     def test_completed_row_returns_result(self):
         d = PgExecutionDispatcher(_FakeTransport(wait_return=_completed(_ok_result())))
