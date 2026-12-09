@@ -2,7 +2,9 @@
  * What the document viewer's browser tests (tests/e2e/ui-v1/specs/
  * P1-T21.spec.ts) need to know about its gallery, kept free of imports so the
  * E2E suite can read it without Vite or the `@v1` alias. The gallery builds
- * its PDFs from these values, so the tests and the page cannot drift.
+ * its PDFs and entry ids from these values, so they cannot drift from the
+ * tests. The route is spelled again in the registry entry, like the other
+ * demo pages' routes; a mismatch there fails the spec on navigation.
  */
 
 /** The demo page's route segment, under `/:orgName/`. */
@@ -40,6 +42,8 @@ export const TARGETS: readonly ViewerTarget[] = [
 
 /** Gallery entry ids the browser tests open. */
 export const GALLERY_IDS = {
+  highlights: "pdf-highlights",
   long: "pdf-long",
   targets: "pdf-targets",
+  unsupported: "pdf-unsupported",
 } as const;

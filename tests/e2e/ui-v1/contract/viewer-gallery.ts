@@ -1,8 +1,8 @@
 /**
- * The document viewer's gallery (UN-4645), as its browser tests need it: the
- * route, the section test ids, the long PDF's page count and the target marks.
+ * The document viewer's gallery, as its browser tests need it: the route,
+ * the section test ids, the long PDF's page count and the target marks.
  * Read from the frontend's own module, which imports nothing, so the spec and
- * the page cannot drift.
+ * the gallery cannot drift.
  */
 
 export {

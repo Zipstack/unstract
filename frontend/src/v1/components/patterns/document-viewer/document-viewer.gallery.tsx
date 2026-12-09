@@ -86,8 +86,8 @@ const SAMPLE_HIGHLIGHTS: readonly Highlight[] = [
 ];
 
 /*
- * Built on first use, not when the module loads: the 200-page PDF is a few
- * hundred kilobytes of string work that only the demo page needs.
+ * Built on first use, not when the module loads, so only the demo page pays
+ * for the 200-page PDF.
  */
 function pdf(build: () => Uint8Array): DocumentSource {
   let data: Uint8Array | undefined;
@@ -187,7 +187,7 @@ function status(state: ViewerStatusState): ReactElement {
 
 export const VIEWER_GALLERY: readonly GalleryEntry[] = [
   {
-    id: "pdf-highlights",
+    id: GALLERY_IDS.highlights,
     name: "PDF: highlights in every tone, one active",
     browserOnly: true,
     element: viewer({
@@ -214,7 +214,7 @@ export const VIEWER_GALLERY: readonly GalleryEntry[] = [
     }),
   },
   {
-    id: "pdf-unsupported",
+    id: GALLERY_IDS.unsupported,
     name: "PDF: not a PDF",
     browserOnly: true,
     element: viewer({ source: NOT_A_PDF }),

@@ -34,12 +34,12 @@ import {
 /*
  * "Smoothly", as numbers: the median frame keeps 30 fps (two 60 Hz frames)
  * and 95% of frames stay under 100 ms, the point where a pause shows, on
- * software-rendered headless Chromium. Measured locally (UN-4645), the median
- * is one frame and p95 two; the p95 bound is looser than the median's
- * because CI runs the whole platform on the same machine, and a retry that
- * passes still fails the run (failOnFlakyTests). A page only renders near the
- * view (the visible pages plus PAGE_OVERSCAN, 2, on each side), so a dozen
- * canvases already means windowing is off; without it there would be 200.
+ * software-rendered headless Chromium. The p95 bound is looser than the
+ * median's because CI runs the whole platform on the same machine, and a
+ * retry that passes still fails the run (failOnFlakyTests). A page only
+ * renders near the view (the visible pages plus PAGE_OVERSCAN, 2, on each
+ * side), so more than a dozen canvases means windowing is off; without it
+ * there would be 200.
  */
 const MEDIAN_FRAME_MS = 34;
 const P95_FRAME_MS = 100;
@@ -56,10 +56,9 @@ const READ_PX = 40;
 const READ_PAGES = 10;
 /**
  * At reading speed only about one frame in thirty paints a page, too few to
- * move a percentile, so paint cost is checked by counting long frames: a
- * frame of 50 ms or more is a browser "long task". Locally none occur; a
- * 60 ms stall added to each page paint gives one per page. Half the pages is
- * room for the odd stall a busy CI machine adds.
+ * move a percentile, so paint cost is checked by counting frames of 50 ms
+ * or more. A 60 ms stall added to each page paint gives one per page; half
+ * the pages is room for the odd stall a busy CI machine adds.
  */
 const LONG_FRAME_MS = 50;
 const MAX_LONG_READ_FRAMES = READ_PAGES / 2;
@@ -92,12 +91,11 @@ test.describe("P1-T21 document viewer", { tag: DIST.all }, () => {
     ] as const) {
       test.info().annotations.push({
         type: `scroll-${name}`,
-        description: `${run.frames.length} frames, median ${percentile(run.frames, 0.5).toFixed(1)} ms, p95 ${percentile(run.frames, 0.95).toFixed(1)} ms, max ${Math.max(...run.frames).toFixed(1)} ms, at most ${run.maxCanvases} canvases, ${run.renderedPages.length} pages painted`,
+        description: `${run.frames.length} frames, median ${percentile(run.frames, 0.5).toFixed(1)} ms, p95 ${percentile(run.frames, 0.95).toFixed(1)} ms, max ${Math.max(...run.frames).toFixed(1)} ms, at most ${run.maxCanvases} canvases, ${run.renderedPages.length} pages painted, ${run.frames.filter((frame) => frame >= LONG_FRAME_MS).length} frames of ${LONG_FRAME_MS} ms or more`,
       });
     }
 
     expect(drag.figures).toBe(LONG_PDF_PAGES);
-    // Every page passed at reading speed painted while the frames were timed.
     // Listed, not counted: the pages painted before the scroll starts and
     // those just past where it stops would make up a count.
     expect(read.renderedPages).toEqual(
@@ -150,14 +148,14 @@ test.describe("P1-T21 document viewer", { tag: DIST.all }, () => {
     const entry = (id: string) =>
       page.getByTestId(`${VIEWER_GALLERY_TEST_ID_PREFIX}${id}`);
     for (const id of [
-      "pdf-highlights",
+      GALLERY_IDS.highlights,
       GALLERY_IDS.long,
       GALLERY_IDS.targets,
     ]) {
       await expect(renderedPage(entry(id), 0)).toBeVisible();
     }
     await expect(
-      entry("pdf-unsupported").getByText("This file can't be previewed"),
+      entry(GALLERY_IDS.unsupported).getByText("This file can't be previewed"),
     ).toBeVisible();
     await expectAccessible(page, { label: "viewer-gallery" });
   });
