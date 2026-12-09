@@ -27,6 +27,9 @@ class KeySpec:
     required: bool = False
     aliases: list[str] = field(default_factory=list)
     multivalued: bool = False  # value is a comma-separated string
+    # value is a JSON list of strings: `"multivalued": "list"` on a list-row
+    # leaf, compiled with nested_rows on. `multivalued` is False when this is True.
+    value_list: bool = False
 
 
 @dataclass(frozen=True)
