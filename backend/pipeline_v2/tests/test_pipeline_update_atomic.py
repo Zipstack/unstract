@@ -1,14 +1,4 @@
-"""A pipeline update that fails to reschedule must not persist (issue #2616).
-
-``PipelineSerializer.save()`` writes the row and then calls
-``SchedulerHelper.add_or_update_job``. When scheduling raised, ``create`` rolled
-back (it runs in ``transaction.atomic()``) but ``update`` did not: the row kept
-the new ``cron_string`` while the live schedule kept firing on the old one, and
-the caller got a 500.
-
-DB-backed (Django ``TestCase``), so ``backend/conftest.py`` auto-marks these
-``integration`` and the rig runs them in ``integration-backend``.
-"""
+"""Pipeline updates roll back when rescheduling fails."""
 
 from unittest.mock import patch
 
