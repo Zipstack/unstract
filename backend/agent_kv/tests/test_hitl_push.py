@@ -1096,7 +1096,7 @@ class TestRawViewGetsTheOcrText:
         older = mock.MagicMock()
         older.enqueue_api_record = _without_ttl_seconds()
         hitl._MISSING_LOGGED.discard("text")
-        hitl._MISSING_LOGGED.add("file")  # its own line, not the document's
+        hitl._MISSING_LOGGED.add("file")  # the file_content warning must not silence this one
         with (
             mock.patch.object(hitl, "_review_plugin", return_value=older),
             caplog.at_level(logging.WARNING, logger=hitl.logger.name),
