@@ -1286,22 +1286,21 @@ class _Linter:
         elif add := _ADD_COLUMN.fullmatch(action):
             # Without quoted names: COLLATE pg_catalog."default" is not a DEFAULT.
             definition = re.sub(r'"[^"]*"', " ", add.group(2))
-            not_null = re.search(r"\bNOT\s+NULL\b", definition, re.I)
+            # A primary key is NOT NULL too, without saying so.
+            not_null = re.search(r"\b(NOT\s+NULL|PRIMARY\s+KEY)\b", definition, re.I)
             default = re.search(rf"\bDEFAULT\b(?!{_NULL_VALUE})", definition, re.I)
             kept = (table, _norm(add.group(1))) in self._kept
             if released is None:
                 return  # a table of this release
             if not_null and not default and not kept:
                 self._report(path, "add-not-null", detail)
-            # A column constraint in the definition, as AddConstraint: a unique column
-            # can get a default from this or a later statement, and then every INSERT
-            # of the previous release that omits it sends the same value.
+            # A column constraint in the definition, as AddConstraint.
             if re.search(r"\b(UNIQUE|PRIMARY\s+KEY)\b", definition, re.I):
                 self._report(
                     path,
                     "add-unique",
                     detail
-                    if not_null or re.search(r"\bPRIMARY\s+KEY\b", definition, re.I)
+                    if not_null
                     else f"{detail} (the previous release does not write this column: "
                     "a constant default, now or later, gives each of its INSERTs the "
                     "same value)",

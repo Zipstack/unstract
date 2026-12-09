@@ -345,6 +345,7 @@ class RuleTests(SimpleTestCase):
             "SET DEFAULT CAST(NULL AS boolean)",
             "SET DEFAULT CAST (NULL AS boolean)",
             "SET DEFAULT CAST((NULL) AS boolean)",
+            "SET DEFAULT CAST( NULL AS boolean)",
             "SET DEFAULT(NULL)",
             "DROP DEFAULT",
         ):
@@ -1600,17 +1601,26 @@ class RuleTests(SimpleTestCase):
                     _sql(f"{add} serial integer NOT NULL DEFAULT 0 {unique}"),
                     [("0", "add-unique")],
                 )
-        # Without NOT NULL too: a default from this or a later statement gives every INSERT
-        # of the previous release the same value.
+        # Without NOT NULL too: a constant default from this or a later statement gives
+        # every INSERT of the previous release the same value.
         for definition in (
             "token text UNIQUE",
             "token text DEFAULT 'legacy' UNIQUE",
             "token text CONSTRAINT widget_token_key UNIQUE",
-            "token integer PRIMARY KEY",
             "token text unique",
         ):
             with self.subTest(definition):
                 self.assertEqual(_sql(f"{add} {definition}"), [("0", "add-unique")])
+        # A primary key is NOT NULL without saying so: with no default, old INSERTs fail.
+        for definition in ("token integer PRIMARY KEY", "token integer primary key"):
+            with self.subTest(definition):
+                self.assertEqual(
+                    _sql(f"{add} {definition}"),
+                    [("0", "add-not-null"), ("0", "add-unique")],
+                )
+        self.assertEqual(
+            _sql(f"{add} token integer PRIMARY KEY DEFAULT 0"), [("0", "add-unique")]
+        )
         self.assertEqual(_sql(f"{add} token text DEFAULT 'UNIQUE'"), [])
         for definition in (
             "token text DEFAULT make_unique_token()",
@@ -1624,26 +1634,35 @@ class RuleTests(SimpleTestCase):
             [f"{add} token text UNIQUE", "ALTER TABLE widget ALTER COLUMN token SET DEFAULT 'x'"]
         )
         self.assertEqual(_lint(later), [("0", "add-unique")])
-        # The finding says why a nullable unique column is reported; NOT NULL needs not.
-        def detail(statement: str) -> str:
+        # The add-unique finding of a nullable column says why it is reported.
+        def detail(statement: str, rule: str) -> str:
             new = _migration("0002_new", [migrations.RunSQL(statement)])
-            return compat.lint([_released(), new], RELEASED)[0].detail
+            findings = compat.lint([_released(), new], RELEASED)
+            return next(f.detail for f in findings if f.rule == rule)
 
-        self.assertIn("a constant default", detail(f"{add} token text UNIQUE"))
-        # NOT NULL, or a primary key (NOT NULL implicitly): the suffix does not apply.
+        self.assertIn(
+            "(the previous release does not write this column: a constant default, now "
+            "or later, gives each of its INSERTs the same value)",
+            detail(f"{add} token text UNIQUE", "add-unique"),
+        )
+        # Not appended for NOT NULL or a primary key, stated or implied.
         for definition in (
             "serial integer NOT NULL DEFAULT 0 UNIQUE",
-            "token integer PRIMARY KEY",
+            "token integer PRIMARY KEY DEFAULT 0",
+            "token integer primary key DEFAULT 0",
         ):
             with self.subTest(definition):
-                self.assertNotIn("a constant default", detail(f"{add} {definition}"))
+                self.assertNotIn(
+                    "a constant default", detail(f"{add} {definition}", "add-unique")
+                )
         self.assertIn(
-            "removes the default: an INSERT that leaves the column out now sends NULL",
-            detail("ALTER TABLE widget ALTER COLUMN code SET DEFAULT (NULL)"),
+            "(removes the default: an INSERT that leaves the column out now sends NULL, "
+            "which fails if the column is NOT NULL)",
+            detail("ALTER TABLE widget ALTER COLUMN code SET DEFAULT (NULL)", "raw-sql"),
         )
         self.assertNotIn(
             "removes the default",
-            detail("ALTER TABLE widget ALTER COLUMN code SET STORAGE EXTERNAL"),
+            detail("ALTER TABLE widget ALTER COLUMN code SET STORAGE EXTERNAL", "raw-sql"),
         )
         # Both constraints of one definition are reported.
         self.assertEqual(
