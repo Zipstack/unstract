@@ -295,7 +295,7 @@ describe("Rail", () => {
       expect(store.getState().state).toBe("collapsed");
     });
 
-    it("ignores another key that types b on its layout", () => {
+    it("toggles on the key that types b on another Latin layout", () => {
       onPlatform("Linux x86_64");
       const { store } = setup();
       act(() => {
@@ -303,6 +303,21 @@ describe("Rail", () => {
           new KeyboardEvent("keydown", {
             key: "b",
             code: "KeyN",
+            ctrlKey: true,
+          }),
+        );
+      });
+      expect(store.getState().state).toBe("collapsed");
+    });
+
+    it("ignores the physical B key where it types another Latin letter", () => {
+      onPlatform("Linux x86_64");
+      const { store } = setup();
+      act(() => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "x",
+            code: "KeyB",
             ctrlKey: true,
           }),
         );

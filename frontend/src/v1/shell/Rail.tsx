@@ -45,6 +45,17 @@ function hasShortcutModifier(event: KeyboardEvent): boolean {
     : event.ctrlKey && !event.metaKey;
 }
 
+/**
+ * The key that types "b", wherever the layout puts it. A layout with no
+ * Latin letters (Cyrillic, Greek) is read by position instead.
+ */
+function isShortcutKey(event: KeyboardEvent): boolean {
+  if (event.key.toLowerCase() === "b") {
+    return true;
+  }
+  return event.code === "KeyB" && !/^[a-z]$/i.test(event.key);
+}
+
 /** True when B there belongs to text editing ("bold"), not to the rail. */
 function isEditable(target: EventTarget | null): boolean {
   return (
@@ -71,7 +82,7 @@ function useToggleShortcut(toggle: () => void): void {
         !event.repeat &&
         !event.altKey &&
         !event.shiftKey &&
-        event.code === "KeyB" &&
+        isShortcutKey(event) &&
         !isEditable(event.target) &&
         !underModalLayer()
       ) {

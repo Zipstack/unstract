@@ -85,8 +85,8 @@ function railPageProblems(
   return problems;
 }
 
-// No rail destination declares a page yet, so this finds nothing to check
-// until the first page lands; the tests below prove the checker itself.
+// Checks only destinations that declare a page; the tests below prove the
+// checker itself.
 it("links every rail destination's page to a declared page, on one of its routes, active there", () => {
   expect(railPageProblems([DOCUMENT_STUDIO, LLM_WHISPERER], PAGES)).toEqual([]);
 });
