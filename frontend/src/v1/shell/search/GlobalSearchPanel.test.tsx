@@ -565,6 +565,19 @@ describe("states", () => {
     expect(seen).toHaveLength(0);
     harness.unmount();
   });
+
+  it("does not send the overlong query while a shortened one debounces", async () => {
+    const seen = mockSearch();
+    const { user } = renderV1(<Harness debounceMs={200} />);
+    fireEvent.change(input(), { target: { value: "x".repeat(101) } });
+    await shown().findByText("Search terms can be at most 100 characters.");
+    // Let "x" * 101 become the debounced query before shortening it.
+    await delay(300);
+    await user.type(input(), "{Backspace}");
+    await waitFor(() => expect(seen).toHaveLength(1));
+    expect(seen[0].searchParams.get("q")).toHaveLength(100);
+    expect(screen.queryByText("Search failed")).not.toBeInTheDocument();
+  });
 });
 
 describe("closing", () => {

@@ -133,7 +133,12 @@ export function GlobalSearchPanel({
     queryKey: globalSearchKeys.results(source.id, { q: debounced }),
     queryFn: ({ queryKey: [org], signal }) =>
       source.search({ q: debounced }, { signal, org }),
-    enabled: open && searching && debounced.length >= SEARCH_MIN_LENGTH,
+    // `debounced` lags the box: shortened to fit, it is still too long.
+    enabled:
+      open &&
+      searching &&
+      debounced.length >= SEARCH_MIN_LENGTH &&
+      debounced.length <= SEARCH_MAX_LENGTH,
     // Keep the last results on screen while the next query loads.
     placeholderData: keepPreviousData,
   });
