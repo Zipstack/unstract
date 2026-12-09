@@ -973,9 +973,9 @@ def _apply_agentic_lookups(
 
     The exported project carries ``lookup_links`` (one entry per linked schema
     field). Each look-up rewrites its field's value; fields it could not
-    resolve keep what was extracted. A failed run keeps the whole extracted
-    output, since a look-up is an enrichment and never the reason a file
-    fails, and records a ``failed`` entry per link so the caller can tell.
+    resolve keep what was extracted. A look-up error never fails the file: a
+    failed run keeps the whole extracted output and records a ``failed`` entry
+    per link so the caller can tell.
 
     What ran is recorded under ``metadata.lookups``. That list reaches the
     caller only where metadata is delivered: an API deployment called with
@@ -984,7 +984,7 @@ def _apply_agentic_lookups(
 
     The look-up dispatch waits up to ``EXECUTOR_TIMEOUT`` on its own, but it
     runs inside the file-processing task, so its time counts against that
-    task's limit too.
+    task's time limit, which still applies.
     """
     output = structured_output.get("output")
     if not isinstance(output, (dict, list)):
@@ -1013,7 +1013,10 @@ def _apply_agentic_lookups(
     )
     try:
         lookup_result = dispatcher.dispatch(lookup_ctx, timeout=EXECUTOR_TIMEOUT)
-    except Exception as e:
+    except Exception:
+        # dispatch() returns failures rather than raising, so anything caught
+        # here is a bug in this call. The traceback goes to the worker log; the
+        # user gets a fixed reason, not the Python error text.
         logger.exception(
             "Look-ups failed for file execution %s (execution %s)",
             file_execution_id,
@@ -1022,7 +1025,7 @@ def _apply_agentic_lookups(
         return _lookups_failed(
             structured_output,
             lookup_links,
-            str(e) or type(e).__name__,
+            "The look-up run could not be dispatched.",
             shim=shim,
             file_execution_id=file_execution_id,
         )

@@ -7,11 +7,12 @@ AGENTIC_EXTRACTION enum stays removed.
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+from unstract.sdk1.constants import LogLevel
 from unstract.sdk1.execution.context import ExecutionContext, Operation
 from unstract.sdk1.execution.executor import BaseExecutor
 from unstract.sdk1.execution.registry import ExecutorRegistry
 from unstract.sdk1.execution.result import ExecutionResult
-from unstract.sdk1.constants import LogLevel
 from unstract.workflow_execution.executor_rpc import PgExecutionDispatcher
 
 from .executor_dispatch_fakes import FakeExecutorTransport, queue_for
@@ -471,13 +472,27 @@ class TestAgenticLookups:
         assert result["data"]["output"] == written["output"]
 
     @pytest.mark.parametrize(
-        "lookup_outcome",
+        ("lookup_outcome", "reason"),
         [
-            ExecutionResult.failure(error="executor down"),
-            RuntimeError("queue timeout"),
+            # What PgExecutionDispatcher.dispatch returns on a timeout: it
+            # never raises.
+            (
+                ExecutionResult.failure(
+                    error="TimeoutError: executor reply not received within 3600s"
+                ),
+                "TimeoutError: executor reply not received within 3600s",
+            ),
+            # A raise can only be a bug in the call itself (UN-4046 was a
+            # stray kwarg); the user gets a fixed reason, not the Python text.
+            (
+                TypeError("dispatch() got an unexpected keyword argument 'headers'"),
+                "The look-up run could not be dispatched.",
+            ),
         ],
     )
-    def test_a_failed_lookup_keeps_the_extracted_output(self, tmp_path, lookup_outcome):
+    def test_a_failed_lookup_keeps_the_extracted_output(
+        self, tmp_path, lookup_outcome, reason
+    ):
         _, result, written = self._run(tmp_path, [self._extracted(), lookup_outcome])
         assert result["success"] is True
         assert written["output"] == {"vendor": {"name": "Acme"}}
@@ -488,13 +503,23 @@ class TestAgenticLookups:
                 "status": "failed",
                 "original": None,
                 "enriched": None,
-                "error": str(lookup_outcome.error)
-                if isinstance(lookup_outcome, ExecutionResult)
-                else "queue timeout",
+                "error": reason,
             }
         ]
         assert self.shim.stream_log.call_args.kwargs["level"] == LogLevel.WARN
-        assert "Look-ups failed" in self.shim.stream_log.call_args.args[0]
+        assert reason in self.shim.stream_log.call_args.args[0]
+
+    def test_a_non_json_output_is_not_sent_to_the_lookups(self, tmp_path):
+        # Guards a contract break: the agentic executor returns a JSON object
+        # today, so this output stands in for one that changed shape.
+        extracted = ExecutionResult(
+            success=True, data={"output": "plain text", "metadata": {}}
+        )
+        dispatcher, result, written = self._run(tmp_path, [extracted])
+        assert dispatcher.dispatch.call_count == 1
+        assert result["success"] is True
+        assert written["output"] == "plain text"
+        assert written["metadata"]["lookups"][0]["status"] == "failed"
 
     def test_a_reply_without_enriched_output_is_a_failure(self, tmp_path):
         empty = ExecutionResult(success=True, data={"results": []})
@@ -544,13 +569,16 @@ def _scalar_result(original, enriched, error=None, no_match=0):
         (_scalar_result("Acme", None, error="boom"), "failed"),
         (_scalar_result(None, None), "skipped"),
         (_scalar_result("", None), "skipped"),
-        # A scalar field whose value is a list is still one look-up.
-        (_scalar_result(["a", "b"], ["A", "B"]), "enriched"),
+        # A scalar field whose value is a list is still one look-up, even when
+        # the JSON answer it got back holds a null.
+        (_scalar_result(["a", "b"], ["A", None]), "enriched"),
         # Per-row links.
         (_row_result(["a", "b"], ["A", "B"]), "enriched"),
         (_row_result(["a", "b"], ["A", None], no_match=1), "partial"),
         (_row_result(["a", None], ["A", None]), "enriched"),
         (_row_result(["a", ""], ["A", None]), "enriched"),
+        (_row_result(["a", "  "], ["A", None]), "enriched"),
+        (_row_result(["a", []], ["A", None]), "enriched"),
         (_row_result([None, ""], [None, None]), "skipped"),
         (_row_result([], []), "skipped"),
         (_row_result(["a"], [None], error="1 of 1 rows failed: x"), "failed"),
@@ -559,6 +587,19 @@ def _scalar_result(original, enriched, error=None, no_match=0):
         (
             _row_result(["a", "b"], ["A", None], error="1 of 2 rows failed: x"),
             "partial",
+        ),
+        # What enrich_document returns when a per-row link raises.
+        (
+            {
+                "link_id": "l1",
+                "field_path": "items[].sku",
+                "per_row": True,
+                "original": None,
+                "enriched": None,
+                "error": "boom",
+                "meta": {},
+            },
+            "failed",
         ),
     ],
 )
