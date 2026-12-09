@@ -17,6 +17,7 @@ import type {
   QuickFilterConfigs,
 } from "./types";
 import {
+  DEFAULT_PAGE_SIZES,
   defaultListState,
   filtersAtDefault,
   listStateKey,
@@ -278,11 +279,19 @@ export function useListState<
 
   const setPageSize = useCallback(
     (pageSize: number) => {
+      // The URL drops a size `pageSizes` leaves out, so writing one would
+      // reset the page and snap the selector back to the default.
+      if (!(config.pageSizes ?? DEFAULT_PAGE_SIZES).includes(pageSize)) {
+        console.warn(
+          `[v1 list] page size ${pageSize} ignored: add it to the list's \`pageSizes\`, and pass \`pageSizeOptions: list.config.pageSizes\` to the table`,
+        );
+        return;
+      }
       if (write((s) => ({ ...s, pageSize, page: 1 }))) {
         sizeWritten.current = true;
       }
     },
-    [write],
+    [config, write],
   );
 
   const clear = useCallback(() => {

@@ -224,6 +224,32 @@ describe("useListState", () => {
     expect(warn).toHaveBeenCalledTimes(1);
   });
 
+  it("ignores and warns about a page size the list's pageSizes leave out", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { result } = setup("/list?page=3");
+    act(() => result.current.list.setPageSize(20));
+    expect(result.current.location.search).toBe("?page=3");
+    expect(result.current.list.state.pageSize).toBe(25);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("page size 20"));
+    act(() => result.current.list.setPageSize(50));
+    expect(result.current.location.search).toBe("?pageSize=50");
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes the sizes a list's pageSizes offer", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const SIZED = defineListState({ pageSizes: [20, 40], defaultPageSize: 20 });
+    const { result } = renderHookV1(
+      () => ({ list: useListState(SIZED), location: useLocation() }),
+      { route: "/list", path: "/list" },
+    );
+    act(() => result.current.list.setPageSize(40));
+    expect(result.current.location.search).toBe("?pageSize=40");
+    act(() => result.current.list.setPageSize(25));
+    expect(result.current.location.search).toBe("?pageSize=40");
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
   it("sorts on any column when the list has no sorts", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const OPEN = defineListState({});

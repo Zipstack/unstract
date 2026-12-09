@@ -82,7 +82,11 @@ The toolbar and the table both work from it:
   sort: `setSort` ignores any other column and logs a warning, since the URL
   would drop it.
 - **Pagination**: server mode takes `page`, `pageSize`, `setPage` and
-  `setPageSize` from the hook. Client mode passes `resetKey: list.key`, which
+  `setPageSize` from the hook. The table's size menu must offer only the
+  config's `pageSizes`: a list that sets `pageSizes` passes
+  `pageSizeOptions: list.config.pageSizes` (the defaults already match).
+  `setPageSize` ignores any other size and logs a warning, since the URL
+  would drop it. Client mode passes `resetKey: list.key`, which
   changes with search and filters, so the table goes back to page 1.
 - **Filtered**: pass `list.isFiltered` as the table's `filtered`, so no rows
   shows `noResults`, not `empty`.
@@ -100,7 +104,7 @@ The toolbar and the table both work from it:
 | `sorts` | `{ columnId, label }[]` | none | the sort menu's fields, and every column the table can sort; a sort on any other column is dropped |
 | `defaultSort` | `DataTableSort \| null` | `null` | |
 | `defaultPageSize` | `number` | 25 | |
-| `pageSizes` | `number[]` | 10, 25, 50, 100 | the sizes a URL may ask for |
+| `pageSizes` | `number[]` | 10, 25, 50, 100 | the sizes a URL may ask for; pass them as the table's `pageSizeOptions` |
 | `prefix` | `string` | `""` | before every parameter name, for a page with two lists |
 
 A facet (`FacetConfig`): `label`; `options` (`{ value, label }[]`, or leave

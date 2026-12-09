@@ -14,7 +14,7 @@ import {
   DeploymentListWithTable,
 } from "./list-toolbar.gallery";
 import type { ListCounts } from "./types";
-import { defineListState } from "./url";
+import { DEFAULT_PAGE_SIZES, defineListState } from "./url";
 import { SEARCH_DEBOUNCE_MS, useListState } from "./useListState";
 
 type Filters = NonNullable<typeof DEPLOYMENT_LIST.filters>;
@@ -442,6 +442,18 @@ describe("ListToolbar with a server-paged DataTable", () => {
     renderV1(<ServerList />, { route: "/?page=9" });
     // 100 rows at 25 a page: the last page is 4.
     expect(url()).toBe("?page=4");
+  });
+
+  it("offers the same default page sizes as the list accepts", () => {
+    renderV1(<ServerList />);
+    const sizes = within(
+      screen.getByRole("combobox", { name: "Rows per page" }),
+    )
+      .getAllByRole("option")
+      .map((o) => Number(o.textContent));
+    // The table's default menu and the list's default pageSizes are separate
+    // constants; a size in one but not the other would snap back when picked.
+    expect(sizes).toEqual([...DEFAULT_PAGE_SIZES]);
   });
 
   it("corrects a page past the end in place, so Back leaves it", () => {
