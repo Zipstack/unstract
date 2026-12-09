@@ -1,0 +1,142 @@
+# Resource list
+
+The one page pattern for every "list you can work" (P2-T04, UN-4319): API
+Deployments, ETL and Task Pipelines, LLMs and the other profile lists,
+Prompt Studio and Agentic Studio projects, Look-Ups, Workflows and Human
+Review queues. Import from `@v1/components/patterns/resource-list`. The props
+are a contract: add to them, do not rename them.
+
+```tsx
+<ResourceList
+  title="API deployments"
+  noun="API deployment"
+  list={list}                      // useListState(...) from list-toolbar
+  data={{ status: query.status, rows: query.data?.results, total: query.data?.count,
+          error: query.error?.message, refetch: () => void query.refetch() }}
+  paging={{ mode: "server" }}
+  columns={columns}                // DataTableColumn<Deployment>[], with priority
+  getRowId={(d) => d.id}
+  getRowLabel={(d) => d.name}
+  getRowTone={(d) => (d.failing ? "failure" : "default")}
+  rowActions={(d) => [
+    { id: "logs", label: "View logs", changes: false, onSelect: … },
+    { id: "edit", label: "Edit deployment", allowed: canEdit(session, d), onSelect: … },
+  ]}
+  drawer={{ title: (d) => d.name, content: (d) => <DeploymentDetail d={d} />,
+            rowQuery: (id) => deploymentQueries.detail(id) }}
+  create={{ allowed: canCreate(caps, "…"), dialog: (p) => <NewDeploymentDialog {...p} /> }}
+  remove={{ allowed: (d) => canDeleteWorkflowOrDeployment(session, d, caps),
+            confirm: () => ({ description: "Systems that post to its endpoint will get errors." }),
+            run: (d) => deleteDeployment.mutateAsync(d.id) }}
+  empty={{ title: "No API deployments yet", description: "An API deployment turns …" }}
+  toolbar={<ListToolbar list={list} label="API deployments" … />}
+  banner={failing > 0 ? <FailingBanner … /> : null}
+/>
+```
+
+## The page supplies, the pattern provides
+
+| The page supplies | The pattern provides |
+| --- | --- |
+| `title`, `noun`, `columns` (with `priority`), `getRowId`, `getRowLabel`, `getRowTone`, `renderExpanded` | the context bar's h1, the table, row expansion in place, the failure tint |
+| `rowActions`, with `allowed` and `changes` | one kebab per row (and right-click), Delete last; actions removed, never disabled |
+| `drawer` | a row click opens it; its id lives in the URL (`?id=`), so it deep-links |
+| `create` | the context bar's primary action and the empty state's, opening the page's dialog |
+| `remove` | the destructive confirm, the blocked confirm with the server's reason, the success toast, closing that row's drawer |
+| `list`, `data`, `paging`, `toolbar` | URL-held search, sort and page; server or browser paging; the five states |
+| `access` | read-only chrome |
+| `empty`, `noResults` | the empty and no-results states with the page's words |
+
+## Props
+
+| Prop | Type | |
+| --- | --- | --- |
+| `title` | `string` | the context bar's h1 and the table's label |
+| `noun` | `string` | lower case, one of them: "New {noun}", "Delete {noun}" |
+| `list` | `ResourceListState` | `useListState`'s handle fits; the pattern reads search, sort, page and page size, and calls `setSort`, `setPage`, `setPageSize` and `clear` |
+| `data` | `{ status, rows, total?, error?, refetch }` | `status` is the list query's; `total` is required with server paging |
+| `paging` | `{ mode: "server" }` or `{ mode: "client", limit, matchesSearch?, matchesFilters? }` | see Paging |
+| `columns`, `getRowId`, `getRowLabel`, `getRowTone`, `renderExpanded`, `canExpand` | | as `DataTable` |
+| `rowActions` | `(row) => ResourceRowAction[]` | a `MenuAction` plus `allowed` (false removes it) and `changes` (false keeps it when read-only) |
+| `bulkActions` | as `DataTable` | adds selection; removed when read-only |
+| `drawer` | `{ title, description?, badge?, content, actions?, size?, rowQuery? }` | `actions(row, { remove?, close })`; `remove` is there only when the user may delete the row |
+| `create` | `{ allowed?, label?, dialog }` | `dialog({ open, onOpenChange })` |
+| `remove` | `{ allowed?, label?, confirm, run, refusal?, blockedLink? }` | see Delete |
+| `access` | `"full" \| "read-only" \| "none"` | default `full`; see States |
+| `empty` | `{ title, description }` | required |
+| `noResults` | `(search) => { title, description }` | default "Nothing matches “{search}”" |
+| `toolbar`, `banner` | `ReactNode` | the list toolbar; the failing banner above it |
+| `drawerParam` | `string` | default `id` |
+| `pageSizeOptions` | `number[]` | pass `list.config.pageSizes` |
+| `testIdPrefix` | `string` | passed to the table |
+
+## Behaviour
+
+- **Quiet unless something is wrong.** The only saturated colour the pattern
+  draws is the failure tint on a row (`getRowTone`) and whatever the page puts
+  in `banner`. Destructive red stays in the menu's Delete and the confirm.
+- **List state lives in the URL** through `list`. Sort is always controlled
+  (`list.state.sort`, `list.setSort`); the page number and size come from
+  `list.state` in both paging modes, so a shared link restores the page.
+- **Paging.** `server`: the endpoint searches, filters, sorts and pages from
+  the list state, and `rows` is one page. `client`: the endpoint returns every
+  row; the pattern searches (`matchesSearch`, default the row label, given the
+  search trimmed and lower case), filters (`matchesFilters`), sorts (as the
+  table does: text case-blind and numeric-aware, missing values last) and
+  pages in the browser, up to `limit`, the limit the page spec states. Past
+  it, the footer says only the first `limit` are shown.
+- **Rows.** One kebab per row, which also opens on right-click. A row click
+  (or Enter on it) opens the drawer. Row expansion is the table's.
+- **Drawer.** Opening it pushes `?id=<row id>` (Back closes it); closing
+  replaces the entry without the id. A row on the page opens at once. A row
+  that is not (a deep link to another page) loads through `drawer.rowQuery`;
+  without one, or while the list still loads, the drawer shows a skeleton,
+  then "{Noun} not found". The drawer is one element throughout, so a row
+  that loads late fills it. It opens in a handler of its own, as the list
+  toolbar requires of other URL writers.
+- **Delete.** The destructive confirm, with `confirm(row)`'s description and
+  consequence (default "This cannot be undone.") and `Delete {noun}`. It runs
+  `run(row)` while the confirm shows busy. When `refusal(error, row)` returns
+  a reason (default: a 409 `ApiError`'s message, as P2-T05 reads it), the
+  blocked confirm shows the server's reason, with `blockedLink` when given.
+  Any other failure stays in the confirm, worded by the app's `ConfirmHost`.
+  On success: a toast, and the row's drawer closes. `run` refreshes the list
+  (invalidate the list query in the mutation).
+- **Permissions** remove actions, never disable them: `allowed: false` on a
+  row action, `remove.allowed(row)` false, `create.allowed` false.
+
+## States
+
+| State | When | What shows |
+| --- | --- | --- |
+| rest | rows | the table |
+| loading | `data.status` `pending` | the table's skeleton rows |
+| empty | no rows, nothing filtered | `EmptyState` with `empty`'s copy and the create action |
+| no results | no rows while `list.isFiltered` | `NoResults` with Clear search (`list.clear()`) |
+| error | `data.status` `error` | the table's `InlineAlert` with `data.error` and Retry (`data.refetch`) |
+| no permission | `access` `read-only` | the list with create, Delete, selection and every action with `changes` not false removed |
+| | `access` `none` | the context bar's title over `NoPermission` |
+
+## Seams
+
+- `states.tsx` (`EmptyState`, `NoResults`): replace with P1-T14's screen-state
+  kit (UN-4376). Loading, error and no permission already use the shared
+  pieces (`DataTable`'s skeleton and error, `NoPermission`, `QueryView`).
+- `ContextBar.tsx`: replace with P2-T01's `ContextBar` from `@v1/shell`
+  (#2554, UN-4274), same props.
+
+## Gallery and tests
+
+`resource-list.gallery.tsx` is the reference implementation: a mock resource
+(API deployments, frames A01 to A12) in every state, each entry with the URL it
+starts at. `markup.test.tsx` snapshots each entry into
+`__snapshots__/markup.md` and runs the accessibility scan in Light, Dark and
+Unstract. `ResourceList.test.tsx` covers the states, permission removal, the
+drawer's deep link, delete and blocked delete and the URL state;
+`clientRows.test.ts` the browser paging.
+
+## Built from
+
+`DataTable` (data-table), `confirm` (dialog), `Drawer` (overlay), `Button`
+(button), `InlineAlert` and `SkeletonText` (feedback), `NoPermission` and
+`QueryView` (patterns), `toast` (lib/notify).

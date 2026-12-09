@@ -1,0 +1,127 @@
+import type {
+  DataTableColumn,
+  DataTableSort,
+  DataTableSortValue,
+} from "@v1/components/ui/data-table";
+import type { ResourceListPaging } from "./types";
+
+type ClientPaging<TRow> = Extract<ResourceListPaging<TRow>, { mode: "client" }>;
+
+export type ClientRowsInput<TRow> = Readonly<{
+  paging: ClientPaging<TRow>;
+  columns: readonly DataTableColumn<TRow>[];
+  getRowLabel: (row: TRow) => string;
+  search: string;
+  sort: DataTableSort | null;
+  page: number;
+  pageSize: number;
+}>;
+
+export type ClientRows<TRow> = Readonly<{
+  /** The rows on the current page. */
+  rows: readonly TRow[];
+  /** Rows that match, across every page. */
+  total: number;
+  /** The endpoint returned more than the stated limit; the rest are not shown. */
+  truncated: boolean;
+}>;
+
+const collator = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: "base",
+});
+
+// As the data table sorts: NaN and an invalid date count as missing.
+function normalise(value: DataTableSortValue | undefined): DataTableSortValue {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value.getTime();
+  }
+  if (typeof value === "number" && Number.isNaN(value)) {
+    return null;
+  }
+  return value;
+}
+
+/** Two present values: text case-blind and numeric-aware ("run 2" before "run 10"), the rest by value. */
+function compareValues(
+  x: Exclude<DataTableSortValue, null>,
+  y: Exclude<DataTableSortValue, null>,
+): number {
+  if (typeof x === "string" && typeof y === "string") {
+    return collator.compare(x, y);
+  }
+  return Number(x) - Number(y);
+}
+
+function sortValueOf<TRow>(
+  column: DataTableColumn<TRow>,
+  row: TRow,
+): DataTableSortValue | undefined {
+  const key = column.sortKey;
+  if (typeof key === "function") {
+    return key(row);
+  }
+  return key === undefined
+    ? undefined
+    : (row[key as keyof TRow] as DataTableSortValue | undefined);
+}
+
+function sortRows<TRow>(
+  rows: readonly TRow[],
+  columns: readonly DataTableColumn<TRow>[],
+  sort: DataTableSort | null,
+): readonly TRow[] {
+  const column = sort && columns.find((c) => c.id === sort.columnId);
+  if (!sort || !column?.sortKey) {
+    return rows;
+  }
+  const sign = sort.direction === "asc" ? 1 : -1;
+  return [...rows].sort((a, b) => {
+    const x = normalise(sortValueOf(column, a));
+    const y = normalise(sortValueOf(column, b));
+    // Missing last whichever way the column sorts.
+    if (x === null || y === null) {
+      return x === null ? (y === null ? 0 : 1) : -1;
+    }
+    return sign * compareValues(x, y);
+  });
+}
+
+/**
+ * Searches, filters, sorts and pages an endpoint's whole list in the
+ * browser, up to the page spec's stated limit.
+ */
+export function clientRows<TRow>(
+  all: readonly TRow[],
+  {
+    paging,
+    columns,
+    getRowLabel,
+    search,
+    sort,
+    page,
+    pageSize,
+  }: ClientRowsInput<TRow>,
+): ClientRows<TRow> {
+  const truncated = all.length > paging.limit;
+  const capped = truncated ? all.slice(0, paging.limit) : all;
+  const needle = search.trim().toLowerCase();
+  const matchesSearch =
+    paging.matchesSearch ??
+    ((row: TRow) => getRowLabel(row).toLowerCase().includes(needle));
+  const matching = capped.filter(
+    (row) =>
+      (needle === "" || matchesSearch(row, needle)) &&
+      (paging.matchesFilters?.(row) ?? true),
+  );
+  const sorted = sortRows(matching, columns, sort);
+  const start = (Math.max(page, 1) - 1) * pageSize;
+  return {
+    rows: sorted.slice(start, start + pageSize),
+    total: sorted.length,
+    truncated,
+  };
+}

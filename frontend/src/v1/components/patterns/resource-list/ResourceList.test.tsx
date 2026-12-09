@@ -1,0 +1,426 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import { ConfirmHost } from "@v1/components/ui/dialog";
+import { Toaster } from "@v1/components/ui/feedback";
+import { STATE_TEST_IDS } from "@v1/lib/testIds";
+import { ApiError } from "@v1/services/errors";
+import { renderV1 } from "@v1/test";
+import type { JSX, ReactElement } from "react";
+import { useLocation } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ResourceList } from "./ResourceList";
+import {
+  MOCK_COLUMNS,
+  type MockDeployment,
+  MockResourceList,
+  mockDeployments,
+  useMockListState,
+} from "./resource-list.gallery";
+
+// A modal sets pointer-events: none on <body>.
+const OPTIONS = { userEventOptions: { pointerEventsCheck: 0 } } as const;
+
+// Only Date is faked, so a confirm's answer guard (400 ms) can be passed at once.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+const passGuard = () => vi.setSystemTime(Date.now() + 1000);
+
+function Location(): JSX.Element {
+  const location = useLocation();
+  return <output data-testid="location">{location.search}</output>;
+}
+const search = () => screen.getByTestId("location").textContent;
+
+function render(element: ReactElement, route = "/") {
+  return renderV1(
+    <>
+      {element}
+      <ConfirmHost />
+      <Toaster />
+      <Location />
+    </>,
+    { route, ...OPTIONS },
+  );
+}
+
+const ROWS = mockDeployments(8);
+const rowOf = (id: string) =>
+  screen.getByTestId(`mock-deployment-list-row-${id}`);
+
+async function openMenu(user: ReturnType<typeof render>["user"], id: string) {
+  await user.click(screen.getByTestId(`mock-deployment-list-actions-${id}`));
+  return screen.getByRole("menu");
+}
+
+const menuLabels = (menu: HTMLElement) =>
+  within(menu)
+    .getAllByRole("menuitem")
+    .map((item) => item.textContent);
+
+describe("states", () => {
+  it("shows skeleton rows while loading", () => {
+    render(<MockResourceList status="pending" />);
+    expect(screen.getByText(/Loading API deployments/)).toBeInTheDocument();
+    expect(screen.queryByTestId(STATE_TEST_IDS.empty)).toBeNull();
+  });
+
+  it("shows the page's empty copy with the create flow", async () => {
+    const { user } = render(<MockResourceList rows={[]} />);
+    const empty = screen.getByTestId(STATE_TEST_IDS.empty);
+    expect(within(empty).getByRole("heading")).toHaveTextContent(
+      "No API deployments yet",
+    );
+    await user.click(
+      within(empty).getByRole("button", { name: "New API deployment" }),
+    );
+    expect(
+      screen.getByRole("dialog", { name: "New API deployment" }),
+    ).toBeInTheDocument();
+  });
+
+  it("shows no results while searching, and Clear search puts the list back", async () => {
+    const { user } = render(<MockResourceList />, "/?q=rent%20roll");
+    const none = screen.getByTestId("v1-state-no-results");
+    expect(none).toHaveTextContent("Nothing matches “rent roll”");
+    expect(screen.queryByTestId(STATE_TEST_IDS.empty)).toBeNull();
+    await user.click(
+      within(none).getByRole("button", { name: "Clear search" }),
+    );
+    expect(search()).toBe("");
+    expect(rowOf("dep-1")).toBeInTheDocument();
+  });
+
+  it("shows the error with Retry", async () => {
+    const onRetry = vi.fn();
+    const { user } = render(
+      <MockResourceList status="error" onRetry={onRetry} />,
+    );
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Could not load API deployments");
+    expect(alert).toHaveTextContent("The server did not answer");
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(onRetry).toHaveBeenCalledOnce();
+  });
+
+  it("shows the read-only chrome over the no-permission state", () => {
+    render(<MockResourceList access="none" />);
+    expect(screen.getByTestId(STATE_TEST_IDS.noPermission)).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { level: 1, name: "API deployments" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "New API deployment" }),
+    ).toBeNull();
+  });
+
+  it("switches from loading to rows to empty as the data changes", () => {
+    const { rerender } = render(<MockResourceList status="pending" />);
+    expect(screen.queryByTestId("mock-deployment-list-row-dep-1")).toBeNull();
+    rerender(
+      <>
+        <MockResourceList />
+        <Location />
+      </>,
+    );
+    expect(rowOf("dep-1")).toBeInTheDocument();
+    rerender(
+      <>
+        <MockResourceList rows={[]} />
+        <Location />
+      </>,
+    );
+    expect(screen.getByTestId(STATE_TEST_IDS.empty)).toBeInTheDocument();
+  });
+});
+
+describe("permissions remove actions, never disable them", () => {
+  it("offers every action the owner may take, Delete last", async () => {
+    const { user } = render(<MockResourceList />);
+    expect(
+      screen.getByRole("button", { name: "New API deployment" }),
+    ).toBeInTheDocument();
+    const menu = await openMenu(user, "dep-1");
+    expect(menuLabels(menu)).toEqual([
+      "View logs",
+      "Edit deployment",
+      "Delete API deployment",
+    ]);
+  });
+
+  it("removes what a row's permission forbids", async () => {
+    const { user } = render(<MockResourceList />);
+    // dep-4 is not the user's: no Edit, no Delete.
+    const menu = await openMenu(user, "dep-4");
+    expect(menuLabels(menu)).toEqual(["View logs"]);
+    expect(
+      within(menu).queryByRole("menuitem", { name: /Edit|Delete/ }),
+    ).toBeNull();
+  });
+
+  it("read-only keeps only actions that change nothing, and drops create and selection", async () => {
+    const { user } = render(<MockResourceList access="read-only" />);
+    expect(
+      screen.queryByRole("button", { name: "New API deployment" }),
+    ).toBeNull();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    const menu = await openMenu(user, "dep-1");
+    expect(menuLabels(menu)).toEqual(["View logs"]);
+  });
+
+  it("read-only empty state has no create action", () => {
+    render(<MockResourceList rows={[]} access="read-only" />);
+    const empty = screen.getByTestId(STATE_TEST_IDS.empty);
+    expect(within(empty).queryByRole("button")).toBeNull();
+  });
+});
+
+describe("drawer", () => {
+  it("opens from a row click and puts its id in the URL", async () => {
+    const { user } = render(<MockResourceList />);
+    await user.click(within(rowOf("dep-3")).getByText("masa_cms"));
+    expect(search()).toBe("?id=dep-3");
+    expect(
+      await screen.findByRole("dialog", { name: "masa_cms" }),
+    ).toBeInTheDocument();
+  });
+
+  it("deep-links by id, and closing drops the id", async () => {
+    const { user } = render(<MockResourceList />, "/?page=1&id=dep-2");
+    const drawer = await screen.findByRole("dialog", {
+      name: "API Hub - Purchase Order API",
+    });
+    expect(drawer).toHaveTextContent("api_hub_purchase_order_api_workflow");
+    await user.click(within(drawer).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(search()).toBe("?page=1");
+  });
+
+  it("says a deep-linked row was not found once the list has loaded", async () => {
+    render(<MockResourceList />, "/?id=gone");
+    const drawer = await screen.findByRole("dialog", {
+      name: "API deployment",
+    });
+    expect(
+      within(drawer).getByText("API deployment not found"),
+    ).toBeInTheDocument();
+  });
+
+  it("waits for the list before deciding a row is missing", async () => {
+    render(<MockResourceList status="pending" />, "/?id=dep-1");
+    const drawer = await screen.findByRole("dialog", {
+      name: "API deployment",
+    });
+    expect(
+      within(drawer).getByTestId(STATE_TEST_IDS.loading),
+    ).toBeInTheDocument();
+  });
+
+  it("loads a row that is not on the page through rowQuery", async () => {
+    const far: MockDeployment = {
+      ...ROWS[0],
+      id: "dep-900",
+      name: "far-away API",
+    };
+    function Page(): JSX.Element {
+      const list = useMockListState();
+      return (
+        <ResourceList
+          title="API deployments"
+          noun="API deployment"
+          list={list}
+          data={{
+            status: "success",
+            rows: ROWS,
+            total: 900,
+            refetch: () => undefined,
+          }}
+          paging={{ mode: "server" }}
+          columns={MOCK_COLUMNS}
+          getRowId={(row) => row.id}
+          getRowLabel={(row) => row.name}
+          drawer={{
+            title: (row) => row.name,
+            content: (row) => row.workflow,
+            rowQuery: (id) => ({
+              queryKey: ["mock", id],
+              queryFn: async () =>
+                id === far.id ? far : Promise.reject(new Error("no")),
+            }),
+          }}
+          empty={{ title: "None", description: "None yet." }}
+        />
+      );
+    }
+    render(<Page />, "/?id=dep-900");
+    expect(
+      await screen.findByRole("dialog", { name: "far-away API" }),
+    ).toBeInTheDocument();
+  });
+});
+
+describe("delete", () => {
+  it("asks the destructive confirm, deletes, and closes the row's drawer", async () => {
+    const onDelete = vi.fn();
+    const { user } = render(
+      <MockResourceList onDelete={onDelete} />,
+      "/?id=dep-1",
+    );
+    const drawer = await screen.findByRole("dialog", {
+      name: "health-monitoring API",
+    });
+    await user.click(within(drawer).getByRole("button", { name: "Delete" }));
+    const confirm = await screen.findByRole("alertdialog", {
+      name: "Delete “health-monitoring API”?",
+    });
+    expect(confirm).toHaveTextContent(
+      "Systems that post to its endpoint will get errors.",
+    );
+    expect(confirm).toHaveTextContent("This cannot be undone.");
+    passGuard();
+    await user.click(
+      within(confirm).getByRole("button", { name: "Delete API deployment" }),
+    );
+    await waitFor(() => expect(onDelete).toHaveBeenCalledWith("dep-1"));
+    await waitFor(() => expect(search()).toBe(""));
+    expect(
+      await screen.findByText("Deleted “health-monitoring API”"),
+    ).toBeInTheDocument();
+  });
+
+  it("does nothing when the confirm is cancelled", async () => {
+    const onDelete = vi.fn();
+    const { user } = render(<MockResourceList onDelete={onDelete} />);
+    const menu = await openMenu(user, "dep-1");
+    await user.click(
+      within(menu).getByRole("menuitem", { name: "Delete API deployment" }),
+    );
+    const confirm = await screen.findByRole("alertdialog");
+    passGuard();
+    await user.click(within(confirm).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(onDelete).not.toHaveBeenCalled();
+  });
+
+  it("shows the blocked confirm with the server's reason when the server refuses", async () => {
+    const onDelete = vi.fn();
+    const { user } = render(<MockResourceList onDelete={onDelete} />);
+    // dep-3 is used by a pipeline: the server answers 409.
+    const menu = await openMenu(user, "dep-3");
+    await user.click(
+      within(menu).getByRole("menuitem", { name: "Delete API deployment" }),
+    );
+    const confirm = await screen.findByRole("alertdialog", {
+      name: "Delete “masa_cms”?",
+    });
+    passGuard();
+    await user.click(
+      within(confirm).getByRole("button", { name: "Delete API deployment" }),
+    );
+    const blocked = await screen.findByRole("alertdialog", {
+      name: "“masa_cms” can't be deleted",
+    });
+    expect(blocked).toHaveTextContent(
+      "A pipeline still uses this deployment. Remove it from the pipeline first.",
+    );
+    expect(
+      within(blocked).queryByRole("button", { name: /Delete/ }),
+    ).toBeNull();
+    expect(onDelete).not.toHaveBeenCalled();
+  });
+});
+
+describe("delete failures", () => {
+  it("keeps any other failure in the confirm with its message", async () => {
+    function Page(): JSX.Element {
+      const list = useMockListState();
+      return (
+        <ResourceList
+          title="API deployments"
+          noun="API deployment"
+          list={list}
+          data={{
+            status: "success",
+            rows: ROWS,
+            total: 8,
+            refetch: () => undefined,
+          }}
+          paging={{ mode: "server" }}
+          columns={MOCK_COLUMNS}
+          getRowId={(row) => row.id}
+          getRowLabel={(row) => row.name}
+          remove={{
+            confirm: () => ({ description: "Gone for good." }),
+            run: async () => {
+              throw new ApiError({
+                kind: "server",
+                status: 500,
+                message: "The database is down.",
+              });
+            },
+          }}
+          empty={{ title: "None", description: "None yet." }}
+          testIdPrefix="mock-deployment-list"
+        />
+      );
+    }
+    const { user } = render(<Page />);
+    const menu = await openMenu(user, "dep-1");
+    await user.click(
+      within(menu).getByRole("menuitem", { name: "Delete API deployment" }),
+    );
+    const confirm = await screen.findByRole("alertdialog");
+    passGuard();
+    await user.click(
+      within(confirm).getByRole("button", { name: "Delete API deployment" }),
+    );
+    // The host words the alert (the app's shows the API message); the confirm stays open with it.
+    expect(await within(confirm).findByRole("alert")).toBeInTheDocument();
+    expect(
+      screen.getByRole("alertdialog", {
+        name: "Delete “health-monitoring API”?",
+      }),
+    ).toBe(confirm);
+    expect(
+      screen.queryByRole("alertdialog", { name: /can't be deleted/ }),
+    ).toBeNull();
+  });
+});
+
+describe("list state", () => {
+  it("sorts through the URL", async () => {
+    const { user } = render(<MockResourceList />);
+    await user.click(screen.getByRole("button", { name: /Name/ }));
+    expect(search()).toBe("?sort=name");
+  });
+
+  it("pages through the URL with server paging", async () => {
+    const { user } = render(
+      <MockResourceList rows={mockDeployments(30)} />,
+      "/?pageSize=10",
+    );
+    await user.click(screen.getByRole("button", { name: /Next/ }));
+    expect(search()).toBe("?pageSize=10&page=2");
+    expect(rowOf("dep-11")).toBeInTheDocument();
+    expect(screen.queryByTestId("mock-deployment-list-row-dep-1")).toBeNull();
+  });
+
+  it("searches, sorts and pages in the browser in client mode, and states its limit", () => {
+    render(
+      <MockResourceList rows={mockDeployments(40)} clientLimit={30} />,
+      "/?q=masa&sort=-name",
+    );
+    const names = screen
+      .getAllByTestId(/^mock-deployment-list-row-/)
+      .map((row) => within(row).getAllByRole("cell")[1]?.textContent ?? "");
+    // Only rows within the first 30 that match, descending.
+    expect(names.every((name) => name.includes("masa"))).toBe(true);
+    expect(names).toEqual([...names].sort().reverse());
+    expect(
+      screen.getByText(/Showing the first 30 API deployments/),
+    ).toBeInTheDocument();
+  });
+});
