@@ -141,7 +141,7 @@ function optionsOf(schema: JsonSchema): FieldOption[] {
   });
 }
 
-/** v0 drops a required field's blank default (`removeBlankDefault`), and so does the form. */
+/** A required field's blank default is no default: the field starts empty. */
 function usableDefault(
   schema: JsonSchema,
   required: boolean,
@@ -438,7 +438,7 @@ export function withDefaults(
       break;
     }
   }
-  // Settings the form cannot show still get their defaults, as v0 sends them.
+  // Settings the form cannot show still get their defaults: the server expects them.
   eachProperty(schema, (name, property) => {
     if (!kindOf(property) && next[name] === undefined) {
       const fallback = objectDefault(property);
@@ -543,8 +543,8 @@ export function submittable(
 
 /**
  * The full payload: the shown fields' values plus every stored key the form
- * does not show (OAuth tokens, tool instance ids), as v0's `omitExtraData:
- * false` kept them. Fields of hidden branches and variant keys are dropped.
+ * does not show (OAuth tokens, tool instance ids), which saving must not
+ * lose. Fields of hidden branches and variant keys are dropped.
  */
 export function submitValues(
   schema: JsonSchema,

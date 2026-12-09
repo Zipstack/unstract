@@ -12,7 +12,7 @@ import type { FieldSpec, FormValues, ResolvedForm } from "./types";
 
 const MAX_LISTED_OPTIONS = 4;
 
-/** A readable list of a choice's options, cut short as v0's message is. */
+/** A readable list of a choice's options, cut short after a few. */
 function optionList(field: FieldSpec): string {
   const labels = field.options.map((o) => o.label);
   if (labels.length <= MAX_LISTED_OPTIONS) {
@@ -197,29 +197,35 @@ function fieldSchema(field: FieldSpec): z.ZodType {
   // An empty list is a value, as ajv's `required` saw it; minItems limits it.
   const blankToUndefined = (value: unknown) =>
     isBlank(value) && !Array.isArray(value) ? undefined : value;
-  if (field.required) {
-    return z.preprocess(
-      blankToUndefined,
-      z.unknown().superRefine((value, ctx) => {
-        if (value === undefined) {
-          ctx.addIssue({
-            code: "custom",
-            message: `${field.label} is required.`,
-          });
-          return;
-        }
-        const result = present.safeParse(value);
-        for (const issue of result.error?.issues ?? []) {
+  if (!field.required) {
+    return z.preprocess(blankToUndefined, present.optional());
+  }
+  // z.unknown, not an optional schema: zod skips an absent key whose schema
+  // is optional, so the required check would never run.
+  return z.preprocess(
+    blankToUndefined,
+    z.unknown().transform((value, ctx) => {
+      if (value === undefined) {
+        ctx.addIssue({
+          code: "custom",
+          message: `${field.label} is required.`,
+        });
+        return z.NEVER;
+      }
+      const result = present.safeParse(value);
+      if (!result.success) {
+        for (const issue of result.error.issues) {
           ctx.addIssue({
             code: "custom",
             message: issue.message,
             path: issue.path,
           });
         }
-      }),
-    );
-  }
-  return z.preprocess(blankToUndefined, present.optional());
+        return z.NEVER;
+      }
+      return result.data;
+    }),
+  );
 }
 
 /** The zod schema for the fields `form` shows; unknown keys pass. */

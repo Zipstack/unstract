@@ -189,6 +189,26 @@ describe("validate", () => {
       data: { a: "x", token: "kept" },
     });
   });
+
+  it("parses a field to the same type whether or not it is required", () => {
+    const form = resolveSchema(
+      {
+        required: ["timeout"],
+        properties: {
+          timeout: { type: "integer", title: "Timeout" },
+          retries: { type: "integer", title: "Retries" },
+        },
+      },
+      {},
+    );
+    expect(toZod(form).parse({ timeout: "7", retries: "3" })).toEqual({
+      timeout: 7,
+      retries: 3,
+    });
+    expect(toZod(form).safeParse({ timeout: "" }).error?.issues).toMatchObject([
+      { path: ["timeout"], message: "Timeout is required." },
+    ]);
+  });
 });
 
 describe("isCron", () => {

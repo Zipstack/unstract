@@ -16,6 +16,7 @@
  *                                                `biome format --write` it)
  *   node scripts/v1-schema-fixtures.mjs --check  fail if it is stale
  */
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -105,7 +106,46 @@ function toolSettings(spec) {
   };
 }
 
-// backend/prompt_studio/prompt_studio_registry_v2/prompt_studio_registry_helper.py, frame_spec.
+const FRAME_SPEC_SOURCE =
+  "backend/prompt_studio/prompt_studio_registry_v2/prompt_studio_registry_helper.py";
+// frame_spec builds its spec in Python, so PROMPT_STUDIO_SPEC copies it by
+// hand. The digest of that function's text pins the copy: when it changes,
+// the build fails until both are updated together.
+const FRAME_SPEC_SHA256 =
+  "e77ce4ce6e6d153ef0dc591a727bfd27a49c5db6dd73e4b6a66df00093c6ddb9";
+
+/** frame_spec's own lines: from its `def` to the next method of the class. */
+function frameSpecSource() {
+  const lines = fs
+    .readFileSync(path.join(REPO, FRAME_SPEC_SOURCE), "utf8")
+    .split("\n");
+  const start = lines.findIndex((line) =>
+    line.startsWith("    def frame_spec("),
+  );
+  if (start === -1) {
+    throw new Error(
+      `v1-schema-fixtures: no frame_spec in ${FRAME_SPEC_SOURCE}`,
+    );
+  }
+  const end = lines.findIndex(
+    (line, index) => index > start && /^ {4}(@|def )/.test(line),
+  );
+  return `${lines.slice(start, end === -1 ? undefined : end).join("\n")}\n`;
+}
+
+function checkFrameSpec() {
+  const digest = createHash("sha256").update(frameSpecSource()).digest("hex");
+  if (digest !== FRAME_SPEC_SHA256) {
+    console.error(
+      `v1-schema-fixtures: frame_spec in ${FRAME_SPEC_SOURCE} changed ` +
+        `(sha256 ${digest}). Update PROMPT_STUDIO_SPEC to match it, then ` +
+        "FRAME_SPEC_SHA256.",
+    );
+    process.exit(1);
+  }
+}
+
+// FRAME_SPEC_SOURCE's frame_spec, as one exported tool's spec.
 const PROMPT_STUDIO_SPEC = {
   title: "1b4a3c3e-0000-4000-8000-0000000000aa",
   description: "Extracts invoice fields",
@@ -209,8 +249,7 @@ function build() {
   entries.push({
     endpoint: "tool-settings",
     id: "prompt-studio-export",
-    source:
-      "backend/prompt_studio/prompt_studio_registry_v2/prompt_studio_registry_helper.py",
+    source: FRAME_SPEC_SOURCE,
     schema: toolSettings(PROMPT_STUDIO_SPEC),
   });
   const endpoint = "backend/workflow_manager/endpoint_v2/static";
@@ -225,6 +264,7 @@ function build() {
   return `${JSON.stringify(entries, null, 2)}\n`;
 }
 
+checkFrameSpec();
 const text = build();
 if (process.argv.includes("--check")) {
   // Compared as data: Biome reformats the written file.

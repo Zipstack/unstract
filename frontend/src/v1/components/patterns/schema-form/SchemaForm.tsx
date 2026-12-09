@@ -35,7 +35,7 @@ export type SchemaFormProps = Readonly<{
   /** One message per field, keyed by its dotted path (`safety_settings.hate_speech`): `validate`'s output, or the server's. */
   errors?: Readonly<Record<string, string>>;
   disabled?: boolean;
-  /** Shows the schema's own description above the fields, as v0 did. Off by default: the caller usually titles the form. */
+  /** Shows the schema's own description above the fields. Off by default: the caller usually titles the form. */
   showDescription?: boolean;
   /** A connector's sign-in button, shown first. */
   oauth?: OAuthButtonProps;

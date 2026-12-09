@@ -1,4 +1,3 @@
-// Ported from P2-T05's seam tests (#2604), so its swap keeps these behaviours.
 import { describe, expect, it } from "vitest";
 import {
   fieldKeys,

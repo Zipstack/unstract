@@ -120,7 +120,7 @@ export function TagsInput({
   );
 }
 
-/** Several choices from a short list, one checkbox each (v0's CheckboxesWidget). */
+/** Several choices from a short list, one checkbox each. */
 export function CheckboxGroup({
   options,
   value,
@@ -174,7 +174,7 @@ export function toLocalInput(iso: unknown): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-/** A date and time, kept as an ISO string as v0's DateTimeWidget sent it. */
+/** A local date-time input backed by an ISO string. */
 export function DateTimeInput({
   value,
   onValue,
@@ -254,7 +254,7 @@ export type OAuthButtonProps = Readonly<{
   disabled?: boolean;
 }>;
 
-/** Signs in with the connector's provider (v0's OAuth button on connector forms). */
+/** Signs in with the connector's provider; the sign-in flow is the caller's. */
 export function OAuthButton({
   provider,
   onSignIn,
