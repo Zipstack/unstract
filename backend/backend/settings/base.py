@@ -341,7 +341,27 @@ AGENT_KV_CACHE_TTL_DAYS = int(
     os.environ.get("AGENT_KV_CACHE_TTL_DAYS", AGENT_KV_RESULT_TTL_DAYS)
 )
 AGENT_KV_MAX_TIMEOUT_SECONDS = int(os.environ.get("AGENT_KV_MAX_TIMEOUT_SECONDS", 300))
+# The ceiling for an organisation with no `AgentKVOrganizationRateLimit` row.
+# A row overrides it, so this is the default rather than the limit.
 AGENT_KV_CONCURRENT_LIMIT = int(os.environ.get("AGENT_KV_CONCURRENT_LIMIT", 5))
+# Platform-wide in-flight ceiling across every organisation. 0 disables it.
+#
+# 0 by default because the sibling setting above is set in no values file and no
+# Terraform, so every deployment has only ever run its code default -- shipping
+# a non-zero number here would start refusing work on installations whose chart
+# does not set it. The chart derives the real figure from the worker pool that
+# serves the jobs; see the `AGENT_KV_GLOBAL_CONCURRENT_LIMIT` derivation there.
+#
+# It is a GUARD against oversubscribing that pool, not a measured capacity.
+AGENT_KV_GLOBAL_CONCURRENT_LIMIT = int(
+    os.environ.get("AGENT_KV_GLOBAL_CONCURRENT_LIMIT", 0)
+)
+# How long a resolved per-organisation ceiling is cached. Read-refreshed, so a
+# busy organisation never pays the lookup; a row edit takes at most this long to
+# be felt, and saving or deleting the row invalidates immediately.
+AGENT_KV_ORG_LIMIT_CACHE_TTL_SECONDS = int(
+    os.environ.get("AGENT_KV_ORG_LIMIT_CACHE_TTL_SECONDS", 600)
+)
 AGENT_KV_KEY_RATE_LIMIT_PER_MINUTE = int(
     os.environ.get("AGENT_KV_KEY_RATE_LIMIT_PER_MINUTE", 60)
 )

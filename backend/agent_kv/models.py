@@ -1,7 +1,10 @@
 import uuid
 
 from account_v2.models import User
+from django.core.validators import MinValueValidator
 from django.db import models, transaction
+from django.db.models.signals import post_delete
+from django.dispatch import receiver
 from django.utils import timezone
 from utils.models.base_model import BaseModel
 from utils.models.organization_mixin import DefaultOrganizationMixin
@@ -618,3 +621,80 @@ class AgentKVHitlConfig(DefaultOrganizationMixin, BaseModel):
     def __str__(self):
         scope = self.key.name if self.key else "organization default"
         return f"Agent-KV HITL config ({scope})"
+
+
+class AgentKVOrganizationRateLimit(DefaultOrganizationMixin, BaseModel):
+    """Per-organisation concurrent-job ceiling for the Agent-KV API.
+
+    **Why a row rather than the setting.** `AGENT_KV_CONCURRENT_LIMIT` is one
+    integer for the whole installation, and it is set in no values file and no
+    Terraform -- so every deployment has only ever run its code default, and
+    raising the ceiling for one customer meant raising it for all of them via a
+    deploy. A row makes that an edit.
+
+    **An organisation with no row uses the setting**, which is why this is a
+    sparse table rather than one row per organisation created up front: the
+    common case stays the default, and a row exists only where someone chose a
+    different number.
+
+    `concurrent_job_limit`'s field default and `AGENT_KV_CONCURRENT_LIMIT`'s
+    agree at 5 deliberately. `api_v2`'s equivalent has three defaults that
+    disagree (field 5, constant 20, setting 20), so what a caller gets there
+    depends on which path created their row. The field default applies only to
+    a row saved without an explicit value; the setting is the fallback for
+    having no row at all.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    concurrent_job_limit = models.PositiveIntegerField(
+        default=5,
+        validators=[MinValueValidator(1)],
+        db_comment=(
+            "Maximum number of Agent-KV jobs this organization may have "
+            "extracting concurrently. Absent row means AGENT_KV_CONCURRENT_LIMIT."
+        ),
+    )
+
+    class Meta:
+        verbose_name = "Agent-KV Organization Rate Limit"
+        verbose_name_plural = "Agent-KV Organization Rate Limits"
+        db_table = "agent_kv_organization_rate_limit"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organization"],
+                name="unique_agent_kv_org_rate_limit",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Agent-KV limit for {self.organization}: {self.concurrent_job_limit}"
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        _clear_org_limit_cache(self.organization_id)
+
+
+def _clear_org_limit_cache(organization_id) -> None:
+    """Drop the cached ceiling for one organisation.
+
+    Keyed on the organisation's PRIMARY KEY, not its `organization_id` slug,
+    because that is what the limiter keys its Redis set and its cache on
+    (`execution_views` passes `agent_kv_key.organization_id`). `api_v2` caches
+    under the slug and so has to load the related row to invalidate; keying on
+    the FK column means this never touches the database.
+    """
+    from django.core.cache import cache
+
+    from agent_kv.rate_limiter import org_limit_cache_key
+
+    cache.delete(org_limit_cache_key(str(organization_id)))
+
+
+@receiver(post_delete, sender=AgentKVOrganizationRateLimit)
+def _clear_agent_kv_org_limit_cache_on_delete(sender, instance, **kwargs):
+    """Deleting the row must fall the organisation back to the setting at once.
+
+    Without this the cached override outlives the row for the whole TTL, so
+    "remove the custom limit" appears to do nothing for ten minutes.
+    """
+    _clear_org_limit_cache(instance.organization_id)

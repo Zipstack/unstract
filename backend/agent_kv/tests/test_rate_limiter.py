@@ -15,9 +15,10 @@ from django.conf import settings  # noqa: E402
 from agent_kv import rate_limiter as rl  # noqa: E402
 
 
+@mock.patch.object(rl, "_org_limit", side_effect=lambda _: settings.AGENT_KV_CONCURRENT_LIMIT)
 @mock.patch.object(rl, "_redis")
 @mock.patch.object(rl.time, "time", return_value=1_700_000_000.0)
-def test_acquire_under_limit(m_time, m_redis):
+def test_acquire_under_limit(m_time, m_redis, m_limit):
     """Acquire is ONE atomic server-side script call (trim, count, add,
     expire) -- never a client-side ``ZCARD`` followed by ``ZADD``, which is a
     check-then-act race that let 6 concurrent submits through a limit of 5
@@ -32,13 +33,32 @@ def test_acquire_under_limit(m_time, m_redis):
     key = "agent_kv:inflight:org1"
     mock_redis.eval.assert_called_once()
     args = mock_redis.eval.call_args[0]
-    script, numkeys, called_key, member, now, ttl_cut, limit, expire = args
+    (
+        script,
+        numkeys,
+        called_key,
+        global_key,
+        member,
+        now,
+        ttl_cut,
+        limit,
+        expire,
+        global_limit,
+    ) = args
     assert script is rl.AgentKVConcurrencyLimiter._ACQUIRE_SCRIPT
-    assert (numkeys, called_key, member) == (1, key, "job1")
+    # BOTH sets are passed as KEYS, so the platform ceiling is enforced in the
+    # same atomic step as the per-organisation one.
+    assert (numkeys, called_key, global_key, member) == (
+        2,
+        key,
+        rl.GLOBAL_INFLIGHT_KEY,
+        "job1",
+    )
     assert now == 1_700_000_000.0
     assert ttl_cut == 1_700_000_000.0 - rl._SLOT_TTL_SECONDS
     assert limit == settings.AGENT_KV_CONCURRENT_LIMIT
     assert expire == rl._SLOT_TTL_SECONDS
+    assert global_limit == rl._global_limit()
     # No client-side check-then-act calls remain.
     assert not mock_redis.zcard.called
     assert not mock_redis.zadd.called
@@ -54,9 +74,19 @@ def test_acquire_at_limit_refused(m_redis):
 
 
 @mock.patch.object(rl, "_redis")
-def test_release_removes_member(m_redis):
+def test_release_removes_member_from_both_sets(m_redis):
+    """Release clears the per-org AND the platform set.
+
+    Missing the platform set leaks one slot per completed job, so the
+    installation stops accepting work six hours later -- and nothing raises.
+    """
     rl.AgentKVConcurrencyLimiter.release("org1", "job1")
-    m_redis.return_value.zrem.assert_called_once_with("agent_kv:inflight:org1", "job1")
+    pipe = m_redis.return_value.pipeline.return_value
+    assert pipe.zrem.call_args_list == [
+        mock.call("agent_kv:inflight:org1", "job1"),
+        mock.call(rl.GLOBAL_INFLIGHT_KEY, "job1"),
+    ]
+    pipe.execute.assert_called_once()
 
 
 @mock.patch.object(rl, "_redis")
@@ -134,8 +164,12 @@ def test_limiters_fail_open_only_when_the_setting_says_so(m_redis):
         assert rl.check_key_rate("key1") is True
 
 
+# `_org_limit` is pinned here so the assertion stays exactly two records: the
+# ceiling lookup has its own error path, and leaving it live would make this
+# test about resolving a ceiling without a database rather than about Redis.
+@mock.patch.object(rl, "_org_limit", return_value=5)
 @mock.patch.object(rl, "_redis", side_effect=OSError("redis down"))
-def test_limiter_unavailability_is_logged_at_error_level(m_redis, caplog):
+def test_limiter_unavailability_is_logged_at_error_level(m_redis, m_limit, caplog):
     """`logger.exception`, not `logger.warning`. The old level is part of why
     this sat unnoticed -- a limiter being gone is an error, not a warning.
     """
@@ -190,3 +224,128 @@ def test_the_waiver_flag_is_documented_with_its_real_default():
     assert not rl._limiter_failure_allows_request() or getattr(
         settings, "AGENT_KV_LIMITER_FAIL_OPEN", False
     ), "the default must be fail-closed"
+
+
+# ---------------------------------------------------------------------------
+# Per-organisation ceiling and the platform ceiling.
+#
+# The ceiling used to be one installation-wide integer that was set in no
+# values file and no Terraform, so every deployment ran its code default and
+# raising it for one customer raised it for all of them. These pin the row
+# override, the fallback, the cache, and the two ceilings being told apart.
+#
+# The row lookup itself is mocked rather than exercised against Postgres: the
+# credentials in this environment do not resolve, so a `django_db` test here
+# would be an error rather than a result. The ORM query is covered in CI.
+# ---------------------------------------------------------------------------
+
+from agent_kv.models import AgentKVOrganizationRateLimit  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _clear_limit_cache():
+    from django.core.cache import cache
+
+    cache.clear()
+    yield
+    cache.clear()
+
+
+def _mock_row(m_objects, value):
+    m_objects.filter.return_value.values_list.return_value.first.return_value = value
+
+
+@mock.patch.object(AgentKVOrganizationRateLimit, "objects")
+def test_org_row_overrides_the_installation_setting(m_objects):
+    _mock_row(m_objects, 50)
+    with mock.patch.object(settings, "AGENT_KV_CONCURRENT_LIMIT", 5):
+        assert rl._org_limit("org1") == 50
+
+
+@mock.patch.object(AgentKVOrganizationRateLimit, "objects")
+def test_absent_row_falls_back_to_the_setting(m_objects):
+    _mock_row(m_objects, None)
+    with mock.patch.object(settings, "AGENT_KV_CONCURRENT_LIMIT", 7):
+        assert rl._org_limit("org1") == 7
+
+
+@mock.patch.object(AgentKVOrganizationRateLimit, "objects")
+def test_the_absent_row_is_cached_too(m_objects):
+    """Otherwise every submit from every organisation on the default ceiling is
+    a query that always returns nothing -- which is nearly all of them.
+    """
+    _mock_row(m_objects, None)
+    rl._org_limit("org1")
+    rl._org_limit("org1")
+    assert m_objects.filter.call_count == 1
+
+
+@mock.patch.object(AgentKVOrganizationRateLimit, "objects")
+def test_a_lookup_failure_degrades_to_the_setting_rather_than_raising(m_objects):
+    """A database blip must not 500 an otherwise-fine submit. Falling back
+    under-admits an organisation whose row RAISED its limit, which is a
+    retryable 429, rather than over-admitting one whose row lowered it.
+    """
+    m_objects.filter.side_effect = RuntimeError("db gone")
+    with mock.patch.object(settings, "AGENT_KV_CONCURRENT_LIMIT", 5):
+        assert rl._org_limit("org1") == 5
+
+
+@mock.patch.object(AgentKVOrganizationRateLimit, "objects")
+def test_saving_the_row_invalidates_the_cache(m_objects):
+    """"Remove the custom limit" must be felt now, not in ten minutes."""
+    from django.core.cache import cache
+
+    from agent_kv.models import _clear_org_limit_cache
+
+    cache.set(rl.org_limit_cache_key("org1"), 99, 600)
+    _clear_org_limit_cache("org1")
+    assert cache.get(rl.org_limit_cache_key("org1")) is None
+
+
+@mock.patch.object(rl, "_org_limit", return_value=5)
+@mock.patch.object(rl, "_redis")
+def test_organisation_ceiling_is_named_in_the_decision(m_redis, m_limit):
+    m_redis.return_value.eval.return_value = 0
+    decision = rl.AgentKVConcurrencyLimiter.acquire_slot("org1", "job1")
+    assert (decision.acquired, decision.limit_type, decision.limit) == (
+        False,
+        "organization",
+        5,
+    )
+
+
+@mock.patch.object(rl, "_org_limit", return_value=5)
+@mock.patch.object(rl, "_redis")
+def test_platform_ceiling_is_told_apart_from_the_organisation_one(m_redis, m_limit):
+    """The two need opposite responses -- wait for a slot versus back off --
+    and before this they differed only in the text of a message.
+    """
+    m_redis.return_value.eval.return_value = -1
+    with mock.patch.object(settings, "AGENT_KV_GLOBAL_CONCURRENT_LIMIT", 260):
+        decision = rl.AgentKVConcurrencyLimiter.acquire_slot("org1", "job1")
+    assert (decision.acquired, decision.limit_type, decision.limit) == (
+        False,
+        "platform",
+        260,
+    )
+
+
+def test_a_zero_platform_ceiling_is_disabled_not_a_ceiling_of_zero():
+    """0 must mean "no ceiling". A ceiling of 0 would refuse every job on every
+    installation whose chart does not set this -- which, for its sibling
+    AGENT_KV_CONCURRENT_LIMIT, is all of them.
+    """
+    assert "global_limit > 0 and" in rl.AgentKVConcurrencyLimiter._ACQUIRE_SCRIPT
+    with mock.patch.object(settings, "AGENT_KV_GLOBAL_CONCURRENT_LIMIT", 0):
+        assert rl._global_limit() == 0
+
+
+def test_both_sets_are_trimmed_before_either_is_counted():
+    """A stale member in the platform set must not refuse a job that the
+    per-org set would have admitted.
+    """
+    body = rl.AgentKVConcurrencyLimiter._ACQUIRE_SCRIPT
+    assert body.count("ZREMRANGEBYSCORE") == 2
+    assert body.rindex("ZREMRANGEBYSCORE") < body.index("ZCARD")
+    assert body.count("ZADD") == 2

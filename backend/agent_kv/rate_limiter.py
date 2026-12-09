@@ -1,5 +1,6 @@
 import logging
 import time
+from dataclasses import dataclass
 
 from django.conf import settings
 from django_redis import get_redis_connection
@@ -41,6 +42,96 @@ def _redis():
     return get_redis_connection("default")
 
 
+#: The platform-wide in-flight set. One key for the whole installation, so a
+#: job's membership is its `job_id` -- already a UUID, so collisions across
+#: organisations are not a concern.
+GLOBAL_INFLIGHT_KEY = "agent_kv:inflight:__platform__"
+
+
+def org_limit_cache_key(organization_id: str) -> str:
+    """Cache key for one organisation's ceiling.
+
+    Public because `models` invalidates through it, and a second spelling of
+    this string in that module is how a cache that never invalidates gets
+    written.
+    """
+    return f"agent_kv:org_limit:{organization_id}"
+
+
+@dataclass(frozen=True)
+class SlotDecision:
+    """Why a slot was or was not granted.
+
+    The two ceilings need opposite responses from a caller -- an organisation
+    at its limit should wait for a slot, a platform at its limit should back
+    off -- and before this they were distinguishable only by the text of the
+    exception message.
+    """
+
+    acquired: bool
+    limit_type: str = ""
+    limit: int = 0
+
+
+def _org_limit(organization_id: str) -> int:
+    """This organisation's ceiling: its row, else the installation setting.
+
+    Cached, and the cache is refreshed on read, so a busy organisation never
+    pays for the lookup. Queried by FK column rather than by the related
+    object so resolving a ceiling never loads an `Organization`.
+
+    A missing row is the common case and is cached too: without that, every
+    submit from every organisation on the default ceiling is a database query
+    that always returns nothing.
+
+    **Degrades to the setting rather than raising.** The ceiling is an
+    override, so a database or cache failure must not turn into a 500 on a
+    submit that is otherwise fine. Falling back under-admits an organisation
+    whose row raised its limit -- a 429 the caller can retry -- rather than
+    over-admitting one whose row lowered it, which is the direction this API
+    already chose when it made its limiters fail closed.
+    """
+    try:
+        from django.core.cache import cache
+
+        cache_key = org_limit_cache_key(organization_id)
+        ttl = getattr(settings, "AGENT_KV_ORG_LIMIT_CACHE_TTL_SECONDS", 600)
+        cached = cache.get(cache_key)
+        if cached is not None:
+            cache.set(cache_key, cached, ttl)
+            return int(cached)
+
+        from agent_kv.models import AgentKVOrganizationRateLimit
+
+        limit = (
+            AgentKVOrganizationRateLimit.objects.filter(organization_id=organization_id)
+            .values_list("concurrent_job_limit", flat=True)
+            .first()
+        )
+        if limit is None:
+            limit = settings.AGENT_KV_CONCURRENT_LIMIT
+        cache.set(cache_key, int(limit), ttl)
+        return int(limit)
+    except Exception:
+        logger.exception(
+            "agent-kv per-organisation ceiling unavailable for %s; "
+            "falling back to AGENT_KV_CONCURRENT_LIMIT",
+            organization_id,
+        )
+        return int(settings.AGENT_KV_CONCURRENT_LIMIT)
+
+
+def _global_limit() -> int:
+    """The platform ceiling, or 0 meaning "no ceiling".
+
+    0 rather than a large sentinel so an installation that has not set it
+    behaves exactly as it did before this existed. A ceiling that silently
+    defaulted to some number would reject work on every deployment whose chart
+    does not set it -- which, for this setting's sibling, is all of them.
+    """
+    return int(getattr(settings, "AGENT_KV_GLOBAL_CONCURRENT_LIMIT", 0) or 0)
+
+
 class AgentKVConcurrencyLimiter:
     @staticmethod
     def _key(organization_id: str) -> str:
@@ -52,34 +143,62 @@ class AgentKVConcurrencyLimiter:
     # accepted (caught live in the Task 13b run: 6 concurrent submits against
     # a limit of 5 produced six 202s). Redis runs a script atomically, so at
     # most ``limit`` members can ever be added.
+    #
+    # The PLATFORM ceiling is checked in the same script, which is what makes
+    # it exact. `api_v2` checks its global limit outside its per-org lock and
+    # its own docstring concedes the limit may be exceeded "by 1-2%"; there is
+    # no reason to inherit that here, because one script can hold both sets.
+    #
+    # Returns: 1 granted, 0 organisation at its ceiling, -1 platform at its
+    # ceiling. Distinguished because a caller should wait on the first and
+    # back off on the second.
     _ACQUIRE_SCRIPT = """
-local key = KEYS[1]
-redis.call('ZREMRANGEBYSCORE', key, 0, ARGV[3])
-if redis.call('ZCARD', key) >= tonumber(ARGV[4]) then
+local org_key = KEYS[1]
+local global_key = KEYS[2]
+local member = ARGV[1]
+local now = ARGV[2]
+local cutoff = ARGV[3]
+local org_limit = tonumber(ARGV[4])
+local ttl = ARGV[5]
+local global_limit = tonumber(ARGV[6])
+
+redis.call('ZREMRANGEBYSCORE', org_key, 0, cutoff)
+redis.call('ZREMRANGEBYSCORE', global_key, 0, cutoff)
+if redis.call('ZCARD', org_key) >= org_limit then
   return 0
 end
-redis.call('ZADD', key, ARGV[2], ARGV[1])
-redis.call('EXPIRE', key, ARGV[5])
+if global_limit > 0 and redis.call('ZCARD', global_key) >= global_limit then
+  return -1
+end
+redis.call('ZADD', org_key, now, member)
+redis.call('EXPIRE', org_key, ttl)
+redis.call('ZADD', global_key, now, member)
+redis.call('EXPIRE', global_key, ttl)
 return 1
 """
 
     @classmethod
-    def check_and_acquire(cls, organization_id: str, job_id: str) -> bool:
+    def acquire_slot(cls, organization_id: str, job_id: str) -> SlotDecision:
+        """Claim an in-flight slot, saying which ceiling refused if one did."""
+        org_limit = _org_limit(organization_id)
+        global_limit = _global_limit()
         try:
             r = _redis()
             now = time.time()
-            key = cls._key(organization_id)
-            acquired = r.eval(
-                cls._ACQUIRE_SCRIPT,
-                1,
-                key,
-                job_id,
-                now,
-                now - _SLOT_TTL_SECONDS,
-                settings.AGENT_KV_CONCURRENT_LIMIT,
-                _SLOT_TTL_SECONDS,
+            outcome = int(
+                r.eval(
+                    cls._ACQUIRE_SCRIPT,
+                    2,
+                    cls._key(organization_id),
+                    GLOBAL_INFLIGHT_KEY,
+                    job_id,
+                    now,
+                    now - _SLOT_TTL_SECONDS,
+                    org_limit,
+                    _SLOT_TTL_SECONDS,
+                    global_limit,
+                )
             )
-            return bool(int(acquired))
         except Exception:
             # Fail CLOSED by default. Both this ceiling and the per-key rate
             # ceiling used to `return True` on any Redis error, so a single
@@ -90,12 +209,32 @@ return 1
             # `logger.exception` (not warning): the limiter being unavailable is
             # an error, and the old level is what let this sit unnoticed.
             logger.exception("agent-kv concurrency limiter unavailable")
-            return _limiter_failure_allows_request()
+            allowed = _limiter_failure_allows_request()
+            return SlotDecision(
+                acquired=allowed,
+                limit_type="" if allowed else "unavailable",
+            )
+
+        if outcome == 1:
+            return SlotDecision(acquired=True)
+        if outcome == -1:
+            return SlotDecision(acquired=False, limit_type="platform", limit=global_limit)
+        return SlotDecision(acquired=False, limit_type="organization", limit=org_limit)
+
+    @classmethod
+    def check_and_acquire(cls, organization_id: str, job_id: str) -> bool:
+        """Bool-only form of `acquire_slot`, kept for existing callers."""
+        return cls.acquire_slot(organization_id, job_id).acquired
 
     @classmethod
     def release(cls, organization_id: str, job_id: str) -> None:
         try:
-            _redis().zrem(cls._key(organization_id), job_id)
+            pipe = _redis().pipeline()
+            pipe.zrem(cls._key(organization_id), job_id)
+            # BOTH sets, or the platform ceiling leaks a slot on every single
+            # completion and the installation grinds to a halt six hours later.
+            pipe.zrem(GLOBAL_INFLIGHT_KEY, job_id)
+            pipe.execute()
         except Exception:
             logger.warning("agent-kv slot release failed", exc_info=True)
 
