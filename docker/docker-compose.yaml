@@ -49,10 +49,11 @@ services:
     environment:
       - APPLICATION_NAME=unstract-backend
       # Redis log transport — set on EVERY publisher: backend, runner and each
-      # worker that publishes execution logs. Redis is also the code default; stating it here keeps an older
-      # image, whose default was "celery", from publishing execution logs to a
-      # broker this stack no longer runs (LogPublisher swallows those errors, so
-      # the only symptom is execution logs that stay empty).
+      # worker that publishes execution logs. Redis is also the code default;
+      # stating it here keeps an older image, whose default was "celery", from
+      # publishing execution logs to a broker this stack no longer runs
+      # (LogPublisher swallows those errors, so the only symptom is execution
+      # logs that stay empty).
       #
       # Deliberately here and not in essentials.env: that file is git-ignored and
       # generated, and copy_or_merge_envs only merges new keys on --only-env or

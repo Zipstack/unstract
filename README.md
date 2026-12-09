@@ -139,7 +139,7 @@ That's it!
 > docker volume rm docker_rabbitmq_data docker_unstract_data
 > ```
 >
-> The volume names assume the default project name (`docker`); run `docker volume ls` to find them if you set `COMPOSE_PROJECT_NAME`. Leftover `RABBITMQ_*` and `CELERY_BROKER_*` entries in your `.env` files are ignored and can be deleted.
+> The volume names assume the default project name (`docker`); run `docker volume ls` to find them if you set `COMPOSE_PROJECT_NAME`. Flower was optional, so an error saying its container or volume does not exist is harmless. Leftover `RABBITMQ_*` and `CELERY_BROKER_*` entries in your `.env` files are ignored and can be deleted.
 
 ## 🔐 Backup Encryption Key
 
