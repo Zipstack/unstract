@@ -75,7 +75,7 @@ provider and rejected here as "no such adapter in this organization". The same
 ids are listable at
 `GET {PATH_PREFIX}/unstract/{org}/adapter/?adapter_type=LLM`.
 
-**Browser UI**: *Settings → Agent-KV API Keys*
+**Browser UI**: *Settings → SuperExtract API Keys*
 (`frontend/src/components/settings/agent-kv-keys/AgentKvKeys.jsx`, routed at
 `settings/agent-kv-keys` behind `RequireAdmin`). It is a thin wrapper over the shared
 `ApiKeyManager` screen that also backs Platform API keys and Global API deployment
@@ -1695,7 +1695,7 @@ happens **before enqueue, in the backend**, via a capability probe:
 
 ```python
 if not get_plugin("agent_kv"):
-    raise EngineUnavailable()   # 501, "agent-kv engine not available on this deployment"
+    raise EngineUnavailable()   # 501, "SuperExtract engine not available on this deployment"
 ```
 
 `get_plugin(...)` (`backend/plugins/__init__.py`) returns an empty dict — falsy — when
@@ -1704,7 +1704,7 @@ plugin is a cloud deliverable, spec §5.1/§11: "OSS scaffold merges dark"). Eve
 `POST /api/v1/agentic-extract/` on an OSS-only deployment therefore returns:
 
 ```json
-{"detail": "agent-kv engine not available on this deployment"}
+{"detail": "SuperExtract engine not available on this deployment"}
 ```
 
 with HTTP `501`. Key management and status/result/cancel/delete on
