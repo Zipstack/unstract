@@ -315,6 +315,43 @@ describe("isActive", () => {
       ),
     ).toBe(true);
   });
+
+  describe("a pattern with params besides :orgName", () => {
+    const workflows: Destination = {
+      ...item("Workflows"),
+      v0Path: "/:orgName/workflows",
+      activeOn: ["/:orgName/runs/:id"],
+    };
+
+    it("matches the param's value and the paths below it", () => {
+      expect(isActive(workflows, "acme", "/acme/runs/42")).toBe(true);
+      expect(isActive(workflows, "acme", "/acme/runs/42/logs")).toBe(true);
+      expect(isActive(workflows, "acme", "/acme/runs/42/")).toBe(true);
+    });
+
+    it("does not match a sibling, the bare prefix, or another organisation", () => {
+      expect(isActive(workflows, "acme", "/acme/deployments/42")).toBe(false);
+      expect(isActive(workflows, "acme", "/acme/runs")).toBe(false);
+      expect(isActive(workflows, "acme", "/other/runs/42")).toBe(false);
+    });
+
+    it("does not match a prefix that is not a whole segment", () => {
+      expect(isActive(workflows, "acme", "/acme/workflows-old")).toBe(false);
+      expect(isActive(workflows, "acme", "/acme/runs-old/42")).toBe(false);
+    });
+
+    it("matches an organisation name only as it is encoded in the path", () => {
+      expect(isActive(workflows, "a b", "/a%20b/runs/42")).toBe(true);
+      expect(isActive(workflows, "a b", "/a b/runs/42")).toBe(false);
+      expect(isActive(workflows, "a/b", "/a%2Fb/workflows")).toBe(true);
+      expect(isActive(workflows, "a/b", "/a/b/workflows")).toBe(false);
+    });
+
+    it("stays case-sensitive", () => {
+      expect(isActive(workflows, "acme", "/ACME/runs/42")).toBe(false);
+      expect(isActive(workflows, "acme", "/acme/Workflows")).toBe(false);
+    });
+  });
 });
 
 describe("LLM_WHISPERER", () => {

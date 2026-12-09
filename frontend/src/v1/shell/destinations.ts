@@ -11,6 +11,7 @@ import {
   type RailDestination,
 } from "@v1/lib/icons";
 import type { LucideIcon } from "lucide-react";
+import { matchPath } from "react-router-dom";
 
 /**
  * The v1 page that replaces a destination or a flyout row, once declared in
@@ -354,10 +355,17 @@ export function destinationHref(
   return v1 ?? fill(item.v0Path, orgName);
 }
 
-/** The pathname is the filled pattern or continues it at a `/`. */
+/**
+ * The pathname matches the pattern, with `:orgName` filled and any other
+ * param taking any one segment, or continues it at a `/`. Case-sensitive.
+ */
 function under(pathname: string, pattern: string, orgName: string): boolean {
-  const base = fill(pattern, orgName);
-  return pathname === base || pathname.startsWith(`${base}/`);
+  return (
+    matchPath(
+      { path: fill(pattern, orgName), caseSensitive: true, end: false },
+      pathname,
+    ) !== null
+  );
 }
 
 /** True when the pathname is this item's page or below it; a menu item when any row is. */

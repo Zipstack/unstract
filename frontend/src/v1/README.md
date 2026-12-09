@@ -374,7 +374,9 @@ a login.
   or row's `v0Path` if the page is not declared). If the v1 pattern is not
   under its `v0Path`, add it to `activeOn` so the item shows as active
   there; for a row, that also makes the flyout's rail item (Platform)
-  active.
+  active. A pattern there may carry other params
+  (`/:orgName/workflows/:id`): each takes any one segment, and the item is
+  active on the pattern and below it.
 - **Search and notifications.** `AppShell` takes `search` and
   `notifications` as nodes and the top bar renders them before the
   organisation pill, with a divider only when at least one is given and
