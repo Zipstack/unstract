@@ -202,16 +202,15 @@ def pop_review_text(result: dict | None) -> str | None:
     text = result.pop(REVIEW_TEXT_KEY, None)
     if text is not None and not isinstance(text, str):
         logger.warning(
-            "agentic-extract: review text arrived as %s, not str; the review "
-            "record opens without Raw View",
+            "agentic-extract: review text arrived as %s, not str; dropped",
             type(text).__name__,
         )
         return None
     if not text or not text.strip():
         return None
-    # Postgres text and jsonb reject NUL; one in the OCR would fail the push
-    # and lose the whole review record.
-    return text.replace("\x00", "")
+    # Postgres text and jsonb reject NUL and lone surrogates; either in the OCR
+    # would fail the push and lose the whole review record.
+    return text.encode("utf-8", "replace").decode("utf-8").replace("\x00", "")
 
 
 def _extracted_text_kwarg(review_text: str | None) -> dict:

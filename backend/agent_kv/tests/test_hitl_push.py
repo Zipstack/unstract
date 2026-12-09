@@ -1129,3 +1129,9 @@ class TestPopReviewText:
 
     def test_nul_is_removed(self):
         assert hitl.pop_review_text({"_review_text": "L1:    a\x00b"}) == "L1:    ab"
+
+    def test_a_lone_surrogate_is_replaced(self):
+        text = hitl.pop_review_text({"_review_text": "L1:    a\ud800b"})
+
+        assert text == "L1:    a?b"
+        text.encode("utf-8")
