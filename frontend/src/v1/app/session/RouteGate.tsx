@@ -88,8 +88,8 @@ const resolveRailUrl: UrlResolver = (page, pattern, params) =>
   resolveUrl(page as PageKey, pattern, params);
 
 /**
- * The page's own error boundary and loading state, inside the shell, so a
- * page error leaves the rail and top bar standing.
+ * The page's own error boundary and loading state. Inside the shell when the
+ * page has one, so a page error leaves the rail and top bar standing.
  */
 function PageFrame({ children }: Readonly<{ children: ReactNode }>) {
   const { pathname } = useLocation();
