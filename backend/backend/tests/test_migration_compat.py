@@ -325,10 +325,24 @@ class RuleTests(SimpleTestCase):
         self.assertEqual(_lint(ADD_ACTIVE, other_table), [("0", "add-not-null")])
 
     def test_set_default_null_is_not_a_kept_default(self) -> None:
+        """It removes the default, as DROP DEFAULT does: raw-sql as well."""
         null = migrations.RunSQL(
             "ALTER TABLE widget ALTER COLUMN active SET DEFAULT NULL"
         )
-        self.assertEqual(_lint(ADD_ACTIVE, null), [("0", "add-not-null")])
+        self.assertEqual(
+            _lint(ADD_ACTIVE, null), [("0", "add-not-null"), ("1", "raw-sql")]
+        )
+        # A default kept by the same release, removed again by a later migration of it:
+        # the previous release's INSERTs omit the column and now fail.
+        keep = migrations.RunSQL(
+            "ALTER TABLE widget ADD COLUMN flag boolean NOT NULL DEFAULT false"
+        )
+        for removal in ("SET DEFAULT NULL", "SET DEFAULT null::boolean", "DROP DEFAULT"):
+            with self.subTest(removal):
+                remove = migrations.RunSQL(
+                    f"ALTER TABLE widget ALTER COLUMN flag {removal}"
+                )
+                self.assertEqual(_lint(keep, remove), [("1", "raw-sql")])
 
     def test_a_comma_inside_a_default_is_not_an_action_separator(self) -> None:
         meta = migrations.AddField("widget", "meta", models.JSONField(default=dict))
@@ -1545,7 +1559,19 @@ class RuleTests(SimpleTestCase):
                     _sql(f"{add} serial integer NOT NULL DEFAULT 0 {unique}"),
                     [("0", "add-unique")],
                 )
-        self.assertEqual(_sql(f"{add} token text UNIQUE"), [])
+        # Nullable too: a default from this or a later statement gives every INSERT
+        # of the previous release the same value.
+        for definition in (
+            "token text UNIQUE",
+            "token text DEFAULT 'legacy' UNIQUE",
+            "token text CONSTRAINT widget_token_key UNIQUE",
+            "token integer PRIMARY KEY",
+            "token text unique",
+        ):
+            with self.subTest(definition):
+                self.assertEqual(_sql(f"{add} {definition}"), [("0", "add-unique")])
+        self.assertEqual(_sql(f"{add} token text DEFAULT 'UNIQUE'"), [])
+        self.assertEqual(_sql(f"{add} token text DEFAULT make_unique_token()"), [])
         # A table of this release is exempt.
         on_new = "ALTER TABLE probe_gadget ADD COLUMN size integer NOT NULL UNIQUE CHECK (size > 0)"
         self.assertEqual(_lint(GADGET, migrations.RunSQL(on_new)), [])
@@ -1600,26 +1626,30 @@ class RuleTests(SimpleTestCase):
             ]
             return _lint(ADD_ACTIVE, *statements)
 
-        self.assertEqual(
-            then("SET DEFAULT true", "SET DEFAULT NULL"), [("0", "add-not-null")]
-        )
-        self.assertEqual(
-            then("SET DEFAULT true", "DROP DEFAULT"),
-            [("0", "add-not-null"), ("2", "raw-sql")],
-        )
-        self.assertEqual(
-            then("SET DEFAULT true", "SET DEFAULT NULL", "SET DEFAULT false"), []
-        )
-        # A nullable column needs no default.
-        self.assertEqual(then("DROP NOT NULL", "SET DEFAULT NULL"), [])
-        self.assertEqual(
-            then("SET DEFAULT true", "DROP NOT NULL", "SET DEFAULT NULL"), []
-        )
+        # SET DEFAULT NULL removes a default as DROP DEFAULT does: the same findings.
+        for removal in ("SET DEFAULT NULL", "DROP DEFAULT"):
+            with self.subTest(removal):
+                self.assertEqual(
+                    then("SET DEFAULT true", removal),
+                    [("0", "add-not-null"), ("2", "raw-sql")],
+                )
+                self.assertEqual(
+                    then("SET DEFAULT true", removal, "SET DEFAULT false"),
+                    [("2", "raw-sql")],
+                )
+                # A nullable column needs no default; the removal is still reviewed.
+                self.assertEqual(then("DROP NOT NULL", removal), [("2", "raw-sql")])
+                self.assertEqual(
+                    then("SET DEFAULT true", "DROP NOT NULL", removal),
+                    [("3", "raw-sql")],
+                )
         one_statement = migrations.RunSQL(
             "ALTER TABLE widget ALTER COLUMN active SET DEFAULT true, "
             "ALTER COLUMN active SET DEFAULT NULL"
         )
-        self.assertEqual(_lint(ADD_ACTIVE, one_statement), [("0", "add-not-null")])
+        self.assertEqual(
+            _lint(ADD_ACTIVE, one_statement), [("0", "add-not-null"), ("1", "raw-sql")]
+        )
 
     def test_one_alterfield_gives_one_type_finding(self) -> None:
         """Type and identity both change; one waiver has to be able to clear it."""
@@ -1891,7 +1921,10 @@ class RuleTests(SimpleTestCase):
                 migrations.AlterField("widget", "name", models.CharField(max_length=64)),
                 "ALTER TABLE widget DROP CONSTRAINT w_code_uq",
             ],
-            "raw-sql": ["ALTER TABLE widget ALTER COLUMN code DROP DEFAULT"],
+            "raw-sql": [
+                "ALTER TABLE widget ALTER COLUMN code DROP DEFAULT",
+                "ALTER TABLE widget ALTER COLUMN code SET DEFAULT NULL",
+            ],
         }
         everything = dict.fromkeys(
             ("widget", "widget_tags", "probe_tag", "gone"),
@@ -1907,14 +1940,12 @@ class RuleTests(SimpleTestCase):
                             _lint(operation, released=released),
                             [("0", rule), ("0", "shared-table")],
                         )
-            # These two pass for the previous release (the second step of the
-            # two-release NOT NULL recipe, a default removed with SET DEFAULT NULL).
-            # Another writer is still hurt by them.
-            for statement in (
-                "ALTER TABLE widget ALTER COLUMN code SET NOT NULL",
-                "ALTER TABLE widget ALTER COLUMN code SET DEFAULT NULL",
-            ):
-                self.assertEqual(_sql(statement), [("0", "shared-table")])
+            # This passes for the previous release (the second step of the
+            # two-release NOT NULL recipe). Another writer is still hurt by it.
+            self.assertEqual(
+                _sql("ALTER TABLE widget ALTER COLUMN code SET NOT NULL"),
+                [("0", "shared-table")],
+            )
             state_only = migrations.SeparateDatabaseAndState(
                 state_operations=[migrations.RemoveField("widget", "note")]
             )

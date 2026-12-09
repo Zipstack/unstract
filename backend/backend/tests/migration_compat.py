@@ -1288,8 +1288,10 @@ class _Linter:
                 return  # a table of this release
             if not_null and not default and not kept:
                 self._report(path, "add-not-null", detail)
-            # A column constraint in the definition, as AddField and AddConstraint.
-            if not_null and re.search(r"\b(UNIQUE|PRIMARY\s+KEY)\b", definition, re.I):
+            # A column constraint in the definition, as AddConstraint: a unique column
+            # can get a default from this or a later statement, and then every INSERT
+            # of the previous release that omits it sends the same value.
+            if re.search(r"\b(UNIQUE|PRIMARY\s+KEY)\b", definition, re.I):
                 self._report(path, "add-unique", detail)
             if re.search(r"\bCHECK\b", definition, re.I):
                 self._report(path, "add-constraint", detail)
@@ -1320,7 +1322,9 @@ class _Linter:
         elif re.match(r"(SET\s+DATA\s+)?TYPE\b", change, re.I):
             if model_field is not None or m2m:
                 self._report(path, "alter-column-type", detail, table)
-        elif not re.match(r"(SET\s+DEFAULT|DROP\s+NOT\s+NULL)\b", change, re.I):
+        elif not (_SETS_DEFAULT.match(change) or _DROPS_NOT_NULL.match(change)):
+            # DROP DEFAULT and SET DEFAULT NULL included: an INSERT that omits the
+            # column may rely on the default.
             self._report(path, "raw-sql", detail)
         if _REMOVES_DEFAULT.match(change):
             # Another writer's INSERT may leave the column out and rely on the default.
