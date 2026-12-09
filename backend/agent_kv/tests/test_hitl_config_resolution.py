@@ -229,3 +229,59 @@ class TestRulesWithNoQueueAreDroppedNotPassedOn:
         got = _resolve(key, requested_rules=_REQ_RULES)
         assert got.rules == _REQ_RULES
         assert got.queue_name == ""
+
+
+class TestANamedPacketOutranksEverything:
+    """`hitl_packet_id` is request-only and sits above all three sources.
+
+    A packet push is unconditional, so rules beside one could only ever have
+    declined a push the packet already decided on. The request-carried
+    collision is a 400 from the submit serializer; this is the other half --
+    rules that came from CONFIGURATION, which must not 400 a caller who never
+    sent them.
+    """
+
+    def test_configured_rules_are_dropped_beside_a_packet(self, rows, caplog):
+        key = _Key()
+        rows["rows"] = [_Row(key_id=key.id, queue="invoices", rules=_KEY_RULES)]
+
+        with caplog.at_level("INFO", logger=hitl_config.logger.name):
+            got = _resolve(key, requested_packet_id="pkt_4f2a")
+
+        assert got.packet_id == "pkt_4f2a"
+        assert got.rules is None
+        # The queue is KEPT: it is the coordinate an ordinary review is read
+        # back by, and the fallback when a deployment cannot route a packet.
+        assert got.queue_name == "invoices"
+        assert "a packet push is unconditional" in caplog.text
+
+    def test_a_packet_alone_resolves_to_a_packet_alone(self, rows):
+        got = _resolve(_Key(), requested_packet_id="pkt_4f2a")
+        assert got.packet_id == "pkt_4f2a"
+        assert got.queue_name == ""
+        assert got.rules is None
+
+    def test_a_packet_does_not_invent_a_queue(self, rows):
+        # `SubmitView`'s "rules need a queue" check runs on the resolved
+        # object; a packet clears the rules, so that check cannot fire and a
+        # packet-only submit must not be refused for having no queue.
+        rows["rows"] = [_Row(rules=_ORG_RULES)]
+        got = _resolve(_Key(), requested_packet_id="pkt_4f2a")
+        assert got.rules is None
+        assert got.queue_name == ""
+
+    def test_nothing_resolves_when_the_feature_is_off(self, rows, settings):
+        settings.AGENT_KV_HITL_ENABLED = False
+        got = _resolve(_Key(), requested_packet_id="pkt_4f2a")
+        # Not a MagicMock default and not the packet: the serializer refuses
+        # the field while the flag is off, so this is the belt-and-braces half.
+        assert got.packet_id == ""
+        assert got.queue_name == ""
+
+    def test_no_configuration_row_can_supply_a_packet(self, rows):
+        # Deliberate: a standing packet would send every job a key ever runs
+        # into one packet, which is not what a packet is for. The row model
+        # carries no such field, and this pins that the resolver does not
+        # start reading one.
+        rows["rows"] = [_Row(queue="invoices", rules=_KEY_RULES)]
+        assert _resolve(_Key()).packet_id == ""

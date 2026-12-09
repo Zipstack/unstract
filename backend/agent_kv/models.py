@@ -250,6 +250,27 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
     # the caller cannot derive it. Written only when a push succeeded, so an
     # empty value means "nothing to read back", not "unknown".
     hitl_queue_class = models.CharField(max_length=64, blank=True, default="")
+    # The review PACKET the caller named at submit, empty when they named
+    # none. A packet groups documents reviewed together, and naming one is an
+    # unconditional push: it beats both the queue name and any rules, which is
+    # the precedence the API-deployment endpoint documents and enforces
+    # (`DestinationConnector.handle_hitl_processing`: "packet_id takes
+    # precedence - always push to packet queue").
+    #
+    # Short, because it is a packet's short id rather than a UUID -- the
+    # validator caps it at 16 characters, which is what the enterprise app's
+    # own generator produces. 32 here so a longer generator does not need a
+    # migration to be accepted once the validator allows it.
+    hitl_packet_id = models.CharField(
+        max_length=32,
+        blank=True,
+        default="",
+        db_comment=(
+            "Review packet named at submit. Takes precedence over "
+            "hitl_queue_name and hitl_rules: a packet push is unconditional. "
+            "Empty when the caller named none."
+        ),
+    )
     # The rules that decided whether this job was pushed. Stored because the
     # decision is made at finalize, long after the request, and a reviewer
     # asking "why did this one come to me?" has nothing else to read.

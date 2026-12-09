@@ -63,6 +63,7 @@ _JOB_LEVEL = {
     "webhook_url",
     "hitl_queue_name",
     "hitl_rules",
+    "hitl_packet_id",
 }
 
 
@@ -108,6 +109,7 @@ def _valid_validated_data(**overrides):
         "webhook_url": "",
         "hitl_queue_name": "",
         "hitl_rules": None,
+        "hitl_packet_id": "",
     }
     data.update(overrides)
     return data
@@ -1468,7 +1470,10 @@ def test_hitl_rules_are_stamped_onto_the_job_row(
         ev,
         "resolve_hitl",
         return_value=ResolvedHitl(
-            queue_name="from-config", rules=resolved_rules, ttl_hours=48
+            queue_name="from-config",
+            rules=resolved_rules,
+            ttl_hours=48,
+            packet_id="pkt_resolved",
         ),
     ) as m_resolve:
         resp = ev.SubmitView.as_view()(_authed_post())
@@ -1482,6 +1487,61 @@ def test_hitl_rules_are_stamped_onto_the_job_row(
     # `hitl_ttl_hours=hitl.ttl_hours` line left the suite green -- and that
     # line was also read by nothing, so the whole TTL chain was inert.
     assert saved.hitl_ttl_hours == 48
+    # The fourth, for the same reason: `push_completed_job` reads a falsy
+    # packet as "no packet", so a dropped stamp turns an unconditional packet
+    # push into an ordinary queue push, or into no push at all.
+    assert saved.hitl_packet_id == "pkt_resolved"
+    # And the REQUEST's value reaches the resolver, which is the only source
+    # of a packet id -- stamping `v["hitl_packet_id"]` on the row directly
+    # would look identical here while bypassing the resolver entirely.
+    assert m_resolve.call_args.kwargs["requested_packet_id"] == ""
+
+
+# ---------------------------------------------------------------------------
+# The whole packet path, unmocked resolver: request -> resolve -> row. The
+# test above stubs `resolve_hitl`, so it cannot see the request's packet id
+# being dropped on the way IN -- hardcoding `requested_packet_id=""` at the
+# call site passes it. This is the other half.
+# ---------------------------------------------------------------------------
+@mock.patch.object(ev, "dispatch_job")
+@mock.patch.object(AgentKVJob, "save", autospec=True)
+@mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@mock.patch.object(ev, "SubmitSerializer")
+@mock.patch.object(ev, "check_key_rate", return_value=True)
+@mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
+@mock.patch.object(AgentKVKey, "objects")
+def test_a_requested_packet_id_reaches_the_row_through_the_resolver(
+    m_keys,
+    m_plugin,
+    m_rate,
+    m_serializer_cls,
+    m_limiter,
+    m_stage,
+    m_save,
+    m_dispatch,
+    settings,
+):
+    from agent_kv import hitl_config
+
+    settings.AGENT_KV_HITL_ENABLED = True
+    m_keys.get.return_value = kv_key()
+    _mock_serializer(m_serializer_cls, hitl_packet_id="pkt_req", timeout=0)
+    m_limiter.check_and_acquire.return_value = True
+    m_save.side_effect = _stamp_created_at
+
+    # No standing configuration: the packet is request-only, so this is the
+    # whole source of it.
+    with mock.patch.object(hitl_config, "AgentKVHitlConfig") as rows:
+        rows.objects.filter.return_value = []
+        resp = ev.SubmitView.as_view()(_authed_post())
+
+    assert resp.status_code == 202
+    saved = m_save.call_args.args[0]
+    assert saved.hitl_packet_id == "pkt_req"
+    # A packet is a destination on its own: no queue was named and the submit
+    # was not refused for it.
+    assert saved.hitl_queue_name == ""
 
 
 # ---------------------------------------------------------------------------

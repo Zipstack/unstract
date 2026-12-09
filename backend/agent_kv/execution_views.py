@@ -717,6 +717,7 @@ def _accept_one_file(
         tags=v["tags"],
         custom_data=v["custom_data"],
         hitl_queue_name=hitl.queue_name,
+        hitl_packet_id=hitl.packet_id,
         hitl_rules=hitl.rules,
         hitl_ttl_hours=hitl.ttl_hours,
         webhook_url=v["webhook_url"],
@@ -898,6 +899,7 @@ class SubmitView(APIView):
             agent_kv_key,
             requested_queue_name=v.get("hitl_queue_name", ""),
             requested_rules=v.get("hitl_rules"),
+            requested_packet_id=v.get("hitl_packet_id", ""),
         )
         # Rules that can reach no queue are refused. This cannot live in the
         # submit serializer any more: a queue may come from configuration the

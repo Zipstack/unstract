@@ -103,3 +103,21 @@ def test_the_fallbacks_carry_a_published_prefix():
     """
     for fallback in (hitl.MATCHED_NO_REASON, hitl.NO_MATCH_NO_REASON):
         assert any(fallback.startswith(p) for p in DECISION_PREFIXES), fallback
+
+
+def test_the_packet_reason_is_published_verbatim():
+    """A packet push's decision carries NEITHER published prefix, on purpose.
+
+    It is not a rules decision -- no rules were consulted -- so it falls into
+    §3d's "anything else" row, whose advice is to treat it as pushed when
+    `hitl_queue_class` is present. A packet push has no queue class, so that
+    row would read a successful push as unknown. §3d therefore lists this
+    string explicitly, and this pins the two together: the constant is the
+    caller-facing contract, and a reword here without the doc leaves a caller
+    decoding by a string nothing emits.
+    """
+    import pathlib
+
+    doc = pathlib.Path(__file__).resolve().parents[3] / "docs" / "agent-kv-api.md"
+    assert f"`{hitl.PACKET_REASON}`" in doc.read_text(), hitl.PACKET_REASON
+    assert not any(hitl.PACKET_REASON.startswith(p) for p in DECISION_PREFIXES)

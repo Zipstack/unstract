@@ -230,8 +230,9 @@ The request is **extractor-scoped**: a per-extractor schema and its knobs live i
 | `timeout` | no | Omitted or `0` = pure async (immediate 202). `1–300`: the view polls the job row up to the deadline and returns the result inline if the job completes, else 202 with the job id. **Single-document only** — a positive `timeout` with more than one file in `files` is a 400. Most of a batch is queued behind the per-organisation ceiling, so an inline wait for N documents outlives both the cap and any proxy in front of this, and the caller is left with a dropped connection and no handle to jobs that are already running and being billed. |
 | `tags` | no | Echoed through. |
 | `custom_data` | no | A JSON **object**, capped at `AGENT_KV_MAX_CUSTOM_DATA_BYTES` (20 KB). Echoed in the status document and in the terminal result (omitted entirely when you sent none), **and** substituted into instruction text as `{{custom_data.<path>}}` — see §3b. Arrays and scalars are a 400: a dotted path has no key to address on them. |
-| `hitl_queue_name` | no | Names a human-review queue; the completed extraction is pushed to it as well as being returned normally, unless `hitl_rules` says otherwise. **May instead come from the key's review configuration** (§3e), so omitting it does not mean no review. `[A-Za-z0-9_-]`, 1–50 chars. 400 when `AGENT_KV_HITL_ENABLED` is off — refused rather than accepted and dropped. See §3c. |
-| `hitl_rules` | no | Decides **which** of the jobs that named a queue are actually pushed. Omitted = whatever the key's review configuration says (§3e), and absent that, every completed job — which is what `hitl_queue_name` alone has always meant. Needs a queue from somewhere; rules that reach none are a 400. `conditions` on a `table`-only submit is a 400. Capped at `AGENT_KV_MAX_HITL_RULES_BYTES` (20 KB). See §3d. |
+| `hitl_queue_name` | no | Names a human-review queue; the completed extraction is pushed to it as well as being returned normally, unless `hitl_rules` says otherwise, or `hitl_packet_id` overrides both (§3i). **May instead come from the key's review configuration** (§3e), so omitting it does not mean no review. `[A-Za-z0-9_-]`, 1–50 chars. 400 when `AGENT_KV_HITL_ENABLED` is off — refused rather than accepted and dropped. See §3c. |
+| `hitl_rules` | no | Decides **which** of the jobs that named a queue are actually pushed. Omitted = whatever the key's review configuration says (§3e), and absent that, every completed job — which is what `hitl_queue_name` alone has always meant. Needs a queue from somewhere; rules that reach none are a 400, and rules sent with `hitl_packet_id` are a 400 too (§3i). `conditions` on a `table`-only submit is a 400. Capped at `AGENT_KV_MAX_HITL_RULES_BYTES` (20 KB). See §3d. |
+| `hitl_packet_id` | no | Routes the completed extraction into a named review **packet** — documents a reviewer works through together. **Unconditional**: it beats `hitl_queue_name` and beats any rules, so it needs neither. `[A-Za-z0-9_-]`, 1–16 chars. Sending it together with `hitl_rules` in the same request is a 400 (the rules could never be consulted). 400 when `AGENT_KV_HITL_ENABLED` is off. See §3i. |
 | `webhook_url` | no | Terminal-state POST `{job_id, status}` only — no result payload. **https, public host**; anything the delivery guard would refuse is a 400 at submit (§8). |
 
 **Exactly one document field, or a batch of two that combine.** `file` is the
@@ -570,6 +571,7 @@ which fields are present** — it says which way the decision went:
 | begins `matched: ` | The rules selected this job and it was pushed. `hitl_queue_class` is the read-back coordinate. |
 | begins `no match: ` | Your rules declined this job, and the text names the rule. |
 | `rules could not be evaluated; pushed anyway` | The gate itself failed and pushed the job rather than dropping it. `hitl_queue_class` may be absent. |
+| `review packet named: the push is unconditional` | You named a `hitl_packet_id` (§3i), so no rules were consulted. `hitl_queue_class` is **absent by design** — the packet id is the read-back coordinate. |
 | absent | No rules governed this job — you sent none and none were configured — or the push failed, which is in the server logs. |
 | anything else | The evaluator reported something this table does not cover. Treat it as "pushed" if `hitl_queue_class` is present and as unknown otherwise, rather than as a decline — the two prefixes above are the only decline signal. |
 
@@ -701,6 +703,12 @@ organisation's default, and **the narrowest source that says anything wins,
 per field** — so a key that configures only a queue still inherits the
 organisation's rules, which is the arrangement most organisations want: one
 rule set, several queues.
+
+Above all three sits `hitl_packet_id` (§3i), which only a request can carry.
+A packet push is unconditional, so a request that names one has no rules at
+all: configured rules are dropped, and rules sent alongside it are a 400.
+There is deliberately no standing packet setting — a packet that every job a
+key runs goes into is not what a packet is for.
 
 | Endpoint | What it is |
 |---|---|
@@ -859,6 +867,40 @@ A fetched document runs the **same** §6.1 gates as an uploaded one:
 extension, size, content type read from the bytes (never from the server's
 `Content-Type`), and the page cap. A URL is a way of handing over a document,
 not a way around the rules about what may be in one.
+
+
+### 3i. `hitl_packet_id` — review this document as part of a packet
+
+A **packet** groups documents a reviewer works through together. Add
+`-F "hitl_packet_id=pkt_4f2a"` to any submit (§3) and the completed extraction
+goes into that packet.
+
+**A packet push is unconditional, and that is the whole of its precedence.**
+It beats `hitl_queue_name` and it beats rules — from the request, from the
+key's configuration (§3e) and from the organisation default alike. Naming a
+packet is you saying *this document goes in that packet*; there is nothing
+left for a rule to decide. The API-deployment endpoint enforces the same
+order, packet before queue before rules.
+
+Three consequences:
+
+* **No queue name is needed.** A packet is a destination in its own right.
+  Name one anyway if you want the ordinary review copy's read-back coordinate
+  as well — it is kept, not overridden.
+* **`hitl_rules` in the same request is a 400**, naming `hitl_rules`. Rules
+  that can never be consulted are the accepted-and-ignored failure this API
+  refuses everywhere else. Rules that reach the job from *configuration* are
+  dropped silently instead, with a log line: an administrator's rules must not
+  start refusing requests from a caller who cannot see them.
+* **The packet is not checked against the packets that exist.** That lookup
+  belongs to the review app, happens when the job finishes, and a packet can
+  be created or closed in between. A packet this endpoint cannot route to is a
+  failed push recorded on the job (`hitl_pushed: false`), not a 400 on a
+  request that was well-formed when it arrived.
+
+The job's result echoes `hitl_pushed` as usual. There is no `hitl_queue_class`
+for a packet push: the packet id *is* the read-back coordinate, and you
+already have it.
 
 
 ## 4. Status — `GET /api/v1/agentic-extract/{job_id}`
@@ -2441,7 +2483,7 @@ with the default shown:
 | `AGENT_KV_MAX_CALCULATIONS_BYTES` | `20000` | Byte cap on the optional `calculations` field. |
 | `AGENT_KV_MAX_CUSTOM_DATA_BYTES` | `20000` | Byte cap on the submit `custom_data` object. It is stored on the job row, echoed in every status and result response for a job that sent it, and substituted into billed prompt text, so it is capped for three separate reasons. The cap is re-checked on the RESOLVED text, because substitution can expand a within-cap template by the whole allowance per placeholder. |
 | `AGENT_KV_HIGHLIGHT_ENABLED` | `false` | Gates `enable_highlight` on both extractors and `enable_word_confidence` on `kv`, which is the only extractor that accepts it (`table` refuses the field outright — see §3); a submit asking for a gated option while off is a 400. Off ships the previous behaviour exactly: no highlight block in the result. Neither extractor pays an OCR or LLM call for these options in either state — both already request the OCR line metadata — so the gate exists to hold the result shape stable, not to hold spend down. |
-| `AGENT_KV_HITL_ENABLED` | `false` | Gates `hitl_queue_name` and `hitl_rules`. Off refuses both at submit rather than accepting them and never pushing. |
+| `AGENT_KV_HITL_ENABLED` | `false` | Gates `hitl_queue_name`, `hitl_rules` and `hitl_packet_id`. Off refuses all three at submit rather than accepting them and never pushing. |
 | `AGENT_KV_MAX_HITL_RULES_BYTES` | `20000` | Byte cap on the submit `hitl_rules` object. Stored on the job row for the life of the job, and the decision text derived from it is stored and echoed too. |
 | `AGENT_KV_MAX_SCHEMA_BYTES` | `262144` | Byte cap on the raw `keys` JSON document (256 KiB). |
 | `AGENT_KV_RESULT_TTL_DAYS` | `7` | Result retention window (and a cancelled job's input, which rides the same TTL — a completed/failed job's input is deleted immediately at finalize instead), stamped at submit time (see [§6](#9-retention-and-ttl)). |

@@ -982,6 +982,12 @@ class SubmitSerializer(serializers.Serializer):
     # Decides WHETHER a completed job is pushed. Absent means push every
     # completed job, which is the behaviour `hitl_queue_name` shipped with.
     hitl_rules = DepthGuardedJSONField(required=False, default=None, allow_null=True)
+    # Names a review PACKET instead of, or as well as, a queue. A packet push
+    # is unconditional -- it beats the queue name and any rules -- which is
+    # the precedence the API-deployment endpoint documents and enforces.
+    hitl_packet_id = serializers.CharField(
+        required=False, allow_blank=False, default="", max_length=16
+    )
     webhook_url = serializers.URLField(
         required=False, allow_blank=True, default="", max_length=1024
     )
@@ -1050,6 +1056,48 @@ class SubmitSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 "hitl_queue_name may contain only letters, digits, hyphens and "
                 "underscores, and must be 1-50 characters"
+            )
+        return value
+
+    def validate_hitl_packet_id(self, value):
+        """A packet's short id: letters, digits, hyphens and underscores.
+
+        Ported from `api_v2.serializers.validate_hitl_packet_id`, with three
+        differences:
+
+        * **The message tells the truth.** That one says "maximum 100
+          characters" while enforcing 16, so a caller shortening a 20-character
+          id to 100 gets the same refusal twice. The length is stated from the
+          field's own `max_length` rather than written out, so the two cannot
+          drift again.
+        * **Gated on `AGENT_KV_HITL_ENABLED`**, like the two fields above,
+          rather than on `apps.is_installed("pluggable_apps.manual_review_v2")`.
+          The flag is this endpoint's own switch and the installed-app check
+          would admit the field on a deployment that has the app but has not
+          enabled review -- where it would be accepted and never pushed.
+        * **No whitespace strip.** `allow_blank=False` plus `CharField`'s own
+          `trim_whitespace` already refuse a blank and an all-whitespace value
+          before this runs, so the "cannot be empty or whitespace only" branch
+          there is unreachable here.
+
+        Not validated against the packets that actually exist: that lookup
+        belongs to the review app, happens at finalize, and a packet can be
+        created or closed between submit and then. A packet id this endpoint
+        cannot route to is a failed push recorded on the row, the same as any
+        other, rather than a 400 on a request that was well-formed when it
+        arrived.
+        """
+        if not value:
+            return value
+        if not settings.AGENT_KV_HITL_ENABLED:
+            raise serializers.ValidationError(
+                "human review is not available on this deployment"
+            )
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", value):
+            raise serializers.ValidationError(
+                "hitl_packet_id may contain only letters, digits, hyphens and "
+                f"underscores, and must be 1-{self.fields['hitl_packet_id'].max_length}"
+                " characters"
             )
         return value
 
@@ -1338,6 +1386,23 @@ class SubmitSerializer(serializers.Serializer):
         # name is legitimate. `SubmitView.post` applies the check after
         # `hitl_config.resolve` has reconciled all three sources, which is the
         # only place that knows the answer.
+        # A packet push is unconditional, so rules sent WITH one would be
+        # accepted and never consulted. Refused, following exactly the split
+        # the "rules need a queue" check below already draws: a contradiction
+        # the CALLER wrote is their 400, while the same contradiction reached
+        # through standing configuration is resolved silently in
+        # `hitl_config.resolve` -- an administrator's rules must not start
+        # 400ing requests from someone who cannot see them.
+        if rules and data.get("hitl_packet_id"):
+            raise serializers.ValidationError(
+                {
+                    "hitl_rules": (
+                        "hitl_rules cannot be combined with hitl_packet_id: a "
+                        "packet push is unconditional, so the rules would "
+                        "never be consulted"
+                    )
+                }
+            )
         # Refused rather than silently ignored, the same answer
         # `enable_word_confidence` already gets for being kv-only.
         if rules and _never_selects_on_table(rules):

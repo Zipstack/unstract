@@ -75,6 +75,7 @@ _JOB_LEVEL = {
     # not of one extractor's options.
     "hitl_queue_name",
     "hitl_rules",
+    "hitl_packet_id",
 }
 
 
@@ -1481,3 +1482,97 @@ def test_the_DECLARED_json_fields_are_depth_guarded(name):
     with pytest.raises(serializers.ValidationError) as caught:
         field.to_internal_value(field.get_value(source))
     assert f"{name} is nested too deeply" in str(caught.value)
+
+
+# hitl_packet_id
+# ---------------------------------------------------------------------------
+# Ported from `api_v2.serializers.validate_hitl_packet_id`. The message there
+# says "maximum 100 characters" while enforcing 16, so a caller shortening a
+# 20-character id to 100 gets the same refusal twice; these pin the corrected
+# version.
+
+
+def _packet_data(**over):
+    over.setdefault("hitl_queue_name", "invoices")
+    return _kv_data(**over)
+
+
+def test_a_packet_id_is_accepted(settings):
+    settings.AGENT_KV_HITL_ENABLED = True
+    settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
+    s = SubmitSerializer(data=_packet_data(hitl_packet_id="pkt_4f2a-9"))
+    assert s.is_valid(), _errs(s)
+    assert s.validated_data["hitl_packet_id"] == "pkt_4f2a-9"
+
+
+def test_a_packet_id_needs_no_queue_name(settings):
+    # A packet is a destination in its own right.
+    settings.AGENT_KV_HITL_ENABLED = True
+    settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
+    s = SubmitSerializer(data=_kv_data(hitl_packet_id="pkt_4f2a"))
+    assert s.is_valid(), _errs(s)
+
+
+def test_no_packet_id_defaults_to_empty_rather_than_absent(settings):
+    # The view reads it unconditionally and the column is NOT NULL.
+    settings.AGENT_KV_HITL_ENABLED = True
+    settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
+    s = SubmitSerializer(data=_kv_data())
+    assert s.is_valid(), _errs(s)
+    assert s.validated_data["hitl_packet_id"] == ""
+
+
+@pytest.mark.parametrize("bad", ["pkt 4f2a", "pkt/4f2a", "pkt.4f2a", "pkt:4f2a", "pkt+a"])
+def test_a_packet_id_with_anything_but_word_characters_is_refused(settings, bad):
+    settings.AGENT_KV_HITL_ENABLED = True
+    settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
+    s = SubmitSerializer(data=_packet_data(hitl_packet_id=bad))
+    assert not s.is_valid()
+    assert "hitl_packet_id" in s.errors
+
+
+def test_a_packet_id_over_the_cap_is_refused_and_the_cap_is_stated_honestly(settings):
+    settings.AGENT_KV_HITL_ENABLED = True
+    settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
+    s = SubmitSerializer(data=_packet_data(hitl_packet_id="p" * 17))
+    assert not s.is_valid()
+    message = str(s.errors["hitl_packet_id"])
+    # The defect being fixed: a message naming a limit the code does not
+    # enforce sends the caller round the loop a second time.
+    assert "100" not in message
+    assert "16" in message
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_a_blank_packet_id_is_refused(settings, blank):
+    # `allow_blank=False` plus CharField's own whitespace trim, which is why
+    # the ported validator needs no "empty or whitespace only" branch.
+    settings.AGENT_KV_HITL_ENABLED = True
+    settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
+    s = SubmitSerializer(data=_packet_data(hitl_packet_id=blank))
+    assert not s.is_valid()
+    assert "hitl_packet_id" in s.errors
+
+
+def test_a_packet_id_is_refused_when_review_is_off(settings):
+    # Accepted-and-ignored is the failure mode this API already decided
+    # against, and it is what `custom_data` itself shipped with.
+    settings.AGENT_KV_HITL_ENABLED = False
+    settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
+    s = SubmitSerializer(data=_kv_data(hitl_packet_id="pkt_4f2a"))
+    assert not s.is_valid()
+    assert "not available on this deployment" in str(s.errors["hitl_packet_id"])
+
+
+def test_rules_and_a_packet_in_one_request_are_refused(settings):
+    # A packet push is unconditional, so rules sent WITH one would be accepted
+    # and never consulted. The caller's own contradiction earns its 400; the
+    # same collision reached through standing configuration is resolved
+    # silently in `hitl_config.resolve`.
+    settings.AGENT_KV_HITL_ENABLED = True
+    settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
+    s = SubmitSerializer(
+        data=_packet_data(hitl_packet_id="pkt_4f2a", hitl_rules=_RULES)
+    )
+    assert not s.is_valid()
+    assert "hitl_packet_id" in str(s.errors["hitl_rules"])

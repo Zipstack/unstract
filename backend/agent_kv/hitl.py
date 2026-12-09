@@ -29,6 +29,15 @@ because one of its three forms is a query-builder tree only that engine can
 read -- this module asks and records the answer. No rules means every completed
 job is pushed, which is what `hitl_queue_name` alone has always meant.
 
+**A named packet beats all of it.** `hitl_packet_id` groups documents reviewed
+together, and naming one is an unconditional push: no rules are consulted,
+because a packet is the caller saying *this* document goes in *that* packet.
+The API-deployment endpoint enforces the same precedence
+(`DestinationConnector.handle_hitl_processing`, whose first branch is
+"packet_id takes precedence - always push to packet queue"), and the resolver
+drops the rules before they reach this module rather than this module
+ignoring them -- so the job row records what actually governed it.
+
 **Failing to push does NOT fail the job.** The extraction is done, stored and
 billed by the time this runs. Losing a review copy is bad and is logged at
 ERROR with the queue name so it can be requeued by hand; turning it into a job
@@ -194,6 +203,35 @@ def _ttl_kwarg(job) -> dict:
 #: The review header's reason for a job pushed with no rules to match.
 NO_RULES_REASON = "review queue named with no rules: every job is reviewed"
 
+#: The reason recorded for a packet push. There are no rules to quote -- the
+#: caller named the destination outright -- and an empty decision would be
+#: dropped by `_record`'s falsy filter and read as "no rules were sent", which
+#: is true but says nothing about why this job was reviewed.
+PACKET_REASON = "review packet named: the push is unconditional"
+
+
+def _packet_kwarg(job) -> dict | None:
+    """`{"hitl_packet_id": ...}`, or None when this deployment cannot route it.
+
+    Probed like `ttl_seconds` and `file_content`, and for the same reason: the
+    parameter arrives with the paired review-app change and the two halves
+    merge independently, so handing it to an older app would raise `TypeError`
+    inside the push and cost the review copy.
+
+    **The degradation is not the same, though, which is why this returns None
+    rather than `{}`.** Dropping a TTL leaves a longer-lived record; dropping a
+    packet id leaves the record in the wrong place, or -- for a caller who
+    named a packet and no queue -- with no destination at all. So the caller
+    decides: fall back to the queue when there is one, and refuse to push when
+    there is not.
+    """
+    packet = (getattr(job, "hitl_packet_id", "") or "").strip()
+    if not packet:
+        return {}
+    if not _push_accepts("hitl_packet_id"):
+        return None
+    return {"hitl_packet_id": packet}
+
 
 def _reason_kwarg(decision: str) -> dict:
     """`{"hitl_reason": ...}`, shown in the review header, when the app takes it."""
@@ -353,7 +391,8 @@ def push_completed_job(job, result: dict | None) -> bool:
     it, and a second read could race the TTL cleanup that may purge it.
     """
     queue = (job.hitl_queue_name or "").strip()
-    if not queue:
+    packet = (getattr(job, "hitl_packet_id", "") or "").strip()
+    if not queue and not packet:
         return False
 
     if not settings.AGENT_KV_HITL_ENABLED:
@@ -362,10 +401,11 @@ def push_completed_job(job, result: dict | None) -> bool:
         # is off. Worth a line rather than a silent drop, because the caller
         # was promised a review by a 202 that validated.
         logger.warning(
-            "agentic-extract: job %s named review queue %r but HITL is disabled; "
-            "no review record was created",
+            "agentic-extract: job %s named review queue %r / packet %r but HITL "
+            "is disabled; no review record was created",
             job.id,
             queue,
+            packet,
         )
         _record(job, hitl_pushed=False)
         return False
@@ -375,16 +415,57 @@ def push_completed_job(job, result: dict | None) -> bool:
         if "missing" not in _MISSING_LOGGED:
             _MISSING_LOGGED.add("missing")
             logger.error(
-                "agentic-extract: review queue %r was requested but the manual "
-                "review app is not installed on this deployment. Submits are "
-                "gated on AGENT_KV_HITL_ENABLED, so this is a misconfiguration: "
-                "the flag is on and the app is absent. Logged once per process.",
+                "agentic-extract: review queue %r / packet %r was requested but "
+                "the manual review app is not installed on this deployment. "
+                "Submits are gated on AGENT_KV_HITL_ENABLED, so this is a "
+                "misconfiguration: the flag is on and the app is absent. "
+                "Logged once per process.",
                 queue,
+                packet,
             )
         _record(job, hitl_pushed=False)
         return False
 
-    selected, decision = _rules_decision(plugin, job, result)
+    packet_kwarg = _packet_kwarg(job)
+    if packet_kwarg is None:
+        # The app cannot route a packet. With a queue to fall back on the
+        # record still exists and is findable by queue name, which is the
+        # recoverable half of the trade this module always takes; with no
+        # queue there is nowhere to put it at all.
+        if "packet" not in _MISSING_LOGGED:
+            _MISSING_LOGGED.add("packet")
+            logger.error(
+                "agentic-extract: a review packet was named but this "
+                "deployment's review app cannot route one. Logged once per "
+                "process."
+            )
+        if not queue:
+            logger.error(
+                "agentic-extract: job %s named review packet %r and no queue, "
+                "and this deployment's review app cannot route a packet; no "
+                "review record was created",
+                job.id,
+                packet,
+            )
+            _record(job, hitl_pushed=False)
+            return False
+        logger.warning(
+            "agentic-extract: job %s named review packet %r; pushing it to "
+            "queue %r instead, which this deployment can route",
+            job.id,
+            packet,
+            queue,
+        )
+        packet_kwarg = {}
+
+    if packet_kwarg:
+        # Unconditional: no rules were resolved beside a packet (the resolver
+        # drops them) so there is nothing to consult, and `_rules_decision`
+        # would read `job.hitl_rules` as "no rules" and answer True anyway --
+        # with an empty reason that says nothing about why this was reviewed.
+        selected, decision = True, PACKET_REASON
+    else:
+        selected, decision = _rules_decision(plugin, job, result)
     if not selected:
         # INFO, not WARNING: a rule declining a job is the feature working.
         # The reason is stored as well, because the log line is gone by the
@@ -405,9 +486,16 @@ def push_completed_job(job, result: dict | None) -> bool:
 
     try:
         pushed = plugin.enqueue_api_record(
+            **packet_kwarg,
             **_ttl_kwarg(job),
             **_reason_kwarg(decision),
             organization_id=job.organization.organization_id,
+            # Empty for a caller who named a packet and no queue: the packet
+            # is the destination then, and the review app routes on it. Sent
+            # anyway rather than omitted, because it is a required parameter
+            # of the entry point and an omission would be a `TypeError` inside
+            # the push -- which this module reads as a failed push and drops
+            # the review copy over.
             hitl_queue_name=queue,
             # The approved-results reader REQUIRES `file` and `status`, and
             # rejects the record after it has already dequeued it -- on Postgres
@@ -457,7 +545,10 @@ def push_completed_job(job, result: dict | None) -> bool:
     # THIS frame, outside `_record`'s guard, so a truthy non-dict return would
     # raise past the one place in this module that must not raise.
     returned = pushed if isinstance(pushed, dict) else {}
-    if not returned.get("queue_class"):
+    # A packet push returning no queue class is expected rather than a fault:
+    # the packet IS the read-back coordinate and the caller already holds it,
+    # so complaining would be one ERROR per packet push.
+    if not returned.get("queue_class") and not packet_kwarg:
         # The push succeeded and the caller has no coordinate to read it back
         # by -- the one outcome a reader cannot tell from the stored fields
         # alone, since an empty class is dropped by `_record`'s falsy filter.
