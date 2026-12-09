@@ -115,9 +115,7 @@ declare -rA PG_QUEUE_MEMBERS=(
     ["$PG_ROLE_IDE_CALLBACK"]=1
     ["$PG_ROLE_SANDBOX"]=1
 )
-# Log-tail alias for every worker EXCEPT the PG-queue members (-L celery), for
-# logs left by Celery workers started by hand. It is no longer a run alias: the
-# Celery worker set ('all' / 'celery') was removed with the RabbitMQ broker.
+# Log-tail alias for non-PG workers started by hand (-L celery).
 readonly CELERY_SET="celery"
 
 # Available workers
@@ -1214,8 +1212,7 @@ if [[ "$CLEAR_LOGS_MODE" == "true" ]]; then
     exit 0
 fi
 
-# The Celery worker set is gone; say so for both launch and restart (-r all)
-# before either path reads WORKER_TYPE. (-L all / -L celery stay log aliases.)
+# Ahead of the restart branch, so `-r all` gets this message too.
 for wt in "${WORKER_TYPES[@]}"; do
     if [[ "$wt" == "all" || "$wt" == "$CELERY_SET" ]]; then
         print_status $RED "Error: the '$wt' Celery worker set was removed with the RabbitMQ broker; use 'pg' to start every PG-queue role + the reaper"
