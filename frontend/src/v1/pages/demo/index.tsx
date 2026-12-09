@@ -13,7 +13,7 @@ import { adapterQueries } from "@v1/services/adapters";
 import { ContextBar, TabBar } from "@v1/shell";
 import { useOldVersionStore } from "@v1/stores/oldVersion";
 import { type JSX, useState } from "react";
-import { useLocation, useNavigate, useParams } from "react-router-dom";
+import { useMatch, useNavigate, useParams } from "react-router-dom";
 
 function LlmAdapters(): JSX.Element {
   const adapters = useQuery(adapterQueries.list({ adapterType: "LLM" }));
@@ -56,7 +56,9 @@ export function DemoReviewPage(): JSX.Element {
   const org = encodeURIComponent(useParams().orgName ?? "");
   const navigate = useNavigate();
   // The tab is the route: /details is Details, the page's own URL is Queue.
-  const tab = useLocation().pathname.endsWith("/details") ? "details" : "queue";
+  const tab = useMatch("/:orgName/v1-demo-review/details/*")
+    ? "details"
+    : "queue";
   const setOldVersion = useOldVersionStore((s) => s.setOldVersion);
   return (
     <div className="ui:flex ui:flex-col ui:gap-4" data-testid="v1-demo-review">
