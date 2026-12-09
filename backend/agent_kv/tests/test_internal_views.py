@@ -1209,3 +1209,63 @@ def test_an_enqueue_that_failed_hands_delivery_back_to_the_worker(
     )
 
     assert resp.data["webhook_enqueued"] is False
+
+
+# (7f) The OCR text for the review record's Raw View rides on the result only
+# as far as finalize: it is taken off before the result is stored, so an API
+# caller never reads it, and handed to the review push instead.
+@mock.patch.object(iv.AgentKVConcurrencyLimiter, "release")
+@mock.patch.object(iv, "push_completed_job")
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(iv, "delete_input")
+@mock.patch.object(iv, "write_result", return_value="org/o/agent_kv/j/result.json")
+@mock.patch.object(AgentKVJob, "objects")
+def test_finalize_success_sends_the_review_text_to_review_and_not_to_storage(
+    m_jobs, m_write, m_delete_input, m_mark_terminal, m_push, m_release
+):
+    job = AgentKVJob(status=JobStatus.RUNNING, hitl_queue_name="coa")
+    m_jobs.filter.return_value.first.return_value = job
+
+    job_id = uuid.uuid4()
+    resp = iv.FinalizeView.as_view()(
+        _post(
+            "/x",
+            {
+                "org_id": "org1",
+                "success": True,
+                "result": {"record": {"a": 1}, "_review_text": "1: Pasta COA"},
+            },
+        ),
+        job_id=job_id,
+    )
+
+    assert resp.status_code == 200
+    m_write.assert_called_once_with("org1", str(job_id), {"record": {"a": 1}})
+    m_push.assert_called_once_with(job, {"record": {"a": 1}}, review_text="1: Pasta COA")
+
+
+@mock.patch.object(iv.AgentKVConcurrencyLimiter, "release")
+@mock.patch.object(iv, "delete_result_file")
+@mock.patch.object(AgentKVJob, "attach_result_to_cancelled", return_value=True)
+@mock.patch.object(iv, "write_result", return_value="org/o/agent_kv/j/result.json")
+@mock.patch.object(AgentKVJob, "objects")
+def test_finalize_for_a_cancelled_job_stores_no_review_text(
+    m_jobs, m_write, m_salvage, m_delete_result, m_release
+):
+    job = AgentKVJob(status=JobStatus.CANCELLED, hitl_queue_name="coa")
+    m_jobs.filter.return_value.first.return_value = job
+
+    job_id = uuid.uuid4()
+    iv.FinalizeView.as_view()(
+        _post(
+            "/x",
+            {
+                "org_id": "org1",
+                "success": True,
+                "result": {"record": {"a": 1}, "_review_text": "1: Pasta COA"},
+            },
+        ),
+        job_id=job_id,
+    )
+
+    m_write.assert_called_once_with("org1", str(job_id), {"record": {"a": 1}})

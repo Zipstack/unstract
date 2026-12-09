@@ -7,7 +7,11 @@ from celery import signature
 from django.conf import settings
 from django.utils import timezone
 
-from agent_kv.constants import EXECUTION_SOURCE, EXTRACTOR_ROUTES
+from agent_kv.constants import (
+    EXECUTION_SOURCE,
+    EXTRACTOR_ROUTES,
+    INCLUDE_REVIEW_TEXT_PARAM,
+)
 from agent_kv.models import AgentKVJob, JobStatus
 from unstract.sdk1.execution.context import ExecutionContext
 
@@ -233,6 +237,9 @@ def dispatch_job(
                 # against. The measured count still rides along separately.
                 "max_pages": settings.AGENT_KV_MAX_PAGES,
                 "pages_total": job.pages_total,
+                # Asks for the OCR text on the result, for the review record's
+                # Raw View. Finalize takes it off before storing the result.
+                INCLUDE_REVIEW_TEXT_PARAM: bool(job.hitl_queue_name),
             },
         )
         # Last check before spending money. A cancel can land between the

@@ -1061,3 +1061,47 @@ class TestTheResolvedTtlReachesThePush:
 
         assert "ttl_seconds" not in older.enqueue_api_record.call_args.kwargs
         assert "does not accept one" in caplog.text
+
+
+@pytest.mark.usefixtures("hitl_on")
+class TestRawViewGetsTheOcrText:
+    """QA's empty Raw View: the push never sent the OCR text."""
+
+    def test_the_text_goes_as_extracted_text(self):
+        plugin = _plugin()
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            hitl.push_completed_job(_job(), {}, review_text="1: Pasta COA")
+
+        assert (
+            plugin.enqueue_api_record.call_args.kwargs["extracted_text"] == "1: Pasta COA"
+        )
+
+    def test_no_text_means_no_keyword(self):
+        plugin = _plugin()
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            hitl.push_completed_job(_job(), {})
+
+        assert "extracted_text" not in plugin.enqueue_api_record.call_args.kwargs
+
+    def test_a_review_app_that_cannot_take_it_still_gets_the_push(self):
+        older = mock.MagicMock()
+        older.enqueue_api_record = _without_ttl_seconds()
+        with mock.patch.object(hitl, "_review_plugin", return_value=older):
+            assert hitl.push_completed_job(_job(), {}, review_text="1: a") is True
+
+        assert "extracted_text" not in older.enqueue_api_record.call_args.kwargs
+
+
+class TestPopReviewText:
+    def test_it_is_removed_from_the_result_and_returned(self):
+        result = {"record": {}, "_review_text": "1: a"}
+
+        assert hitl.pop_review_text(result) == "1: a"
+        assert result == {"record": {}}
+
+    @pytest.mark.parametrize(
+        "result", [{}, None, {"_review_text": "  "}, {"_review_text": 3}]
+    )
+    def test_nothing_usable_is_none(self, result):
+        assert hitl.pop_review_text(result) is None
+        assert "_review_text" not in (result or {})
