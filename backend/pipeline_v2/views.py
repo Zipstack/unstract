@@ -229,6 +229,14 @@ class PipelineViewSet(
         record_resource_event(request, Action.RESOURCE_CREATED, pipeline_instance)
         return Response(data=serializer.data, status=status.HTTP_201_CREATED)
 
+    def perform_update(self, serializer: serializers.Serializer) -> None:
+        # ``save()`` writes the row and *then* reschedules the cron job. If the
+        # scheduling step raises (JobSchedulingError), the row update must roll
+        # back with it; otherwise the stored ``cron_string``/``active`` drift from
+        # the schedule that actually fires, while the caller sees a 500.
+        with transaction.atomic():
+            super().perform_update(serializer)
+
     def perform_destroy(self, instance: Pipeline) -> None:
         pipeline_to_remove = str(instance.pk)
         deleted = resource_ref(instance)
