@@ -349,3 +349,27 @@ def test_both_sets_are_trimmed_before_either_is_counted():
     assert body.count("ZREMRANGEBYSCORE") == 2
     assert body.rindex("ZREMRANGEBYSCORE") < body.index("ZCARD")
     assert body.count("ZADD") == 2
+
+
+@mock.patch.object(rl, "_org_limit", return_value=5)
+@mock.patch.object(rl, "_redis")
+def test_current_usage_counts_without_trimming(m_redis, m_limit):
+    """Reporting must not mutate. If this trimmed first, `get` and `set` would
+    disagree about the usage they had just both observed.
+    """
+    pipe = m_redis.return_value.pipeline.return_value
+    pipe.execute.return_value = [2, 41]
+    with mock.patch.object(settings, "AGENT_KV_GLOBAL_CONCURRENT_LIMIT", 260):
+        usage = rl.AgentKVConcurrencyLimiter.current_usage("org1")
+    assert usage == {
+        "org_count": 2,
+        "org_limit": 5,
+        "platform_count": 41,
+        "platform_limit": 260,
+    }
+    assert [c.args[0] for c in pipe.zcount.call_args_list] == [
+        "agent_kv:inflight:org1",
+        rl.GLOBAL_INFLIGHT_KEY,
+    ]
+    assert not pipe.zremrangebyscore.called
+    assert not m_redis.return_value.zremrangebyscore.called

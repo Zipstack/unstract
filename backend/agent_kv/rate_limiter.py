@@ -227,6 +227,28 @@ return 1
         return cls.acquire_slot(organization_id, job_id).acquired
 
     @classmethod
+    def current_usage(cls, organization_id: str) -> dict:
+        """In-flight counts for one organisation and for the platform.
+
+        Read-only: counts with `ZCOUNT` above the staleness cutoff rather than
+        trimming first, so asking what the usage is cannot change it. A
+        reporting helper that mutated the set would make `get` and `set`
+        disagree about what they just observed.
+        """
+        now = time.time()
+        cutoff = now - _SLOT_TTL_SECONDS
+        pipe = _redis().pipeline()
+        pipe.zcount(cls._key(organization_id), cutoff, "+inf")
+        pipe.zcount(GLOBAL_INFLIGHT_KEY, cutoff, "+inf")
+        org_count, global_count = pipe.execute()
+        return {
+            "org_count": int(org_count),
+            "org_limit": _org_limit(organization_id),
+            "platform_count": int(global_count),
+            "platform_limit": _global_limit(),
+        }
+
+    @classmethod
     def release(cls, organization_id: str, job_id: str) -> None:
         try:
             pipe = _redis().pipeline()
