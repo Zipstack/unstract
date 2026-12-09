@@ -377,7 +377,8 @@ a login.
   active.
 - **Search and notifications.** `AppShell` takes `search` and
   `notifications` as nodes and the top bar renders them before the
-  organisation pill, with a divider only when at least one is given. The
+  organisation pill, with a divider only when at least one is given and
+  renders something (a node that renders `null` leaves no divider). The
   consumer owns the control and its state, e.g. a `Popover` whose
   `PopoverTrigger asChild` wraps an `IconButton` (`SHELL_ICONS.search` /
   `SHELL_ICONS.notifications`, styled with `SIDEBAR_ICON_BUTTON_CLASS` from

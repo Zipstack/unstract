@@ -41,14 +41,22 @@ export function TopBar({
     <header className="ui:flex ui:h-14 ui:shrink-0 ui:items-center ui:justify-between ui:border-b ui:border-sidebar-border ui:bg-sidebar ui:px-3">
       <Slot id="shell.product-switcher" props={{}} fallback={identity} />
       <div className="ui:flex ui:items-center ui:gap-1.5">
-        {search}
-        {notifications}
         {(search || notifications) && (
-          <span
-            aria-hidden
-            data-slot="top-bar-divider"
-            className="ui:h-6 ui:w-px ui:bg-sidebar-border"
-          />
+          <>
+            {/* A control that renders nothing leaves the group empty, which hides it and the divider. */}
+            <span
+              data-slot="top-bar-controls"
+              className="ui:peer ui:flex ui:items-center ui:gap-1.5 ui:empty:hidden"
+            >
+              {search}
+              {notifications}
+            </span>
+            <span
+              aria-hidden
+              data-slot="top-bar-divider"
+              className="ui:h-6 ui:w-px ui:bg-sidebar-border ui:peer-empty:hidden"
+            />
+          </>
         )}
         <OrganizationSwitcher current={organization} />
         <AccountMenu
