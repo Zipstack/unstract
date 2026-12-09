@@ -651,10 +651,18 @@ class IndexErrorInternalApiTests(_ToolWithDocument):
         ):
             response = internal_views.index_error(request)
         self.assertEqual(response.status_code, 500)
-        self.assertNotIn(b"hunter2", response.content)
+        self.assertNotIn(b"hunter2", response.render().content)
 
     def test_missing_field_is_400(self) -> None:
         self.assertEqual(self._post(self._body(error="")), 400)
+
+    def test_a_body_that_is_not_an_object_is_400(self) -> None:
+        for raw in ("not json", json.dumps([self._body()])):
+            request = RequestFactory().post(
+                "/internal/index-error/", raw, content_type="application/json"
+            )
+            with self.subTest(raw=raw[:10]):
+                self.assertEqual(internal_views.index_error(request).status_code, 400)
 
     def test_missing_document_is_404(self) -> None:
         self.assertEqual(self._post(self._body(document_id=secrets.token_hex(16))), 404)
@@ -669,12 +677,12 @@ class UploadPageCountTests(TestCase):
     def test_pdf_stream_is_counted_and_rewound(self) -> None:
         stream = io.BytesIO(_pdf(4))
         stream.seek(10)
-        self.assertEqual(PromptStudioHelper.upload_page_count(stream), 4)
+        self.assertEqual(PromptStudioHelper.get_pdf_page_count(stream), 4)
         self.assertEqual(stream.tell(), 0)
 
     def test_converted_bytes_are_counted(self) -> None:
-        self.assertEqual(PromptStudioHelper.upload_page_count(_pdf(2)), 2)
+        self.assertEqual(PromptStudioHelper.get_pdf_page_count(_pdf(2)), 2)
 
     def test_no_pdf_or_unreadable_is_none(self) -> None:
-        self.assertIsNone(PromptStudioHelper.upload_page_count(None))
-        self.assertIsNone(PromptStudioHelper.upload_page_count(io.BytesIO(b"not a pdf")))
+        self.assertIsNone(PromptStudioHelper.get_pdf_page_count(None))
+        self.assertIsNone(PromptStudioHelper.get_pdf_page_count(io.BytesIO(b"not a pdf")))

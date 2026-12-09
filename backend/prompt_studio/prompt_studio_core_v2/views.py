@@ -1092,7 +1092,7 @@ class PromptStudioCoreView(
                 tool_id=str(custom_tool.tool_id),
                 document_name=file_name,
                 size_bytes=uploaded_file.size,
-                page_count=PromptStudioHelper.upload_page_count(page_source),
+                page_count=PromptStudioHelper.get_pdf_page_count(page_source),
             )
             # Create a dictionary to store document data
             doc = {

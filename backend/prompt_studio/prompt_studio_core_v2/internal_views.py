@@ -19,6 +19,13 @@ from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 from rest_framework import status
+from rest_framework.decorators import (
+    api_view,
+    authentication_classes,
+    permission_classes,
+)
+from rest_framework.exceptions import APIException, NotFound, ValidationError
+from rest_framework.response import Response
 
 # 50 MB — agentic table extraction output with highlight coordinates
 # can exceed Django's default 2.5 MB DATA_UPLOAD_MAX_MEMORY_SIZE.
@@ -656,8 +663,10 @@ def summary_index_key(request):
         )
 
 
-@csrf_exempt
-@require_http_methods(["POST"])
+# InternalAPIAuthMiddleware authenticates the worker; DRF auth would 403 it.
+@api_view(["POST"])
+@authentication_classes([])
+@permission_classes([])
 def index_error(request):
     """Record why indexing a document under a profile failed.
 
@@ -676,22 +685,13 @@ def index_error(request):
     key says indexed: the failed attempt cleared it before posting, so the
     value comes from a newer attempt that succeeded.
     """
-    data, err = _parse_json_body(request)
-    if err:
-        return err
-
+    data = request.data if isinstance(request.data, dict) else {}
     document_id = data.get("document_id", "")
     profile_manager_id = data.get("profile_manager_id", "")
     error = data.get("error", "")
 
     if not document_id or not profile_manager_id or not error:
-        return JsonResponse(
-            {
-                "success": False,
-                "error": "document_id, profile_manager_id, and error are required",
-            },
-            status=status.HTTP_400_BAD_REQUEST,
-        )
+        raise ValidationError("document_id, profile_manager_id, and error are required")
 
     cache_key = {
         "org_id": data.get("org_id", ""),
@@ -699,51 +699,39 @@ def index_error(request):
         "doc_id_key": data.get("doc_id_key", ""),
     }
 
-    try:
-        from prompt_studio.prompt_studio_core_v2.document_indexing_service import (
-            DocumentIndexingService,
-        )
-        from prompt_studio.prompt_studio_index_manager_v2.prompt_studio_index_helper import (
-            ExtractionStatusResult,
-            PromptStudioIndexHelper,
-        )
+    # Uncaught errors reach the DRF handler: a logged, generic 500.
+    from prompt_studio.prompt_studio_core_v2.document_indexing_service import (
+        DocumentIndexingService,
+    )
+    from prompt_studio.prompt_studio_index_manager_v2.prompt_studio_index_helper import (
+        ExtractionStatusResult,
+        PromptStudioIndexHelper,
+    )
 
-        profile_manager, err = _resolve_profile(profile_manager_id)
-        if err:
-            return err
-        superseded = None
-        if all(cache_key.values()):
+    profile_manager, err = _resolve_profile(profile_manager_id)
+    if err:
+        return err
+    superseded = None
+    if all(cache_key.values()):
 
-            def superseded() -> bool:
-                return bool(DocumentIndexingService.get_indexed_document_id(**cache_key))
+        def superseded() -> bool:
+            return bool(DocumentIndexingService.get_indexed_document_id(**cache_key))
 
-        result = PromptStudioIndexHelper.mark_index_failed(
-            document_id=document_id,
-            profile_manager=profile_manager,
-            error=str(error),
-            superseded=superseded,
-        )
-        # 404 for a missing document stays outside the client's retry set,
-        # as in extraction_status.
-        match result:
-            case ExtractionStatusResult.OK:
-                return JsonResponse({"success": True})
-            case ExtractionStatusResult.DOCUMENT_MISSING:
-                return JsonResponse(
-                    {"success": False, "error": "Document not found"},
-                    status=status.HTTP_404_NOT_FOUND,
-                )
-            case ExtractionStatusResult.WRITE_FAILED:
-                return JsonResponse(
-                    {"success": False, "error": _ERR_INDEX_FAILURE_NOT_RECORDED},
-                    status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                )
-            case unhandled:
-                raise AssertionError(f"Unhandled ExtractionStatusResult: {unhandled!r}")
+    result = PromptStudioIndexHelper.mark_index_failed(
+        document_id=document_id,
+        profile_manager=profile_manager,
+        error=str(error),
+        superseded=superseded,
+    )
 
-    except Exception:
-        logger.exception("index_error internal API failed")
-        return JsonResponse(
-            {"success": False, "error": _ERR_INDEX_FAILURE_NOT_RECORDED},
-            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        )
+    # 404 for a missing document stays outside the client's retry set,
+    # as in extraction_status.
+    match result:
+        case ExtractionStatusResult.OK:
+            return Response({"success": True})
+        case ExtractionStatusResult.DOCUMENT_MISSING:
+            raise NotFound("Document not found")
+        case ExtractionStatusResult.WRITE_FAILED:
+            raise APIException(_ERR_INDEX_FAILURE_NOT_RECORDED)
+        case unhandled:
+            raise AssertionError(f"Unhandled ExtractionStatusResult: {unhandled!r}")

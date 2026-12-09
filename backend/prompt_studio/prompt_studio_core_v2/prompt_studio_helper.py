@@ -1601,7 +1601,7 @@ class PromptStudioHelper:
         )
 
     @staticmethod
-    def upload_page_count(pdf: Any) -> int | None:
+    def get_pdf_page_count(pdf: Any) -> int | None:
         """Pages in an uploaded PDF (a file stream or bytes), or None.
 
         None for no PDF or one that can't be read; the upload never fails on it.
