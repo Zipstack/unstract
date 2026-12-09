@@ -237,8 +237,6 @@ def dispatch_job(
                 # against. The measured count still rides along separately.
                 "max_pages": settings.AGENT_KV_MAX_PAGES,
                 "pages_total": job.pages_total,
-                # Asks for the OCR text on the result, for the review record's
-                # Raw View. Finalize takes it off before storing the result.
                 INCLUDE_REVIEW_TEXT_PARAM: bool(job.hitl_queue_name),
             },
         )

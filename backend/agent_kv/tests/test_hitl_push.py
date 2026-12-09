@@ -1118,3 +1118,13 @@ class TestPopReviewText:
     def test_nothing_usable_is_none(self, result):
         assert hitl.pop_review_text(result) is None
         assert "_review_text" not in (result or {})
+
+    def test_a_value_that_is_not_text_is_logged_by_type(self, caplog):
+        with caplog.at_level(logging.WARNING, logger=hitl.logger.name):
+            assert hitl.pop_review_text({"_review_text": ["L1:    a"]}) is None
+
+        assert "arrived as list" in caplog.text
+        assert "L1:" not in caplog.text
+
+    def test_nul_is_removed(self):
+        assert hitl.pop_review_text({"_review_text": "L1:    a\x00b"}) == "L1:    ab"

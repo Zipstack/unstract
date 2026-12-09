@@ -146,8 +146,7 @@ HITL_QUEUE_TYPE_API = "api"
 #: Executor param asking for the OCR text on the result; true when the job has
 #: a review queue. The executor puts the text under `REVIEW_TEXT_KEY`, and
 #: finalize takes it off before storing the result, so it reaches the review
-#: record's Raw View and never the API caller. Accepted: while a rollout or
-#: rollback is in progress, a finalize served by a build without this change
-#: stores the text.
+#: record's Raw View and never the API caller. Accepted: in a mixed-version
+#: rollout or a rollback, a backend that predates this param stores the text.
 INCLUDE_REVIEW_TEXT_PARAM = "include_review_text"
 REVIEW_TEXT_KEY = "_review_text"
