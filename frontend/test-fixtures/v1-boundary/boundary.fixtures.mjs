@@ -391,6 +391,7 @@ test("cloud v1 plugins are git-ignored; the public loader and placeholder are no
   const ignored = gitIgnored([
     ...cloud,
     "src/v1/plugins/index.ts",
+    "src/v1/plugins/manifests.ts",
     "src/v1/plugins/.gitkeep",
   ]);
   assert.deepEqual(sorted(ignored), sorted(cloud));

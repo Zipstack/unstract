@@ -99,3 +99,26 @@ describe("buildLiveRegistry", () => {
     ).toEqual(["DEMO-PAGE", "DEMO-REVIEW"]);
   });
 });
+
+describe("homes", () => {
+  const options = {
+    devRoutes: false,
+    distribution: "cloud",
+    storage: null,
+  } as const;
+
+  it("are OSS's V0_HOMES when no plugin adds any", () => {
+    const { homes } = buildLiveRegistry(options);
+    expect(homes.UN06).toBe("/:orgName/api");
+    expect(homes.UN11).toBeUndefined();
+  });
+
+  it("add the homes the build's plugins give", () => {
+    const { homes } = buildLiveRegistry({
+      ...options,
+      pluginHomes: { UN11: "/:orgName/review" },
+    });
+    expect(homes.UN11).toBe("/:orgName/review");
+    expect(homes.UN06).toBe("/:orgName/api");
+  });
+});

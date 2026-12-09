@@ -1,16 +1,27 @@
 import { PAGE_COMPONENTS } from "@v1/app/pages";
 import { CHOOSE_ORGANIZATION_PATH, SIGN_IN_PATH } from "@v1/lib/organizations";
 import { describe, expect, it } from "vitest";
-import { DEMO_PAGES, PAGES, REGISTERED_PAGES } from "./entries";
+import { DEMO_PAGES, PAGES, REGISTERED_PAGES, V0_HOMES } from "./entries";
 import { patternProblem, patternsOverlap } from "./patterns";
 import type { RegistryEntry } from "./types";
-import { registryProblems } from "./validate";
+import { homeProblem, homesProblems, registryProblems } from "./validate";
 
 describe("the app's registry", () => {
   const declared = [...PAGES, ...DEMO_PAGES];
 
   it("is valid", () => {
     expect(registryProblems(declared)).toEqual([]);
+  });
+
+  it("has valid v0 homes", () => {
+    expect(homesProblems(V0_HOMES, declared)).toEqual([]);
+  });
+
+  // Cloud-only pages get their homes from the cloud overlay.
+  it("gives no OSS home to a cloud-only page", () => {
+    expect(
+      Object.keys(V0_HOMES).filter((k) => /^(UN04|UN11|UN20|LW)/.test(k)),
+    ).toEqual([]);
   });
 
   it("registers only declared pages", () => {
@@ -245,5 +256,40 @@ describe("patterns", () => {
 
   it("accepts static, param and final-splat segments", () => {
     expect(patternProblem("/llm-whisperer/:orgName/api-keys/*")).toBeNull();
+  });
+});
+
+describe("homeProblem", () => {
+  it("accepts a page key's route pattern", () => {
+    expect(homeProblem("UN06", "/:orgName/api")).toBeNull();
+    expect(homeProblem("LW02", "/llm-whisperer/:orgName/dashboard")).toBeNull();
+  });
+
+  it.each([
+    ["UN99", "/:orgName/api", /UN99: not a page key/],
+    ["agentic_project", "/:orgName/x", /not a page key/],
+    ["UN06", 42, /UN06: home is number, not a route pattern/],
+    ["UN06", ":orgName/api", /must start with \//],
+    ["UN06", "/:orgName/api/:id?", /is not a static name/],
+    ["UN06", "/:orgName/api/*", /may not end in \*/],
+  ])("rejects %s -> %s", (page, pattern, message) => {
+    expect(homeProblem(page, pattern)).toMatch(message);
+  });
+});
+
+describe("homesProblems", () => {
+  it("needs a declared page's home to be one of the v0 routes it replaces", () => {
+    expect(homesProblems({ UN05: "/:orgName/old-workflows" }, [base])).toEqual(
+      [],
+    );
+    expect(homesProblems({ UN05: "/:orgName/workflows" }, [base])).toEqual([
+      "UN05: home /:orgName/workflows is not one of the v0 routes it replaces",
+    ]);
+  });
+
+  it("lists every bad home", () => {
+    expect(
+      homesProblems({ UN06: "api", UN07: "/:orgName/etl/*" }, []),
+    ).toHaveLength(2);
   });
 });

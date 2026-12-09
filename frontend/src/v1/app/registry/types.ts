@@ -42,6 +42,13 @@ export type RouteAccess = (typeof ROUTE_ACCESS)[number];
 export type PageKey = `UN${string}` | `LW${string}` | `DEMO-${string}`;
 
 /**
+ * Page key -> the v0 route pattern that opens the page (its home), e.g. UN06
+ * -> `/:orgName/api`. resolveUrl falls back to it while the page is not
+ * declared, so a link to the page works before its v1 routes exist. No `*`.
+ */
+export type PageHomes = Readonly<Partial<Record<PageKey, string>>>;
+
+/**
  * One v1 page. Route patterns are absolute React Router patterns
  * (`/:orgName/workflows/:id`); a trailing `/*` matches the rest of the URL.
  */

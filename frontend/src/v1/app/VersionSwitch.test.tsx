@@ -89,7 +89,7 @@ const demo = buildLiveRegistry({
   distribution: "oss",
   storage: null,
 });
-const empty: LiveRegistry = { pages: [], entries: [] };
+const empty: LiveRegistry = { pages: [], entries: [], homes: {} };
 
 /** Every pathname the router passes through, and a handle to navigate. */
 let visited: string[] = [];
@@ -411,7 +411,7 @@ describe("VersionSwitch", () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const broken = { ...DEMO_PAGES[0], page: "DEMO-BROKEN" } as const;
     renderAt("/acme/v1-demo", {
-      registry: { pages: [broken], entries: [broken] },
+      registry: { pages: [broken], entries: [broken], homes: {} },
     });
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Reload" })).toBeTruthy();
@@ -512,7 +512,7 @@ describe("VersionSwitch", () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const flaky = { ...DEMO_PAGES[1], page: "DEMO-FLAKY" } as const;
     renderAt("/acme/v1-demo-review/details", {
-      registry: { pages: [flaky], entries: [flaky] },
+      registry: { pages: [flaky], entries: [flaky], homes: {} },
     });
     expect(await screen.findByRole("alert")).toBeTruthy();
 
@@ -529,7 +529,7 @@ describe("VersionSwitch", () => {
       .spyOn(window.location, "reload")
       .mockImplementation(() => undefined);
     const gone = { ...DEMO_PAGES[0], page: "DEMO-CHUNK" } as const;
-    const registry = { pages: [gone], entries: [gone] };
+    const registry = { pages: [gone], entries: [gone], homes: {} };
 
     const first = renderAt("/acme/v1-demo", { registry });
     await screen.findByRole("alert");

@@ -7,12 +7,15 @@
  */
 
 export {
+  pageHomeParams,
+  resolveHome,
   resolveUrl,
   setOldVersion,
   v1DevRoutesEnabled,
 } from "@v1/app/api";
 export type {
   Distribution,
+  PageHomes,
   PageKey,
   RegistryEntry,
 } from "@v1/app/registry/types";
