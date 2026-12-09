@@ -560,6 +560,7 @@ _OPENROUTER_PROVIDER_PREFIX = "openrouter/"
 _MINIMAX_PROVIDER_PREFIX = "minimax/"
 _MINIMAX_ANTHROPIC_PROVIDER_PREFIX = "anthropic/"
 _MINIMAX_CONTEXT_WINDOWS = {
+    "MiniMax-M4": 1_000_000,
     "MiniMax-M3.1-Flash": 1_000_000,
     "MiniMax-M3": 1_000_000,
 }
@@ -603,9 +604,9 @@ def _normalize_minimax_thinking(
             }
 
     thinking = adapter_metadata.get("thinking")
-    if model_id == "MiniMax-M3.1-Flash":
+    if model_id in {"MiniMax-M4", "MiniMax-M3.1-Flash"}:
         if thinking is not None and thinking != {"type": "adaptive"}:
-            raise ValueError("MiniMax-M3.1-Flash requires adaptive thinking.")
+            raise ValueError(f"{model_id} requires adaptive thinking.")
         adapter_metadata["thinking"] = {"type": "adaptive"}
         return
     if thinking is None:
@@ -664,9 +665,9 @@ class MiniMaxLLMParameters(BaseChatCompletionParameters):
         if context_window := _minimax_context_window(model_id):
             validated["context_window"] = context_window
         validated["allowed_openai_params"] = ["service_tier", "thinking"]
-        if model_id == "MiniMax-M3.1-Flash":
+        if model_id in {"MiniMax-M4", "MiniMax-M3.1-Flash"}:
             # Older saved forms populated a standard tier for every model.
-            # Flash has no service-tier parameter; never forward that setting.
+            # These models use the default service tier.
             validated.pop("service_tier", None)
             validated["allowed_openai_params"] = ["thinking"]
         return validated

@@ -25,9 +25,10 @@
       "default": "MiniMax-M3.1-Flash",
       "examples": [
         "MiniMax-M3.1-Flash",
+        "MiniMax-M4",
         "MiniMax-M3"
       ],
-      "description": "MiniMax-M3.1-Flash (default) or MiniMax-M3. Saved and custom model names remain supported. See [MiniMax's model docs](https://platform.minimax.io/docs/guides/models-intro) and [pricing](https://platform.minimax.io/docs/pricing/overview)."
+      "description": "MiniMax-M3.1-Flash (default), MiniMax-M4 or MiniMax-M3. Saved and custom model names remain supported. See [MiniMax's model docs](https://platform.minimax.io/docs/guides/models-intro) and [pricing](https://platform.minimax.io/docs/pricing/overview)."
     },
     "api_base": {
       "type": "string",
@@ -43,7 +44,7 @@
         "standard",
         "priority"
       ],
-      "description": "Optional tier for MiniMax-M3; omission uses standard. MiniMax-M3.1-Flash does not support this parameter, so the adapter omits it even if a saved configuration contains a tier. See [MiniMax pricing](https://platform.minimax.io/docs/pricing/overview). Cost tracking records standard-tier rates."
+      "description": "Optional tier for MiniMax-M3; omission uses standard. For MiniMax-M4 and MiniMax-M3.1-Flash this adapter uses the default tier, so the adapter omits it even if a saved configuration contains a tier. See [MiniMax pricing](https://platform.minimax.io/docs/pricing/overview). Cost tracking records standard-tier rates."
     },
     "max_tokens": {
       "type": "number",
@@ -78,7 +79,7 @@
     "enable_thinking": {
       "type": "boolean",
       "title": "Enable Thinking",
-      "description": "MiniMax-M3.1-Flash requires adaptive thinking: omit this setting or enable it. MiniMax-M3 supports either setting; omission uses adaptive thinking for OpenAI and disabled thinking for Anthropic. MiniMax-M2.x models retain their always-on behavior. Effort is left to the API default. See [MiniMax API docs](https://platform.minimax.io/docs/api-reference/text-chat-openai)."
+      "description": "MiniMax-M4 and MiniMax-M3.1-Flash require adaptive thinking: omit this setting or enable it. MiniMax-M3 supports either setting; omission uses adaptive thinking for OpenAI and disabled thinking for Anthropic. MiniMax-M2.x models retain their always-on behavior. Effort is left to the API default. See [MiniMax API docs](https://platform.minimax.io/docs/api-reference/text-chat-openai)."
     }
   }
 }

@@ -47,7 +47,7 @@ def test_nvidia_llm_prefixes_model_via_custom_openai() -> None:
     assert validated["api_base"] == _NVIDIA_BUILD_API_BASE
 
 
-@pytest.mark.parametrize("model", ["MiniMax-M3.1-Flash", "MiniMax-M3", "MiniMax-M2.7"])
+@pytest.mark.parametrize("model", ["MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3", "MiniMax-M2.7"])
 @pytest.mark.parametrize(
     ("api_base", "provider"),
     [
@@ -71,7 +71,7 @@ def test_minimax_llm_routes_by_api_protocol(
     assert validated["cost_model"] == f"minimax/{model}"
     assert get_llm_provider(validated["model"])[1] == provider
     expected_params = (
-        ["thinking"] if model == "MiniMax-M3.1-Flash" else ["service_tier", "thinking"]
+        ["thinking"] if model in {"MiniMax-M3.1-Flash", "MiniMax-M4"} else ["service_tier", "thinking"]
     )
     assert validated["allowed_openai_params"] == expected_params
 
@@ -337,6 +337,7 @@ def test_minimax_schema_covers_models_thinking_and_regions() -> None:
     assert schema["properties"]["model"]["default"] == "MiniMax-M3.1-Flash"
     assert schema["properties"]["model"]["examples"] == [
         "MiniMax-M3.1-Flash",
+        "MiniMax-M4",
         "MiniMax-M3",
     ]
     assert "enum" not in schema["properties"]["model"]
@@ -374,6 +375,7 @@ def test_minimax_schema_descriptions_link_out_instead_of_quoting_provider_facts(
     [
         ("MiniMax-M3.1-Flash", _MINIMAX_API_BASE, 1_000_000),
         ("MiniMax-M3.1-Flash", _MINIMAX_ANTHROPIC_API_BASE, 1_000_000),
+        ("MiniMax-M4", _MINIMAX_API_BASE, 1_000_000),
         ("MiniMax-M3", _MINIMAX_API_BASE, 1_000_000),
         ("MiniMax-M2.7", _MINIMAX_ANTHROPIC_API_BASE, 204_800),
         # LiteLLM overstates the M2.x window; the adapter rule must win.

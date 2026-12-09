@@ -13,7 +13,7 @@ from unstract.sdk1.adapters.base1 import MiniMaxLLMParameters
 
 @pytest.mark.parametrize("host", ["api.minimax.io", "api.minimaxi.com"])
 @pytest.mark.parametrize("protocol", ["v1", "anthropic"])
-@pytest.mark.parametrize("model", ["MiniMax-M3.1-Flash", "MiniMax-M3"])
+@pytest.mark.parametrize("model", ["MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3"])
 def test_minimax_wire_contract(host: str, protocol: str, model: str) -> None:
     requests: list[dict[str, Any]] = []
 
@@ -60,7 +60,7 @@ def test_minimax_wire_contract(host: str, protocol: str, model: str) -> None:
             "api_base": f"https://{host}/{protocol}",
             "max_tokens": 32,
             "service_tier": "standard",
-            "enable_thinking": model == "MiniMax-M3.1-Flash",
+            "enable_thinking": model in {"MiniMax-M3.1-Flash", "MiniMax-M4"},
         }
     )
     assert MiniMaxLLMParameters.validate(dict(metadata)) == metadata
@@ -82,7 +82,7 @@ def test_minimax_wire_contract(host: str, protocol: str, model: str) -> None:
     assert body.get("reasoning_effort") is None
     assert body.get("output_config") is None
     assert body.get("reasoning_split") is not False
-    if model == "MiniMax-M3.1-Flash":
+    if model in {"MiniMax-M3.1-Flash", "MiniMax-M4"}:
         assert "service_tier" not in body
         assert body["thinking"] == {"type": "adaptive"}
     else:
@@ -98,10 +98,13 @@ def test_minimax_wire_contract(host: str, protocol: str, model: str) -> None:
         {"thinking": {"type": "enabled", "budget_tokens": 1024}},
     ],
 )
-def test_flash_rejects_unsupported_thinking(setting: dict[str, Any]) -> None:
+@pytest.mark.parametrize("model", ["MiniMax-M3.1-Flash", "MiniMax-M4"])
+def test_always_thinking_models_reject_unsupported_thinking(
+    setting: dict[str, Any], model: str
+) -> None:
     with pytest.raises(ValueError, match="requires adaptive thinking"):
         MiniMaxLLMParameters.validate(
-            {"model": "MiniMax-M3.1-Flash", "api_key": "test-key", **setting}
+            {"model": model, "api_key": "test-key", **setting}
         )
 
 
