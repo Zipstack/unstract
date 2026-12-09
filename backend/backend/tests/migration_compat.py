@@ -1299,10 +1299,8 @@ class _Linter:
                 self._report(
                     path,
                     "add-unique",
-                    detail
-                    if not_null
-                    else f"{detail} (the previous release does not write this column: "
-                    "a constant default, now or later, gives each of its INSERTs the "
+                    f"{detail} (the previous release does not write this column: a "
+                    "constant default, now or later, gives each of its INSERTs the "
                     "same value)",
                 )
             if re.search(r"\bCHECK\b", definition, re.I):

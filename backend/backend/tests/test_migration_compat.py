@@ -1612,7 +1612,11 @@ class RuleTests(SimpleTestCase):
             with self.subTest(definition):
                 self.assertEqual(_sql(f"{add} {definition}"), [("0", "add-unique")])
         # A primary key is NOT NULL without saying so: with no default, old INSERTs fail.
-        for definition in ("token integer PRIMARY KEY", "token integer primary key"):
+        for definition in (
+            "token integer PRIMARY KEY",
+            "token integer primary key",
+            "token integer PRIMARY\n  KEY",
+        ):
             with self.subTest(definition):
                 self.assertEqual(
                     _sql(f"{add} {definition}"),
@@ -1634,26 +1638,25 @@ class RuleTests(SimpleTestCase):
             [f"{add} token text UNIQUE", "ALTER TABLE widget ALTER COLUMN token SET DEFAULT 'x'"]
         )
         self.assertEqual(_lint(later), [("0", "add-unique")])
-        # The add-unique finding of a nullable column says why it is reported.
+        # The add-unique finding of a new column says why it is reported.
         def detail(statement: str, rule: str) -> str:
             new = _migration("0002_new", [migrations.RunSQL(statement)])
             findings = compat.lint([_released(), new], RELEASED)
             return next(f.detail for f in findings if f.rule == rule)
 
-        self.assertIn(
-            "(the previous release does not write this column: a constant default, now "
-            "or later, gives each of its INSERTs the same value)",
-            detail(f"{add} token text UNIQUE", "add-unique"),
-        )
-        # Not appended for NOT NULL or a primary key, stated or implied.
+        # Nullable or NOT NULL, with a default or without one.
         for definition in (
+            "token text UNIQUE",
+            "token text NOT NULL UNIQUE",
             "serial integer NOT NULL DEFAULT 0 UNIQUE",
+            "token integer PRIMARY KEY",
             "token integer PRIMARY KEY DEFAULT 0",
-            "token integer primary key DEFAULT 0",
         ):
             with self.subTest(definition):
-                self.assertNotIn(
-                    "a constant default", detail(f"{add} {definition}", "add-unique")
+                self.assertIn(
+                    "(the previous release does not write this column: a constant "
+                    "default, now or later, gives each of its INSERTs the same value)",
+                    detail(f"{add} {definition}", "add-unique"),
                 )
         self.assertIn(
             "(removes the default: an INSERT that leaves the column out now sends NULL, "
