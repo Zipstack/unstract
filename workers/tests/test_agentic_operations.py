@@ -4,6 +4,8 @@ dispatches agentic extract to it (not legacy). Also guards that the old
 AGENTIC_EXTRACTION enum stays removed.
 """
 
+import itertools
+import logging
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -477,61 +479,173 @@ class TestAgenticLookups:
         ]
         assert warnings == []
 
+    @staticmethod
+    def _link_meta(**extra):
+        """The ``meta`` the look-up executor puts on every result."""
+        return {
+            "lookup_id": "lk-1",
+            "version_id": "v-1",
+            "lookup_name": "Vendors",
+            "lookup_version": "1",
+            "no_match": 0,
+            **extra,
+        }
+
     @pytest.mark.parametrize(
         ("link_result", "status"),
         [
             (
                 {
+                    "field_path": "vendor.name",
                     "per_row": False,
                     "original": "Acme",
                     "enriched": None,
-                    "error": "The model's answer was not JSON.",
+                    "error": "The look-up's model call failed.",
+                    "meta": {},
                 },
                 "failed",
             ),
             (
                 {
+                    "field_path": "items[].sku",
                     "per_row": True,
-                    "original": ["Acme", "Beta"],
-                    "enriched": ["ACME", None],
-                    "error": "1 of 2 rows failed: not JSON",
+                    "original": ["SKU-1", "SKU-2"],
+                    "enriched": ["P-1", None],
+                    "error": "1 of 2 rows failed: The look-up's model call failed.",
+                    "meta": {
+                        "row_errors": [None, "The look-up's model call failed."],
+                        "rows": 2,
+                    },
                 },
                 "partial",
             ),
         ],
     )
     def test_a_link_that_fails_in_a_successful_run_is_logged(
-        self, tmp_path, link_result, status
+        self, tmp_path, caplog, link_result, status
     ):
+        link_result = {**link_result, "meta": self._link_meta(**link_result["meta"])}
         enriched = ExecutionResult(
             success=True,
-            data={
-                "enriched": {"vendor": {"name": "Acme"}},
-                "results": [{"field_path": "vendor.name", "meta": {}, **link_result}],
-            },
+            data={"enriched": {"vendor": {"name": "Acme"}}, "results": [link_result]},
         )
-        _, result, written = self._run(tmp_path, [self._extracted(), enriched])
+        with caplog.at_level(logging.WARNING, logger="file_processing"):
+            _, result, written = self._run(tmp_path, [self._extracted(), enriched])
         assert result["success"] is True
         assert written["metadata"]["lookups"][0]["status"] == status
         call = self.shim.stream_log.call_args
         assert call.kwargs["level"] == LogLevel.WARN
-        assert "vendor.name" in call.args[0]
-
-    def test_the_lookups_get_what_the_extraction_left_of_the_timeout(self, tmp_path):
-        from file_processing.structure_tool_task import EXECUTOR_TIMEOUT
-
-        enriched = ExecutionResult(
-            success=True, data={"enriched": {"vendor": {"name": "A"}}, "results": []}
+        assert link_result["field_path"] in call.args[0]
+        assert any(
+            "Look-ups failed for file execution fe-1" in r.getMessage()
+            and link_result["error"] in r.getMessage()
+            for r in caplog.records
         )
-        # The extraction took 600s of its budget.
-        clock = iter([1000.0, 1600.0, 1600.0])
+
+    @pytest.mark.parametrize(
+        ("link_result", "status"),
+        [
+            # Some rows matched, the rest found no match: nothing failed.
+            (
+                {
+                    "field_path": "items[].sku",
+                    "per_row": True,
+                    "original": ["SKU-1", "SKU-2"],
+                    "enriched": ["P-1", None],
+                    "error": None,
+                    "meta": {"no_match": 1, "row_errors": [None, None], "rows": 2},
+                },
+                "partial",
+            ),
+            (
+                {
+                    "field_path": "vendor.name",
+                    "per_row": False,
+                    "original": "Acme",
+                    "enriched": None,
+                    "error": None,
+                    "meta": {"no_match": 1},
+                },
+                "no_match",
+            ),
+            (
+                {
+                    "field_path": "items[].sku",
+                    "per_row": True,
+                    "original": ["", None],
+                    "enriched": [None, None],
+                    "error": None,
+                    "meta": {"row_errors": [None, None], "rows": 2},
+                },
+                "skipped",
+            ),
+        ],
+    )
+    def test_a_link_without_an_error_is_not_reported_as_failed(
+        self, tmp_path, link_result, status
+    ):
+        link_result = {**link_result, "meta": self._link_meta(**link_result["meta"])}
+        enriched = ExecutionResult(
+            success=True,
+            data={"enriched": {"vendor": {"name": "Acme"}}, "results": [link_result]},
+        )
+        _, _, written = self._run(tmp_path, [self._extracted(), enriched])
+        assert written["metadata"]["lookups"][0]["status"] == status
+        warnings = [
+            c
+            for c in self.shim.stream_log.call_args_list
+            if c.kwargs.get("level") == LogLevel.WARN
+        ]
+        assert warnings == []
+
+    def _run_with_elapsed(self, tmp_path, elapsed, dispatch_results):
+        """Run with the extraction taking ``elapsed`` seconds of its budget."""
+        clock = itertools.chain([1000.0], itertools.repeat(1000.0 + elapsed))
         with patch(
             "file_processing.structure_tool_task.time.monotonic",
             side_effect=lambda: next(clock),
         ):
-            dispatcher, _, _ = self._run(tmp_path, [self._extracted(), enriched])
+            return self._run(tmp_path, dispatch_results)
+
+    def test_the_lookups_get_what_the_extraction_left_of_the_timeout(self, tmp_path):
+        from file_processing.structure_tool_task import (
+            EXECUTOR_TIMEOUT,
+            LOOKUP_MIN_TIMEOUT,
+        )
+
+        enriched = ExecutionResult(
+            success=True, data={"enriched": {"vendor": {"name": "A"}}, "results": []}
+        )
+        elapsed = EXECUTOR_TIMEOUT - LOOKUP_MIN_TIMEOUT
+        dispatcher, _, _ = self._run_with_elapsed(
+            tmp_path, elapsed, [self._extracted(), enriched]
+        )
         timeouts = [c.kwargs["timeout"] for c in dispatcher.dispatch.call_args_list]
-        assert timeouts == [EXECUTOR_TIMEOUT, EXECUTOR_TIMEOUT - 600]
+        assert timeouts == [EXECUTOR_TIMEOUT, LOOKUP_MIN_TIMEOUT]
+
+    @pytest.mark.parametrize("past_budget", [1, 600])
+    def test_no_lookups_are_dispatched_without_time_left(self, tmp_path, past_budget):
+        from file_processing.structure_tool_task import (
+            EXECUTOR_TIMEOUT,
+            LOOKUP_MIN_TIMEOUT,
+        )
+
+        elapsed = EXECUTOR_TIMEOUT - LOOKUP_MIN_TIMEOUT + past_budget
+        dispatcher, result, written = self._run_with_elapsed(
+            tmp_path, elapsed, [self._extracted()]
+        )
+        assert dispatcher.dispatch.call_count == 1
+        assert result["success"] is True
+        assert written["output"] == {"vendor": {"name": "Acme"}}
+        assert written["metadata"]["lookups"] == [
+            {
+                "field_path": "vendor.name",
+                "status": "failed",
+                "original": None,
+                "enriched": None,
+                "error": "The extraction left no time for the look-ups.",
+            }
+        ]
 
     @pytest.mark.parametrize(
         ("lookup_outcome", "reason"),

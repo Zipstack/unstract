@@ -43,6 +43,8 @@ logger = logging.getLogger(__name__)
 # Timeout for executor worker calls (seconds).
 # Reads from EXECUTOR_RESULT_TIMEOUT env, defaults to 3600.
 EXECUTOR_TIMEOUT = int(os.environ.get("EXECUTOR_RESULT_TIMEOUT", 3600))
+# Below this many seconds of budget left, look-ups are not dispatched.
+LOOKUP_MIN_TIMEOUT = 30
 # Agentic look-ups ride the cloud ``lookup_test`` executor as a second
 # operation (see the lookup_enrichment plugin).
 AGENTIC_LOOKUP_EXECUTOR = "lookup_test"
@@ -928,7 +930,7 @@ def _run_agentic_extraction(
     if lookup_links:
         # The look-ups share the extraction's wait budget, so a file never
         # waits on the executor for more than one EXECUTOR_TIMEOUT.
-        lookup_timeout = max(1, int(EXECUTOR_TIMEOUT - (time.monotonic() - start_time)))
+        lookup_timeout = int(EXECUTOR_TIMEOUT - (time.monotonic() - start_time))
         structured_output = _apply_agentic_lookups(
             structured_output=structured_output,
             lookup_links=lookup_links,
@@ -988,7 +990,9 @@ def _apply_agentic_lookups(
     destinations keep the output and drop the metadata.
 
     The look-up dispatch waits up to ``timeout``: what the extraction left of
-    its ``EXECUTOR_TIMEOUT``.
+    its ``EXECUTOR_TIMEOUT``. Below ``LOOKUP_MIN_TIMEOUT`` the run is not
+    dispatched: the executor would still run and bill every look-up after the
+    wait gave up on it.
     """
     output = structured_output.get("output")
     if not isinstance(output, (dict, list)):
@@ -996,6 +1000,14 @@ def _apply_agentic_lookups(
             structured_output,
             lookup_links,
             "The extracted output is not a JSON object or list.",
+            shim=shim,
+            file_execution_id=file_execution_id,
+        )
+    if timeout < LOOKUP_MIN_TIMEOUT:
+        return _lookups_failed(
+            structured_output,
+            lookup_links,
+            "The extraction left no time for the look-ups.",
             shim=shim,
             file_execution_id=file_execution_id,
         )
@@ -1067,21 +1079,21 @@ def _apply_agentic_lookups(
         }
         for result in data.get("results") or []
     ]
-    incomplete = [
-        entry["field_path"]
+    # A look-up that found no match did not fail: only entries carrying an
+    # error are reported.
+    failed = {
+        entry["field_path"]: entry["error"]
         for entry in metadata["lookups"]
-        if entry["status"] in ("failed", "partial")
-    ]
-    if incomplete:
+        if entry["error"]
+    }
+    if failed:
         logger.warning(
-            "Look-ups did not complete for file execution %s: %s",
-            file_execution_id,
-            incomplete,
+            "Look-ups failed for file execution %s: %s", file_execution_id, failed
         )
         if shim is not None:
             shim.stream_log(
                 "Look-ups failed for some values, which keep what was extracted: "
-                + ", ".join(str(path) for path in incomplete),
+                + ", ".join(str(path) for path in failed),
                 level=LogLevel.WARN,
             )
     return {**structured_output, "output": data["enriched"], "metadata": metadata}
