@@ -45,8 +45,10 @@ logger = logging.getLogger(__name__)
 EXECUTOR_TIMEOUT = int(os.environ.get("EXECUTOR_RESULT_TIMEOUT", 3600))
 # Below this many seconds of budget left, look-ups are not dispatched.
 LOOKUP_MIN_TIMEOUT = 30
-# The executor stops starting look-ups this many seconds before the wait ends,
-# leaving that long for its reply to arrive.
+# The executor stops starting look-ups this many seconds before the wait ends.
+# The margin must cover the look-up still running at that deadline as well as
+# the reply's trip back: if that call runs past it, the reply misses the wait
+# and the whole run is dropped, finished look-ups included.
 LOOKUP_REPLY_MARGIN = 10
 # Agentic look-ups ride the cloud ``lookup_test`` executor as a second
 # operation (see the lookup_enrichment plugin).
@@ -993,9 +995,10 @@ def _apply_agentic_lookups(
     The look-up dispatch waits up to ``timeout``: what the extraction left of
     its ``EXECUTOR_TIMEOUT``. The executor gets a ``deadline``
     ``LOOKUP_REPLY_MARGIN`` seconds before the wait ends, after which it starts
-    no look-up and replies with what finished, so look-ups that would arrive
-    too late are not made or billed. A look-up already running at the deadline
-    finishes, and a reply later than the wait is still dropped. Below
+    no look-up and replies with what finished. The deadline limits only when
+    a look-up starts: one already running at the deadline finishes, and if
+    the reply then arrives after the wait, the whole run is dropped and every
+    finished look-up is lost though billed. Below
     ``LOOKUP_MIN_TIMEOUT`` too little would finish, so the run is not
     dispatched.
     """
