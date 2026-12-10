@@ -407,7 +407,7 @@ class TestAgenticExtractionMetrics:
 
 
 # ---------------------------------------------------------------------------
-# Look-ups on the agentic output (UN-3946)
+# Look-ups on the agentic output
 # ---------------------------------------------------------------------------
 
 
