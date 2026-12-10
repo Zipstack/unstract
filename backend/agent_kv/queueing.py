@@ -84,6 +84,10 @@ def promote_for_organization(organization_id, budget: int = 1) -> int:
         # clears it.
         payload = job.dispatch_payload or {}
         decision = AgentKVConcurrencyLimiter.acquire_slot(org_id, str(job.id))
+        if decision.limit_type == "already_held":
+            # Another promoter is on this job. Leave its slot alone and move
+            # on: capacity is not what stopped us.
+            continue
         if not decision.acquired:
             break
 

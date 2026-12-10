@@ -379,3 +379,35 @@ def test_current_usage_counts_without_trimming(m_redis, m_limit):
     ]
     assert not pipe.zremrangebyscore.called
     assert not m_redis.return_value.zremrangebyscore.called
+
+
+@mock.patch.object(rl, "_org_limit", side_effect=lambda _: settings.AGENT_KV_CONCURRENT_LIMIT)
+@mock.patch.object(rl, "_redis")
+@mock.patch.object(rl.time, "time", return_value=1_700_000_000.0)
+def test_a_member_already_in_the_set_is_not_an_acquisition(m_time, m_redis, m_limit):
+    """The member is the job id, so a second caller for the same job adds no
+    capacity -- `ZADD` updates the score and leaves `ZCARD` alone. Reporting
+    that as acquired is what made the loser of a promotion race release the
+    WINNER's slot. The script returns 2 for it; this is NOT acquired, and the
+    caller must not release what it does not hold.
+    """
+    m_redis.return_value.eval.return_value = 2
+
+    decision = rl.AgentKVConcurrencyLimiter.acquire_slot("org1", "job1")
+
+    assert decision.acquired is False
+    assert decision.limit_type == "already_held"
+    # Distinct from both ceilings: those mean "no capacity", this means
+    # "someone else has this job".
+    assert decision.limit_type not in ("organization", "platform")
+
+
+def test_the_script_only_grants_when_it_actually_added_the_member():
+    """`ZADD` returns the number of members it added, so 0 means the member
+    was already there. Without this branch the script returns 1 for a member
+    it did not add.
+    """
+    body = rl.AgentKVConcurrencyLimiter._ACQUIRE_SCRIPT
+    assert "local added = redis.call('ZADD', org_key, now, member)" in body
+    assert "if added == 0 then" in body
+    assert body.index("local added") < body.index("if added == 0 then")

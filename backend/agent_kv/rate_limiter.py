@@ -150,8 +150,13 @@ class AgentKVConcurrencyLimiter:
     # no reason to inherit that here, because one script can hold both sets.
     #
     # Returns: 1 granted, 0 organisation at its ceiling, -1 platform at its
-    # ceiling. Distinguished because a caller should wait on the first and
-    # back off on the second.
+    # ceiling, 2 the member was ALREADY in the set.
+    #
+    # 2 exists because the member is the job id and `ZADD` is idempotent on an
+    # existing member: without it, two promoters racing one queued job both
+    # read "granted" for a single slot, and the one that then loses the claim
+    # releases the winner's member. `ZADD` returns the number of members it
+    # actually added, so the script can say which caller owns the slot.
     _ACQUIRE_SCRIPT = """
 local org_key = KEYS[1]
 local global_key = KEYS[2]
@@ -170,10 +175,13 @@ end
 if global_limit > 0 and redis.call('ZCARD', global_key) >= global_limit then
   return -1
 end
-redis.call('ZADD', org_key, now, member)
+local added = redis.call('ZADD', org_key, now, member)
 redis.call('EXPIRE', org_key, ttl)
 redis.call('ZADD', global_key, now, member)
 redis.call('EXPIRE', global_key, ttl)
+if added == 0 then
+  return 2
+end
 return 1
 """
 
@@ -217,6 +225,10 @@ return 1
 
         if outcome == 1:
             return SlotDecision(acquired=True)
+        if outcome == 2:
+            # Another caller already holds this job's slot. NOT acquired, so
+            # the caller must not release it.
+            return SlotDecision(acquired=False, limit_type="already_held")
         if outcome == -1:
             return SlotDecision(acquired=False, limit_type="platform", limit=global_limit)
         return SlotDecision(acquired=False, limit_type="organization", limit=org_limit)

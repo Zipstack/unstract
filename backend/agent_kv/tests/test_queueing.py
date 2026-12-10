@@ -82,6 +82,10 @@ def test_promotion_claims_the_job_with_a_guarded_update(m_objects, m_limiter, m_
 def test_a_lost_claim_gives_the_slot_straight_back(m_objects, m_limiter, m_dispatch):
     """Holding a slot for a job someone else took would shrink the
     organisation's ceiling by one for the whole six-hour slot TTL.
+
+    The slot released here is OURS: `acquire_slot` granted it fresh, so the
+    claim was lost to a cancel rather than to another promoter. The
+    other-promoter case is `test_a_slot_another_promoter_holds_is_not_released`.
     """
     job = _queued_job()
     qs = _wire_candidates(m_objects, [job])
@@ -92,6 +96,33 @@ def test_a_lost_claim_gives_the_slot_straight_back(m_objects, m_limiter, m_dispa
 
     assert not m_dispatch.called
     m_limiter.release.assert_called_once_with("12", str(job.id))
+
+
+@mock.patch.object(queueing, "dispatch_job")
+@mock.patch.object(queueing, "AgentKVConcurrencyLimiter")
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_slot_another_promoter_holds_is_not_released(m_objects, m_limiter, m_dispatch):
+    """The ZSET member is the job id and `ZADD` is idempotent on it, so a
+    second promoter racing the same queued job adds no capacity. Releasing
+    then removes the WINNER's member: its job runs and bills holding no slot,
+    the organisation's count reads one low, and the next submit is admitted
+    over the ceiling. It compounds.
+    """
+    held, free = _queued_job(), _queued_job()
+    qs = _wire_candidates(m_objects, [held, free])
+    qs.update.return_value = 1
+    m_limiter.acquire_slot.side_effect = [
+        SlotDecision(acquired=False, limit_type="already_held"),
+        SlotDecision(acquired=True),
+    ]
+
+    # The second job IS promoted: another promoter holding the first says
+    # nothing about capacity, so this must not stop the loop the way a
+    # ceiling refusal does.
+    assert queueing.promote_for_organization(12, budget=2) == 1
+
+    assert not m_limiter.release.called
+    assert [c.args[0].id for c in m_dispatch.call_args_list] == [free.id]
 
 
 @mock.patch.object(queueing, "dispatch_job")

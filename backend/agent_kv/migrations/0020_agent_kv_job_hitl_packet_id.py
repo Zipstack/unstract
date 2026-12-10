@@ -31,4 +31,16 @@ class Migration(migrations.Migration):
                 max_length=32,
             ),
         ),
+        # The schema editor emits `ADD COLUMN ... DEFAULT '' NOT NULL` then
+        # `ALTER COLUMN ... DROP DEFAULT`, so this puts the default back.
+        # `entrypoint.sh` migrates before gunicorn starts, so old pods INSERT
+        # against the new schema without this column for the length of the
+        # rollout; without the default those INSERTs violate NOT NULL. Same
+        # reasoning as `0012`.
+        migrations.RunSQL(
+            "ALTER TABLE agent_kv_job ALTER COLUMN hitl_packet_id SET DEFAULT ''",
+            reverse_sql=(
+                "ALTER TABLE agent_kv_job ALTER COLUMN hitl_packet_id DROP DEFAULT"
+            ),
+        ),
     ]
