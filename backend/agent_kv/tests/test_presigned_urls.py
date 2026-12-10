@@ -797,8 +797,14 @@ def test_the_success_log_does_not_carry_the_object_key(caplog):
 
     assert "Acme-vs-Globex-settlement" not in caplog.text
     assert "deadbeef" not in caplog.text
-    # The host is still there, which is what an operator needs.
-    assert "acme-invoices.s3.amazonaws.com" in caplog.text
+    # The host is still there, which is what an operator needs. Asserted
+    # against the logged ARGUMENTS rather than `in caplog.text`: equality on a
+    # whole argument pins that the host was logged as the host, where a
+    # substring of the formatted line would also be satisfied by the host
+    # appearing inside some longer string -- a path or a query among them,
+    # which is the very thing this test exists to rule out.
+    logged_args = [a for r in caplog.records for a in (r.args or ())]
+    assert "acme-invoices.s3.amazonaws.com" in logged_args
 
 
 def test_an_error_message_may_still_name_the_path():
