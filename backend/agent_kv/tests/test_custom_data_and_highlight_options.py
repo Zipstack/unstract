@@ -281,7 +281,7 @@ class TestCorrectFromCustomData:
             {"extractors": [{"name": name, "keys": keys}], "custom_data": custom_data}
         )
 
-    @pytest.mark.parametrize("value", ["B-1", 7, None])
+    @pytest.mark.parametrize("value", ["B-1", 7, 1.5, None])
     def test_a_usable_value_passes(self, value):
         self._check({"a": {"b": value}})
 

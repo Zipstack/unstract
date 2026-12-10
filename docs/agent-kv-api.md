@@ -454,9 +454,11 @@ Lookalikes are `I`/`L`/`1`/`|`, `O`/`0`, `S`/`5`, `B`/`8`, `Z`/`2` and `G`/`6`;
 case and repeated spaces are ignored too. If `custom_data` itself is wrong by a
 lookalike, the wrong value is used, so read `document_value` where that matters.
 
-The same number or date in another format counts as equal. A key QA had already
-failed stays failed after a correction. With `qa=false`, a difference sets the
-key's `qa_status` but not `qa_passed`. The review screen shows the corrected
+On a key whose `format` is `number`, `currency` or `date`, values with the same
+`normalized_value` count as equal, so a date given only as a month equals the
+first of it. A lookalike that does not fit the key's `format` is not used, and
+fails the key. A key QA had already failed stays failed after a correction. With
+`qa=false`, a difference sets the key's `qa_status` but not `qa_passed`. The review screen shows the corrected
 value, not `document_value`.
 
 Do not also tell the model in `key_notes` to output the `custom_data` value: it
