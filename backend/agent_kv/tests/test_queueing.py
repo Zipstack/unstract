@@ -186,6 +186,30 @@ def test_a_failed_promotion_terminalizes_and_releases(
     m_limiter.release.assert_called_once_with("12", str(job.id))
 
 
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(queueing, "dispatch_terminal_webhook")
+@mock.patch.object(queueing, "dispatch_job", side_effect=RuntimeError("queue full"))
+@mock.patch.object(queueing, "AgentKVConcurrencyLimiter")
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_failed_promotion_sends_the_terminal_webhook(
+    m_objects, m_limiter, m_dispatch, m_hook, m_mark
+):
+    """This call terminalized the job, so this call owes the terminal POST.
+
+    The caller already holds a 202 for it and, if they are webhook-driven, is
+    not polling. The dispatch never reached a worker, so nothing downstream
+    will send it either -- the notification exists only here.
+    """
+    job = _queued_job()
+    qs = _wire_candidates(m_objects, [job])
+    qs.update.return_value = 1
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
+
+    assert queueing.promote_for_organization(12, budget=1) == 0
+
+    m_hook.assert_called_once_with(job, "failed")
+
+
 @mock.patch.object(
     queueing, "promote_for_organization", side_effect=RuntimeError("redis gone")
 )
@@ -298,7 +322,12 @@ def test_the_queue_wait_budget_admits_a_full_batch_draining_at_worst_case():
     from agent_kv.execution_serializers import SubmitSerializer
 
     per_extraction = 3600  # EXECUTOR_TASK_TIME_LIMIT
-    cycles = math.ceil(SubmitSerializer.MAX_FILES_ALLOWED / 5)
+    # Read from settings, not the literal 5: the ceiling is the one input an
+    # operator changes per deployment, so hardcoding it meant
+    # AGENT_KV_CONCURRENT_LIMIT=1 broke the invariant with this test green.
+    cycles = math.ceil(
+        SubmitSerializer.MAX_FILES_ALLOWED / settings.AGENT_KV_CONCURRENT_LIMIT
+    )
 
     assert settings.AGENT_KV_MAX_QUEUE_WAIT_SECONDS >= cycles * per_extraction, (
         f"a full batch can legitimately need {cycles * per_extraction}s to "
@@ -666,3 +695,102 @@ def test_the_documented_429_codes_are_the_ones_the_code_raises():
     assert exc.ConcurrencyLimited.status_code == 429
     for code in ("org_", "platform_concurrency_limit_exceeded"):
         assert code in documented
+
+
+def test_the_queue_depth_bound_agrees_with_the_wait_budget():
+    """The two bounds answer the same question, so they must use the same
+    arithmetic.
+
+    The queue advances one job per completion, so in
+    AGENT_KV_MAX_QUEUE_WAIT_SECONDS at most `ceiling * (wait / worst-case
+    extraction)` jobs can be promoted. A depth bound above that admits work the
+    budget then fails hours later -- each job having already committed its
+    document to object storage -- while the system drains normally. At 200
+    against a 25200s budget that was ~165 of 192 for a caller doing exactly
+    what the setting's own comment sanctioned.
+
+    Floored at one full submit, so the documented maximum is never refused for
+    depth.
+    """
+    from agent_kv.execution_serializers import SubmitSerializer
+
+    worst_case_extraction_seconds = 3600  # EXECUTOR_TASK_TIME_LIMIT
+    drainable = settings.AGENT_KV_CONCURRENT_LIMIT * (
+        settings.AGENT_KV_MAX_QUEUE_WAIT_SECONDS // worst_case_extraction_seconds
+    )
+
+    assert settings.AGENT_KV_MAX_QUEUED_PER_ORG <= max(
+        SubmitSerializer.MAX_FILES_ALLOWED, drainable
+    )
+    assert settings.AGENT_KV_MAX_QUEUED_PER_ORG >= SubmitSerializer.MAX_FILES_ALLOWED
+
+
+def test_the_queue_index_covers_exactly_the_queue_predicate():
+    """`agent_kv_job_queued_idx` must stay identical to `queueing.QUEUED`.
+
+    A PARTIAL index whose predicate no longer matches the query is simply never
+    used -- the planner falls back to a scan, no error is raised, and nothing
+    reports it. The only symptom is that promotion gets slower as the backlog it
+    is draining grows, on the one table in this app that grows without bound. So
+    the drift has to be caught here.
+
+    Both halves are asserted: the index is not narrower than the query (which
+    would make it unusable) and not wider (which would make it carry rows the
+    promoter never looks at, on every write).
+    """
+    from agent_kv.models import AgentKVJob
+
+    index = next(
+        i for i in AgentKVJob._meta.indexes if i.name == "agent_kv_job_queued_idx"
+    )
+
+    # `Q(**QUEUED)` is what the promoter's `.filter(**QUEUED)` builds, so
+    # comparing the deconstructed children compares the two predicates
+    # themselves rather than two spellings of them.
+    from django.db.models import Q
+
+    assert set(index.condition.children) == set(Q(**queueing.QUEUED).children)
+
+    # And the ordering the promoter asks for is served by the index rather than
+    # sorted after the fact.
+    assert index.fields == ["organization", "created_at"]
+
+
+@mock.patch.object(queueing, "_drop_staged_input")
+@mock.patch.object(queueing, "dispatch_terminal_webhook")
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_queue_expiry_sends_the_terminal_webhook(m_objects, m_mark, m_hook, m_drop):
+    """Docs §8 promises ONE terminal POST per job, and a webhook-driven caller
+    does not poll.
+
+    This is the path with no caller watching: the job was accepted with a 202
+    and then failed by a sweep tick hours later. Without the POST it reaches
+    FAILED in silence and the caller's only remaining signal is the result TTL.
+    """
+    job = _queued_job()
+    _wire_candidates(m_objects, [job])
+
+    assert queueing.fail_expired_queued_jobs() == 1
+
+    m_hook.assert_called_once_with(job, "failed")
+
+
+@mock.patch.object(queueing, "_drop_staged_input")
+@mock.patch.object(queueing, "dispatch_terminal_webhook")
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=False)
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_job_promoted_mid_sweep_gets_no_expiry_webhook(
+    m_objects, m_mark, m_hook, m_drop
+):
+    """`require=QUEUED` lost the race, so this job is still running.
+
+    Telling its caller it FAILED would be a lie, and it is the terminal POST --
+    there is no second one to correct it.
+    """
+    _wire_candidates(m_objects, [_queued_job()])
+
+    assert queueing.fail_expired_queued_jobs() == 0
+
+    m_hook.assert_not_called()
+    m_drop.assert_not_called()

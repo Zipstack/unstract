@@ -21,7 +21,8 @@ their behaviours are opposites.
 |---|---|---|---|
 | Concurrent extractions | one organization | 5 | **Queues.** The job is accepted `PENDING` and dispatched when a slot frees |
 | Concurrent extractions | the whole installation | disabled (`0`) | Queues, exactly as above |
-| Requests per minute | one API key | 60 | **Refuses** with a `429` |
+| Requests per minute | one API key | 60 | **Refuses** with a `429` (`key_rate_limit_exceeded`) |
+| Jobs waiting for a slot | one organization | 35 | **Refuses** with a `429` (`queue_full`). The queue needs a depth bound as well as a time bound: accepting a job stages its document to object storage, so an unbounded backlog is committed storage for work that may never run |
 
 "Concurrent" means *extracting*, not *submitted*. A caller may submit a 32-file
 batch against a ceiling of 5; five extract and twenty-seven wait.
@@ -67,10 +68,18 @@ is the bound only for a change made outside them.
 organization on the default ceiling would be a database query that always
 returns nothing.
 
-**Resolving a ceiling degrades to the setting rather than raising.** A database
-or cache failure must not turn into a 500 on a submit that is otherwise fine.
-That under-admits an organization whose row *raised* its limit, rather than
-over-admitting one whose row *lowered* it.
+**A ceiling-lookup failure on a submit FAILS CLOSED.** A row may *lower* a
+ceiling as well as raise it -- the floor is 1 and the setter accepts anything
+above it -- so falling back to the installation setting would over-admit a
+deliberately throttled tenant. `acquire_slot` resolves the ceiling with
+`strict=True`, which lets a database or cache failure reach
+`AGENT_KV_LIMITER_FAIL_OPEN` and be refused with `limiter_unavailable` under
+the default.
+
+Diagnostic readers -- the usage endpoint and the `agent_kv_get_org_limit`
+command -- keep the fallback to the setting, because reporting a number must
+not 500. So an operator can see a ceiling at a moment when a submit would be
+refused; that asymmetry is deliberate.
 
 ## The platform ceiling
 
@@ -176,13 +185,15 @@ open.
 ## What a caller sees
 
 Every `429` carries a machine-readable code in `errors[0].code`, because the
-two conditions that produce one need opposite responses and the status cannot
+four conditions that produce one need different responses and the status cannot
 tell them apart.
 
 | `code` | Means | What the caller should do |
 |---|---|---|
 | `key_rate_limit_exceeded` | The API key is over its 60/minute | Wait out `Retry-After`, then retry. Nothing was accepted or billed |
 | `limiter_unavailable` | A limiter's backend is unreachable; the request was refused rather than run unmetered | Back off and retry. **This is a deployment problem, not the caller's** |
+| `queue_full` | The organization is at `AGENT_KV_MAX_QUEUED_PER_ORG` waiting jobs | Stop submitting and drain. **No `Retry-After`** — capacity frees as jobs finish, not after a fixed interval, so poll a job you already hold rather than retrying blind |
+| `org_concurrency_limit_exceeded` / `platform_concurrency_limit_exceeded` | A ceiling is full **and queueing is disabled** (`AGENT_KV_QUEUEING_ENABLED=false`) | Retry with backoff. **No `Retry-After`**, for the same reason as `queue_full`. With queueing on — the default — these are never sent |
 
 ```http
 HTTP/1.1 429 Too Many Requests
@@ -200,14 +211,25 @@ Retry-After: 17
 }
 ```
 
-`Retry-After` on `key_rate_limit_exceeded` is **exact** — the remainder of the
-current minute window, and never `0`. On `limiter_unavailable` it is a fixed
-backoff and the only guess here: nothing knows how long a Redis failover takes.
+`Retry-After` is sent on `key_rate_limit_exceeded` and `limiter_unavailable`
+only. On the first it is **exact** -- the remainder of the current minute
+window, and never `0`. On the second it is a fixed backoff and the only guess
+here: nothing knows how long a Redis failover takes. The other two codes clear
+as jobs finish rather than after a fixed interval, so inventing a number for
+them would send every refused caller back at the same moment.
 
-A full ceiling produces **no 429 at all** any more; it produces a `202` with
-the job queued. An operator reading a 429 rate as a capacity signal will see
-nothing when the platform is saturated — watch the `PENDING` count and queue
-wait for that instead.
+**A full ceiling normally produces no 429 at all** -- it produces a `202` with
+the job queued. So an operator reading a 429 rate as a capacity signal will see
+nothing when the platform is saturated: watch the `PENDING` count and the queue
+wait instead.
+
+Two cases still refuse, and both are worth alerting on rather than ignoring:
+
+- `queue_full`, once an organization is at its depth bound. This is the real
+  "saturated and shedding" signal.
+- `org_` / `platform_concurrency_limit_exceeded`, only where
+  `AGENT_KV_QUEUEING_ENABLED=false`. That is the rollback lever, so seeing
+  these at all means queueing is off somewhere.
 
 ## Where the behaviour lives
 

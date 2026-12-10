@@ -38,7 +38,6 @@ from drf_spectacular.utils import (
     extend_schema_serializer,
     extend_schema_view,
 )
-from drf_standardized_errors.openapi import AutoSchema as StandardizedErrorsAutoSchema
 from rest_framework import serializers
 
 from agent_kv.execution_serializers import SubmitSerializer
@@ -130,7 +129,7 @@ class StatusDocument(serializers.Serializer):
 
     The optional keys are omitted rather than nulled: a job that named no
     review queue gets the document it would have got before review existed.
-    See `docs/agent-kv-api.md` §7.2.
+    See `docs/agent-kv-api.md` §4.
     """
 
     job_id = serializers.UUIDField()
@@ -281,42 +280,6 @@ class SubmitFailed(serializers.Serializer):
     error = serializers.CharField()
 
 
-#: The statuses this endpoint answers with a body of its OWN rather than the
-#: exception handler's. `drf_standardized_errors`' schema class appends an
-#: example of the handler body to every error status it manages, keyed on the
-#: status code alone -- so without the filter below, submit's 500 is published
-#: carrying both `SubmitFailed` as its schema and a handler-shaped example that
-#: no response on this path can produce, and a generated client's own example
-#: tests fail against it.
-#:
-#: Recorded here rather than inferred, because at the point the examples are
-#: assembled the declared response schema is not reachable.
-STATUSES_WITH_OUR_OWN_BODY = frozenset({"409", "500"})
-
-
-class AgentKVAutoSchema(StandardizedErrorsAutoSchema):
-    """The project schema class, minus examples that contradict the schema.
-
-    ``api_v2.openapi_schema.DeploymentAutoSchema`` reaches the same injection
-    point to *rewrite* the examples into the shape its own handler produces.
-    This one drops them where the response does not come from the handler at
-    all, which is the other half of the same problem.
-    """
-
-    def _get_error_response_examples(self):
-        # The same hook `DeploymentAutoSchema` reaches, and it is the one that
-        # still holds `OpenApiExample` objects -- by the time `_get_examples`
-        # returns they have been rendered into the published mapping, and the
-        # status each belongs to is no longer on them.
-        return [
-            example
-            for example in super()._get_error_response_examples()
-            if not STATUSES_WITH_OUR_OWN_BODY.intersection(
-                str(code) for code in example.status_codes
-            )
-        ]
-
-
 AGENT_KV_TAG = "agentic-extract"
 AGENT_KV_AUTH = [{"agentKvKey": []}]
 
@@ -348,18 +311,37 @@ AGENT_KV_SERVER_ERROR = {
     ),
 }
 
+#: 403, NOT 401. Every rejection on this prefix raises
+#: `api_v2.exceptions.Forbidden` (`key_validator`, and the shared wrapper for an
+#: absent header), and `docs/agent-kv-api.md` documents that as the contract. A
+#: published 401 would hand a generated client a typed branch that can never
+#: fire and deliver the real refusal as an undeclared status.
 AGENT_KV_KEY_ERRORS = {
-    401: OpenApiResponse(
+    403: OpenApiResponse(
         ErrorResponse,
         description="No usable Agent-KV API key was supplied -- absent, "
         "malformed, unknown, or revoked.",
     ),
+}
+
+#: Submit only. `check_key_rate` is called in `SubmitView` and in the
+#: deliberately unrouted `ValidateView`, and the project configures no DRF
+#: throttle -- so status, result, logs, cancel and delete cannot answer 429,
+#: which is what makes a poll loop safe.
+AGENT_KV_SUBMIT_RATE_ERROR = {
     429: OpenApiResponse(
         ErrorResponse,
-        description="The key's per-minute request rate was exceeded, or the "
-        "rate limiter is unreachable and the request was refused rather than "
-        "left unmetered. `errors[0].code` tells them apart and `Retry-After` "
-        "says how long to wait.",
+        description="The request was refused rather than queued or left "
+        "unmetered. `errors[0].code` distinguishes them: "
+        "`key_rate_limit_exceeded` (the key's per-minute rate), "
+        "`limiter_unavailable` (the limiter is unreachable), `queue_full` (the "
+        "organisation is at its queue depth bound), and "
+        "`org_concurrency_limit_exceeded` / "
+        "`platform_concurrency_limit_exceeded` (a ceiling, with queueing "
+        "disabled). `Retry-After` is sent on `key_rate_limit_exceeded` and "
+        "`limiter_unavailable`, where the wait is known. The other three "
+        "clear as jobs finish rather than after a fixed interval, so they "
+        "carry no header and a caller should poll or back off.",
     ),
 }
 
@@ -438,19 +420,25 @@ SUBMIT_SCHEMA = extend_schema_view(
                 description="The organisation's subscription does not admit this " "job.",
             ),
             500: OpenApiResponse(
-                # Two shapes, as the 202 has. A single-document submit answers
-                # `SubmitFailed`; a batch where NOTHING was accepted answers
-                # the batch body with `accepted: 0`, so a client deserializing
-                # `SubmitFailed` there finds no `job_id` and fails to parse the
-                # per-file reasons that are the whole point of the batch shape.
+                # Three shapes. A single-document submit answers `SubmitFailed`;
+                # a batch where NOTHING was accepted answers the batch body with
+                # `accepted: 0`, so a client deserializing `SubmitFailed` there
+                # finds no `job_id` and fails to parse the per-file reasons that
+                # are the whole point of the batch shape. `ErrorResponse` is the
+                # third because an unhandled fault on this path really does
+                # reach the caller: the queue-depth COUNT runs before the
+                # guarded block, so a dropped connection there is the exception
+                # handler's body, not either of ours.
                 PolymorphicProxySerializer(
                     component_name="AgenticExtractSubmitFailed",
-                    serializers=[SubmitFailed, BatchSubmitResponse],
+                    serializers=[SubmitFailed, BatchSubmitResponse, ErrorResponse],
                     resource_type_field_name=None,
                 ),
-                description="Accepted and then not runnable. A single-document "
-                "submit carries the job that failed; a batch in which nothing "
-                "was accepted carries the batch body with `accepted: 0`.",
+                description="Accepted and then not runnable, or an unhandled "
+                "server fault. A single-document submit carries the job that "
+                "failed; a batch in which nothing was accepted carries the "
+                "batch body with `accepted: 0`; an unexpected fault carries "
+                "the standard error body.",
             ),
             501: OpenApiResponse(
                 ErrorResponse,
@@ -466,6 +454,7 @@ SUBMIT_SCHEMA = extend_schema_view(
                 "present and the entitlement lookup is what failed.",
             ),
             **AGENT_KV_KEY_ERRORS,
+            **AGENT_KV_SUBMIT_RATE_ERROR,
         },
         description=SUBMIT_DESCRIPTION,
     ),

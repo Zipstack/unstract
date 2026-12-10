@@ -1197,8 +1197,9 @@ class SubmitSerializer(serializers.Serializer):
     #: * ``pages_total`` -- measured page count of the document. None for
     #:   Excel, which has no pre-OCR page concept, and None for a presigned
     #:   URL until the view has fetched and measured it. This is what metering
-    #:   and the status document report, and it is NOT what the page cap is
-    #:   compared against.
+    #:   and the status document report, and it is what `AGENT_KV_MAX_PAGES` is
+    #:   compared against -- the cap is on the DOCUMENT, not on the selected
+    #:   range; see `page_counts`.
     #: * ``pages_selected`` -- how many pages the request actually asks to
     #:   process, after `page_start` / `page_end`. None in the same two cases.
     #:

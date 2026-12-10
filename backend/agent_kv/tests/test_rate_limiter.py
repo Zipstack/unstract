@@ -249,13 +249,28 @@ def test_the_waiver_flag_is_documented_with_its_real_default():
 from agent_kv.models import AgentKVOrganizationRateLimit  # noqa: E402
 
 
+#: Same rationale as dashboard_metrics/tests/test_tasks.py: `cache.clear()` on
+#: django_redis is a whole-database FLUSHDB, and django-redis 5.4.0 ignores
+#: OPTIONS["DB"] (see settings/base.py), so the Celery broker and every sibling
+#: module's `agent_kv:inflight:*` / `agent_kv:rate:*` key share the keyspace this
+#: would wipe. These tests only need get/set/delete.
+_LOCMEM_CACHE = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        "LOCATION": "agent-kv-org-limit-cache-tests",
+    }
+}
+
+
 @pytest.fixture(autouse=True)
 def _clear_limit_cache():
     from django.core.cache import cache
+    from django.test import override_settings
 
-    cache.clear()
-    yield
-    cache.clear()
+    with override_settings(CACHES=_LOCMEM_CACHE):
+        cache.clear()
+        yield
+        cache.clear()
 
 
 def _mock_row(m_objects, value):
@@ -300,13 +315,30 @@ def test_a_lookup_failure_degrades_to_the_setting_rather_than_raising(m_objects)
 
 @mock.patch.object(AgentKVOrganizationRateLimit, "objects")
 def test_saving_the_row_invalidates_the_cache(m_objects):
-    """"Remove the custom limit" must be felt now, not in ten minutes."""
+    """"Remove the custom limit" must be felt now, not in ten minutes.
+
+    Asserted through `on_commit` rather than by calling and reading back,
+    because WHEN the delete runs is the whole point. `agent_kv_set_org_limit`
+    goes through `update_or_create`, which Django wraps in `transaction.atomic`
+    -- clearing inline left a window in which a concurrent submit read the
+    pre-edit row and wrote it back, and `_org_limit` re-`set`s the key on every
+    hit, so that stale value never expired. A test that clears outside a
+    transaction cannot see that difference at all.
+    """
     from django.core.cache import cache
 
     from agent_kv.models import _clear_org_limit_cache
 
     cache.set(rl.org_limit_cache_key("org1"), 99, 600)
-    _clear_org_limit_cache("org1")
+    deferred = []
+    with mock.patch("django.db.transaction.on_commit", deferred.append):
+        _clear_org_limit_cache("org1")
+
+    # Registered, not run: still cached until the transaction commits.
+    assert len(deferred) == 1
+    assert cache.get(rl.org_limit_cache_key("org1")) == 99
+
+    deferred[0]()
     assert cache.get(rl.org_limit_cache_key("org1")) is None
 
 

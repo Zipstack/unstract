@@ -47,7 +47,6 @@ from agent_kv.openapi_schema import (
     RESULT_SCHEMA,
     STATUS_SCHEMA,
     SUBMIT_SCHEMA,
-    AgentKVAutoSchema,
 )
 from agent_kv.queueing import promote_after_release, queue_has_room
 from agent_kv.rate_limiter import (
@@ -73,6 +72,26 @@ def _get_job(agent_kv_key, job_id):
         )
     except AgentKVJob.DoesNotExist:
         raise JobNotFound()
+
+
+def _matches_queued(job) -> bool:
+    """Does this row satisfy `queueing.QUEUED`?
+
+    Evaluated against that dict so the status document and the promoter cannot
+    disagree about what "waiting for a slot" means. Field lookups only -- every
+    key in QUEUED is a column on this row, so this needs no query.
+    """
+    from agent_kv import queueing
+
+    for lookup, expected in queueing.QUEUED.items():
+        field, _, suffix = lookup.partition("__")
+        value = getattr(job, field)
+        if suffix == "isnull":
+            if (value is None) is not expected:
+                return False
+        elif value != expected:
+            return False
+    return True
 
 
 def _status_document(job) -> dict:
@@ -129,13 +148,10 @@ def _status_document(job) -> dict:
         # for a slot, progressing" from "accepted and stuck" -- for the whole
         # AGENT_KV_MAX_QUEUE_WAIT_SECONDS before they turn into FAILED.
         #
-        # Derived from the row rather than stored: `queueing.QUEUED` is the
-        # same predicate the promoter selects on, so the two cannot drift.
-        "queued": (
-            job.status == JobStatus.PENDING
-            and job.dispatched_at is None
-            and job.dispatch_payload is not None
-        ),
+        # Derived from the row rather than stored, and READ OUT of
+        # `queueing.QUEUED` rather than spelled again here -- a fourth spelling
+        # is how one of them drifts, which that module says outright.
+        "queued": _matches_queued(job),
     }
     # Echoed back because `custom_data` was accepted-and-ignored before this: a
     # caller had no way to confirm the API had received what they sent, let
@@ -923,7 +939,6 @@ class SubmitView(APIView):
     permission_classes: list = []
     # Drops the handler-shaped examples `drf_standardized_errors` injects
     # into the statuses this endpoint answers with a body of its own.
-    schema = AgentKVAutoSchema()
 
     @AgentKVKeyValidator.validate_api_key
     def post(self, request, *args, agent_kv_key=None, **kwargs):
@@ -1166,7 +1181,6 @@ class BatchStatusView(APIView):
     permission_classes: list = []
     # Drops the handler-shaped examples `drf_standardized_errors` injects
     # into the statuses this endpoint answers with a body of its own.
-    schema = AgentKVAutoSchema()
 
     @AgentKVKeyValidator.validate_api_key
     def get(self, request, *args, batch_id=None, agent_kv_key=None, **kwargs):
@@ -1209,7 +1223,6 @@ class JobStatusView(APIView):
     permission_classes: list = []
     # Drops the handler-shaped examples `drf_standardized_errors` injects
     # into the statuses this endpoint answers with a body of its own.
-    schema = AgentKVAutoSchema()
 
     @AgentKVKeyValidator.validate_api_key
     def get(self, request, *args, job_id=None, agent_kv_key=None, **kwargs):
@@ -1274,6 +1287,12 @@ class JobStatusView(APIView):
                     AgentKVConcurrencyLimiter.release(
                         str(job.organization_id), str(job.id)
                     )
+                    # Drain one, as cancel and finalize do after THEIR release.
+                    # Without this a slot freed here waited a sweep tick, and
+                    # these two blocks are otherwise the same routine twice --
+                    # the next edit to either would have to re-derive which was
+                    # right. Never raises.
+                    promote_after_release(job.organization_id)
                 # This request owns the terminal notification: no fresh finalize
                 # can follow a cancel that won, so nothing else will send it.
                 # (A later finalize that SALVAGES a finished extraction's result
@@ -1352,7 +1371,6 @@ class JobResultView(APIView):
     permission_classes: list = []
     # Drops the handler-shaped examples `drf_standardized_errors` injects
     # into the statuses this endpoint answers with a body of its own.
-    schema = AgentKVAutoSchema()
 
     @AgentKVKeyValidator.validate_api_key
     def get(self, request, *args, job_id=None, agent_kv_key=None, **kwargs):
@@ -1408,7 +1426,6 @@ class JobLogsView(APIView):
     permission_classes: list = []
     # Drops the handler-shaped examples `drf_standardized_errors` injects
     # into the statuses this endpoint answers with a body of its own.
-    schema = AgentKVAutoSchema()
 
     @AgentKVKeyValidator.validate_api_key
     def get(self, request, *args, job_id=None, agent_kv_key=None, **kwargs):
@@ -1442,7 +1459,6 @@ class JobCancelView(APIView):
     permission_classes: list = []
     # Drops the handler-shaped examples `drf_standardized_errors` injects
     # into the statuses this endpoint answers with a body of its own.
-    schema = AgentKVAutoSchema()
 
     @AgentKVKeyValidator.validate_api_key
     def post(self, request, *args, job_id=None, agent_kv_key=None, **kwargs):

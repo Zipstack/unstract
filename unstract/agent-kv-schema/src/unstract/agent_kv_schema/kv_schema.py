@@ -49,7 +49,8 @@ def _parse_aliases(raw: Any, path: str) -> list[str]:
 
     * turned the single most likely author mistake, `"aliases": "Vendor"`,
       into SIX one-character aliases -- under the ten-alias cap, so it
-      compiled, and every one of them reached the prompt;
+      compiled and submitted clean, and every one of them would now reach the
+      prompt;
     * turned `"aliases": {"Vendor": 1}` into `["Vendor"]`, reading a key out
       of a mapping nobody meant as a list; and
     * raised `TypeError` on `"aliases": 5`, which `compile_schema` does not
@@ -64,44 +65,64 @@ def _parse_aliases(raw: Any, path: str) -> list[str]:
     leading-space alias is a different string for no reason an author could
     see.
 
-    **A cap introduced in this release does not reject a stored schema.** The
-    two conditions above are shapes that were already broken -- a string or a
-    non-string entry produced garbage aliases or a 500 -- so refusing them is
-    a correction, and the author has to see it. Blankness and length are
-    different: `["   "]` and a 150-character alias compiled and extracted fine
-    on the merge base, because nothing read the field, and `MAX_ALIAS_LEN` is
-    net-new. 400ing them would turn a working pipeline into a hard failure on
-    upgrade for a field whose type and length were never published. So a blank
-    alias is dropped and an over-long one truncated, both with a warning, and
-    the extraction still runs.
+    **Nothing introduced in this release rejects a schema that submitted
+    clean.** Only the whole-value type is refused: a bare string or a mapping
+    produced garbage aliases and `5` produced a 500, so those were already
+    broken and the author has to see it. Everything that compiled on the merge
+    base still compiles -- `["   "]`, a 150-character alias and a non-string
+    ENTRY all submitted fine there, because nothing read the field, so 400ing
+    any of them would turn a working pipeline into a hard failure on upgrade
+    for a field whose type and length were never published. Blanks and
+    non-strings are dropped, over-long aliases truncated, each with one warning
+    per leaf, and the extraction still runs.
     """
     if not isinstance(raw, list):
         raise ValueError(
             f"'{path}' aliases must be a list of strings " f"(got {type(raw).__name__})"
         )
     seen: list[str] = []
+    # Tallied, not narrated. One line per OFFENDING ENTRY is unbounded by
+    # anything a caller cannot choose: `max_aliases` is applied to the
+    # survivors, so dropped blanks are counted by nothing, and tens of
+    # thousands of them fit inside AGENT_KV_MAX_SCHEMA_BYTES on a submit that
+    # is then accepted.
+    blanks = 0
+    truncated = 0
+    dropped_types: list[str] = []
     for item in raw:
         if not isinstance(item, str):
-            raise ValueError(
-                f"'{path}' aliases must be a list of strings; one entry is "
-                f"{type(item).__name__}"
-            )
+            # `list([...])` kept this as-is on the merge base, so the schema
+            # submitted clean -- which makes it the compatibility case above,
+            # not one of the already-broken shapes. Dropped, not refused.
+            dropped_types.append(type(item).__name__)
+            continue
         alias = item.strip()
         if not alias:
             # Nothing to insert into a prompt, and nothing the author can see
             # the loss of. Dropped rather than refused: see the docstring.
-            logger.warning("'%s' has a blank alias; dropping it", path)
+            blanks += 1
             continue
         if len(alias) > MAX_ALIAS_LEN:
-            logger.warning(
-                "'%s' alias exceeds %d characters; truncating it: %r...",
-                path,
-                MAX_ALIAS_LEN,
-                alias[:40],
-            )
+            truncated += 1
             alias = alias[:MAX_ALIAS_LEN]
         if alias not in seen:
             seen.append(alias)
+    if blanks:
+        logger.warning("'%s': dropped %d blank alias(es)", path, blanks)
+    if dropped_types:
+        logger.warning(
+            "'%s': dropped %d non-string alias(es) (%s)",
+            path,
+            len(dropped_types),
+            ", ".join(sorted(set(dropped_types))),
+        )
+    if truncated:
+        logger.warning(
+            "'%s': truncated %d alias(es) to %d characters",
+            path,
+            truncated,
+            MAX_ALIAS_LEN,
+        )
     return seen
 
 
@@ -240,15 +261,31 @@ def _walk_array(
             max_depth=max_depth,
             depth=depth + 1,
         )
+    array_path = ".".join(path_parts)
+    key_column = _parse_key_column(node.get("_key", ""), array_path or "<root>")
+    # `_key` SILENTLY WIDENS what `_dedup` collapses. Without a key, two rows
+    # merge only when every column matches; with one, they merge when the key
+    # alone matches -- so declaring `_key` on an array that never asked for
+    # dedup starts discarding rows that differ in their other columns. `_dedup`
+    # defaults to true, so an author who declared `_key` only to name row
+    # identity gets the wider behaviour without having chosen it, and the
+    # evidence is rows that are missing rather than rows that are wrong. Say so
+    # once, at compile, where the schema is in front of whoever wrote it.
+    if key_column and "_dedup" not in node:
+        logger.info(
+            "agent-kv schema: array %r declares _key=%r with no explicit "
+            "_dedup, so rows sharing that key will be COLLAPSED (dedup "
+            'defaults to true). Set "_dedup": false to keep every row.',
+            array_path or "<root>",
+            key_column,
+        )
     arrays.append(
         ArraySpec(
-            path=".".join(path_parts),
+            path=array_path,
             description=str(node.get("description", "")),
             item_specs=item_specs,
-            key_column=_parse_key_column(
-                node.get("_key", ""), ".".join(path_parts) or "<root>"
-            ),
-            dedup_rows=_parse_dedup(node.get("_dedup", True), ".".join(path_parts)),
+            key_column=key_column,
+            dedup_rows=_parse_dedup(node.get("_dedup", True), array_path),
         )
     )
 
@@ -309,6 +346,18 @@ def compile_arrays(
 ) -> list[ArraySpec]:
     """Compile the top-level/interior-nested array nodes to an ordered list of ArraySpecs."""
     return _compile_both(spec_json, max_depth)[1]
+
+
+def compile_all(
+    spec_json: dict[str, Any], max_depth: int = _DEFAULT_MAX_DEPTH
+) -> tuple[list[KeySpec], list[ArraySpec]]:
+    """Both halves from ONE walk.
+
+    `compile` and `compile_arrays` each run the full recursive walk and discard
+    the half they were not asked for, so calling both parses every leaf twice --
+    which doubled the alias warnings and the validation cost of every submit.
+    """
+    return _compile_both(spec_json, max_depth)
 
 
 def reassemble(

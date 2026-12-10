@@ -232,10 +232,21 @@ class _FakeResponse:
     def __exit__(self, *exc):
         return False
 
-    def iter_content(self, chunk_size=None):
-        for chunk in self._chunks:
-            self.chunks_read += 1
-            yield chunk
+    @property
+    def raw(self):
+        # `fetch` reads through `resp.raw.read1`, not `iter_content`: the
+        # deadline has to be evaluated per SOCKET READ, and
+        # `iter_content(chunk_size=N)` blocks until a full N bytes are
+        # assembled while every read resets the socket timeout. This fake
+        # models `read1`'s contract -- return what has arrived, which may be
+        # less than asked for, and b"" at EOF.
+        return self
+
+    def read1(self, amt=None, decode_content=None):
+        if not self._chunks:
+            return b""
+        self.chunks_read += 1
+        return self._chunks.pop(0)
 
 
 def _get(resp):

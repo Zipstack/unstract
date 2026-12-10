@@ -58,8 +58,9 @@ logger = logging.getLogger(__name__)
 #: seconds is not going to, and a read that stalls for 30 is abandoned.
 #:
 #: These bound a STALL, not a TRICKLE: the read timeout is per-read, so every
-#: chunk resets it and a server dripping bytes trips neither it nor the size
-#: cap. `_DEADLINE_SECONDS` below is what bounds the whole fetch.
+#: read resets it and a server dripping bytes trips neither it nor the size
+#: cap. `_DEADLINE_SECONDS` below is what bounds the whole fetch, and it is
+#: checked per socket read for that reason -- see the loop in `fetch`.
 _TIMEOUTS = (5, 30)
 
 #: Wall-clock bound on one fetch, checked in the chunk loop.
@@ -76,8 +77,9 @@ _TIMEOUTS = (5, 30)
 #: checks worker liveness, not a stalled thread.
 _DEADLINE_SECONDS = 60
 
-#: Streamed in 1 MiB chunks, so the running size check below can refuse a
-#: body that lies about its `Content-Length` before much of it is on disk.
+#: Ceiling on one read, so the running size check can refuse a body that lies
+#: about its `Content-Length` before much of it is on disk. A read may return
+#: less, which is what keeps the deadline responsive.
 _CHUNK_BYTES = 1024 * 1024
 
 _S3_REGIONAL_HOST = re.compile(r"(^|.*\.)s3[.-]([a-z0-9-]+)\.amazonaws\.com$")
@@ -206,13 +208,24 @@ def fetch(url: str) -> TemporaryUploadedFile:
                     # A non-integer `Content-Length` says nothing; the running
                     # count below is the check that cannot be fooled.
                     pass
-            for chunk in resp.iter_content(chunk_size=_CHUNK_BYTES):
-                if not chunk:
-                    continue
+            # `read1` returns as soon as ANY bytes are available, where
+            # `iter_content(chunk_size=N)` assembles a full N first. The
+            # difference is the whole point: every socket read resets the
+            # 30s read timeout, so a body trickled slower than one chunk
+            # per deadline never completes a chunk and never reaches the
+            # check below.
+            while True:
                 if time.monotonic() > deadline:
                     raise PresignedFetchError(
                         f"Fetching {safe} exceeded {_DEADLINE_SECONDS}s"
                     )
+                # `decode_content=True` because requests does the decoding in
+                # `iter_content`, not on the raw response -- without it a
+                # gzipped body would be written compressed and then fail the
+                # MIME check.
+                chunk = resp.raw.read1(_CHUNK_BYTES, decode_content=True)
+                if not chunk:
+                    break
                 downloaded += len(chunk)
                 if downloaded > max_bytes:
                     raise PresignedFetchError(too_large)
@@ -234,8 +247,13 @@ def fetch(url: str) -> TemporaryUploadedFile:
     except requests.RequestException as exc:
         # The exception's own text can quote the request URL, signature and
         # all, so the reason is described by class rather than by `str(exc)`.
+        # Host, not `safe`: `sanitized()` strips the query but keeps the object
+        # key, which carries the customer's filename. The caller-facing error
+        # below may name it -- that key is theirs -- but the log may not.
         logger.warning(
-            "agent-kv presigned fetch failed for %s: %s", safe, type(exc).__name__
+            "agent-kv presigned fetch failed for host %s: %s",
+            parsed.hostname or "?",
+            type(exc).__name__,
         )
         raise PresignedFetchError(
             f"Fetching {safe} failed: {type(exc).__name__}"

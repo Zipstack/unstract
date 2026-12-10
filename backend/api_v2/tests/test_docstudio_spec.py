@@ -65,6 +65,26 @@ _KNOWN_EXAMPLE_DIVERGENCES = {
 #: injected handler example is correct for them.
 _HANDLER_SHAPED_SCHEMAS = {"ErrorResponse", "DeploymentErrorResponse"}
 
+
+def _admits_handler_body(spec: dict, ref: str) -> bool:
+    """Does `ref` declare a body the exception handler can produce?
+
+    Resolves one level of `oneOf`, because a response may legitimately declare
+    a union that includes the handler shape -- submit's 500 does, since the
+    queue-depth count runs before its guarded block and an unhandled fault
+    there really does reach the caller as the handler body. Without this the
+    check reads such a union as "not handler-shaped" and calls the handler's
+    own example a contradiction.
+    """
+    name = ref.split("/")[-1]
+    if name in _HANDLER_SHAPED_SCHEMAS:
+        return True
+    schema = spec.get("components", {}).get("schemas", {}).get(name, {})
+    return any(
+        member.get("$ref", "").split("/")[-1] in _HANDLER_SHAPED_SCHEMAS
+        for member in schema.get("oneOf", [])
+    )
+
 #: The operations served by an API deployment, as opposed to the platform-key
 #: operations that describe the account. They authenticate differently and can
 #: fail differently, so several checks below split on this.
@@ -96,14 +116,18 @@ REJECTABLE_REQUEST_OPERATIONS = (
     | {"agentic_extract_submit", "agentic_extract_result", "agentic_extract_logs"}
 )
 
-#: The operations that can refuse a credential they recognise -- a key for
-#: another deployment, or for another organisation. Where a key that resolves
-#: at all is a key that may proceed, there is no 403 to document.
+#: The operations that answer 403 -- a credential refused, whether because it
+#: was not recognised or because it may not proceed.
 #:
-#: No agentic operation is here, deliberately: an Agent-KV key that resolves
-#: is a key that may proceed, and a job belonging to another organisation is
-#: a 404 rather than a 403 so that the two are indistinguishable.
-REFUSABLE_OPERATIONS = DEPLOYMENT_OPERATIONS | {"list_deployments"}
+#: Every agentic operation is here. `agent_kv.key_validator` raises
+#: `api_v2.exceptions.Forbidden` on all four rejection paths, and the shared
+#: wrapper does the same for an absent header, so 403 is what a caller actually
+#: receives -- `docs/agent-kv-api.md` documents it as the contract. Note this
+#: is the AUTHENTICATION refusal; authorization stays indistinguishable from
+#: absence, so another organisation's job is still a 404.
+REFUSABLE_OPERATIONS = (
+    DEPLOYMENT_OPERATIONS | {"list_deployments"} | AGENT_KV_OPERATIONS
+)
 
 #: The operations that name a resource which may not exist. Submit is the one
 #: agentic operation that names none -- it creates the job it answers with.
@@ -346,15 +370,24 @@ def test_the_deployment_operations_take_the_deployment_key() -> None:
 
 
 def test_clients_can_branch_on_every_failure_they_will_see() -> None:
-    """Every operation authenticates and can fail on the server, so these two
-    are the branches a client needs whatever it is calling.
+    """Every operation authenticates and can fail on the server, so a refusal
+    branch and a server-fault branch are what a client needs whatever it is
+    calling.
 
     403 is not universal: it moved to the deployment check below once `whoami`
     became the first operation that authenticates but cannot refuse. Keeping it
     here would have forced a status the published path can never send.
+
+    The refusal status is not universal EITHER, which is why this asks for one
+    of the two rather than for 401: the deployment prefix answers 401, and the
+    agentic prefix answers 403 because `key_validator` raises `Forbidden`.
+    Demanding 401 everywhere published a branch the agentic routes can never
+    take and left their real refusal undeclared.
     """
     for path, method, operation in _operations(_committed()):
-        assert {"401", "500"} <= set(operation["responses"]), f"{method} {path}"
+        responses = set(operation["responses"])
+        assert "500" in responses, f"{method} {path}"
+        assert responses & {"401", "403"}, f"{method} {path}"
 
 
 def test_operations_document_a_rejected_request_only_where_one_is_possible() -> None:
@@ -383,19 +416,23 @@ def test_only_the_execution_endpoint_documents_the_statuses_only_it_returns() ->
     call alone, so declaring them on the status read hands clients branches
     that can never be taken.
 
-    429 is the exception, and it is not a deployment status at all on the
-    agentic path: every Agentic Extraction call is metered per key, including
-    the reads, so every one of them can be refused with one. Split out rather
-    than carved out of the set, so the deployment reads stay held to declaring
-    none of the four.
+    429 is the exception, and on the agentic path it belongs to SUBMIT ALONE.
+    `check_key_rate` is called in `SubmitView` and in the deliberately unrouted
+    `ValidateView`, and the project configures no DRF throttle -- so status,
+    result, logs, cancel and delete cannot answer one, which is exactly what
+    `docs/AGENT_KV_RATE_LIMITING.md` promises and what makes a poll loop safe.
+    Declaring it on the reads handed clients backoff logic for a refusal that
+    cannot arrive, on the loop this endpoint's async design depends on.
     """
     fetch_and_rate_limit = {"413", "429", "502", "504"}
     for _, _, operation in _operations(_committed()):
         declared = fetch_and_rate_limit & set(operation["responses"])
         if operation["operationId"] == "execute":
             assert declared == fetch_and_rate_limit
-        elif operation["operationId"] in AGENT_KV_OPERATIONS:
+        elif operation["operationId"] == "agentic_extract_submit":
             assert declared == {"429"}
+        elif operation["operationId"] in AGENT_KV_OPERATIONS:
+            assert not declared
         else:
             assert not declared
 
@@ -617,7 +654,7 @@ def test_no_published_example_contradicts_its_own_schema() -> None:
         for code, response in operation["responses"].items():
             media = response.get("content", {}).get("application/json", {})
             ref = media.get("schema", {}).get("$ref", "")
-            if ref.split("/")[-1] in _HANDLER_SHAPED_SCHEMAS:
+            if _admits_handler_body(_committed(), ref):
                 continue
             for name, example in media.get("examples", {}).items():
                 key = (operation["operationId"], code, name, ref.split("/")[-1])
@@ -820,44 +857,28 @@ def test_both_accepted_shapes_are_published_for_a_submit() -> None:
     assert "batch_id" in _schema("BatchSubmitResponse")["required"]
 
 
-def test_the_submit_failure_body_carries_no_handler_example() -> None:
-    """`AgentKVAutoSchema` exists for this one response.
+def test_the_submit_500_now_admits_the_handler_body() -> None:
+    """Submit's 500 declares `ErrorResponse` among its branches, because the
+    queue-depth count runs before its guarded block and an unhandled fault
+    there reaches the caller as the exception handler's body. So the handler's
+    example must be PUBLISHED there, not filtered out -- a closed two-member
+    union plus no example told a generated client that body could not arrive.
 
-    A single-document submit that is accepted and then cannot be run answers
-    500 with its own body -- the job id is in it, and it is the only handle
-    the caller gets -- while the standardized-errors schema class appends an
-    example of the exception handler's body to every 500 it manages. Publishing
-    both makes the artifact contradict itself in one media-type object, which
-    is what `test_no_published_example_contradicts_its_own_schema` fails on;
-    this says the filter is what prevents it rather than luck.
+    This replaced a test for `AgentKVAutoSchema`, a schema class that existed
+    only to strip that example from submit's 500. Once the union admits the
+    shape, the filter had nothing left to filter -- the library injects no
+    examples for 409, the only other status it was keyed to -- so the class
+    was retired rather than left as dead weight, which is what its own test
+    asked for. `test_no_published_example_contradicts_its_own_schema` still
+    guards the underlying invariant structurally.
     """
-    from drf_standardized_errors.openapi import get_error_examples
+    media = _submit_op()["responses"]["500"]["content"]["application/json"]
+    examples = media.get("examples") or {}
 
-    (submit,) = (
-        operation
-        for _, _, operation in _operations(_committed())
-        if operation["operationId"] == "agentic_extract_submit"
-    )
-    media = submit["responses"]["500"]["content"]["application/json"]
-
-    # The 500 is now the two-shape component (a batch where nothing was
-    # accepted answers the batch body), so SubmitFailed is one branch of it
-    # rather than the whole schema. What this test is about is unchanged: the
-    # response carries no handler example beside its own schema.
-    component = media["schema"]["$ref"].rsplit("/", 1)[-1]
-    assert component == "AgenticExtractSubmitFailed"
-    branches = {
-        b["$ref"].rsplit("/", 1)[-1] for b in _schema(component)["oneOf"]
-    }
-    assert "SubmitFailed" in branches
-    assert not media.get("examples"), media.get("examples")
-    # There IS something to filter: without the filter the example above is
-    # what would be published, so an upstream change that stops injecting it
-    # retires `AgentKVAutoSchema` rather than leaving it as dead weight.
-    # `status_codes` are strings, which is also what the filter compares on.
+    assert examples, "submit's 500 publishes no handler example"
     assert any(
-        "500" in example.status_codes for example in get_error_examples()
-    ), "nothing injects a 500 example any more; AgentKVAutoSchema is now dead code"
+        "errors" in example.get("value", {}) for example in examples.values()
+    ), examples
 
 
 def test_no_published_default_is_a_value_its_own_field_rejects() -> None:
@@ -945,7 +966,11 @@ def test_the_submit_500_admits_the_batch_body_as_well():
     component = ref["$ref"].rsplit("/", 1)[-1]
     refs = {b["$ref"].rsplit("/", 1)[-1] for b in _schema(component)["oneOf"]}
 
-    assert refs == {"SubmitFailed", "BatchSubmitResponse"}
+    # `ErrorResponse` is the third branch: the queue-depth COUNT runs before
+    # submit's guarded block, so a dropped connection there escapes as the
+    # exception handler's body -- a shape a closed two-member union told a
+    # generated client it could not receive.
+    assert refs == {"SubmitFailed", "BatchSubmitResponse", "ErrorResponse"}
 
 
 def test_the_status_document_publishes_queued():

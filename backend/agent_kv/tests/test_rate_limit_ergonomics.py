@@ -274,3 +274,27 @@ def test_the_documented_settings_exist():
     ):
         assert name in text, name
         assert hasattr(settings, name), name
+
+
+def test_only_the_codes_with_a_known_wait_carry_retry_after():
+    """The published 429 description names which codes send the header, so the
+    set has to be pinned or the description drifts from the code silently.
+
+    `KeyRateLimited` knows the remainder of its window and `LimiterUnavailable`
+    defaults a deliberate guess. The other three clear as jobs finish, so a
+    fixed interval would be an invented number -- they send nothing, and the
+    description says so.
+    """
+    from agent_kv.exceptions import (
+        ConcurrencyLimited,
+        KeyRateLimited,
+        LimiterUnavailable,
+        QueueFull,
+    )
+
+    assert KeyRateLimited(retry_after=12).wait == 12
+    assert LimiterUnavailable().wait == LimiterUnavailable.RETRY_AFTER_SECONDS
+    # No header: `raise QueueFull(full)` and `raise ConcurrencyLimited(full,
+    # code=...)` are how `execution_views` raises them, with no retry_after.
+    assert QueueFull("full").wait is None
+    assert ConcurrencyLimited("full", code="org_concurrency_limit_exceeded").wait is None

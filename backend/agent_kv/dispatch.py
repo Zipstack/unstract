@@ -237,7 +237,9 @@ def dispatch_job(
                 # against. The measured count still rides along separately.
                 "max_pages": settings.AGENT_KV_MAX_PAGES,
                 "pages_total": job.pages_total,
-                INCLUDE_REVIEW_TEXT_PARAM: bool(job.hitl_queue_name),
+                INCLUDE_REVIEW_TEXT_PARAM: bool(
+                    job.hitl_queue_name or job.hitl_packet_id
+                ),
             },
         )
         # Last check before spending money. A cancel can land between the

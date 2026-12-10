@@ -344,7 +344,10 @@ class FinalizeView(APIView):
             # job the API would still call RUNNING. Never raises -- the
             # extraction is already stored and billed, and a push failure must
             # not turn a paid result into a job failure (see `hitl`).
-            if job.hitl_queue_name:
+            # Either opt-in routes a review copy. `push_completed_job`'s own
+            # guard handles the neither-set case, and a packet with no queue
+            # is a destination in its own right.
+            if job.hitl_queue_name or job.hitl_packet_id:
                 push_completed_job(job, result, review_text=review_text)
             return True, False
         return False, _attach_or_discard(

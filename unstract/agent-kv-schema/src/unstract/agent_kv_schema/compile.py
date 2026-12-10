@@ -348,8 +348,9 @@ def compile_schema(spec: dict, caps: SchemaCaps | None = None) -> CompiledSchema
     # that bypass and to guarantee a clean SchemaError instead of an uncaught
     # RecursionError on a deeply-nested input.
     try:
-        key_specs = kv_schema.compile(spec, max_depth=caps.max_depth)
-        array_specs = kv_schema.compile_arrays(spec, max_depth=caps.max_depth)
+        # One walk, both halves: `compile` + `compile_arrays` walked the whole
+        # tree twice and parsed every leaf's aliases twice with it.
+        key_specs, array_specs = kv_schema.compile_all(spec, max_depth=caps.max_depth)
     except ValueError as e:
         raise SchemaError(str(e)) from e
 

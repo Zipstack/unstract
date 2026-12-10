@@ -12,6 +12,7 @@ from unstract.agent_kv_schema import (
     SchemaError,
     compile_schema,
 )
+from unstract.agent_kv_schema.kv_schema import compile_all
 from unstract.agent_kv_schema.kv_schema import MAX_ALIAS_LEN
 
 VALID = {
@@ -579,9 +580,20 @@ def test_a_non_iterable_aliases_is_a_schema_error_not_a_crash():
 
 
 @pytest.mark.parametrize("entry", [1, None, True, ["Supplier"], {"a": 1}])
-def test_a_non_string_alias_entry_is_refused(entry):
-    with pytest.raises(SchemaError, match="must be a list of strings"):
-        compile_schema(_leaf_with(aliases=["Supplier", entry]))
+def test_a_non_string_alias_entry_is_dropped(entry, caplog):
+    """Inverted deliberately: this used to assert a 400.
+
+    `list(node.get("aliases", []))` on the merge base kept a non-string entry
+    as-is, so `["Supplier", 1234]` compiled and submitted clean -- it is the
+    compatibility case, not one of the already-broken shapes. The whole-value
+    type checks above stay strict, because those really did produce garbage
+    aliases or a 500.
+    """
+    with caplog.at_level(logging.WARNING):
+        out = compile_schema(_leaf_with(aliases=["Supplier", entry]))
+
+    assert out.key_specs[0].aliases == ["Supplier"]
+    assert "non-string alias" in caplog.text
 
 
 @pytest.mark.parametrize("blank", ["", "   ", "\t\n"])
@@ -595,9 +607,12 @@ def test_a_blank_alias_is_dropped_rather_than_refused(blank, caplog):
     failure on upgrade. Nothing on a page is labelled with whitespace, so
     dropping it loses the author nothing; the warning is how they find out.
 
-    The shapes that ARE refused above are different: a bare string or a
-    non-string entry produced garbage aliases or a 500, so those were already
-    broken and the author has to see it.
+    The shape that IS refused is the whole-value type: a bare string or a
+    mapping produced garbage aliases and `5` produced a 500, so those were
+    already broken and the author has to see it. A non-string ENTRY is not in
+    that set -- it submitted clean on the merge base -- so it is dropped with a
+    warning like a blank, which `test_a_non_string_alias_entry_is_dropped`
+    pins.
     """
     with caplog.at_level(logging.WARNING):
         out = compile_schema(_leaf_with(aliases=["Supplier", blank]))
@@ -617,7 +632,31 @@ def test_an_over_long_alias_is_truncated_rather_than_refused(caplog):
         out = compile_schema(_leaf_with(aliases=[long_alias]))
 
     assert out.key_specs[0].aliases == ["X" * MAX_ALIAS_LEN]
-    assert "truncating" in caplog.text
+    assert "truncated 1 alias" in caplog.text
+
+
+def test_alias_warnings_are_one_per_leaf_not_one_per_entry(caplog):
+    """The warning count must not track the number of offending ENTRIES.
+
+    `max_aliases` is applied to the SURVIVORS, so dropped blanks are bounded by
+    nothing except AGENT_KV_MAX_SCHEMA_BYTES -- tens of thousands of them fit
+    inside it on a submit that is then accepted. One line per entry made an
+    accepted request an unbounded log write, so the counts are tallied and
+    reported once per leaf.
+    """
+    many = 500
+
+    with caplog.at_level(logging.WARNING):
+        out = compile_schema(
+            _leaf_with(aliases=["Supplier"] + [""] * many + ["Y" * 150] * many)
+        )
+
+    assert out.key_specs[0].aliases == ["Supplier", "Y" * MAX_ALIAS_LEN]
+    lines = [r for r in caplog.records if "alias" in r.getMessage()]
+    # Two kinds of problem on one leaf, so two lines -- not 1000.
+    assert len(lines) == 2, [r.getMessage() for r in lines]
+    assert f"dropped {many} blank" in caplog.text
+    assert f"truncated {many} alias" in caplog.text
 
 
 def test_an_alias_at_the_cap_is_untouched():
@@ -718,3 +757,54 @@ def test_a_non_string_key_column_is_refused_by_name(bad):
                 }
             }
         )
+
+
+def test_declaring_a_key_without_dedup_says_what_it_turned_on(caplog):
+    """`_key` silently widens what `_dedup` collapses, so it says so.
+
+    Without a key, two rows merge only when every column matches. With one,
+    they merge when the key alone matches -- so an author who declared `_key`
+    purely to name row identity starts losing rows that differ elsewhere, and
+    the evidence is rows that are absent rather than rows that are wrong.
+    `_dedup` defaults to true, so nothing in the schema records that choice.
+    """
+    spec = {
+        "invoices": {
+            "description": "One row per invoice",
+            "_key": "invoice_no",
+            "_array": {
+                "invoice_no": {"description": "Invoice number"},
+                "amount": {"description": "Total", "format": "currency"},
+            },
+        }
+    }
+    with caplog.at_level(logging.INFO):
+        compile_all(spec)
+
+    said = [r.getMessage() for r in caplog.records if "_dedup" in r.getMessage()]
+    assert len(said) == 1
+    assert "invoices" in said[0]
+    assert "invoice_no" in said[0]
+
+
+def test_declaring_both_is_silent_because_the_author_chose(caplog):
+    """An explicit `_dedup` is a decision, so there is nothing to warn about --
+    either value. A warning on the explicit case would train authors to ignore
+    it, which is how the implicit case stops being noticed.
+    """
+    for dedup in (True, False):
+        caplog.clear()
+        spec = {
+            "invoices": {
+                "description": "One row per invoice",
+                "_key": "invoice_no",
+                "_dedup": dedup,
+                "_array": {
+                    "invoice_no": {"description": "Invoice number"},
+                    "amount": {"description": "Total", "format": "currency"},
+                },
+            }
+        }
+        with caplog.at_level(logging.INFO):
+            compile_all(spec)
+        assert not [r for r in caplog.records if "_dedup" in r.getMessage()]

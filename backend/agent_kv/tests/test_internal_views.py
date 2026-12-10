@@ -1344,3 +1344,59 @@ def test_a_failure_finalize_stores_no_review_text(
     )
 
     assert stored == [{"record": {"a": 1}}]
+
+
+@mock.patch.object(iv.AgentKVConcurrencyLimiter, "release")
+@mock.patch.object(iv, "push_completed_job")
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(iv, "delete_input")
+@mock.patch.object(iv, "write_result", return_value="org/o/agent_kv/j/result.json")
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_packet_with_no_queue_still_gets_its_review_copy(
+    m_jobs, m_write, m_delete_input, m_mark_terminal, m_push, m_release
+):
+    """`hitl_packet_id` is a destination in its own right.
+
+    Gating the push on `hitl_queue_name` alone silently dropped every
+    packet-routed job: the submit accepted `hitl_packet_id`, the row recorded
+    it, and the reviewer's packet then stayed empty with nothing logged. A
+    packet is the HIGHEST-precedence HITL source, so this is the case most
+    likely to be used deliberately.
+    """
+    job = AgentKVJob(status=JobStatus.RUNNING, hitl_packet_id="pkt-0001")
+    m_jobs.filter.return_value.first.return_value = job
+
+    resp = iv.FinalizeView.as_view()(
+        _post("/x", {"org_id": "org1", "success": True, "result": {"record": {"a": 1}}}),
+        job_id=uuid.uuid4(),
+    )
+
+    assert resp.status_code == 200
+    m_push.assert_called_once_with(job, {"record": {"a": 1}}, review_text=None)
+
+
+@mock.patch.object(iv.AgentKVConcurrencyLimiter, "release")
+@mock.patch.object(iv, "push_completed_job")
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(iv, "delete_input")
+@mock.patch.object(iv, "write_result", return_value="org/o/agent_kv/j/result.json")
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_job_with_neither_hitl_opt_in_is_not_pushed(
+    m_jobs, m_write, m_delete_input, m_mark_terminal, m_push, m_release
+):
+    """The other half of the condition: no opt-in, no push.
+
+    `push_completed_job` guards this case itself, so the check here is about
+    not making the call at all -- a review copy for a caller who asked for none
+    is a disclosure, not a courtesy.
+    """
+    job = AgentKVJob(status=JobStatus.RUNNING)
+    m_jobs.filter.return_value.first.return_value = job
+
+    resp = iv.FinalizeView.as_view()(
+        _post("/x", {"org_id": "org1", "success": True, "result": {"record": {"a": 1}}}),
+        job_id=uuid.uuid4(),
+    )
+
+    assert resp.status_code == 200
+    m_push.assert_not_called()

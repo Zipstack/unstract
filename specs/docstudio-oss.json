@@ -222,6 +222,9 @@
           },
           {
             "$ref": "#/components/schemas/BatchSubmitResponse"
+          },
+          {
+            "$ref": "#/components/schemas/ErrorResponse"
           }
         ]
       },
@@ -782,7 +785,7 @@
         "type": "object"
       },
       "StatusDocument": {
-        "description": "A job's state, as `GET /{job_id}` reports it.\n\nThe optional keys are omitted rather than nulled: a job that named no\nreview queue gets the document it would have got before review existed.\nSee `docs/agent-kv-api.md` \u00a77.2.",
+        "description": "A job's state, as `GET /{job_id}` reports it.\n\nThe optional keys are omitted rather than nulled: a job that named no\nreview queue gets the document it would have got before review existed.\nSee `docs/agent-kv-api.md` \u00a74.",
         "properties": {
           "adapters": {
             "additionalProperties": {
@@ -1034,29 +1037,27 @@
             },
             "description": "The request failed validation; nothing was started and nothing is billed."
           },
-          "401": {
+          "402": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The organisation's subscription does not admit this job."
+          },
+          "403": {
             "content": {
               "application/json": {
                 "examples": {
-                  "AuthenticationFailed": {
+                  "PermissionDenied": {
                     "value": {
                       "errors": [
                         {
                           "attr": null,
-                          "code": "authentication_failed",
-                          "detail": "Incorrect authentication credentials."
-                        }
-                      ],
-                      "type": "client_error"
-                    }
-                  },
-                  "NotAuthenticated": {
-                    "value": {
-                      "errors": [
-                        {
-                          "attr": null,
-                          "code": "not_authenticated",
-                          "detail": "Authentication credentials were not provided."
+                          "code": "permission_denied",
+                          "detail": "You do not have permission to perform this action."
                         }
                       ],
                       "type": "client_error"
@@ -1069,16 +1070,6 @@
               }
             },
             "description": "No usable Agent-KV API key was supplied -- absent, malformed, unknown, or revoked."
-          },
-          "402": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "The organisation's subscription does not admit this job."
           },
           "429": {
             "content": {
@@ -1102,17 +1093,31 @@
                 }
               }
             },
-            "description": "The key's per-minute request rate was exceeded, or the rate limiter is unreachable and the request was refused rather than left unmetered. `errors[0].code` tells them apart and `Retry-After` says how long to wait."
+            "description": "The request was refused rather than queued or left unmetered. `errors[0].code` distinguishes them: `key_rate_limit_exceeded` (the key's per-minute rate), `limiter_unavailable` (the limiter is unreachable), `queue_full` (the organisation is at its queue depth bound), and `org_concurrency_limit_exceeded` / `platform_concurrency_limit_exceeded` (a ceiling, with queueing disabled). `Retry-After` is sent on `key_rate_limit_exceeded` and `limiter_unavailable`, where the wait is known. The other three clear as jobs finish rather than after a fixed interval, so they carry no header and a caller should poll or back off."
           },
           "500": {
             "content": {
               "application/json": {
+                "examples": {
+                  "APIException": {
+                    "value": {
+                      "errors": [
+                        {
+                          "attr": null,
+                          "code": "error",
+                          "detail": "A server error occurred."
+                        }
+                      ],
+                      "type": "server_error"
+                    }
+                  }
+                },
                 "schema": {
                   "$ref": "#/components/schemas/AgenticExtractSubmitFailed"
                 }
               }
             },
-            "description": "Accepted and then not runnable. A single-document submit carries the job that failed; a batch in which nothing was accepted carries the batch body with `accepted: 0`."
+            "description": "Accepted and then not runnable, or an unhandled server fault. A single-document submit carries the job that failed; a batch in which nothing was accepted carries the batch body with `accepted: 0`; an unexpected fault carries the standard error body."
           },
           "501": {
             "content": {
@@ -1173,29 +1178,17 @@
             },
             "description": ""
           },
-          "401": {
+          "403": {
             "content": {
               "application/json": {
                 "examples": {
-                  "AuthenticationFailed": {
+                  "PermissionDenied": {
                     "value": {
                       "errors": [
                         {
                           "attr": null,
-                          "code": "authentication_failed",
-                          "detail": "Incorrect authentication credentials."
-                        }
-                      ],
-                      "type": "client_error"
-                    }
-                  },
-                  "NotAuthenticated": {
-                    "value": {
-                      "errors": [
-                        {
-                          "attr": null,
-                          "code": "not_authenticated",
-                          "detail": "Authentication credentials were not provided."
+                          "code": "permission_denied",
+                          "detail": "You do not have permission to perform this action."
                         }
                       ],
                       "type": "client_error"
@@ -1233,30 +1226,6 @@
             },
             "description": "No such batch for this key's organisation -- unknown, or every job in it has passed its retention window."
           },
-          "429": {
-            "content": {
-              "application/json": {
-                "examples": {
-                  "Throttled": {
-                    "value": {
-                      "errors": [
-                        {
-                          "attr": null,
-                          "code": "throttled",
-                          "detail": "Request was throttled."
-                        }
-                      ],
-                      "type": "client_error"
-                    }
-                  }
-                },
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "The key's per-minute request rate was exceeded, or the rate limiter is unreachable and the request was refused rather than left unmetered. `errors[0].code` tells them apart and `Retry-After` says how long to wait."
-          },
           "500": {
             "description": "The request could not be served. The body is not guaranteed to be JSON."
           }
@@ -1292,29 +1261,17 @@
           "204": {
             "description": "The deletion is recorded and the files are gone. The job row survives as an audit trail, so its status endpoint keeps answering while its result and log endpoints 404."
           },
-          "401": {
+          "403": {
             "content": {
               "application/json": {
                 "examples": {
-                  "AuthenticationFailed": {
+                  "PermissionDenied": {
                     "value": {
                       "errors": [
                         {
                           "attr": null,
-                          "code": "authentication_failed",
-                          "detail": "Incorrect authentication credentials."
-                        }
-                      ],
-                      "type": "client_error"
-                    }
-                  },
-                  "NotAuthenticated": {
-                    "value": {
-                      "errors": [
-                        {
-                          "attr": null,
-                          "code": "not_authenticated",
-                          "detail": "Authentication credentials were not provided."
+                          "code": "permission_denied",
+                          "detail": "You do not have permission to perform this action."
                         }
                       ],
                       "type": "client_error"
@@ -1351,30 +1308,6 @@
               }
             },
             "description": "No such job for this key's organisation -- unknown, or its retention window has passed."
-          },
-          "429": {
-            "content": {
-              "application/json": {
-                "examples": {
-                  "Throttled": {
-                    "value": {
-                      "errors": [
-                        {
-                          "attr": null,
-                          "code": "throttled",
-                          "detail": "Request was throttled."
-                        }
-                      ],
-                      "type": "client_error"
-                    }
-                  }
-                },
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "The key's per-minute request rate was exceeded, or the rate limiter is unreachable and the request was refused rather than left unmetered. `errors[0].code` tells them apart and `Retry-After` says how long to wait."
           },
           "500": {
             "description": "The request could not be served. The body is not guaranteed to be JSON."
@@ -1416,29 +1349,17 @@
             },
             "description": ""
           },
-          "401": {
+          "403": {
             "content": {
               "application/json": {
                 "examples": {
-                  "AuthenticationFailed": {
+                  "PermissionDenied": {
                     "value": {
                       "errors": [
                         {
                           "attr": null,
-                          "code": "authentication_failed",
-                          "detail": "Incorrect authentication credentials."
-                        }
-                      ],
-                      "type": "client_error"
-                    }
-                  },
-                  "NotAuthenticated": {
-                    "value": {
-                      "errors": [
-                        {
-                          "attr": null,
-                          "code": "not_authenticated",
-                          "detail": "Authentication credentials were not provided."
+                          "code": "permission_denied",
+                          "detail": "You do not have permission to perform this action."
                         }
                       ],
                       "type": "client_error"
@@ -1475,30 +1396,6 @@
               }
             },
             "description": "No such job for this key's organisation -- unknown, or its retention window has passed."
-          },
-          "429": {
-            "content": {
-              "application/json": {
-                "examples": {
-                  "Throttled": {
-                    "value": {
-                      "errors": [
-                        {
-                          "attr": null,
-                          "code": "throttled",
-                          "detail": "Request was throttled."
-                        }
-                      ],
-                      "type": "client_error"
-                    }
-                  }
-                },
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "The key's per-minute request rate was exceeded, or the rate limiter is unreachable and the request was refused rather than left unmetered. `errors[0].code` tells them apart and `Retry-After` says how long to wait."
           },
           "500": {
             "description": "The request could not be served. The body is not guaranteed to be JSON."
@@ -1542,29 +1439,17 @@
             },
             "description": ""
           },
-          "401": {
+          "403": {
             "content": {
               "application/json": {
                 "examples": {
-                  "AuthenticationFailed": {
+                  "PermissionDenied": {
                     "value": {
                       "errors": [
                         {
                           "attr": null,
-                          "code": "authentication_failed",
-                          "detail": "Incorrect authentication credentials."
-                        }
-                      ],
-                      "type": "client_error"
-                    }
-                  },
-                  "NotAuthenticated": {
-                    "value": {
-                      "errors": [
-                        {
-                          "attr": null,
-                          "code": "not_authenticated",
-                          "detail": "Authentication credentials were not provided."
+                          "code": "permission_denied",
+                          "detail": "You do not have permission to perform this action."
                         }
                       ],
                       "type": "client_error"
@@ -1611,30 +1496,6 @@
               }
             },
             "description": "The job had already finished; the body carries the status it finished in."
-          },
-          "429": {
-            "content": {
-              "application/json": {
-                "examples": {
-                  "Throttled": {
-                    "value": {
-                      "errors": [
-                        {
-                          "attr": null,
-                          "code": "throttled",
-                          "detail": "Request was throttled."
-                        }
-                      ],
-                      "type": "client_error"
-                    }
-                  }
-                },
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "The key's per-minute request rate was exceeded, or the rate limiter is unreachable and the request was refused rather than left unmetered. `errors[0].code` tells them apart and `Retry-After` says how long to wait."
           },
           "500": {
             "description": "The request could not be served. The body is not guaranteed to be JSON."
@@ -1714,29 +1575,17 @@
             },
             "description": "A query parameter was malformed."
           },
-          "401": {
+          "403": {
             "content": {
               "application/json": {
                 "examples": {
-                  "AuthenticationFailed": {
+                  "PermissionDenied": {
                     "value": {
                       "errors": [
                         {
                           "attr": null,
-                          "code": "authentication_failed",
-                          "detail": "Incorrect authentication credentials."
-                        }
-                      ],
-                      "type": "client_error"
-                    }
-                  },
-                  "NotAuthenticated": {
-                    "value": {
-                      "errors": [
-                        {
-                          "attr": null,
-                          "code": "not_authenticated",
-                          "detail": "Authentication credentials were not provided."
+                          "code": "permission_denied",
+                          "detail": "You do not have permission to perform this action."
                         }
                       ],
                       "type": "client_error"
@@ -1773,30 +1622,6 @@
               }
             },
             "description": "No such job for this key's organisation -- unknown, or its retention window has passed."
-          },
-          "429": {
-            "content": {
-              "application/json": {
-                "examples": {
-                  "Throttled": {
-                    "value": {
-                      "errors": [
-                        {
-                          "attr": null,
-                          "code": "throttled",
-                          "detail": "Request was throttled."
-                        }
-                      ],
-                      "type": "client_error"
-                    }
-                  }
-                },
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "The key's per-minute request rate was exceeded, or the rate limiter is unreachable and the request was refused rather than left unmetered. `errors[0].code` tells them apart and `Retry-After` says how long to wait."
           },
           "500": {
             "description": "The request could not be served. The body is not guaranteed to be JSON."
@@ -1874,29 +1699,17 @@
             },
             "description": "A shaping flag carried a value that is not a boolean. Refused rather than read as `false`, so `?include_metadata=flase` cannot quietly delete the audit trail from the response."
           },
-          "401": {
+          "403": {
             "content": {
               "application/json": {
                 "examples": {
-                  "AuthenticationFailed": {
+                  "PermissionDenied": {
                     "value": {
                       "errors": [
                         {
                           "attr": null,
-                          "code": "authentication_failed",
-                          "detail": "Incorrect authentication credentials."
-                        }
-                      ],
-                      "type": "client_error"
-                    }
-                  },
-                  "NotAuthenticated": {
-                    "value": {
-                      "errors": [
-                        {
-                          "attr": null,
-                          "code": "not_authenticated",
-                          "detail": "Authentication credentials were not provided."
+                          "code": "permission_denied",
+                          "detail": "You do not have permission to perform this action."
                         }
                       ],
                       "type": "client_error"
@@ -1943,30 +1756,6 @@
               }
             },
             "description": "The job has not finished; the body carries its current `status`."
-          },
-          "429": {
-            "content": {
-              "application/json": {
-                "examples": {
-                  "Throttled": {
-                    "value": {
-                      "errors": [
-                        {
-                          "attr": null,
-                          "code": "throttled",
-                          "detail": "Request was throttled."
-                        }
-                      ],
-                      "type": "client_error"
-                    }
-                  }
-                },
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "The key's per-minute request rate was exceeded, or the rate limiter is unreachable and the request was refused rather than left unmetered. `errors[0].code` tells them apart and `Retry-After` says how long to wait."
           },
           "500": {
             "description": "The request could not be served. The body is not guaranteed to be JSON."

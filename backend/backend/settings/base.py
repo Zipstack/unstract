@@ -350,7 +350,21 @@ AGENT_KV_MAX_TIMEOUT_SECONDS = int(os.environ.get("AGENT_KV_MAX_TIMEOUT_SECONDS"
 # Before queueing that was an obvious 429 storm; with it, every submit returns
 # 202 and the whole backlog is failed an hour later. The row-level setter
 # already refuses `< 1` and says why; this is the same floor at the setting.
-AGENT_KV_CONCURRENT_LIMIT = max(1, int(os.environ.get("AGENT_KV_CONCURRENT_LIMIT", 5)))
+_agent_kv_concurrent_limit_raw = os.environ.get("AGENT_KV_CONCURRENT_LIMIT")
+AGENT_KV_CONCURRENT_LIMIT = max(1, int(_agent_kv_concurrent_limit_raw or 5))
+if _agent_kv_concurrent_limit_raw and int(_agent_kv_concurrent_limit_raw) < 1:
+    # Said out loud, because `0` WAS a usable hard stop before queueing: the
+    # acquire script tested `ZCARD >= org_limit`, so it refused every submit.
+    # Clamping it silently makes an operator who stopped agentic work find it
+    # running again after an upgrade, one job at a time, spending LLM budget.
+    # The row-level setter refuses `< 1` loudly; this is the same mistake on
+    # the other path and it owes the same warning.
+    logging.getLogger(__name__).warning(
+        "AGENT_KV_CONCURRENT_LIMIT=%s is below the floor of 1 and has been "
+        "clamped to 1; agentic extraction is NOT stopped. Set "
+        "AGENT_KV_KV_EXTRACTOR_ENABLED=false to stop it.",
+        _agent_kv_concurrent_limit_raw,
+    )
 # Platform-wide in-flight ceiling across every organisation. 0 disables it.
 #
 # 0 by default because the sibling setting above is set in no values file and no
@@ -374,22 +388,47 @@ AGENT_KV_ORG_LIMIT_CACHE_TTL_SECONDS = int(
 AGENT_KV_KEY_RATE_LIMIT_PER_MINUTE = int(
     os.environ.get("AGENT_KV_KEY_RATE_LIMIT_PER_MINUTE", 60)
 )
+# The two figures the queue's wait budget and its depth bound are BOTH
+# dimensioned against. Named here because the two must agree on them: a number
+# picked independently for one contradicts the other, which is how the depth
+# bound came to admit ~6x more work than the budget could drain. Neither is
+# importable into settings -- MAX_FILES_ALLOWED lives on the submit serializer
+# and EXECUTOR_TASK_TIME_LIMIT is a worker env var -- so they are restated here
+# once rather than inlined twice.
+#: agent_kv.execution_serializers.SubmitSerializer.MAX_FILES_ALLOWED
+_AGENT_KV_MAX_FILES_PER_SUBMIT = 32
+#: EXECUTOR_TASK_TIME_LIMIT (workers/sample.env). The WORST case, not the
+#: typical one: a single agentic extraction is sanctioned up to this because it
+#: runs LLM inference.
+_AGENT_KV_WORST_CASE_EXTRACTION_SECONDS = 3600
+
 # How long an accepted job may wait for a free concurrency slot before it is
 # failed. A queue needs a bound, or a batch submitted into a saturated
 # organisation sits until the result TTL reaps it with the caller told nothing.
 #
 # Derived from how long a full batch legitimately takes to DRAIN, not from an
 # unrelated knob. The queue advances one job per completion, so the tail of a
-# `MAX_FILES_ALLOWED`-file batch waits `MAX_FILES_ALLOWED / ceiling` extraction
-# cycles. At the default ceiling of 5 and 32 files that is 7 cycles, and a
-# single agentic extraction is sanctioned up to EXECUTOR_TASK_TIME_LIMIT
-# (3600s, `workers/sample.env`) because it runs LLM inference.
+# `MAX_FILES_ALLOWED`-file batch waits `ceil(MAX_FILES_ALLOWED / ceiling)`
+# extraction cycles. At the default ceiling of 5 and 32 files that is
+# `ceil(6.4)` = 7 cycles, each up to
+# `_AGENT_KV_WORST_CASE_EXTRACTION_SECONDS`.
 #
 # An hour -- the previous value, taken from AGENT_KV_SWEEP_GRACE_SECONDS --
 # failed the tail of the feature's own headline case whenever one document took
 # longer than ten minutes, while capacity was draining normally.
+#
+# DERIVED, not a literal: `7 * 3600` is only the right answer at the DEFAULT
+# ceiling of 5. A deployment setting AGENT_KV_CONCURRENT_LIMIT=2 needs
+# `ceil(32/2)` = 16 cycles, and the fixed 25200s then failed the tail of a full
+# batch while capacity drained normally -- the exact failure the value's own
+# comment says it exists to prevent. The ceiling is the one input an operator
+# changes per deployment, so this has to move with it.
 AGENT_KV_MAX_QUEUE_WAIT_SECONDS = int(
-    os.environ.get("AGENT_KV_MAX_QUEUE_WAIT_SECONDS", 7 * 3600)
+    os.environ.get(
+        "AGENT_KV_MAX_QUEUE_WAIT_SECONDS",
+        -(-_AGENT_KV_MAX_FILES_PER_SUBMIT // AGENT_KV_CONCURRENT_LIMIT)
+        * _AGENT_KV_WORST_CASE_EXTRACTION_SECONDS,
+    )
 )
 # How many jobs ONE organisation may have waiting for a slot.
 #
@@ -400,10 +439,33 @@ AGENT_KV_MAX_QUEUE_WAIT_SECONDS = int(
 # may never run -- and the batch body reports 202 whatever the depth, so a
 # caller submitting in a loop gets no signal to stop.
 #
-# 200 = a little over six full 32-file batches, so a caller working the
-# documented maximum is never refused for depth, while a runaway loop is.
-# Beyond it a submit is refused with a 429, which IS the signal.
-AGENT_KV_MAX_QUEUED_PER_ORG = int(os.environ.get("AGENT_KV_MAX_QUEUED_PER_ORG", 200))
+# DERIVED FROM THE WAIT BUDGET, because the two answer the same question and a
+# number picked independently contradicts it. The queue advances one job per
+# completion, so in AGENT_KV_MAX_QUEUE_WAIT_SECONDS at most
+# `ceiling * (wait / EXECUTOR_TASK_TIME_LIMIT)` jobs can be promoted -- 35 at
+# the defaults. Admitting more than that is admitting work the budget will
+# fail: at 200, a caller submitting six 32-file batches got 202 for all 192 and
+# roughly 165 came back FAILED hours later, each having already committed its
+# document to object storage, while the system drained normally.
+#
+# 35 still never refuses one full 32-file batch for depth, which is the
+# documented maximum. The "six batches" figure the old default was justified by
+# was never derived from anything.
+#
+# A deployment whose extractions finish well inside EXECUTOR_TASK_TIME_LIMIT
+# drains faster than this and can raise it; that is what the env var is for.
+AGENT_KV_MAX_QUEUED_PER_ORG = int(
+    os.environ.get(
+        "AGENT_KV_MAX_QUEUED_PER_ORG",
+        max(
+            _AGENT_KV_MAX_FILES_PER_SUBMIT,
+            AGENT_KV_CONCURRENT_LIMIT
+            * (
+                AGENT_KV_MAX_QUEUE_WAIT_SECONDS // _AGENT_KV_WORST_CASE_EXTRACTION_SECONDS
+            ),
+        ),
+    )
+)
 # Does a full ceiling QUEUE the job (True) or refuse it with a 429 (False)?
 #
 # True is the feature: a 32-file batch against a ceiling of 5 would otherwise

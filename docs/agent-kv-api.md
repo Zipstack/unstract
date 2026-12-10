@@ -2530,7 +2530,9 @@ with the default shown:
 | `AGENT_KV_CONCURRENT_LIMIT` | `5` | **Default** ceiling on an organization's concurrently-extracting jobs (own Redis namespace); an `AgentKVOrganizationRateLimit` row overrides it per organization. Exceeding it **queues** rather than refusing — see [`AGENT_KV_RATE_LIMITING.md`](AGENT_KV_RATE_LIMITING.md) for the operator commands. Fails **closed** (429 `limiter_unavailable`) when Redis is unreachable, since a job accepted then could not be promoted either — see `AGENT_KV_LIMITER_FAIL_OPEN`. |
 | `AGENT_KV_GLOBAL_CONCURRENT_LIMIT` | `0` *(disabled)* | Platform-wide ceiling across every organization, enforced in the same atomic script as the per-org one. `0` disables it, and is the default because no deployment has ever set the per-org sibling — the chart derives the real figure from the worker pool that serves the jobs. A guard against oversubscribing that pool, not a measured capacity. Exceeding it queues, and an unreachable Redis fails **closed**, exactly as above. |
 | `AGENT_KV_ORG_LIMIT_CACHE_TTL_SECONDS` | `600` | How long a resolved per-organization ceiling is cached. Read-refreshed, so a busy organization never pays the lookup; saving or deleting the row invalidates immediately, so this bounds only a change made outside the management commands. |
-| `AGENT_KV_MAX_QUEUE_WAIT_SECONDS` | `3600` | How long an accepted job may wait for a free slot before it is failed. Matches `AGENT_KV_SWEEP_GRACE_SECONDS` because the two answer the same operator question. |
+| `AGENT_KV_MAX_QUEUE_WAIT_SECONDS` | `25200` (7h, at the default ceiling) | How long an accepted job may wait for a free slot before it is failed. Derived from `AGENT_KV_CONCURRENT_LIMIT` and so moves with it: `ceil(32 / ceiling)` extraction cycles at `EXECUTOR_TASK_TIME_LIMIT` (3600s) each, i.e. how long a full 32-file batch can legitimately take to DRAIN. It is deliberately NOT `AGENT_KV_SWEEP_GRACE_SECONDS`: that hour failed the tail of this feature's own headline case whenever one document took over ten minutes, while capacity was draining normally. |
+| `AGENT_KV_MAX_QUEUED_PER_ORG` | `35` (at the default ceiling) | How many jobs ONE organisation may have waiting. Beyond it a submit is refused with a 429 rather than accepted, because acceptance stages the document to object storage for work that may never run. Derived from the same two figures as the wait budget — `ceiling x (wait / 3600)`, floored at one full submit — so the queue never admits more than the budget can drain. |
+| `AGENT_KV_QUEUEING_ENABLED` | `true` | Does a full ceiling QUEUE the submit (`true`) or refuse it with a 429 (`false`)? `false` restores the pre-queueing behaviour and is the rollback lever. |
 | `AGENT_KV_KEY_RATE_LIMIT_PER_MINUTE` | `60` | Per-key request rate limit (submit, and the unrouted validate view). Refused with a 429 whose code is `key_rate_limit_exceeded`, carrying an exact `Retry-After`. Fails **closed** when Redis is unreachable — see `AGENT_KV_LIMITER_FAIL_OPEN`. |
 | `AGENT_KV_LIMITER_FAIL_OPEN` | `false` | What both limiters above do when Redis is unreachable. Default `false` = fail **closed**: the request is refused with a 429. Set `true` to restore the old fail-open behaviour, where an unreachable Redis removed the concurrency ceiling **and** the per-key rate ceiling at once while the API went on accepting billable work — a state that cannot be observed from the outside. A 429 is recoverable by the caller; an unbounded fan-out is not. |
 | `AGENT_KV_SWEEP_GRACE_SECONDS` | `3600` | Age (from `created_at`) before a never-dispatched `PENDING` job is eligible for the sweep. |
@@ -2560,7 +2562,7 @@ documented in place above.
 A submit that cannot get a slot used to be refused with a `429`. It is now
 accepted as `pending` with `"queued": true`, and a promoter dispatches it when
 a slot frees. **A client that branches on `429` to back off will no longer see
-one for this reason** — poll `queued` on the status document instead (§7.2).
+one for this reason** — poll `queued` on the status document instead (§4).
 
 The ceiling itself is unchanged, and the per-job wait is bounded by
 `AGENT_KV_MAX_QUEUE_WAIT_SECONDS`; the number of waiting jobs is bounded per
@@ -2602,9 +2604,12 @@ either remove `_key` from the array or set `"_dedup": false` on it.
 ### `aliases` now reaches the extraction prompt
 
 `aliases` was also read by nothing, and is now given to the extractor alongside
-the `description`. Two shapes that used to compile are now a `400` because they
+the `description`. One shape that used to compile is now a `400`, because it
 produced nonsense that now reaches the prompt: a bare string
-(`"aliases": "Supplier"`, which became six one-character aliases) and a
-non-string entry. A blank alias is dropped and one over 100 characters is
-truncated, each with a warning rather than a `400`, so a stored schema carrying
-either keeps working. See §2.
+(`"aliases": "Supplier"`, which iterated into eight one-character aliases).
+
+Three shapes are repaired rather than refused, each with one warning per leaf,
+so a stored schema carrying them keeps working: a blank alias is dropped, one
+over 100 characters is truncated, and a non-string entry is dropped. Refusing
+the last would have failed a whole submit over a single stray list element in a
+schema that had validated for months. See §2.

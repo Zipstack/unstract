@@ -31,7 +31,7 @@ from django.conf import settings
 from django.db.models import Min
 from django.utils import timezone
 
-from agent_kv.dispatch import dispatch_job
+from agent_kv.dispatch import dispatch_job, dispatch_terminal_webhook
 from agent_kv.models import AgentKVJob, JobStatus
 from agent_kv.rate_limiter import AgentKVConcurrencyLimiter
 from agent_kv.storage import delete_job_files
@@ -39,14 +39,18 @@ from agent_kv.storage import delete_job_files
 logger = logging.getLogger(__name__)
 
 #: What "waiting for a slot" means. Declared once because it is applied in
-#: three places: selecting jobs to promote, the guarded UPDATE that claims one,
-#: and the sweep's phase 1 exclusion. A fourth spelling is how one of them
+#: several places across this module; another spelling is how one of them
 #: drifts.
 QUEUED = {
     "status": JobStatus.PENDING,
     "dispatched_at__isnull": True,
     "dispatch_payload__isnull": False,
 }
+
+#: How many candidates to read per unit of promotion budget. Small: the rows
+#: skipped are the ones a concurrent promoter already holds, and there are at
+#: most as many of those as there are promoters.
+_CANDIDATE_OVERFETCH = 3
 
 QUEUE_TIMEOUT_ERROR = "Job waited too long for a free concurrency slot"
 
@@ -88,11 +92,17 @@ def promote_for_organization(organization_id, budget: int = 1) -> int:
     """
     org_id = str(organization_id)
     promoted = 0
+    # Over-fetched deliberately: the budget bounds PROMOTIONS, not candidates.
+    # With `[:budget]`, a row skipped as `already_held` spent the budget and the
+    # slot it did not use sat idle until the next completion -- which is the
+    # ordinary two-concurrent-promoter case, not a rare one.
     candidates = AgentKVJob.objects.filter(
         organization_id=organization_id, **QUEUED
-    ).order_by("created_at")[:budget]
+    ).order_by("created_at")[: budget * _CANDIDATE_OVERFETCH]
 
     for job in candidates:
+        if promoted >= budget:
+            break
         # The payload must be read BEFORE the claim, because claiming is what
         # clears it.
         payload = job.dispatch_payload or {}
@@ -107,9 +117,17 @@ def promote_for_organization(organization_id, budget: int = 1) -> int:
         # Atomic claim. Two promoters can run at once -- a finalize and a sweep
         # tick, or two finalizes -- and without this both would dispatch the
         # same job, paying twice for one document.
-        claimed = AgentKVJob.objects.filter(id=job.id, **QUEUED).update(
-            dispatch_payload=None
-        )
+        try:
+            claimed = AgentKVJob.objects.filter(id=job.id, **QUEUED).update(
+                dispatch_payload=None
+            )
+        except Exception:
+            # The slot is already acquired. Letting this escape leaves it held
+            # against a job that is still QUEUED, so every later promoter picks
+            # that same head-of-queue row, gets `already_held` and returns 0 --
+            # promotion stops for this organisation until SLOT_TTL_SECONDS.
+            AgentKVConcurrencyLimiter.release(org_id, str(job.id))
+            raise
         if claimed != 1:
             # Someone else took it, or it was cancelled between the select and
             # here. Give the slot straight back; holding it would shrink the
@@ -137,6 +155,9 @@ def promote_for_organization(organization_id, budget: int = 1) -> int:
                 JobStatus.FAILED,
                 error="Job could not be dispatched; nothing was billed.",
             )
+            # This call terminalized the job, so this call owes the terminal
+            # notification -- the same rule as the sweep's phases 1 and 2.
+            dispatch_terminal_webhook(job, "failed")
             AgentKVConcurrencyLimiter.release(org_id, str(job.id))
             continue
 
@@ -224,6 +245,11 @@ def fail_expired_queued_jobs() -> int:
             require=QUEUED,
         ):
             failed += 1
+            # Docs section 8 promises one terminal POST, and a webhook-driven
+            # caller does not poll: without this a job they were told was
+            # accepted reaches FAILED in silence, which is the defect phases 1
+            # and 2 were already fixed for.
+            dispatch_terminal_webhook(job, "failed")
             _drop_staged_input(job)
     return failed
 

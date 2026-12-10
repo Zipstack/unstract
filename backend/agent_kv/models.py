@@ -188,29 +188,19 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
     # request, so it is recorded as one instead of being re-derived later.
     files_purged = models.BooleanField(default=False)
     #: What a QUEUED job needs in order to be dispatched later, and the marker
-    #: that it is queued at all.
+    #: that it is queued at all. NULL on a job that was dispatched in its own
+    #: request, and cleared the moment a promoter claims the job.
     #:
-    #: `dispatch_job` needs the compiled `schema` and the `options`, and both
-    #: arrive in the submit request and were previously passed straight
-    #: through to dispatch -- nothing on this row held them. A job that waits
-    #: for a free slot therefore had nothing to be dispatched FROM.
+    #: Clearing it is also the ATOMIC CLAIM: `UPDATE ... WHERE status=PENDING
+    #: AND dispatch_payload IS NOT NULL` returning 1 is what stops two
+    #: concurrent promoters dispatching the same job twice. Load-bearing for
+    #: correctness, not just storage.
     #:
-    #: Written ONLY when a slot was refused, and cleared the moment a promoter
-    #: claims the job or the job terminalizes. So a job dispatched in its own
-    #: request never stores it.
-    #:
-    #: The batch case is the one that DOES pay: a schema may be
-    #: AGENT_KV_MAX_SCHEMA_BYTES (256 KiB), and a 32-file batch against a
-    #: ceiling of 5 queues 27 of them, so ~6.9 MiB of identical schemas is
-    #: persisted until they drain. Bounded by AGENT_KV_MAX_QUEUED_PER_ORG and
-    #: by the queue-wait budget, and the duplication is the price of the row
-    #: being self-contained -- a promoter minutes later cannot read a payload
-    #: from the request that is long gone.
-    #:
-    #: Clearing it is also the ATOMIC CLAIM. `UPDATE ... WHERE status=PENDING
-    #: AND dispatch_payload IS NOT NULL` returning 1 is what makes two
-    #: concurrent promoters unable to dispatch the same job twice, so this
-    #: column is load-bearing for correctness and not just storage.
+    #: Costed deliberately: a schema may be AGENT_KV_MAX_SCHEMA_BYTES (256
+    #: KiB), so one organisation at AGENT_KV_MAX_QUEUED_PER_ORG (35) can hold
+    #: 8.75 MiB of mostly-identical schemas until they drain. The duplication
+    #: buys a self-contained row, which a promoter running minutes after the
+    #: request needs.
     dispatch_payload = models.JSONField(
         null=True,
         blank=True,
@@ -336,6 +326,30 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
             # without bound, and a NULL can never match the equality lookup
             # this serves. Indexing only the non-NULL rows carries the same
             # lookup at a fraction of the size.
+            # PARTIAL, on the queue predicate. `queue_depth` counts and the
+            # promoter selects FIFO on exactly these three columns, and both run
+            # on every submit and every sweep tick -- on the one table in this
+            # app that grows without bound. (organization, status) narrows to
+            # PENDING but not to QUEUED, and with queueing a saturated
+            # organisation's PENDING rows are the ones that accumulate, so the
+            # index that matters is the one carrying only them.
+            #
+            # `created_at` is in the index so the promoter's `order_by` is
+            # served by it rather than sorting the matches.
+            #
+            # The condition MUST stay identical to `queueing.QUEUED` --
+            # `test_the_queue_index_covers_exactly_the_queue_predicate` fails
+            # when it drifts, because a partial index whose predicate no longer
+            # matches the query is simply never used and nothing else says so.
+            models.Index(
+                fields=["organization", "created_at"],
+                name="agent_kv_job_queued_idx",
+                condition=models.Q(
+                    status=JobStatus.PENDING,
+                    dispatched_at__isnull=True,
+                    dispatch_payload__isnull=False,
+                ),
+            ),
             models.Index(
                 fields=["batch_id"],
                 name="agent_kv_job_batch_idx",
@@ -784,12 +798,22 @@ def _clear_org_limit_cache(organization_id) -> None:
     (`execution_views` passes `agent_kv_key.organization_id`). `api_v2` caches
     under the slug and so has to load the related row to invalidate; keying on
     the FK column means this never touches the database.
+
+    Deferred to COMMIT. `agent_kv_set_org_limit` goes through
+    `update_or_create`, which Django wraps in `transaction.atomic`, so clearing
+    inline left a window in which a concurrent submit read the pre-edit row and
+    wrote it back into the cache -- and `rate_limiter._org_limit` re-`set`s the
+    key on every hit, so that stale value never expired. `on_commit` fires
+    immediately when there is no transaction, so the uncommitted case is
+    unchanged.
     """
     from django.core.cache import cache
+    from django.db import transaction
 
     from agent_kv.rate_limiter import org_limit_cache_key
 
-    cache.delete(org_limit_cache_key(str(organization_id)))
+    key = org_limit_cache_key(str(organization_id))
+    transaction.on_commit(lambda: cache.delete(key))
 
 
 @receiver(post_delete, sender=AgentKVOrganizationRateLimit)
