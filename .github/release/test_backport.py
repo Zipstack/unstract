@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest import mock
 
@@ -31,6 +32,10 @@ from test_backport_merge import (  # noqa: F401
     queue,
     setUpModule,
 )
+
+# A test reaching main() must not write these; CI fails the run if one does.
+for _var in ("GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT"):
+    os.environ.pop(_var, None)
 
 
 def dev_git(repo, *a):
@@ -1449,6 +1454,8 @@ class FinishOpen(unittest.TestCase):
 
 class Pick(unittest.TestCase):
     def setUp(self):
+        bp._AUTHORS.clear()
+        self.addCleanup(bp._AUTHORS.clear)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         d = tmp.name
@@ -1487,16 +1494,72 @@ class Pick(unittest.TestCase):
     def gh(self, *a, token=None, retry=True):
         self.calls.append(a)
         if a[:2] == ("api", "repos/o/r/pulls/5"):
+            if ".user.login" in a[-1]:
+                if isinstance(self.author, Exception):
+                    raise self.author
+                return self.author
             return self.labels
         return "https://github.com/o/r/pull/8"
 
+    author = "chandrasekharan-zipstack User"
+
     def pick(self):
+        self.soft = mock.Mock(return_value=None)
         with (
             mock.patch.object(bp, "gh", self.gh),
             mock.patch.object(bp.bm, "squash", return_value=True),
-            mock.patch.object(bp, "soft", return_value=None),
+            mock.patch.object(bp, "soft", self.soft),
         ):
             return bp.pick("o/r", self.fix, "release/1.0", "UN-1 [FIX] y", "#5")
+
+    def conflict(self):
+        self.g("checkout", "-q", "-B", "rel", "origin/release/1.0")
+        self.write(self.d + "/w/a.txt", "z\n")
+        self.g("commit", "-q", "-am", "z")
+        self.g("push", "-q", "origin", "HEAD:release/1.0")
+        self.g("fetch", "-q", "origin")
+        self.assertEqual(self.pick(), ("pr", "https://github.com/o/r/pull/8"))
+        create = next(a for a in self.calls if a[:2] == ("pr", "create"))
+        return create[create.index("--body") + 1]
+
+    def test_conflict_pr_assigns_and_mentions_the_fix_author(self):
+        body = self.conflict()
+        self.assertTrue(body.startswith("@chandrasekharan-zipstack: "), body)
+        self.soft.assert_called_once_with(
+            "assign",
+            "gh",
+            "api",
+            "-X",
+            "POST",
+            "repos/o/r/issues/8/assignees",
+            "-f",
+            "assignees[]=chandrasekharan-zipstack",
+        )
+
+    def test_author_lookup_reads_the_merger(self):
+        self.conflict()
+        jq = next(a[-1] for a in self.calls if ".user.login" in a[-1])
+        self.assertEqual(
+            jq,
+            '[.user.login, .user.type, .merged_by.login // "", .merged_by.type // ""] | join(" ")',
+        )
+
+    def test_conflict_pr_by_a_bot_assigns_no_one(self):
+        self.author = "dependabot[bot] Bot"
+        self.assertNotIn("@", self.conflict().split("\n", 1)[0])
+        self.soft.assert_not_called()
+
+    def test_conflict_pr_opens_when_the_author_lookup_fails(self):
+        self.author = RuntimeError("HTTP 404")
+        with mock.patch("sys.stdout", new_callable=io.StringIO):
+            body = self.conflict()
+        self.assertNotIn("@", body.split("\n", 1)[0])
+        self.soft.assert_not_called()
+
+    def test_clean_pick_assigns_no_one(self):
+        self.assertEqual(self.pick()[0], "merged")
+        self.assertNotIn("assign", [c.args[0] for c in self.soft.call_args_list])
+        self.assertFalse(any(".user.login" in a[-1] for a in self.calls))
 
     def squashed_message(self):
         with (
@@ -1689,6 +1752,10 @@ class OpenPR(unittest.TestCase):
 
 
 class PickRow(unittest.TestCase):
+    def setUp(self):
+        bp._PICKED.clear()
+        self.addCleanup(bp._PICKED.clear)
+
     def test_relevance_failure_never_fails_the_pick(self):
         with (
             mock.patch.object(
@@ -1700,6 +1767,7 @@ class PickRow(unittest.TestCase):
             row = bp.pick_row("o/r", "c" * 40, "release/1.0", "rc", "#5", "t")
         self.assertEqual(row[4], "merged abc1234 (#8)")
         self.assertEqual(row[5], "unknown (RuntimeError: bad \\| path)")
+        self.assertEqual(bp._PICKED, [row])  # kept for the alert if a later pick raises
 
     def test_failure_names_its_type(self):
         with (
@@ -2113,6 +2181,220 @@ class MainRescan(unittest.TestCase):
         self.assertEqual(code, 0, out.getvalue())
         row = [ln for ln in out.getvalue().splitlines() if "release/0.190" in ln]
         self.assertTrue(row and "stabilized" in row[0], out.getvalue())
+
+
+class ConflictAlert(unittest.TestCase):
+    URL = "https://github.com/Zipstack/unstract/pull/"
+
+    def setUp(self):
+        for cache in (bp._AUTHORS, bp._PICKED):
+            cache.clear()
+            self.addCleanup(cache.clear)
+
+    AUTHORS = {
+        "repos/o/r/pulls/2561": "chandrasekharan-zipstack User",
+        "repos/o/r/pulls/2562": "ritwik-g User",
+        "repos/o/r/pulls/2563": "dependabot[bot] Bot",
+    }
+
+    def gh(self, *a, token=None, retry=True):
+        return self.AUTHORS[a[1]]
+
+    def rows(self):
+        conflict = lambda pr, n: (
+            "a" * 40,
+            pr,
+            "0.190",
+            "release/0.190",
+            f"pr {self.URL}{n}",
+            "-",
+        )
+        return [
+            conflict("#2561", 2606),
+            ("b" * 40, "#2564", "0.190", "release/0.190", "merged bbbbbbb (#2607)", "-"),
+            conflict("#2562", 2608),
+            conflict("#2563", 2609),
+        ]
+
+    def test_one_line_per_conflict_with_each_mention(self):
+        with mock.patch.object(bp, "gh", self.gh):
+            text = bp.conflict_alert(
+                "o/r",
+                self.rows(),
+                {"chandrasekharan-zipstack": "U01", "dependabot[bot]": "U02"},
+            )
+        self.assertEqual(
+            text.split("\n"),
+            [
+                f"⚠️ Backport conflict: {self.URL}2606 (original #2561 by <@U01>)",
+                f"⚠️ Backport conflict: {self.URL}2608 (original #2562 by @ritwik-g)",  # unmapped
+                f"⚠️ Backport conflict: {self.URL}2609 (original #2563 by @dependabot[bot])",  # a bot
+            ],
+        )
+
+    def test_no_mappable_author_falls_back_to_the_merger(self):
+        authors = {
+            "1": "dependabot[bot] Bot ritwik-g User",  # a bot's fix: its merger
+            "2": "outsider User ritwik-g User",  # an unmapped or fork author: the merger
+            "3": "chandrasekharan-zipstack User ritwik-g User",  # a mapped author wins
+            "4": "outsider User someone User",  # neither mapped: names only
+            "5": "dependabot[bot] Bot renovate[bot] Bot",  # never a bot, even if mapped
+            "6": "outsider User",  # not merged
+        }
+        rows = [
+            ("a" * 40, f"#{n}", "0.190", "release/0.190", f"pr {self.URL}{n}", "-")
+            for n in authors
+        ]
+        with mock.patch.object(bp, "gh", lambda *a, **k: authors[a[1].rsplit("/", 1)[1]]):
+            text = bp.conflict_alert(
+                "o/r",
+                rows,
+                {
+                    "ritwik-g": "U03",
+                    "chandrasekharan-zipstack": "U01",
+                    "renovate[bot]": "U04",
+                    "dependabot[bot]": "U02",
+                },
+            )
+        self.assertEqual(
+            [line.split("(original ", 1)[1] for line in text.split("\n")],
+            [
+                "#1 by @dependabot[bot], merged by <@U03>)",
+                "#2 by @outsider, merged by <@U03>)",
+                "#3 by <@U01>)",
+                "#4 by @outsider)",
+                "#5 by @dependabot[bot])",
+                "#6 by @outsider)",
+            ],
+        )
+
+    def test_an_author_lookup_that_fails_drops_only_the_author(self):
+        def gh(*a, token=None, retry=True):
+            raise RuntimeError("HTTP 404")
+
+        with (
+            mock.patch.object(bp, "gh", gh),
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            text = bp.conflict_alert("o/r", self.rows()[:1], {})
+        self.assertEqual(text, f"⚠️ Backport conflict: {self.URL}2606 (original #2561)")
+
+    def test_main_commit_mentions_the_fix_pr_author_else_the_commit_author(self):
+        authors = {
+            "2561": "outsider User ritwik-g User",
+            "2562": "chandrasekharan-zipstack User",
+        }
+        ids = {"ritwik-g": "U03", "chandrasekharan-zipstack": "U01"}
+        with (
+            mock.patch.object(bp, "gh", lambda *a, **k: authors[a[1].rsplit("/", 1)[1]]),
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            by = lambda title, author="Some <One> & Co": bp.commit_by(
+                "o/r", title, author, ids
+            )
+            self.assertEqual(by("Fix x (#2561)"), " by @outsider, merged by <@U03>")
+            self.assertEqual(by("Fix y (#2562) "), " by <@U01>")
+            plain = " by @Some &lt;One&gt; &amp; Co"
+            self.assertEqual(by("Direct push"), plain)
+            self.assertEqual(by("Fix (#2561) in the middle"), plain)
+            self.assertEqual(by("Direct push", ""), "")
+        with (
+            mock.patch.object(bp, "gh", mock.Mock(side_effect=RuntimeError("HTTP 502"))),
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            self.assertEqual(
+                bp.commit_by("o/r", "Fix z (#9)", "ghost", ids), " by @ghost"
+            )
+
+    def test_a_failed_author_lookup_is_not_retried(self):
+        gh = mock.Mock(side_effect=[RuntimeError("HTTP 502"), "ritwik-g User"])
+        with (
+            mock.patch.object(bp, "gh", gh),
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            self.assertEqual([bp.fix_author("o/r", "#2562") for _ in "ab"], [None, None])
+        self.assertEqual(gh.call_count, 1)
+
+    def test_no_conflict_no_alert(self):
+        with mock.patch.object(bp, "gh", mock.Mock(side_effect=AssertionError)):
+            self.assertEqual(bp.conflict_alert("o/r", self.rows()[1:2], {}), "")
+
+    def test_slack_ids_that_are_not_a_json_object_are_ignored(self):
+        for raw, want in (
+            ('{"a": "U1"}', {"a": "U1"}),
+            ("", {}),
+            ("not json", {}),
+            ('["a"]', {}),
+        ):
+            with (
+                mock.patch.dict(os.environ, {"RELEASE_SLACK_IDS": raw}),
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out,
+            ):
+                self.assertEqual(bp.slack_ids(), want, raw)
+            self.assertEqual(
+                "::warning::" in out.getvalue(), raw in ("not json", '["a"]'), raw
+            )
+
+    def test_main_writes_one_alert_output(self):
+        self.assertEqual(self.main(lambda slug: []), 0)
+
+    def test_main_alerts_even_when_the_summary_fails(self):
+        def conflict_prs(slug):
+            raise RuntimeError("HTTP 502")
+
+        self.assertRaises(RuntimeError, self.main, conflict_prs)
+
+    def dispatch(self, *a):
+        bp._PICKED.extend(self.rows())
+        return self.rows()
+
+    def test_main_alerts_on_conflicts_opened_before_a_failure(self):
+        def dispatch(*a):
+            bp._PICKED.extend(self.rows()[:1])
+            raise RuntimeError("fix_class: HTTP 502")
+
+        self.assertRaises(RuntimeError, self.main, lambda slug: [], dispatch)
+
+    def main(self, conflict_prs, dispatch=None):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        state, out = (os.path.join(tmp.name, n) for n in ("state.json", "out"))
+        with open(state, "w") as f:
+            json.dump({"branches": [], "backport_targets": TARGETS}, f)
+        argv = ["backport.py", "--state", state, "--commits", "#2561"]
+        env = {k: v for k, v in os.environ.items() if k != "GITHUB_STEP_SUMMARY"}
+        env |= {
+            "GITHUB_REPOSITORY": "o/r",
+            "GITHUB_OUTPUT": out,
+            "RELEASE_SLACK_IDS": '{"ritwik-g": "U03"}',
+        }
+        with (
+            mock.patch("sys.argv", argv),
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(bp, "gh", self.gh),
+            mock.patch.object(bp, "dispatch", dispatch or self.dispatch),
+            mock.patch.object(bp, "owed_now", lambda slug, targets: {}),
+            mock.patch.object(bp, "backport_heads", lambda: set()),
+            mock.patch.object(bp, "conflict_prs", conflict_prs),
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            try:
+                return bp.main()
+            finally:
+                self.check_output(out)
+
+    def check_output(self, out):
+        with open(out) as f:
+            text = f.read()
+        self.assertEqual(text.count("conflicts<<"), 1)
+        lines = text.split("\n")
+        opened = [r[4][3:] for r in bp._PICKED if r[4].startswith("pr ")]
+        self.assertEqual(lines[0], f"conflicts<<{bp.EOF}")
+        self.assertEqual(
+            [u for u, line in zip(opened, lines[1:], strict=False) if u in line], opened
+        )
+        self.assertEqual(lines[1 + len(opened) :], [bp.EOF, ""])
+        self.assertEqual("<@U03>" in text, len(opened) > 1)  # #2562's author is mapped
 
 
 class MainLeftUndone(unittest.TestCase):
@@ -2599,6 +2881,69 @@ class WorkflowSteps(unittest.TestCase):
             "Alert Slack", text.split("state_check", 1)[0]
         )  # the alert sees its failure
 
+    def test_conflicts_alert_without_failing(self):
+        text = self.read("backport.yaml")
+        pick = text.split("- name: Pick", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("        id: pick\n", pick)
+        # The map is set only where run logs are private; vars print unmasked in step env.
+        cloud = os.path.exists(
+            os.path.join(
+                os.path.dirname(os.path.abspath(__file__)),
+                "..",
+                "workflows",
+                "retire.yaml",
+            )
+        )
+        env = "RELEASE_SLACK_IDS: ${{ vars.RELEASE_SLACK_IDS }}"
+        (self.assertIn if cloud else self.assertNotIn)(env, pick)
+        step = text.split("- name: Alert conflicts", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("if: always() && steps.pick.outputs.conflicts\n", step)
+        self.assertIn("continue-on-error: true", step)
+        self.assertIn('{ "text": ${{ toJSON(steps.pick.outputs.conflicts) }} }', step)
+        self.assertIn("SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}", step)
+
+    def test_auto_rc_job(self):
+        text = self.read("backport.yaml")
+        cloud = os.path.exists(
+            os.path.join(
+                os.path.dirname(os.path.abspath(__file__)),
+                "..",
+                "workflows",
+                "retire.yaml",
+            )
+        )
+        if not cloud:
+            self.assertNotIn("autorc", text)
+            return
+        job = text.split("\n  auto-rc:\n", 1)[1]
+        self.assertIn("    needs: pick\n", job)
+        self.assertIn(
+            "    if: \"!cancelled() && needs.pick.outputs.state == 'success'\"\n", job
+        )
+        self.assertIn("    outputs:\n      state: ${{ steps.keep.outcome }}\n", text)
+        self.assertIn(
+            "ref: main ", job.split("actions/checkout@", 1)[1].split("\n\n", 1)[0]
+        )
+        self.assertIn("    concurrency:\n      group: auto-rc\n", job)
+        self.assertEqual(text.count("actions: write"), 1)
+        self.assertIn("actions: write", job)
+        keep = text.split("- name: Keep the state for Auto RC", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("        id: keep\n", keep)
+        self.assertIn("if: github.event_name == 'push' || inputs.auto_rc_dry_run\n", keep)
+        self.assertIn("name: relstate\n", keep)
+        self.assertIn("path: ${{ runner.temp }}/state.json\n", keep)
+        get = job.split("actions/download-artifact@", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("name: relstate\n", get)
+        self.assertTrue(get.endswith("path: ${{ runner.temp }}"), get)
+        inputs = text.split("- name: Inputs", 1)[1].split("\n\n", 1)[0]
+        self.assertIn('[ -z "$COMMITS" ] && [ "$AUTO_RC_DRY_RUN" != true ]', inputs)
+        pick = text.split("- name: Pick", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("if: github.event_name == 'push' || inputs.commits != ''\n", pick)
+        take = job.split("- name: Take RCs", 1)[1].split("\n\n", 1)[0]
+        self.assertIn('autorc.py --state "$RUNNER_TEMP/state.json"', take)
+        self.assertIn("DRY_RUN: ${{ inputs.auto_rc_dry_run }}", take)
+        self.assertIn("args=(--dry-run)", take)
+
     @unittest.skipUnless(
         os.path.exists(
             os.path.join(
@@ -2612,11 +2957,35 @@ class WorkflowSteps(unittest.TestCase):
     )
     def test_first_error_line(self):
         text = self.read("backport.yaml")
+        state = text.split("- name: Branch state", 1)[1].split("\n\n", 1)[0]
+        self.assertIn(
+            'relstate.py" 2>&1 > "$RUNNER_TEMP/state.json" | tee "$RUNNER_TEMP/run.log"',
+            state,
+        )
+        alerts = [s.split("\n\n", 1)[0] for s in text.split("- name: Alert Slack")[1:]]
+        self.assertEqual(len(alerts), 3)
+        for alert in alerts:
+            self.assertIn("steps.error.outputs.line &&", alert)
         pick = text.split("- name: Pick", 1)[1].split("\n\n", 1)[0]
         self.assertIn("set -o pipefail", pick)
-        self.assertIn('| tee "$RUNNER_TEMP/pick.log"', pick)
-        step = text.split("- name: First error", 1)[1].split("\n\n", 1)[0]
-        run = re.search(r"^        run: (.+)$", step, re.M)[1]
+        self.assertIn('| tee -a "$RUNNER_TEMP/run.log"', pick)
+        record = text.split("- name: Record the close", 1)[1].split("\n\n", 1)[0]
+        self.assertIn('| tee "$RUNNER_TEMP/run.log"', record)
+        autorc = text.split("- name: Take RCs", 1)[1].split("\n\n", 1)[0]
+        self.assertIn('| tee "$RUNNER_TEMP/run.log"', autorc)
+        steps = [s.split("\n\n", 1)[0] for s in text.split("- name: First error")[1:]]
+        self.assertEqual(len(steps), 3)  # the pick, record and auto-rc jobs'
+        for step in steps[1:]:
+            self.assertEqual(steps[0].split("run: |", 1)[1], step.split("run: |", 1)[1])
+        run = textwrap.dedent(steps[0].split("run: |\n", 1)[1])
+        tb = (
+            "Traceback (most recent call last):\n"
+            '  File "relstate.py", line 9, in <module>\n'
+            "urllib.error.HTTPError: HTTP Error 500: Internal Server Error\n"
+            "\nThe above exception was the direct cause of the following exception:\n\n"
+            "Traceback (most recent call last):\n"
+            "RuntimeError: registry read chart/unstract-platform: HTTP 500: <html>\n"
+        )
         with tempfile.TemporaryDirectory() as d:
             out = os.path.join(d, "out")
             env = {**os.environ, "RUNNER_TEMP": d, "GITHUB_OUTPUT": out}
@@ -2629,12 +2998,28 @@ class WorkflowSteps(unittest.TestCase):
                     + "y" * 287
                     + "\n",  # 301 characters cut, then <> dropped
                 ),
+                (
+                    tb,
+                    "line=RuntimeError: registry read chart/unstract-platform: HTTP 500: html\n",
+                ),
+                (tb + "::error::named\n", "line=named\n"),  # a named error wins
+                ("Exception: boom\n", "line=Exception: boom\n"),
                 ("rescan: 3 PRs listed\n", "line=\n"),
+                (None, "line=\n"),  # the run failed before any log
             ):
-                with open(os.path.join(d, "pick.log"), "w") as f:
-                    f.write(log)
+                path = os.path.join(d, "run.log")
+                if log is None:
+                    os.remove(path)
+                else:
+                    with open(path, "w") as f:
+                        f.write(log)
                 open(out, "w").close()
-                subprocess.run(["bash", "-e", "-c", run], env=env, check=True)
+                subprocess.run(
+                    ["bash", "-e", "-c", run],
+                    env=env,
+                    check=True,
+                    stderr=subprocess.DEVNULL,
+                )
                 with open(out) as f:
                     self.assertEqual(f.read(), want)
 

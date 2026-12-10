@@ -1,71 +1,63 @@
 # Unstract Document Studio Workers - Operations Guide
 
-This guide consolidates deployment, monitoring, and troubleshooting information for Document Studio workers.
+This guide covers running, monitoring, and troubleshooting the Document Studio workers. For what each worker does, see [README.md](README.md).
 
 ## Deployment
 
-### Development Setup
+### Docker (default)
+
+All workers run from one image, `unstract/worker-unified`, and start with the rest of the platform:
 
 ```bash
-# Quick setup for development
-cd /home/ali/projects/unstract/workers
-./scripts/setup.sh --environment development
+./run-platform.sh            # from the repository root
+```
 
-# Install dependencies
+To build the worker image yourself:
+
+```bash
+cd docker
+VERSION=local docker compose -f docker-compose.build.yaml build worker-unified
+```
+
+### Running on the host
+
+```bash
+cd workers
 uv sync
-for dir in api-deployment general file-processing callback; do
-    cd $dir && uv sync && cd ..
-done
+cp sample.env .env           # then apply the "Local Development Overrides" block in it
+./run-worker.sh pg           # every PG-queue role + the reaper, in the background
 ```
 
-### Production Deployment
-
-#### Docker Deployment
-
-```bash
-# Build images
-VERSION=local docker compose -f docker-compose.build.yaml build \
-    worker-api-deployment worker-callback worker-file-processing worker-general
-
-# Run workers
-VERSION=local docker compose --profile workers-new up -d
-```
-
-#### Kubernetes Deployment
-
-```yaml
-# See docker/kubernetes/ for complete manifests
-kubectl apply -f docker/kubernetes/workers/
-```
+Set `LOG_TRANSPORT=redis` in `.env`; the code default is `celery`. The log-stream consumer is not a `run-worker.sh` role, so run `worker-log-stream-consumer` from compose to see execution logs.
 
 ### Environment Configuration
 
-Copy `sample.env` to `.env` and configure:
-
 **Required:**
+
 - `INTERNAL_API_BASE_URL`: Backend internal API URL
 - `INTERNAL_SERVICE_API_KEY`: Authentication key
-- `CELERY_BROKER_URL`: Message broker URL
-- `CELERY_RESULT_BACKEND`: Result storage backend
+- `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_SCHEMA`: The backend's PostgreSQL database, which also holds the task queue (`pg_queue_message`)
+- `LOG_TRANSPORT=redis`: Publish execution logs to Redis. With any other value, logs go through the `CELERY_BROKER_*` settings, and `run-worker.sh` requires `CELERY_BROKER_BASE_URL`
 
-**Worker-Specific:**
-- `[WORKER]_MAX_CONCURRENT_TASKS`: Concurrency limits
-- `[WORKER]_HEALTH_PORT`: Health check ports
-- `[WORKER]_QUEUE`: Queue names
+**Per consumer:** the `WORKER_PG_QUEUE_CONSUMER_*` variables (queue list, concurrency, health port, timeouts). See [`queue_backend/pg_queue/README.md`](queue_backend/pg_queue/README.md) for every variable and its default.
 
 ## Monitoring
 
 ### Health Checks
 
-```bash
-# Check all workers health
-./scripts/monitor.sh health
+Each PG-queue consumer serves `/health` on `WORKER_PG_QUEUE_CONSUMER_HEALTH_PORT` (8090 inside the container; `worker-sandbox` uses 8092 and is not mapped), and the reaper on `WORKER_PG_REAPER_HEALTH_PORT` (8086). Compose maps them to these host ports:
 
-# Individual worker health
-curl http://localhost:8080/health  # API deployment worker
-curl http://localhost:8081/health  # General worker
-curl http://localhost:8082/health  # File processing worker
-curl http://localhost:8083/health  # Callback worker
+```bash
+curl http://localhost:8093/health  # worker-pg-orchestrator-api
+curl http://localhost:8094/health  # worker-pg-orchestrator-general
+curl http://localhost:8095/health  # worker-pg-fileproc
+curl http://localhost:8096/health  # worker-pg-callback
+curl http://localhost:8098/health  # worker-pg-scheduler
+curl http://localhost:8099/health  # worker-pg-executor
+curl http://localhost:8100/health  # worker-pg-ide-callback
+curl http://localhost:8101/health  # worker-pg-metrics
+curl http://localhost:8104/health  # worker-pg-notification
+curl http://localhost:8097/health  # worker-pg-reaper
 ```
 
 ### Metrics (Prometheus)
@@ -101,147 +93,65 @@ Nothing scrapes these in cloud yet (no PodMonitoring/alerts — deferred);
 they're for direct curl during incidents, dashboards-to-come, and the
 load-test harness.
 
-**Celery workers** expose no app-level `/metrics`; their queue observability
-comes from RabbitMQ's Prometheus plugin and Flower (below).
+Every task-processing worker is a PG-queue process (PG is the only task
+transport), so these endpoints and the queue table itself are the whole
+picture: there is no broker to inspect.
 
 ### Logging
 
-Workers use structured logging with configurable levels:
-```bash
-export LOG_LEVEL=DEBUG  # DEBUG, INFO, WARNING, ERROR
-export LOG_FORMAT=json  # json or simple
-```
-
-### Flower Dashboard
-
-```bash
-# Start Flower for task monitoring
-celery -A backend flower --port=5555
-# Access at http://localhost:5555
-```
+Set the level with `LOG_LEVEL` (`DEBUG`, `INFO`, `WARNING`, `ERROR`).
 
 ## Troubleshooting
 
-### Common Issues
-
-#### Workers Not Processing Tasks
+### Workers Not Processing Tasks
 
 1. **Check connectivity:**
+
    ```bash
-   # Test Redis/RabbitMQ connection
+   # Test Redis and PostgreSQL connections
    redis-cli ping
-   rabbitmqctl status
+   pg_isready -h "$DB_HOST" -p "$DB_PORT"
    ```
 
+   Then check whether messages are piling up, or stuck as claimed:
+
+   ```sql
+   SELECT queue_name, state, count(*), min(enqueued_at)
+   FROM unstract.pg_queue_message  -- your DB_SCHEMA
+   GROUP BY 1, 2;
+   ```
+
+   A queue with rows but no consumer is the usual cause: check that a running worker lists that queue in `WORKER_PG_QUEUE_CONSUMER_QUEUE`.
+
 2. **Verify API access:**
+
    ```bash
-   curl -H "X-API-Key: $INTERNAL_SERVICE_API_KEY" \
+   curl -H "Authorization: Bearer $INTERNAL_SERVICE_API_KEY" \
         $INTERNAL_API_BASE_URL/v1/health/
    ```
 
 3. **Check worker logs:**
+
    ```bash
-   docker logs unstract-worker-api-deployment-new
-   # Or for local development
-   tail -f logs/api-deployment-worker.log
+   docker logs unstract-worker-pg-fileproc
+   # Or, for workers started with run-worker.sh
+   ./run-worker.sh -L pg-fileproc
    ```
 
-#### Memory Issues
+### Long Tasks Redelivered or Killed
 
-- Adjust `CELERY_WORKER_MAX_TASKS_PER_CHILD` (default: 1000)
-- Configure `[WORKER]_MAX_CONCURRENT_TASKS` based on available memory
-- Enable memory profiling with `ENABLE_MEMORY_PROFILING=true`
+- `WORKER_PG_QUEUE_CONSUMER_VT_SECONDS` must exceed the longest task on that queue. With `CONCURRENCY` above 1 it is also the default shutdown drain budget (`WORKER_PG_QUEUE_CONSUMER_SHUTDOWN_GRACE_SECONDS` overrides it); the container's own stop grace still applies, and a task killed mid-run is redelivered.
+- `WORKER_PG_QUEUE_CONSUMER_HEALTH_STALE_SECONDS` must sit above it, or the health check fails while a long task runs.
+- Compose sets both per service; see `worker-pg-fileproc` and `worker-pg-executor` for examples.
 
-#### Task Timeouts
-
-- Increase `CELERY_TASK_TIMEOUT` (default: 300s)
-- Adjust `CELERY_TASK_SOFT_TIMEOUT` (default: 270s)
-- Configure worker-specific timeouts in environment
-
-#### Circuit Breaker Trips
+### Circuit Breaker Trips
 
 When API calls fail repeatedly:
+
 - Check `CIRCUIT_BREAKER_FAILURE_THRESHOLD` (default: 5)
 - Adjust `CIRCUIT_BREAKER_RECOVERY_TIMEOUT` (default: 60s)
 - Review backend API logs for errors
 
-### Debug Mode
-
-Enable detailed debugging:
-```bash
-export DEBUG=true
-export LOG_LEVEL=DEBUG
-export CELERY_TASK_ALWAYS_EAGER=true  # Run tasks synchronously
-```
-
-### Performance Tuning
-
-#### Concurrency Settings
-```bash
-# Per worker type
-API_DEPLOYMENT_MAX_CONCURRENT_TASKS=5
-GENERAL_MAX_CONCURRENT_TASKS=10
-FILE_PROCESSING_MAX_CONCURRENT_TASKS=4
-CALLBACK_MAX_CONCURRENT_TASKS=3
-```
-
-#### Autoscaling
-```bash
-# Format: max,min
-API_DEPLOYMENT_AUTOSCALE=4,1
-GENERAL_AUTOSCALE=6,2
-FILE_PROCESSING_AUTOSCALE=8,2
-CALLBACK_AUTOSCALE=4,1
-```
-
-#### Connection Pooling
-```bash
-CONNECTION_POOL_SIZE=10
-CONNECTION_POOL_MAX_OVERFLOW=20
-```
-
-## Maintenance
-
-### Log Rotation
-
-Configure log rotation in production:
-```bash
-# /etc/logrotate.d/unstract-workers
-/var/log/unstract/workers/*.log {
-    daily
-    rotate 7
-    compress
-    missingok
-    notifempty
-}
-```
-
-### Backup and Recovery
-
-- Task results are stored in Redis/PostgreSQL
-- Configure `EXECUTION_RESULT_TTL_SECONDS` for retention
-- Enable `ENABLE_TASK_BACKUP=true` for critical workflows
-
-### Upgrading Workers
-
-1. **Rolling update (recommended):**
-   ```bash
-   ./scripts/deploy.sh --environment production --action rolling-update
-   ```
-
-2. **Blue-green deployment:**
-   ```bash
-   # Deploy new version
-   ./scripts/deploy.sh --environment production --action deploy --version new
-   # Switch traffic
-   ./scripts/deploy.sh --environment production --action switch --to new
-   # Remove old version
-   ./scripts/deploy.sh --environment production --action cleanup --version old
-   ```
-
 ## Support
 
-- **Documentation**: See README.md for architecture details
-- **Issues**: Report at https://github.com/unstract/unstract/issues
-- **Logs**: Check `/var/log/unstract/workers/` or Docker logs
-- **Metrics**: Access Prometheus at `:9090` and Grafana at `:3000`
+- **Issues**: Report at <https://github.com/Zipstack/unstract/issues>

@@ -52,8 +52,8 @@ function AgentKvKeys() {
   return (
     <>
       <ApiKeyManager
-        title="Agent-KV API Keys"
-        entityLabel="Agent-KV API Key"
+        title="SuperExtract API Keys"
+        entityLabel="SuperExtract API Key"
         resourcePath="agent-kv"
         renderRowActions={
           AgentKvHitlSettings
@@ -72,8 +72,8 @@ function AgentKvKeys() {
         renderCreateFields={() => (
           <Typography.Text type="secondary">
             Send this key as <code>Authorization: Bearer &lt;key&gt;</code> when
-            calling the Agent-KV extraction API. It is shown in full once, here
-            and on rotate; the list only ever shows the last four characters.
+            calling the SuperExtract API. It is shown in full once, here and on
+            rotate; the list only ever shows the last four characters.
           </Typography.Text>
         )}
       />

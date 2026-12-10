@@ -95,30 +95,47 @@ def ar_repository(kind):
     return repo
 
 
+AR_TRIES = 3
+
+
 def _ar_get(url, what):
-    """GET an Artifact Registry API url as JSON, or None when it answers 404. Raises on any other failure."""
+    """GET an Artifact Registry API url as JSON, or None when it answers 404. Retries a 5xx, 429 or network error;
+    raises on any other failure, and once the tries run out.
+    """
     if not (token := os.environ.get("RELSTATE_AR_TOKEN")):
         raise RuntimeError(
             f"registry read {what}: set RELSTATE_AR_TOKEN to an access token"
         )
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
-    try:
-        with urllib.request.urlopen(req, timeout=60) as r:
-            return json.load(r)
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            return None
+    for attempt in range(1, AR_TRIES + 1):
         try:
-            detail = e.read().decode(errors="replace")[:300]
-        except (OSError, http.client.HTTPException) as r:  # the error body itself cut off
-            detail = repr(r)
-        raise RuntimeError(f"registry read {what}: HTTP {e.code}: {detail}") from e
-    except (
-        OSError,
-        http.client.HTTPException,
-        ValueError,
-    ) as e:  # network (URLError), timeout, a cut-off response, bad JSON
-        raise RuntimeError(f"registry read {what}: {e!r}") from e
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            try:
+                detail = e.read().decode(errors="replace")[:300]
+            except (
+                OSError,
+                http.client.HTTPException,
+            ) as r:  # the error body itself cut off
+                detail = repr(r)
+            err, last = f"HTTP {e.code}: {detail}", e
+            if e.code < 500 and e.code != 429:
+                raise RuntimeError(f"registry read {what}: {err}") from e
+        except ValueError as e:  # bad JSON is not retried; a body cut short of its Content-Length raises IncompleteRead
+            raise RuntimeError(f"registry read {what}: {e!r}") from e
+        except (
+            OSError,
+            http.client.HTTPException,
+        ) as e:  # network (URLError), timeout, a cut-off response
+            err, last = repr(e), e
+        if attempt < AR_TRIES:
+            time.sleep(2**attempt)
+    raise RuntimeError(
+        f"registry read {what}: {err} (after {AR_TRIES} attempts)"
+    ) from last
 
 
 def ar_repositories(kind):
@@ -254,7 +271,7 @@ def used_tags(repo, line, registry=registry_tags):
     tags = set(line_tags(repo, line)) | {
         t for a in _artifacts() for t in _read(a, registry) if ver.fullmatch(t)
     }
-    return sorted(tags, key=_vkey)
+    return sorted(tags, key=vkey)
 
 
 def _artifacts(git=False):
@@ -270,7 +287,7 @@ def _key(line):
     return tuple(int(p) for p in line.split("."))
 
 
-def _vkey(tag):
+def vkey(tag):
     m = re.fullmatch(r"(?:[a-z]+-)?" + ver_re("").pattern, tag)
     return int(m[3]), int(m[4] or 0)
 
@@ -483,7 +500,7 @@ def _fill_ga(repo, t, builds, anchor, reg, refs, rows):
         tt = row["targets"].get(t)
         if not tt:
             continue
-        tt["rcs"].sort(key=_vkey)
+        tt["rcs"].sort(key=vkey)
         # ga: the anchor's first stable (state, window). promoted: the build artifact's latest stable (ships next).
         stable = re.compile(rf"{re.escape(PREFIX)}v{re.escape(row['line'])}\.\d+")
         for key, artifact, pick in (("ga", anchor, 0), ("promoted", builds, -1)):
@@ -497,7 +514,7 @@ def _fill_ga(repo, t, builds, anchor, reg, refs, rows):
                         repo, rm.rc_commit(repo, c, PREFIX), refs[row["branch"]]
                     )
                 ),
-                key=_vkey,
+                key=vkey,
             ):
                 tt[key] = {"tag": tags[pick], **reg[artifact][tags[pick]]}
 
@@ -680,7 +697,7 @@ def _by_version(tags):
     # carry no "v".
     def key(kv):
         t = kv[0] if VER_RE.fullmatch(kv[0]) else f"{PREFIX}v{kv[0]}"
-        return (_vkey(t) if VER_RE.fullmatch(t) else (-1, -1), kv[0])
+        return (vkey(t) if VER_RE.fullmatch(t) else (-1, -1), kv[0])
 
     for t, info in sorted(tags.items(), key=key):
         by_version.setdefault(
@@ -742,7 +759,7 @@ def abandon_plan(repo, branch, registry=registry_tags, services=rc_service_tags)
             for t in rm.git(repo, "tag", "-l", f"{PREFIX}v{x}.{y}.*").split()
             if rc_re.fullmatch(t)
         ),
-        key=_vkey,
+        key=vkey,
     )
     return {
         "ga": ga,

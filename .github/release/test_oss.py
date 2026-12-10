@@ -25,8 +25,11 @@ import oss
 import relmgr as rm
 import relstate as rs
 
+# A test reaching main() must not write these; CI fails the run if one does.
+for _var in ("GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT"):
+    os.environ.pop(_var, None)
+
 os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
-os.environ.pop("GITHUB_STEP_SUMMARY", None)
 
 
 def dev_git(repo, *a):
@@ -858,6 +861,18 @@ def step(workflow, name, exprs=()):
     )
 
 
+def unfinished_run(title):
+    """A runs listing, as inflight.runs reads it after gh applies its --jq."""
+    run = {
+        "status": "in_progress",
+        "conclusion": None,
+        "html_url": "https://example.test/runs/9",
+        "display_title": title,
+        "created_at": "2026-01-01T00:00:00Z",
+    }
+    return json.dumps(run) + "\n"
+
+
 @unittest.skipUnless(
     os.path.exists(os.path.join(HERE, "..", "workflows", "retire.yaml")),
     "the cloud repo's workflows",
@@ -1166,7 +1181,9 @@ class RetireWorkflow(Workflow):
 
     def test_an_unfinished_run_refuses_before_any_change(self):
         self.line("1.7", "v1.7.0-rc.1")
-        self.write("runs-take-rc-build.yaml", "https://example.test/runs/9\n")
+        self.write(
+            "runs-take-rc-build.yaml", unfinished_run("Take RC · release/1.7 · on-prem")
+        )
         origin = self.repos["cloud"][0]
         tags = rm.git(origin, "tag", "-l")
         for dry in ("true", "false"):
@@ -1189,8 +1206,7 @@ class RetireWorkflow(Workflow):
             r.stdout,
         )
         self.assertIn(
-            "cloud-token api repos/Zipstack/unstract-cloud/actions/workflows/promote.yaml/runs?per_page=100 "
-            '--jq .workflow_runs[] | select(.status != "completed") | .html_url',
+            "cloud-token api repos/Zipstack/unstract-cloud/actions/workflows/promote.yaml/runs?per_page=100 ",
             self.read("gh.log"),
         )
         self.assertIn("release/1.7", rm.git(origin, "branch", "-l", "release/*"))
@@ -1508,7 +1524,7 @@ class RetireWorkflow(Workflow):
 
     def test_nothing_past_end_of_support_ignores_other_runs(self):
         self.line("1.7", "v1.7.0-rc.1", "v1.7.0")
-        self.write("runs-promote.yaml", "https://example.test/runs/9\n")
+        self.write("runs-promote.yaml", unfinished_run("Promote RC · release/1.7"))
         self.retire()  # real, Promote unfinished: nothing to retire, so it does not wait
         self.assertIn("Nothing past end of support.", self.read("summary"))
         self.assertFalse(os.path.exists(os.path.join(self.d, "gh.log")))
@@ -4325,8 +4341,12 @@ class InputSteps(unittest.TestCase):
 
     def test_backport_form(self):
         form = dispatch_inputs("backport.yaml")
-        self.assertEqual(list(form), ["commits", "lines"])
-        self.assertIn("required: true", form["commits"])
+        self.assertEqual(list(form), ["commits", "lines", "auto_rc_dry_run"])
+        self.assertIn(
+            "required: false", form["commits"]
+        )  # empty only for an Auto RC dry run
+        self.assertIn("type: boolean", form["auto_rc_dry_run"])
+        self.assertIn("default: false", form["auto_rc_dry_run"])
         with open(os.path.join(HERE, "..", "workflows", "backport.yaml")) as fh:
             text = fh.read()
         for old in ("confirm_stabilized", "confirm-stabilized", "CONFIRM:"):
@@ -4356,6 +4376,16 @@ class InputSteps(unittest.TestCase):
                 "backport.yaml", **{"github.event_name": "push", "github.sha": "abc123"}
             ),
             "picks abc123",
+        )
+        self.assertEqual(
+            run_name(
+                "backport.yaml",
+                **{
+                    "github.event_name": "workflow_dispatch",
+                    "inputs.auto_rc_dry_run": True,
+                },
+            ),
+            "Auto RC (dry run)",
         )
 
     def test_publish_version(self):
@@ -5629,11 +5659,12 @@ class NoRetireRunning(unittest.TestCase):
             ) as fh:  # fake gh: applies --jq to runs.json
                 fh.write(
                     f'#!/bin/sh\n[ {gh_exit} = 0 ] || exit {gh_exit}\necho "$1 $2" >> "{d}/calls"\n'
-                    f'jq -r "$4" "{d}/runs.json"\n'
+                    f'jq -c "$4" "{d}/runs.json"\n'
                 )
             os.chmod(os.path.join(d, "gh"), 0o755)
             r = subprocess.run(
                 ["bash", "-e", "-c", step(wf, "No Retire running")],
+                cwd=os.path.join(HERE, "..", ".."),
                 env={
                     **os.environ,
                     "PATH": f"{d}:{os.environ['PATH']}",
