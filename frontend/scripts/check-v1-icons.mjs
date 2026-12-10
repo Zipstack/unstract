@@ -17,6 +17,10 @@
  *   4. Stylesheets load no icon package. Rule 1 also applies to the target
  *      of every CSS `@import` (and Tailwind `@reference`, `@plugin`,
  *      `@config`), e.g. `@import "flag-icons/css/flag-icons.min.css"`.
+ *   5. No `size` prop on an icon: one imported from `lucide-react`, or any
+ *      component whose name ends in `Icon` (the `lib/icons.ts` maps are read
+ *      into such names). v0's `svg.lucide` rule outranks the attribute, so
+ *      the size only holds as a `ui:size-*` class.
  *
  * Biome (biome.json `overrides`) reports the common libraries in editors;
  * this script is what makes the rule complete. It checks the src/ beside it,
@@ -174,6 +178,35 @@ function importOf(node) {
 
 const importName = (n) => (n.type === "Identifier" ? n.name : n.value);
 
+const ICON_SIZE_MSG =
+  "Size icons with a ui:size-* class, not the size prop; v0's svg.lucide rule outranks the attribute.";
+
+/* The local names a file binds to lucide-react exports. */
+function lucideLocals(ast) {
+  const locals = new Set();
+  for (const node of ast.program.body) {
+    if (
+      node.type === "ImportDeclaration" &&
+      node.source.value === "lucide-react"
+    ) {
+      for (const s of node.specifiers) {
+        locals.add(s.local.name);
+      }
+    }
+  }
+  return locals;
+}
+
+function jsxName(name) {
+  if (name.type === "JSXIdentifier") {
+    return name.name;
+  }
+  return name.type === "JSXMemberExpression" ? name.property.name : "";
+}
+
+const isIconElement = (name, lucide) =>
+  lucide.has(name) || /^[A-Z]\w*Icon$/.test(name);
+
 function checkFile(file, aliases, report) {
   const name = path.basename(file);
   const plugins = [["typescript", { dts: /\.d\.[mc]?ts$/.test(name) }]];
@@ -184,7 +217,17 @@ function checkFile(file, aliases, report) {
     sourceType: "module",
     plugins,
   });
+  const lucide = lucideLocals(ast);
   for (const node of nodes(ast.program)) {
+    if (
+      node.type === "JSXOpeningElement" &&
+      isIconElement(jsxName(node.name), lucide) &&
+      node.attributes.some(
+        (a) => a.type === "JSXAttribute" && a.name.name === "size",
+      )
+    ) {
+      report(file, node.loc.start.line, ICON_SIZE_MSG);
+    }
     const found = importOf(node);
     if (!found) {
       continue;

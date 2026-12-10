@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /*
  * Styling policy for the v1 frontend (src/v1/). Run by `lint:v1` after
- * check-v1.mjs; the rules and their reasons are in src/v1/README.md.
+ * check-v1.mjs; each message names the fix.
  *
  *   S1  No inline style: a JSX `style` attribute may hold only an object
  *       literal whose every key is a CSS custom property (`"--page-aspect"`),
@@ -26,8 +26,11 @@
  *       prefix after a variant (`hover:ui:bg-primary`). An unprefixed class
  *       in v1 renders with v0's theme whenever v0 already uses that class
  *       name, and silently does nothing otherwise.
+ *   S9  Focus is drawn by the `focus-ring` utility
+ *       (`ui:focus-visible:focus-ring`), never a ring or outline under a
+ *       focus variant, so every control shows the same focus in every theme.
  *
- * In TypeScript, S2 to S4 and S8 read only class strings: the value of a
+ * In TypeScript, S2 to S4, S8 and S9 read only class strings: the value of a
  * `className` attribute or an argument of cn()/cva()/clsx()/cx() (however
  * short, so `className="flex"` counts; in cva() the base string, the variant
  * values and a compound `class`, never a variant name or choice such as
@@ -82,6 +85,8 @@ const MSG = {
     "The ui: prefix comes first (ui:hover:bg-primary, not hover:ui:bg-primary); Tailwind 4 generates nothing for a prefix after a variant.",
   colourScheme:
     "v1 never reads prefers-color-scheme in CSS; mode comes from data-theme.",
+  focusRing:
+    "Draw focus with ui:focus-visible:focus-ring, not a ring or outline under a focus variant; focus-ring is the one focus style every theme defines.",
   unprefixed:
     "No unprefixed Tailwind utility under v1; write ui:<utility>. An unprefixed class renders with v0's theme whenever v0 already uses that class name, and silently does nothing otherwise.",
 };
@@ -402,6 +407,12 @@ function isClassString(text) {
 }
 
 /* A class token with the `!` important modifier at either end. */
+/* S9: `ui:focus-visible:ring-2`, `ui:focus:outline-primary`; not outline-none. */
+const FOCUS_RING_RE =
+  /^ui:(?:[^:]+:)*focus(?:-visible|-within)?:(?:ring|outline)(?:-|$)/;
+const isBespokeFocus = (token) =>
+  FOCUS_RING_RE.test(token) && !token.endsWith(":outline-none");
+
 function isImportantClass(token) {
   return /^![\w-[]|[\w\])]!$/.test(token) && /[-:]/.test(token);
 }
@@ -770,6 +781,9 @@ function checkCode(rel) {
       }
       if (prefixAfterVariant(token)) {
         report(rel, lineAt(text, index), `'${token}': ${MSG.prefixOrder}`);
+      }
+      if (isBespokeFocus(token)) {
+        report(rel, lineAt(text, index), `'${token}': ${MSG.focusRing}`);
       }
       if (isUnprefixedUtility(token)) {
         report(rel, lineAt(text, index), `'${token}': ${MSG.unprefixed}`);

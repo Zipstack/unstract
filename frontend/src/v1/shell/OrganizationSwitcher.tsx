@@ -6,6 +6,7 @@ import {
   SkeletonAvatar,
   SkeletonText,
 } from "@v1/components/ui/feedback";
+import { cn } from "@v1/lib/cn";
 import { ACTION_ICONS, SHELL_ICONS } from "@v1/lib/icons";
 import {
   describeOrganization,
@@ -242,7 +243,7 @@ function ConfirmSwitch({
             <AlertDialog.Cancel
               data-testid="org-switch-dialog-cancel"
               disabled={busy && failed !== "removed"}
-              className={`${BUTTON} ui:h-9 ui:px-3.5`}
+              className={cn(BUTTON, "ui:h-9 ui:px-3.5")}
             >
               Cancel
             </AlertDialog.Cancel>
@@ -392,7 +393,10 @@ export function OrganizationSwitcher({
                         key={org.id}
                         data-testid={`org-switcher-row-${org.id}`}
                         {...(isCurrent ? { "aria-current": "true" } : {})}
-                        className={`ui:flex ui:h-14 ui:items-center ui:gap-2.5 ui:rounded-md ui:px-2.5 ${isCurrent ? "ui:bg-muted" : ""}`}
+                        className={cn(
+                          "ui:flex ui:h-14 ui:items-center ui:gap-2.5 ui:rounded-md ui:px-2.5",
+                          isCurrent && "ui:bg-muted",
+                        )}
                       >
                         <Avatar
                           name={org.display_name}
@@ -408,7 +412,7 @@ export function OrganizationSwitcher({
                             type="button"
                             aria-label={`Switch to ${org.display_name}`}
                             data-testid={`org-switcher-switch-${org.id}`}
-                            className={`${BUTTON} ui:px-2.5`}
+                            className={cn(BUTTON, "ui:px-2.5")}
                             onClick={() =>
                               setPending({
                                 from: {

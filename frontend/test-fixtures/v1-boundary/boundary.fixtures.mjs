@@ -188,6 +188,21 @@ const CASES = parseTable(`
   v1-cva-unprefixed-variant      | lint:v1         | No unprefixed Tailwind utility under v1
   v1-styles-policy-ok            | lint:v1         | -
   v1-plain-strings-ok            | lint:v1         | -
+  v1-styles-focus-ring           | lint:v1         | Draw focus with ui:focus-visible:focus-ring
+  # Core components: one component per job, built in components/ui/.
+  v1-radix-outside-ui            | lint:v1         | Radix is imported only in components/ui/
+  v1-native-table                | lint:v1         | No native table outside components/ui/
+  v1-native-checkbox             | lint:v1         | No native checkbox outside components/ui/
+  v1-native-in-ui-ok             | lint:v1         | -
+  v1-browser-confirm             | lint:v1         | No browser alert(), confirm() or prompt()
+  v1-portal-no-container         | lint:v1         | Pass container={getPortalContainer()}
+  v1-portal-document-body        | lint:v1         | Pass container={getPortalContainer()}
+  v1-portal-container-ok         | lint:v1         | -
+  v1-classname-template          | lint:v1         | Merge classes with cn()
+  v1-classname-cn-ok             | lint:v1         | -
+  v1-clsx-import                 | lint:v1         | Import clsx, classnames and tailwind-merge only in lib/cn.ts
+  v1-icon-size-prop              | lint:v1         | Size icons with a ui:size-* class
+  v1-icon-size-class-ok          | lint:v1         | -
   # Quality (P0-T10): accessibility rules, and every other warning, fail v1.
   # Plain biome lint fails only on errors, so this proves the v1 override.
   v1-a11y-button-type            | biome lint src/v1/ | useButtonType

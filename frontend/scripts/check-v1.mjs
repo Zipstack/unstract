@@ -9,7 +9,10 @@
  *   --code   Imports: nothing outside src/v1 and the folder import contract
  *            (which v1 folder may import which). No PropTypes, no antd `ant-`
  *            class names, and one notification entry point: toast
- *            libraries only in components/ui/feedback/. Also scans v0 (the rest of src/) for imports that
+ *            libraries only in components/ui/feedback/. Core components:
+ *            Radix and the native controls they replace only in
+ *            components/ui/, no browser alert/confirm/prompt, every portal
+ *            given a container, and classes merged with cn(). Also scans v0 (the rest of src/) for imports that
  *            reach into v1 other than through `@v1`. Every file is read
  *            except assets, data and docs; one of unknown type is read as
  *            code, since Vite can load any file (`?worker`). Run by
@@ -651,6 +654,157 @@ function* bannedUses(ast, src) {
   }
 }
 
+/*
+ * Core-component rules: v1 has one component per job in components/ui/, and a
+ * second copy drifts from it in keyboard support, theming and portals.
+ */
+const CORE_HOME = "components/ui/";
+const RADIX_ANY = /^(radix-ui|@radix-ui\/[^/]+)(\/|$)/;
+/* They predate the shared dialog and menu; remove each once it uses them. */
+const RADIX_EXCEPTIONS = new Set([
+  "shell/AccountMenu.tsx",
+  "shell/OrganizationSwitcher.tsx",
+]);
+const RADIX_MSG =
+  "Radix is imported only in components/ui/; use the v1 component from @v1/components/ui/<folder> (see the Components list in src/v1/README.md).";
+
+/* Native elements a core component replaces, and the component. Core
+ * components themselves may render them (Markdown tables, chart data tables). */
+const NATIVE_CONTROLS = {
+  table: "DataTable from @v1/components/ui/data-table",
+  select: "Select from @v1/components/ui/select",
+  dialog: "Dialog from @v1/components/ui/dialog",
+  checkbox: "Checkbox from @v1/components/ui/toggles",
+  radio: "RadioGroup from @v1/components/ui/toggles",
+  range: "Slider from @v1/components/ui/toggles",
+  tooltip: "Tooltip from @v1/components/ui/overlay",
+};
+const BROWSER_DIALOGS = new Set(["alert", "confirm", "prompt"]);
+const BROWSER_DIALOG_MSG =
+  "No browser alert(), confirm() or prompt() under v1; use confirm() from @v1/components/ui/dialog or notify() from @v1/lib/notify.";
+
+const PORTAL_MSG =
+  "Pass container={getPortalContainer()} from @v1/lib/portal to every portal; outside the .v1 root it loses v1's theme and styles.";
+
+const CLASS_LIBS = /^(clsx|classnames|tailwind-merge)(\/|$)/;
+const CN_HOME = "lib/cn.ts";
+const CN_MSG =
+  "Merge classes with cn() from @v1/lib/cn, not a template or concatenation; cn() resolves conflicting utilities.";
+const CLASS_LIB_MSG =
+  "Import clsx, classnames and tailwind-merge only in lib/cn.ts; use cn() from @v1/lib/cn.";
+
+/* A JSX attribute's static string value, or undefined. */
+function jsxAttr(opening, name) {
+  const attr = opening.attributes.find(
+    (a) => a.type === "JSXAttribute" && a.name.name === name,
+  );
+  if (!attr) {
+    return undefined;
+  }
+  const value =
+    attr.value?.type === "JSXExpressionContainer"
+      ? attr.value.expression
+      : attr.value;
+  return value?.type === "StringLiteral" ? value.value : attr;
+}
+
+/* The native control an element is, as a NATIVE_CONTROLS key, or undefined. */
+function nativeControl(opening) {
+  const tag = opening.name.type === "JSXIdentifier" ? opening.name.name : "";
+  if (tag === "table" || tag === "select" || tag === "dialog") {
+    return tag;
+  }
+  const type = tag === "input" ? jsxAttr(opening, "type") : undefined;
+  if (type === "checkbox" || type === "radio" || type === "range") {
+    return type;
+  }
+  return jsxAttr(opening, "role") === "tooltip" ? "tooltip" : undefined;
+}
+
+const isPortalName = (name) =>
+  (name.type === "JSXIdentifier" && name.name === "Portal") ||
+  (name.type === "JSXMemberExpression" && name.property.name === "Portal");
+
+/* `document.body`, type-only wrappers aside. */
+function isDocumentBody(node) {
+  const member = unwrap(node);
+  return (
+    member?.type === "MemberExpression" &&
+    !member.computed &&
+    unwrap(member.object)?.name === "document" &&
+    member.property.name === "body"
+  );
+}
+
+/* A className built by a template with holes or by `+`. */
+function isBuiltClassName(attr) {
+  if (attr.name.name !== "className") {
+    return false;
+  }
+  const value = unwrap(attr.value?.expression);
+  return (
+    (value?.type === "TemplateLiteral" && value.expressions.length > 0) ||
+    (value?.type === "BinaryExpression" && value.operator === "+")
+  );
+}
+
+function isBrowserDialog(node) {
+  if (node.type !== "CallExpression") {
+    return false;
+  }
+  const callee = unwrap(node.callee);
+  return (
+    callee?.type === "MemberExpression" &&
+    !callee.computed &&
+    GLOBAL_OBJECTS.has(unwrap(callee.object)?.name) &&
+    BROWSER_DIALOGS.has(callee.property.name)
+  );
+}
+
+/* Uses that bypass a core component, as { index, msg }. */
+function* componentBypasses(ast, specs, rel) {
+  for (const arg of specs) {
+    const spec = arg.spec ?? "";
+    if (
+      RADIX_ANY.test(spec) &&
+      !rel.startsWith(CORE_HOME) &&
+      !RADIX_EXCEPTIONS.has(rel)
+    ) {
+      yield { index: arg.index, msg: RADIX_MSG };
+    }
+    if (CLASS_LIBS.test(spec) && rel !== CN_HOME) {
+      yield { index: arg.index, msg: CLASS_LIB_MSG };
+    }
+  }
+  for (const node of nodes(ast.program)) {
+    if (node.type === "JSXOpeningElement") {
+      const control = nativeControl(node);
+      if (control && !rel.startsWith(CORE_HOME)) {
+        yield {
+          index: node.start,
+          msg: `No native ${control} outside components/ui/; use ${NATIVE_CONTROLS[control]}.`,
+        };
+      }
+      if (isPortalName(node.name) && !jsxAttr(node, "container")) {
+        yield { index: node.start, msg: PORTAL_MSG };
+      }
+    }
+    if (node.type === "JSXAttribute" && isBuiltClassName(node)) {
+      yield { index: node.start, msg: CN_MSG };
+    }
+    if (
+      node.type === "CallExpression" &&
+      unwrap(node.callee)?.name === "createPortal" &&
+      isDocumentBody(node.arguments[1])
+    ) {
+      yield { index: node.start, msg: PORTAL_MSG };
+    }
+    if (isBrowserDialog(node)) {
+      yield { index: node.start, msg: BROWSER_DIALOG_MSG };
+    }
+  }
+}
+
 // CSS `@import` and Tailwind's `@reference` / `@plugin` / `@config`.
 const CSS_IMPORT_RULES = new Set(["import", "reference", "plugin", "config"]);
 
@@ -968,6 +1122,11 @@ for (const rel of walk(ROOT)) {
   }
   for (const { index, msg } of bannedUses(parsed.ast, src)) {
     report(rel, lineAt(src, index), msg);
+  }
+  if (!isTestFile) {
+    for (const { index, msg } of componentBypasses(parsed.ast, specs, rel)) {
+      report(rel, lineAt(src, index), msg);
+    }
   }
 }
 
