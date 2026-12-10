@@ -3,8 +3,7 @@
 **Resolved at submit, not in the engine.** Both halves of the substitution --
 the templates and the data -- arrive in the same request, so a missing key is
 knowable before anything is staged, dispatched, slotted or billed. The engines
-therefore receive final text and need no knowledge of `custom_data` at all,
-which also keeps this testable in the OSS repo where the API lives rather than
+therefore receive final text, which also keeps this testable in the OSS repo where the API lives rather than
 in two cloud plugins.
 
 The alternative, resolving engine-side, is what the workflow executor does
@@ -93,18 +92,18 @@ def _lookup(custom_data: dict[str, Any] | None, path: str) -> Any:
     return value
 
 
-def check_correction_source(path: str, custom_data: dict[str, Any] | None) -> None:
-    """Refuse a `correct_from_custom_data` path this request gives no value for.
+def has_correction_source(path: str, custom_data: dict[str, Any] | None) -> bool:
+    """Whether a `correct_from_custom_data` path leads to a usable value.
 
-    `null` is accepted and means "nothing known for this document".
+    `null` is usable and means "nothing known for this document".
     """
-    value = _lookup(custom_data, path)
-    if value is not None and (
-        isinstance(value, bool) or not isinstance(value, str | int | float)
-    ):
-        raise MissingCustomDataKey(
-            path, reason="correct_from_custom_data needs a string or a number"
-        )
+    try:
+        value = _lookup(custom_data, path)
+    except MissingCustomDataKey:
+        return False
+    return value is None or (
+        isinstance(value, str | int | float) and not isinstance(value, bool)
+    )
 
 
 def resolve(text: str, custom_data: dict[str, Any] | None) -> str:

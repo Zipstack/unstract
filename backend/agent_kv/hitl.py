@@ -463,6 +463,9 @@ def push_completed_job(
             metadata={
                 "source": "agentic-extract",
                 "extractor": job.extractor,
+                # A bulk download carries no `execution_id`, and file names
+                # repeat.
+                "job_id": str(job.id),
                 # Which key submitted this. Every key in an organisation shares
                 # one reserved workflow, so the queue class cannot tell them
                 # apart -- and per-key review rules make "which key sent this?"

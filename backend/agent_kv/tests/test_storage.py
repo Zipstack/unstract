@@ -395,8 +395,15 @@ def test_document_name_is_safe_to_store_and_show(uploaded, stored):
     assert storage.document_name(_upload(uploaded, b"")) == stored
 
 
-def test_a_long_document_name_keeps_its_extension_and_fits_the_column():
-    name = storage.document_name(_upload("x" * 400 + ".pdf", b""))
+@pytest.mark.parametrize("char", ["x", "证"])
+def test_a_long_document_name_is_cut_to_bytes_and_keeps_its_extension(char):
+    name = storage.document_name(_upload(char * 250 + ".pdf", b""))
 
-    assert name.endswith("x.pdf")
-    assert len(name) == AgentKVJob._meta.get_field("input_name").max_length
+    assert name.endswith(char + ".pdf")
+    assert 197 < len(name.encode()) <= storage.INPUT_NAME_MAX
+
+
+def test_a_name_that_is_all_extension_is_cut_too():
+    name = storage.document_name(_upload("a." + "x" * 250, b""))
+
+    assert len(name.encode()) == storage.INPUT_NAME_MAX

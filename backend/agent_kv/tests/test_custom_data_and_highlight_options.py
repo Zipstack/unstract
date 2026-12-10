@@ -294,6 +294,7 @@ class TestCorrectFromCustomData:
             self._check(custom_data)
 
         assert "key 'batch'" in str(e.value.detail["custom_data"])
+        assert "'a.b'" in str(e.value.detail["custom_data"])
 
     def test_the_table_extractor_is_left_alone(self):
         self._check(None, name="table")

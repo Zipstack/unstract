@@ -139,7 +139,7 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
     adapters = models.JSONField(default=dict, blank=True)
     input_ref = models.CharField(max_length=512, blank=True, default="")
     # The caller's file name, shown to a reviewer. `input_ref` does not carry
-    # it. Customer data: keep it out of log lines.
+    # it.
     input_name = models.CharField(max_length=255, blank=True, default="")
     result_ref = models.CharField(max_length=512, blank=True, default="")
     usage_summary = models.JSONField(null=True, blank=True)

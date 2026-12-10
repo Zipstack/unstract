@@ -454,10 +454,16 @@ Lookalikes are `I`/`L`/`1`/`|`, `O`/`0`, `S`/`5`, `B`/`8`, `Z`/`2` and `G`/`6`;
 case and repeated spaces are ignored too. If `custom_data` itself is wrong by a
 lookalike, the wrong value is used, so read `document_value` where that matters.
 
+The same number or date in another format counts as equal. A key QA had already
+failed stays failed after a correction. With `qa=false`, a difference sets the
+key's `qa_status` but not `qa_passed`. The review screen shows the corrected
+value, not `document_value`.
+
 Do not also tell the model in `key_notes` to output the `custom_data` value: it
 is then not the value read from the document, and the checks may reject it.
 
-A path with no string or number in `custom_data` is a 400 at submit.
+A path that is missing, or holds anything but a string, a number or `null`, is
+a 400 at submit.
 
 ### 3c. `hitl_queue_name` — push the result to a review queue
 

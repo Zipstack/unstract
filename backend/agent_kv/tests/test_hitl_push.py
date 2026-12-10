@@ -769,6 +769,7 @@ class TestWhatTheRecordCarries:
 
         metadata = plugin.enqueue_api_record.call_args.kwargs["metadata"]
         assert metadata["agent_kv_key_id"] == str(key_id)
+        assert metadata["job_id"] == "11111111-2222-3333-4444-555555555555"
 
     def test_a_job_whose_key_was_deleted_carries_no_key_id(self):
         """`AgentKVJob.api_key` is SET_NULL, so this is a real row state."""

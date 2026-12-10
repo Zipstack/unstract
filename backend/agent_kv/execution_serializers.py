@@ -1126,8 +1126,8 @@ class SubmitSerializer(serializers.Serializer):
         # the data is on a deployment and the prompt on a tool.
         #
         # Entries are replaced wholesale with their resolved copies, so what
-        # reaches `dispatch_job` is final text and the engines need no
-        # knowledge of `custom_data` at all.
+        # reaches `dispatch_job` is final text.
+        self._check_corrections(data)
         entries = data.get("extractors") or []
         if any(custom_data.entry_references(e) for e in entries):
             try:
@@ -1169,23 +1169,28 @@ class SubmitSerializer(serializers.Serializer):
                 )
             data["extractors"] = resolved
 
-        self._check_corrections(data)
         return data
 
     @staticmethod
     def _check_corrections(data) -> None:
-        """400 when a key's `correct_from_custom_data` has no value to use."""
+        """400 when a key's `correct_from_custom_data` has no value to use.
+
+        Run before substitution: the schema caps bind the text as sent, and
+        compiling the substituted text would breach them.
+        """
         for entry in data.get("extractors") or []:
             if entry.get("name") != V1_EXTRACTOR_NAME:
                 continue
             for spec in compile_schema(entry["keys"]).key_specs:
                 if not spec.correct_from_custom_data:
                     continue
-                try:
-                    custom_data.check_correction_source(
-                        spec.correct_from_custom_data, data.get("custom_data")
-                    )
-                except custom_data.MissingCustomDataKey as e:
+                if not custom_data.has_correction_source(
+                    spec.correct_from_custom_data, data.get("custom_data")
+                ):
                     raise serializers.ValidationError(
-                        {"custom_data": f"key '{spec.path}': {e.message_for_caller()}"}
-                    ) from e
+                        {
+                            "custom_data": f"key '{spec.path}': correct_from_custom_data "
+                            f"needs a string, number or null at "
+                            f"'{spec.correct_from_custom_data}' in custom_data"
+                        }
+                    )
