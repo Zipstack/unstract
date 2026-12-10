@@ -17,8 +17,8 @@ labels decide what it copies, so set them when you open the PR.
   routes them:
   - **`patch/X.Y`** (for example `patch/0.188`): Backport also copies it to
     `release/X.Y` and to every newer active line. Name the oldest line that needs the
-    fix. Lines still in RC get it automatically; a released line gets it only when a
-    Backport run confirms it. `backport/X.Y` is the same label.
+    fix. Backport copies it to each of those lines after the merge, released lines
+    included. `backport/X.Y` is the same label.
     A line released for cloud whose on-prem is still in RC counts as released: if only
     its on-prem RC needs the fix, label it `patch/X.Y` for that line.
   - **`security-update`:** a security fix for every active line, read as

@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest import mock
 
@@ -31,6 +32,10 @@ from test_backport_merge import (  # noqa: F401
     queue,
     setUpModule,
 )
+
+# A test reaching main() must not write these; CI fails the run if one does.
+for _var in ("GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT"):
+    os.environ.pop(_var, None)
 
 
 def dev_git(repo, *a):
@@ -69,21 +74,9 @@ class Held(unittest.TestCase):
             bp.held_filter([a, b, c, d, e], classes, {a[:7], e}, "release/0.186"),
             [(b, "0.186", "#2"), (d, bp.UNCLASSIFIABLE, "no PR")],
         )
-        rows = [
-            (a, "release/0.189", "0.186", "#1"),
-            (a, "release/0.182", "0.182", "#1"),
-            (b, "release/0.182", "0.182", "#2"),
-        ]
-        self.assertEqual(
-            bp.held_warnings(rows),
-            [
-                "::warning::release/0.189: 1 held fix, confirm with Backport and patch_released_lines",
-                "::warning::release/0.182: 2 held fixes, confirm with Backport and patch_released_lines",
-            ],
-        )
         self.assertEqual(
             bp.held_line(b, "0.182", "#2", "release/0.182"),
-            "::warning::bbbbbbb (0.182, PR #2) held for release/0.182: stabilized, needs patch_released_lines",
+            "::warning::bbbbbbb (0.182, PR #2) owed on release/0.182, not yet picked: dispatch Backport with it",
         )
 
         self.assertIsNone(bp.held_note([], "release/0.182"))
@@ -95,8 +88,8 @@ class Held(unittest.TestCase):
                     [(b, "0.182", "#2", "t"), (d, bp.UNCLASSIFIABLE, "no PR", "t")],
                     "release/0.182",
                 ),
-                f"⚠ Held for confirmation on `release/0.182` (stabilized; Promote blocks unless forced): #2 0.182. "
-                "Pick with `gh workflow run backport.yaml -f commits=#2 -f lines=0.182 -f patch_released_lines=true` "
+                f"⚠ Owed, not yet picked on `release/0.182` (Promote blocks unless forced): #2 0.182. "
+                "Pick with `gh workflow run backport.yaml -f commits=#2 -f lines=0.182` "
                 f"{bp.UNCLASSIFIABLE}, add a backport label or fix its PR title, or record a decline: `{d[:7]}` (no PR) t",
             )
             note = bp.held_note(
@@ -107,7 +100,7 @@ class Held(unittest.TestCase):
             self.assertIn("add a backport label", note)
             self.assertIn("#42 x (no backport label: y)", note)
 
-    def test_unclassifiable_held_line_names_the_error_not_confirm(self):
+    def test_unclassifiable_held_line_names_the_error(self):
         line = bp.held_line(
             "a" * 40,
             bp.UNCLASSIFIABLE,
@@ -119,7 +112,7 @@ class Held(unittest.TestCase):
         )
         self.assertEqual(
             line,
-            f"::error::aaaaaaa ({bp.UNCLASSIFIABLE}, PR #42, x (no backport label: y)) held for release/0.186: "
+            f"::error::aaaaaaa ({bp.UNCLASSIFIABLE}, PR #42, x (no backport label: y)) owed on release/0.186: "
             "add a backport label or fix its PR title, or record a decline",
         )
 
@@ -134,8 +127,10 @@ class Held(unittest.TestCase):
             contextlib.redirect_stdout(out),
         ):
             note = bp.warn_held("o/r", ".", "release/0.186", "error")
-        self.assertIn("PR #42, x (no backport label: y)) held", out.getvalue())
-        self.assertNotIn("patch_released_lines", out.getvalue() + note)
+        self.assertIn("PR #42, x (no backport label: y)) owed", out.getvalue())
+        self.assertNotIn(
+            "commits=", out.getvalue() + note
+        )  # Backport refuses it: no pick to suggest
 
 
 class Rescan(unittest.TestCase):
@@ -153,10 +148,7 @@ class Rescan(unittest.TestCase):
         }
         targets = {
             "rc": ["release/0.190"],
-            "ga": [
-                {"branch": "release/0.190", "needs_rm_confirmation": False},
-                {"branch": "release/0.187", "needs_rm_confirmation": True},
-            ],
+            "ga": [{"branch": "release/0.190"}, {"branch": "release/0.187"}],
         }
         scan, others = bp.rescan_targets(targets, [])
         self.assertEqual((scan, others), (["release/0.190", "release/0.187"], []))
@@ -170,22 +162,18 @@ class Rescan(unittest.TestCase):
                 [a, b, c, d, e, u], classes, set(), "release/0.187"
             ),
         }
-        plan, awaiting, unclassifiable = bp.rescan_plan(targets, held, confirm=False)
+        plan, unclassifiable = bp.rescan_plan(held)
         self.assertEqual(
             plan,
             [
                 ("release/0.190", c, "0.187", "#3", "C"),
                 ("release/0.190", d, "0.190", "#4", "D"),
+                ("release/0.187", c, "0.187", "#3", "C"),
             ],
         )
-        self.assertEqual(awaiting, [(c, "release/0.187", "0.187", "#3")])
         self.assertEqual(
             unclassifiable,
             [(u, "release/0.190", "no PR", "U"), (u, "release/0.187", "no PR", "U")],
-        )
-        plan, awaiting, _ = bp.rescan_plan(targets, held, confirm=True)
-        self.assertEqual(
-            (plan[-1], awaiting), (("release/0.187", c, "0.187", "#3", "C"), [])
         )
 
     def test_listed_branches(self):
@@ -228,7 +216,7 @@ class Rescan(unittest.TestCase):
     def test_branches_narrow(self):
         targets = {
             "rc": ["release/0.190"],
-            "ga": [{"branch": "release/0.187", "needs_rm_confirmation": True}],
+            "ga": [{"branch": "release/0.187"}],
         }
         self.assertEqual(
             bp.rescan_targets(targets, ["release/0.187", "release/0.1"]),
@@ -419,29 +407,6 @@ class MainOrder(unittest.TestCase):
             self.assertEqual(bp.main_order(repo, [shas[1], shas[0], shas[1]]), shas)
 
 
-class OwedSummary(unittest.TestCase):
-    def test_table_and_label_hint(self):
-        a, b = "a" * 40, "b" * 40
-        out = bp.owed_summary(
-            [(a, "rc", "#3", "UN-1 [FIX] x | y"), (b, bp.UNCLASSIFIABLE, "no PR", "z")],
-            "release/0.187",
-        )
-        self.assertIn(
-            f"| [`aaaaaaa`]({WEB}/commit/{a}) | [#3]({WEB}/pull/3) | UN-1 [FIX] x \\| y | rc |",
-            out,
-        )
-        self.assertIn(
-            f"| [`bbbbbbb`]({WEB}/commit/{b}) | no PR | z | {bp.UNCLASSIFIABLE} |", out
-        )
-        self.assertTrue(
-            out.endswith(
-                "To pick a fix: dispatch Backport with its commit, `patch_released_lines=true` and `lines=0.187`"
-                " plus every newer released line. Backport skips an unclassifiable row."
-            )
-        )
-        self.assertTrue(bp.owed_summary([], "release/0.187").endswith("none"))
-
-
 ACTIONS = {
     "GITHUB_SERVER_URL": "https://github.com",
     "GITHUB_REPOSITORY": "Zipstack/unstract-cloud",
@@ -488,15 +453,6 @@ class SummaryLinks(unittest.TestCase):
     def test_display_copies_link_and_paste_lines_stay_plain(self):
         a, b = self.A, "b" * 40
         with mock.patch.dict(os.environ, ACTIONS):
-            owed = bp.owed_summary(
-                [(a, "rc", "#3", "t"), (b, bp.UNCLASSIFIABLE, "no PR", "z")],
-                "release/0.187",
-            )
-            self.assertIn(f"for [`release/0.187`]({WEB}/tree/release/0.187):", owed)
-            self.assertIn(
-                f"| [`6d49d9f`]({WEB}/commit/{a}) | [#3]({WEB}/pull/3) | t | rc |", owed
-            )
-            self.assertIn(f"| [`bbbbbbb`]({WEB}/commit/{b}) | no PR | z |", owed)
             oss = "https://github.com/Zipstack/unstract"
             note = bp.held_note(
                 [(a, "ga", "#2", "t"), (b, bp.UNCLASSIFIABLE, "no PR", "t")],
@@ -504,7 +460,7 @@ class SummaryLinks(unittest.TestCase):
                 "Zipstack/unstract",
             )
             self.assertIn(
-                f"on Zipstack/unstract [`release/0.182`]({oss}/tree/release/0.182) (stabilized; Promote blocks "
+                f"on Zipstack/unstract [`release/0.182`]({oss}/tree/release/0.182) (Promote blocks "
                 f"unless forced): [Zipstack/unstract#2]({oss}/pull/2) ga. Pick with",
                 note,
             )
@@ -512,19 +468,11 @@ class SummaryLinks(unittest.TestCase):
                 f"record a decline: [`bbbbbbb`]({oss}/commit/{b}) (no PR) t", note
             )
             self.assertIn("-f commits=#2 -f lines=0.182", note)
-            pending = bp.pending_block(
-                [(261, "release/0.190", 1)],
-                [(b, "release/0.189", "ga", "no PR", 1)],
-            )
+            pending = bp.pending_block([(261, "release/0.190", 1)])
             self.assertIn(
                 f"- [#261]({WEB}/pull/261) on [`release/0.190`]({WEB}/tree/release/0.190) · open 1 day",
                 pending,
             )
-            self.assertIn(
-                f"- [`bbbbbbb`]({WEB}/commit/{b}) (no PR) ga → [`release/0.189`]({WEB}/tree/release/0.189)",
-                " ".join(pending),
-            )
-            self.assertIn(f"-f commits={b[:12]} -f lines=0.189", " ".join(pending))
             self.assertEqual(
                 bp.this_run([(a, "#251", "rc", "release/0.192", "failed: x", "-")]),
                 [
@@ -532,9 +480,7 @@ class SummaryLinks(unittest.TestCase):
                 ],
             )
             self.assertTrue(
-                bp.status_row(
-                    "release/0.192", "stabilizing", None, 0, 0, [], 0
-                ).startswith(
+                bp.status_row("release/0.192", "stabilizing", None, 0, 0, []).startswith(
                     f"| [`release/0.192`]({WEB}/tree/release/0.192) | stabilizing | none |"
                 )
             )
@@ -563,11 +509,10 @@ class DispatchNonFix(unittest.TestCase):
             mock.patch.object(bp, "main_order", lambda repo, shas: shas),
             mock.patch.object(bp, "fix_class", lambda slug, sha: classes[sha]),
         ):
-            rows, awaiting = bp.dispatch(
+            rows = bp.dispatch(
                 "o/r",
                 {"rc": ["release/0.191"], "ga": []},
                 f"{a} {b}",
-                False,
                 [],
             )
         self.assertEqual(
@@ -584,7 +529,6 @@ class DispatchNonFix(unittest.TestCase):
                 (b, "no PR", "error", "-", "failed: no PR found", "-"),
             ],
         )
-        self.assertEqual(awaiting, [])
         self.assertIn("::error::bbbbbbb: no PR found", out.getvalue())
 
 
@@ -762,11 +706,10 @@ class DispatchNamedPr(unittest.TestCase):
             mock.patch.object(bp, "main_order", lambda repo, shas: shas),
             mock.patch.object(bp, "fix_class", no_lookup),
         ):
-            rows, _ = bp.dispatch(
+            rows = bp.dispatch(
                 "o/r",
                 {"rc": ["release/0.191"], "ga": []},
                 "#1946",
-                False,
                 [],
             )
         self.assertEqual(
@@ -791,12 +734,10 @@ class RescanUnclassifiable(unittest.TestCase):
             mock.patch.object(bp, "rescan_targets", lambda t, l: ([b], [])),
             mock.patch.object(bp, "_rescan_classes", lambda slug, scan: {}),
             mock.patch.object(bp, "held", lambda *a, **k: []),
-            mock.patch.object(
-                bp, "rescan_plan", lambda *a: ([], [], [(u, b, "no PR", "U")])
-            ),
+            mock.patch.object(bp, "rescan_plan", lambda *a: ([], [(u, b, "no PR", "U")])),
             mock.patch("sys.stdout", new_callable=io.StringIO) as out,
         ):
-            rows, *_ = bp.rescan("o/r", {}, False, [])
+            rows, *_ = bp.rescan("o/r", {}, [])
         self.assertEqual(
             rows, [(u, "no PR", bp.UNCLASSIFIABLE, b, "failed: unclassifiable", "-")]
         )
@@ -807,7 +748,7 @@ class RescanUnclassifiable(unittest.TestCase):
             mock.patch.object(bp, "_rescan_classes", lambda slug, scan: {}),
             mock.patch("sys.stdout", new_callable=io.StringIO) as out,
         ):
-            rows, *_ = bp.rescan("o/r", TARGETS, False, ["release/0.150"])
+            rows, *_ = bp.rescan("o/r", TARGETS, ["release/0.150"])
         self.assertEqual(
             rows, [("-------", "-", "-", "release/0.150", "failed: not a target", "-")]
         )
@@ -816,8 +757,8 @@ class RescanUnclassifiable(unittest.TestCase):
         )
 
 
-class DispatchHold(unittest.TestCase):
-    def test_a_released_line_waits_for_confirmation(self):
+class DispatchStabilized(unittest.TestCase):
+    def test_a_released_line_is_picked(self):
         # old labels a fix for the oldest supported line, new only for the line still in RC.
         old, new = "s" * 40, "f" * 40
         classes = {
@@ -826,10 +767,7 @@ class DispatchHold(unittest.TestCase):
         }
         targets = {
             "rc": ["release/0.191"],
-            "ga": [
-                {"branch": "release/0.191", "needs_rm_confirmation": False},
-                {"branch": "release/0.190", "needs_rm_confirmation": True},
-            ],
+            "ga": [{"branch": "release/0.191"}, {"branch": "release/0.190"}],
         }
         with (
             mock.patch.object(bp, "resolve", lambda slug, c, prs: c),
@@ -837,30 +775,18 @@ class DispatchHold(unittest.TestCase):
             mock.patch.object(bp, "fix_class", lambda slug, sha: classes[sha]),
             mock.patch.object(bp, "pick_row", lambda slug, sha, b, *a: (sha, b)),
         ):
-            run = lambda confirm: bp.dispatch("o/r", targets, f"{old} {new}", confirm, [])
             self.assertEqual(
-                run(False),
-                (
-                    [(old, "release/0.191"), (new, "release/0.191")],
-                    [(old, "release/0.190", "0.190", "#3")],
-                ),
-            )
-            # Confirming never takes a fix onto a line older than its label.
-            self.assertEqual(
-                run(True),
-                (
-                    [
-                        (old, "release/0.191"),
-                        (old, "release/0.190"),
-                        (new, "release/0.191"),
-                    ],
-                    [],
-                ),
+                bp.dispatch("o/r", targets, f"{old} {new}", []),
+                [
+                    (old, "release/0.191"),
+                    (old, "release/0.190"),
+                    (new, "release/0.191"),
+                ],
             )
 
 
-class DispatchPatch(unittest.TestCase):
-    """patch_released_lines + lines: a fix goes onto the stabilized lines named that its label covers, and only those."""
+class DispatchLines(unittest.TestCase):
+    """lines: a fix goes onto the lines named that its label covers, stabilized ones included, and only those."""
 
     def setUp(self):
         self.fix = "f" * 40
@@ -868,9 +794,9 @@ class DispatchPatch(unittest.TestCase):
         targets = {
             "rc": ["release/0.191"],
             "ga": [
-                {"branch": "release/0.191", "needs_rm_confirmation": False},
-                {"branch": "release/0.190", "needs_rm_confirmation": True},
-                {"branch": "release/0.188", "needs_rm_confirmation": True},
+                {"branch": "release/0.191"},
+                {"branch": "release/0.190"},
+                {"branch": "release/0.188"},
             ],
         }
         for p in (
@@ -884,34 +810,32 @@ class DispatchPatch(unittest.TestCase):
         ):
             p.start()
             self.addCleanup(p.stop)
-        self.dispatch = lambda confirm, listed, t=targets: bp.dispatch(
-            "o/r", t, self.fix, confirm, listed
-        )
-        self.run_ = lambda *a: self.dispatch(*a)[0]
+        self.run_ = lambda listed, t=targets: bp.dispatch("o/r", t, self.fix, listed)
 
     def test_named_stabilized_lines(self):
         self.assertEqual(
-            self.run_(True, ["release/0.190", "release/0.188"]),
+            self.run_(["release/0.190", "release/0.188"]),
             ["release/0.190", "release/0.188"],
         )
         # A stabilizing line named beside a stabilized one is picked once.
         self.assertEqual(
-            self.run_(True, ["release/0.191", "release/0.190"]),
+            self.run_(["release/0.191", "release/0.190"]),
             ["release/0.191", "release/0.190"],
         )
 
-    def test_without_confirm_a_named_stabilized_line_is_held(self):
-        rows, awaiting = self.dispatch(False, ["release/0.190", "release/0.150"])
+    def test_a_named_line_that_is_not_a_target_fails(self):
         self.assertEqual(
-            rows,
-            [(self.fix, "#4", "0.188", "release/0.150", "failed: not a target", "-")],
+            self.run_(["release/0.190", "release/0.150"]),
+            [
+                (self.fix, "#4", "0.188", "release/0.150", "failed: not a target", "-"),
+                "release/0.190",
+            ],
         )
-        self.assertEqual(awaiting, [(self.fix, "release/0.190", "0.188", "#4")])
 
     def test_a_named_line_older_than_the_label_fails(self):
         self.cls = "0.190"
         self.assertEqual(
-            self.run_(True, ["release/0.188", "release/0.190"]),
+            self.run_(["release/0.188", "release/0.190"]),
             [
                 (
                     self.fix,
@@ -925,137 +849,18 @@ class DispatchPatch(unittest.TestCase):
             ],
         )
 
-    def test_confirm_without_lines_takes_every_line_the_label_covers(self):
+    def test_without_lines_takes_every_line_the_label_covers(self):
         self.assertEqual(
-            self.run_(True, []), ["release/0.191", "release/0.190", "release/0.188"]
+            self.run_([]), ["release/0.191", "release/0.190", "release/0.188"]
         )
-        self.assertEqual(self.run_(False, []), ["release/0.191"])
         self.cls = "0.190"
-        self.assertEqual(self.run_(True, []), ["release/0.191", "release/0.190"])
+        self.assertEqual(self.run_([]), ["release/0.191", "release/0.190"])
         # A label newer than every target picks nothing, and says so.
-        only = {
-            "rc": [],
-            "ga": [{"branch": "release/0.190", "needs_rm_confirmation": True}],
-        }
+        only = {"rc": [], "ga": [{"branch": "release/0.190"}]}
         self.cls = "0.191"
         self.assertEqual(
-            self.run_(True, [], only),
+            self.run_([], only),
             [(self.fix, "#4", "0.191", "-", "skipped: no target branch", "-")],
-        )
-
-
-class PatchLines(unittest.TestCase):
-    def test_paste_line_per_stabilized_line(self):
-        a, b, u = "a" * 40, "b" * 40, "u" * 40
-        stable = lambda tag, at: {"tag": tag, "pushed_at": at}
-        state = {
-            "branches": [
-                {"branch": "release/0.191", "state": "stabilizing", "targets": {}},
-                {
-                    "branch": "release/0.190",
-                    "state": "stabilized",
-                    "targets": {
-                        "cloud": {
-                            "ga": stable("v0.190.1", "2026-08-02T00:00:00Z"),
-                            "promoted": stable("v0.190.10", "2026-10-02T00:00:00Z"),
-                        },
-                        "on-prem": {
-                            "ga": stable("v0.190.0", "2026-08-01T00:00:00Z"),
-                            "promoted": stable("v0.190.9", "2026-10-01T00:00:00Z"),
-                        },
-                    },
-                },
-                {
-                    "branch": "release/0.188",
-                    "state": "stabilized",
-                    "targets": {
-                        "cloud": {
-                            "ga": stable("v0.188.0", "2026-06-01T00:00:00Z"),
-                            "promoted": stable("v0.188.2", "2026-09-01T00:00:00Z"),
-                        },
-                        "on-prem": {"ga": None, "promoted": None},
-                    },
-                },
-            ]
-        }
-        rows = {
-            "release/0.190": [
-                (a, "0.190", "#7", "t"),
-                (b, "0.188", "no PR", "t"),
-                (u, bp.UNCLASSIFIABLE, "no PR", "t"),
-            ],
-            "release/0.188": [],
-        }
-        calls = []
-
-        def held(slug, repo, branch, cache):
-            calls.append(branch)
-            return rows[branch]
-
-        listed = []
-        with (
-            mock.patch.object(bp, "held", held),
-            mock.patch.object(
-                bp, "pr_classes", lambda slug, since: listed.append(since) or {}
-            ),
-        ):
-            out = bp.patch_lines(state, "o/r").splitlines()
-        self.assertEqual(
-            listed, ["2026-06-01T00:00:00Z"]
-        )  # one listing, from the oldest first GA
-        self.assertEqual(
-            calls,
-            ["release/0.190", "release/0.188"],
-        )
-        self.assertEqual(
-            out[2:],
-            [
-                f"- [`release/0.190`]({WEB}/tree/release/0.190): `#7 {b[:12]}` (1 unclassifiable left out)",
-                f"- [`release/0.188`]({WEB}/tree/release/0.188): none",
-            ],
-        )
-        with (
-            mock.patch.dict(os.environ, ACTIONS),
-            mock.patch.object(bp, "held", held),
-            mock.patch.object(bp, "pr_classes", lambda slug, since: {}),
-        ):
-            self.assertEqual(
-                bp.patch_lines(state, "o/r").splitlines()[2],
-                f"- [`release/0.190`]({WEB}/tree/release/0.190): `#7 {b[:12]}` (1 unclassifiable left out)",
-            )
-        with mock.patch.object(bp, "held", held):
-            self.assertTrue(
-                bp.patch_lines({"branches": state["branches"][:1]}, "o/r").endswith(
-                    "no stabilized line"
-                )
-            )
-
-    def test_a_failing_line_is_reported_not_raised(self):
-        ga = {"tag": "v0.190.0", "pushed_at": "2026-08-01T00:00:00Z"}
-        state = {
-            "branches": [
-                {
-                    "branch": "release/0.190",
-                    "state": "stabilized",
-                    "targets": {"cloud": {"ga": ga}},
-                },
-            ]
-        }
-
-        def held(*a, **k):
-            raise RuntimeError("gh pr list (exit 1): rate limited")
-
-        with (
-            mock.patch.object(bp, "held", held),
-            mock.patch.object(bp, "pr_classes", lambda slug, since: {}),
-            contextlib.redirect_stdout(io.StringIO()),
-        ):
-            out = bp.patch_lines(state, "o/r").splitlines()
-        self.assertEqual(
-            out[2:],
-            [
-                f"- [`release/0.190`]({WEB}/tree/release/0.190): patch list unavailable (see the run log)",
-            ],
         )
 
 
@@ -1068,7 +873,7 @@ class MissedPicks(unittest.TestCase):
             {"branch": "release/0.187", "state": "past-eos", "targets": {}},
         ]
     }
-    B = "b" * 40
+    A, B, U = "a" * 40, "b" * 40, "u" * 40
 
     def setUp(self):
         self.held_calls, self.listed = [], []
@@ -1086,8 +891,17 @@ class MissedPicks(unittest.TestCase):
         self.rows = {
             "release/0.191": [(self.B, "0.191", "#7", "t")],
             "release/0.190": [],
+            "release/0.188": [
+                (self.A, "0.188", "#7", "t"),
+                (self.B, "0.188", "no PR", "t"),
+                (self.U, bp.UNCLASSIFIABLE, "no PR", "t"),
+            ],
         }
-        self.cut = {"release/0.191": "2026-10-20", "release/0.190": "2026-09-15"}
+        self.cut = {
+            "release/0.191": "2026-10-20",
+            "release/0.190": "2026-09-15",
+            "release/0.188": "2026-06-01",
+        }
 
     def held(self, slug, repo, branch, cache):
         self.held_calls.append(branch)
@@ -1113,17 +927,21 @@ class MissedPicks(unittest.TestCase):
         ):
             return bp.missed_picks(self.STATE, others, "o/r").splitlines()
 
-    def test_line_per_stabilizing_line(self):
+    def test_line_per_supported_line(self):
         self.assertEqual(
             self.missed()[2:],
             [
                 f"- [`release/0.191`]({WEB}/tree/release/0.191): owed `#7`; conflict PRs "
                 f"[o/r#12]({GH}/o/r/pull/12), [Zipstack/unstract#30]({GH}/Zipstack/unstract/pull/30)",
                 f"- [`release/0.190`]({WEB}/tree/release/0.190): owed none; conflict PRs none",
+                f"- [`release/0.188`]({WEB}/tree/release/0.188): owed `#7 {self.B[:12]}` (1 unclassifiable "
+                f"left out); conflict PRs [o/r#13]({GH}/o/r/pull/13)",
             ],
         )
-        self.assertEqual(self.held_calls, ["release/0.191", "release/0.190"])
-        self.assertEqual(self.listed, ["2026-09-15"])  # one listing, from the oldest cut
+        self.assertEqual(
+            self.held_calls, ["release/0.191", "release/0.190", "release/0.188"]
+        )
+        self.assertEqual(self.listed, ["2026-06-01"])  # one listing, from the oldest cut
 
     def test_links_under_actions(self):
         with mock.patch.dict(os.environ, ACTIONS):
@@ -1141,11 +959,11 @@ class MissedPicks(unittest.TestCase):
             f"- [`release/0.191`]({WEB}/tree/release/0.191): owed `#7`; conflict PRs [o/r#12]({GH}/o/r/pull/12)",
         )
 
-    def test_no_stabilizing_line(self):
-        state = {"branches": self.STATE["branches"][2:]}
+    def test_no_supported_line(self):
+        state = {"branches": self.STATE["branches"][3:]}
         with mock.patch.object(bp, "held", self.held):
             out = bp.missed_picks(state, (), "o/r")
-        self.assertTrue(out.endswith("no stabilizing line"))
+        self.assertTrue(out.endswith("no supported line"))
         self.assertEqual(self.held_calls, [])
 
     def test_failures_are_reported_not_raised(self):
@@ -1155,7 +973,7 @@ class MissedPicks(unittest.TestCase):
         out = self.missed(held=fail, gh=fail, git=fail)
         self.assertEqual(
             out[2],
-            f"- [`release/0.191`]({WEB}/tree/release/0.191): owed patch list unavailable (see the run log); "
+            f"- [`release/0.191`]({WEB}/tree/release/0.191): owed list unavailable (see the run log); "
             "conflict PRs unavailable (see the run log)",
         )
         self.assertEqual(
@@ -1180,21 +998,14 @@ class PushSummary(unittest.TestCase):
                 "unbuilt": 0,
                 "missing": 0,
                 "conflicts": [],
-                "held_n": 0,
                 **k,
             },
         )
         self.assertEqual(
-            row(conflicts=[243], held_n=4, unbuilt=1),
-            "| `release/0.192` | stabilizing | `v0.192.0-rc.2` · all built | 0 | 1 conflict, 4 held | resolve #243 |".replace(
+            row(conflicts=[243], unbuilt=1),
+            "| `release/0.192` | stabilizing | `v0.192.0-rc.2` · all built | 0 | 1 conflict | resolve #243 |".replace(
                 "all built", "+1 not built"
             ),
-        )
-        self.assertTrue(
-            row(held_n=4, unbuilt=1).endswith("| 4 held | confirm 4 held fixes |")
-        )
-        self.assertTrue(
-            row(held_n=1, unbuilt=1).endswith("| 1 held | confirm 1 held fix |")
         )
         self.assertTrue(row(unbuilt=1).endswith("+1 not built | 0 | - | Take RC |"))
         self.assertTrue(row().endswith("all built | 0 | - | Promote |"))
@@ -1272,24 +1083,10 @@ class PushSummary(unittest.TestCase):
                 "- #251 → `release/0.188`: merged as `89abcde` (#262)",
             ],
         )
-        out = bp.pending_block(
-            [(261, "release/0.190", 6)],
-            [
-                (a, "release/0.190", "ga", "#247", 2),
-                (a, "release/0.189", "ga", "#247", 2),
-            ],
-        )
-        self.assertEqual(out[0], "<details><summary>Pending (2)</summary>")
+        out = bp.pending_block([(261, "release/0.190", 6)])
+        self.assertEqual(out[0], "<details><summary>Pending (1)</summary>")
         self.assertIn("- #261 on `release/0.190` · open 6 days ⚠", out)
-        self.assertIn(
-            "- #247 ga → `release/0.190`, `release/0.189` · merged 2 days ago", out
-        )
-        self.assertIn(
-            "gh workflow run backport.yaml -f commits=#247 -f lines=0.190,0.189 "
-            "-f patch_released_lines=true",
-            out,
-        )
-        self.assertEqual(bp.pending_block([], []), [])
+        self.assertEqual(bp.pending_block([]), [])
 
 
 class ConflictPRs(unittest.TestCase):
@@ -1657,6 +1454,8 @@ class FinishOpen(unittest.TestCase):
 
 class Pick(unittest.TestCase):
     def setUp(self):
+        bp._AUTHORS.clear()
+        self.addCleanup(bp._AUTHORS.clear)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         d = tmp.name
@@ -1695,16 +1494,72 @@ class Pick(unittest.TestCase):
     def gh(self, *a, token=None, retry=True):
         self.calls.append(a)
         if a[:2] == ("api", "repos/o/r/pulls/5"):
+            if ".user.login" in a[-1]:
+                if isinstance(self.author, Exception):
+                    raise self.author
+                return self.author
             return self.labels
         return "https://github.com/o/r/pull/8"
 
+    author = "chandrasekharan-zipstack User"
+
     def pick(self):
+        self.soft = mock.Mock(return_value=None)
         with (
             mock.patch.object(bp, "gh", self.gh),
             mock.patch.object(bp.bm, "squash", return_value=True),
-            mock.patch.object(bp, "soft", return_value=None),
+            mock.patch.object(bp, "soft", self.soft),
         ):
             return bp.pick("o/r", self.fix, "release/1.0", "UN-1 [FIX] y", "#5")
+
+    def conflict(self):
+        self.g("checkout", "-q", "-B", "rel", "origin/release/1.0")
+        self.write(self.d + "/w/a.txt", "z\n")
+        self.g("commit", "-q", "-am", "z")
+        self.g("push", "-q", "origin", "HEAD:release/1.0")
+        self.g("fetch", "-q", "origin")
+        self.assertEqual(self.pick(), ("pr", "https://github.com/o/r/pull/8"))
+        create = next(a for a in self.calls if a[:2] == ("pr", "create"))
+        return create[create.index("--body") + 1]
+
+    def test_conflict_pr_assigns_and_mentions_the_fix_author(self):
+        body = self.conflict()
+        self.assertTrue(body.startswith("@chandrasekharan-zipstack: "), body)
+        self.soft.assert_called_once_with(
+            "assign",
+            "gh",
+            "api",
+            "-X",
+            "POST",
+            "repos/o/r/issues/8/assignees",
+            "-f",
+            "assignees[]=chandrasekharan-zipstack",
+        )
+
+    def test_author_lookup_reads_the_merger(self):
+        self.conflict()
+        jq = next(a[-1] for a in self.calls if ".user.login" in a[-1])
+        self.assertEqual(
+            jq,
+            '[.user.login, .user.type, .merged_by.login // "", .merged_by.type // ""] | join(" ")',
+        )
+
+    def test_conflict_pr_by_a_bot_assigns_no_one(self):
+        self.author = "dependabot[bot] Bot"
+        self.assertNotIn("@", self.conflict().split("\n", 1)[0])
+        self.soft.assert_not_called()
+
+    def test_conflict_pr_opens_when_the_author_lookup_fails(self):
+        self.author = RuntimeError("HTTP 404")
+        with mock.patch("sys.stdout", new_callable=io.StringIO):
+            body = self.conflict()
+        self.assertNotIn("@", body.split("\n", 1)[0])
+        self.soft.assert_not_called()
+
+    def test_clean_pick_assigns_no_one(self):
+        self.assertEqual(self.pick()[0], "merged")
+        self.assertNotIn("assign", [c.args[0] for c in self.soft.call_args_list])
+        self.assertFalse(any(".user.login" in a[-1] for a in self.calls))
 
     def squashed_message(self):
         with (
@@ -1897,6 +1752,10 @@ class OpenPR(unittest.TestCase):
 
 
 class PickRow(unittest.TestCase):
+    def setUp(self):
+        bp._PICKED.clear()
+        self.addCleanup(bp._PICKED.clear)
+
     def test_relevance_failure_never_fails_the_pick(self):
         with (
             mock.patch.object(
@@ -1908,6 +1767,7 @@ class PickRow(unittest.TestCase):
             row = bp.pick_row("o/r", "c" * 40, "release/1.0", "rc", "#5", "t")
         self.assertEqual(row[4], "merged abc1234 (#8)")
         self.assertEqual(row[5], "unknown (RuntimeError: bad \\| path)")
+        self.assertEqual(bp._PICKED, [row])  # kept for the alert if a later pick raises
 
     def test_failure_names_its_type(self):
         with (
@@ -1963,22 +1823,17 @@ class DispatchCommit(unittest.TestCase):
             mock.patch.object(bp, "fix_class", side_effect=ValueError("no [TYPE]")),
             mock.patch("sys.stdout", io.StringIO()),
         ):
-            rows = bp._dispatch_commit("o/r", {}, "c" * 40, False, [], [])
+            rows = bp._dispatch_commit("o/r", {}, "c" * 40, [])
         self.assertEqual(rows, [("c" * 40, "?", "error", "-", "failed: no [TYPE]", "-")])
 
     def test_unlabelled_named_commit_fails_with_its_pr(self):
         pr = {"number": 8, "title": "UN-8 [FIX] x", "labels": []}
         targets = {
             "rc": ["release/0.190"],
-            "ga": [
-                {"branch": "release/0.190", "needs_rm_confirmation": False},
-                {"branch": "release/0.187", "needs_rm_confirmation": True},
-            ],
+            "ga": [{"branch": "release/0.190"}, {"branch": "release/0.187"}],
         }
         with mock.patch("sys.stdout", io.StringIO()):
-            rows = bp._dispatch_commit(
-                "o/r", targets, "c" * 40, True, [], [], named_pr=pr
-            )
+            rows = bp._dispatch_commit("o/r", targets, "c" * 40, [], named_pr=pr)
         self.assertEqual(rows[0][1:4], ("#8", "error", "-"))
         self.assertRegex(rows[0][4], r"^failed: UN-8 \[FIX\] x \(no backport label: ")
 
@@ -2165,10 +2020,14 @@ class PickStep(unittest.TestCase):
             {u for u in used if not re.search(rf"^\s+{u}:", inputs, re.M)}, set()
         )
 
+    def test_released_lines_need_no_dispatch_input(self):
+        self.assertNotIn("patch_released_lines", self.yaml)
+        self.assertNotIn("--patch-released-lines", self.help)
+
     def test_every_variable_its_script_reads_is_set(self):
         env = self.run_.split("run: |", 1)[0]
         used = set(re.findall(r"\$\{?([A-Z_]+)", self.run_.split("run: |", 1)[1]))
-        self.assertIn("PATCH_RELEASED_LINES", used)
+        self.assertIn("LINES", used)
         self.assertEqual(
             {
                 u
@@ -2182,10 +2041,7 @@ class PickStep(unittest.TestCase):
 
 TARGETS = {
     "rc": ["release/0.191"],
-    "ga": [
-        {"branch": "release/0.191", "needs_rm_confirmation": False},
-        {"branch": "release/0.190", "needs_rm_confirmation": True},
-    ],
+    "ga": [{"branch": "release/0.191"}, {"branch": "release/0.190"}],
 }
 
 
@@ -2202,31 +2058,35 @@ class Unsettled(unittest.TestCase):
 
     def test_left_in_no_known_state(self):
         self.assertEqual(
-            bp.unsettled(TARGETS, self.OWED, [], set()),
+            bp.unsettled(self.OWED, [], set()),
             [
                 (self.a, "#7", "release/0.191", "rc"),
                 (self.b, "no PR", "release/0.191", bp.UNCLASSIFIABLE),
                 (self.c, "#8", "release/0.191", "ga"),
+                (self.d, "#9", "release/0.190", "ga"),
             ],
-        )  # d is held for confirmation on the stabilized line
+        )
 
     def test_a_row_or_a_pick_head_settles_it(self):
         rows = [(self.a, "#7", "rc", "release/0.191", "picked", "-")]
         heads = {"backport/0.191/ccccccc"}
         self.assertEqual(
-            bp.unsettled(TARGETS, self.OWED, rows, heads),
-            [(self.b, "no PR", "release/0.191", bp.UNCLASSIFIABLE)],
+            bp.unsettled(self.OWED, rows, heads),
+            [
+                (self.b, "no PR", "release/0.191", bp.UNCLASSIFIABLE),
+                (self.d, "#9", "release/0.190", "ga"),
+            ],
         )
         other = [(self.a, "#7", "rc", "release/0.190", "picked", "-")]  # another line
         self.assertIn(
             (self.a, "#7", "release/0.191", "rc"),
-            bp.unsettled(TARGETS, self.OWED, other, heads),
+            bp.unsettled(self.OWED, other, heads),
         )
 
-    def test_plain_fix_on_a_stabilized_line_is_not_held(self):
+    def test_unclassifiable_on_a_stabilized_line_is_unsettled(self):
         owed = {"release/0.190": [(self.a, bp.UNCLASSIFIABLE, "no PR", "y")]}
         self.assertEqual(
-            bp.unsettled(TARGETS, owed, [], set()),
+            bp.unsettled(owed, [], set()),
             [(self.a, "no PR", "release/0.190", bp.UNCLASSIFIABLE)],
         )
 
@@ -2289,6 +2149,254 @@ class Unsettled(unittest.TestCase):
             self.assertEqual(bp.backport_heads(), set())
 
 
+class MainRescan(unittest.TestCase):
+    """The push run: main() wires rescan() into the status table."""
+
+    def test_a_stabilized_line_gets_a_status_row(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        state = os.path.join(tmp.name, "state.json")
+        branches = [
+            {"branch": "release/0.191", "state": "stabilizing"},
+            {"branch": "release/0.190", "state": "stabilized"},
+        ]
+        with open(state, "w") as f:
+            json.dump({"branches": branches, "backport_targets": TARGETS}, f)
+        missing = {"release/0.191": 0, "release/0.190": 1}
+        picked = [("a" * 40, "#7", "0.190", "release/0.190", "merged bbbbbbb (#9)", "-")]
+        argv = ["backport.py", "--state", state, "--rescan"]
+        env = {k: v for k, v in os.environ.items() if k != "GITHUB_STEP_SUMMARY"}
+        env["GITHUB_SHA"] = "f" * 40
+        with (
+            mock.patch("sys.argv", argv),
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(bp, "rescan", lambda slug, t, ls: (picked, missing, {})),
+            mock.patch.object(bp, "latest_tag", lambda repo, b: ("v0.190.1", 0)),
+            mock.patch.object(bp, "push_title", lambda slug, sha: "UN-1 [FIX] x"),
+            mock.patch.object(bp, "backport_heads", lambda: set()),
+            mock.patch.object(bp, "conflict_prs", lambda slug: []),
+            mock.patch("sys.stdout", new_callable=io.StringIO) as out,
+        ):
+            code = bp.main()
+        self.assertEqual(code, 0, out.getvalue())
+        row = [ln for ln in out.getvalue().splitlines() if "release/0.190" in ln]
+        self.assertTrue(row and "stabilized" in row[0], out.getvalue())
+
+
+class ConflictAlert(unittest.TestCase):
+    URL = "https://github.com/Zipstack/unstract/pull/"
+
+    def setUp(self):
+        for cache in (bp._AUTHORS, bp._PICKED):
+            cache.clear()
+            self.addCleanup(cache.clear)
+
+    AUTHORS = {
+        "repos/o/r/pulls/2561": "chandrasekharan-zipstack User",
+        "repos/o/r/pulls/2562": "ritwik-g User",
+        "repos/o/r/pulls/2563": "dependabot[bot] Bot",
+    }
+
+    def gh(self, *a, token=None, retry=True):
+        return self.AUTHORS[a[1]]
+
+    def rows(self):
+        conflict = lambda pr, n: (
+            "a" * 40,
+            pr,
+            "0.190",
+            "release/0.190",
+            f"pr {self.URL}{n}",
+            "-",
+        )
+        return [
+            conflict("#2561", 2606),
+            ("b" * 40, "#2564", "0.190", "release/0.190", "merged bbbbbbb (#2607)", "-"),
+            conflict("#2562", 2608),
+            conflict("#2563", 2609),
+        ]
+
+    def test_one_line_per_conflict_with_each_mention(self):
+        with mock.patch.object(bp, "gh", self.gh):
+            text = bp.conflict_alert(
+                "o/r",
+                self.rows(),
+                {"chandrasekharan-zipstack": "U01", "dependabot[bot]": "U02"},
+            )
+        self.assertEqual(
+            text.split("\n"),
+            [
+                f"⚠️ Backport conflict: {self.URL}2606 (original #2561 by <@U01>)",
+                f"⚠️ Backport conflict: {self.URL}2608 (original #2562 by @ritwik-g)",  # unmapped
+                f"⚠️ Backport conflict: {self.URL}2609 (original #2563 by @dependabot[bot])",  # a bot
+            ],
+        )
+
+    def test_no_mappable_author_falls_back_to_the_merger(self):
+        authors = {
+            "1": "dependabot[bot] Bot ritwik-g User",  # a bot's fix: its merger
+            "2": "outsider User ritwik-g User",  # an unmapped or fork author: the merger
+            "3": "chandrasekharan-zipstack User ritwik-g User",  # a mapped author wins
+            "4": "outsider User someone User",  # neither mapped: names only
+            "5": "dependabot[bot] Bot renovate[bot] Bot",  # never a bot, even if mapped
+            "6": "outsider User",  # not merged
+        }
+        rows = [
+            ("a" * 40, f"#{n}", "0.190", "release/0.190", f"pr {self.URL}{n}", "-")
+            for n in authors
+        ]
+        with mock.patch.object(bp, "gh", lambda *a, **k: authors[a[1].rsplit("/", 1)[1]]):
+            text = bp.conflict_alert(
+                "o/r",
+                rows,
+                {
+                    "ritwik-g": "U03",
+                    "chandrasekharan-zipstack": "U01",
+                    "renovate[bot]": "U04",
+                    "dependabot[bot]": "U02",
+                },
+            )
+        self.assertEqual(
+            [line.split("(original ", 1)[1] for line in text.split("\n")],
+            [
+                "#1 by @dependabot[bot], merged by <@U03>)",
+                "#2 by @outsider, merged by <@U03>)",
+                "#3 by <@U01>)",
+                "#4 by @outsider)",
+                "#5 by @dependabot[bot])",
+                "#6 by @outsider)",
+            ],
+        )
+
+    def test_an_author_lookup_that_fails_drops_only_the_author(self):
+        def gh(*a, token=None, retry=True):
+            raise RuntimeError("HTTP 404")
+
+        with (
+            mock.patch.object(bp, "gh", gh),
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            text = bp.conflict_alert("o/r", self.rows()[:1], {})
+        self.assertEqual(text, f"⚠️ Backport conflict: {self.URL}2606 (original #2561)")
+
+    def test_main_commit_mentions_the_fix_pr_author_else_the_commit_author(self):
+        authors = {
+            "2561": "outsider User ritwik-g User",
+            "2562": "chandrasekharan-zipstack User",
+        }
+        ids = {"ritwik-g": "U03", "chandrasekharan-zipstack": "U01"}
+        with (
+            mock.patch.object(bp, "gh", lambda *a, **k: authors[a[1].rsplit("/", 1)[1]]),
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            by = lambda title, author="Some <One> & Co": bp.commit_by(
+                "o/r", title, author, ids
+            )
+            self.assertEqual(by("Fix x (#2561)"), " by @outsider, merged by <@U03>")
+            self.assertEqual(by("Fix y (#2562) "), " by <@U01>")
+            plain = " by @Some &lt;One&gt; &amp; Co"
+            self.assertEqual(by("Direct push"), plain)
+            self.assertEqual(by("Fix (#2561) in the middle"), plain)
+            self.assertEqual(by("Direct push", ""), "")
+        with (
+            mock.patch.object(bp, "gh", mock.Mock(side_effect=RuntimeError("HTTP 502"))),
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            self.assertEqual(
+                bp.commit_by("o/r", "Fix z (#9)", "ghost", ids), " by @ghost"
+            )
+
+    def test_a_failed_author_lookup_is_not_retried(self):
+        gh = mock.Mock(side_effect=[RuntimeError("HTTP 502"), "ritwik-g User"])
+        with (
+            mock.patch.object(bp, "gh", gh),
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            self.assertEqual([bp.fix_author("o/r", "#2562") for _ in "ab"], [None, None])
+        self.assertEqual(gh.call_count, 1)
+
+    def test_no_conflict_no_alert(self):
+        with mock.patch.object(bp, "gh", mock.Mock(side_effect=AssertionError)):
+            self.assertEqual(bp.conflict_alert("o/r", self.rows()[1:2], {}), "")
+
+    def test_slack_ids_that_are_not_a_json_object_are_ignored(self):
+        for raw, want in (
+            ('{"a": "U1"}', {"a": "U1"}),
+            ("", {}),
+            ("not json", {}),
+            ('["a"]', {}),
+        ):
+            with (
+                mock.patch.dict(os.environ, {"RELEASE_SLACK_IDS": raw}),
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out,
+            ):
+                self.assertEqual(bp.slack_ids(), want, raw)
+            self.assertEqual(
+                "::warning::" in out.getvalue(), raw in ("not json", '["a"]'), raw
+            )
+
+    def test_main_writes_one_alert_output(self):
+        self.assertEqual(self.main(lambda slug: []), 0)
+
+    def test_main_alerts_even_when_the_summary_fails(self):
+        def conflict_prs(slug):
+            raise RuntimeError("HTTP 502")
+
+        self.assertRaises(RuntimeError, self.main, conflict_prs)
+
+    def dispatch(self, *a):
+        bp._PICKED.extend(self.rows())
+        return self.rows()
+
+    def test_main_alerts_on_conflicts_opened_before_a_failure(self):
+        def dispatch(*a):
+            bp._PICKED.extend(self.rows()[:1])
+            raise RuntimeError("fix_class: HTTP 502")
+
+        self.assertRaises(RuntimeError, self.main, lambda slug: [], dispatch)
+
+    def main(self, conflict_prs, dispatch=None):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        state, out = (os.path.join(tmp.name, n) for n in ("state.json", "out"))
+        with open(state, "w") as f:
+            json.dump({"branches": [], "backport_targets": TARGETS}, f)
+        argv = ["backport.py", "--state", state, "--commits", "#2561"]
+        env = {k: v for k, v in os.environ.items() if k != "GITHUB_STEP_SUMMARY"}
+        env |= {
+            "GITHUB_REPOSITORY": "o/r",
+            "GITHUB_OUTPUT": out,
+            "RELEASE_SLACK_IDS": '{"ritwik-g": "U03"}',
+        }
+        with (
+            mock.patch("sys.argv", argv),
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(bp, "gh", self.gh),
+            mock.patch.object(bp, "dispatch", dispatch or self.dispatch),
+            mock.patch.object(bp, "owed_now", lambda slug, targets: {}),
+            mock.patch.object(bp, "backport_heads", lambda: set()),
+            mock.patch.object(bp, "conflict_prs", conflict_prs),
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            try:
+                return bp.main()
+            finally:
+                self.check_output(out)
+
+    def check_output(self, out):
+        with open(out) as f:
+            text = f.read()
+        self.assertEqual(text.count("conflicts<<"), 1)
+        lines = text.split("\n")
+        opened = [r[4][3:] for r in bp._PICKED if r[4].startswith("pr ")]
+        self.assertEqual(lines[0], f"conflicts<<{bp.EOF}")
+        self.assertEqual(
+            [u for u, line in zip(opened, lines[1:], strict=False) if u in line], opened
+        )
+        self.assertEqual(lines[1 + len(opened) :], [bp.EOF, ""])
+        self.assertEqual("<@U03>" in text, len(opened) > 1)  # #2562's author is mapped
+
+
 class MainLeftUndone(unittest.TestCase):
     a = "a" * 40
 
@@ -2312,7 +2420,7 @@ class MainLeftUndone(unittest.TestCase):
         with (
             mock.patch("sys.argv", argv),
             mock.patch.dict(os.environ, env, clear=True),
-            mock.patch.object(bp, "dispatch", lambda *a: (list(rows), [])),
+            mock.patch.object(bp, "dispatch", lambda *a: list(rows)),
             mock.patch.object(bp, "owed_now", owed_now),
             mock.patch.object(bp, "backport_heads", lambda: set(heads)),
             mock.patch.object(bp, "conflict_prs", lambda slug: []),
@@ -2429,7 +2537,7 @@ class StateCheck(unittest.TestCase):
             )
         return code, out.getvalue()
 
-    def test_scans_stabilizing_owed_and_stabilized_held(self):
+    def test_scans_every_supported_line(self):
         self.assertEqual(self.check(), (0, ""))
         self.assertEqual(self.scanned, ["release/0.191", "release/0.190"])
 
@@ -2438,9 +2546,7 @@ class StateCheck(unittest.TestCase):
         err = RuntimeError("git blame (exit 128): fatal: no such path")
         code, out = self.check(owed, merged="2026-10-01T00:00:00Z", under=err)
         self.assertEqual(code, 1)
-        self.assertIn(
-            f"::error::{self.a[:7]} (0.191, PR #7) owed on stabilizing release/0.191", out
-        )
+        self.assertIn(f"::error::{self.a[:7]} (0.191, PR #7) owed on release/0.191", out)
         for b in ("release/0.191", "release/0.190"):
             self.assertIn(
                 f"::warning::cannot check {b} for fixes labelled too narrowly: {err}", out
@@ -2453,7 +2559,7 @@ class StateCheck(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(
             out,
-            "::error::aaaaaaa (0.191, PR #7) owed on stabilizing release/0.191 and not picked: "
+            "::error::aaaaaaa (0.191, PR #7) owed on release/0.191 and not picked: "
             f"dispatch Backport with commits={self.a[:12]}, or record a decline\n",
         )
 
@@ -2515,13 +2621,14 @@ class StateCheck(unittest.TestCase):
                 "fix its PR title or labels, or record a decline\n",
             )
 
-    def test_held_is_listed_not_failed(self):
+    def test_owed_on_a_stabilized_line_fails(self):
         held = [(self.d, "0.190", "#9", "UN-3 [FIX] w")]
         code, out = self.check(held=held, merged="2026-10-01T00:00:00Z")
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)
         self.assertEqual(
             out,
-            "::notice::ddddddd (0.190, PR #9) held for release/0.190: stabilized, needs patch_released_lines\n",
+            "::error::ddddddd (0.190, PR #9) owed on release/0.190 and not picked: "
+            f"dispatch Backport with commits={self.d[:12]}, or record a decline\n",
         )
 
     def test_possible_under_backport_is_information_only(self):
@@ -2563,7 +2670,7 @@ class OnpremRcBlockers(unittest.TestCase):
             lines,
             [
                 "- o/r#5 UN-5 [FIX] x: pick it with `gh workflow run backport.yaml -R o/r -f commits=#5 "
-                "-f lines=0.186 -f patch_released_lines=true`, or decline it on release/0.186",
+                "-f lines=0.186`, or decline it on release/0.186",
                 f"- o/r uuuuuuu (no PR) U: {bp.UNCLASSIFIABLE}, so it may be owed here; fix its PR's labels, "
                 "or decline it on release/0.186",
             ],
@@ -2740,8 +2847,12 @@ class FailureAlert(unittest.TestCase):
                         guard = cond[1].removeprefix("failure()")
                         self.assertIn(guard, ("", f" && github.workflow == '{title}'"))
                         self.assertEqual(guard != "", "workflow_call:" in text)
-                    else:
-                        self.assertIn("        if: failure()\n", step)
+                    else:  # the after-Cut Retire alerts when cancelled too
+                        extra = " || cancelled() && github.event_name == 'workflow_run'"
+                        self.assertIn(
+                            f"        if: failure(){extra if name == 'retire' else ''}\n",
+                            step,
+                        )
 
 
 class WorkflowSteps(unittest.TestCase):
@@ -2749,6 +2860,11 @@ class WorkflowSteps(unittest.TestCase):
         here = os.path.dirname(os.path.abspath(__file__))
         with open(os.path.join(here, "..", "workflows", name)) as f:
             return f.read()
+
+    def test_state_calls_only_backport_functions_that_exist(self):
+        called = set(re.findall(r"\bbackport\.(\w+)\(", self.read("state.yaml")))
+        self.assertIn("missed_picks", called)
+        self.assertEqual({c for c in called if not hasattr(bp, c)}, set())
 
     def test_state_runs_daily_and_fails_through_the_check(self):
         text = self.read("state.yaml")
@@ -2765,6 +2881,69 @@ class WorkflowSteps(unittest.TestCase):
             "Alert Slack", text.split("state_check", 1)[0]
         )  # the alert sees its failure
 
+    def test_conflicts_alert_without_failing(self):
+        text = self.read("backport.yaml")
+        pick = text.split("- name: Pick", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("        id: pick\n", pick)
+        # The map is set only where run logs are private; vars print unmasked in step env.
+        cloud = os.path.exists(
+            os.path.join(
+                os.path.dirname(os.path.abspath(__file__)),
+                "..",
+                "workflows",
+                "retire.yaml",
+            )
+        )
+        env = "RELEASE_SLACK_IDS: ${{ vars.RELEASE_SLACK_IDS }}"
+        (self.assertIn if cloud else self.assertNotIn)(env, pick)
+        step = text.split("- name: Alert conflicts", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("if: always() && steps.pick.outputs.conflicts\n", step)
+        self.assertIn("continue-on-error: true", step)
+        self.assertIn('{ "text": ${{ toJSON(steps.pick.outputs.conflicts) }} }', step)
+        self.assertIn("SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}", step)
+
+    def test_auto_rc_job(self):
+        text = self.read("backport.yaml")
+        cloud = os.path.exists(
+            os.path.join(
+                os.path.dirname(os.path.abspath(__file__)),
+                "..",
+                "workflows",
+                "retire.yaml",
+            )
+        )
+        if not cloud:
+            self.assertNotIn("autorc", text)
+            return
+        job = text.split("\n  auto-rc:\n", 1)[1]
+        self.assertIn("    needs: pick\n", job)
+        self.assertIn(
+            "    if: \"!cancelled() && needs.pick.outputs.state == 'success'\"\n", job
+        )
+        self.assertIn("    outputs:\n      state: ${{ steps.keep.outcome }}\n", text)
+        self.assertIn(
+            "ref: main ", job.split("actions/checkout@", 1)[1].split("\n\n", 1)[0]
+        )
+        self.assertIn("    concurrency:\n      group: auto-rc\n", job)
+        self.assertEqual(text.count("actions: write"), 1)
+        self.assertIn("actions: write", job)
+        keep = text.split("- name: Keep the state for Auto RC", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("        id: keep\n", keep)
+        self.assertIn("if: github.event_name == 'push' || inputs.auto_rc_dry_run\n", keep)
+        self.assertIn("name: relstate\n", keep)
+        self.assertIn("path: ${{ runner.temp }}/state.json\n", keep)
+        get = job.split("actions/download-artifact@", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("name: relstate\n", get)
+        self.assertTrue(get.endswith("path: ${{ runner.temp }}"), get)
+        inputs = text.split("- name: Inputs", 1)[1].split("\n\n", 1)[0]
+        self.assertIn('[ -z "$COMMITS" ] && [ "$AUTO_RC_DRY_RUN" != true ]', inputs)
+        pick = text.split("- name: Pick", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("if: github.event_name == 'push' || inputs.commits != ''\n", pick)
+        take = job.split("- name: Take RCs", 1)[1].split("\n\n", 1)[0]
+        self.assertIn('autorc.py --state "$RUNNER_TEMP/state.json"', take)
+        self.assertIn("DRY_RUN: ${{ inputs.auto_rc_dry_run }}", take)
+        self.assertIn("args=(--dry-run)", take)
+
     @unittest.skipUnless(
         os.path.exists(
             os.path.join(
@@ -2778,11 +2957,35 @@ class WorkflowSteps(unittest.TestCase):
     )
     def test_first_error_line(self):
         text = self.read("backport.yaml")
+        state = text.split("- name: Branch state", 1)[1].split("\n\n", 1)[0]
+        self.assertIn(
+            'relstate.py" 2>&1 > "$RUNNER_TEMP/state.json" | tee "$RUNNER_TEMP/run.log"',
+            state,
+        )
+        alerts = [s.split("\n\n", 1)[0] for s in text.split("- name: Alert Slack")[1:]]
+        self.assertEqual(len(alerts), 3)
+        for alert in alerts:
+            self.assertIn("steps.error.outputs.line &&", alert)
         pick = text.split("- name: Pick", 1)[1].split("\n\n", 1)[0]
         self.assertIn("set -o pipefail", pick)
-        self.assertIn('| tee "$RUNNER_TEMP/pick.log"', pick)
-        step = text.split("- name: First error", 1)[1].split("\n\n", 1)[0]
-        run = re.search(r"^        run: (.+)$", step, re.M)[1]
+        self.assertIn('| tee -a "$RUNNER_TEMP/run.log"', pick)
+        record = text.split("- name: Record the close", 1)[1].split("\n\n", 1)[0]
+        self.assertIn('| tee "$RUNNER_TEMP/run.log"', record)
+        autorc = text.split("- name: Take RCs", 1)[1].split("\n\n", 1)[0]
+        self.assertIn('| tee "$RUNNER_TEMP/run.log"', autorc)
+        steps = [s.split("\n\n", 1)[0] for s in text.split("- name: First error")[1:]]
+        self.assertEqual(len(steps), 3)  # the pick, record and auto-rc jobs'
+        for step in steps[1:]:
+            self.assertEqual(steps[0].split("run: |", 1)[1], step.split("run: |", 1)[1])
+        run = textwrap.dedent(steps[0].split("run: |\n", 1)[1])
+        tb = (
+            "Traceback (most recent call last):\n"
+            '  File "relstate.py", line 9, in <module>\n'
+            "urllib.error.HTTPError: HTTP Error 500: Internal Server Error\n"
+            "\nThe above exception was the direct cause of the following exception:\n\n"
+            "Traceback (most recent call last):\n"
+            "RuntimeError: registry read chart/unstract-platform: HTTP 500: <html>\n"
+        )
         with tempfile.TemporaryDirectory() as d:
             out = os.path.join(d, "out")
             env = {**os.environ, "RUNNER_TEMP": d, "GITHUB_OUTPUT": out}
@@ -2795,12 +2998,28 @@ class WorkflowSteps(unittest.TestCase):
                     + "y" * 287
                     + "\n",  # 301 characters cut, then <> dropped
                 ),
+                (
+                    tb,
+                    "line=RuntimeError: registry read chart/unstract-platform: HTTP 500: html\n",
+                ),
+                (tb + "::error::named\n", "line=named\n"),  # a named error wins
+                ("Exception: boom\n", "line=Exception: boom\n"),
                 ("rescan: 3 PRs listed\n", "line=\n"),
+                (None, "line=\n"),  # the run failed before any log
             ):
-                with open(os.path.join(d, "pick.log"), "w") as f:
-                    f.write(log)
+                path = os.path.join(d, "run.log")
+                if log is None:
+                    os.remove(path)
+                else:
+                    with open(path, "w") as f:
+                        f.write(log)
                 open(out, "w").close()
-                subprocess.run(["bash", "-e", "-c", run], env=env, check=True)
+                subprocess.run(
+                    ["bash", "-e", "-c", run],
+                    env=env,
+                    check=True,
+                    stderr=subprocess.DEVNULL,
+                )
                 with open(out) as f:
                     self.assertEqual(f.read(), want)
 

@@ -1,8 +1,8 @@
 import { screen } from "@testing-library/react";
+import { Chip } from "@v1/components/ui/display/Chip";
 import { fieldControlClass, fieldFrameVariants } from "@v1/components/ui/form";
 import { renderV1 } from "@v1/test";
 import { expect, it, vi } from "vitest";
-import { Chip } from "./Chip";
 import { Combobox } from "./Combobox";
 import { MultiSelect } from "./MultiSelect";
 import { OptionRow } from "./OptionRow";

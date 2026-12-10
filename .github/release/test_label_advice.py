@@ -15,6 +15,10 @@ import backport as bp
 import label_advice as la
 import relmgr as rm
 
+# A test reaching main() must not write these; CI fails the run if one does.
+for _var in ("GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT"):
+    os.environ.pop(_var, None)
+
 
 def dev_git(repo, *a):
     return rm.git(repo, "-c", "user.name=Dev", "-c", "user.email=dev@example.com", *a)
@@ -134,7 +138,7 @@ class Owed(Repo):
         )
         self.assertEqual(
             rows[0]["command"],
-            "gh workflow run backport.yaml -R o/r -f commits=11 -f lines=1.7 -f patch_released_lines=true",
+            "gh workflow run backport.yaml -R o/r -f commits=11 -f lines=1.7",
         )
         held.assert_called_once()
         self.assertEqual(held.call_args.args[2], "release/1.7")

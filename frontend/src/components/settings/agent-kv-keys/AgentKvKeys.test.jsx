@@ -7,8 +7,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
  * `AgentKvKeys` is a thin wrapper over the shared `ApiKeyManager`, and every
  * request it makes is built from one prop: `resourcePath`. A copy of
  * `PlatformApiKeys` that forgot to change that prop renders an identical,
- * entirely plausible screen — titled "Agent-KV API Keys", reached from the
- * Agent-KV nav entry — while creating, rotating and DELETING platform API
+ * entirely plausible screen — titled "SuperExtract API Keys", reached from the
+ * SuperExtract nav entry — while creating, rotating and DELETING platform API
  * keys. Nothing visible distinguishes the two, so the URL is the assertion.
  */
 const axiosPrivate = vi.fn(() => Promise.resolve({ data: [] }));
@@ -55,6 +55,8 @@ describe("AgentKvKeys", () => {
   it("is titled for the API the key is used against", async () => {
     render(<AgentKvKeys />);
 
-    expect(await screen.findByText("Agent-KV API Keys")).toBeInTheDocument();
+    expect(
+      await screen.findByText("SuperExtract API Keys"),
+    ).toBeInTheDocument();
   });
 });

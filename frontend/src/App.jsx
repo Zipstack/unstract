@@ -117,7 +117,7 @@ function App() {
         )}
         <BrowserRouter>
           <PostHogPageviewTracker />
-          <PageTitle title={"Unstract"} />
+          <PageTitle />
           {GoogleTagManagerHelper && <GoogleTagManagerHelper />}
           {/* Branch, so the toast stack is exempt from outside-dismissal:
               Radix would otherwise read a click on a toast as an interaction
