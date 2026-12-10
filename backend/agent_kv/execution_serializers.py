@@ -1341,7 +1341,7 @@ class SubmitSerializer(serializers.Serializer):
                     )
                 }
             )
-        if total > 1 and data.get("timeout"):
+        if self.uploads_field == "files" and data.get("timeout"):
             # Sync mode holds the request open until the job terminalizes, and
             # with a per-organisation ceiling most of a batch is QUEUED rather
             # than running -- so waiting inline for N documents reliably
@@ -1350,12 +1350,21 @@ class SubmitSerializer(serializers.Serializer):
             # connection and no handle to the jobs that are now running and
             # being billed. Refused at submit, where it costs nothing, rather
             # than accepted and timed out.
+            #
+            # Keyed on the FIELD, not on `total > 1`. Anything that is not the
+            # legacy `file` part answers the BATCH body, and the batch body has
+            # no inline result to put a sync answer in -- so with `total == 1`
+            # the old condition let `files=@a.pdf timeout=60` validate, and the
+            # view then returned an immediate 202 and dropped the wait on the
+            # floor. That is the accepted-and-ignored failure this API refuses
+            # everywhere else, and the docs and this very message both read as
+            # though one document in `files` were supported.
             raise serializers.ValidationError(
                 {
                     "timeout": (
-                        "sync mode supports one document: submit a batch with "
-                        "timeout=0 and poll the batch, or send one file per "
-                        "request"
+                        "sync mode needs the `file` field: send the document as "
+                        "`file` with a timeout, or submit `files` with "
+                        "timeout=0 and poll the batch"
                     )
                 }
             )

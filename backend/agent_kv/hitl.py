@@ -447,7 +447,21 @@ def push_completed_job(job, result: dict | None) -> bool:
                 job.id,
                 packet,
             )
-            _record(job, hitl_pushed=False)
+            # The decision text, not just `hitl_pushed=False`. A validated
+            # 202 promised this caller a review; with the packet unroutable
+            # and no queue to fall back on there is no review record anywhere,
+            # and `hitl_pushed=False` alone is indistinguishable from rules
+            # having declined the job. The text is the only thing that tells
+            # them which happened, and it is what `GET /{job_id}` surfaces.
+            _record(
+                job,
+                hitl_pushed=False,
+                hitl_push_decision=(
+                    f"no review record: packet {packet!r} could not be routed "
+                    "by this deployment's review app, and no queue was named "
+                    "to fall back on"
+                ),
+            )
             return False
         logger.warning(
             "agentic-extract: job %s named review packet %r; pushing it to "

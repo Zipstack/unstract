@@ -255,7 +255,7 @@ The request is **extractor-scoped**: a per-extractor schema and its knobs live i
 | `presigned_urls` | see below | **Documents fetched from your own S3 bucket**, instead of uploaded. Combines with `files`; the 32-document cap counts the two together. Only the URL is checked at submit (a 400); the document behind it is fetched and checked after the view has a concurrency slot, so a bad document behind a good URL is that file's `error` in the 202 (§3f). See §3h. |
 | `extractors` | yes | JSON array (file part or inline JSON string), one entry per extractor. Compiled synchronously; invalid ⇒ 400, nothing billed. |
 | `page_start`, `page_end` | no | 1-based inclusive range. **Job-level, not per-extractor**: the range drives the shared OCR pass and the page cap, so it cannot differ between extractors reading the same document. |
-| `timeout` | no | Omitted or `0` = pure async (immediate 202). `1–300`: the view polls the job row up to the deadline and returns the result inline if the job completes, else 202 with the job id. **Single-document only** — a positive `timeout` with more than one file in `files` is a 400. Most of a batch is queued behind the per-organisation ceiling, so an inline wait for N documents outlives both the cap and any proxy in front of this, and the caller is left with a dropped connection and no handle to jobs that are already running and being billed. |
+| `timeout` | no | Omitted or `0` = pure async (immediate 202). `1–300`: the view polls the job row up to the deadline and returns the result inline if the job completes, else 202 with the job id. **`file` only** — a positive `timeout` sent with `files` or `presigned_urls` is a 400, however few documents they carry, because those answer the batch body (§3f) and the batch body has no inline result to return. Most of a batch is queued behind the per-organisation ceiling, so an inline wait for N documents outlives both the cap and any proxy in front of this, and the caller is left with a dropped connection and no handle to jobs that are already running and being billed. |
 | `tags` | no | Echoed through. |
 | `custom_data` | no | A JSON **object**, capped at `AGENT_KV_MAX_CUSTOM_DATA_BYTES` (20 KB). Echoed in the status document and in the terminal result (omitted entirely when you sent none), **and** substituted into instruction text as `{{custom_data.<path>}}` — see §3b. Arrays and scalars are a 400: a dotted path has no key to address on them. |
 | `hitl_queue_name` | no | Names a human-review queue; the completed extraction is pushed to it as well as being returned normally, unless `hitl_rules` says otherwise, or `hitl_packet_id` overrides both (§3i). **May instead come from the key's review configuration** (§3e), so omitting it does not mean no review. `[A-Za-z0-9_-]`, 1–50 chars. 400 when `AGENT_KV_HITL_ENABLED` is off — refused rather than accepted and dropped. See §3c. |
@@ -912,10 +912,15 @@ order, packet before queue before rules.
 
 Four consequences:
 
-* **No queue name is needed, and naming one gets you nothing.** A packet is a
-  destination in its own right, and it is the *only* destination: a request
-  carrying both produces one review copy, in the packet. Two copies of one
-  document in two places would be two reviewers' work and two approved results.
+* **A packet is the only destination — but keep the queue name as a fallback.**
+  A request carrying both produces one review copy, in the packet; two copies
+  of one document in two places would be two reviewers' work and two approved
+  results. What the queue name buys you is the case where your deployment's
+  review app cannot route a packet at all: then the job is pushed to the queue
+  instead, and the record exists and is findable. **With no queue named, that
+  case produces no review record anywhere** — the job completes normally and
+  the status document's `hitl_push_decision` says why. So do not drop
+  `hitl_queue_name` from a submit that works today.
 * **The packet's own retention wins.** A review record in a packet lives for the
   packet's lifetime, not for the `hitl_ttl_hours` configured on your key (§3f) —
   a per-document expiry inside a shared container would delete part of a packet

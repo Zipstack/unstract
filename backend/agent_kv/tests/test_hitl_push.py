@@ -1202,7 +1202,14 @@ class TestAReviewAppThatCannotRouteAPacket:
         assert "no review record was created" in caplog.text
         # The outcome is on the row, because the log line is gone by the time
         # a caller asks why their document was not reviewed.
-        assert (
-            _rows.objects.filter.return_value.update.call_args.kwargs["hitl_pushed"]
-            is False
-        )
+        written = _rows.objects.filter.return_value.update.call_args.kwargs
+        assert written["hitl_pushed"] is False
+        # And the REASON, not just the outcome. A validated 202 promised this
+        # caller a review; `hitl_pushed=False` alone is indistinguishable from
+        # rules having declined the job, so the text is the only thing that
+        # tells them a packet could not be routed and no queue was named.
+        decision = written["hitl_push_decision"]
+        assert "no review record" in decision
+        assert "could not be routed" in decision
+        assert "no queue was named" in decision
+        assert len(decision) <= 512, "the column is CharField(max_length=512)"

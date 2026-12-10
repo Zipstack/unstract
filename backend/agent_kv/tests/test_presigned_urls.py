@@ -211,7 +211,7 @@ def test_sync_mode_is_refused_once_urls_push_past_one_document():
         )
     )
     assert not s.is_valid()
-    assert "sync mode supports one document" in _errs(s)
+    assert "sync mode needs the `file` field" in _errs(s)
 
 
 # --------------------------------------------------------------------------

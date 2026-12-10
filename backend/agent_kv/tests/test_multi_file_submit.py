@@ -221,14 +221,39 @@ def test_sync_mode_is_refused_for_a_batch():
         )
     )
     assert not s.is_valid()
-    assert "sync mode supports one document" in _errs(s)
+    assert "sync mode needs the `file` field" in _errs(s)
 
 
-def test_sync_mode_is_still_allowed_for_one_document():
+def test_sync_mode_is_refused_for_one_document_sent_as_files():
+    """Inverted deliberately: this used to assert the opposite.
+
+    `files` answers the BATCH body whatever its length, and the batch body has
+    no inline result to put a sync answer in. So the serializer validated
+    `files=@a.pdf timeout=60`, the view returned an immediate 202, and the
+    caller's 60-second wait was dropped on the floor -- the
+    accepted-and-ignored failure this API refuses everywhere else. The old
+    test asserted only that the serializer validated; it never drove the view,
+    so the discard was uncovered by a test whose name said it worked.
+
+    Sync mode lives on the `file` field, which is the one that answers the
+    flat handle. The test below pins that half.
+    """
     s = SubmitSerializer(
         data=_form(files=[_pdf()], extractors=_EXTRACTORS, timeout="30")
     )
+
+    assert not s.is_valid()
+    assert "sync mode needs the `file` field" in _errs(s)
+
+
+def test_sync_mode_is_allowed_on_the_file_field():
+    """The half that must keep working: `file` answers the flat handle, which
+    is where an inline result can go.
+    """
+    s = SubmitSerializer(data=_form(file=_pdf(), extractors=_EXTRACTORS, timeout="30"))
+
     assert s.is_valid(), s.errors
+    assert s.uploads_field == "file"
 
 
 # --------------------------------------------------------------------------
