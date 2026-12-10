@@ -54,7 +54,7 @@ import os
 
 from django.conf import settings
 
-from agent_kv.constants import HITL_QUEUE_TYPE_API
+from agent_kv.constants import HITL_QUEUE_TYPE_API, REVIEW_TEXT_KEY
 from agent_kv.models import AgentKVJob
 from agent_kv.storage import read_input
 
@@ -233,6 +233,46 @@ def _packet_kwarg(job) -> dict | None:
     return {"hitl_packet_id": packet}
 
 
+def pop_review_text(result: dict | None, job_id=None) -> str | None:
+    """Remove and return the OCR text the executor attached for review."""
+    if not isinstance(result, dict):
+        return None
+    text = result.pop(REVIEW_TEXT_KEY, None)
+    if text is not None and not isinstance(text, str):
+        logger.warning(
+            "agentic-extract: job %s review text arrived as %s, not str; dropped",
+            job_id,
+            type(text).__name__,
+        )
+        return None
+    if not text or not text.strip():
+        return None
+    # Postgres text and jsonb reject NUL and lone surrogates; either in the OCR
+    # would fail the push and lose the whole review record.
+    return text.encode("utf-8", "replace").decode("utf-8").replace("\x00", "")
+
+
+def _extracted_text_kwarg(job, review_text: str | None) -> dict:
+    """`{"extracted_text": ...}` for the review screen's Raw View, when the app takes it."""
+    if not review_text:
+        logger.info(
+            "agentic-extract: job %s has no OCR text; its review record opens "
+            "without Raw View",
+            job.id,
+        )
+        return {}
+    if not _push_accepts("extracted_text"):
+        if "text" not in _MISSING_LOGGED:
+            _MISSING_LOGGED.add("text")
+            logger.warning(
+                "agentic-extract: this deployment's review app does not accept "
+                "the OCR text; the review record opens without Raw View. "
+                "Logged once per process."
+            )
+        return {}
+    return {"extracted_text": review_text}
+
+
 def _reason_kwarg(decision: str) -> dict:
     """`{"hitl_reason": ...}`, shown in the review header, when the app takes it."""
     if not _push_accepts("hitl_reason"):
@@ -379,7 +419,9 @@ def _rules_decision(plugin, job, result: dict | None) -> tuple[bool, str]:
         return True, "rules could not be evaluated; pushed anyway"
 
 
-def push_completed_job(job, result: dict | None) -> bool:
+def push_completed_job(
+    job, result: dict | None, *, review_text: str | None = None
+) -> bool:
     """Push ``job``'s extraction to the queue it named. Returns whether it went.
 
     Called once per job, by the finalize request that WON the terminal guard --
@@ -389,6 +431,7 @@ def push_completed_job(job, result: dict | None) -> bool:
     `result` is the extraction as the caller would read it. It is passed in
     rather than re-read from storage because the finalize path already holds
     it, and a second read could race the TTL cleanup that may purge it.
+    `review_text` is the OCR text for Raw View (see `pop_review_text`).
     """
     queue = (job.hitl_queue_name or "").strip()
     packet = (getattr(job, "hitl_packet_id", "") or "").strip()
@@ -503,6 +546,7 @@ def push_completed_job(job, result: dict | None) -> bool:
             **packet_kwarg,
             **_ttl_kwarg(job),
             **_reason_kwarg(decision),
+            **_extracted_text_kwarg(job, review_text),
             organization_id=job.organization.organization_id,
             # Empty for a caller who named a packet and no queue: the packet
             # is the destination then, and the review app routes on it. Sent

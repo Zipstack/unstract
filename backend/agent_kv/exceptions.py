@@ -3,7 +3,7 @@ from rest_framework.exceptions import APIException
 
 class EngineUnavailable(APIException):
     status_code = 501
-    default_detail = "agent-kv engine not available on this deployment"
+    default_detail = "SuperExtract engine not available on this deployment"
 
 
 class RateLimited(APIException):
@@ -124,6 +124,6 @@ class SubscriptionGateUnavailable(APIException):
 
     status_code = 503
     default_detail = (
-        "agent-kv cannot verify subscription entitlement on this deployment; "
+        "SuperExtract cannot verify subscription entitlement on this deployment; "
         "the engine plugin exposes no subscription gate"
     )

@@ -18,7 +18,7 @@ from rest_framework.views import APIView
 
 from agent_kv import job_log, queueing
 from agent_kv.dispatch import dispatch_terminal_webhook
-from agent_kv.hitl import push_completed_job
+from agent_kv.hitl import pop_review_text, push_completed_job
 from agent_kv.maintenance import run_sweep, run_ttl_cleanup
 from agent_kv.models import AgentKVJob, JobStatus
 from agent_kv.rate_limiter import AgentKVConcurrencyLimiter
@@ -324,7 +324,9 @@ class FinalizeView(APIView):
         finalize against a COMPLETED row, say -- which is why the attach's
         return value decides, rather than the fact that the guard was lost.
         """
-        result_ref = write_result(org_id, str(job_id), body.get("result") or {})
+        result = body.get("result") or {}
+        review_text = pop_review_text(result, job_id)
+        result_ref = write_result(org_id, str(job_id), result)
         finalized = AgentKVJob.mark_terminal(
             job_id,
             org_id,
@@ -343,7 +345,7 @@ class FinalizeView(APIView):
             # extraction is already stored and billed, and a push failure must
             # not turn a paid result into a job failure (see `hitl`).
             if job.hitl_queue_name:
-                push_completed_job(job, body.get("result") or {})
+                push_completed_job(job, result, review_text=review_text)
             return True, False
         return False, _attach_or_discard(
             job_id, org_id, result_ref, body.get("usage_summary")
@@ -408,6 +410,7 @@ class FinalizeView(APIView):
         # it ("an untested branch that cannot change the outcome is worse than
         # no branch") -- so the same standard is applied here.
         salvaged = body.get("result") or {}
+        pop_review_text(salvaged, job_id)  # a failed job is never reviewed
         result_ref = write_result(org_id, str(job_id), salvaged) if salvaged else ""
         finalized = AgentKVJob.mark_terminal(
             job_id,
@@ -494,7 +497,10 @@ class FinalizeView(APIView):
                 org_id,
             )
             return False
-        result_ref = write_result(org_id, str(job_id), body.get("result") or {})
+        result = body.get("result") or {}
+        # A cancelled job gets no review record, so the text is only dropped.
+        pop_review_text(result, job_id)
+        result_ref = write_result(org_id, str(job_id), result)
         return _attach_or_discard(job_id, org_id, result_ref, body.get("usage_summary"))
 
     @staticmethod
