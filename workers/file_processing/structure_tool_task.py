@@ -985,9 +985,10 @@ def _apply_agentic_lookups(
 
     The exported project carries ``lookup_links`` (one entry per linked schema
     field). Each look-up rewrites its field's value; fields it could not
-    resolve keep what was extracted. A run that fails, is skipped, or replies
-    without ``enriched`` does not fail the file: it keeps the whole extracted
-    output and records a ``failed`` entry per link so the caller can tell.
+    resolve keep what was extracted. A run that fails, is not dispatched, or
+    replies without ``enriched`` does not fail the file: it keeps the whole
+    extracted output and records a ``failed`` entry per link so the caller can
+    tell.
 
     What ran is recorded under ``metadata.lookups``, which reaches the caller
     wherever the destination delivers result metadata.
@@ -1040,8 +1041,7 @@ def _apply_agentic_lookups(
     try:
         lookup_result = dispatcher.dispatch(lookup_ctx, timeout=timeout)
     except Exception:
-        # dispatch() returns failures rather than raising, so anything caught
-        # here is a bug in this call.
+        # Keep extracted values if dispatch unexpectedly raises.
         logger.exception(
             "Look-ups failed for file execution %s (execution %s)",
             file_execution_id,
@@ -1166,8 +1166,8 @@ def _lookup_status(result: dict) -> str:
     """One word per look-up: what happened to the field.
 
     ``enriched`` (value replaced), ``no_match`` (nothing matched; extracted
-    value kept), ``failed`` (look-up errored; extracted value kept) or
-    ``skipped`` (no value to look up). A per-row field with some rows enriched
+    value kept), ``failed`` (look-up errored or was not run; extracted value
+    kept) or ``skipped`` (no value to look up). A per-row field with some rows enriched
     and some not is ``partial``. Blank rows have nothing to look up, so they
     count toward neither.
 
