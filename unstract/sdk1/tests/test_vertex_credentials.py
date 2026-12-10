@@ -200,6 +200,14 @@ def test_other_adapters_have_no_save_check() -> None:
     check_blank_credentials_by_id(openai, {"model": "gpt-4o", "api_key": ""})
 
 
+@pytest.mark.parametrize("metadata", [[1, 2], "ab", None])
+def test_other_adapters_leave_settings_that_are_not_an_object_alone(
+    metadata: object,
+) -> None:
+    openai = next(i for i in Adapterkit().adapters if i.startswith("openai|"))
+    check_blank_credentials_by_id(openai, metadata)
+
+
 def test_an_unknown_adapter_id_is_left_alone() -> None:
     check_blank_credentials_by_id("nope|00000000", {})
 

@@ -56,6 +56,8 @@ def check_blank_credentials_by_id(adapter_id: str, metadata: object) -> None:
     if validate is None:
         return
     try:
+        # dict() inside the try: settings that are not an object are the
+        # adapter's to refuse, not a crash here.
         validated = validate(copy.deepcopy(dict(metadata)))
     except Exception:
         return  # invalid settings fail when the adapter is used
