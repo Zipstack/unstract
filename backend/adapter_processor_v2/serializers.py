@@ -29,6 +29,7 @@ from adapter_processor_v2.image_output_gating import validate_image_output_allow
 from backend.constants import FieldLengthConstants as FLC
 from backend.serializers import AuditSerializer
 from unstract.core.network.destination import Mode, current_mode
+from unstract.sdk1.adapters.blank_credentials import check_blank_credentials_by_id
 from unstract.sdk1.adapters.destinations import (
     check_adapter_destinations_by_id,
     destinations_unchanged,
@@ -202,6 +203,15 @@ class AdapterInstanceSerializer(BaseAdapterSerializer):
             # Reject image output mode on deployments without the cloud
             # consumer plugin, before the metadata is encrypted away.
             validate_image_output_allowed(data[AdapterKeys.ADAPTER_METADATA], adapter_id)
+            # Refuse a blank key that would fall back to the pod's own
+            # identity (UN-4757). Independent of the destination guard's mode.
+            if adapter_id:
+                try:
+                    check_blank_credentials_by_id(
+                        adapter_id, data[AdapterKeys.ADAPTER_METADATA]
+                    )
+                except ValueError as e:
+                    raise ValidationError({AdapterKeys.ADAPTER_METADATA: str(e)}) from e
             # Refuse an internal destination before it is stored.
             # An edit that resubmits the stored metadata unchanged (a rename)
             # is not re-checked, as for connectors; the run-time check applies.

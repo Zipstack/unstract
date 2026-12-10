@@ -1,0 +1,126 @@
+"""Vertex AI adapters refuse a blank key (UN-4757).
+
+LiteLLM reads an empty ``vertex_credentials`` as none and falls back to
+Application Default Credentials, so a blank key would run the call as the
+pod's own Google identity instead of the tenant's service account.
+"""
+
+import json
+
+import pytest
+from unstract.core.network.destination import MODE_ENV
+from unstract.sdk1.adapters.adapterkit import Adapterkit
+from unstract.sdk1.adapters.base1 import (
+    VertexAIEmbeddingParameters,
+    VertexAILLMParameters,
+)
+from unstract.sdk1.adapters.blank_credentials import check_blank_credentials_by_id
+from unstract.sdk1.adapters.constants import Common
+from unstract.sdk1.exceptions import SdkError
+
+SA_KEY = json.dumps({"type": "service_account", "project_id": "p"})
+REFUSED = "Vertex AI credentials are required"
+
+LLM_METADATA = {"model": "gemini-2.5-flash", "project": "p", "location": "us-central1"}
+EMBEDDING_METADATA = {
+    "model": "text-embedding-005",
+    "project": "p",
+    "location": "us-central1",
+}
+
+PARAMS = [
+    pytest.param(VertexAILLMParameters, LLM_METADATA, id="llm"),
+    pytest.param(VertexAIEmbeddingParameters, EMBEDDING_METADATA, id="embedding"),
+]
+BLANK = ["", "   ", "\n\t"]
+
+
+@pytest.fixture(autouse=True)
+def guard_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The refusal must not depend on the destination guard being on.
+    monkeypatch.delenv(MODE_ENV, raising=False)
+
+
+def _adapter_id(adapter_type: str) -> str:
+    return next(
+        a.get_id()
+        for a in (
+            entry[Common.METADATA][Common.ADAPTER]
+            for entry in Adapterkit().adapters.values()
+        )
+        if a.get_id().startswith("vertexai|")
+        and a.get_adapter_type().name == adapter_type
+    )
+
+
+@pytest.mark.parametrize(("params", "base"), PARAMS)
+@pytest.mark.parametrize("key", ["json_credentials", "vertex_credentials"])
+@pytest.mark.parametrize("blank", BLANK)
+def test_blank_credentials_are_refused(
+    params: type, base: dict[str, str], key: str, blank: str
+) -> None:
+    with pytest.raises(ValueError, match=REFUSED):
+        params.validate({**base, key: blank})
+
+
+@pytest.mark.parametrize(("params", "base"), PARAMS)
+def test_missing_credentials_are_refused(params: type, base: dict[str, str]) -> None:
+    with pytest.raises(ValueError, match=REFUSED):
+        params.validate(dict(base))
+
+
+@pytest.mark.parametrize(("params", "base"), PARAMS)
+def test_a_service_account_key_is_passed_on(params: type, base: dict[str, str]) -> None:
+    validated = params.validate({**base, "json_credentials": SA_KEY})
+    assert validated["vertex_credentials"] == SA_KEY
+
+
+@pytest.mark.parametrize("blank", BLANK)
+def test_the_llm_refuses_blank_credentials(blank: str) -> None:
+    from unstract.sdk1.llm import LLM
+
+    with pytest.raises(SdkError, match=REFUSED):
+        LLM(
+            adapter_id=_adapter_id("LLM"),
+            adapter_metadata={**LLM_METADATA, "json_credentials": blank},
+        )
+
+
+@pytest.mark.parametrize("blank", BLANK)
+def test_the_embedding_refuses_blank_credentials(blank: str) -> None:
+    from unstract.sdk1.embedding import Embedding
+
+    with pytest.raises(SdkError, match=REFUSED):
+        Embedding(
+            adapter_id=_adapter_id("EMBEDDING"),
+            adapter_metadata={**EMBEDDING_METADATA, "json_credentials": blank},
+        )
+
+
+@pytest.mark.parametrize(
+    ("adapter_type", "base"),
+    [("LLM", LLM_METADATA), ("EMBEDDING", EMBEDDING_METADATA)],
+)
+@pytest.mark.parametrize("blank", BLANK)
+def test_the_save_check_refuses_blank_credentials(
+    adapter_type: str, base: dict[str, str], blank: str
+) -> None:
+    with pytest.raises(ValueError, match=REFUSED):
+        check_blank_credentials_by_id(
+            _adapter_id(adapter_type), {**base, "json_credentials": blank}
+        )
+
+
+def test_the_save_check_passes_a_service_account_key() -> None:
+    check_blank_credentials_by_id(
+        _adapter_id("LLM"), {**LLM_METADATA, "json_credentials": SA_KEY}
+    )
+
+
+def test_other_adapters_have_no_save_check() -> None:
+    openai = next(i for i in Adapterkit().adapters if i.startswith("openai|"))
+    check_blank_credentials_by_id(openai, {"model": "gpt-4o", "api_key": ""})
+
+
+def test_an_unknown_adapter_id_is_left_alone() -> None:
+    check_blank_credentials_by_id("nope|00000000", {})

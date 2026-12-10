@@ -859,6 +859,12 @@ class AzureOpenAILLMParameters(BaseChatCompletionParameters):
         return f"azure/{model}"
 
 
+VERTEX_CREDENTIALS_REQUIRED = (
+    "Vertex AI credentials are required. Paste the JSON key of the service "
+    "account to use."
+)
+
+
 class VertexAILLMParameters(BaseChatCompletionParameters):
     """See https://docs.litellm.ai/docs/providers/vertex."""
 
@@ -877,6 +883,24 @@ class VertexAILLMParameters(BaseChatCompletionParameters):
         loc = metadata.get("location")
         if loc and loc.strip() and not metadata.get("vertex_location"):
             metadata["vertex_location"] = loc.strip()
+
+    @staticmethod
+    def check_blank_credentials(adapter_metadata: Mapping[str, "Any"]) -> None:
+        """Refuse a blank or missing key.
+
+        LiteLLM reads an empty ``vertex_credentials`` as none and falls back to
+        ``google.auth.default()``, so the call would run as the pod's own
+        Google identity instead of the tenant's service account (UN-4757).
+        Shared by the LLM and embedding adapters, and called on save.
+
+        Raises:
+            ValueError: when the key is blank or missing.
+        """
+        metadata = dict(adapter_metadata)
+        VertexAILLMParameters._map_vertex_fields(metadata)
+        credentials = metadata.get("vertex_credentials")
+        if not isinstance(credentials, str) or not credentials.strip():
+            raise ValueError(VERTEX_CREDENTIALS_REQUIRED)
 
     @staticmethod
     def _get_thinking_config(
@@ -913,6 +937,7 @@ class VertexAILLMParameters(BaseChatCompletionParameters):
 
         # Map user-facing fields to litellm's vertex_* parameter names
         VertexAILLMParameters._map_vertex_fields(metadata_copy)
+        VertexAILLMParameters.check_blank_credentials(metadata_copy)
 
         # Handle Vertex AI thinking configuration (for Gemini models)
         enable_thinking = metadata_copy.get("enable_thinking", False)
@@ -1927,6 +1952,8 @@ class VertexAIEmbeddingParameters(BaseEmbeddingParameters):
     embed_batch_size: int | None = 10
     embed_mode: str | None = "default"
 
+    check_blank_credentials = staticmethod(VertexAILLMParameters.check_blank_credentials)
+
     @staticmethod
     def validate(adapter_metadata: dict[str, "Any"]) -> dict[str, "Any"]:
         # Make a copy so we don't modify the original
@@ -1937,6 +1964,7 @@ class VertexAIEmbeddingParameters(BaseEmbeddingParameters):
 
         # Map user-facing fields to litellm's vertex_* parameter names
         VertexAILLMParameters._map_vertex_fields(metadata_copy)
+        VertexAIEmbeddingParameters.check_blank_credentials(metadata_copy)
 
         validated = VertexAIEmbeddingParameters(**metadata_copy).model_dump()
         return _keep_usage_model_name(validated, adapter_metadata.get("model"))
