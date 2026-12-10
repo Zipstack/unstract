@@ -1169,4 +1169,23 @@ class SubmitSerializer(serializers.Serializer):
                 )
             data["extractors"] = resolved
 
+        self._check_corrections(data)
         return data
+
+    @staticmethod
+    def _check_corrections(data) -> None:
+        """400 when a key's `correct_from_custom_data` has no value to use."""
+        for entry in data.get("extractors") or []:
+            if entry.get("name") != V1_EXTRACTOR_NAME:
+                continue
+            for spec in compile_schema(entry["keys"]).key_specs:
+                if not spec.correct_from_custom_data:
+                    continue
+                try:
+                    custom_data.check_correction_source(
+                        spec.correct_from_custom_data, data.get("custom_data")
+                    )
+                except custom_data.MissingCustomDataKey as e:
+                    raise serializers.ValidationError(
+                        {"custom_data": f"key '{spec.path}': {e.message_for_caller()}"}
+                    ) from e

@@ -22,6 +22,9 @@ from unstract.filesystem import FileStorageType, FileSystem
 
 logger = logging.getLogger(__name__)
 
+#: `AgentKVJob.input_name`'s column width.
+INPUT_NAME_MAX = 255
+
 
 def _fs():
     return FileSystem(FileStorageType.AGENT_KV).get_file_storage()
@@ -37,6 +40,14 @@ def stage_input(org_id: str, job_id: str, uploaded_file) -> str:
     data = b"".join(uploaded_file.chunks())
     _fs().write(path=ref, mode="wb", data=data)
     return ref
+
+
+def document_name(uploaded_file) -> str:
+    """The caller's file name, made safe to store and to show a reviewer."""
+    name = os.path.basename((uploaded_file.name or "").replace("\\", "/"))
+    name = "".join(c for c in name if c.isprintable() and c != '"').strip()
+    stem, ext = os.path.splitext(name)
+    return stem[: max(0, INPUT_NAME_MAX - len(ext))] + ext[:INPUT_NAME_MAX]
 
 
 def write_result(

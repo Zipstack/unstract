@@ -128,6 +128,7 @@ A schema node is one of three shapes, decided structurally:
   | `required` | no (default `false`) | Completeness is checked separately from format. |
   | `aliases` | no (default `[]`) | Alternate names/labels to help the extractor recognize the field. |
   | `multivalued` | no (default `false`) | Value is a comma-separated string, also when the model answers with a list (`["Moisture", "Ash"]` comes back as `"Moisture, Ash"`); each element is format-checked independently. |
+  | `correct_from_custom_data` | no | Dotted path into `custom_data` holding this key's known value, e.g. `"batch_id"`. See §3b-1. Not allowed on a `multivalued` key or an array column. |
 
   A node mixing object values and scalar attributes is a **compile-time error**
   ("mixes object children and scalar attributes"), as is a leaf with unknown attribute
@@ -432,6 +433,31 @@ and booleans keep the lowercase JSON spelling you sent.
 
 The dialect is identical to `{{custom_data.*}}` in workflows, deliberately —
 one placeholder syntax across the platform.
+
+#### 3b-1. `correct_from_custom_data` — fix characters OCR confuses
+
+Set it on a key whose value you already know, and the engine uses your value to
+correct lookalike characters after extraction and all checks have run:
+
+```json
+{"batch": {"description": "Batch number", "correct_from_custom_data": "batch_id"}}
+```
+
+| Document says | `custom_data` says | Result |
+|---|---|---|
+| `AB 114/251` | `AB 114/25I` | `AB 114/25I`, with `document_value: "AB 114/251"` on the `keys[]` entry |
+| `AB 114/251` | `AB 114/252` | `AB 114/251`, with `qa_status: "failed"` |
+| not found | `AB 114/25I` | left blank, with `qa_status: "failed"` |
+| anything | `null` | no change |
+
+Lookalikes are `I`/`L`/`1`/`|`, `O`/`0`, `S`/`5`, `B`/`8`, `Z`/`2` and `G`/`6`;
+case and repeated spaces are ignored too. If `custom_data` itself is wrong by a
+lookalike, the wrong value is used, so read `document_value` where that matters.
+
+Do not also tell the model in `key_notes` to output the `custom_data` value: it
+is then not the value read from the document, and the checks may reject it.
+
+A path with no string or number in `custom_data` is a 400 at submit.
 
 ### 3c. `hitl_queue_name` — push the result to a review queue
 

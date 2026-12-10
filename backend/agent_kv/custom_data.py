@@ -93,6 +93,20 @@ def _lookup(custom_data: dict[str, Any] | None, path: str) -> Any:
     return value
 
 
+def check_correction_source(path: str, custom_data: dict[str, Any] | None) -> None:
+    """Refuse a `correct_from_custom_data` path this request gives no value for.
+
+    `null` is accepted and means "nothing known for this document".
+    """
+    value = _lookup(custom_data, path)
+    if value is not None and (
+        isinstance(value, bool) or not isinstance(value, str | int | float)
+    ):
+        raise MissingCustomDataKey(
+            path, reason="correct_from_custom_data needs a string or a number"
+        )
+
+
 def resolve(text: str, custom_data: dict[str, Any] | None) -> str:
     """Substitute every `{{custom_data.*}}` in `text`.
 

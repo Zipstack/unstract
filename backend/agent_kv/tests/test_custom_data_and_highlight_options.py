@@ -272,3 +272,28 @@ class TestWhispererGateConstant:
         )
 
         assert LLM_WHISPERER_ADAPTER_ID == LLMWhispererV2.get_id()
+
+
+class TestCorrectFromCustomData:
+    def _check(self, custom_data, name="kv"):
+        keys = {"batch": {"description": "d", "correct_from_custom_data": "a.b"}}
+        es.SubmitSerializer._check_corrections(
+            {"extractors": [{"name": name, "keys": keys}], "custom_data": custom_data}
+        )
+
+    @pytest.mark.parametrize("value", ["B-1", 7, None])
+    def test_a_usable_value_passes(self, value):
+        self._check({"a": {"b": value}})
+
+    @pytest.mark.parametrize(
+        "custom_data",
+        [None, {}, {"a": {}}, {"a": "x"}, {"a": {"b": {}}}, {"a": {"b": True}}],
+    )
+    def test_no_usable_value_is_a_400_naming_the_key(self, custom_data):
+        with pytest.raises(es.serializers.ValidationError) as e:
+            self._check(custom_data)
+
+        assert "key 'batch'" in str(e.value.detail["custom_data"])
+
+    def test_the_table_extractor_is_left_alone(self):
+        self._check(None, name="table")

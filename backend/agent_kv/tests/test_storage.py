@@ -377,3 +377,26 @@ def test_storage_prefix_normalisation_matches_executor(monkeypatch):
     finally:
         monkeypatch.delenv("AGENT_KV_STORAGE_DIR_PREFIX", raising=False)
         importlib.reload(base)
+
+
+@pytest.mark.parametrize(
+    ("uploaded", "stored"),
+    [
+        ("COA 42.PDF", "COA 42.PDF"),
+        ("../../etc/COA.pdf", "COA.pdf"),
+        ("C:\\docs\\COA.pdf", "COA.pdf"),
+        ('a"\r\n\x00b\ud800.pdf', "ab.pdf"),
+        ("प्रमाणपत्र.pdf", "प्रमाणपत्र.pdf"),
+        ("", ""),
+        (None, ""),
+    ],
+)
+def test_document_name_is_safe_to_store_and_show(uploaded, stored):
+    assert storage.document_name(_upload(uploaded, b"")) == stored
+
+
+def test_a_long_document_name_keeps_its_extension_and_fits_the_column():
+    name = storage.document_name(_upload("x" * 400 + ".pdf", b""))
+
+    assert name.endswith("x.pdf")
+    assert len(name) == AgentKVJob._meta.get_field("input_name").max_length

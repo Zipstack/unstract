@@ -31,6 +31,7 @@ def _job(queue="high-value-invoices", **over):
     job.hitl_queue_name = queue
     job.organization = _Org()
     job.input_ref = "unstract/agent_kv/org_abc123/11111111/input.pdf"
+    job.input_name = ""
     job.status = "COMPLETED"
     job.extractor = "kv"
     job.custom_data = {"vendor": "Acme"}
@@ -720,6 +721,7 @@ class TestTheGateFailsOpen:
             hitl_queue_name = "high-value-invoices"
             organization = _Org()
             input_ref = "x/input.pdf"
+            input_name = ""
             status = "COMPLETED"
             extractor = "kv"
             custom_data = None
@@ -1159,3 +1161,19 @@ class TestPopReviewText:
 
         assert text == "L1:    a?b"
         text.encode("utf-8")
+
+
+@pytest.mark.parametrize(
+    ("input_name", "shown"),
+    [
+        ("COA 42.pdf", "COA 42.pdf"),
+        ("", "11111111-2222-3333-4444-555555555555.pdf"),
+    ],
+    ids=["named", "stored-before-the-column"],
+)
+def test_the_review_record_shows_the_callers_file_name(hitl_on, input_name, shown):
+    plugin = _plugin()
+    with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+        hitl.push_completed_job(_job(input_name=input_name), {})
+
+    assert plugin.enqueue_api_record.call_args.kwargs["document_name"] == shown
