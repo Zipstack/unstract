@@ -44,6 +44,23 @@ class KeyRateLimited(RateLimited):
     default_code = "key_rate_limit_exceeded"
 
 
+class ConcurrencyLimited(RateLimited):
+    """At an in-flight ceiling while `AGENT_KV_QUEUEING_ENABLED` is off.
+
+    Unreachable on a default deployment, where a full ceiling queues the job
+    instead. This is what the rollback lever produces, and it is the behaviour
+    every pre-queueing client was written against.
+
+    The two ceilings carry different codes because they need opposite
+    responses: an organisation at its limit should retry, a platform at its
+    limit should back off. Before this they were distinguishable only by the
+    text of the message.
+    """
+
+    default_detail = "Too many concurrent jobs"
+    default_code = "concurrency_limit_exceeded"
+
+
 class LimiterUnavailable(RateLimited):
     """A limiter's backend is unreachable, so the request fails closed.
 

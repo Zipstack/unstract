@@ -20,6 +20,7 @@ from agent_kv.constants import (
 )
 from agent_kv.dispatch import DispatchError, dispatch_cancelled_webhook, dispatch_job
 from agent_kv.exceptions import (
+    ConcurrencyLimited,
     EngineUnavailable,
     JobNotFound,
     KeyRateLimited,
@@ -760,6 +761,27 @@ def _accept_one_file(
         if not accepted_any:
             raise LimiterUnavailable(unusable)
         return {"job": job, "queued": False, "error": unusable}
+
+    # The rollback lever. With queueing off a full ceiling refuses the job, as
+    # it did before this feature -- a retryable 429 rather than a 202 the
+    # caller later finds failed on the queue-wait budget. Nothing is staged or
+    # billed, and the job row is not saved.
+    if not decision.acquired and not settings.AGENT_KV_QUEUEING_ENABLED:
+        full = (
+            "Platform is at its concurrent job limit"
+            if decision.limit_type == "platform"
+            else "Organisation is at its concurrent job limit"
+        )
+        if not accepted_any:
+            raise ConcurrencyLimited(
+                full,
+                code=(
+                    "platform_concurrency_limit_exceeded"
+                    if decision.limit_type == "platform"
+                    else "org_concurrency_limit_exceeded"
+                ),
+            )
+        return {"job": job, "queued": False, "error": full}
     queued = not decision.acquired
 
     # The slot is held BEFORE the download, not after.

@@ -391,6 +391,21 @@ AGENT_KV_KEY_RATE_LIMIT_PER_MINUTE = int(
 AGENT_KV_MAX_QUEUE_WAIT_SECONDS = int(
     os.environ.get("AGENT_KV_MAX_QUEUE_WAIT_SECONDS", 7 * 3600)
 )
+# Does a full ceiling QUEUE the job (True) or refuse it with a 429 (False)?
+#
+# True is the feature: a 32-file batch against a ceiling of 5 would otherwise
+# have 27 files refused at the door. False restores the pre-queueing behaviour
+# and exists as the rollback lever, because rolling the CODE back is lossy --
+# the old `_NEVER_DISPATCHED` predicate has no `dispatch_payload__isnull`
+# clause, so the old sweep force-fails every already-queued job as "never
+# dispatched", sending an operator after a dispatch that never happened.
+#
+# Turning this off stops new jobs queueing; jobs already queued still drain,
+# which is why the rollback order in `docs/AGENT_KV_RATE_LIMITING.md` is
+# disable, drain, then deploy.
+AGENT_KV_QUEUEING_ENABLED = (
+    os.environ.get("AGENT_KV_QUEUEING_ENABLED", "true").lower() == "true"
+)
 # When Redis is unreachable, do requests proceed? Default False = fail CLOSED
 # (429). Both Agent-KV limiters used to fail open implicitly, inside an `except`
 # block, so a Sentinel failover removed the concurrency ceiling and the per-key

@@ -733,3 +733,46 @@ def test_an_uploaded_document_is_never_closed_by_this_code(
 
     assert m_fetch.call_count == 0
     assert upload.close.call_count == 0
+
+
+def test_a_trickling_server_is_refused_by_the_wall_clock_deadline():
+    """`_TIMEOUTS`' read timeout is PER-READ, so every chunk resets it.
+
+    A server dripping one byte at a time trips neither that timeout nor the
+    size cap, and the concurrency slot is taken BEFORE the download, so the
+    hold lasted the whole fetch -- up to SLOT_TTL_SECONDS (6h). Five such
+    submits held an organisation's whole default ceiling; with
+    AGENT_KV_GLOBAL_CONCURRENT_LIMIT set the same members sit in the platform
+    set, so one tenant could starve every other.
+
+    Simulated by advancing a fake clock as chunks arrive, so the test proves
+    the deadline without sleeping.
+    """
+    clock = {"t": 1000.0}
+    resp = _FakeResponse(chunks=[b"x"] * 50)
+
+    def tick():
+        # Two seconds per chunk: never a stall, so the read timeout cannot
+        # fire, which is exactly the case the deadline exists for.
+        clock["t"] += 2.0
+        return clock["t"]
+
+    with mock.patch.object(presigned.time, "monotonic", side_effect=tick), _get(resp):
+        with pytest.raises(presigned.PresignedFetchError) as exc:
+            presigned.fetch(URL)
+
+    assert "exceeded" in str(exc.value)
+    # Refused part-way, not after reading the whole body.
+    assert resp.chunks_read < 50
+
+
+def test_a_prompt_fetch_is_not_refused_by_the_deadline():
+    """The guard must not fire on an ordinary transfer: 50 MiB needs well
+    under a second at any plausible S3 throughput.
+    """
+    resp = _FakeResponse(chunks=[b"abc", b"def"])
+
+    with _get(resp):
+        upload = presigned.fetch(URL)
+
+    assert upload.size == 6

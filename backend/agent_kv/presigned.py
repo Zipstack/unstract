@@ -42,6 +42,7 @@ hosts the other rejects.
 
 import logging
 import re
+import time
 from urllib.parse import urlparse
 
 import requests
@@ -53,9 +54,26 @@ from unstract.core.network.ssrf import webhook_url_refusal
 logger = logging.getLogger(__name__)
 
 #: Connect and read timeouts. A presigned GET that has not connected in 5
-#: seconds is not going to, and a read that stalls for 30 would otherwise hold
-#: a concurrency slot and a request thread indefinitely.
+#: seconds is not going to, and a read that stalls for 30 is abandoned.
+#:
+#: These bound a STALL, not a TRICKLE: the read timeout is per-read, so every
+#: chunk resets it and a server dripping bytes trips neither it nor the size
+#: cap. `_DEADLINE_SECONDS` below is what bounds the whole fetch.
 _TIMEOUTS = (5, 30)
+
+#: Wall-clock bound on one fetch, checked in the chunk loop.
+#:
+#: The slot is taken BEFORE the download by design, so the hold lasts the whole
+#: fetch -- and without this it could last `SLOT_TTL_SECONDS` (6h). Five
+#: trickling submits would hold an organisation's whole default ceiling, and
+#: with `AGENT_KV_GLOBAL_CONCURRENT_LIMIT` set the same members sit in the
+#: platform set, so one tenant could starve the others.
+#:
+#: 60s because the cap is 50 MiB: that needs under a second at any plausible
+#: S3 throughput, so this refuses only a transfer that is already pathological.
+#: Gunicorn does not cover it -- `--worker-class gthread` means `--timeout`
+#: checks worker liveness, not a stalled thread.
+_DEADLINE_SECONDS = 60
 
 #: Streamed in 1 MiB chunks, so the running size check below can refuse a
 #: body that lies about its `Content-Length` before much of it is on disk.
@@ -161,6 +179,8 @@ def fetch(url: str) -> TemporaryUploadedFile:
     )
     downloaded = 0
     delivered = False
+    # Started before the request, so connect time counts against it too.
+    deadline = time.monotonic() + _DEADLINE_SECONDS
     try:
         with requests.get(
             url, stream=True, timeout=_TIMEOUTS, allow_redirects=False
@@ -185,6 +205,10 @@ def fetch(url: str) -> TemporaryUploadedFile:
             for chunk in resp.iter_content(chunk_size=_CHUNK_BYTES):
                 if not chunk:
                     continue
+                if time.monotonic() > deadline:
+                    raise PresignedFetchError(
+                        f"Fetching {safe} exceeded {_DEADLINE_SECONDS}s"
+                    )
                 downloaded += len(chunk)
                 if downloaded > max_bytes:
                     raise PresignedFetchError(too_large)

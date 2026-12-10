@@ -103,10 +103,17 @@ Promotion has two triggers, deliberately:
    guarantees liveness when the release path never ran — a pod evicted between
    the release and the promote would otherwise leave a queue nothing drains.
 
-FIFO by `created_at`. A queued job that waits longer than
-`AGENT_KV_MAX_QUEUE_WAIT_SECONDS` (one hour) is failed with a clear error,
-because a queue without a bound means a batch submitted into a saturated
-organization sits until the result TTL reaps it with the caller told nothing.
+FIFO by `created_at`, both within an organization and across them — the sweep
+takes organizations in order of their oldest queued job.
+
+A queued job that waits longer than `AGENT_KV_MAX_QUEUE_WAIT_SECONDS` is failed
+with a clear error, because a queue without a bound means a batch submitted
+into a saturated organization sits until the result TTL reaps it with the
+caller told nothing. The default is **seven hours**, derived from how long a
+full batch legitimately takes to drain: the queue advances one job per
+completion, so the tail of a 32-file batch waits `ceil(32 / 5)` = 7 extraction
+cycles, and one agentic extraction is sanctioned up to
+`EXECUTOR_TASK_TIME_LIMIT` (3600s) because it runs LLM inference.
 
 **A queued job is not a stuck job.** The sweep's never-dispatched phase would
 otherwise fail every one of them after an hour — which is exactly what a queued
@@ -114,6 +121,42 @@ row looks like. `dispatch_payload IS NOT NULL` is what distinguishes them.
 
 **Cancelling a queued job releases no slot**, because it holds none. Getting
 that wrong hands the organization a free slot on every cancel of a queued job.
+A cancel that *does* free a slot — a job that acquired one but never reached an
+executor — promotes the next queued job, as finalize does.
+
+### Turning queueing off
+
+`AGENT_KV_QUEUEING_ENABLED=false` restores the pre-queueing behaviour: a full
+ceiling refuses the submit with a `429`
+(`org_concurrency_limit_exceeded` / `platform_concurrency_limit_exceeded`)
+instead of accepting it as `PENDING`.
+
+**Do not roll the code back instead.** The rollback is lossy in that
+direction: the older `_NEVER_DISPATCHED` predicate has no
+`dispatch_payload IS NOT NULL` clause, so the older sweep force-fails every
+already-queued job as *"Job was never dispatched"* — sending an operator after
+a dispatch that never happened.
+
+The order that is safe:
+
+1. **Disable.** Set `AGENT_KV_QUEUEING_ENABLED=false`. New submits now get a
+   retryable `429`; jobs already queued keep draining.
+2. **Drain.** Wait until no `PENDING` job has a `dispatch_payload`:
+
+   ```sql
+   SELECT count(*) FROM agent_kv_job
+   WHERE status = 'PENDING' AND dispatch_payload IS NOT NULL;
+   ```
+
+3. **Deploy** the older code, once that count is zero.
+
+Two settings that look like levers and are not:
+
+- `AGENT_KV_MAX_QUEUE_WAIT_SECONDS=0` still returns `202` with
+  `"queued": true` and fails the job at the next sweep tick, so callers get
+  accepted-then-failed rather than a retryable refusal.
+- `AGENT_KV_CONCURRENT_LIMIT` can only be raised, which removes the *ceiling*
+  rather than the queue.
 
 ## When Redis is unreachable
 

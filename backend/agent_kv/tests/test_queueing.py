@@ -23,6 +23,9 @@ if not apps.ready:
 from django.conf import settings  # noqa: E402
 from django.utils import timezone  # noqa: E402
 
+import pytest  # noqa: E402
+
+from agent_kv import execution_views as ev  # noqa: E402
 from agent_kv import maintenance, queueing  # noqa: E402
 from agent_kv.models import AgentKVJob, JobStatus  # noqa: E402
 from agent_kv.rate_limiter import SlotDecision  # noqa: E402
@@ -384,3 +387,104 @@ def test_a_terminal_transition_clears_the_dispatch_payload():
         AgentKVJob.mark_terminal(uuid.uuid4(), 12, JobStatus.CANCELLED)
 
     assert chain.update.call_args.kwargs["dispatch_payload"] is None
+
+
+def _accept(accepted_any=False, **over):
+    """Run the single-document acceptance path with the slot decision stubbed.
+
+    The refusal happens before the row is saved and before anything is
+    staged, so nothing here needs a database.
+    """
+    from agent_kv.models import AgentKVKey
+
+    # A real (unsaved) key: `AgentKVJob.api_key` is a FK and refuses a mock.
+    key = AgentKVKey(organization_id=12)
+    hitl = mock.MagicMock(queue_name="", rules=None, packet_id="", push_decision="")
+    v = {
+        "webhook_url": "",
+        "custom_data": None,
+        "tags": [],
+        "extractors": [{"adapters": {}, "name": "kv"}],
+    }
+    v.update(over)
+    return ev._accept_one_file(
+        agent_kv_key=key,
+        org_id="org1",
+        v=v,
+        entry={"adapters": {}, "name": "kv"},
+        options={},
+        hitl=hitl,
+        spec={},
+        batch_id=None,
+        accepted_any=accepted_any,
+    )
+
+
+def test_the_kill_switch_restores_the_pre_queueing_refusal(settings):
+    """`AGENT_KV_QUEUEING_ENABLED=False` must 429, not accept-then-fail.
+
+    This is the rollback lever, and it exists because rolling the CODE back is
+    lossy: the old `_NEVER_DISPATCHED` predicate has no
+    `dispatch_payload__isnull` clause, so the old sweep force-fails every
+    already-queued job as "never dispatched". The documented order is
+    disable, drain, deploy.
+
+    The alternatives are not levers: `AGENT_KV_MAX_QUEUE_WAIT_SECONDS=0` still
+    returns 202 `"queued": true` and fails the job at the next tick, and
+    raising `AGENT_KV_CONCURRENT_LIMIT` removes the ceiling rather than the
+    queue.
+    """
+    from agent_kv.exceptions import ConcurrencyLimited
+
+    settings.AGENT_KV_QUEUEING_ENABLED = False
+    refused = SlotDecision(acquired=False, limit_type="organization")
+
+    with mock.patch.object(
+        ev.AgentKVConcurrencyLimiter, "acquire_slot", return_value=refused
+    ):
+        with pytest.raises(ConcurrencyLimited) as exc:
+            _accept()
+
+    assert exc.value.status_code == 429
+    assert exc.value.detail.code == "org_concurrency_limit_exceeded"
+
+
+def test_the_platform_ceiling_gets_its_own_code(settings):
+    """The two ceilings need opposite client responses -- retry versus back
+    off -- and used to be distinguishable only by the message text.
+    """
+    from agent_kv.exceptions import ConcurrencyLimited
+
+    settings.AGENT_KV_QUEUEING_ENABLED = False
+    refused = SlotDecision(acquired=False, limit_type="platform")
+
+    with mock.patch.object(
+        ev.AgentKVConcurrencyLimiter, "acquire_slot", return_value=refused
+    ):
+        with pytest.raises(ConcurrencyLimited) as exc:
+            _accept()
+
+    assert exc.value.detail.code == "platform_concurrency_limit_exceeded"
+
+
+def test_a_refusal_mid_batch_does_not_429_the_whole_request(settings):
+    """A batch with an already-accepted file reports this file's error and
+    keeps the rest, exactly as the limiter-unavailable branch beside it does.
+    """
+    settings.AGENT_KV_QUEUEING_ENABLED = False
+    refused = SlotDecision(acquired=False, limit_type="organization")
+
+    with mock.patch.object(
+        ev.AgentKVConcurrencyLimiter, "acquire_slot", return_value=refused
+    ):
+        outcome = _accept(accepted_any=True)
+
+    assert outcome["queued"] is False
+    assert "concurrent job limit" in outcome["error"]
+
+
+def test_queueing_is_on_by_default():
+    """The switch is the rollback, not the feature's gate: a deployment that
+    sets nothing gets queueing.
+    """
+    assert settings.AGENT_KV_QUEUEING_ENABLED is True
