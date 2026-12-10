@@ -57,7 +57,7 @@ jobs:
           client-id: ${{ vars.PUSH_TO_MAIN_APP_CLIENT_ID }}
           private-key: ${{ secrets.PUSH_TO_MAIN_APP_PRIVATE_KEY }}
 
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           token: ${{ steps.bot.outputs.token }}
@@ -66,7 +66,7 @@ jobs:
         # A late push run checks out its event sha as origin/main; rescan the real tip instead.
         run: git fetch origin +refs/heads/main:refs/remotes/origin/main
 
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12" # relstate uses dt.UTC (3.11+)
 
@@ -91,7 +91,7 @@ jobs:
       - name: Alert conflicts
         if: always() && steps.pick.outputs.conflicts
         continue-on-error: true
-        uses: slackapi/slack-github-action@af78098f536edbc4de71162a307590698245be95 # v3.0.1
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
         with:
           webhook-type: incoming-webhook
           payload: |
@@ -118,7 +118,7 @@ jobs:
           client-id: ${{ vars.PUSH_TO_MAIN_APP_CLIENT_ID }}
           private-key: ${{ secrets.PUSH_TO_MAIN_APP_PRIVATE_KEY }}
 
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: main
           fetch-depth: 0 # the decline reads the pick from the head and the base's history
