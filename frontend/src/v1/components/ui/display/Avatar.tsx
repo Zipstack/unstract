@@ -17,10 +17,11 @@ const SIZE_CLASS: Record<AvatarSize, string> = {
 
 const TONE_CLASS: Record<AvatarTone, string> = {
   // `input`, not `muted`: in Unstract `muted` equals the page background.
-  // muted-foreground on `input` falls short of 4.5:1, so text is foreground.
+  // muted-foreground on `input`, and primary on primary-muted, fall under
+  // 4.5:1 in some theme, so the text is foreground.
   neutral: "ui:bg-input ui:text-foreground",
   primary: "ui:bg-primary ui:text-primary-foreground",
-  "primary-muted": "ui:bg-primary-muted ui:text-primary",
+  "primary-muted": "ui:bg-primary-muted ui:text-foreground",
 };
 
 export type AvatarProps = Readonly<{

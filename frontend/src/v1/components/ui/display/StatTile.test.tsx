@@ -42,8 +42,10 @@ describe("StatTile", () => {
     [{ direction: "down", good: "up" }, "ui:text-destructive"],
     [{ direction: "flat", good: "up" }, "ui:text-muted-foreground"],
     [{ direction: "up" }, "ui:text-muted-foreground"],
-  ] as const)("colours %o as %s", (tone, className) => {
-    expect(renderDelta({ value: "1", ...tone })).toHaveClass(className);
+  ] as const)("colours the %o arrow as %s", (tone, className) => {
+    const delta = renderDelta({ value: "1", ...tone });
+    expect(delta.querySelector("svg")).toHaveClass(className);
+    expect(delta).toHaveClass("ui:text-foreground");
   });
 
   it("leaves out the delta and caption when not given", () => {

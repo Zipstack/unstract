@@ -58,11 +58,14 @@ export function StatTile({
           data-slot="stat-tile-delta"
           data-direction={delta.direction}
           className={cn(
-            "ui:flex ui:items-center ui:gap-1 ui:text-caption ui:font-medium ui:tabular-nums",
-            deltaTone(delta),
+            "ui:flex ui:items-center ui:gap-1 ui:text-caption ui:font-medium ui:text-foreground ui:tabular-nums",
           )}
         >
-          <Icon aria-hidden className="ui:size-3 ui:shrink-0" />
+          {/* Only the arrow takes the tone: destructive text on a Dark card is under 4.5:1. */}
+          <Icon
+            aria-hidden
+            className={cn("ui:size-3 ui:shrink-0", deltaTone(delta))}
+          />
           <span>
             <span className="ui:sr-only">{`${DELTA[delta.direction].spoken} `}</span>
             {delta.value}

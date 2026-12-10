@@ -11,7 +11,9 @@ const VARIANT_CLASS: Record<BadgeVariant, string> = {
   // 4.5:1 in some theme, so the text is foreground.
   neutral: "ui:bg-input ui:text-foreground",
   count: "ui:bg-primary-muted ui:text-foreground",
-  outline: "ui:border ui:border-border ui:text-muted-foreground",
+  // No fill, so it sits on the page: muted-foreground there is under 4.5:1
+  // in Unstract.
+  outline: "ui:border ui:border-border ui:text-foreground",
 };
 
 export type BadgeProps = Readonly<{
