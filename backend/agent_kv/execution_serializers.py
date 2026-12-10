@@ -987,8 +987,12 @@ class SubmitSerializer(serializers.Serializer):
     # Mirrors the documented `hitl_queue_name` on API deployments, same name and
     # same type, so a caller who knows that feature knows this one. Naming a
     # queue is the whole opt-in: absent means no review push.
+    # `allow_blank=True` because the field declares `default=""`: a generated
+    # client that materialises a declared default sends the empty string, and
+    # refusing it would 400 every submit that names no queue. `webhook_url`
+    # beside this one already does both.
     hitl_queue_name = serializers.CharField(
-        required=False, allow_blank=False, default="", max_length=50
+        required=False, allow_blank=True, default="", max_length=50
     )
     # Decides WHETHER a completed job is pushed. Absent means push every
     # completed job, which is the behaviour `hitl_queue_name` shipped with.
@@ -996,8 +1000,9 @@ class SubmitSerializer(serializers.Serializer):
     # Names a review PACKET instead of, or as well as, a queue. A packet push
     # is unconditional -- it beats the queue name and any rules -- which is
     # the precedence the API-deployment endpoint documents and enforces.
+    # Blank allowed for the same reason as `hitl_queue_name` above.
     hitl_packet_id = serializers.CharField(
-        required=False, allow_blank=False, default="", max_length=16
+        required=False, allow_blank=True, default="", max_length=16
     )
     webhook_url = serializers.URLField(
         required=False, allow_blank=True, default="", max_length=1024
@@ -1086,10 +1091,10 @@ class SubmitSerializer(serializers.Serializer):
           The flag is this endpoint's own switch and the installed-app check
           would admit the field on a deployment that has the app but has not
           enabled review -- where it would be accepted and never pushed.
-        * **No whitespace strip.** `allow_blank=False` plus `CharField`'s own
-          `trim_whitespace` already refuse a blank and an all-whitespace value
-          before this runs, so the "cannot be empty or whitespace only" branch
-          there is unreachable here.
+        * **No whitespace strip.** `CharField` trims first, so an
+          all-whitespace value arrives here as `""` and is read as "named
+          none" -- the same as omitting the field. The "cannot be empty or
+          whitespace only" branch there is unreachable here.
 
         Not validated against the packets that actually exist: that lookup
         belongs to the review app, happens at finalize, and a packet can be

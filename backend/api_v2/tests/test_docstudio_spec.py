@@ -849,3 +849,39 @@ def test_the_submit_failure_body_carries_no_handler_example() -> None:
     assert any(
         "500" in example.status_codes for example in get_error_examples()
     ), "nothing injects a 500 example any more; AgentKVAutoSchema is now dead code"
+
+
+def test_no_published_default_is_a_value_its_own_field_rejects() -> None:
+    """A published `default` is a value a generated client may send.
+
+    `openapi-python-client` materialises a declared default into the request
+    it builds, so a field that publishes `default: ""` while refusing a blank
+    400s every request that leaves it unset. That shipped on two submit fields
+    (`hitl_queue_name`, `hitl_packet_id`): the schema said `{"type":
+    "string", "default": ""}`, which permits `""`, and the serializer answered
+    "This field may not be blank".
+
+    Checked against the serializer rather than the schema alone, because the
+    schema is exactly what looked fine.
+    """
+    from agent_kv.execution_serializers import SubmitSerializer
+
+    published = _schema("AgenticExtractSubmit")["properties"]
+    fields = SubmitSerializer().fields
+    checked = []
+    for name, prop in published.items():
+        if "default" not in prop or name not in fields:
+            continue
+        default = prop["default"]
+        checked.append(name)
+        try:
+            fields[name].run_validation(default)
+        except ValidationError as exc:
+            pytest.fail(
+                f"{name} publishes default {default!r} but its field rejects "
+                f"it: {exc.detail}"
+            )
+
+    # The assertion above is vacuous if nothing was collected.
+    assert "hitl_queue_name" in checked
+    assert "hitl_packet_id" in checked

@@ -1544,14 +1544,47 @@ def test_a_packet_id_over_the_cap_is_refused_and_the_cap_is_stated_honestly(sett
 
 
 @pytest.mark.parametrize("blank", ["", "   "])
-def test_a_blank_packet_id_is_refused(settings, blank):
-    # `allow_blank=False` plus CharField's own whitespace trim, which is why
-    # the ported validator needs no "empty or whitespace only" branch.
+@pytest.mark.parametrize("field", ["hitl_packet_id", "hitl_queue_name"])
+def test_a_blank_review_destination_reads_as_naming_none(settings, blank, field):
+    """Deliberately inverted from "a blank is refused".
+
+    Both fields declare `default=""`, and that default is published in the
+    OpenAPI schema. A generated client that materialises a declared default
+    sends the empty string, so refusing it 400'd every submit that named no
+    queue and no packet -- the common case -- with "This field may not be
+    blank" against a field the caller never set. `webhook_url` beside them
+    always allowed it.
+
+    Blank therefore means "named none", exactly as omitting the field does;
+    `CharField` trims first, so an all-whitespace value arrives as `""`. The
+    validators already opened with `if not value: return value`, so nothing
+    downstream changes.
+    """
     settings.AGENT_KV_HITL_ENABLED = True
     settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
-    s = SubmitSerializer(data=_packet_data(hitl_packet_id=blank))
-    assert not s.is_valid()
-    assert "hitl_packet_id" in s.errors
+
+    s = SubmitSerializer(data=_kv_data(**{field: blank}))
+
+    assert s.is_valid(), s.errors
+    assert s.validated_data[field] == ""
+
+
+def test_a_blank_destination_is_indistinguishable_from_omitting_it(settings):
+    """The point of the above: the client's "I set nothing" and "I sent the
+    published default" must reach the view as the same request.
+    """
+    settings.AGENT_KV_HITL_ENABLED = True
+    settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
+
+    # `_kv_data`, not `_packet_data`: the latter defaults a queue name in, so
+    # the "omitted" side would not actually omit it.
+    omitted = SubmitSerializer(data=_kv_data())
+    blanked = SubmitSerializer(data=_kv_data(hitl_packet_id="", hitl_queue_name=""))
+
+    assert omitted.is_valid(), omitted.errors
+    assert blanked.is_valid(), blanked.errors
+    for f in ("hitl_packet_id", "hitl_queue_name"):
+        assert omitted.validated_data[f] == blanked.validated_data[f] == ""
 
 
 def test_a_packet_id_is_refused_when_review_is_off(settings):
