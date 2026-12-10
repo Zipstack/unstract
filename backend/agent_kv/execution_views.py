@@ -888,6 +888,16 @@ class SubmitView(APIView):
         v = serializer.validated_data
         org_id = str(agent_kv_key.organization_id)
 
+        # Resolve the result-shaping flags HERE, with the other pre-acceptance
+        # gates -- not at the `_sync_wait_response` call below. Python evaluates
+        # arguments eagerly, so resolving them there ran `is_valid` AFTER the
+        # document was staged, slotted, dispatched and billed: a typo'd flag
+        # answered 400 for work already running, and carried no `job_id`, so a
+        # single-`file` submit (which mints no batch id) was unreachable until
+        # its TTL. The 400 the spec documents for this endpoint says "nothing
+        # was started and nothing is billed"; now that is true.
+        shape = result_shape.from_request(request)
+
         # Tenancy + type + usability on the named adapters, HERE and not later:
         # before the job row, before the concurrency slot, before the staging
         # write. A caller who names another org's adapter, swaps two UUIDs, or
@@ -1020,9 +1030,7 @@ class SubmitView(APIView):
         job = only["job"]
         # Sync mode is single-file only (refused in the serializer for a
         # batch), so there is exactly one job to wait on here.
-        inline = _sync_wait_response(
-            job, v["timeout"], result_shape.from_request(request)
-        )
+        inline = _sync_wait_response(job, v["timeout"], shape)
         if inline is not None:
             return inline
 

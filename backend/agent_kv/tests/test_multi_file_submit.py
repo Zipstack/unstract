@@ -242,8 +242,9 @@ def _plugin_with_gate(denial=None):
     return {"module": object(), "service_class": lambda: gate}
 
 
-def _authed_post():
-    req = APIRequestFactory().post("/api/v1/agentic-extract/", {}, format="multipart")
+def _authed_post(query: str = ""):
+    path = "/api/v1/agentic-extract/" + (f"?{query}" if query else "")
+    req = APIRequestFactory().post(path, {}, format="multipart")
     req.META["HTTP_AUTHORIZATION"] = "Bearer 123e4567-e89b-12d3-a456-426614174001"
     return req
 
@@ -295,10 +296,10 @@ def _stamp_created_at(job, *a, **kw):
     job.created_at = timezone.now()
 
 
-def _submit(m_serializer_cls, m_keys, n, **kw):
+def _submit(m_serializer_cls, m_keys, n, query: str = "", **kw):
     m_keys.get.return_value = kv_key()
     _mock_serializer(m_serializer_cls, n, **kw)
-    return ev.SubmitView.as_view()(_authed_post())
+    return ev.SubmitView.as_view()(_authed_post(query))
 
 
 @mock.patch.object(ev, "dispatch_job")
@@ -741,3 +742,90 @@ def test_the_batch_order_breaks_ties_on_id(m_keys, m_jobs):
     ev.BatchStatusView.as_view()(_authed_get(batch_id), batch_id=batch_id)
 
     m_jobs.filter.return_value.order_by.assert_called_once_with("created_at", "id")
+
+
+# ---------------------------------------------------------------------------
+# The result-shaping flags are resolved with the other pre-acceptance gates.
+# Resolving them at the `_sync_wait_response` call site instead meant Python
+# evaluated them AFTER the accept loop: a typo'd flag answered 400 for a
+# document already staged, dispatched and billed, and the body carried no
+# `job_id` to cancel or poll with.
+# ---------------------------------------------------------------------------
+
+
+@mock.patch.object(ev, "dispatch_job")
+@mock.patch.object(AgentKVJob, "save", autospec=True)
+@mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@mock.patch.object(ev, "SubmitSerializer")
+@mock.patch.object(ev, "check_key_rate", return_value=True)
+@mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
+@mock.patch.object(AgentKVKey, "objects")
+def test_a_malformed_shaping_flag_is_refused_before_anything_is_accepted(
+    m_keys, m_plugin, m_rate, m_serializer_cls, m_limiter, m_stage, m_save, m_dispatch
+):
+    """The spec documents this 400 as "nothing was started and nothing is
+    billed". A single-`file` submit mints no batch id, so a 400 carrying no
+    `job_id` left a running job with no handle at all.
+    """
+    m_limiter.acquire_slot.return_value = SlotDecision(
+        acquired=True, limit_type=None, limit=5
+    )
+
+    resp = _submit(m_serializer_cls, m_keys, 1, query="include_metadata=flase")
+
+    assert resp.status_code == 400
+    assert m_save.call_count == 0
+    assert m_stage.call_count == 0
+    assert not m_dispatch.called
+    assert not m_limiter.acquire_slot.called
+
+
+@mock.patch.object(ev, "dispatch_job")
+@mock.patch.object(AgentKVJob, "save", autospec=True)
+@mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@mock.patch.object(ev, "SubmitSerializer")
+@mock.patch.object(ev, "check_key_rate", return_value=True)
+@mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
+@mock.patch.object(AgentKVKey, "objects")
+def test_a_batch_refuses_a_malformed_shaping_flag_too(
+    m_keys, m_plugin, m_rate, m_serializer_cls, m_limiter, m_stage, m_save, m_dispatch
+):
+    """The batch form returned before the flags were ever read, so a typo was
+    silently accepted there while the same typo 400'd a single-file submit.
+    The parameters are declared on the operation, so one answer for both.
+    """
+    m_limiter.acquire_slot.return_value = SlotDecision(
+        acquired=True, limit_type=None, limit=5
+    )
+
+    resp = _submit(m_serializer_cls, m_keys, 3, query="include_metrics=yes-please")
+
+    assert resp.status_code == 400
+    assert m_save.call_count == 0
+    assert m_stage.call_count == 0
+    assert not m_dispatch.called
+
+
+@mock.patch.object(ev, "dispatch_job")
+@mock.patch.object(AgentKVJob, "save", autospec=True)
+@mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@mock.patch.object(ev, "SubmitSerializer")
+@mock.patch.object(ev, "check_key_rate", return_value=True)
+@mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
+@mock.patch.object(AgentKVKey, "objects")
+def test_well_formed_shaping_flags_still_accept_the_submit(
+    m_keys, m_plugin, m_rate, m_serializer_cls, m_limiter, m_stage, m_save, m_dispatch
+):
+    """Moving the gate earlier must not start refusing valid flags."""
+    m_limiter.acquire_slot.return_value = SlotDecision(
+        acquired=True, limit_type=None, limit=5
+    )
+    m_save.side_effect = _stamp_created_at
+
+    resp = _submit(m_serializer_cls, m_keys, 2, query="include_metadata=false")
+
+    assert resp.status_code == 202
+    assert resp.data["accepted"] == 2
