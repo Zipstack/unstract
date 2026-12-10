@@ -1,7 +1,11 @@
-"""Checks for a call that would run on the pod's own identity (UN-4757).
+"""Checks for a keyless Vertex AI call (UN-4757).
 
 LiteLLM falls back to the pod's Google credentials when a Vertex AI call
-carries no key. Two checks refuse that, whatever the destination guard's mode:
+carries no key. Two checks refuse a keyless call, whatever the destination
+guard's mode. They do not judge a key that is present: a key naming a file on
+the pod, or a credential type other than a service account key, is refused
+only by the destination guard (``unstract.core.network.destination``).
+
 
 - An adapter class whose own key can be blank defines
   ``check_blank_credentials(metadata)``, which raises ``ValueError`` on a
@@ -14,8 +18,8 @@ carries no key. Two checks refuse that, whatever the destination guard's mode:
   call it at run time.
 
 The backend calls :func:`check_blank_credentials_by_id`, which applies both,
-when adapter settings are submitted, and when an existing adapter changes to a
-class with a ``check_blank_credentials`` without new settings.
+when adapter settings are submitted, and on the stored settings when an
+existing adapter changes type without new settings.
 """
 
 import copy
@@ -32,7 +36,7 @@ VERTEX_ROUTE_REQUIRES_CREDENTIALS = (
 
 
 def check_blank_credentials_by_id(adapter_id: str, metadata: object) -> None:
-    """Apply both checks to submitted adapter settings.
+    """Apply both checks to adapter settings.
 
     An id the registry does not know is left alone: the paths that use the
     adapter already fail it. Settings the adapter's ``validate()`` rejects are
@@ -72,8 +76,12 @@ def check_vertex_route(validated: Mapping[str, Any]) -> None:
     try:
         import litellm
 
+        # api_base too: LiteLLM routes an unprefixed model to a known
+        # endpoint's provider, as the real call does.
         provider = litellm.get_llm_provider(
-            model, custom_llm_provider=validated.get("custom_llm_provider")
+            model,
+            custom_llm_provider=validated.get("custom_llm_provider"),
+            api_base=validated.get("api_base"),
         )[1]
     except Exception:
         return  # a model LiteLLM cannot route fails on its own
@@ -82,16 +90,6 @@ def check_vertex_route(validated: Mapping[str, Any]) -> None:
     credentials = validated.get("vertex_credentials")
     if not isinstance(credentials, str) or not credentials.strip():
         raise ValueError(VERTEX_ROUTE_REQUIRES_CREDENTIALS)
-
-
-def has_blank_credentials_check(adapter_id: str) -> bool:
-    """Whether the adapter class for ``adapter_id`` has a blank-key check.
-
-    Lets a caller skip reading stored settings it would only pass to a check
-    that does not exist.
-    """
-    adapter_class = _adapter_class(adapter_id)
-    return getattr(adapter_class, "check_blank_credentials", None) is not None
 
 
 def _adapter_class(adapter_id: str) -> type | None:

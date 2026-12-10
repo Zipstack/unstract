@@ -897,14 +897,18 @@ class VertexAILLMParameters(BaseChatCompletionParameters):
         ``google.auth.default()``), so the call would run as the pod's Google
         identity instead of the tenant's service account (UN-4757). Shared by
         the LLM and embedding adapters, and called on save, including when an
-        existing adapter is changed to Vertex AI without new settings.
+        existing adapter is changed to Vertex AI without new settings. A key
+        that is present is not judged here; its format is the destination
+        guard's.
 
         This applies on every deployment, with no setting to allow a blank
         key, and these consequences are intended (product decision on
-        UN-4757; no on-prem install runs on GKE):
+        UN-4757, refusing the fallback everywhere rather than adding a
+        setting):
 
         - an install that left the key blank to use the machine's own
-          identity stops working on upgrade;
+          identity (a GKE or GCE service account, or a key named by
+          ``GOOGLE_APPLICATION_CREDENTIALS``) stops working on upgrade;
         - a save that sends a stored blank-key adapter's settings back, even
           unchanged for a rename, is refused until a key is entered;
         - such an adapter's context window shows the default in the adapter

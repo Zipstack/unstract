@@ -29,10 +29,7 @@ from adapter_processor_v2.image_output_gating import validate_image_output_allow
 from backend.constants import FieldLengthConstants as FLC
 from backend.serializers import AuditSerializer
 from unstract.core.network.destination import Mode, current_mode
-from unstract.sdk1.adapters.blank_credentials import (
-    check_blank_credentials_by_id,
-    has_blank_credentials_check,
-)
+from unstract.sdk1.adapters.blank_credentials import check_blank_credentials_by_id
 from unstract.sdk1.adapters.destinations import (
     check_adapter_destinations_by_id,
     destinations_unchanged,
@@ -136,17 +133,12 @@ class AdapterInstanceSerializer(BaseAdapterSerializer):
             and adapter_id != instance.adapter_id
             and AdapterKeys.ADAPTER_METADATA_B not in attrs
         )
-        guard_on = current_mode() is not Mode.OFF
-        # The blank-key check runs whatever the guard's mode (UN-4757), so
-        # stored metadata is read with the guard off only for a class that
-        # has that check.
-        blank_check = type_change and has_blank_credentials_check(adapter_id)
-        if type_change and (guard_on or blank_check):
+        if type_change:
             stored = self._stored_metadata(instance)
             if stored is not None:  # unreadable metadata fails when used
-                if blank_check:
-                    self._check_blank_credentials(adapter_id, stored)
-                if guard_on:
+                # Whatever the guard's mode: a keyless Vertex AI call (UN-4757).
+                self._check_blank_credentials(adapter_id, stored)
+                if current_mode() is not Mode.OFF:
                     self._check_destinations(adapter_id, stored)
         return attrs
 
@@ -221,10 +213,11 @@ class AdapterInstanceSerializer(BaseAdapterSerializer):
             # Reject image output mode on deployments without the cloud
             # consumer plugin, before the metadata is encrypted away.
             validate_image_output_allowed(data[AdapterKeys.ADAPTER_METADATA], adapter_id)
-            # Refuse a blank key that would fall back to the pod's own
-            # identity (UN-4757). Independent of the destination guard's mode,
-            # and, unlike the guard below, also applied to metadata resubmitted
-            # unchanged: see VertexAILLMParameters.check_blank_credentials.
+            # Refuse settings that would make a keyless Vertex AI call, which
+            # runs on the pod's own Google identity (UN-4757): see
+            # unstract.sdk1.adapters.blank_credentials. Independent of the
+            # destination guard's mode and, unlike the guard below, also
+            # applied to metadata resubmitted unchanged.
             if adapter_id:
                 self._check_blank_credentials(
                     adapter_id, data[AdapterKeys.ADAPTER_METADATA]

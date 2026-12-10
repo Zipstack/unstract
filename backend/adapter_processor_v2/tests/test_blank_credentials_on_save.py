@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import pytest
 from rest_framework.serializers import ValidationError
+from utils.exceptions import InvalidEncryptionKey
 
 from adapter_processor_v2.constants import AdapterKeys
 from adapter_processor_v2.serializers import AdapterInstanceSerializer
@@ -101,12 +102,6 @@ def test_the_check_maps_settings_that_are_not_an_object_to_a_field_error(
     assert "must be a JSON object" in str(exc.value.detail[AdapterKeys.ADAPTER_METADATA])
 
 
-class _MustNotRead(SimpleNamespace):
-    @property
-    def metadata(self):
-        raise AssertionError("stored metadata was read")
-
-
 OPENAI_LLM = next(
     i
     for i in Adapterkit().adapters
@@ -152,12 +147,18 @@ def test_a_type_change_to_vertex_with_a_stored_key_is_allowed(monkeypatch):
     assert _validate(stored, attrs) == attrs
 
 
-def test_a_type_change_to_a_class_without_the_check_reads_nothing_with_the_guard_off(
-    monkeypatch,
-):
+class _Unreadable(SimpleNamespace):
+    @property
+    def metadata(self):
+        raise InvalidEncryptionKey()
+
+
+def test_a_type_change_with_unreadable_stored_settings_is_not_blocked(monkeypatch):
+    # Settings encrypted under an older key fail when used; the save that
+    # would repair them must not be refused for them.
     monkeypatch.delenv(MODE_ENV, raising=False)
-    attrs = {AdapterKeys.ADAPTER_ID: OPENAI_LLM}
-    assert _validate(_MustNotRead(adapter_id=VERTEX_LLM), attrs) == attrs
+    attrs = {AdapterKeys.ADAPTER_ID: VERTEX_LLM}
+    assert _validate(_Unreadable(adapter_id=OPENAI_LLM), attrs) == attrs
 
 
 OPENAI_EMBEDDING = next(
@@ -186,4 +187,30 @@ def test_another_adapter_routed_to_vertex_without_a_key_is_refused(
     }
     with pytest.raises(ValidationError) as exc:
         _internal_value(data)
+    assert "served by Vertex AI" in str(exc.value.detail[AdapterKeys.ADAPTER_METADATA])
+
+
+@pytest.mark.parametrize("guard_mode", [None, "report"])
+def test_a_type_change_to_another_adapter_routed_to_vertex_is_refused(
+    monkeypatch, guard_mode
+):
+    # Stored settings that OpenAI's validate() accepts but whose model it keeps
+    # unprefixed outside enforce, so LiteLLM would send the call to Vertex AI
+    # with no key.
+    if guard_mode is None:
+        monkeypatch.delenv(MODE_ENV, raising=False)
+    else:
+        monkeypatch.setenv(MODE_ENV, guard_mode)
+    stored = SimpleNamespace(
+        adapter_id=VERTEX_LLM,
+        metadata={"model": "text-embedding-005", "api_key": "k"},
+    )
+    with (
+        patch(
+            "utils.user_context.UserContext.get_organization_identifier",
+            return_value="org-1",
+        ),
+        pytest.raises(ValidationError) as exc,
+    ):
+        _validate(stored, {AdapterKeys.ADAPTER_ID: OPENAI_EMBEDDING})
     assert "served by Vertex AI" in str(exc.value.detail[AdapterKeys.ADAPTER_METADATA])

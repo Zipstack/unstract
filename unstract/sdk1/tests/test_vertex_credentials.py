@@ -21,7 +21,6 @@ from unstract.sdk1.adapters.blank_credentials import (
     VERTEX_ROUTE_REQUIRES_CREDENTIALS,
     check_blank_credentials_by_id,
     check_vertex_route,
-    has_blank_credentials_check,
 )
 from unstract.sdk1.adapters.constants import Common
 from unstract.sdk1.exceptions import SdkError
@@ -182,17 +181,16 @@ def test_a_null_key_is_told_it_is_required() -> None:
         )
 
 
-def test_only_vertex_adapters_have_the_check() -> None:
-    assert has_blank_credentials_check(_adapter_id("LLM"))
-    assert has_blank_credentials_check(_adapter_id("EMBEDDING"))
-    openai = next(i for i in Adapterkit().adapters if i.startswith("openai|"))
-    assert not has_blank_credentials_check(openai)
-    assert not has_blank_credentials_check("nope|00000000")
-
-
-def test_the_save_check_passes_a_service_account_key() -> None:
+@pytest.mark.parametrize(
+    ("adapter_type", "base"),
+    [("LLM", LLM_METADATA), ("EMBEDDING", EMBEDDING_METADATA)],
+)
+def test_the_save_check_passes_a_service_account_key(
+    adapter_type: str, base: dict[str, str]
+) -> None:
+    # Both checks: the class's own and the route check on its validated output.
     check_blank_credentials_by_id(
-        _adapter_id("LLM"), {**LLM_METADATA, "json_credentials": SA_KEY}
+        _adapter_id(adapter_type), {**base, "json_credentials": SA_KEY}
     )
 
 
@@ -357,3 +355,20 @@ def test_the_llm_refuses_a_route_to_vertex_from_another_adapter(
     )
     with pytest.raises(SdkError, match=ROUTE_REFUSED):
         LLM(adapter_id=openai_llm.get_id(), adapter_metadata={"api_key": "k"})
+
+
+def test_a_known_endpoint_routes_an_unprefixed_model_away_from_vertex() -> None:
+    # LiteLLM sends this to nvidia_nim, not Vertex AI, so it is not refused.
+    check_vertex_route(
+        {
+            "model": "gemini-embedding-001",
+            "api_base": "https://integrate.api.nvidia.com/v1",
+        }
+    )
+
+
+def test_an_unknown_endpoint_still_routes_a_vertex_model_to_vertex() -> None:
+    with pytest.raises(ValueError, match=ROUTE_REFUSED):
+        check_vertex_route(
+            {"model": "gemini-embedding-001", "api_base": "https://proxy.example/v1"}
+        )
