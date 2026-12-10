@@ -62,10 +62,11 @@ def org_limit_cache_key(organization_id: str) -> str:
 class SlotDecision:
     """Why a slot was or was not granted.
 
-    The two ceilings need opposite responses from a caller -- an organisation
-    at its limit should wait for a slot, a platform at its limit should back
-    off -- and before this they were distinguishable only by the text of the
-    exception message.
+    The two ceilings are distinguished for DIAGNOSIS: before this they were
+    told apart only by the text of an exception message, so an operator could
+    not see which ceiling an organisation was hitting. With queueing both
+    outcomes queue the job, so a caller does not act on them differently --
+    see `AGENT_KV_RATE_LIMITING.md`, which gives one answer for both.
     """
 
     acquired: bool
@@ -90,8 +91,9 @@ def _at_least_one(limit: object) -> int:
 def _org_limit(organization_id: str, *, strict: bool = False) -> int:
     """This organisation's ceiling: its row, else the installation setting.
 
-    Cached, and the cache is refreshed on read, so a busy organisation never
-    pays for the lookup. Queried by FK column rather than by the related
+    Cached for `AGENT_KV_ORG_LIMIT_CACHE_TTL_SECONDS`, and deliberately NOT
+    refreshed on read, so the TTL is a real bound on staleness for every
+    organisation however busy. Queried by FK column rather than by the related
     object so resolving a ceiling never loads an `Organization`.
 
     A missing row is the common case and is cached too: without that, every
@@ -114,7 +116,15 @@ def _org_limit(organization_id: str, *, strict: bool = False) -> int:
         ttl = getattr(settings, "AGENT_KV_ORG_LIMIT_CACHE_TTL_SECONDS", 600)
         cached = cache.get(cache_key)
         if cached is not None:
-            cache.set(cache_key, cached, ttl)
+            # NOT re-`set` here. Refreshing the TTL on every read made it
+            # unbounded for exactly the organisation four places describe it as
+            # a bound for: anything submitting more often than the TTL never
+            # expired its entry, and the cache is Redis-backed so a restart did
+            # not clear it either. A direct row edit -- or a
+            # `queryset.update()`, which bypasses `save()` and the invalidation
+            # signal -- then persisted indefinitely on a value that gates
+            # billable concurrency. The lookup this saved is one indexed
+            # `values_list().first()` per TTL per organisation.
             return _at_least_one(cached)
 
         from agent_kv.models import AgentKVOrganizationRateLimit
@@ -197,9 +207,18 @@ end
 if global_limit > 0 and redis.call('ZCARD', global_key) >= global_limit then
   return -1
 end
-local added = redis.call('ZADD', org_key, now, member)
+-- NX: do not touch an existing member's score. A plain ZADD UPDATES it to
+-- `now` and still returns 0, so the `added == 0` branch below -- which means
+-- "this slot is already held", the re-promotion case -- was silently
+-- refreshing a leaked slot past the ZREMRANGEBYSCORE trim above. A promoter
+-- that leaked a slot leaves its job QUEUED, every later promoter picks the
+-- same job, gets `already_held`, and pushes the score forward again, so
+-- SLOT_TTL_SECONDS never reclaims it and the organisation loses that slot
+-- permanently. NX still returns 0 for an existing member, so the branch
+-- below is unchanged.
+local added = redis.call('ZADD', org_key, 'NX', now, member)
 redis.call('EXPIRE', org_key, ttl)
-redis.call('ZADD', global_key, now, member)
+redis.call('ZADD', global_key, 'NX', now, member)
 redis.call('EXPIRE', global_key, ttl)
 if added == 0 then
   return 2

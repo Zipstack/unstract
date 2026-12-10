@@ -21,14 +21,38 @@ if not apps.ready:
     django.setup()
 
 from django.conf import settings  # noqa: E402
+from django.test import override_settings  # noqa: E402
 from django.utils import timezone  # noqa: E402
 
 import pytest  # noqa: E402
 
 from agent_kv import execution_views as ev  # noqa: E402
+from agent_kv import queue_bounds  # noqa: E402
 from agent_kv import maintenance, queueing  # noqa: E402
 from agent_kv.models import AgentKVJob, JobStatus  # noqa: E402
 from agent_kv.rate_limiter import SlotDecision  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _org_ceiling_from_settings():
+    """Resolve every organisation's ceiling to the installation default.
+
+    `queue_has_room` and `fail_expired_queued_jobs` now derive their bounds
+    from the ORGANISATION's ceiling, because an `AgentKVOrganizationRateLimit`
+    row may lower it -- so both read `_org_limit`, which queries that row.
+    These tests mock `AgentKVJob.objects` but have no database, so the
+    collaborator is declared here rather than left to hit one.
+
+    Declaring it at the default is what keeps the tests below testing what
+    they were written to test. The per-org behaviour this replaced them for
+    has its own tests, which set a DIFFERENT ceiling on purpose -- see
+    `test_the_bounds_follow_a_per_org_ceiling`.
+    """
+    with mock.patch(
+        "agent_kv.queueing._org_limit",
+        side_effect=lambda org_id, **kw: settings.AGENT_KV_CONCURRENT_LIMIT,
+    ) as m:
+        yield m
 
 
 def _queued_job(**kw):
@@ -40,6 +64,15 @@ def _queued_job(**kw):
     j.custom_data = None
     j.dispatch_payload = kw.get(
         "dispatch_payload", {"schema": {"keys": []}, "options": {"page_start": 1}}
+    )
+    # A REAL timestamp, not a MagicMock: `fail_expired_queued_jobs` compares it
+    # against this organisation's own budget, and a MagicMock comparison is
+    # truthy, so every job would read as still-waiting and the expiry tests
+    # would pass against a sweep that failed nothing. Default is far past any
+    # budget, which is what these fakes are for; pass `created_at` to place a
+    # job inside one.
+    j.created_at = kw.get(
+        "created_at", timezone.now() - timedelta(seconds=365 * 24 * 3600)
     )
     return j
 
@@ -74,8 +107,14 @@ def test_promotion_claims_the_job_with_a_guarded_update(m_objects, m_limiter, m_
     for key, value in queueing.QUEUED.items():
         assert claim_kwargs[key] == value
     assert claim_kwargs["id"] == job.id
-    # Claiming IS clearing the payload: that is what makes it one statement.
-    qs.update.assert_called_once_with(dispatch_payload=None)
+    # Claiming IS clearing the payload AND stamping the dispatch: that is what
+    # makes it one statement, and the stamp is what keeps the claimed row from
+    # matching `maintenance._NEVER_DISPATCHED` until `_record_dispatch` runs.
+    qs.update.assert_called_once()
+    claim = qs.update.call_args.kwargs
+    assert claim["dispatch_payload"] is None
+    assert claim["dispatched_at"] is not None
+    assert set(claim) == {"dispatch_payload", "dispatched_at"}
     assert m_dispatch.called
 
 
@@ -234,9 +273,20 @@ def test_expired_queued_jobs_are_failed_with_their_own_reason(m_objects, m_mark)
     with mock.patch.object(timezone, "now", return_value=frozen):
         assert queueing.fail_expired_queued_jobs() == 1
 
-    kwargs = m_objects.filter.call_args.kwargs
+    # call_args_list[0], not call_args: `_drop_staged_input` calls
+    # `filter(id=...)` afterwards, so `call_args` is ITS kwargs and this
+    # assertion read a KeyError rather than the cutoff it names.
+    kwargs = m_objects.filter.call_args_list[0].kwargs
+    # The NARROWEST budget any organisation could have, not the installation
+    # setting: a rate-limit row lowering a tenant's ceiling RAISES that
+    # tenant's budget, so selecting on the installation value would fail jobs
+    # that were draining normally. Each candidate is re-checked against its
+    # own budget in the loop -- see `test_a_low_ceiling_org_is_not_expired_early`.
     assert kwargs["created_at__lt"] == frozen - timedelta(
-        seconds=settings.AGENT_KV_MAX_QUEUE_WAIT_SECONDS
+        seconds=min(
+            settings.AGENT_KV_MAX_QUEUE_WAIT_SECONDS,
+            queue_bounds.wait_budget_seconds(queue_bounds.MAX_FILES_PER_SUBMIT),
+        )
     )
     for key, value in queueing.QUEUED.items():
         assert kwargs[key] == value
@@ -324,7 +374,13 @@ def test_the_queue_wait_budget_admits_a_full_batch_draining_at_worst_case():
     per_extraction = 3600  # EXECUTOR_TASK_TIME_LIMIT
     # Read from settings, not the literal 5: the ceiling is the one input an
     # operator changes per deployment, so hardcoding it meant
-    # AGENT_KV_CONCURRENT_LIMIT=1 broke the invariant with this test green.
+    # Read from the settings rather than restated as a literal `5`, so the
+    # test cannot drift from the value the code derives from. (It does NOT
+    # follow that a literal would have hidden a break at
+    # AGENT_KV_CONCURRENT_LIMIT=1: the wait budget derives from the same
+    # value, so both sides of this comparison move together. The axis a
+    # literal really did loosen was the extraction constant -- see
+    # `queue_bounds.WORST_CASE_EXTRACTION_SECONDS`, now read, not restated.)
     cycles = math.ceil(
         SubmitSerializer.MAX_FILES_ALLOWED / settings.AGENT_KV_CONCURRENT_LIMIT
     )
@@ -794,3 +850,116 @@ def test_a_job_promoted_mid_sweep_gets_no_expiry_webhook(
 
     m_hook.assert_not_called()
     m_drop.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# The per-org bounds. These vary the ROW's ceiling, not the setting -- which is
+# the whole point: the two invariant tests above read
+# `settings.AGENT_KV_CONCURRENT_LIMIT` on both sides, so they agree with the
+# code at every value of the SETTING and cannot see a row that overrides it.
+# That is how the queue came to admit 35 jobs to a tenant that could drain 7.
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "ceiling,expected_wait_cycles,expected_depth",
+    [
+        (1, 32, 32),  # 32 cycles to drain a full batch; depth floored at one batch
+        (2, 16, 32),
+        (5, 7, 35),  # the installation default, unchanged
+        (10, 4, 40),
+    ],
+)
+def test_the_bounds_follow_a_per_org_ceiling(
+    _org_ceiling_from_settings, ceiling, expected_wait_cycles, expected_depth
+):
+    """A row that lowers the ceiling must lengthen the budget and tighten depth.
+
+    Lowering a tenant's ceiling RAISES its wait budget -- fewer slots means a
+    longer legitimate drain -- and LOWERS what it may queue, because fewer
+    slots drain fewer jobs inside that budget. Reading the installation
+    settings gets the first relationship backwards and the second too loose at
+    the same time.
+    """
+    _org_ceiling_from_settings.side_effect = lambda org_id, **kw: ceiling
+    wait, depth = queueing._org_queue_bounds("org-with-a-row")
+    assert wait == expected_wait_cycles * queue_bounds.WORST_CASE_EXTRACTION_SECONDS
+    assert depth == expected_depth
+    # The relationship the finding turned on: what is admitted must not exceed
+    # what the budget can drain, at EVERY ceiling.
+    drainable = ceiling * (wait // queue_bounds.WORST_CASE_EXTRACTION_SECONDS)
+    assert depth <= max(queue_bounds.MAX_FILES_PER_SUBMIT, drainable)
+
+
+def test_a_pinned_setting_wins_over_the_per_org_derivation(_org_ceiling_from_settings):
+    """An explicitly configured value is the operator's decision, installation-wide.
+
+    Detected by comparing against what the installation ceiling would derive,
+    not by looking in `os.environ` -- which cannot see this `override_settings`
+    or a value `cloud.py` assigns, so `AGENT_KV_MAX_QUEUED_PER_ORG=0`
+    ("disable the bound") was silently re-derived back into force.
+    """
+    _org_ceiling_from_settings.side_effect = lambda org_id, **kw: 1
+    with override_settings(AGENT_KV_MAX_QUEUED_PER_ORG=0):
+        assert queueing._org_queue_bounds("x")[1] == 0
+    with override_settings(AGENT_KV_MAX_QUEUE_WAIT_SECONDS=900):
+        assert queueing._org_queue_bounds("x")[0] == 900
+
+
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_low_ceiling_org_is_not_expired_early(
+    m_objects, m_mark, _org_ceiling_from_settings
+):
+    """A job inside ITS OWN budget must survive the sweep.
+
+    At a row ceiling of 1 the budget is 32h. A job 8h old is well past the
+    installation's 7h budget and nowhere near its own, and failing it is the
+    exact defect: the caller is told "waited too long for a free concurrency
+    slot" while the queue drains precisely as designed, and its document has
+    already been committed to object storage.
+    """
+    _org_ceiling_from_settings.side_effect = lambda org_id, **kw: 1
+    frozen = timezone.now()
+    young = _queued_job(created_at=frozen - timedelta(hours=8))
+    old = _queued_job(created_at=frozen - timedelta(hours=40))
+    _wire_candidates(m_objects, [young, old])
+
+    with mock.patch.object(timezone, "now", return_value=frozen):
+        assert queueing.fail_expired_queued_jobs() == 1
+
+    failed_ids = {c.args[0] for c in m_mark.call_args_list}
+    assert failed_ids == {old.id}, "only the job past its OWN budget may fail"
+
+
+@mock.patch.object(queueing, "dispatch_job")
+@mock.patch.object(queueing, "AgentKVConcurrencyLimiter")
+@mock.patch.object(AgentKVJob, "objects")
+def test_the_claim_leaves_no_window_matching_the_never_dispatched_sweep(
+    m_objects, m_limiter, m_dispatch
+):
+    """The claimed row must not look like a job that was never dispatched.
+
+    `maintenance._NEVER_DISPATCHED` is PENDING + `dispatched_at` NULL +
+    `dispatch_payload` NULL. Clearing the payload alone produced exactly that
+    shape, and a promoted job has by construction already spent the sweep's
+    grace waiting in the queue -- so a tick landing between the claim and
+    `_record_dispatch` force-failed it as "Job was never dispatched" while its
+    executor was running and billing.
+    """
+    job = _queued_job()
+    qs = _wire_candidates(m_objects, [job])
+    qs.update.return_value = 1
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
+
+    queueing.promote_for_organization(12, budget=1)
+
+    claim = qs.update.call_args.kwargs
+    assert claim["dispatch_payload"] is None
+    assert claim.get("dispatched_at") is not None, (
+        "the claim must stamp dispatched_at, or the row matches "
+        "_NEVER_DISPATCHED until _record_dispatch runs"
+    )
+    # Proven against the real predicate rather than a restatement of it.
+    from agent_kv.maintenance import _NEVER_DISPATCHED
+
+    assert _NEVER_DISPATCHED["dispatched_at__isnull"] is True
+    assert claim["dispatched_at"] is not None

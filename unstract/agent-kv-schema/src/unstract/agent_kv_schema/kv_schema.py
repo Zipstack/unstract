@@ -65,22 +65,34 @@ def _parse_aliases(raw: Any, path: str) -> list[str]:
     leading-space alias is a different string for no reason an author could
     see.
 
-    **Nothing introduced in this release rejects a schema that submitted
-    clean.** Only the whole-value type is refused: a bare string or a mapping
-    produced garbage aliases and `5` produced a 500, so those were already
-    broken and the author has to see it. Everything that compiled on the merge
-    base still compiles -- `["   "]`, a 150-character alias and a non-string
-    ENTRY all submitted fine there, because nothing read the field, so 400ing
-    any of them would turn a working pipeline into a hard failure on upgrade
-    for a field whose type and length were never published. Blanks and
-    non-strings are dropped, over-long aliases truncated, each with one warning
-    per leaf, and the extraction still runs.
+    **One shape that submitted clean is now refused, deliberately: a bare
+    string or a mapping.** `"aliases": "Vendor"` returned `202` on the merge
+    base -- `list("Vendor")` is six one-character aliases, under the ten-alias
+    cap -- so this is a real break for anyone who wrote it, and it is a `400`
+    rather than a silent repair because all six of those characters would now
+    reach the prompt. There is no reading of `"Vendor"` that is both safe and
+    obvious: one alias is a guess at intent, six is the bug. The author has to
+    see it. `"aliases": 5` went from a 500 to that same 400.
+
+    Everything else that compiled on the merge base still compiles. `["   "]`,
+    a 150-character alias and a non-string ENTRY all submitted fine there
+    because nothing read the field, so 400ing any of them would turn a working
+    pipeline into a hard failure on upgrade for a field whose type and length
+    were never published. Blanks and non-strings are dropped, over-long aliases
+    truncated, each with one warning per leaf, and the extraction still runs.
     """
     if not isinstance(raw, list):
         raise ValueError(
             f"'{path}' aliases must be a list of strings " f"(got {type(raw).__name__})"
         )
+    # `seen` keeps first-occurrence ORDER, which the prompt depends on; the set
+    # answers membership. The list alone made this O(n^2) in a count the caller
+    # chooses: `max_aliases` is enforced after the whole schema is walked, so the
+    # only bound during the walk is AGENT_KV_MAX_SCHEMA_BYTES, and 256 KiB holds
+    # ~29k distinct aliases -- 2.3s of CPU before the 400, against ~2ms to parse
+    # the same JSON.
     seen: list[str] = []
+    seen_set: set[str] = set()
     # Tallied, not narrated. One line per OFFENDING ENTRY is unbounded by
     # anything a caller cannot choose: `max_aliases` is applied to the
     # survivors, so dropped blanks are counted by nothing, and tens of
@@ -105,7 +117,8 @@ def _parse_aliases(raw: Any, path: str) -> list[str]:
         if len(alias) > MAX_ALIAS_LEN:
             truncated += 1
             alias = alias[:MAX_ALIAS_LEN]
-        if alias not in seen:
+        if alias not in seen_set:
+            seen_set.add(alias)
             seen.append(alias)
     if blanks:
         logger.warning("'%s': dropped %d blank alias(es)", path, blanks)

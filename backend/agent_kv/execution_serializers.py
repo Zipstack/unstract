@@ -139,6 +139,13 @@ def enabled_extractors() -> tuple[str, ...]:
     test's `override_settings` -- is the thing that decides, not the order the
     module happened to be imported in.
     """
+    # The master stop, checked BEFORE the per-extractor table, because the table
+    # cannot express it: `table` is `_UNGATED` by decision, so no combination of
+    # per-extractor flags refuses everything. `settings/base.py`'s clamp warning
+    # names this setting as the way to stop agentic extraction, and that promise
+    # is only true if it is honoured here, ahead of `_UNGATED`.
+    if not settings.AGENT_KV_EXTRACTION_ENABLED:
+        return ()
     enabled = []
     for name in SUPPORTED_EXTRACTORS:
         # One lookup, and a MISSING entry refuses. An earlier version used

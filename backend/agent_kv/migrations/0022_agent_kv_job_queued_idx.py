@@ -27,7 +27,11 @@ To build it out of band first, so the migration no-ops on `IF NOT EXISTS`:
 
 If the build is interrupted the index is left INVALID and every later `migrate`
 stops on the assertion below until it is dropped:
-`DROP INDEX CONCURRENTLY IF EXISTS agent_kv_job_queued_idx;` then re-run.
+    SET search_path TO unstract;  -- or whatever DB_SCHEMA is set to
+    DROP INDEX CONCURRENTLY IF EXISTS agent_kv_job_queued_idx;
+
+then re-run. Without the `search_path` line `IF EXISTS` matches nothing in the
+default schema and reports success, leaving the index in place.
 """
 
 from django.db import migrations, models
@@ -35,14 +39,23 @@ from django.db import migrations, models
 INDEX_NAME = "agent_kv_job_queued_idx"
 
 # The predicate must be spelled exactly as Postgres renders it back, since the
-# assertion below compares `pg_get_indexdef` output. Postgres normalises the
-# column order of an AND chain to the table's attribute order, so this is the
-# rendered form rather than the order the model declares.
+# assertion below compares `pg_get_indexdef` output: fully parenthesised, with
+# the enum compared as text. Postgres preserves the AND chain's order as
+# written, so this follows the order the model declares.
 INDEX_DEF_SUFFIX = (
     "USING btree (organization_id, created_at) "
     "WHERE (((status)::text = 'PENDING'::text) "
     "AND (dispatched_at IS NULL) AND (dispatch_payload IS NOT NULL))"
 )
+
+# `INDEX_DEF_SUFFIX` carries single quotes, and it is interpolated into SQL
+# string literals below. Unescaped, each one closes the literal early and the
+# statement will not parse -- and because plpgsql compiles an expression only
+# when control reaches it, that break surfaces on the SUCCESS path, where the
+# two guards above pass and the comparison actually runs. Doubling them is what
+# makes the literal hold. Verified against pg15; `0021`'s suffix has no quotes,
+# which is why this is the first migration here that needs it.
+_SQL_DEF_SUFFIX = INDEX_DEF_SUFFIX.replace("'", "''")
 
 # IF NOT EXISTS matches on name alone, so a hand-built index with a different
 # predicate would be kept while Django recorded this definition into model
@@ -55,7 +68,15 @@ DO $$
 DECLARE
     idx_def text;
     idx_valid boolean;
+    drop_hint text;
 BEGIN
+    -- Schema-qualified: a bare name resolves against the session's
+    -- search_path, so an operator pasting the hint into a fresh psql session
+    -- would drop nothing and be told it succeeded.
+    drop_hint := format(
+        'SET search_path TO %I; DROP INDEX CONCURRENTLY IF EXISTS %I.%I;',
+        current_schema(), current_schema(), '{INDEX_NAME}'
+    );
     SELECT pg_get_indexdef(i.indexrelid), i.indisvalid INTO idx_def, idx_valid
     FROM pg_class c
     JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -67,11 +88,11 @@ BEGIN
     END IF;
 
     IF NOT idx_valid THEN
-        RAISE EXCEPTION 'Index {INDEX_NAME} exists but is INVALID (a prior CREATE INDEX CONCURRENTLY was interrupted). Drop it and re-run: DROP INDEX CONCURRENTLY IF EXISTS {INDEX_NAME};';
+        RAISE EXCEPTION 'Index {INDEX_NAME} exists but is INVALID (a prior CREATE INDEX CONCURRENTLY was interrupted). Drop it and re-run: %', drop_hint;
     END IF;
 
-    IF idx_def NOT LIKE '%{INDEX_DEF_SUFFIX}' THEN
-        RAISE EXCEPTION 'Index {INDEX_NAME} exists with an unexpected definition (%), expected {INDEX_DEF_SUFFIX}. A partial index whose predicate does not match queueing.QUEUED is never used. Drop it and re-run: DROP INDEX CONCURRENTLY IF EXISTS {INDEX_NAME};', idx_def;
+    IF idx_def NOT LIKE '%{_SQL_DEF_SUFFIX}' THEN
+        RAISE EXCEPTION 'Index {INDEX_NAME} exists with an unexpected definition (%), expected {_SQL_DEF_SUFFIX}. A partial index whose predicate does not match queueing.QUEUED is never used. Drop it and re-run: %', idx_def, drop_hint;
     END IF;
 END
 $$;

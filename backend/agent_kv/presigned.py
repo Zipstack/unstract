@@ -37,8 +37,11 @@ Four things are deliberately NOT like `api_v2`'s copy:
 
 The S3-only restriction is a PRODUCT limit, not a security floor. If it is
 ever widened, keep the two independent predicates (`is_aws` and
-`looks_like_s3`) rather than loosening the regex: either one alone admits
-hosts the other rejects.
+`looks_like_s3`) rather than loosening the regex. Today every `looks_like_s3`
+host also satisfies `is_aws`, so the conjunction is equivalent to
+`looks_like_s3` alone -- which is exactly why the redundancy is worth keeping
+rather than collapsing: widening either predicate must not silently widen the
+other.
 """
 
 import logging
@@ -47,6 +50,7 @@ import time
 from urllib.parse import urlparse
 
 import requests
+import urllib3
 from django.conf import settings
 from django.core.files.uploadedfile import TemporaryUploadedFile
 
@@ -216,6 +220,22 @@ def fetch(url: str) -> TemporaryUploadedFile:
             # check below.
             while True:
                 if time.monotonic() > deadline:
+                    # Logged, with the two numbers that distinguish a
+                    # trickling origin from an expired signature: without this
+                    # the only server-side record was the caller's generic
+                    # "presigned fetch refused for job %s", which names
+                    # neither the host nor the reason, and an operator paged
+                    # with "acme's presigned submits are failing" could not
+                    # tell the two apart. Host only -- `safe` keeps the object
+                    # key, which is the customer's filename.
+                    logger.warning(
+                        "agent-kv presigned fetch exceeded the %ss deadline "
+                        "for host %s after %s bytes in %.1fs",
+                        _DEADLINE_SECONDS,
+                        parsed.hostname or "?",
+                        downloaded,
+                        _DEADLINE_SECONDS + (time.monotonic() - deadline),
+                    )
                     raise PresignedFetchError(
                         f"Fetching {safe} exceeded {_DEADLINE_SECONDS}s"
                     )
@@ -242,9 +262,26 @@ def fetch(url: str) -> TemporaryUploadedFile:
         )
         delivered = True
         return upload
-    except requests.Timeout as exc:
+    except (requests.Timeout, urllib3.exceptions.ReadTimeoutError) as exc:
+        # Logged HERE, not below: `requests.Timeout` subclasses
+        # `RequestException`, so this branch is taken first and never reached
+        # the warning in the generic handler.
+        logger.warning(
+            "agent-kv presigned fetch timed out for host %s after %s bytes: %s",
+            parsed.hostname or "?",
+            downloaded,
+            type(exc).__name__,
+        )
+        # urllib3's own timeout is here, not below, because reading `resp.raw`
+        # bypasses the translation `iter_content` used to do: `requests` wraps
+        # urllib3's body-phase errors only on ITS iterator, so a mid-body stall
+        # on the raw stream raises `urllib3.exceptions.ReadTimeoutError`, which
+        # is NOT a `requests.RequestException` (verified: `issubclass` is False
+        # for ReadTimeoutError, ProtocolError and DecodeError alike). Without
+        # this the stall escaped `fetch()` entirely and the caller was told
+        # "Job could not be accepted" instead of that the fetch timed out.
         raise PresignedFetchError(f"Fetching {safe} timed out") from exc
-    except requests.RequestException as exc:
+    except (requests.RequestException, urllib3.exceptions.HTTPError) as exc:
         # The exception's own text can quote the request URL, signature and
         # all, so the reason is described by class rather than by `str(exc)`.
         # Host, not `safe`: `sanitized()` strips the query but keeps the object

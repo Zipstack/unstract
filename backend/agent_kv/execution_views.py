@@ -937,8 +937,6 @@ def _batch_response(outcomes: list, batch_id) -> Response:
 class SubmitView(APIView):
     authentication_classes: list = []
     permission_classes: list = []
-    # Drops the handler-shaped examples `drf_standardized_errors` injects
-    # into the statuses this endpoint answers with a body of its own.
 
     @AgentKVKeyValidator.validate_api_key
     def post(self, request, *args, agent_kv_key=None, **kwargs):
@@ -1179,8 +1177,6 @@ class BatchStatusView(APIView):
 
     authentication_classes: list = []
     permission_classes: list = []
-    # Drops the handler-shaped examples `drf_standardized_errors` injects
-    # into the statuses this endpoint answers with a body of its own.
 
     @AgentKVKeyValidator.validate_api_key
     def get(self, request, *args, batch_id=None, agent_kv_key=None, **kwargs):
@@ -1221,8 +1217,6 @@ class JobStatusView(APIView):
 
     authentication_classes: list = []
     permission_classes: list = []
-    # Drops the handler-shaped examples `drf_standardized_errors` injects
-    # into the statuses this endpoint answers with a body of its own.
 
     @AgentKVKeyValidator.validate_api_key
     def get(self, request, *args, job_id=None, agent_kv_key=None, **kwargs):
@@ -1369,8 +1363,6 @@ JobDeleteView = JobStatusView
 class JobResultView(APIView):
     authentication_classes: list = []
     permission_classes: list = []
-    # Drops the handler-shaped examples `drf_standardized_errors` injects
-    # into the statuses this endpoint answers with a body of its own.
 
     @AgentKVKeyValidator.validate_api_key
     def get(self, request, *args, job_id=None, agent_kv_key=None, **kwargs):
@@ -1424,8 +1416,6 @@ class JobLogsView(APIView):
 
     authentication_classes: list = []
     permission_classes: list = []
-    # Drops the handler-shaped examples `drf_standardized_errors` injects
-    # into the statuses this endpoint answers with a body of its own.
 
     @AgentKVKeyValidator.validate_api_key
     def get(self, request, *args, job_id=None, agent_kv_key=None, **kwargs):
@@ -1457,8 +1447,6 @@ class JobLogsView(APIView):
 class JobCancelView(APIView):
     authentication_classes: list = []
     permission_classes: list = []
-    # Drops the handler-shaped examples `drf_standardized_errors` injects
-    # into the statuses this endpoint answers with a body of its own.
 
     @AgentKVKeyValidator.validate_api_key
     def post(self, request, *args, job_id=None, agent_kv_key=None, **kwargs):

@@ -1075,6 +1075,32 @@
             "content": {
               "application/json": {
                 "examples": {
+                  "KeyRateLimit": {
+                    "summary": "Key rate limit",
+                    "value": {
+                      "errors": [
+                        {
+                          "attr": null,
+                          "code": "key_rate_limit_exceeded",
+                          "detail": "Rate limit exceeded. Try again later."
+                        }
+                      ],
+                      "type": "client_error"
+                    }
+                  },
+                  "QueueFull": {
+                    "summary": "Queue full",
+                    "value": {
+                      "errors": [
+                        {
+                          "attr": null,
+                          "code": "queue_full",
+                          "detail": "Too many jobs are already queued for this organization."
+                        }
+                      ],
+                      "type": "client_error"
+                    }
+                  },
                   "Throttled": {
                     "value": {
                       "errors": [
@@ -1093,7 +1119,7 @@
                 }
               }
             },
-            "description": "The request was refused rather than queued or left unmetered. `errors[0].code` distinguishes them: `key_rate_limit_exceeded` (the key's per-minute rate), `limiter_unavailable` (the limiter is unreachable), `queue_full` (the organisation is at its queue depth bound), and `org_concurrency_limit_exceeded` / `platform_concurrency_limit_exceeded` (a ceiling, with queueing disabled). `Retry-After` is sent on `key_rate_limit_exceeded` and `limiter_unavailable`, where the wait is known. The other three clear as jobs finish rather than after a fixed interval, so they carry no header and a caller should poll or back off."
+            "description": "The request was refused rather than queued or left unmetered. `errors[0].code` distinguishes them: `key_rate_limit_exceeded` (the key's per-minute rate), `limiter_unavailable` (the limiter is unreachable), `queue_full` (the organisation is at its queue depth bound), and `org_concurrency_limit_exceeded` / `platform_concurrency_limit_exceeded` (a ceiling, with queueing disabled). `Retry-After` is sent on `key_rate_limit_exceeded` and `limiter_unavailable`, where the wait is known. The other three clear as jobs finish rather than after a fixed interval, so they carry no header and a caller should poll or back off. The generic `throttled` example alongside these is the error library's own placeholder for DRF throttling, which this project does not configure; no endpoint here emits that code, so do not branch on it."
           },
           "500": {
             "content": {

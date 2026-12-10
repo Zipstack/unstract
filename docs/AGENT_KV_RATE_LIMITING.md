@@ -15,7 +15,7 @@ different design. The differences are called out below rather than left for an
 operator to discover: the two look alike enough to be confused, and three of
 their behaviours are opposites.
 
-## The three limits
+## The limits
 
 | Limit | Scope | Default | What exceeding it does |
 |---|---|---|---|
@@ -58,11 +58,14 @@ python manage.py agent_kv_delete_org_limit acme-corp
 python manage.py agent_kv_clear_org_limit_cache acme-corp
 ```
 
-Each takes an organization **ID or name**. The ceiling is cached for
-`AGENT_KV_ORG_LIMIT_CACHE_TTL_SECONDS` (600 by default) and the TTL is
-refreshed on read, so a busy organization never pays for the lookup and an
-idle one's entry expires. The commands above invalidate on write; the cache TTL
-is the bound only for a change made outside them.
+Each of the first three takes an organization **ID or name**;
+`agent_kv_list_org_limits` takes none and lists every row. The ceiling is cached for
+`AGENT_KV_ORG_LIMIT_CACHE_TTL_SECONDS` (600 by default). The TTL is **not**
+refreshed on read, so it is a real bound for every organization however busy:
+a change made outside the commands below -- editing the row directly, or a
+`queryset.update()`, which bypasses the invalidation signal -- is felt within
+the TTL rather than persisting indefinitely. The commands above invalidate
+immediately on write.
 
 **A missing row is cached too.** Without that, every submit from every
 organization on the default ceiling would be a database query that always
@@ -164,8 +167,17 @@ Two settings that look like levers and are not:
 - `AGENT_KV_MAX_QUEUE_WAIT_SECONDS=0` still returns `202` with
   `"queued": true` and fails the job at the next sweep tick, so callers get
   accepted-then-failed rather than a retryable refusal.
-- `AGENT_KV_CONCURRENT_LIMIT` can only be raised, which removes the *ceiling*
-  rather than the queue.
+- `AGENT_KV_CONCURRENT_LIMIT` is floored at 1, so it cannot be used to stop
+  work: `0` once refused every submit, but with queueing it would accept the
+  backlog and fail it hours later, so it is clamped to 1 and warns. Raising it
+  removes the *ceiling* rather than the queue.
+- `AGENT_KV_KV_EXTRACTOR_ENABLED=false` stops only the `kv` extractor, and it
+  is already `false` by default. `table` is accepted everywhere and has no flag
+  of its own.
+
+**To stop agentic extraction**, set `AGENT_KV_EXTRACTION_ENABLED=false`. It is
+checked ahead of every per-extractor gate, so it covers each routed extractor
+including the ungated ones, and it is the lever the clamp warning names.
 
 ## When Redis is unreachable
 

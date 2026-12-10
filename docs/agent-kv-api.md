@@ -145,7 +145,7 @@ A schema node is one of three shapes, decided structurally:
   | `description` | **yes** | Prompted to the extractor; also fed to the breadcrumb-prefixed `effective_description`. |
   | `format` | no (default `string`) | `string` \| `number` \| `currency` \| `date` \| `enum:v1,v2,…` \| `regex:<pattern>` \| any other free-text hint. `number`/`currency` parse via a strip-then-`float()` check; `date` accepts a fixed set of common formats; `enum` matches case-insensitively, and an `enum:true,false` key comes back in `record` and `normalized_record` as a JSON boolean (`true`/`false`; a blank value stays `""`); `regex` is `re.fullmatch`. |
   | `required` | no (default `false`) | Completeness is checked separately from format. |
-  | `aliases` | no (default `[]`) | Other labels the same field appears under on the page (`"Supplier"` for `vendor_name`). They are given to the extractor alongside the `description`, so they are worth setting wherever your documents disagree on wording. **A list of strings.** A bare string (`"aliases": "Supplier"`) is a 400, not eight one-letter aliases, and so is a non-string entry — both produced nonsense while nothing read the field, and now that the prompt does, the author has to see it. A blank alias is dropped and one over 100 characters is truncated, each with a warning rather than a 400: both compiled on earlier releases, where this field reached nothing, so a schema you already have keeps working. Stripped and de-duplicated, and the 10-alias cap counts what is left. |
+  | `aliases` | no (default `[]`) | Other labels the same field appears under on the page (`"Supplier"` for `vendor_name`). They are given to the extractor alongside the `description`, so they are worth setting wherever your documents disagree on wording. **A list of strings.** A bare string (`"aliases": "Supplier"`) is a 400, not eight one-letter aliases: it produced nonsense while nothing read the field, and now that the prompt does, the author has to see it. A non-string *entry* inside the list is dropped with a warning rather than refused — see section 13. A blank alias is dropped and one over 100 characters is truncated, each with a warning rather than a 400: both compiled on earlier releases, where this field reached nothing, so a schema you already have keeps working. Stripped and de-duplicated, and the 10-alias cap counts what is left. |
   | `multivalued` | no (default `false`) | Value is a comma-separated string, also when the model answers with a list (`["Moisture", "Ash"]` comes back as `"Moisture, Ash"`); each element is format-checked independently. |
 
   A node mixing object values and scalar attributes is a **compile-time error**
@@ -2573,8 +2573,9 @@ behaviour — see `docs/AGENT_KV_RATE_LIMITING.md`.
 ### The 429 body's `code` has new values
 
 The rate-limit `429` carried `errors[0].code = "error"` and
-`detail = "Too many requests"`. The condition is unchanged, but the values are
-not:
+`detail = "Too many requests"`. Two of the conditions below are unchanged and
+their values are not; `queue_full` is new, and so is the queued outcome of a
+full concurrency ceiling:
 
 | Condition | `code` now |
 |---|---|

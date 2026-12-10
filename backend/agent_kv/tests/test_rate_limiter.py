@@ -1,6 +1,7 @@
 import os
 import pathlib
 import time
+import re
 from unittest import mock
 
 import django
@@ -384,10 +385,17 @@ def test_both_sets_are_trimmed_before_either_is_counted():
     """A stale member in the platform set must not refuse a job that the
     per-org set would have admitted.
     """
-    body = rl.AgentKVConcurrencyLimiter._ACQUIRE_SCRIPT
-    assert body.count("ZREMRANGEBYSCORE") == 2
-    assert body.rindex("ZREMRANGEBYSCORE") < body.index("ZCARD")
-    assert body.count("ZADD") == 2
+    # Counted over the CALLS, not over the text: the script carries comments
+    # that name these commands in prose, and a text count conflated the two --
+    # so explaining why a command is used the way it is broke the test that
+    # checks it is.
+    calls = re.findall(r"redis\.call\(\s*'(\w+)'", rl.AgentKVConcurrencyLimiter._ACQUIRE_SCRIPT)
+    assert calls.count("ZREMRANGEBYSCORE") == 2
+    assert calls.count("ZADD") == 2
+    # Both trims precede the first count.
+    assert calls.index("ZCARD") > max(
+        i for i, c in enumerate(calls) if c == "ZREMRANGEBYSCORE"
+    )
 
 
 @mock.patch.object(rl, "_org_limit", return_value=5)
@@ -640,3 +648,104 @@ def test_a_stale_cached_zero_is_floored_too():
         assert rl._org_limit("org-zero") == 1
     finally:
         cache.delete(key)
+
+
+def test_an_already_held_slot_does_not_have_its_score_refreshed(fake_redis):
+    """`already_held` must not push the slot's expiry forward.
+
+    A plain `ZADD` updates an existing member's score and still returns 0, so
+    the `already_held` branch -- which is the re-promotion case -- refreshed
+    the very slot the `ZREMRANGEBYSCORE 0, now - SLOT_TTL` trim exists to
+    reclaim. A promoter that leaks a slot leaves its job QUEUED; every later
+    promoter picks the same job, gets `already_held`, and pushes the score
+    forward again, so the TTL never fires and the organisation loses that slot
+    for good. `ZADD NX` still returns 0 for an existing member, so the branch
+    itself is unchanged -- only the score is left alone.
+    """
+    org, job = "org-nx", "job-nx"
+    first = _acquire(org, job)
+    assert first.acquired is True
+
+    key = f"agent_kv:inflight:{org}"
+    score_before = fake_redis.zscore(key, job)
+    global_before = fake_redis.zscore(rl.GLOBAL_INFLIGHT_KEY, job)
+    assert score_before is not None, "the grant did not write the org set"
+
+    # Re-acquire the SAME member, as a second promoter would after a leak.
+    again = _acquire(org, job)
+    assert again.acquired is False
+    assert again.limit_type == "already_held", (
+        "the branch under test must be the one taken"
+    )
+    assert fake_redis.zscore(key, job) == score_before, (
+        "an already-held slot had its score refreshed, so the "
+        "ZREMRANGEBYSCORE trim can never reclaim it"
+    )
+    assert fake_redis.zscore(rl.GLOBAL_INFLIGHT_KEY, job) == global_before, (
+        "the platform set has the same leak"
+    )
+
+
+# ---------------------------------------------------------------------------
+# The two invalidation TRIGGERS, not the helper they both call. The existing
+# `test_saving_the_row_invalidates_the_cache` calls `_clear_org_limit_cache`
+# directly, so it never saves a row -- and replacing both hooks with `pass`
+# left the whole suite green while `agent_kv_delete_org_limit`'s advertised
+# effect ("remove the custom limit") silently stopped working for a TTL.
+#
+# Neither trigger needs a database: `save()` is driven with `super().save`
+# patched, and `post_delete` is sent directly.
+# ---------------------------------------------------------------------------
+def test_saving_the_row_itself_fires_the_invalidation():
+    from agent_kv.models import AgentKVOrganizationRateLimit
+
+    row = AgentKVOrganizationRateLimit(concurrent_job_limit=3)
+    row.organization_id = 4242
+
+    # `super().save()` from this class is `DefaultOrganizationMixin.save`,
+    # which resolves `self.organization` and so touches a database this test
+    # does not have. That mixin is the seam: stubbing it leaves exactly the
+    # override under test -- delegate, then invalidate.
+    with mock.patch("agent_kv.models._clear_org_limit_cache") as m_clear, mock.patch(
+        "utils.models.organization_mixin.DefaultOrganizationMixin.save"
+    ):
+        row.save()
+
+    m_clear.assert_called_once_with(4242)
+
+
+def test_deleting_the_row_fires_the_invalidation():
+    """Driven through the SIGNAL, which is what the management command relies on.
+
+    `agent_kv_delete_org_limit` calls `.delete()` on the instance precisely
+    because `post_delete` invalidates; a `queryset.delete()` would fire it too,
+    but a `queryset.update()` fires neither and is why the TTL has to remain a
+    real bound.
+    """
+    from django.db.models.signals import post_delete
+
+    from agent_kv.models import AgentKVOrganizationRateLimit
+
+    row = AgentKVOrganizationRateLimit(concurrent_job_limit=3)
+    row.organization_id = 4343
+
+    with mock.patch("agent_kv.models._clear_org_limit_cache") as m_clear:
+        post_delete.send(sender=AgentKVOrganizationRateLimit, instance=row)
+
+    m_clear.assert_called_once_with(4343)
+
+
+def test_the_cached_ceiling_is_not_refreshed_on_read():
+    """The TTL must be a bound on staleness, not a sliding window.
+
+    Re-`set`ting the key on every hit made it unbounded for any organisation
+    submitting more often than the TTL -- which is exactly the organisation
+    the four places documenting it call it a bound for -- so a direct row edit
+    persisted indefinitely on a value that gates billable concurrency.
+    """
+    with mock.patch("django.core.cache.cache.get", return_value=4) as m_get, mock.patch(
+        "django.core.cache.cache.set"
+    ) as m_set:
+        assert rl._org_limit("org-x") == 4
+    m_get.assert_called_once()
+    m_set.assert_not_called()

@@ -62,8 +62,11 @@ _CACHE_SWEEP_LIMIT = 500
 #: job (Greptile P1).
 #:
 #: The age cutoff is deliberately NOT in here: `created_at` never changes, so
-#: re-checking it would be noise. Only the two columns a dispatch mutates are.
-#: `dispatch_payload__isnull` is what separates a STUCK job from a QUEUED one.
+#: re-checking it would be noise. Of the three keys below, `status` is the
+#: terminal-race re-check and the other two are the columns a dispatch mutates.
+#: `dispatch_payload__isnull` is what separates a NEVER-DISPATCHED job from a
+#: QUEUED one -- a stuck job has a `dispatched_at` by definition and is phase
+#: 2's business, not this predicate's.
 #: Both are PENDING with no `dispatched_at`, so without this clause every job
 #: waiting for a free slot would be force-failed as "never dispatched" one
 #: grace period after it was accepted -- the queue would work for an hour and

@@ -65,10 +65,11 @@ class ConcurrencyLimited(RateLimited):
     instead. This is what the rollback lever produces, and it is the behaviour
     every pre-queueing client was written against.
 
-    The two ceilings carry different codes because they need opposite
-    responses: an organisation at its limit should retry, a platform at its
-    limit should back off. Before this they were distinguishable only by the
-    text of the message.
+    The two ceilings carry different codes so an operator can see WHICH
+    ceiling an organisation is hitting; before this they were told apart only
+    by the text of the message. With queueing both outcomes queue the job, so
+    a caller does not act on them differently -- `AGENT_KV_RATE_LIMITING.md`
+    gives one answer for both.
     """
 
     default_detail = "Too many concurrent jobs"

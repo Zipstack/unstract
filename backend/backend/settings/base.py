@@ -362,7 +362,9 @@ if _agent_kv_concurrent_limit_raw and int(_agent_kv_concurrent_limit_raw) < 1:
     logging.getLogger(__name__).warning(
         "AGENT_KV_CONCURRENT_LIMIT=%s is below the floor of 1 and has been "
         "clamped to 1; agentic extraction is NOT stopped. Set "
-        "AGENT_KV_KV_EXTRACTOR_ENABLED=false to stop it.",
+        "AGENT_KV_EXTRACTION_ENABLED=false to stop it. "
+        "(AGENT_KV_KV_EXTRACTOR_ENABLED gates only the `kv` extractor and is "
+        "already false by default, so it is not the stop you want here.)",
         _agent_kv_concurrent_limit_raw,
     )
 # Platform-wide in-flight ceiling across every organisation. 0 disables it.
@@ -379,9 +381,15 @@ if _agent_kv_concurrent_limit_raw and int(_agent_kv_concurrent_limit_raw) < 1:
 AGENT_KV_GLOBAL_CONCURRENT_LIMIT = int(
     os.environ.get("AGENT_KV_GLOBAL_CONCURRENT_LIMIT", 0)
 )
-# How long a resolved per-organisation ceiling is cached. Read-refreshed, so a
-# busy organisation never pays the lookup; a row edit takes at most this long to
-# be felt, and saving or deleting the row invalidates immediately.
+# How long a resolved per-organisation ceiling is cached. NOT refreshed on read:
+# a row edit takes at most this long to be felt, for every organisation. It used
+# to be read-refreshed, which made this bound unbounded for any organisation
+# submitting more often than the TTL -- so a direct row edit, or a
+# `queryset.update()` that bypasses the invalidation signal, persisted
+# indefinitely on a value that gates billable concurrency.
+#
+# Saving or deleting the row through the ORM invalidates immediately; the TTL is
+# the bound for a change made outside it.
 AGENT_KV_ORG_LIMIT_CACHE_TTL_SECONDS = int(
     os.environ.get("AGENT_KV_ORG_LIMIT_CACHE_TTL_SECONDS", 600)
 )
@@ -395,12 +403,12 @@ AGENT_KV_KEY_RATE_LIMIT_PER_MINUTE = int(
 # importable into settings -- MAX_FILES_ALLOWED lives on the submit serializer
 # and EXECUTOR_TASK_TIME_LIMIT is a worker env var -- so they are restated here
 # once rather than inlined twice.
-#: agent_kv.execution_serializers.SubmitSerializer.MAX_FILES_ALLOWED
-_AGENT_KV_MAX_FILES_PER_SUBMIT = 32
-#: EXECUTOR_TASK_TIME_LIMIT (workers/sample.env). The WORST case, not the
-#: typical one: a single agentic extraction is sanctioned up to this because it
-#: runs LLM inference.
-_AGENT_KV_WORST_CASE_EXTRACTION_SECONDS = 3600
+# The derivation itself lives in `agent_kv.queue_bounds` -- arithmetic only, no
+# Django imports -- because `queueing.py` has to compute these same two bounds
+# for an organisation whose `AgentKVOrganizationRateLimit` row OVERRIDES the
+# ceiling below. Two copies of the formula is how the per-org case came to be
+# bounded by the installation default; see that module's docstring.
+from agent_kv import queue_bounds as _agent_kv_bounds  # noqa: E402
 
 # How long an accepted job may wait for a free concurrency slot before it is
 # failed. A queue needs a bound, or a batch submitted into a saturated
@@ -421,13 +429,17 @@ _AGENT_KV_WORST_CASE_EXTRACTION_SECONDS = 3600
 # ceiling of 5. A deployment setting AGENT_KV_CONCURRENT_LIMIT=2 needs
 # `ceil(32/2)` = 16 cycles, and the fixed 25200s then failed the tail of a full
 # batch while capacity drained normally -- the exact failure the value's own
-# comment says it exists to prevent. The ceiling is the one input an operator
-# changes per deployment, so this has to move with it.
+# comment says it exists to prevent. The ceiling is an input an operator changes
+# per deployment, so this has to move with it.
+#
+# This value is the INSTALLATION default only. An `AgentKVOrganizationRateLimit`
+# row lowers the ceiling for one tenant, and `queueing.py` re-derives both
+# bounds from that row rather than reading these -- otherwise a tenant pinned to
+# a ceiling of 1 is admitted by a depth bound computed for 5.
 AGENT_KV_MAX_QUEUE_WAIT_SECONDS = int(
     os.environ.get(
         "AGENT_KV_MAX_QUEUE_WAIT_SECONDS",
-        -(-_AGENT_KV_MAX_FILES_PER_SUBMIT // AGENT_KV_CONCURRENT_LIMIT)
-        * _AGENT_KV_WORST_CASE_EXTRACTION_SECONDS,
+        _agent_kv_bounds.wait_budget_seconds(AGENT_KV_CONCURRENT_LIMIT),
     )
 )
 # How many jobs ONE organisation may have waiting for a slot.
@@ -457,12 +469,9 @@ AGENT_KV_MAX_QUEUE_WAIT_SECONDS = int(
 AGENT_KV_MAX_QUEUED_PER_ORG = int(
     os.environ.get(
         "AGENT_KV_MAX_QUEUED_PER_ORG",
-        max(
-            _AGENT_KV_MAX_FILES_PER_SUBMIT,
-            AGENT_KV_CONCURRENT_LIMIT
-            * (
-                AGENT_KV_MAX_QUEUE_WAIT_SECONDS // _AGENT_KV_WORST_CASE_EXTRACTION_SECONDS
-            ),
+        _agent_kv_bounds.max_queued(
+            AGENT_KV_CONCURRENT_LIMIT,
+            wait_seconds=AGENT_KV_MAX_QUEUE_WAIT_SECONDS,
         ),
     )
 )
@@ -592,6 +601,17 @@ AGENT_KV_STRUCTURED_OUTPUT_ENABLED = (
 #: repo merges before the chart (the cloud half imports `unstract-agent-kv-schema`
 #: from here), and until the chart lands a `kv` submit is refused at validation
 #: rather than accepted into a queue nothing serves.
+# The one lever that stops ALL agentic extraction, whatever each extractor's own
+# gate says. It exists because the per-extractor flags do not add up to a stop:
+# `table` is deliberately `_UNGATED` in `_EXTRACTOR_ENABLE_FLAGS` and has no flag
+# of its own, so `AGENT_KV_KV_EXTRACTOR_ENABLED=false` leaves it extracting. The
+# clamp warning above points operators here, and before queueing the thing it
+# pointed at was `AGENT_KV_CONCURRENT_LIMIT=0`, which really did refuse every
+# submit -- so removing that stop without providing this one would take a lever
+# away from anyone who had used it.
+AGENT_KV_EXTRACTION_ENABLED = (
+    os.environ.get("AGENT_KV_EXTRACTION_ENABLED", "true").lower() == "true"
+)
 AGENT_KV_KV_EXTRACTOR_ENABLED = (
     os.environ.get("AGENT_KV_KV_EXTRACTOR_ENABLED", "false").lower() == "true"
 )

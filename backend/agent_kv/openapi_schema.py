@@ -31,6 +31,7 @@ docstrings below point at that document rather than restating it.
 # `api_v2.api_key_validator`.
 from api_v2.openapi_schema import ErrorResponse
 from drf_spectacular.utils import (
+    OpenApiExample,
     OpenApiParameter,
     OpenApiResponse,
     PolymorphicProxySerializer,
@@ -341,7 +342,56 @@ AGENT_KV_SUBMIT_RATE_ERROR = {
         "disabled). `Retry-After` is sent on `key_rate_limit_exceeded` and "
         "`limiter_unavailable`, where the wait is known. The other three "
         "clear as jobs finish rather than after a fixed interval, so they "
-        "carry no header and a caller should poll or back off.",
+        "carry no header and a caller should poll or back off. The generic "
+        "`throttled` example alongside these is the error library's own "
+        "placeholder for DRF throttling, which this project does not "
+        "configure; no endpoint here emits that code, so do not branch on it.",
+        examples=[
+            # Explicit, because `StandardizedErrorsAutoSchema` injects DRF's
+            # own `Throttled` example (`code: "throttled"`), which no raise
+            # site in this app emits -- the project configures no DRF
+            # throttle. Without these, the ONLY published 429 example was that
+            # one, so a generated client had a branch that never fires and
+            # none for the codes that do.
+            #
+            # These do not REPLACE the injected example: the library adds it
+            # regardless of `examples=`, and the one class that used to filter
+            # handler examples (`AgentKVAutoSchema`) was deliberately retired
+            # once submit's 500 admitted the handler body -- it was never
+            # keyed to 429. So the description above names `throttled` as a
+            # placeholder rather than resurrecting that machinery for it.
+            OpenApiExample(
+                "Key rate limit",
+                value={
+                    "errors": [
+                        {
+                            "attr": None,
+                            "code": "key_rate_limit_exceeded",
+                            "detail": "Rate limit exceeded. Try again later.",
+                        }
+                    ],
+                    "type": "client_error",
+                },
+                response_only=True,
+                status_codes=["429"],
+            ),
+            OpenApiExample(
+                "Queue full",
+                value={
+                    "errors": [
+                        {
+                            "attr": None,
+                            "code": "queue_full",
+                            "detail": "Too many jobs are already queued for "
+                            "this organization.",
+                        }
+                    ],
+                    "type": "client_error",
+                },
+                response_only=True,
+                status_codes=["429"],
+            ),
+        ],
     ),
 }
 

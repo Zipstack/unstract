@@ -19,7 +19,8 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "backend.settings.test")
 if not apps.ready:
     django.setup()
 
-import requests  # noqa: E402
+import requests
+import urllib3  # noqa: E402
 from django.core.files.uploadedfile import SimpleUploadedFile  # noqa: E402
 from django.http import QueryDict  # noqa: E402
 from django.test import override_settings  # noqa: E402
@@ -226,6 +227,8 @@ class _FakeResponse:
         self._chunks = list(chunks)
         self.chunks_read = 0
 
+        self.read1_calls: list[tuple] = []
+        self.raise_on_read = None
     def __enter__(self):
         return self
 
@@ -243,10 +246,28 @@ class _FakeResponse:
         return self
 
     def read1(self, amt=None, decode_content=None):
+        # Both arguments RECORDED and `amt` HONOURED. Accepting and discarding
+        # them let two mutations survive the whole suite: dropping
+        # `decode_content=True` (a gzip-encoded body is then written to the
+        # temp file still compressed and the MIME gate refuses the caller's
+        # valid PDF -- the exact consequence `presigned.py` says the argument
+        # is there for), and dropping `_CHUNK_BYTES` (real `read1(None)`
+        # returns everything buffered, so the running byte count sees one
+        # large read instead of <=1 MiB increments and the refuse-before-much-
+        # is-on-disk property is gone). Honouring `amt` is what lets a body
+        # larger than the ceiling arrive in more than one read, as it would in
+        # production.
+        self.read1_calls.append((amt, decode_content))
+        if self.raise_on_read is not None:
+            raise self.raise_on_read
         if not self._chunks:
             return b""
         self.chunks_read += 1
-        return self._chunks.pop(0)
+        head = self._chunks.pop(0)
+        if amt is not None and len(head) > amt:
+            self._chunks.insert(0, head[amt:])
+            return head[:amt]
+        return head
 
 
 def _get(resp):
@@ -833,3 +854,64 @@ def test_an_error_message_may_still_name_the_path():
 
     assert "invoice-42.pdf" in safe
     assert "deadbeef" not in safe
+
+
+# ---------------------------------------------------------------------------
+# The two `read1` arguments, and the urllib3 errors reading `resp.raw` can
+# raise. Both are consequences of moving off `iter_content`: that iterator was
+# what bounded each read AND what translated urllib3's body-phase exceptions
+# into `requests` ones. Reading the raw stream does neither for us.
+# ---------------------------------------------------------------------------
+def test_each_read_is_bounded_and_decoded():
+    """`_CHUNK_BYTES` and `decode_content=True` are both load-bearing.
+
+    Without the ceiling the running byte count sees one large read instead of
+    <=1 MiB increments, so a body that lies about its `Content-Length` is only
+    caught after all of it is on disk. Without `decode_content` the stream is
+    the undecoded one, and a `Content-Encoding: gzip` object is written
+    compressed and then refused by the MIME gate as not being a PDF.
+    """
+    # Sized FROM the ceiling, not from a guessed byte count: at a 1 MiB
+    # `_CHUNK_BYTES` a 220 KB body arrives in a single read and the bound is
+    # unobservable, which is how the original fake passed while discarding it.
+    head = _pdf_bytes()
+    body = head + b"\0" * (presigned._CHUNK_BYTES * 3)
+    resp = _FakeResponse(headers={"Content-Length": str(len(body))}, chunks=[body])
+    with _get(resp):
+        upload = presigned.fetch(URL)
+    try:
+        assert resp.read1_calls, "fetch never called read1"
+        for amt, decode_content in resp.read1_calls:
+            assert amt == presigned._CHUNK_BYTES
+            assert decode_content is True
+        # More than one read, because the fake now honours `amt` -- which is
+        # what makes the ceiling observable at all.
+        assert len(resp.read1_calls) > 2
+    finally:
+        upload.close()
+
+
+@pytest.mark.parametrize(
+    "exc,expected",
+    [
+        (urllib3.exceptions.ReadTimeoutError(None, URL, "timed out"), "timed out"),
+        (urllib3.exceptions.ProtocolError("connection broken"), "ProtocolError"),
+        (urllib3.exceptions.DecodeError("bad gzip"), "DecodeError"),
+    ],
+)
+def test_a_urllib3_body_error_is_reported_as_a_fetch_failure(exc, expected):
+    """These are not `requests.RequestException` subclasses.
+
+    `iter_content` wrapped them; `resp.raw.read1` does not, so before they were
+    caught here they escaped `fetch()` into `_accept_one_file`'s generic
+    `except Exception`. The caller was told "Job could not be accepted" rather
+    than that the fetch failed, and every flaky S3 read logged a full
+    traceback as a backend fault.
+    """
+    body = _pdf_bytes()
+    resp = _FakeResponse(headers={"Content-Length": str(len(body))}, chunks=[body])
+    resp.raise_on_read = exc
+    with _get(resp):
+        with pytest.raises(presigned.PresignedFetchError) as caught:
+            presigned.fetch(URL)
+    assert expected in str(caught.value)
