@@ -550,7 +550,18 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
                 f"mark_terminal called with non-terminal status {new_status!r}; "
                 f"expected one of {sorted(cls.TERMINAL)}"
             )
-        fields = {"status": new_status, "completed_at": timezone.now()}
+        # `dispatch_payload` is cleared on every terminal transition. It is
+        # the queue's work item, so on a terminal row it is dead weight that
+        # nothing will ever read -- and it is the LARGEST column on the row,
+        # carrying the caller's whole extractor schema. A queued job that is
+        # cancelled or times out would otherwise keep it for the row's full
+        # audit lifetime, which is the one case where the queue's own claim
+        # (`update(dispatch_payload=None)`) never runs.
+        fields = {
+            "status": new_status,
+            "completed_at": timezone.now(),
+            "dispatch_payload": None,
+        }
         if error:
             fields["error"] = error
         if result_ref:

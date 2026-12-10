@@ -47,6 +47,7 @@ from agent_kv.openapi_schema import (
     SUBMIT_SCHEMA,
     AgentKVAutoSchema,
 )
+from agent_kv.queueing import promote_after_release
 from agent_kv.rate_limiter import (
     AgentKVConcurrencyLimiter,
     check_key_rate,
@@ -1429,6 +1430,12 @@ class JobCancelView(APIView):
             # lands, and `release()` is idempotent (zrem).
             if _never_dispatched(job):
                 AgentKVConcurrencyLimiter.release(str(job.organization_id), str(job.id))
+                # Drain one, as finalize does after ITS release. Without this
+                # the only thing that noticed a cancel had freed capacity was
+                # the sweep, so a caller cancelling to make room for a retry
+                # waited a sweep interval for a slot their own cancel had
+                # already freed. Never raises.
+                promote_after_release(job.organization_id)
             # Docs §8 promises a terminal notification, and cancellation never
             # reaches finalize -- so this path has to send it. Guarded on `won`
             # so a cancel that LOST leaves the notification to the finalize that

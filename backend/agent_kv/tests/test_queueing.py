@@ -301,3 +301,86 @@ def test_the_queue_wait_budget_admits_a_full_batch_draining_at_worst_case():
         f"a full batch can legitimately need {cycles * per_extraction}s to "
         f"drain, but the budget is {settings.AGENT_KV_MAX_QUEUE_WAIT_SECONDS}s"
     )
+
+
+def test_the_sweep_considers_organisations_oldest_queue_first():
+    """An unordered `LIMIT` is not a fair slice.
+
+    `promote_all_organizations` takes the first `_PROMOTE_ORG_LIMIT`
+    organisations with queued work. Without an ORDER BY, Postgres may return
+    any 100 of them and tends to return the same ones tick after tick, so
+    past 100 backlogged organisations the unlucky remainder is never promoted
+    and fails on the queue-wait budget while capacity sits free.
+
+    Two assertions, because either alone leaves the mutant alive: that the
+    production call chain orders, and that ordering that way reaches the SQL.
+    """
+    from django.db.models import Min
+
+    with mock.patch.object(AgentKVJob, "objects") as m_objects, mock.patch.object(
+        queueing, "promote_for_organization", return_value=0
+    ):
+        annotated = m_objects.filter.return_value.values.return_value.annotate
+        annotated.return_value.order_by.return_value.values_list.return_value.__getitem__.return_value = []
+        queueing.promote_all_organizations()
+
+    # What the production code actually asked the database for.
+    annotated.return_value.order_by.assert_called_once_with("oldest")
+    assert "organization_id" in m_objects.filter.return_value.values.call_args.args
+    assert set(annotated.call_args.kwargs) == {"oldest"}
+
+    # And that ordering that way is an ORDER BY on the aggregate, not on a
+    # column that happens to be named `oldest`.
+    sql = str(
+        AgentKVJob.objects.filter(**queueing.QUEUED)
+        .values("organization_id")
+        .annotate(oldest=Min("created_at"))
+        .order_by("oldest")
+        .query
+    ).upper()
+    assert "ORDER BY" in sql, "an unordered slice lets Postgres starve an org"
+    assert "MIN(" in sql, "ordered by the org's oldest queued job, not by id"
+
+
+def test_the_two_sweep_budgets_are_separate_constants():
+    """One constant for both read as "100 promotions per tick" while
+    permitting 100 organisations x 100 jobs. They are named apart so the real
+    bound on a tick is visible where it is set.
+    """
+    assert queueing._PROMOTE_ORG_LIMIT != queueing._PROMOTE_PER_ORG_LIMIT
+    assert not hasattr(queueing, "_PROMOTE_BATCH_LIMIT")
+
+
+@mock.patch.object(queueing, "dispatch_job")
+@mock.patch.object(queueing, "AgentKVConcurrencyLimiter")
+@mock.patch.object(AgentKVJob, "objects")
+def test_the_sweep_gives_each_organisation_the_per_org_budget(
+    m_objects, m_limiter, m_dispatch
+):
+    """Not the organisation budget -- passing the wrong one of the two is the
+    mistake splitting them was meant to prevent.
+    """
+    m_objects.filter.return_value.values.return_value.annotate.return_value.order_by.return_value.values_list.return_value.__getitem__.return_value = [
+        7
+    ]
+    with mock.patch.object(queueing, "promote_for_organization", return_value=0) as m_p:
+        queueing.promote_all_organizations()
+
+    assert m_p.call_args.kwargs["budget"] == queueing._PROMOTE_PER_ORG_LIMIT
+
+
+def test_a_terminal_transition_clears_the_dispatch_payload():
+    """The queue's work item is dead weight on a terminal row, and it is the
+    largest column on it -- the caller's whole extractor schema.
+
+    The queue's own claim (`update(dispatch_payload=None)`) covers a job that
+    gets promoted. A queued job that is CANCELLED or times out never runs it,
+    which is exactly the case that would keep the payload for the row's full
+    audit lifetime.
+    """
+    with mock.patch.object(AgentKVJob, "objects") as m_objects:
+        chain = m_objects.filter.return_value.exclude.return_value
+        chain.update.return_value = 1
+        AgentKVJob.mark_terminal(uuid.uuid4(), 12, JobStatus.CANCELLED)
+
+    assert chain.update.call_args.kwargs["dispatch_payload"] is None

@@ -28,6 +28,7 @@ import logging
 from datetime import timedelta
 
 from django.conf import settings
+from django.db.models import Min
 from django.utils import timezone
 
 from agent_kv.dispatch import dispatch_job
@@ -48,9 +49,20 @@ QUEUED = {
 
 QUEUE_TIMEOUT_ERROR = "Job waited too long for a free concurrency slot"
 
-#: Promotions attempted per sweep tick. Bounded for the same reason the other
-#: sweep phases are: a backlog must not turn one tick into an unbounded run.
-_PROMOTE_BATCH_LIMIT = 100
+#: Organisations considered per sweep tick.
+_PROMOTE_ORG_LIMIT = 100
+
+#: Jobs promoted per organisation per tick. Separate from the figure above
+#: because multiplying them is the real bound on a tick: one constant used for
+#: both reads as "100 promotions per tick" while permitting 100 x 100.
+#: In practice a tick stops far earlier -- `promote_for_organization` breaks at
+#: the first refusal, so an organisation at its ceiling costs one acquire.
+_PROMOTE_PER_ORG_LIMIT = 20
+
+#: Expired queued jobs terminalized per tick. Bounded for the same reason the
+#: other sweep phases are: a backlog must not turn one tick into an unbounded
+#: run.
+_EXPIRE_BATCH_LIMIT = 100
 
 
 def payload_for(schema, options: dict) -> dict:
@@ -156,14 +168,23 @@ def promote_all_organizations() -> int:
     jobs in global `created_at` order would let one saturated organisation's
     backlog consume the whole batch budget and starve every other.
     """
-    org_ids = (
+    # Ordered by each organisation's OLDEST queued job, and the order is
+    # load-bearing because the slice is: an unordered `LIMIT 100` lets
+    # Postgres return any 100 of the backlogged organisations, and it tends to
+    # return the same ones tick after tick, so past 100 the unlucky remainder
+    # is never promoted at all and fails on the queue-wait budget while
+    # capacity sits free. Oldest-first also makes the fairness match
+    # `promote_for_organization`'s within an organisation.
+    org_ids = list(
         AgentKVJob.objects.filter(**QUEUED)
-        .values_list("organization_id", flat=True)
-        .distinct()[:_PROMOTE_BATCH_LIMIT]
+        .values("organization_id")
+        .annotate(oldest=Min("created_at"))
+        .order_by("oldest")
+        .values_list("organization_id", flat=True)[:_PROMOTE_ORG_LIMIT]
     )
     promoted = 0
     for org_id in org_ids:
-        promoted += promote_for_organization(org_id, budget=_PROMOTE_BATCH_LIMIT)
+        promoted += promote_for_organization(org_id, budget=_PROMOTE_PER_ORG_LIMIT)
     return promoted
 
 
@@ -181,7 +202,7 @@ def fail_expired_queued_jobs() -> int:
     cutoff = timezone.now() - timedelta(seconds=settings.AGENT_KV_MAX_QUEUE_WAIT_SECONDS)
     expired = AgentKVJob.objects.filter(created_at__lt=cutoff, **QUEUED).order_by(
         "created_at"
-    )[:_PROMOTE_BATCH_LIMIT]
+    )[:_EXPIRE_BATCH_LIMIT]
     failed = 0
     for job in expired:
         # `require=QUEUED` re-checks in the UPDATE, so a job promoted between

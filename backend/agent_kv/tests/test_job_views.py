@@ -1067,3 +1067,56 @@ def test_cancel_loss_to_a_delete_is_404(m_keys, m_jobs, m_mark_terminal, m_relea
     resp = ev.JobCancelView.as_view()(_authed(method="post"), job_id=uuid.uuid4())
 
     assert resp.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# A cancel that frees a slot must also drain the queue.
+#
+# Finalize promotes right after ITS release, which is what keeps queue latency
+# near zero. Cancel released and stopped there, so the only thing that noticed
+# a cancel had freed capacity was the sweep: a caller who cancelled to make
+# room for a retry waited a sweep interval for a slot their own cancel had
+# already freed.
+# ---------------------------------------------------------------------------
+@mock.patch.object(ev, "promote_after_release")
+@mock.patch.object(ev.AgentKVConcurrencyLimiter, "release")
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(AgentKVJob, "objects")
+@mock.patch.object(AgentKVKey, "objects")
+def test_cancel_that_releases_a_slot_promotes_the_queue(
+    m_keys, m_jobs, m_mark_terminal, m_release, m_promote
+):
+    m_keys.get.return_value = kv_key()
+    job = AgentKVJob(status=JobStatus.PENDING)
+    job.organization_id = "org1"
+    m_jobs.get.return_value = job
+    _executor_may_exist_in_db(m_jobs, False)
+
+    resp = ev.JobCancelView.as_view()(_authed(method="post"), job_id=uuid.uuid4())
+
+    assert resp.status_code == 200
+    m_promote.assert_called_once_with("org1")
+
+
+@mock.patch.object(ev, "promote_after_release")
+@mock.patch.object(ev.AgentKVConcurrencyLimiter, "release")
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(AgentKVJob, "objects")
+@mock.patch.object(AgentKVKey, "objects")
+def test_a_cancel_that_releases_nothing_promotes_nothing(
+    m_keys, m_jobs, m_mark_terminal, m_release, m_promote
+):
+    """A mid-run cancel frees no slot -- the executor still holds it until its
+    finalize lands -- so there is no capacity to promote into. Promoting here
+    would dispatch a queued job against a ceiling that is still full.
+    """
+    m_keys.get.return_value = kv_key()
+    job = AgentKVJob(status=JobStatus.RUNNING)
+    job.organization_id = "org1"
+    m_jobs.get.return_value = job
+    _executor_may_exist_in_db(m_jobs, True)
+
+    ev.JobCancelView.as_view()(_authed(method="post"), job_id=uuid.uuid4())
+
+    assert not m_release.called
+    assert not m_promote.called
