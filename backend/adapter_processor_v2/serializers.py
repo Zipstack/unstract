@@ -213,11 +213,8 @@ class AdapterInstanceSerializer(BaseAdapterSerializer):
             # Reject image output mode on deployments without the cloud
             # consumer plugin, before the metadata is encrypted away.
             validate_image_output_allowed(data[AdapterKeys.ADAPTER_METADATA], adapter_id)
-            # Refuse settings that would make a keyless Vertex AI call, which
-            # runs on the pod's own Google identity (UN-4757): see
-            # unstract.sdk1.adapters.blank_credentials. Independent of the
-            # destination guard's mode and, unlike the guard below, also
-            # applied to metadata resubmitted unchanged.
+            # A keyless Vertex AI call would run on the pod's own Google
+            # identity (UN-4757).
             if adapter_id:
                 self._check_blank_credentials(
                     adapter_id, data[AdapterKeys.ADAPTER_METADATA]

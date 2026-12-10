@@ -6,7 +6,6 @@ guard's mode. They do not judge a key that is present: a key naming a file on
 the pod, or a credential type other than a service account key, is refused
 only by the destination guard (``unstract.core.network.destination``).
 
-
 - An adapter class whose own key can be blank defines
   ``check_blank_credentials(metadata)``, which raises ``ValueError`` on a
   blank, missing or non-text key, or on settings that are not an object. The

@@ -86,22 +86,20 @@ def test_a_service_account_key_is_passed_on(params: type, base: dict[str, str]) 
 def test_the_llm_refuses_blank_credentials(blank: str) -> None:
     from unstract.sdk1.llm import LLM
 
+    adapter_id = _adapter_id("LLM")
+    metadata = {**LLM_METADATA, "json_credentials": blank}
     with pytest.raises(SdkError, match=REFUSED):
-        LLM(
-            adapter_id=_adapter_id("LLM"),
-            adapter_metadata={**LLM_METADATA, "json_credentials": blank},
-        )
+        LLM(adapter_id=adapter_id, adapter_metadata=metadata)
 
 
 @pytest.mark.parametrize("blank", BLANK)
 def test_the_embedding_refuses_blank_credentials(blank: str) -> None:
     from unstract.sdk1.embedding import Embedding
 
+    adapter_id = _adapter_id("EMBEDDING")
+    metadata = {**EMBEDDING_METADATA, "json_credentials": blank}
     with pytest.raises(SdkError, match=REFUSED):
-        Embedding(
-            adapter_id=_adapter_id("EMBEDDING"),
-            adapter_metadata={**EMBEDDING_METADATA, "json_credentials": blank},
-        )
+        Embedding(adapter_id=adapter_id, adapter_metadata=metadata)
 
 
 @pytest.mark.parametrize(
@@ -112,16 +110,17 @@ def test_the_embedding_refuses_blank_credentials(blank: str) -> None:
 def test_the_save_check_refuses_blank_credentials(
     adapter_type: str, base: dict[str, str], blank: str
 ) -> None:
+    adapter_id = _adapter_id(adapter_type)
+    metadata = {**base, "json_credentials": blank}
     with pytest.raises(ValueError, match=REFUSED):
-        check_blank_credentials_by_id(
-            _adapter_id(adapter_type), {**base, "json_credentials": blank}
-        )
+        check_blank_credentials_by_id(adapter_id, metadata)
 
 
 @pytest.mark.parametrize("metadata", [5, "abc", ["json_credentials"], None])
 def test_the_save_check_refuses_settings_that_are_not_an_object(metadata: object) -> None:
+    adapter_id = _adapter_id("LLM")
     with pytest.raises(ValueError, match="must be a JSON object"):
-        check_blank_credentials_by_id(_adapter_id("LLM"), metadata)  # type: ignore[arg-type]
+        check_blank_credentials_by_id(adapter_id, metadata)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -133,11 +132,12 @@ def test_the_save_check_does_not_trip_on_other_malformed_fields(
     # A non-string location made the field mapping raise AttributeError (a 500
     # on save); the check reads only the key.
     metadata = {**LLM_METADATA, "location": 5, "json_credentials": credentials}
+    adapter_id = _adapter_id("LLM")
     if refused:
         with pytest.raises(ValueError, match=REFUSED):
-            check_blank_credentials_by_id(_adapter_id("LLM"), metadata)
+            check_blank_credentials_by_id(adapter_id, metadata)
     else:
-        check_blank_credentials_by_id(_adapter_id("LLM"), metadata)
+        check_blank_credentials_by_id(adapter_id, metadata)
 
 
 @pytest.mark.parametrize(
@@ -154,13 +154,14 @@ def test_the_save_check_reads_the_key_validate_passes_on(
     metadata: dict[str, str], refused: bool
 ) -> None:
     full = {**LLM_METADATA, **metadata}
+    adapter_id = _adapter_id("LLM")
     if refused:
         with pytest.raises(ValueError, match=REFUSED):
-            check_blank_credentials_by_id(_adapter_id("LLM"), full)
+            check_blank_credentials_by_id(adapter_id, full)
         with pytest.raises(ValueError, match=REFUSED):
             VertexAILLMParameters.validate(full)
     else:
-        check_blank_credentials_by_id(_adapter_id("LLM"), full)
+        check_blank_credentials_by_id(adapter_id, full)
         VertexAILLMParameters.validate(full)
 
 
@@ -168,17 +169,17 @@ def test_the_save_check_reads_the_key_validate_passes_on(
     "credentials", [{"type": "service_account"}, ["k"], 5, {}, [], 0]
 )
 def test_a_key_that_is_not_text_is_told_so(credentials: object) -> None:
+    adapter_id = _adapter_id("LLM")
+    metadata = {**LLM_METADATA, "json_credentials": credentials}
     with pytest.raises(ValueError, match="as text"):
-        check_blank_credentials_by_id(
-            _adapter_id("LLM"), {**LLM_METADATA, "json_credentials": credentials}
-        )
+        check_blank_credentials_by_id(adapter_id, metadata)
 
 
 def test_a_null_key_is_told_it_is_required() -> None:
+    adapter_id = _adapter_id("LLM")
+    metadata = {**LLM_METADATA, "json_credentials": None}
     with pytest.raises(ValueError, match=REFUSED):
-        check_blank_credentials_by_id(
-            _adapter_id("LLM"), {**LLM_METADATA, "json_credentials": None}
-        )
+        check_blank_credentials_by_id(adapter_id, metadata)
 
 
 @pytest.mark.parametrize(
@@ -288,14 +289,10 @@ def test_a_keyless_vertex_beta_route_is_refused(blank: str) -> None:
 def test_the_embedding_refuses_a_route_to_vertex_and_identifies_the_adapter() -> None:
     from unstract.sdk1.embedding import Embedding
 
+    adapter_id = _embedding_id("openai")
+    metadata = {**OPENAI_EMBEDDING, "model": "vertex_ai/text-embedding-005"}
     with pytest.raises(SdkError) as exc:
-        Embedding(
-            adapter_id=_embedding_id("openai"),
-            adapter_metadata={
-                **OPENAI_EMBEDDING,
-                "model": "vertex_ai/text-embedding-005",
-            },
-        )
+        Embedding(adapter_id=adapter_id, adapter_metadata=metadata)
     assert ROUTE_REFUSED in str(exc.value)
     # The adapter's saved name is added when it is loaded by instance id.
     assert "for OpenAI" in str(exc.value)
@@ -304,22 +301,17 @@ def test_the_embedding_refuses_a_route_to_vertex_and_identifies_the_adapter() ->
 def test_the_llm_refusal_identifies_the_adapter() -> None:
     from unstract.sdk1.llm import LLM
 
+    adapter_id = _adapter_id("LLM")
+    metadata = {**LLM_METADATA, "json_credentials": ""}
     with pytest.raises(SdkError, match="for vertex_ai"):
-        LLM(
-            adapter_id=_adapter_id("LLM"),
-            adapter_metadata={
-                **LLM_METADATA,
-                "json_credentials": "",
-            },
-        )
+        LLM(adapter_id=adapter_id, adapter_metadata=metadata)
 
 
 def test_the_save_check_refuses_another_adapter_routed_to_vertex() -> None:
+    adapter_id = _embedding_id("openai")
+    metadata = {**OPENAI_EMBEDDING, "model": "vertex_ai/text-embedding-005"}
     with pytest.raises(ValueError, match=ROUTE_REFUSED):
-        check_blank_credentials_by_id(
-            _embedding_id("openai"),
-            {**OPENAI_EMBEDDING, "model": "vertex_ai/text-embedding-005"},
-        )
+        check_blank_credentials_by_id(adapter_id, metadata)
 
 
 def test_the_save_check_passes_another_adapter_with_its_own_model() -> None:
@@ -353,8 +345,9 @@ def test_the_llm_refuses_a_route_to_vertex_from_another_adapter(
         "validate",
         staticmethod(lambda metadata: {"model": "vertex_ai/gemini-2.5-flash"}),
     )
+    adapter_id = openai_llm.get_id()
     with pytest.raises(SdkError, match=ROUTE_REFUSED):
-        LLM(adapter_id=openai_llm.get_id(), adapter_metadata={"api_key": "k"})
+        LLM(adapter_id=adapter_id, adapter_metadata={"api_key": "k"})
 
 
 def test_a_known_endpoint_routes_an_unprefixed_model_away_from_vertex() -> None:

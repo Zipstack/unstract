@@ -62,8 +62,9 @@ def test_a_blank_key_is_refused(monkeypatch, guard_mode, blank):
         monkeypatch.delenv(MODE_ENV, raising=False)
     else:
         monkeypatch.setenv(MODE_ENV, guard_mode)
+    data = _vertex(blank)
     with pytest.raises(ValidationError) as exc:
-        _internal_value(_vertex(blank))
+        _internal_value(data)
     assert "Vertex AI credentials are required" in str(
         exc.value.detail[AdapterKeys.ADAPTER_METADATA]
     )

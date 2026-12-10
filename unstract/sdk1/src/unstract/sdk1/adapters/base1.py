@@ -895,24 +895,11 @@ class VertexAILLMParameters(BaseChatCompletionParameters):
         the pod's own credentials (an env var — ``VERTEXAI_CREDENTIALS``, and
         for embeddings also ``VERTEX_CREDENTIALS`` — then
         ``google.auth.default()``), so the call would run as the pod's Google
-        identity instead of the tenant's service account (UN-4757). Shared by
-        the LLM and embedding adapters, and called on save, including when an
-        existing adapter is changed to Vertex AI without new settings. A key
-        that is present is not judged here; its format is the destination
-        guard's.
+        identity instead of the tenant's service account. A key that is
+        present is not judged here; its format is the destination guard's.
 
-        This applies on every deployment, with no setting to allow a blank
-        key, and these consequences are intended (product decision on
-        UN-4757, refusing the fallback everywhere rather than adding a
-        setting):
-
-        - an install that left the key blank to use the machine's own
-          identity (a GKE or GCE service account, or a key named by
-          ``GOOGLE_APPLICATION_CREDENTIALS``) stops working on upgrade;
-        - a save that sends a stored blank-key adapter's settings back, even
-          unchanged for a rename, is refused until a key is entered;
-        - such an adapter's context window shows the default in the adapter
-          list, since ``LLM.get_context_window_size`` catches this error.
+        Applies on every deployment, including unchanged settings resubmitted
+        on save (UN-4757).
 
         Raises:
             ValueError: when the settings are not a mapping, or the key is
