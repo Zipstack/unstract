@@ -863,6 +863,9 @@ VERTEX_CREDENTIALS_REQUIRED = (
     "Vertex AI credentials are required. Paste the JSON key of the service "
     "account to use."
 )
+VERTEX_CREDENTIALS_NOT_TEXT = (
+    "Vertex AI credentials must be the JSON key of the service account, as text."
+)
 
 
 class VertexAILLMParameters(BaseChatCompletionParameters):
@@ -889,29 +892,38 @@ class VertexAILLMParameters(BaseChatCompletionParameters):
         """Refuse a blank or missing key.
 
         LiteLLM reads an empty ``vertex_credentials`` as none and falls back to
-        the pod's own credentials (the ``VERTEXAI_CREDENTIALS`` env var, then
+        the pod's own credentials (an env var — ``VERTEXAI_CREDENTIALS``, and
+        for embeddings also ``VERTEX_CREDENTIALS`` — then
         ``google.auth.default()``), so the call would run as the pod's Google
         identity instead of the tenant's service account (UN-4757). Shared by
-        the LLM and embedding adapters, and called on save.
+        the LLM and embedding adapters, and called on save, including when an
+        existing adapter is changed to Vertex AI without new settings.
 
         This applies on every deployment, with no setting to allow a blank
-        key: an install that left it blank to use the machine's own identity
-        stops working on upgrade, and an adapter stored that way cannot be
-        saved again, even renamed, until a key is entered. Both are intended
-        (product decision on UN-4757; no on-prem install runs on GKE).
+        key, and these consequences are intended (product decision on
+        UN-4757; no on-prem install runs on GKE):
+
+        - an install that left the key blank to use the machine's own
+          identity stops working on upgrade;
+        - a save that sends a stored blank-key adapter's settings back, even
+          unchanged for a rename, is refused until a key is entered;
+        - such an adapter's context window shows the default in the adapter
+          list, since ``LLM.get_context_window_size`` catches this error.
 
         Raises:
             ValueError: when the settings are not a mapping, or the key is
-                blank or missing.
+                blank, missing or not text.
         """
         if not isinstance(adapter_metadata, Mapping):
             raise ValueError("Adapter settings must be a JSON object.")
-        # The key _map_vertex_fields would pass on, read without the rest of
-        # its mapping: this runs on save, before any other check of the input.
+        # Read only the key _map_vertex_fields would pass on, so a malformed
+        # sibling field (a non-string location) cannot break the check.
         credentials = adapter_metadata.get("vertex_credentials") or adapter_metadata.get(
             "json_credentials"
         )
-        if not isinstance(credentials, str) or not credentials.strip():
+        if credentials is not None and not isinstance(credentials, str):
+            raise ValueError(VERTEX_CREDENTIALS_NOT_TEXT)
+        if not credentials or not credentials.strip():
             raise ValueError(VERTEX_CREDENTIALS_REQUIRED)
 
     @staticmethod

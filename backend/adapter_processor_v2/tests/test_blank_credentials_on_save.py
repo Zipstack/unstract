@@ -88,10 +88,73 @@ def test_an_edit_that_omits_the_adapter_id_is_checked_as_the_stored_adapter(
     )
 
 
-def test_settings_that_are_not_an_object_are_a_400_not_a_500(monkeypatch):
+def test_the_check_maps_settings_that_are_not_an_object_to_a_field_error(
+    monkeypatch,
+):
+    # Only the blank-key step: image-output gating is patched out, and it (and
+    # the create view) still read a non-object before this check on OSS.
     monkeypatch.delenv(MODE_ENV, raising=False)
     with pytest.raises(ValidationError) as exc:
         _internal_value(
             {AdapterKeys.ADAPTER_ID: VERTEX_LLM, AdapterKeys.ADAPTER_METADATA: 5}
         )
     assert "must be a JSON object" in str(exc.value.detail[AdapterKeys.ADAPTER_METADATA])
+
+
+class _MustNotRead(SimpleNamespace):
+    @property
+    def metadata(self):
+        raise AssertionError("stored metadata was read")
+
+
+OPENAI_LLM = next(
+    i
+    for i in Adapterkit().adapters
+    if i.startswith("openai|")
+    and Adapterkit().get_adapter_class_by_adapter_id(i).get_adapter_type().name == "LLM"
+)
+
+
+def _validate(instance, attrs: dict) -> dict:
+    serializer = AdapterInstanceSerializer(instance=instance)
+    with patch.object(AdapterInstanceSerializer, "_reject_type_mismatch"):
+        return serializer.validate(dict(attrs))
+
+
+@pytest.mark.parametrize("guard_mode", [None, "report"])
+def test_a_type_change_to_vertex_without_settings_is_checked(monkeypatch, guard_mode):
+    # The stored OpenAI settings carry no Vertex key; changing the adapter to
+    # Vertex without sending settings must not store a keyless Vertex adapter.
+    if guard_mode is None:
+        monkeypatch.delenv(MODE_ENV, raising=False)
+    else:
+        monkeypatch.setenv(MODE_ENV, guard_mode)
+    stored = SimpleNamespace(
+        adapter_id=OPENAI_LLM, metadata={"model": "gpt-4o", "api_key": "k"}
+    )
+    with (
+        patch(
+            "utils.user_context.UserContext.get_organization_identifier",
+            return_value="org-1",
+        ),
+        pytest.raises(ValidationError) as exc,
+    ):
+        _validate(stored, {AdapterKeys.ADAPTER_ID: VERTEX_LLM})
+    assert "Vertex AI credentials are required" in str(
+        exc.value.detail[AdapterKeys.ADAPTER_METADATA]
+    )
+
+
+def test_a_type_change_to_vertex_with_a_stored_key_is_allowed(monkeypatch):
+    monkeypatch.delenv(MODE_ENV, raising=False)
+    stored = SimpleNamespace(adapter_id=OPENAI_LLM, metadata={"json_credentials": SA_KEY})
+    attrs = {AdapterKeys.ADAPTER_ID: VERTEX_LLM}
+    assert _validate(stored, attrs) == attrs
+
+
+def test_a_type_change_to_a_class_without_the_check_reads_nothing_with_the_guard_off(
+    monkeypatch,
+):
+    monkeypatch.delenv(MODE_ENV, raising=False)
+    attrs = {AdapterKeys.ADAPTER_ID: OPENAI_LLM}
+    assert _validate(_MustNotRead(adapter_id=VERTEX_LLM), attrs) == attrs

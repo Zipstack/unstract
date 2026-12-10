@@ -1,9 +1,9 @@
 """Vertex AI adapters refuse a blank key (UN-4757).
 
 LiteLLM reads an empty ``vertex_credentials`` as none and falls back to the
-pod's own credentials (the ``VERTEXAI_CREDENTIALS`` env var, then Application
-Default Credentials), so a blank key would run the call as the pod's Google
-identity instead of the tenant's service account.
+pod's own credentials (``VERTEXAI_CREDENTIALS``, or ``VERTEX_CREDENTIALS`` for
+embeddings, then Application Default Credentials), so a blank key would run
+the call as the pod's Google identity instead of the tenant's service account.
 """
 
 import json
@@ -15,7 +15,10 @@ from unstract.sdk1.adapters.base1 import (
     VertexAIEmbeddingParameters,
     VertexAILLMParameters,
 )
-from unstract.sdk1.adapters.blank_credentials import check_blank_credentials_by_id
+from unstract.sdk1.adapters.blank_credentials import (
+    check_blank_credentials_by_id,
+    has_blank_credentials_check,
+)
 from unstract.sdk1.adapters.constants import Common
 from unstract.sdk1.exceptions import SdkError
 
@@ -155,6 +158,31 @@ def test_the_save_check_reads_the_key_validate_passes_on(
     else:
         check_blank_credentials_by_id(_adapter_id("LLM"), full)
         VertexAILLMParameters.validate(full)
+
+
+@pytest.mark.parametrize(
+    "credentials", [{"type": "service_account"}, ["k"], 5, {}, [], 0]
+)
+def test_a_key_that_is_not_text_is_told_so(credentials: object) -> None:
+    with pytest.raises(ValueError, match="as text"):
+        check_blank_credentials_by_id(
+            _adapter_id("LLM"), {**LLM_METADATA, "json_credentials": credentials}
+        )
+
+
+def test_a_null_key_is_told_it_is_required() -> None:
+    with pytest.raises(ValueError, match=REFUSED):
+        check_blank_credentials_by_id(
+            _adapter_id("LLM"), {**LLM_METADATA, "json_credentials": None}
+        )
+
+
+def test_only_vertex_adapters_have_the_check() -> None:
+    assert has_blank_credentials_check(_adapter_id("LLM"))
+    assert has_blank_credentials_check(_adapter_id("EMBEDDING"))
+    openai = next(i for i in Adapterkit().adapters if i.startswith("openai|"))
+    assert not has_blank_credentials_check(openai)
+    assert not has_blank_credentials_check("nope|00000000")
 
 
 def test_the_save_check_passes_a_service_account_key() -> None:
