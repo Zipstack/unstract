@@ -7,6 +7,7 @@ A node mixing object and scalar values is a compile-time error. Reserved attribu
 words cannot be used as child-node key names.
 """
 
+import contextvars
 import logging
 from typing import Any
 
@@ -38,6 +39,64 @@ _DEFAULT_MAX_DEPTH = 100
 #: same number as `max_description_len`, because reusing a cap named for one
 #: field to bound another is how a later edit to either silently moves both.
 MAX_ALIAS_LEN = 100
+
+
+#: How many leaves may emit alias warnings in one compile, before the rest are
+#: summarised in a single line.
+#:
+#: The per-leaf tally below bounds lines per LEAF, which is what the
+#: one-line-per-entry defect needed. It does not bound the number of leaves, and
+#: nothing does until `_enforce_shape_caps` runs -- which is AFTER this walk, by
+#: necessity: the walk is what produces the specs those caps count. So a 256 KiB
+#: payload of 1,303 offending leaves emitted 2,606 WARNING records (~100 KB of
+#: message text) and was then refused for `max_leaves=200`. At 60 submits/min
+#: from one key inside its own quota that is ~156,000 warning lines a minute.
+#:
+#: Generous on purpose: a real schema has a handful of offending leaves, so this
+#: never truncates a useful diagnostic. It only bounds the pathological case.
+_WARN_LEAF_BUDGET = 25
+
+
+class _AliasWarnBudget:
+    """Per-compile budget for alias warnings.
+
+    Held in a `ContextVar` rather than threaded through `_walk` ->
+    `_walk_array` -> `_append_leaf` -> `_parse_aliases`, and rather than kept
+    at module scope: a module-level counter is shared by concurrent compiles in
+    the same process and has to be reset on every error path, while a
+    ContextVar is per-request by construction and needs neither.
+    """
+
+    __slots__ = ("remaining", "suppressed")
+
+    def __init__(self) -> None:
+        self.remaining = _WARN_LEAF_BUDGET
+        self.suppressed = 0
+
+    def take(self) -> bool:
+        """True while this leaf may narrate."""
+        if self.remaining > 0:
+            self.remaining -= 1
+            return True
+        self.suppressed += 1
+        return False
+
+    def flush(self) -> None:
+        if self.suppressed:
+            logger.warning(
+                "alias normalisation: %d further leaf/leaves had aliases "
+                "dropped or truncated; per-leaf detail suppressed after %d "
+                "leaves. Fix the ones above and re-submit to see the rest.",
+                self.suppressed,
+                _WARN_LEAF_BUDGET,
+            )
+
+
+#: Unset outside a compile, which is what makes `_parse_aliases` usable on its
+#: own (the tests call it directly) -- no budget means no suppression.
+_alias_warn_budget: "contextvars.ContextVar[_AliasWarnBudget | None]" = (
+    contextvars.ContextVar("agent_kv_alias_warn_budget", default=None)
+)
 
 
 def _parse_aliases(raw: Any, path: str) -> list[str]:
@@ -120,6 +179,13 @@ def _parse_aliases(raw: Any, path: str) -> list[str]:
         if alias not in seen_set:
             seen_set.add(alias)
             seen.append(alias)
+    # One decision per LEAF, so a leaf either narrates all of its problems or
+    # none of them -- a leaf that reported its blanks but not its truncations
+    # would read as having none.
+    budget = _alias_warn_budget.get()
+    if (blanks or dropped_types or truncated) and budget is not None:
+        if not budget.take():
+            return seen
     if blanks:
         logger.warning("'%s': dropped %d blank alias(es)", path, blanks)
     if dropped_types:
@@ -336,6 +402,19 @@ def _append_leaf(
 
 
 def _compile_both(spec_json: dict[str, Any], max_depth: int = _DEFAULT_MAX_DEPTH):
+    budget = _AliasWarnBudget()
+    token = _alias_warn_budget.set(budget)
+    try:
+        return _compile_both_inner(spec_json, max_depth)
+    finally:
+        # Flushed even when the walk raises: a schema refused for depth or for
+        # a bad format has still already logged whatever it logged, and the
+        # suppressed count is only meaningful next to those lines.
+        budget.flush()
+        _alias_warn_budget.reset(token)
+
+
+def _compile_both_inner(spec_json: dict[str, Any], max_depth: int = _DEFAULT_MAX_DEPTH):
     if not isinstance(spec_json, dict):
         raise ValueError("Top-level key schema must be a JSON object")
     out: list[KeySpec] = []

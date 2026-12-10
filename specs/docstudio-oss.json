@@ -888,7 +888,7 @@
         "type": "object"
       },
       "SubmitFailed": {
-        "description": "A single-document submit that was accepted and then could not be run.\n\nThe job row exists and is already terminal, so the id is the handle for\nreading what happened rather than something to retry against.",
+        "description": "A single-document submit that was accepted and then could not be run.\n\nThe id is a handle for reading what happened, not something to retry\nagainst -- but **only where a row was written**. A failure raised before\nthe row is saved (a presigned fetch refused, a document that failed the\nextension, size or MIME gates) is reported in this shape with\n`job_saved=False`, so `GET /{job_id}` for it answers 404. The `error`\nfield is the whole explanation in that case, which is why it is required\nhere rather than being a pointer to the row.",
         "properties": {
           "error": {
             "type": "string"
@@ -1070,6 +1070,30 @@
               }
             },
             "description": "No usable Agent-KV API key was supplied -- absent, malformed, unknown, or revoked."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "NotFound": {
+                    "value": {
+                      "errors": [
+                        {
+                          "attr": null,
+                          "code": "not_found",
+                          "detail": "Not found."
+                        }
+                      ],
+                      "type": "client_error"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Only reachable with `timeout` set. A synchronous submit holds the request open and then reads the result, and a `delete_after_read` job whose files were purged while the caller was still waiting answers 404 here for the same reason `GET /{job_id}/result` does -- the caller who cannot poll must not be the one caller still handed data they asked to have destroyed. An asynchronous submit never answers 404."
           },
           "429": {
             "content": {

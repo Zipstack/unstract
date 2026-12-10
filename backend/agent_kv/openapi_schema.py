@@ -272,8 +272,13 @@ class CancelAccepted(serializers.Serializer):
 class SubmitFailed(serializers.Serializer):
     """A single-document submit that was accepted and then could not be run.
 
-    The job row exists and is already terminal, so the id is the handle for
-    reading what happened rather than something to retry against.
+    The id is a handle for reading what happened, not something to retry
+    against -- but **only where a row was written**. A failure raised before
+    the row is saved (a presigned fetch refused, a document that failed the
+    extension, size or MIME gates) is reported in this shape with
+    `job_saved=False`, so `GET /{job_id}` for it answers 404. The `error`
+    field is the whole explanation in that case, which is why it is required
+    here rather than being a pointer to the row.
     """
 
     job_id = serializers.UUIDField()
@@ -489,6 +494,16 @@ SUBMIT_SCHEMA = extend_schema_view(
                 "failed; a batch in which nothing was accepted carries the "
                 "batch body with `accepted: 0`; an unexpected fault carries "
                 "the standard error body.",
+            ),
+            404: OpenApiResponse(
+                ErrorResponse,
+                description="Only reachable with `timeout` set. A synchronous "
+                "submit holds the request open and then reads the result, and "
+                "a `delete_after_read` job whose files were purged while the "
+                "caller was still waiting answers 404 here for the same "
+                "reason `GET /{job_id}/result` does -- the caller who cannot "
+                "poll must not be the one caller still handed data they asked "
+                "to have destroyed. An asynchronous submit never answers 404.",
             ),
             501: OpenApiResponse(
                 ErrorResponse,

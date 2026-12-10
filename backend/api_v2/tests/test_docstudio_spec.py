@@ -129,11 +129,16 @@ REFUSABLE_OPERATIONS = (
     DEPLOYMENT_OPERATIONS | {"list_deployments"} | AGENT_KV_OPERATIONS
 )
 
-#: The operations that name a resource which may not exist. Submit is the one
-#: agentic operation that names none -- it creates the job it answers with.
-MISSING_RESOURCE_OPERATIONS = DEPLOYMENT_OPERATIONS | (
-    AGENT_KV_OPERATIONS - {"agentic_extract_submit"}
-)
+#: The operations that name a resource which may not exist.
+#:
+#: Submit is included, which is not obvious: it creates the job it answers
+#: with, so it names no resource a caller could get wrong. But with `timeout`
+#: set it holds the request open and then READS the result, and a
+#: `delete_after_read` job whose files were purged while the caller was still
+#: waiting answers 404 there -- the same answer `GET /{job_id}/result` gives a
+#: purged job, for the same reason. An asynchronous submit never answers 404,
+#: so this covers one branch of the operation rather than all of it.
+MISSING_RESOURCE_OPERATIONS = DEPLOYMENT_OPERATIONS | AGENT_KV_OPERATIONS
 
 
 @pytest.fixture(autouse=True)

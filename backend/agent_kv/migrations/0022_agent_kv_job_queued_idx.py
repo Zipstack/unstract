@@ -74,8 +74,8 @@ BEGIN
     -- search_path, so an operator pasting the hint into a fresh psql session
     -- would drop nothing and be told it succeeded.
     drop_hint := format(
-        'SET search_path TO %I; DROP INDEX CONCURRENTLY IF EXISTS %I.%I;',
-        current_schema(), current_schema(), '{INDEX_NAME}'
+        'DROP INDEX CONCURRENTLY IF EXISTS %I.%I;',
+        current_schema(), '{INDEX_NAME}'
     );
     SELECT pg_get_indexdef(i.indexrelid), i.indisvalid INTO idx_def, idx_valid
     FROM pg_class c

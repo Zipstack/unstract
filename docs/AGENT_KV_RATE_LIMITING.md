@@ -22,7 +22,27 @@ their behaviours are opposites.
 | Concurrent extractions | one organization | 5 | **Queues.** The job is accepted `PENDING` and dispatched when a slot frees |
 | Concurrent extractions | the whole installation | disabled (`0`) | Queues, exactly as above |
 | Requests per minute | one API key | 60 | **Refuses** with a `429` (`key_rate_limit_exceeded`) |
-| Jobs waiting for a slot | one organization | 35 | **Refuses** with a `429` (`queue_full`). The queue needs a depth bound as well as a time bound: accepting a job stages its document to object storage, so an unbounded backlog is committed storage for work that may never run |
+| Jobs waiting for a slot | one organization | 35 at a ceiling of 5, derived | **Refuses** with a `429` (`queue_full`). The queue needs a depth bound as well as a time bound: accepting a job stages its document to object storage, so an unbounded backlog is committed storage for work that may never run |
+
+The depth and wait bounds are **derived from that organization's own ceiling**,
+not fixed: a tenant pinned to a ceiling of 1 gets a depth of 32 and a 32-hour
+wait budget, while one at 50 gets 50 and one hour. Lowering a ceiling *raises*
+the wait budget, because fewer slots mean a legitimate batch takes longer to
+drain. `agent_kv/queue_bounds.py` is the one definition; the settings and the
+runtime both read it.
+
+**The five `429` codes**, which `errors[0].code` distinguishes:
+`key_rate_limit_exceeded`, `queue_full`, `limiter_unavailable`,
+`org_concurrency_limit_exceeded` and `platform_concurrency_limit_exceeded`.
+`Retry-After` is sent on the first and third, where the wait is known.
+
+**The first two rows say "Queues", and there are two states where they do
+not.** A concurrency ceiling answers `429` rather than queueing when
+`AGENT_KV_QUEUEING_ENABLED=false` (see *Turning queueing off*), and when the
+limiter itself is unreachable — both limiters **fail closed**, so a Redis
+outage refuses with `limiter_unavailable` no matter how much room the ceiling
+has. Treat the table as the steady state, not as a guarantee that a ceiling
+never refuses.
 
 "Concurrent" means *extracting*, not *submitted*. A caller may submit a 32-file
 batch against a ceiling of 5; five extract and twenty-seven wait.

@@ -12,6 +12,7 @@ from unstract.agent_kv_schema import (
     SchemaError,
     compile_schema,
 )
+from unstract.agent_kv_schema import kv_schema
 from unstract.agent_kv_schema.kv_schema import compile_all
 from unstract.agent_kv_schema.kv_schema import MAX_ALIAS_LEN
 
@@ -808,3 +809,37 @@ def test_declaring_both_is_silent_because_the_author_chose(caplog):
         with caplog.at_level(logging.INFO):
             compile_all(spec)
         assert not [r for r in caplog.records if "_dedup" in r.getMessage()]
+
+
+def test_alias_warnings_are_bounded_per_compile(caplog):
+    """The per-leaf tally bounds lines per leaf; nothing bounded the leaves.
+
+    `_enforce_shape_caps` is what limits leaf count and it runs AFTER the walk,
+    by necessity -- the walk is what produces the specs it counts. So the only
+    bound in force during the walk is `AGENT_KV_MAX_SCHEMA_BYTES`, and a
+    256 KiB payload of ~1,300 offending leaves emitted ~2,600 WARNING records
+    (~100 KB of message text) before being refused for `max_leaves=200`. At 60
+    submits/min from one key inside its own quota that is ~156,000 warning
+    lines a minute.
+
+    Asserted as an upper bound derived from the budget, not as a magic number.
+    """
+    keys = {
+        f"k{i}": {"description": "d", "aliases": ["", "Y" * 150]}
+        for i in range(600)
+    }
+    with caplog.at_level(logging.WARNING):
+        with pytest.raises(SchemaError):
+            compile_schema({"keys": keys})
+
+    records = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    # Two lines per narrating leaf (blanks + truncated), plus one summary.
+    assert len(records) <= kv_schema._WARN_LEAF_BUDGET * 2 + 1, (
+        f"{len(records)} warning records for one refused request"
+    )
+    # The suppressed ones are still accounted for, so the bound does not hide
+    # the scale of the problem from whoever reads the log.
+    assert any("further leaf" in r.getMessage() for r in records)
+    assert any("600" in r.getMessage() or "57" in r.getMessage() for r in records) or any(
+        "suppressed" in r.getMessage() for r in records
+    )

@@ -81,6 +81,21 @@ _TIMEOUTS = (5, 30)
 #: checks worker liveness, not a stalled thread.
 _DEADLINE_SECONDS = 60
 
+#: Ceiling on ALL presigned fetches in one submit, not just each one.
+#:
+#: `_DEADLINE_SECONDS` bounds a single fetch. Submit accepts up to
+#: `MAX_FILES_PER_SUBMIT` presigned URLs and fetches them one after another in
+#: the same request, so the per-fetch bound multiplies: 32 origins each
+#: trickling just inside 60s hold one worker thread for ~32 minutes, against a
+#: gunicorn worker count far below 32. Nothing above this layer bounds it --
+#: the job rows are not yet saved, so no sweep sees them, and the slot is
+#: already held per file.
+#:
+#: 180s is deliberately far below the per-fetch bound times the file cap: a
+#: legitimate 32-file batch off S3 completes in seconds, so this is reached
+#: only by origins that are slow or hostile.
+_BATCH_DEADLINE_SECONDS = 180
+
 #: Ceiling on one read, so the running size check can refuse a body that lies
 #: about its `Content-Length` before much of it is on disk. A read may return
 #: less, which is what keeps the deadline responsive.
@@ -157,7 +172,7 @@ def _filename(parsed) -> str:
     return parsed.path.rsplit("/", 1)[-1] if parsed.path else "presigned-document"
 
 
-def fetch(url: str) -> TemporaryUploadedFile:
+def fetch(url: str, *, batch_deadline: float | None = None) -> TemporaryUploadedFile:
     """Download ``url`` into a temporary file and return it as an upload.
 
     The caller owns the returned file and must ``close()`` it, which is what
@@ -191,6 +206,10 @@ def fetch(url: str) -> TemporaryUploadedFile:
     delivered = False
     # Started before the request, so connect time counts against it too.
     deadline = time.monotonic() + _DEADLINE_SECONDS
+    if batch_deadline is not None:
+        # Whichever bites first. The batch bound is absolute, so a late file in
+        # a slow batch gets whatever is left of it rather than a fresh 60s.
+        deadline = min(deadline, batch_deadline)
     try:
         with requests.get(
             url, stream=True, timeout=_TIMEOUTS, allow_redirects=False
@@ -236,8 +255,14 @@ def fetch(url: str) -> TemporaryUploadedFile:
                         downloaded,
                         _DEADLINE_SECONDS + (time.monotonic() - deadline),
                     )
+                    whole_batch = (
+                        batch_deadline is not None and time.monotonic() > batch_deadline
+                    )
                     raise PresignedFetchError(
-                        f"Fetching {safe} exceeded {_DEADLINE_SECONDS}s"
+                        f"Fetching {safe} exceeded the "
+                        f"{_BATCH_DEADLINE_SECONDS}s budget for the whole submit"
+                        if whole_batch
+                        else f"Fetching {safe} exceeded {_DEADLINE_SECONDS}s"
                     )
                 # `decode_content=True` because requests does the decoding in
                 # `iter_content`, not on the raw response -- without it a

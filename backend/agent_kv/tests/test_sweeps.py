@@ -46,6 +46,7 @@ from utils.user_context import UserContext  # noqa: E402
 
 from agent_kv import internal_views as iv  # noqa: E402
 from agent_kv import maintenance  # noqa: E402
+from agent_kv import queueing  # noqa: E402
 from agent_kv.models import AgentKVJob, JobStatus  # noqa: E402
 from agent_kv.rate_limiter import SLOT_TTL_SECONDS  # noqa: E402
 
@@ -79,9 +80,22 @@ def _phase4_queries(queue_expired=(), queued_orgs=()):
     expired_qs = mock.MagicMock()
     expired_qs.order_by.return_value.__getitem__.return_value = list(queue_expired)
     orgs_qs = mock.MagicMock()
-    orgs_qs.values_list.return_value.distinct.return_value.__getitem__.return_value = (
-        list(queued_orgs)
-    )
+    # The chain the promoter ACTUALLY makes, which is
+    # `.values(...).annotate(...).order_by(...).values_list(...)[:n]` -- FIFO
+    # across organisations by each one's oldest queued job.
+    #
+    # It was wired as `.values_list(...).distinct()[:n]`, a chain with a
+    # `.distinct()` the code does not call and missing the three calls it
+    # does. MagicMock auto-creates any attribute path, so the mismatch raised
+    # nothing -- the promoter just received a fresh MagicMock whose `list()`
+    # is empty. No test had seeded this parameter non-empty, so nothing
+    # failed; the parameter read as available coverage and provided none.
+    # `test_the_sweep_promotes_for_each_queued_organisation` below is the
+    # test it was there for, and it only works with the chain right.
+    (
+        orgs_qs.values.return_value.annotate.return_value.order_by.return_value
+        .values_list.return_value.__getitem__.return_value
+    ) = list(queued_orgs)
     return [expired_qs, orgs_qs]
 
 
@@ -1304,3 +1318,33 @@ def test_a_job_the_sweep_did_not_terminalize_gets_no_webhook():
     m_hook.assert_not_called()
     # And the slot is not released either -- the winner released its own.
     m_rel.assert_not_called()
+
+
+@mock.patch.object(queueing, "promote_for_organization")
+@mock.patch.object(AgentKVJob, "objects")
+def test_the_sweep_promotes_for_each_queued_organisation(m_objects, m_promote):
+    """Phase 4's promotion half, which had no test seeding it.
+
+    This is the sweep's liveness guarantee: finalize promotes the next queued
+    job on the happy path, and this phase is what covers the cases where that
+    release never ran or its promote failed. On a deployment that has not
+    hand-registered the finalize hook it is the only promoter there is, so a
+    phase that selected nothing would leave every queued job waiting for its
+    expiry instead of its slot.
+
+    Seeds two organisations and asserts both are promoted for, through the
+    real query chain rather than a restatement of it.
+    """
+    _wire_sweep_phases(m_objects, queued_orgs=[11, 22])
+    m_promote.return_value = 1
+
+    result = maintenance.run_sweep()
+
+    # Both organisations, in the order the FIFO query returns them.
+    assert [c.args[0] for c in m_promote.call_args_list] == [11, 22]
+    assert result["promoted"] == 2, result
+    # Budgeted per organisation, so one org cannot consume the whole tick.
+    assert all(
+        c.kwargs["budget"] == queueing._PROMOTE_PER_ORG_LIMIT
+        for c in m_promote.call_args_list
+    )

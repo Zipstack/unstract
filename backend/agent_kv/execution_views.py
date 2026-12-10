@@ -683,7 +683,7 @@ def _resolved_adapters(entry: dict, agent_kv_key) -> dict:
     return requested
 
 
-def _document_for(spec: dict, v: dict) -> tuple:
+def _document_for(spec: dict, v: dict, batch_deadline: float | None = None) -> tuple:
     """``(upload, error)`` for one `file_specs` entry.
 
     An uploaded document is already here and was already gated at validation
@@ -701,7 +701,7 @@ def _document_for(spec: dict, v: dict) -> tuple:
     """
     if spec["upload"] is not None:
         return spec["upload"], None
-    upload = presigned.fetch(spec["url"])
+    upload = presigned.fetch(spec["url"], batch_deadline=batch_deadline)
     try:
         validated_upload(upload)
         spec["pages_total"], spec["pages_selected"] = page_counts(
@@ -726,6 +726,7 @@ def _accept_one_file(
     spec: dict,
     batch_id,
     accepted_any: bool,
+    batch_deadline: float | None = None,
 ) -> dict:
     """Create, stage, slot and dispatch the job for ONE document.
 
@@ -831,7 +832,7 @@ def _accept_one_file(
     job_saved = False
     fetched = None
     try:
-        upload, doc_error = _document_for(spec, v)
+        upload, doc_error = _document_for(spec, v, batch_deadline)
         # Assigned BEFORE the error check: a document that was fetched and
         # then refused still has a temporary file to drop.
         fetched = upload if (spec["url"] and upload is not None) else None
@@ -1064,6 +1065,12 @@ class SubmitView(APIView):
         batched = serializer.uploads_field == "files"
         batch_id = uuid.uuid4() if batched else None
 
+        # One budget for every presigned fetch in this submit, computed before
+        # the loop so it is shared rather than restarted per file -- see
+        # `presigned._BATCH_DEADLINE_SECONDS` for why the per-fetch bound alone
+        # is not enough.
+        batch_deadline = time.monotonic() + presigned._BATCH_DEADLINE_SECONDS
+
         outcomes: list[dict] = []
         for spec in serializer.file_specs:
             outcomes.append(
@@ -1077,6 +1084,7 @@ class SubmitView(APIView):
                     spec=spec,
                     batch_id=batch_id,
                     accepted_any=any(o["error"] is None for o in outcomes),
+                    batch_deadline=batch_deadline,
                 )
             )
 

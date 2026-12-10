@@ -22,6 +22,15 @@ To build the index out of band first, so the migration no-ops on
     CREATE INDEX CONCURRENTLY IF NOT EXISTS agent_kv_job_batch_idx
         ON agent_kv_job (batch_id) WHERE batch_id IS NOT NULL;
 
+The definition check also fires on a database that applied an **earlier,
+pre-split `0019`** -- the version of that migration which created this index
+itself, before the index was moved here. That state exists only on a developer
+machine that migrated from an intermediate commit of this branch: `0019`
+onwards are all unreleased, so no staging or production database can be in it.
+The fix there is the same `DROP INDEX` the message prints, and the check is
+deliberately *not* relaxed to tolerate it -- an index whose definition differs
+from the one the model declares is exactly what this guard exists to catch.
+
 A CONCURRENTLY build waits for every transaction older than it to finish, so a
 long-running or idle-in-transaction session can hold `migrate` open. If the
 build is interrupted the index is left INVALID and every later `migrate` stops
@@ -50,7 +59,23 @@ DO $$
 DECLARE
     idx_def text;
     idx_valid boolean;
+    drop_hint text;
 BEGIN
+    -- Schema-QUALIFIED, and deliberately without a `SET search_path`
+    -- alongside it. A bare index name resolves against the session's
+    -- `search_path`, which for an operator pasting this out of a migration
+    -- failure is almost never the schema the index is in -- so it matches
+    -- nothing, reports success, and the next `migrate` stops here again.
+    --
+    -- Qualifying the name fixes that on its own. Prefixing a `SET` would
+    -- break it instead: `psql -c` runs multiple statements in ONE
+    -- transaction, and `DROP INDEX CONCURRENTLY cannot run inside a
+    -- transaction block`, so the pasted hint would error and drop nothing.
+    -- Verified both ways against pg15.
+    drop_hint := format(
+        'DROP INDEX CONCURRENTLY IF EXISTS %I.%I;',
+        current_schema(), '{INDEX_NAME}'
+    );
     SELECT pg_get_indexdef(i.indexrelid), i.indisvalid INTO idx_def, idx_valid
     FROM pg_class c
     JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -62,11 +87,11 @@ BEGIN
     END IF;
 
     IF NOT idx_valid THEN
-        RAISE EXCEPTION 'Index {INDEX_NAME} exists but is INVALID (a prior CREATE INDEX CONCURRENTLY was interrupted). Drop it and re-run: DROP INDEX CONCURRENTLY IF EXISTS {INDEX_NAME};';
+        RAISE EXCEPTION 'Index {INDEX_NAME} exists but is INVALID (a prior CREATE INDEX CONCURRENTLY was interrupted). Drop it and re-run: %', drop_hint;
     END IF;
 
     IF idx_def NOT LIKE '%{INDEX_DEF_SUFFIX}' THEN
-        RAISE EXCEPTION 'Index {INDEX_NAME} exists with an unexpected definition (%), expected {INDEX_DEF_SUFFIX}. Drop it and re-run: DROP INDEX CONCURRENTLY IF EXISTS {INDEX_NAME};', idx_def;
+        RAISE EXCEPTION 'Index {INDEX_NAME} exists with an unexpected definition (%), expected {INDEX_DEF_SUFFIX}. Drop it and re-run: %', idx_def, drop_hint;
     END IF;
 END
 $$;

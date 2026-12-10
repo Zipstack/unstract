@@ -12,6 +12,8 @@ import os
 from unittest import mock
 
 import django
+import time
+
 import pytest
 from django.apps import apps
 
@@ -504,13 +506,18 @@ def test_the_slot_is_taken_before_the_download(
     m_limiter.acquire_slot.side_effect = lambda *a, **k: (
         order.append("slot") or SlotDecision(acquired=True, limit_type=None, limit=5)
     )
-    m_fetch.side_effect = lambda url: (order.append("fetch") or _pdf())
+    # `**kwargs` because submit now passes a batch-wide `batch_deadline`; the
+    # assertion below checks it arrives rather than just tolerating it.
+    m_fetch.side_effect = lambda url, **kwargs: (order.append("fetch") or _pdf())
     m_save.side_effect = _stamp_created_at
 
     resp = ev.SubmitView.as_view()(_authed_post())
 
     assert resp.status_code == 202
     assert order == ["slot", "fetch"]
+    # The shared budget reaches the fetch: without it each file restarts its
+    # own 60s clock and a 32-file batch has no aggregate bound at all.
+    assert m_fetch.call_args.kwargs.get("batch_deadline") is not None
 
 
 @mock.patch.object(ev, "dispatch_job")
@@ -915,3 +922,49 @@ def test_a_urllib3_body_error_is_reported_as_a_fetch_failure(exc, expected):
         with pytest.raises(presigned.PresignedFetchError) as caught:
             presigned.fetch(URL)
     assert expected in str(caught.value)
+
+
+def test_the_whole_submit_shares_one_fetch_budget():
+    """`_DEADLINE_SECONDS` bounds ONE fetch; submit does up to 32 of them.
+
+    Each fetch restarted its own 60s clock, so 32 origins trickling just inside
+    that bound held one worker thread for ~32 minutes -- against a gunicorn
+    worker count far below 32, and with nothing above this layer bounding it:
+    the rows are not yet saved so no sweep sees them, and the slot is already
+    held per file.
+
+    Asserted by passing a batch deadline that has ALREADY expired, which is the
+    state a late file in a slow batch is in.
+    """
+    fake = _FakeResponse(
+        headers={"Content-Type": "application/pdf"}, chunks=[b"x" * 16]
+    )
+    with mock.patch.object(presigned.requests, "get", return_value=fake):
+        with pytest.raises(presigned.PresignedFetchError) as exc:
+            presigned.fetch(
+                "https://b.s3.amazonaws.com/k.pdf",
+                batch_deadline=time.monotonic() - 1,
+            )
+
+    # Names the budget that was actually exceeded: a caller told "exceeded 60s"
+    # for a file whose own fetch had barely started cannot act on it.
+    assert str(presigned._BATCH_DEADLINE_SECONDS) in str(exc.value)
+    assert "whole submit" in str(exc.value)
+
+
+def test_a_fresh_batch_budget_does_not_shorten_a_single_fetch():
+    """The batch bound is a ceiling, not a replacement.
+
+    `min(own, batch)` is only correct if a batch deadline further out than the
+    per-fetch one leaves that fetch's own 60s intact -- otherwise every first
+    file in a batch would inherit the batch's remaining time as its own.
+    """
+    fake = _FakeResponse(
+        headers={"Content-Type": "application/pdf"}, chunks=[b"%PDF-1.4 " + b"x" * 16]
+    )
+    with mock.patch.object(presigned.requests, "get", return_value=fake):
+        upload = presigned.fetch(
+            "https://b.s3.amazonaws.com/k.pdf",
+            batch_deadline=time.monotonic() + presigned._BATCH_DEADLINE_SECONDS,
+        )
+    assert upload.size > 0
