@@ -1,5 +1,6 @@
 import os
 import pathlib
+import time
 from unittest import mock
 
 import django
@@ -402,12 +403,101 @@ def test_a_member_already_in_the_set_is_not_an_acquisition(m_time, m_redis, m_li
     assert decision.limit_type not in ("organization", "platform")
 
 
-def test_the_script_only_grants_when_it_actually_added_the_member():
-    """`ZADD` returns the number of members it added, so 0 means the member
-    was already there. Without this branch the script returns 1 for a member
-    it did not add.
+# ---------------------------------------------------------------------------
+# The script RUN, not mocked. Every test above stubs `_redis` and asserts on
+# `eval`'s return value, so the Lua body -- which is where both ceilings are
+# actually enforced -- never executes. An off-by-one in it (`>` for `>=`)
+# admits work over the ceiling with the whole suite green.
+# ---------------------------------------------------------------------------
+import fakeredis  # noqa: E402
+
+
+@pytest.fixture
+def fake_redis(monkeypatch):
+    server = fakeredis.FakeStrictRedis()
+    monkeypatch.setattr(rl, "_redis", lambda: server)
+    server.flushall()
+    return server
+
+
+def _acquire(org, job, org_limit=2, global_limit=0, monkeypatch=None):
+    with mock.patch.object(rl, "_org_limit", return_value=org_limit), mock.patch.object(
+        rl, "_global_limit", return_value=global_limit
+    ):
+        return rl.AgentKVConcurrencyLimiter.acquire_slot(org, job)
+
+
+def test_the_org_ceiling_is_exact_when_the_script_runs(fake_redis):
+    """`>=` not `>`: a limit of 2 admits exactly 2."""
+    assert _acquire("o1", "j1").acquired is True
+    assert _acquire("o1", "j2").acquired is True
+
+    third = _acquire("o1", "j3")
+    assert third.acquired is False
+    assert third.limit_type == "organization"
+    assert fake_redis.zcard("agent_kv:inflight:o1") == 2
+
+
+def test_the_platform_ceiling_is_exact_when_the_script_runs(fake_redis):
+    """The platform ceiling counts across organisations, and `>=` means a
+    limit of 2 admits exactly 2 platform-wide.
     """
-    body = rl.AgentKVConcurrencyLimiter._ACQUIRE_SCRIPT
-    assert "local added = redis.call('ZADD', org_key, now, member)" in body
-    assert "if added == 0 then" in body
-    assert body.index("local added") < body.index("if added == 0 then")
+    assert _acquire("o1", "j1", global_limit=2).acquired is True
+    assert _acquire("o2", "j2", global_limit=2).acquired is True
+
+    third = _acquire("o3", "j3", global_limit=2)
+    assert third.acquired is False
+    assert third.limit_type == "platform"
+    assert fake_redis.zcard(rl.GLOBAL_INFLIGHT_KEY) == 2
+
+
+def test_a_zero_platform_ceiling_really_is_disabled(fake_redis):
+    """0 means no ceiling, not a ceiling of zero."""
+    for n in range(5):
+        assert _acquire("o1", f"j{n}", org_limit=99, global_limit=0).acquired is True
+
+
+def test_a_grant_writes_both_sets_and_release_clears_both(fake_redis):
+    """A member left in the platform set after release leaks platform
+    capacity for the full six-hour TTL.
+    """
+    assert _acquire("o1", "j1").acquired is True
+    assert fake_redis.zscore("agent_kv:inflight:o1", "j1") is not None
+    assert fake_redis.zscore(rl.GLOBAL_INFLIGHT_KEY, "j1") is not None
+
+    rl.AgentKVConcurrencyLimiter.release("o1", "j1")
+
+    assert fake_redis.zscore("agent_kv:inflight:o1", "j1") is None
+    assert fake_redis.zscore(rl.GLOBAL_INFLIGHT_KEY, "j1") is None
+
+
+def test_re_acquiring_the_same_job_is_not_a_second_slot(fake_redis):
+    """THE defect this branch exists for, run end to end: the member is the
+    job id, so the second caller adds no capacity. Reporting it as acquired
+    is what made the loser of a promotion race release the winner's slot.
+    """
+    assert _acquire("o1", "j1").acquired is True
+
+    again = _acquire("o1", "j1")
+
+    assert again.acquired is False
+    assert again.limit_type == "already_held"
+    # No capacity was consumed, in either set.
+    assert fake_redis.zcard("agent_kv:inflight:o1") == 1
+    assert fake_redis.zcard(rl.GLOBAL_INFLIGHT_KEY) == 1
+    # And the slot the first caller holds is still there.
+    assert fake_redis.zscore("agent_kv:inflight:o1", "j1") is not None
+
+
+def test_stale_members_are_trimmed_from_both_sets(fake_redis):
+    """Both sets self-heal: a slot whose holder died is dropped once it is
+    older than the TTL, rather than shrinking the ceiling forever.
+    """
+    stale = time.time() - rl._SLOT_TTL_SECONDS - 1
+    fake_redis.zadd("agent_kv:inflight:o1", {"dead": stale})
+    fake_redis.zadd(rl.GLOBAL_INFLIGHT_KEY, {"dead": stale})
+
+    assert _acquire("o1", "j1", org_limit=1).acquired is True
+
+    assert fake_redis.zscore("agent_kv:inflight:o1", "dead") is None
+    assert fake_redis.zscore(rl.GLOBAL_INFLIGHT_KEY, "dead") is None
