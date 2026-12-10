@@ -2,6 +2,8 @@
 
 from dataclasses import FrozenInstanceError
 
+import logging
+
 import pytest
 
 from unstract.agent_kv_schema import (
@@ -10,6 +12,7 @@ from unstract.agent_kv_schema import (
     SchemaError,
     compile_schema,
 )
+from unstract.agent_kv_schema.kv_schema import MAX_ALIAS_LEN
 
 VALID = {
     "quotation_number": {"description": "The quote number", "required": True},
@@ -581,11 +584,50 @@ def test_a_non_string_alias_entry_is_refused(entry):
 
 
 @pytest.mark.parametrize("blank", ["", "   ", "\t\n"])
-def test_a_blank_alias_is_refused(blank):
-    # Nothing on a page is labelled with whitespace, and an empty alias in the
-    # prompt is an instruction to match nothing in particular.
-    with pytest.raises(SchemaError, match="blank alias"):
-        compile_schema(_leaf_with(aliases=[blank]))
+def test_a_blank_alias_is_dropped_rather_than_refused(blank, caplog):
+    """Inverted deliberately: this used to assert a 400.
+
+    `aliases` was read by NOTHING before this release, so `["   "]` compiled
+    and extracted fine on the merge base -- a customer's stored schema. The
+    field's type and length were never published, so there was nothing to have
+    complied with, and refusing it here turns a working pipeline into a hard
+    failure on upgrade. Nothing on a page is labelled with whitespace, so
+    dropping it loses the author nothing; the warning is how they find out.
+
+    The shapes that ARE refused above are different: a bare string or a
+    non-string entry produced garbage aliases or a 500, so those were already
+    broken and the author has to see it.
+    """
+    with caplog.at_level(logging.WARNING):
+        out = compile_schema(_leaf_with(aliases=["Supplier", blank]))
+
+    assert out.key_specs[0].aliases == ["Supplier"]
+    assert "blank alias" in caplog.text
+
+
+def test_an_over_long_alias_is_truncated_rather_than_refused(caplog):
+    """`MAX_ALIAS_LEN` is net-new in this release, so it must not reject a
+    schema that compiled without it. Truncated at the cap, because the cap
+    exists to bound a prompt insertion and truncation does bound it.
+    """
+    long_alias = "X" * 150
+
+    with caplog.at_level(logging.WARNING):
+        out = compile_schema(_leaf_with(aliases=[long_alias]))
+
+    assert out.key_specs[0].aliases == ["X" * MAX_ALIAS_LEN]
+    assert "truncating" in caplog.text
+
+
+def test_an_alias_at_the_cap_is_untouched():
+    """The boundary: the cap is inclusive, so exactly MAX_ALIAS_LEN is fine
+    and nothing is logged about it.
+    """
+    exact = "Y" * MAX_ALIAS_LEN
+
+    out = compile_schema(_leaf_with(aliases=[exact]))
+
+    assert out.key_specs[0].aliases == [exact]
 
 
 def test_aliases_are_stripped_and_exactly_deduplicated():
@@ -613,16 +655,6 @@ def test_too_many_distinct_aliases_is_refused():
         compile_schema(_leaf_with(aliases=too_many))
 
 
-def test_an_overlong_alias_is_refused():
-    from unstract.agent_kv_schema.kv_schema import MAX_ALIAS_LEN
-
-    with pytest.raises(SchemaError, match="alias exceeds"):
-        compile_schema(_leaf_with(aliases=["x" * (MAX_ALIAS_LEN + 1)]))
-
-    # The bound itself is inclusive, so the cap is a cap and not an off-by-one.
-    assert compile_schema(_leaf_with(aliases=["x" * MAX_ALIAS_LEN])).key_specs[
-        0
-    ].aliases == ["x" * MAX_ALIAS_LEN]
 
 
 def test_aliases_on_an_array_column_are_compiled_too():

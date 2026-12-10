@@ -7,9 +7,12 @@ A node mixing object and scalar values is a compile-time error. Reserved attribu
 words cannot be used as child-node key names.
 """
 
+import logging
 from typing import Any
 
 from .dataclasses import ArraySpec, KeySpec
+
+logger = logging.getLogger(__name__)
 
 RESERVED = {"description", "format", "required", "aliases", "multivalued"}
 RESERVED_NODE = {
@@ -60,6 +63,17 @@ def _parse_aliases(raw: Any, path: str) -> list[str]:
     the prompt's sake: a repeated alias is repeated instruction, and a
     leading-space alias is a different string for no reason an author could
     see.
+
+    **A cap introduced in this release does not reject a stored schema.** The
+    two conditions above are shapes that were already broken -- a string or a
+    non-string entry produced garbage aliases or a 500 -- so refusing them is
+    a correction, and the author has to see it. Blankness and length are
+    different: `["   "]` and a 150-character alias compiled and extracted fine
+    on the merge base, because nothing read the field, and `MAX_ALIAS_LEN` is
+    net-new. 400ing them would turn a working pipeline into a hard failure on
+    upgrade for a field whose type and length were never published. So a blank
+    alias is dropped and an over-long one truncated, both with a warning, and
+    the extraction still runs.
     """
     if not isinstance(raw, list):
         raise ValueError(
@@ -74,11 +88,18 @@ def _parse_aliases(raw: Any, path: str) -> list[str]:
             )
         alias = item.strip()
         if not alias:
-            raise ValueError(f"'{path}' has a blank alias")
+            # Nothing to insert into a prompt, and nothing the author can see
+            # the loss of. Dropped rather than refused: see the docstring.
+            logger.warning("'%s' has a blank alias; dropping it", path)
+            continue
         if len(alias) > MAX_ALIAS_LEN:
-            raise ValueError(
-                f"'{path}' alias exceeds {MAX_ALIAS_LEN} characters: {alias[:40]!r}..."
+            logger.warning(
+                "'%s' alias exceeds %d characters; truncating it: %r...",
+                path,
+                MAX_ALIAS_LEN,
+                alias[:40],
             )
+            alias = alias[:MAX_ALIAS_LEN]
         if alias not in seen:
             seen.append(alias)
     return seen
