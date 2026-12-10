@@ -9,12 +9,9 @@ from dataclasses import dataclass, field
 # Both specs are FROZEN. They are compile output: produced once by
 # `kv_schema._walk` and then read by the cloud engine's prompt generator and QA
 # pass, and -- for the leaf paths only -- by the constraint evaluator in this
-# package. That last clause used to read "the prompt generator, the QA pass and
-# the constraint evaluator", of the specs as a whole, which was wrong about
-# `aliases` in a way worth stating: constraints address a key by its dotted
-# SCHEMA path, while an alias is a label on the PAGE, so the evaluator has no
-# use for one and reading the comment the other way would have an author expect
-# `_constraints` to accept an alias. Nothing assigns to a field (the one derived variant,
+# package. `aliases` is NOT among what the evaluator reads: constraints address
+# a key by its dotted SCHEMA path, while an alias is a label on the PAGE, so
+# `_constraints` does not accept one. Nothing assigns to a field (the one derived variant,
 # `normalizers`' scalar view of a multivalued leaf, already goes through
 # `dataclasses.replace`), so freezing costs nothing and makes a stray mutation
 # in a later stage a loud AttributeError instead of a spec that disagrees with
@@ -55,10 +52,12 @@ class ArraySpec:
     #: is the only thing that can distinguish a genuine repeat from an OCR
     #: artefact, which is why it is declared rather than inferred.
     #:
-    #: The docstring above used to call it "a column used for row identity in
-    #: scoring", which named a consumer that does not exist -- nothing scored
-    #: by it, and nothing read it at all beyond
-    #: `compile._reject_unknown_key_columns` checking the name resolves.
+    #: Read by the cloud engine's array extractor, which builds a row's dedup
+    #: signature from this column alone when it is declared. Before that it was
+    #: read by nothing beyond `compile._reject_unknown_key_columns` checking
+    #: the name resolves -- so declaring it on a stored schema now CHANGES
+    #: extraction output: rows agreeing on the key column collapse even where
+    #: other cells differ. See `docs/agent-kv-api.md` 6.2.
     key_column: str = ""
     required: bool = False
     #: Collapse rows identical in EVERY extracted cell? Declared per array as
@@ -68,8 +67,7 @@ class ArraySpec:
     #: corpus the extractor was built against: layout-preserving OCR repeats a
     #: label once per replicate column, producing rows identical in every cell.
     #:
-    #: But it is NOT lossless, and the docstring that claimed it was has been
-    #: corrected. A document that genuinely contains two identical line items
+    #: It is NOT lossless. A document that genuinely contains two identical line items
     #: comes back with one, so the row count and any calculation summing or
     #: counting the rows are wrong -- and the codegen path consumes exactly
     #: these rows. Being unable to tell two real records from one OCR artefact

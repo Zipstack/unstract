@@ -44,6 +44,20 @@ class KeyRateLimited(RateLimited):
     default_code = "key_rate_limit_exceeded"
 
 
+class QueueFull(RateLimited):
+    """The organisation already has `AGENT_KV_MAX_QUEUED_PER_ORG` jobs waiting.
+
+    A 429 rather than a 202, because accepting it is what costs: the document
+    is staged to object storage before the dispatch payload is recorded, so a
+    backlog is committed storage for work that may never run. Refusing is also
+    the only backpressure a caller gets -- the batch body reports 202 whatever
+    the queue depth.
+    """
+
+    default_detail = "Too many jobs already waiting for a slot"
+    default_code = "queue_full"
+
+
 class ConcurrencyLimited(RateLimited):
     """At an in-flight ceiling while `AGENT_KV_QUEUEING_ENABLED` is off.
 

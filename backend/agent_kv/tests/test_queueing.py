@@ -488,3 +488,181 @@ def test_queueing_is_on_by_default():
     sets nothing gets queueing.
     """
     assert settings.AGENT_KV_QUEUEING_ENABLED is True
+
+
+def test_the_queue_has_a_depth_bound_not_just_a_wait_bound(settings):
+    """`AGENT_KV_MAX_QUEUE_WAIT_SECONDS` bounds how LONG one job waits;
+    nothing bounded how MANY wait.
+
+    Accepting a job is not free: the document is staged to object storage and
+    the schema persisted on the row, for work that may never run. And the
+    batch body reports 202 whatever the backlog depth, so a caller submitting
+    in a loop got no signal to stop. This refusal is that signal.
+    """
+    settings.AGENT_KV_MAX_QUEUED_PER_ORG = 3
+
+    with mock.patch.object(queueing, "queue_depth", return_value=3):
+        assert queueing.queue_has_room(12) is False
+    with mock.patch.object(queueing, "queue_depth", return_value=2):
+        assert queueing.queue_has_room(12) is True
+
+
+def test_a_zero_depth_bound_disables_it(settings):
+    """Unlike the per-org CONCURRENCY ceiling, `0` here cannot mean "refuse
+    everything": a submit that gets a slot never joins the queue at all, so
+    there is no first-job case for `0` to break. It disables the bound, as it
+    does for the platform ceiling.
+    """
+    settings.AGENT_KV_MAX_QUEUED_PER_ORG = 0
+
+    with mock.patch.object(queueing, "queue_depth", return_value=10**6) as m_depth:
+        assert queueing.queue_has_room(12) is True
+    # And it does not even ask: the count is a query that would change nothing.
+    assert not m_depth.called
+
+
+def test_the_depth_is_counted_per_organisation():
+    """The ceiling the queue waits on is per organisation, so one tenant's
+    backlog must not refuse another tenant's submit.
+    """
+    with mock.patch.object(AgentKVJob, "objects") as m_objects:
+        queueing.queue_depth(77)
+
+    assert m_objects.filter.call_args.kwargs["organization_id"] == 77
+    # And it counts only jobs that are actually WAITING.
+    for key, value in queueing.QUEUED.items():
+        assert m_objects.filter.call_args.kwargs[key] == value
+
+
+def test_a_full_queue_refuses_the_submit_rather_than_accepting_it(settings):
+    from agent_kv.exceptions import QueueFull
+
+    settings.AGENT_KV_QUEUEING_ENABLED = True
+    settings.AGENT_KV_MAX_QUEUED_PER_ORG = 3
+    queued = SlotDecision(acquired=False, limit_type="organization")
+
+    with mock.patch.object(
+        ev.AgentKVConcurrencyLimiter, "acquire_slot", return_value=queued
+    ), mock.patch.object(ev, "queue_has_room", return_value=False):
+        with pytest.raises(QueueFull):
+            _accept()
+
+
+def test_a_full_queue_mid_batch_reports_the_file_and_keeps_the_rest(settings):
+    """Consistent with the two refusal branches beside it: a batch with an
+    already-accepted file is not turned into a whole-request 429.
+    """
+    settings.AGENT_KV_QUEUEING_ENABLED = True
+    queued = SlotDecision(acquired=False, limit_type="organization")
+
+    with mock.patch.object(
+        ev.AgentKVConcurrencyLimiter, "acquire_slot", return_value=queued
+    ), mock.patch.object(ev, "queue_has_room", return_value=False):
+        outcome = _accept(accepted_any=True)
+
+    assert outcome["queued"] is False
+    assert "waiting for a concurrency slot" in outcome["error"]
+
+
+def test_a_job_that_gets_a_slot_is_not_charged_a_depth_query(settings):
+    """The check is on the about-to-queue path only. A submit that gets a slot
+    never joins the queue, so asking the database for a count would be a
+    SELECT on every submit that changes no outcome.
+    """
+    settings.AGENT_KV_QUEUEING_ENABLED = True
+    granted = SlotDecision(acquired=True)
+
+    with mock.patch.object(
+        ev.AgentKVConcurrencyLimiter, "acquire_slot", return_value=granted
+    ), mock.patch.object(ev, "queue_has_room") as m_room, mock.patch.object(
+        ev, "stage_input", side_effect=RuntimeError("stop before the database")
+    ):
+        # Staging is stubbed to fail, which the view handles itself; what this
+        # test is about is the call that must NOT have happened before it.
+        _accept()
+
+    assert not m_room.called
+
+
+@mock.patch.object(queueing, "delete_job_files", return_value=["input_ref"])
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_timed_out_job_has_its_document_dropped(m_objects, m_mark, m_delete):
+    """A job failed on the wait budget will never run, so its staged document
+    is dead weight the moment FAILED is written. `run_ttl_cleanup` would
+    otherwise hold it for the full AGENT_KV_RESULT_TTL_DAYS (7).
+    """
+    job = _queued_job()
+    m_objects.filter.return_value.order_by.return_value.__getitem__.return_value = [job]
+
+    assert queueing.fail_expired_queued_jobs() == 1
+
+    m_delete.assert_called_once_with(job)
+    # Blanked only because the delete was CONFIRMED.
+    assert m_objects.filter.return_value.update.call_args.kwargs["input_ref"] == ""
+
+
+@mock.patch.object(queueing, "delete_job_files", return_value=[])
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(AgentKVJob, "objects")
+def test_an_unconfirmed_delete_leaves_the_ref_alone(m_objects, m_mark, m_delete):
+    """TTL cleanup selects candidates by `input_ref > "" OR result_ref > ""`,
+    so blanking a ref whose delete FAILED drops the row out of the candidate
+    set permanently and leaves the object in the bucket with nothing pointing
+    at it.
+    """
+    job = _queued_job()
+    m_objects.filter.return_value.order_by.return_value.__getitem__.return_value = [job]
+
+    queueing.fail_expired_queued_jobs()
+
+    assert not m_objects.filter.return_value.update.called
+
+
+@mock.patch.object(queueing, "delete_job_files", side_effect=RuntimeError("bucket"))
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_storage_failure_does_not_stop_the_expiry_sweep(
+    m_objects, m_mark, m_delete, caplog
+):
+    """The job is still FAILED and the caller still learns why. TTL cleanup
+    is the backstop for the object, so this must not abort the phase and
+    leave later jobs queued forever.
+    """
+    import logging
+
+    jobs = [_queued_job(), _queued_job()]
+    m_objects.filter.return_value.order_by.return_value.__getitem__.return_value = jobs
+
+    with caplog.at_level(logging.ERROR, logger=queueing.logger.name):
+        assert queueing.fail_expired_queued_jobs() == 2
+
+    assert "TTL cleanup remains the backstop" in caplog.text
+
+
+def test_the_documented_429_codes_are_the_ones_the_code_raises():
+    """`docs/agent-kv-api.md` §13 tells clients which `code` to branch on,
+    and the whole point of splitting these was that they need opposite
+    responses -- retry soon, back off, or stop submitting. A table that drifts
+    from the exceptions sends a client to a branch that never fires.
+    """
+    import pathlib
+
+    from agent_kv import exceptions as exc
+
+    documented = (
+        pathlib.Path(__file__).resolve().parents[3] / "docs" / "agent-kv-api.md"
+    ).read_text()
+
+    for cls in (exc.KeyRateLimited, exc.LimiterUnavailable, exc.QueueFull):
+        assert cls.status_code == 429, cls.__name__
+        assert f"`{cls.default_code}`" in documented, (
+            f"{cls.__name__}.default_code={cls.default_code!r} is not in the "
+            f"behaviour-changes table"
+        )
+
+    # `ConcurrencyLimited` is raised with a per-ceiling code rather than its
+    # own default, so both forms are checked by name.
+    assert exc.ConcurrencyLimited.status_code == 429
+    for code in ("org_", "platform_concurrency_limit_exceeded"):
+        assert code in documented

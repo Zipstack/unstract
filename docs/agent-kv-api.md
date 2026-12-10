@@ -214,7 +214,7 @@ of `sum`, `count`, `min`, `max`, `avg` (an array path). Example:
 ### Structural caps (spec §6.1)
 
 Enforced by `compile_schema` regardless of the byte-size cap below (`SchemaCaps` in
-`compile.py`):
+`compile.py`, except the alias length, which is `kv_schema.MAX_ALIAS_LEN`):
 
 | Cap | Default |
 |---|---|
@@ -922,7 +922,7 @@ Four consequences:
   the status document's `hitl_push_decision` says why. So do not drop
   `hitl_queue_name` from a submit that works today.
 * **The packet's own retention wins.** A review record in a packet lives for the
-  packet's lifetime, not for the `hitl_ttl_hours` configured on your key (§3f) —
+  packet's lifetime, not for the `hitl_ttl_hours` configured on your key (§3e) —
   a per-document expiry inside a shared container would delete part of a packet
   a reviewer is working through. The field is accepted on a packet submit and
   has no effect on it.
@@ -2546,3 +2546,65 @@ with the default shown:
 (`unstract/filesystem/src/unstract/filesystem/file_storage_config.py`) and is required
 for `stage_input`/`write_result`/`read_result`/`delete_job_files`/`delete_input`
 (`backend/agent_kv/storage.py`) to have anywhere to write to.
+
+---
+
+## 13. Behaviour changes in this release
+
+Everything here is a change in what an **unchanged** request or an **unchanged**
+stored schema does. Additive fields and new settings are not listed; they are
+documented in place above.
+
+### A full concurrency ceiling queues instead of refusing
+
+A submit that cannot get a slot used to be refused with a `429`. It is now
+accepted as `pending` with `"queued": true`, and a promoter dispatches it when
+a slot frees. **A client that branches on `429` to back off will no longer see
+one for this reason** — poll `queued` on the status document instead (§7.2).
+
+The ceiling itself is unchanged, and the per-job wait is bounded by
+`AGENT_KV_MAX_QUEUE_WAIT_SECONDS`; the number of waiting jobs is bounded per
+organization by `AGENT_KV_MAX_QUEUED_PER_ORG`, past which a submit **is** a
+`429` (`queue_full`). `AGENT_KV_QUEUEING_ENABLED=false` restores the old
+behaviour — see `docs/AGENT_KV_RATE_LIMITING.md`.
+
+### The 429 body's `code` has new values
+
+The rate-limit `429` carried `errors[0].code = "error"` and
+`detail = "Too many requests"`. The condition is unchanged, but the values are
+not:
+
+| Condition | `code` now |
+|---|---|
+| Over `AGENT_KV_KEY_RATE_LIMIT_PER_MINUTE` | `key_rate_limit_exceeded` |
+| Limiter backend unreachable | `limiter_unavailable` |
+| Queue at `AGENT_KV_MAX_QUEUED_PER_ORG` | `queue_full` |
+| At a ceiling with queueing disabled | `org_` / `platform_concurrency_limit_exceeded` |
+
+The body **shape** is unchanged. A client matching the literal string
+`"error"`, or matching on `detail` text, needs updating; one branching on the
+`429` status alone does not. The split exists because these need opposite
+responses — retry soon, back off, or stop submitting — and they were previously
+distinguishable only by message text.
+
+### `_key` now changes extraction output
+
+`_key` on an array was accepted and validated but **read by nothing**. It is
+now the row-identity input to `_dedup`: two rows agreeing on the key column
+collapse into one, even where their other cells differ. Previously only rows
+identical in *every* cell collapsed.
+
+**This changes results for a schema you already have**, with no request change
+on your side. A purchase order listing the same SKU twice at two unit prices
+returns one row where it used to return two. If that is not what you want,
+either remove `_key` from the array or set `"_dedup": false` on it.
+
+### `aliases` now reaches the extraction prompt
+
+`aliases` was also read by nothing, and is now given to the extractor alongside
+the `description`. Two shapes that used to compile are now a `400` because they
+produced nonsense that now reaches the prompt: a bare string
+(`"aliases": "Supplier"`, which became six one-character aliases) and a
+non-string entry. A blank alias is dropped and one over 100 characters is
+truncated, each with a warning rather than a `400`, so a stored schema carrying
+either keeps working. See §2.

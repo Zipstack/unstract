@@ -1,7 +1,7 @@
 """Shared helpers for the Agent-KV per-organisation ceiling commands.
 
 Leading underscore deliberately: Django's command discovery skips files that
-start with one, so this is a module rather than a fifth command.
+start with one, so this is a module rather than a sixth command.
 """
 
 from account_v2.models import Organization

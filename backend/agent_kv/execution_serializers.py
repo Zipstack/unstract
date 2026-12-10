@@ -1323,9 +1323,14 @@ class SubmitSerializer(serializers.Serializer):
             uploads = list(listed or [])
         total = len(uploads) + len(urls)
         if not total:
+            # Keyed on `file`, not `files`: `file` is the spelling this
+            # endpoint shipped with and the only one a pre-batch caller has
+            # ever sent, so reporting their forgotten upload under `files`
+            # named a field they do not use. A form-mapping client attaches
+            # the message to the input the caller can actually fix.
             raise serializers.ValidationError(
                 {
-                    "files": (
+                    "file": (
                         "at least one document is required: pass `file`, "
                         "`files` or `presigned_urls`"
                     )

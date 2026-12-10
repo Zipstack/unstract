@@ -776,3 +776,38 @@ def test_a_prompt_fetch_is_not_refused_by_the_deadline():
         upload = presigned.fetch(URL)
 
     assert upload.size == 6
+
+
+def test_the_success_log_does_not_carry_the_object_key(caplog):
+    """`sanitized()` strips the QUERY -- where a presigned URL's credential
+    lives -- but the object KEY is in the path, and an object key routinely
+    carries the customer's own filename. That belongs in an error the caller
+    reads, not in a log line retained for every successful fetch.
+    """
+    import logging
+
+    resp = _FakeResponse(chunks=[b"abc"])
+    url = (
+        "https://acme-invoices.s3.amazonaws.com/2026/legal/"
+        "Acme-vs-Globex-settlement.pdf?X-Amz-Signature=deadbeef"
+    )
+
+    with caplog.at_level(logging.INFO, logger=presigned.logger.name), _get(resp):
+        presigned.fetch(url)
+
+    assert "Acme-vs-Globex-settlement" not in caplog.text
+    assert "deadbeef" not in caplog.text
+    # The host is still there, which is what an operator needs.
+    assert "acme-invoices.s3.amazonaws.com" in caplog.text
+
+
+def test_an_error_message_may_still_name_the_path():
+    """The caller owns the URL they sent, so echoing its path back to THEM is
+    how they identify which of 32 URLs failed. Only the credential is removed.
+    """
+    url = "https://acme.s3.amazonaws.com/a/b/invoice-42.pdf?X-Amz-Signature=deadbeef"
+
+    safe = presigned.sanitized(url)
+
+    assert "invoice-42.pdf" in safe
+    assert "deadbeef" not in safe

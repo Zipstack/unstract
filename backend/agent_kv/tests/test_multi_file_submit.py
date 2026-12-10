@@ -429,6 +429,7 @@ def test_one_file_through_the_files_field_still_gets_the_batch_body(
     assert resp.data["batch_id"]
 
 
+@mock.patch.object(ev, "queue_has_room", return_value=True)
 @mock.patch.object(ev, "dispatch_job")
 @mock.patch.object(AgentKVJob, "save", autospec=True)
 @mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")
@@ -439,7 +440,7 @@ def test_one_file_through_the_files_field_still_gets_the_batch_body(
 @mock.patch.object(AgentKVKey, "objects")
 def test_a_batch_beyond_the_ceiling_queues_the_rest_rather_than_refusing_it(
     m_keys, m_plugin, m_rate, m_serializer_cls, m_limiter, m_stage, m_save, m_dispatch
-):
+, m_room):
     """The whole reason queueing had to land before multi-file.
 
     With a ceiling of 2 and a batch of 5, refusing on a full ceiling would
@@ -854,3 +855,17 @@ def test_well_formed_shaping_flags_still_accept_the_submit(
 
     assert resp.status_code == 202
     assert resp.data["accepted"] == 2
+
+
+def test_a_submit_with_no_document_is_reported_against_file():
+    """`file` is the spelling this endpoint shipped with and the only one a
+    pre-batch caller has ever sent, so reporting their forgotten upload under
+    `files` named a field they do not use -- and a form-mapping client would
+    attach the message to an input that is not there.
+    """
+    s = SubmitSerializer(data=_form(extractors=_EXTRACTORS))
+
+    assert not s.is_valid()
+    assert "file" in s.errors
+    assert "files" not in s.errors
+    assert "at least one document is required" in str(s.errors["file"])

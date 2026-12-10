@@ -309,11 +309,13 @@ def _reject_unusable_formats(key_specs, array_specs) -> None:
 def _reject_unknown_key_columns(array_specs) -> None:
     """Refuse an array's ``_key`` that names a column the array does not declare.
 
-    ``key_column`` selects row identity for scoring. A name with no matching
-    column is not an error anywhere downstream -- every row simply misses, and
-    the array silently falls back to positional identity. So a typo costs
-    accuracy on exactly the arrays the author cared enough about to key, and
-    reports nothing.
+    ``key_column`` is the row-identity input to `_dedup`: two rows agreeing on
+    it collapse. A name with no matching column is not an error anywhere
+    downstream -- every row misses, and dedup falls back to comparing every
+    cell -- so the cost of a typo is that rows which SHOULD collapse do not,
+    which is the opposite direction from what an earlier version of this
+    docstring claimed ("costs accuracy"). Refused here because nothing
+    downstream can report it.
     """
     for aspec in array_specs:
         if not aspec.key_column:

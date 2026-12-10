@@ -196,9 +196,16 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
     #: for a free slot therefore had nothing to be dispatched FROM.
     #:
     #: Written ONLY when a slot was refused, and cleared the moment a promoter
-    #: claims the job. So a job dispatched in its own request never stores it,
-    #: which matters: a schema may be AGENT_KV_MAX_SCHEMA_BYTES (256 KiB), and
-    #: a 32-file batch would otherwise persist 8 MiB of identical schemas.
+    #: claims the job or the job terminalizes. So a job dispatched in its own
+    #: request never stores it.
+    #:
+    #: The batch case is the one that DOES pay: a schema may be
+    #: AGENT_KV_MAX_SCHEMA_BYTES (256 KiB), and a 32-file batch against a
+    #: ceiling of 5 queues 27 of them, so ~6.9 MiB of identical schemas is
+    #: persisted until they drain. Bounded by AGENT_KV_MAX_QUEUED_PER_ORG and
+    #: by the queue-wait budget, and the duplication is the price of the row
+    #: being self-contained -- a promoter minutes later cannot read a payload
+    #: from the request that is long gone.
     #:
     #: Clearing it is also the ATOMIC CLAIM. `UPDATE ... WHERE status=PENDING
     #: AND dispatch_payload IS NOT NULL` returning 1 is what makes two
@@ -324,7 +331,16 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
             # enough to make the lookup selective. The organisation predicate
             # the view adds for tenancy filters the handful of rows this
             # returns rather than needing to lead the index.
-            models.Index(fields=["batch_id"], name="agent_kv_job_batch_idx"),
+            # Partial: `batch_id` is NULL for every single-document submit
+            # (the legacy `file` form) on the one table in this app that grows
+            # without bound, and a NULL can never match the equality lookup
+            # this serves. Indexing only the non-NULL rows carries the same
+            # lookup at a fraction of the size.
+            models.Index(
+                fields=["batch_id"],
+                name="agent_kv_job_batch_idx",
+                condition=models.Q(batch_id__isnull=False),
+            ),
             # The rules screen's field-suggestion lookup: newest completed
             # job for one key. `api_key` leads because it is the equality
             # predicate that selects the fewest rows, `status` is the second

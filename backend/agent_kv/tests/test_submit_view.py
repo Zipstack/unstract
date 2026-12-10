@@ -251,6 +251,7 @@ def test_key_rate_limited_429s(m_keys, m_plugin, m_rate):
 # hand the caller a 202 followed by a queue-timeout failure instead of a 429
 # they can act on.
 # ---------------------------------------------------------------------------
+@mock.patch.object(ev, "queue_has_room", return_value=True)
 @mock.patch.object(ev, "dispatch_job")
 @mock.patch.object(AgentKVJob, "save", autospec=True)
 @mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")
@@ -261,7 +262,7 @@ def test_key_rate_limited_429s(m_keys, m_plugin, m_rate):
 @mock.patch.object(AgentKVKey, "objects")
 def test_a_full_ceiling_queues_the_job_instead_of_refusing_it(
     m_keys, m_plugin, m_rate, m_serializer_cls, m_limiter, m_stage, m_save, m_dispatch
-):
+, m_room):
     m_keys.get.return_value = kv_key()
     _mock_serializer(m_serializer_cls)
     m_limiter.acquire_slot.return_value = SlotDecision(
@@ -281,6 +282,7 @@ def test_a_full_ceiling_queues_the_job_instead_of_refusing_it(
     assert not m_dispatch.called
 
 
+@mock.patch.object(ev, "queue_has_room", return_value=True)
 @mock.patch.object(ev, "dispatch_job")
 @mock.patch.object(AgentKVJob, "save", autospec=True)
 @mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")
@@ -291,7 +293,7 @@ def test_a_full_ceiling_queues_the_job_instead_of_refusing_it(
 @mock.patch.object(AgentKVKey, "objects")
 def test_a_queued_job_persists_what_it_needs_to_be_dispatched_later(
     m_keys, m_plugin, m_rate, m_serializer_cls, m_limiter, m_stage, m_save, m_dispatch
-):
+, m_room):
     """The schema and options exist only in this request. A queued row without
     them could never be dispatched, and the job would sit until it timed out.
     """

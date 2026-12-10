@@ -391,6 +391,19 @@ AGENT_KV_KEY_RATE_LIMIT_PER_MINUTE = int(
 AGENT_KV_MAX_QUEUE_WAIT_SECONDS = int(
     os.environ.get("AGENT_KV_MAX_QUEUE_WAIT_SECONDS", 7 * 3600)
 )
+# How many jobs ONE organisation may have waiting for a slot.
+#
+# AGENT_KV_MAX_QUEUE_WAIT_SECONDS bounds how long one job waits; nothing
+# bounded how MANY. Acceptance is not free: `_accept_one_file` stages the
+# document to object storage before recording the dispatch payload, so a
+# backlog is committed storage plus a persisted schema per job for work that
+# may never run -- and the batch body reports 202 whatever the depth, so a
+# caller submitting in a loop gets no signal to stop.
+#
+# 200 = a little over six full 32-file batches, so a caller working the
+# documented maximum is never refused for depth, while a runaway loop is.
+# Beyond it a submit is refused with a 429, which IS the signal.
+AGENT_KV_MAX_QUEUED_PER_ORG = int(os.environ.get("AGENT_KV_MAX_QUEUED_PER_ORG", 200))
 # Does a full ceiling QUEUE the job (True) or refuse it with a 429 (False)?
 #
 # True is the feature: a 32-file batch against a ceiling of 5 would otherwise

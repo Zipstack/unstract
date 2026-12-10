@@ -40,7 +40,12 @@ from django.db import migrations, models
 
 INDEX_NAME = "agent_kv_job_batch_idx"
 
-INDEX_DEF_SUFFIX = "USING btree (batch_id)"
+# PARTIAL. `batch_id` is NULL for every single-document submit -- the legacy
+# `file` form -- on the one table this app has that grows without bound, so a
+# full index would carry an entry per non-batch job to serve a lookup that can
+# never match one. The predicate must be spelled exactly as Postgres renders
+# it back, since the assertion below compares `pg_get_indexdef` output.
+INDEX_DEF_SUFFIX = "USING btree (batch_id) WHERE (batch_id IS NOT NULL)"
 
 # IF NOT EXISTS matches on name alone, so a hand-built index with different
 # columns would be kept while Django recorded this definition into model
@@ -101,7 +106,8 @@ class Migration(migrations.Migration):
                 migrations.RunSQL(
                     sql=(
                         f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {INDEX_NAME} "
-                        'ON "agent_kv_job" (batch_id);'
+                        'ON "agent_kv_job" (batch_id) '
+                        "WHERE batch_id IS NOT NULL;"
                     ),
                     reverse_sql=f"DROP INDEX CONCURRENTLY IF EXISTS {INDEX_NAME};",
                 ),
@@ -112,7 +118,11 @@ class Migration(migrations.Migration):
             state_operations=[
                 migrations.AddIndex(
                     model_name="agentkvjob",
-                    index=models.Index(fields=["batch_id"], name=INDEX_NAME),
+                    index=models.Index(
+                        fields=["batch_id"],
+                        name=INDEX_NAME,
+                        condition=models.Q(batch_id__isnull=False),
+                    ),
                 ),
             ],
         ),

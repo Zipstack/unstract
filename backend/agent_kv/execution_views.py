@@ -25,6 +25,7 @@ from agent_kv.exceptions import (
     JobNotFound,
     KeyRateLimited,
     LimiterUnavailable,
+    QueueFull,
     SubscriptionGateUnavailable,
 )
 from agent_kv.execution_serializers import (
@@ -48,7 +49,7 @@ from agent_kv.openapi_schema import (
     SUBMIT_SCHEMA,
     AgentKVAutoSchema,
 )
-from agent_kv.queueing import promote_after_release
+from agent_kv.queueing import promote_after_release, queue_has_room
 from agent_kv.rate_limiter import (
     AgentKVConcurrencyLimiter,
     check_key_rate,
@@ -784,6 +785,25 @@ def _accept_one_file(
         return {"job": job, "queued": False, "error": full}
     queued = not decision.acquired
 
+    # The queue needs a DEPTH bound, not just the per-job wait budget: nothing
+    # else limited how MANY jobs wait. Accepting one is not free -- the
+    # document is staged to object storage below and the schema persisted on
+    # the row -- and the batch body reports 202 whatever the backlog, so this
+    # refusal is the only backpressure a caller submitting in a loop gets.
+    #
+    # Checked HERE, on the about-to-queue path, rather than once per request:
+    # a submit that gets a slot never joins the queue, so asking the database
+    # for a count on every submit would be a SELECT that changes no outcome.
+    if queued and not queue_has_room(job.organization_id):
+        full = (
+            f"This organisation already has "
+            f"{settings.AGENT_KV_MAX_QUEUED_PER_ORG} jobs waiting for a "
+            f"concurrency slot; retry once some have run"
+        )
+        if not accepted_any:
+            raise QueueFull(full)
+        return {"job": job, "queued": False, "error": full}
+
     # The slot is held BEFORE the download, not after.
     #
     # The REST deployment view fetches first, but only because it already
@@ -940,7 +960,7 @@ class SubmitView(APIView):
         # points at an exhausted trial gets a 400 and is charged nothing -- the
         # same "every cap before paid work" rule the serializer's caps follow.
         #
-        # Assigned back rather than discarded: `_dispatch_or_fail` reads
+        # Assigned back rather than discarded: `_dispatch_or_abandon` reads
         # `entry["adapters"]` to build `executor_params`, so anything this gate
         # ever normalizes (it returns the dict unchanged today) must land where
         # dispatch will see it. Discarding the return made the two paths agree

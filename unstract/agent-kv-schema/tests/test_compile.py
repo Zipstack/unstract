@@ -540,8 +540,9 @@ def test_aliases_reach_the_compiled_leaf():
     assert out.key_specs[0].aliases == ["Supplier", "Issued by"]
 
 
-def test_a_leaf_with_no_aliases_compiles_to_none():
-    # The default has to stay a list: the prompt generator iterates it.
+def test_a_leaf_with_no_aliases_compiles_to_an_empty_list():
+    # The default has to stay a list, NOT None: the prompt generator iterates
+    # it. The old name said `none`, which is the one thing it must not be.
     assert compile_schema(_leaf_with()).key_specs[0].aliases == []
 
 

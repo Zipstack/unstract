@@ -8,8 +8,9 @@ not have to download and re-upload them through a second request to use this
 endpoint.
 
 Every piece of hardening comes across: HTTPS only, `hostname` rather than
-`netloc` (so `https://evil.com#@s3.amazonaws.com/` cannot pass the host
-check), no redirects followed, separate connect and read timeouts, the
+`netloc` (so `https://s3.amazonaws.com@evil.com/x` cannot pass the host
+check -- see the worked example below), no redirects followed, a connect
+timeout, a per-read timeout AND a wall-clock deadline, the
 `Content-Length` pre-check AND the running byte count, and the query string
 stripped from every message and log line so a signature never reaches either.
 
@@ -97,8 +98,11 @@ class PresignedFetchError(Exception):
 def sanitized(url: str) -> str:
     """``url`` with its query string removed, for logs and error messages.
 
-    A presigned URL's entire credential IS the query string, so this is what
-    makes the URL safe to repeat back.
+    A presigned URL's entire credential IS the query string, so this removes
+    what must never be echoed. It does NOT remove the object key, which is in
+    the path and often carries the customer's filename -- so this is the right
+    thing to put in an error the caller themselves reads, and the wrong thing
+    to retain in a log line. Log the host instead.
     """
     try:
         return urlparse(url)._replace(query="").geturl()
@@ -215,7 +219,14 @@ def fetch(url: str) -> TemporaryUploadedFile:
                 upload.write(chunk)
         upload.size = downloaded
         upload.seek(0)
-        logger.info("agent-kv fetched %s bytes from %s", downloaded, safe)
+        # Host, not the full path. `sanitized()` strips the QUERY -- which is
+        # where a presigned URL's credential lives -- but the object KEY is in
+        # the path, and an object key routinely carries the customer's own
+        # filename. That belongs in an error a caller reads, not in a
+        # success-path log line retained for every fetch.
+        logger.info(
+            "agent-kv fetched %s bytes from %s", downloaded, parsed.hostname or "?"
+        )
         delivered = True
         return upload
     except requests.Timeout as exc:

@@ -34,6 +34,7 @@ from django.utils import timezone
 from agent_kv.dispatch import dispatch_job
 from agent_kv.models import AgentKVJob, JobStatus
 from agent_kv.rate_limiter import AgentKVConcurrencyLimiter
+from agent_kv.storage import delete_job_files
 
 logger = logging.getLogger(__name__)
 
@@ -198,6 +199,13 @@ def fail_expired_queued_jobs() -> int:
     never happened.
 
     No slot to release: an expired job never acquired one.
+
+    The staged input IS dropped here. A job failed on the wait budget will
+    never run, so its document is dead weight the moment this writes FAILED --
+    and `run_ttl_cleanup` would otherwise hold it for the full
+    AGENT_KV_RESULT_TTL_DAYS (7). That phase stays the backstop, which is why
+    a storage failure here is logged and ignored rather than retried: the row
+    keeps its `input_ref`, so it stays in the TTL candidate set.
     """
     cutoff = timezone.now() - timedelta(seconds=settings.AGENT_KV_MAX_QUEUE_WAIT_SECONDS)
     expired = AgentKVJob.objects.filter(created_at__lt=cutoff, **QUEUED).order_by(
@@ -216,4 +224,56 @@ def fail_expired_queued_jobs() -> int:
             require=QUEUED,
         ):
             failed += 1
+            _drop_staged_input(job)
     return failed
+
+
+def queue_depth(organization_id) -> int:
+    """How many of this organisation's jobs are waiting for a slot."""
+    return AgentKVJob.objects.filter(organization_id=organization_id, **QUEUED).count()
+
+
+def queue_has_room(organization_id) -> bool:
+    """False once the organisation is at `AGENT_KV_MAX_QUEUED_PER_ORG`.
+
+    Counted per organisation, not globally: the ceiling that the queue waits
+    on is per organisation, so one tenant's backlog must not refuse another's
+    submit.
+
+    Checked once per request rather than per file -- a 32-file batch arriving
+    at the bound would otherwise be accepted up to the bound and refused for
+    the rest, which is the partial acceptance this endpoint avoids everywhere
+    else.
+    """
+    limit = getattr(settings, "AGENT_KV_MAX_QUEUED_PER_ORG", 0)
+    if limit <= 0:
+        # 0 or negative disables the bound, as it does for the platform
+        # ceiling. Unlike the per-org CONCURRENCY ceiling, 0 here cannot mean
+        # "refuse everything": a submit that gets a slot never queues at all.
+        return True
+    return queue_depth(organization_id) < limit
+
+
+def _drop_staged_input(job) -> None:
+    """Delete a timed-out job's document and blank the ref if it went.
+
+    Blanked only when the delete is CONFIRMED, the same rule
+    `maintenance.run_ttl_cleanup` follows: TTL cleanup selects candidates by
+    `input_ref > "" OR result_ref > ""`, so blanking a ref whose delete failed
+    drops the row out of the candidate set permanently and leaves the object
+    in the bucket with nothing pointing at it.
+
+    The row stays readable either way -- `expires_at` is untouched, so the
+    caller can still fetch the FAILED status and learn why their job did not
+    run. Expiring the row here would take that answer away from them.
+    """
+    try:
+        cleared = delete_job_files(job)
+        if "input_ref" in cleared:
+            AgentKVJob.objects.filter(id=job.id).update(input_ref="")
+    except Exception:
+        logger.exception(
+            "agent-kv could not drop the staged input for timed-out job %s; "
+            "TTL cleanup remains the backstop",
+            job.id,
+        )
