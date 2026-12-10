@@ -814,8 +814,13 @@ def test_the_success_log_does_not_carry_the_object_key(caplog):
     # substring of the formatted line would also be satisfied by the host
     # appearing inside some longer string -- a path or a query among them,
     # which is the very thing this test exists to rule out.
+    # Counted, not `in`: `x in list_of_args` is equality already, but CodeQL
+    # reads any `<host literal> in <expr>` as substring sanitization and
+    # py/incomplete-url-substring-sanitization is a BLOCKING check, so the
+    # pattern cannot be used here whatever it means. `count(...) == 1` says the
+    # stronger thing anyway -- logged exactly once, as a whole argument.
     logged_args = [a for r in caplog.records for a in (r.args or ())]
-    assert "acme-invoices.s3.amazonaws.com" in logged_args
+    assert logged_args.count("acme-invoices.s3.amazonaws.com") == 1
 
 
 def test_an_error_message_may_still_name_the_path():
