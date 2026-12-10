@@ -840,7 +840,16 @@ def test_the_submit_failure_body_carries_no_handler_example() -> None:
     )
     media = submit["responses"]["500"]["content"]["application/json"]
 
-    assert media["schema"]["$ref"].endswith("/SubmitFailed")
+    # The 500 is now the two-shape component (a batch where nothing was
+    # accepted answers the batch body), so SubmitFailed is one branch of it
+    # rather than the whole schema. What this test is about is unchanged: the
+    # response carries no handler example beside its own schema.
+    component = media["schema"]["$ref"].rsplit("/", 1)[-1]
+    assert component == "AgenticExtractSubmitFailed"
+    branches = {
+        b["$ref"].rsplit("/", 1)[-1] for b in _schema(component)["oneOf"]
+    }
+    assert "SubmitFailed" in branches
     assert not media.get("examples"), media.get("examples")
     # There IS something to filter: without the filter the example above is
     # what would be published, so an upstream change that stops injecting it
@@ -885,3 +894,68 @@ def test_no_published_default_is_a_value_its_own_field_rejects() -> None:
     # The assertion above is vacuous if nothing was collected.
     assert "hitl_queue_name" in checked
     assert "hitl_packet_id" in checked
+
+
+def _submit_op() -> dict:
+    spec = _committed()
+    return spec["paths"]["/api/v1/agentic-extract/"]["post"]
+
+
+def test_the_accepted_description_maps_the_request_form_to_the_response_shape():
+    """The 202 is an undiscriminated `oneOf`, justified on the grounds that
+    "the caller knows which they sent" -- which leaves this description as
+    the ONLY mapping from request form to response shape. It said
+    `presigned_urls` answers the flat handle; it answers the batch handle,
+    because `uploads_field` is `files` for anything that is not the legacy
+    `file` part. A client following it looked for a `job_id` that is not there.
+    """
+    description = _submit_op()["responses"]["202"]["description"]
+
+    assert "`file` answers the flat job handle" in description
+    assert "`files` and/or `presigned_urls` answer the batch handle" in description
+    # The exact wording that was wrong, in case someone restores it.
+    assert "`file` or `presigned_urls` answers the " not in description
+
+
+def test_engine_unavailable_is_declared_and_is_not_confused_with_503():
+    """`EngineUnavailable.status_code` is 501 and it is the ONLY response a
+    build without the engine plugin gives, so an undeclared 501 was the first
+    thing a generated client met. The declared 503 carried the 501's text
+    verbatim, sending an operator after the wrong fault.
+    """
+    from agent_kv.exceptions import EngineUnavailable
+
+    assert EngineUnavailable.status_code == 501
+
+    responses = _submit_op()["responses"]
+    assert "501" in responses, "submit can answer 501; the spec must say so"
+    assert "engine is not available" in responses["501"]["description"]
+    # 503 is the subscription gate, a different fault with a different fix.
+    assert "engine is not available" not in responses["503"]["description"]
+    assert "subscription could not be checked" in responses["503"]["description"]
+
+
+def test_the_submit_500_admits_the_batch_body_as_well():
+    """`_batch_response` answers 500 with the BATCH body when nothing was
+    accepted -- one expired presigned signature is enough. Declaring only
+    `SubmitFailed`, whose `job_id`/`status`/`error` are all required, made a
+    generated client fail to parse the per-file reasons it was handed.
+    """
+    ref = _submit_op()["responses"]["500"]["content"]["application/json"]["schema"]
+    component = ref["$ref"].rsplit("/", 1)[-1]
+    refs = {b["$ref"].rsplit("/", 1)[-1] for b in _schema(component)["oneOf"]}
+
+    assert refs == {"SubmitFailed", "BatchSubmitResponse"}
+
+
+def test_the_status_document_publishes_queued():
+    """Introduced in the 202 because it "is the only way to tell them apart",
+    then omitted from the document a caller actually polls.
+    """
+    status_doc = _schema("StatusDocument")
+
+    assert "queued" in status_doc["properties"]
+    assert status_doc["properties"]["queued"]["type"] == "boolean"
+    # Always present, not conditional: a caller comparing 32 batch entries
+    # needs it on every one.
+    assert "queued" in status_doc["required"]

@@ -120,6 +120,19 @@ def _status_document(job) -> dict:
         "started_at": job.dispatched_at.isoformat() if job.dispatched_at else None,
         "completed_at": job.completed_at.isoformat() if job.completed_at else None,
         "pages_total": job.pages_total,
+        # The 202 says whether a job queued; this is the only place a caller
+        # can see it AFTERWARDS. Without it a 32-file batch against a ceiling
+        # of 5 shows 27 entries reading `pending` with no way to tell "waiting
+        # for a slot, progressing" from "accepted and stuck" -- for the whole
+        # AGENT_KV_MAX_QUEUE_WAIT_SECONDS before they turn into FAILED.
+        #
+        # Derived from the row rather than stored: `queueing.QUEUED` is the
+        # same predicate the promoter selects on, so the two cannot drift.
+        "queued": (
+            job.status == JobStatus.PENDING
+            and job.dispatched_at is None
+            and job.dispatch_payload is not None
+        ),
     }
     # Echoed back because `custom_data` was accepted-and-ignored before this: a
     # caller had no way to confirm the API had received what they sent, let

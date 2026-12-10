@@ -72,8 +72,10 @@ class JobHandle(serializers.Serializer):
     created_at = serializers.DateTimeField()
     queued = serializers.BooleanField(
         help_text="True when the job is waiting for a concurrency slot rather "
-        "than being dispatched now. `status` is `pending` either way, so this "
-        "is the only way to tell them apart -- see `AGENT_KV_RATE_LIMITING.md`."
+        "than being dispatched now. In this body a queued job reports `status` "
+        "`pending` and a dispatched one `dispatched`; in the status document "
+        "both read `pending` until work starts, so this field is the only way "
+        "to tell them apart there -- see `AGENT_KV_RATE_LIMITING.md`."
     )
 
 
@@ -145,6 +147,12 @@ class StatusDocument(serializers.Serializer):
     started_at = serializers.DateTimeField(allow_null=True)
     completed_at = serializers.DateTimeField(allow_null=True)
     pages_total = serializers.IntegerField(allow_null=True)
+    queued = serializers.BooleanField(
+        help_text="True while the job is waiting for a concurrency slot. "
+        "`status` is `pending` for a queued job and for one that has been "
+        "dispatched but not started, so this is the only way to tell a "
+        "progressing queue from a stuck job."
+    )
     custom_data = serializers.JSONField(
         required=False, help_text="Echoed back, and absent when you sent none."
     )
@@ -417,8 +425,8 @@ SUBMIT_SCHEMA = extend_schema_view(
                     serializers=[JobHandle, BatchSubmitResponse],
                     resource_type_field_name=None,
                 ),
-                description="Accepted. `file` or `presigned_urls` answers the "
-                "flat job handle; `files` answers the batch handle.",
+                description="Accepted. `file` answers the flat job handle; "
+                "`files` and/or `presigned_urls` answer the batch handle.",
             ),
             400: OpenApiResponse(
                 ErrorResponse,
@@ -430,14 +438,32 @@ SUBMIT_SCHEMA = extend_schema_view(
                 description="The organisation's subscription does not admit this " "job.",
             ),
             500: OpenApiResponse(
-                SubmitFailed,
-                description="Accepted and then not runnable; the body carries the "
-                "job that failed.",
+                # Two shapes, as the 202 has. A single-document submit answers
+                # `SubmitFailed`; a batch where NOTHING was accepted answers
+                # the batch body with `accepted: 0`, so a client deserializing
+                # `SubmitFailed` there finds no `job_id` and fails to parse the
+                # per-file reasons that are the whole point of the batch shape.
+                PolymorphicProxySerializer(
+                    component_name="AgenticExtractSubmitFailed",
+                    serializers=[SubmitFailed, BatchSubmitResponse],
+                    resource_type_field_name=None,
+                ),
+                description="Accepted and then not runnable. A single-document "
+                "submit carries the job that failed; a batch in which nothing "
+                "was accepted carries the batch body with `accepted: 0`.",
+            ),
+            501: OpenApiResponse(
+                ErrorResponse,
+                description="The extraction engine is not available on this "
+                "deployment. Every submit answers this on a build without the "
+                "engine plugin, so it is the first response an OSS deployment "
+                "returns.",
             ),
             503: OpenApiResponse(
                 ErrorResponse,
-                description="The extraction engine is not available on this "
-                "deployment.",
+                description="The subscription could not be checked, so the "
+                "request was not admitted. Distinct from 501: the engine may be "
+                "present and the entitlement lookup is what failed.",
             ),
             **AGENT_KV_KEY_ERRORS,
         },

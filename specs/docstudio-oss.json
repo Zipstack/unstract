@@ -215,6 +215,16 @@
         ],
         "type": "object"
       },
+      "AgenticExtractSubmitFailed": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/SubmitFailed"
+          },
+          {
+            "$ref": "#/components/schemas/BatchSubmitResponse"
+          }
+        ]
+      },
       "ApiKeyPermission": {
         "description": "* `read` - Read\n* `read_write` - Read/Write\n* `full_access` - Full Access",
         "enum": [
@@ -589,7 +599,7 @@
             "type": "string"
           },
           "queued": {
-            "description": "True when the job is waiting for a concurrency slot rather than being dispatched now. `status` is `pending` either way, so this is the only way to tell them apart -- see `AGENT_KV_RATE_LIMITING.md`.",
+            "description": "True when the job is waiting for a concurrency slot rather than being dispatched now. In this body a queued job reports `status` `pending` and a dispatched one `dispatched`; in the status document both read `pending` until work starts, so this field is the only way to tell them apart there -- see `AGENT_KV_RATE_LIMITING.md`.",
             "type": "boolean"
           },
           "status": {
@@ -829,6 +839,10 @@
             "nullable": true,
             "type": "integer"
           },
+          "queued": {
+            "description": "True while the job is waiting for a concurrency slot. `status` is `pending` for a queued job and for one that has been dispatched but not started, so this is the only way to tell a progressing queue from a stuck job.",
+            "type": "boolean"
+          },
           "started_at": {
             "format": "date-time",
             "nullable": true,
@@ -846,6 +860,7 @@
           "extractors",
           "job_id",
           "pages_total",
+          "queued",
           "started_at",
           "status"
         ],
@@ -1007,7 +1022,7 @@
                 }
               }
             },
-            "description": "Accepted. `file` or `presigned_urls` answers the flat job handle; `files` answers the batch handle."
+            "description": "Accepted. `file` answers the flat job handle; `files` and/or `presigned_urls` answer the batch handle."
           },
           "400": {
             "content": {
@@ -1093,11 +1108,21 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SubmitFailed"
+                  "$ref": "#/components/schemas/AgenticExtractSubmitFailed"
                 }
               }
             },
-            "description": "Accepted and then not runnable; the body carries the job that failed."
+            "description": "Accepted and then not runnable. A single-document submit carries the job that failed; a batch in which nothing was accepted carries the batch body with `accepted: 0`."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The extraction engine is not available on this deployment. Every submit answers this on a build without the engine plugin, so it is the first response an OSS deployment returns."
           },
           "503": {
             "content": {
@@ -1107,7 +1132,7 @@
                 }
               }
             },
-            "description": "The extraction engine is not available on this deployment."
+            "description": "The subscription could not be checked, so the request was not admitted. Distinct from 501: the engine may be present and the entitlement lookup is what failed."
           }
         },
         "security": [
