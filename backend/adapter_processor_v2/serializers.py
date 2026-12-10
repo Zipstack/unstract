@@ -204,7 +204,9 @@ class AdapterInstanceSerializer(BaseAdapterSerializer):
             # consumer plugin, before the metadata is encrypted away.
             validate_image_output_allowed(data[AdapterKeys.ADAPTER_METADATA], adapter_id)
             # Refuse a blank key that would fall back to the pod's own
-            # identity (UN-4757). Independent of the destination guard's mode.
+            # identity (UN-4757). Independent of the destination guard's mode,
+            # and, unlike the guard below, also applied to metadata resubmitted
+            # unchanged: see VertexAILLMParameters.check_blank_credentials.
             if adapter_id:
                 try:
                     check_blank_credentials_by_id(

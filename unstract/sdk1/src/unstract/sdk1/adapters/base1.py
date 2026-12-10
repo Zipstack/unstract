@@ -889,16 +889,28 @@ class VertexAILLMParameters(BaseChatCompletionParameters):
         """Refuse a blank or missing key.
 
         LiteLLM reads an empty ``vertex_credentials`` as none and falls back to
-        ``google.auth.default()``, so the call would run as the pod's own
-        Google identity instead of the tenant's service account (UN-4757).
-        Shared by the LLM and embedding adapters, and called on save.
+        the pod's own credentials (the ``VERTEXAI_CREDENTIALS`` env var, then
+        ``google.auth.default()``), so the call would run as the pod's Google
+        identity instead of the tenant's service account (UN-4757). Shared by
+        the LLM and embedding adapters, and called on save.
+
+        This applies on every deployment, with no setting to allow a blank
+        key: an install that left it blank to use the machine's own identity
+        stops working on upgrade, and an adapter stored that way cannot be
+        saved again, even renamed, until a key is entered. Both are intended
+        (product decision on UN-4757; no on-prem install runs on GKE).
 
         Raises:
-            ValueError: when the key is blank or missing.
+            ValueError: when the settings are not a mapping, or the key is
+                blank or missing.
         """
-        metadata = dict(adapter_metadata)
-        VertexAILLMParameters._map_vertex_fields(metadata)
-        credentials = metadata.get("vertex_credentials")
+        if not isinstance(adapter_metadata, Mapping):
+            raise ValueError("Adapter settings must be a JSON object.")
+        # The key _map_vertex_fields would pass on, read without the rest of
+        # its mapping: this runs on save, before any other check of the input.
+        credentials = adapter_metadata.get("vertex_credentials") or adapter_metadata.get(
+            "json_credentials"
+        )
         if not isinstance(credentials, str) or not credentials.strip():
             raise ValueError(VERTEX_CREDENTIALS_REQUIRED)
 

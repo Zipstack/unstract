@@ -1,8 +1,9 @@
 """Vertex AI adapters refuse a blank key (UN-4757).
 
-LiteLLM reads an empty ``vertex_credentials`` as none and falls back to
-Application Default Credentials, so a blank key would run the call as the
-pod's own Google identity instead of the tenant's service account.
+LiteLLM reads an empty ``vertex_credentials`` as none and falls back to the
+pod's own credentials (the ``VERTEXAI_CREDENTIALS`` env var, then Application
+Default Credentials), so a blank key would run the call as the pod's Google
+identity instead of the tenant's service account.
 """
 
 import json
@@ -109,6 +110,51 @@ def test_the_save_check_refuses_blank_credentials(
         check_blank_credentials_by_id(
             _adapter_id(adapter_type), {**base, "json_credentials": blank}
         )
+
+
+@pytest.mark.parametrize("metadata", [5, "abc", ["json_credentials"], None])
+def test_the_save_check_refuses_settings_that_are_not_an_object(metadata: object) -> None:
+    with pytest.raises(ValueError, match="must be a JSON object"):
+        check_blank_credentials_by_id(_adapter_id("LLM"), metadata)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("credentials", "refused"), [(SA_KEY, False), ("", True), ("  ", True)]
+)
+def test_the_save_check_does_not_trip_on_other_malformed_fields(
+    credentials: str, refused: bool
+) -> None:
+    # A non-string location made the field mapping raise AttributeError (a 500
+    # on save); the check reads only the key.
+    metadata = {**LLM_METADATA, "location": 5, "json_credentials": credentials}
+    if refused:
+        with pytest.raises(ValueError, match=REFUSED):
+            check_blank_credentials_by_id(_adapter_id("LLM"), metadata)
+    else:
+        check_blank_credentials_by_id(_adapter_id("LLM"), metadata)
+
+
+@pytest.mark.parametrize(
+    ("metadata", "refused"),
+    [
+        # vertex_credentials wins over json_credentials, as in validate().
+        ({"vertex_credentials": SA_KEY, "json_credentials": ""}, False),
+        ({"vertex_credentials": "", "json_credentials": SA_KEY}, False),
+        ({"vertex_credentials": "  ", "json_credentials": SA_KEY}, True),
+    ],
+)
+def test_the_save_check_reads_the_key_validate_passes_on(
+    metadata: dict[str, str], refused: bool
+) -> None:
+    full = {**LLM_METADATA, **metadata}
+    if refused:
+        with pytest.raises(ValueError, match=REFUSED):
+            check_blank_credentials_by_id(_adapter_id("LLM"), full)
+        with pytest.raises(ValueError, match=REFUSED):
+            VertexAILLMParameters.validate(full)
+    else:
+        check_blank_credentials_by_id(_adapter_id("LLM"), full)
+        VertexAILLMParameters.validate(full)
 
 
 def test_the_save_check_passes_a_service_account_key() -> None:
