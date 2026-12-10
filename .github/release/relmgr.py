@@ -396,7 +396,10 @@ def line_label(slug, x_y, gh, retired=None):
         f"Fix for release/{x_y}: also copied to every newer active line",
     )
     # Cut makes it: it already writes labels, and a security-update needs a release line to stand for.
-    security = (SECURITY_UPDATE, "Security fix: copy to every active release line")
+    security = (
+        SECURITY_UPDATE,
+        "Copy to every active release line; only on an explicit ask, not for every security fix",
+    )
     return "; ".join(
         _label(slug, n, d, gh) for n, d in (*zip(names, descs, strict=True), security)
     )
