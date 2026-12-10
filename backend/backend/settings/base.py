@@ -343,14 +343,23 @@ AGENT_KV_CACHE_TTL_DAYS = int(
 AGENT_KV_MAX_TIMEOUT_SECONDS = int(os.environ.get("AGENT_KV_MAX_TIMEOUT_SECONDS", 300))
 # The ceiling for an organisation with no `AgentKVOrganizationRateLimit` row.
 # A row overrides it, so this is the default rather than the limit.
-AGENT_KV_CONCURRENT_LIMIT = int(os.environ.get("AGENT_KV_CONCURRENT_LIMIT", 5))
+#
+# Floored at 1, because `0` means the opposite thing here than it does in the
+# platform ceiling below: the acquire script tests the per-org ceiling as
+# `ZCARD >= org_limit`, so `0` refuses the FIRST job of every organisation.
+# Before queueing that was an obvious 429 storm; with it, every submit returns
+# 202 and the whole backlog is failed an hour later. The row-level setter
+# already refuses `< 1` and says why; this is the same floor at the setting.
+AGENT_KV_CONCURRENT_LIMIT = max(1, int(os.environ.get("AGENT_KV_CONCURRENT_LIMIT", 5)))
 # Platform-wide in-flight ceiling across every organisation. 0 disables it.
 #
 # 0 by default because the sibling setting above is set in no values file and no
 # Terraform, so every deployment has only ever run its code default -- shipping
-# a non-zero number here would start refusing work on installations whose chart
-# does not set it. The chart derives the real figure from the worker pool that
-# serves the jobs; see the `AGENT_KV_GLOBAL_CONCURRENT_LIMIT` derivation there.
+# a non-zero number here would start QUEUEING work on installations whose chart
+# does not set it (a full ceiling no longer refuses a job -- see `queueing`),
+# which is bounded by AGENT_KV_MAX_QUEUE_WAIT_SECONDS and then fails it. Where
+# the chart sets it, the figure is derived from the worker pool that serves the
+# jobs.
 #
 # It is a GUARD against oversubscribing that pool, not a measured capacity.
 AGENT_KV_GLOBAL_CONCURRENT_LIMIT = int(
@@ -369,11 +378,18 @@ AGENT_KV_KEY_RATE_LIMIT_PER_MINUTE = int(
 # failed. A queue needs a bound, or a batch submitted into a saturated
 # organisation sits until the result TTL reaps it with the caller told nothing.
 #
-# An hour, matching AGENT_KV_SWEEP_GRACE_SECONDS, because the two answer the
-# same operator question -- "how long before I should assume this is not
-# happening?" -- and two different answers to it would be arbitrary.
+# Derived from how long a full batch legitimately takes to DRAIN, not from an
+# unrelated knob. The queue advances one job per completion, so the tail of a
+# `MAX_FILES_ALLOWED`-file batch waits `MAX_FILES_ALLOWED / ceiling` extraction
+# cycles. At the default ceiling of 5 and 32 files that is 7 cycles, and a
+# single agentic extraction is sanctioned up to EXECUTOR_TASK_TIME_LIMIT
+# (3600s, `workers/sample.env`) because it runs LLM inference.
+#
+# An hour -- the previous value, taken from AGENT_KV_SWEEP_GRACE_SECONDS --
+# failed the tail of the feature's own headline case whenever one document took
+# longer than ten minutes, while capacity was draining normally.
 AGENT_KV_MAX_QUEUE_WAIT_SECONDS = int(
-    os.environ.get("AGENT_KV_MAX_QUEUE_WAIT_SECONDS", 3600)
+    os.environ.get("AGENT_KV_MAX_QUEUE_WAIT_SECONDS", 7 * 3600)
 )
 # When Redis is unreachable, do requests proceed? Default False = fail CLOSED
 # (429). Both Agent-KV limiters used to fail open implicitly, inside an `except`

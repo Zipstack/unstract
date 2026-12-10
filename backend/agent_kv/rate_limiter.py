@@ -73,7 +73,21 @@ class SlotDecision:
     limit: int = 0
 
 
-def _org_limit(organization_id: str) -> int:
+def _at_least_one(limit: object) -> int:
+    """The per-org ceiling, floored at 1.
+
+    The acquire script tests this ceiling as `ZCARD >= org_limit`, so `0`
+    refuses the FIRST job of every organisation -- the opposite of what `0`
+    means for the PLATFORM ceiling, where it disables the check. Before
+    queueing that was a visible 429 storm; with it, every submit returns 202
+    and the entire backlog fails a queue-wait later. The row-level setter
+    already refuses `< 1`; this is the same floor for the setting and for a
+    row written before that validation existed.
+    """
+    return max(1, int(limit))
+
+
+def _org_limit(organization_id: str, *, strict: bool = False) -> int:
     """This organisation's ceiling: its row, else the installation setting.
 
     Cached, and the cache is refreshed on read, so a busy organisation never
@@ -84,12 +98,14 @@ def _org_limit(organization_id: str) -> int:
     submit from every organisation on the default ceiling is a database query
     that always returns nothing.
 
-    **Degrades to the setting rather than raising.** The ceiling is an
-    override, so a database or cache failure must not turn into a 500 on a
-    submit that is otherwise fine. Falling back under-admits an organisation
-    whose row raised its limit -- a 429 the caller can retry -- rather than
-    over-admitting one whose row lowered it, which is the direction this API
-    already chose when it made its limiters fail closed.
+    **`strict` decides what a lookup failure means.** A row may LOWER the
+    ceiling as well as raise it (the field's floor is 1, and the setter
+    accepts anything >= 1), so silently falling back to the setting
+    over-admits a deliberately throttled tenant -- and did so outside
+    `acquire_slot`'s try, which meant `AGENT_KV_LIMITER_FAIL_OPEN` never
+    governed it. `acquire_slot` passes `strict=True` and lets the failure
+    reach that switch. Diagnostic callers pass the default and keep the
+    fallback, because a usage read must not 500.
     """
     try:
         from django.core.cache import cache
@@ -99,7 +115,7 @@ def _org_limit(organization_id: str) -> int:
         cached = cache.get(cache_key)
         if cached is not None:
             cache.set(cache_key, cached, ttl)
-            return int(cached)
+            return _at_least_one(cached)
 
         from agent_kv.models import AgentKVOrganizationRateLimit
 
@@ -111,14 +127,19 @@ def _org_limit(organization_id: str) -> int:
         if limit is None:
             limit = settings.AGENT_KV_CONCURRENT_LIMIT
         cache.set(cache_key, int(limit), ttl)
-        return int(limit)
+        return _at_least_one(limit)
     except Exception:
+        if strict:
+            # Let `acquire_slot` decide: its `except` honours
+            # AGENT_KV_LIMITER_FAIL_OPEN, which is the configured answer to
+            # "the limiter cannot be consulted".
+            raise
         logger.exception(
             "agent-kv per-organisation ceiling unavailable for %s; "
             "falling back to AGENT_KV_CONCURRENT_LIMIT",
             organization_id,
         )
-        return int(settings.AGENT_KV_CONCURRENT_LIMIT)
+        return _at_least_one(settings.AGENT_KV_CONCURRENT_LIMIT)
 
 
 def _global_limit() -> int:
@@ -150,7 +171,8 @@ class AgentKVConcurrencyLimiter:
     # no reason to inherit that here, because one script can hold both sets.
     #
     # Returns: 1 granted, 0 organisation at its ceiling, -1 platform at its
-    # ceiling, 2 the member was ALREADY in the set.
+    # ceiling, 2 the member was ALREADY in the set. The two ceilings are
+    # distinguished for diagnosis; both queue the job (see `queueing`).
     #
     # 2 exists because the member is the job id and `ZADD` is idempotent on an
     # existing member: without it, two promoters racing one queued job both
@@ -188,9 +210,12 @@ return 1
     @classmethod
     def acquire_slot(cls, organization_id: str, job_id: str) -> SlotDecision:
         """Claim an in-flight slot, saying which ceiling refused if one did."""
-        org_limit = _org_limit(organization_id)
-        global_limit = _global_limit()
         try:
+            # Inside the try: a ceiling lookup that fails is the limiter being
+            # unavailable, and must reach the fail-open/closed decision below
+            # rather than quietly restoring the default ceiling.
+            org_limit = _org_limit(organization_id, strict=True)
+            global_limit = _global_limit()
             r = _redis()
             now = time.time()
             outcome = int(
@@ -232,11 +257,6 @@ return 1
         if outcome == -1:
             return SlotDecision(acquired=False, limit_type="platform", limit=global_limit)
         return SlotDecision(acquired=False, limit_type="organization", limit=org_limit)
-
-    @classmethod
-    def check_and_acquire(cls, organization_id: str, job_id: str) -> bool:
-        """Bool-only form of `acquire_slot`, kept for existing callers."""
-        return cls.acquire_slot(organization_id, job_id).acquired
 
     @classmethod
     def current_usage(cls, organization_id: str) -> dict:

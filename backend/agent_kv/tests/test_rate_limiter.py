@@ -16,7 +16,7 @@ from django.conf import settings  # noqa: E402
 from agent_kv import rate_limiter as rl  # noqa: E402
 
 
-@mock.patch.object(rl, "_org_limit", side_effect=lambda _: settings.AGENT_KV_CONCURRENT_LIMIT)
+@mock.patch.object(rl, "_org_limit", side_effect=lambda _, **_kw: settings.AGENT_KV_CONCURRENT_LIMIT)
 @mock.patch.object(rl, "_redis")
 @mock.patch.object(rl.time, "time", return_value=1_700_000_000.0)
 def test_acquire_under_limit(m_time, m_redis, m_limit):
@@ -29,7 +29,7 @@ def test_acquire_under_limit(m_time, m_redis, m_limit):
     mock_redis = m_redis.return_value
     mock_redis.eval.return_value = 1
 
-    assert rl.AgentKVConcurrencyLimiter.check_and_acquire("org1", "job1") is True
+    assert rl.AgentKVConcurrencyLimiter.acquire_slot("org1", "job1").acquired is True
 
     key = "agent_kv:inflight:org1"
     mock_redis.eval.assert_called_once()
@@ -71,7 +71,7 @@ def test_acquire_under_limit(m_time, m_redis, m_limit):
 @mock.patch.object(rl, "_redis")
 def test_acquire_at_limit_refused(m_redis):
     m_redis.return_value.eval.return_value = 0
-    assert rl.AgentKVConcurrencyLimiter.check_and_acquire("org1", "job1") is False
+    assert rl.AgentKVConcurrencyLimiter.acquire_slot("org1", "job1").acquired is False
 
 
 @mock.patch.object(rl, "_redis")
@@ -102,7 +102,7 @@ def test_redis_error_during_the_script_fails_closed(m_redis):
     """
     m_redis.return_value.eval.side_effect = ConnectionError("down")
     with mock.patch.object(settings, "AGENT_KV_LIMITER_FAIL_OPEN", False):
-        assert rl.AgentKVConcurrencyLimiter.check_and_acquire("org1", "job1") is False
+        assert rl.AgentKVConcurrencyLimiter.acquire_slot("org1", "job1").acquired is False
 
 
 @mock.patch.object(rl, "_redis")
@@ -147,7 +147,7 @@ def test_key_rate_under_limit(m_time, m_redis):
 @mock.patch.object(rl, "_redis", side_effect=OSError("redis down"))
 def test_concurrency_limiter_fails_closed_by_default(m_redis):
     with mock.patch.object(settings, "AGENT_KV_LIMITER_FAIL_OPEN", False):
-        assert rl.AgentKVConcurrencyLimiter.check_and_acquire("org1", "job1") is False
+        assert rl.AgentKVConcurrencyLimiter.acquire_slot("org1", "job1").acquired is False
 
 
 @mock.patch.object(rl, "_redis", side_effect=OSError("redis down"))
@@ -163,7 +163,7 @@ def test_limiters_fail_open_only_when_the_setting_says_so(m_redis):
     than being the implicit behaviour of an `except` block.
     """
     with mock.patch.object(settings, "AGENT_KV_LIMITER_FAIL_OPEN", True):
-        assert rl.AgentKVConcurrencyLimiter.check_and_acquire("org1", "job1") is True
+        assert rl.AgentKVConcurrencyLimiter.acquire_slot("org1", "job1").acquired is True
         assert rl.check_key_rate("key1").allowed is True
 
 
@@ -178,7 +178,7 @@ def test_limiter_unavailability_is_logged_at_error_level(m_redis, m_limit, caplo
     """
     with mock.patch.object(settings, "AGENT_KV_LIMITER_FAIL_OPEN", False):
         with caplog.at_level("ERROR", logger=rl.logger.name):
-            rl.AgentKVConcurrencyLimiter.check_and_acquire("org1", "job1")
+            rl.AgentKVConcurrencyLimiter.acquire_slot("org1", "job1").acquired
             rl.check_key_rate("key1")
     assert [r.levelname for r in caplog.records] == ["ERROR", "ERROR"]
     # The traceback is attached, so the actual Redis failure is diagnosable.
@@ -382,7 +382,7 @@ def test_current_usage_counts_without_trimming(m_redis, m_limit):
     assert not m_redis.return_value.zremrangebyscore.called
 
 
-@mock.patch.object(rl, "_org_limit", side_effect=lambda _: settings.AGENT_KV_CONCURRENT_LIMIT)
+@mock.patch.object(rl, "_org_limit", side_effect=lambda _, **_kw: settings.AGENT_KV_CONCURRENT_LIMIT)
 @mock.patch.object(rl, "_redis")
 @mock.patch.object(rl.time, "time", return_value=1_700_000_000.0)
 def test_a_member_already_in_the_set_is_not_an_acquisition(m_time, m_redis, m_limit):
@@ -501,3 +501,110 @@ def test_stale_members_are_trimmed_from_both_sets(fake_redis):
 
     assert fake_redis.zscore("agent_kv:inflight:o1", "dead") is None
     assert fake_redis.zscore(rl.GLOBAL_INFLIGHT_KEY, "dead") is None
+
+
+def _break_the_ceiling_lookup(monkeypatch):
+    """Make the REAL `_org_limit` body fail, the way a dead cache or database
+    does. Mocking `_org_limit` itself cannot test this: a mock raises whether
+    or not `strict` was passed, so it leaves the propagation untested.
+    """
+    from django.core.cache import cache
+
+    def boom(*a, **kw):
+        raise RuntimeError("cache down")
+
+    monkeypatch.setattr(cache, "get", boom)
+
+
+def test_a_strict_ceiling_lookup_propagates_the_failure(monkeypatch):
+    _break_the_ceiling_lookup(monkeypatch)
+
+    with pytest.raises(RuntimeError):
+        rl._org_limit("org1", strict=True)
+
+
+def test_a_non_strict_ceiling_lookup_still_degrades_to_the_setting(monkeypatch, settings):
+    settings.AGENT_KV_CONCURRENT_LIMIT = 5
+    _break_the_ceiling_lookup(monkeypatch)
+
+    assert rl._org_limit("org1") == 5
+
+
+def test_a_ceiling_lookup_failure_is_governed_by_the_fail_open_switch(
+    fake_redis, monkeypatch, settings
+):
+    """It used to bypass that switch entirely.
+
+    `_org_limit` swallowed every exception and returned
+    `AGENT_KV_CONCURRENT_LIMIT`, and the call sat OUTSIDE `acquire_slot`'s
+    try. So a dead cache silently restored the DEFAULT ceiling for an
+    organisation whose row had deliberately LOWERED it -- admitting work the
+    operator had throttled -- while `AGENT_KV_LIMITER_FAIL_OPEN`, the
+    configured answer to "the limiter cannot be consulted", never saw it.
+
+    `fake_redis` is live here on purpose: without the fix the lookup degrades
+    to the default ceiling and Redis GRANTS the slot, which is the behaviour
+    being refused.
+    """
+    settings.AGENT_KV_LIMITER_FAIL_OPEN = False
+    settings.AGENT_KV_CONCURRENT_LIMIT = 5
+    _break_the_ceiling_lookup(monkeypatch)
+
+    decision = rl.AgentKVConcurrencyLimiter.acquire_slot("org1", "job1")
+
+    assert decision.acquired is False
+    assert decision.limit_type == "unavailable"
+    # Nothing was written: a refused acquire must not occupy a slot.
+    assert fake_redis.zcard(rl.AgentKVConcurrencyLimiter._key("org1")) == 0
+
+
+def test_the_same_failure_fails_open_when_the_switch_says_so(
+    fake_redis, monkeypatch, settings
+):
+    settings.AGENT_KV_LIMITER_FAIL_OPEN = True
+    _break_the_ceiling_lookup(monkeypatch)
+
+    decision = rl.AgentKVConcurrencyLimiter.acquire_slot("org1", "job1")
+
+    assert decision.acquired is True
+    assert decision.limit_type == ""
+
+
+def test_the_diagnostic_read_still_degrades_rather_than_raising():
+    """`current_usage` must not 500 because a ceiling could not be read."""
+    with mock.patch.object(rl, "_redis", side_effect=RuntimeError("boom")):
+        # Not strict: the fallback is the point.
+        assert rl._org_limit("org1") >= 1
+
+
+@pytest.mark.parametrize("configured", [0, -1, -5])
+def test_a_non_positive_per_org_ceiling_is_floored_at_one(configured, settings):
+    """`0` means opposite things in the two ceilings.
+
+    The platform ceiling treats `0` as "disabled"; the acquire script tests
+    the per-org ceiling as `ZCARD >= org_limit`, so `0` there refuses the
+    FIRST job of every organisation. With queueing that is silent: every
+    submit returns 202 and the whole backlog fails a queue-wait later,
+    instead of the visible 429 it used to produce.
+    """
+    settings.AGENT_KV_CONCURRENT_LIMIT = configured
+
+    assert rl._at_least_one(configured) == 1
+    # Through the real lookup, including the no-row path that reads the setting.
+    with mock.patch.object(rl, "_redis", side_effect=RuntimeError("no db here")):
+        assert rl._org_limit("org-with-no-row") == 1
+
+
+def test_a_stale_cached_zero_is_floored_too():
+    """A row written before the setter's `>= 1` validation existed, or a
+    cache entry from a deployment that ran a `0` setting, must not disable
+    an organisation's first job.
+    """
+    from django.core.cache import cache
+
+    key = rl.org_limit_cache_key("org-zero")
+    cache.set(key, 0, 60)
+    try:
+        assert rl._org_limit("org-zero") == 1
+    finally:
+        cache.delete(key)

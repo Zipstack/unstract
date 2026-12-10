@@ -238,7 +238,7 @@ def run_sweep() -> dict:
     #
     # The ceiling used `completed_at`, the CANCEL time, to decide whether Redis
     # still holds the slot -- but the slot is scored by when it was ACQUIRED,
-    # at submit (`rate_limiter.check_and_acquire` zadds with `now` and trims
+    # at submit (`rate_limiter.acquire_slot` zadds with `now` and trims
     # below `now - SLOT_TTL`). A job submitted seven hours ago and cancelled a
     # minute ago has a recent `completed_at` and no slot left to release, and
     # the old bound would have selected it every sweep.
@@ -260,7 +260,7 @@ def run_sweep() -> dict:
     #
     # The ceiling stays on `dispatched_at`: it asks whether Redis still holds
     # the slot, and slots are scored by acquisition at submit
-    # (`check_and_acquire` zadds `now` and trims below `now - SLOT_TTL`).
+    # (`acquire_slot` zadds `now` and trims below `now - SLOT_TTL`).
     # Asking that question of the cancel time was the original bug.
     #
     # Different columns, so the window cannot collapse the way it did when

@@ -18,6 +18,7 @@ from rest_framework.test import APIRequestFactory  # noqa: E402
 
 from agent_kv import execution_views as ev  # noqa: E402
 from agent_kv.hitl_config import ResolvedHitl  # noqa: E402
+from agent_kv.rate_limiter import SlotDecision
 from agent_kv.models import AgentKVJob, AgentKVKey, JobStatus  # noqa: E402
 from agent_kv.rate_limiter import RateDecision, SlotDecision  # noqa: E402
 from agent_kv.tests._factories import kv_key  # noqa: E402
@@ -354,7 +355,7 @@ def test_stage_input_failure_releases_slot_and_500s_with_safe_body(
 ):
     m_keys.get.return_value = kv_key()
     _mock_serializer(m_serializer_cls)
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_stage.side_effect = OSError("object store unreachable: leaked-secret-bucket-key")
 
     with mock.patch.object(AgentKVJob, "mark_terminal") as m_mark_terminal:
@@ -399,7 +400,7 @@ def test_happy_path_returns_202_with_job_id_status_and_status_url(
 ):
     m_keys.get.return_value = kv_key()
     _mock_serializer(m_serializer_cls)
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_save.side_effect = _stamp_created_at
 
     def _side_effect(job, *, extractor, schema, options, adapters=None, custom_data=None):
@@ -469,7 +470,7 @@ def test_dispatch_job_called_with_expected_options_and_schema(
         page_start=2,
         page_end=5,
     )
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_save.side_effect = _stamp_created_at
 
     ev.SubmitView.as_view()(_authed_post())
@@ -518,7 +519,7 @@ def test_dispatch_failure_marks_job_failed_releases_slot_and_500s(
 ):
     m_keys.get.return_value = kv_key()
     _mock_serializer(m_serializer_cls)
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_dispatch.side_effect = ev.DispatchError("broker credentials: super-secret-token")
 
     resp = ev.SubmitView.as_view()(_authed_post())
@@ -566,7 +567,7 @@ def test_dispatch_job_raising_non_dispatch_error_is_still_caught_and_cleaned_up(
 ):
     m_keys.get.return_value = kv_key()
     _mock_serializer(m_serializer_cls)
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_dispatch.side_effect = RuntimeError("unexpected: leaked-secret-abc")
 
     resp = ev.SubmitView.as_view()(_authed_post())
@@ -611,7 +612,7 @@ def test_platform_key_lookup_failure_inside_real_dispatch_is_caught_end_to_end(
     # dispatch.py try (Fix 2a) plus the view's cleanup (Fix 2b) work together.
     m_keys.get.return_value = kv_key()
     _mock_serializer(m_serializer_cls)
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_save.side_effect = _stamp_created_at
     m_platform_key.side_effect = RuntimeError("platform db down: leaked-secret-xyz")
 
@@ -664,7 +665,7 @@ def test_timeout_zero_returns_immediately_without_polling(
 ):
     m_keys.get.return_value = kv_key()
     _mock_serializer(m_serializer_cls, timeout=0)
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_save.side_effect = _stamp_created_at
 
     with mock.patch.object(AgentKVJob, "refresh_from_db") as m_refresh:
@@ -706,7 +707,7 @@ def test_sync_wait_returns_200_with_failure_body_when_job_fails_mid_wait(
 ):
     m_keys.get.return_value = kv_key()
     _mock_serializer(m_serializer_cls, timeout=5)
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_save.side_effect = _stamp_created_at
 
     def _refresh_side_effect(job, *args, **kwargs):
@@ -760,7 +761,7 @@ def test_sync_wait_reads_the_shaping_flags_off_the_submit_query_string(
 ):
     m_keys.get.return_value = kv_key()
     _mock_serializer(m_serializer_cls, timeout=5)
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_save.side_effect = _stamp_created_at
 
     req = APIRequestFactory().post(
@@ -849,7 +850,7 @@ def test_subscription_denial_is_returned_verbatim_and_starts_no_work(
     assert resp.status_code == 402
     assert not m_save.called
     assert not m_stage.called
-    assert not m_limiter.check_and_acquire.called
+    assert not m_limiter.acquire_slot.called
 
 
 @mock.patch.object(ev, "AgentKVConcurrencyLimiter")
@@ -870,7 +871,11 @@ def test_subscription_gate_is_passed_the_org_slug_not_the_fk_pk(
     """
     m_keys.get.return_value = _key_with_org(slug="acme-slug", pk=42)
     _mock_serializer(m_serializer_cls)
-    m_limiter.check_and_acquire.return_value = False  # stop early; gate already ran
+    # "unavailable", not a full ceiling: a full ceiling QUEUES the job now,
+    # so it no longer stops the view early.
+    m_limiter.acquire_slot.return_value = SlotDecision(
+        acquired=False, limit_type="unavailable"
+    )
     gate = mock.Mock()
     gate.check.return_value = None
 
@@ -908,13 +913,15 @@ def test_plugin_without_a_service_class_is_refused(
     """
     m_keys.get.return_value = _key_with_org()
     _mock_serializer(m_serializer_cls)
-    m_limiter.check_and_acquire.return_value = False
+    m_limiter.acquire_slot.return_value = SlotDecision(
+        acquired=False, limit_type="unavailable"
+    )
 
     resp = ev.SubmitView.as_view()(_authed_post())
 
     assert resp.status_code == 503, resp.data
     # Refused BEFORE a slot was taken or anything was staged.
-    assert not m_limiter.check_and_acquire.called
+    assert not m_limiter.acquire_slot.called
 
 
 # ---------------------------------------------------------------------------
@@ -968,7 +975,7 @@ def test_real_serializer_through_real_view_reaches_dispatch_intact_for_table(
     `dispatch_job`, can catch that kind of drift.
     """
     m_keys.get.return_value = kv_key()
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_save.side_effect = _stamp_created_at
     schema = {"target_table": "Rent rolls"}
 
@@ -1114,7 +1121,9 @@ def test_a_non_utf8_extractors_part_is_rejected(m_keys, m_plugin, m_rate):
 # ---------------------------------------------------------------------------
 @mock.patch.object(ev, "delete_job_files")
 @mock.patch.object(ev.AgentKVConcurrencyLimiter, "release")
-@mock.patch.object(ev.AgentKVConcurrencyLimiter, "check_and_acquire", return_value=True)
+@mock.patch.object(
+    ev.AgentKVConcurrencyLimiter, "acquire_slot", return_value=SlotDecision(acquired=True)
+)
 @mock.patch.object(AgentKVJob, "mark_terminal")
 @mock.patch.object(AgentKVJob, "save", side_effect=RuntimeError("db down"))
 @mock.patch.object(ev, "stage_input", return_value="org1/job/in.pdf")
@@ -1177,7 +1186,7 @@ def test_an_adapter_from_another_org_is_refused(
     """Parametrised across all three roles: one unguarded slot is enough."""
     key = kv_key()
     m_keys.get.return_value = key
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_save.side_effect = _stamp_created_at
 
     with _adapters_owned_by(key.organization_id, missing=[_TABLE_ADAPTERS[stolen_role]]):
@@ -1217,7 +1226,7 @@ def test_an_adapter_of_the_wrong_type_is_refused(
     """
     key = kv_key()
     m_keys.get.return_value = key
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_save.side_effect = _stamp_created_at
 
     with _adapters_owned_by(key.organization_id, types={"llm": "X2TEXT"}):
@@ -1260,7 +1269,7 @@ def test_an_exhausted_trial_adapter_is_refused_before_anything_is_billed(
     """
     key = kv_key()
     m_keys.get.return_value = key
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_save.side_effect = _stamp_created_at
 
     with _adapters_owned_by(key.organization_id, unusable=[_TABLE_ADAPTERS["llm"]]):
@@ -1301,7 +1310,7 @@ def test_a_deprecated_adapter_is_refused_at_submit(
     """
     key = kv_key()
     m_keys.get.return_value = key
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_save.side_effect = _stamp_created_at
 
     with _adapters_owned_by(key.organization_id, unavailable=[_TABLE_ADAPTERS["x2text"]]):
@@ -1458,7 +1467,7 @@ def test_hitl_rules_are_stamped_onto_the_job_row(
         hitl_rules=requested_rules,
         timeout=0,
     )
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_save.side_effect = _stamp_created_at
 
     # The view now stamps what `hitl_config.resolve` returns, not what the
@@ -1527,7 +1536,7 @@ def test_a_requested_packet_id_reaches_the_row_through_the_resolver(
     settings.AGENT_KV_HITL_ENABLED = True
     m_keys.get.return_value = kv_key()
     _mock_serializer(m_serializer_cls, hitl_packet_id="pkt_req", timeout=0)
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_save.side_effect = _stamp_created_at
 
     # No standing configuration: the packet is request-only, so this is the
@@ -1570,7 +1579,7 @@ def test_resolved_rules_with_no_queue_anywhere_are_refused(
     rules = {"rule_json": {"id": "r"}}
     m_keys.get.return_value = kv_key()
     _mock_serializer(m_serializer_cls, hitl_rules=rules, timeout=0)
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
 
     with mock.patch.object(
         ev,
@@ -1585,7 +1594,7 @@ def test_resolved_rules_with_no_queue_anywhere_are_refused(
     assert "hitl_rules" in str(resp.data)
     # Refused BEFORE the concurrency slot and the staged input, so the
     # rejected request costs nothing.
-    m_limiter.check_and_acquire.assert_not_called()
+    m_limiter.acquire_slot.assert_not_called()
     m_stage.assert_not_called()
     m_save.assert_not_called()
 
@@ -1610,7 +1619,7 @@ def test_an_INHERITED_queue_satisfies_rules_the_request_sent_alone(
     rules = {"rule_json": {"id": "r"}}
     m_keys.get.return_value = kv_key()
     _mock_serializer(m_serializer_cls, hitl_rules=rules, timeout=0)
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_save.side_effect = _stamp_created_at
 
     with mock.patch.object(
@@ -1651,7 +1660,7 @@ def test_CONFIG_conditions_on_a_table_job_are_refused_here_too(
     m_keys.get.return_value = kv_key()
     # The request carries NOTHING -- these rules exist only in configuration.
     _mock_serializer(m_serializer_cls, timeout=0)
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
 
     with mock.patch.object(
         ev,
@@ -1662,5 +1671,5 @@ def test_CONFIG_conditions_on_a_table_job_are_refused_here_too(
 
     assert resp.status_code == 400
     assert "hitl_rules" in str(resp.data)
-    m_limiter.check_and_acquire.assert_not_called()
+    m_limiter.acquire_slot.assert_not_called()
     m_save.assert_not_called()

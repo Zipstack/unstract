@@ -270,3 +270,34 @@ def test_the_payload_holds_only_what_the_row_cannot_supply():
     """
     payload = queueing.payload_for({"keys": []}, {"page_start": 1})
     assert set(payload) == {"schema", "options"}
+
+
+def test_the_queue_wait_budget_admits_a_full_batch_draining_at_worst_case():
+    """The budget must exceed how long a legitimate full batch takes to drain.
+
+    The queue advances one job per completion, so the tail of a
+    `MAX_FILES_ALLOWED`-file batch waits `ceil(MAX_FILES_ALLOWED / ceiling)`
+    extraction cycles, and one agentic extraction is sanctioned up to
+    `EXECUTOR_TASK_TIME_LIMIT` (3600s, `workers/sample.env`) because it runs
+    LLM inference.
+
+    At the previous value -- one hour, inherited from
+    `AGENT_KV_SWEEP_GRACE_SECONDS`, an unrelated knob -- the tail of the
+    feature's own headline case was failed whenever a document took longer
+    than ten minutes, while capacity was draining normally.
+
+    Fails if any of the three is changed without the others being considered.
+    """
+    import math
+
+    from django.conf import settings
+
+    from agent_kv.execution_serializers import SubmitSerializer
+
+    per_extraction = 3600  # EXECUTOR_TASK_TIME_LIMIT
+    cycles = math.ceil(SubmitSerializer.MAX_FILES_ALLOWED / 5)
+
+    assert settings.AGENT_KV_MAX_QUEUE_WAIT_SECONDS >= cycles * per_extraction, (
+        f"a full batch can legitimately need {cycles * per_extraction}s to "
+        f"drain, but the budget is {settings.AGENT_KV_MAX_QUEUE_WAIT_SECONDS}s"
+    )
