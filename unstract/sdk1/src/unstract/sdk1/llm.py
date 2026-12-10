@@ -11,6 +11,7 @@ import litellm
 
 # from litellm import get_supported_openai_params
 from litellm import get_max_tokens
+from unstract.sdk1.adapters.blank_credentials import check_vertex_route
 from unstract.sdk1.adapters.constants import Common
 from unstract.sdk1.adapters.destinations import (
     check_adapter_destinations,
@@ -305,6 +306,9 @@ class LLM:
                 self.platform_kwargs["adapter_instance_id"] = self._adapter_instance_id
 
             self.kwargs = self.adapter.validate(self._adapter_metadata)
+            # Refuse a keyless call LiteLLM would route to Vertex AI, which
+            # would run on the pod's own Google identity (UN-4757).
+            check_vertex_route(self.kwargs)
             # Again on what LiteLLM will be given, which can name the
             # destination under LiteLLM's own keys.
             check_validated_destinations(
@@ -344,7 +348,9 @@ class LLM:
             #             self.adapter.get_provider(), s)
         except ValueError as e:
             # `pydantic.ValidationError` subclasses `ValueError` — this catches both.
-            raise SdkError("Invalid LLM adapter metadata: " + str(e)) from e
+            raise SdkError(
+                f"Invalid LLM adapter metadata for {self._get_adapter_info()}: {e}"
+            ) from e
 
         self._system_prompt = system_prompt or self.SYSTEM_PROMPT
 

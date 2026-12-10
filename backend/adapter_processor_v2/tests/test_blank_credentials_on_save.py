@@ -158,3 +158,32 @@ def test_a_type_change_to_a_class_without_the_check_reads_nothing_with_the_guard
     monkeypatch.delenv(MODE_ENV, raising=False)
     attrs = {AdapterKeys.ADAPTER_ID: OPENAI_LLM}
     assert _validate(_MustNotRead(adapter_id=VERTEX_LLM), attrs) == attrs
+
+
+OPENAI_EMBEDDING = next(
+    i
+    for i in Adapterkit().adapters
+    if i.startswith("openai|")
+    and Adapterkit().get_adapter_class_by_adapter_id(i).get_adapter_type().name
+    == "EMBEDDING"
+)
+
+
+@pytest.mark.parametrize("guard_mode", [None, "report"])
+def test_another_adapter_routed_to_vertex_without_a_key_is_refused(
+    monkeypatch, guard_mode
+):
+    if guard_mode is None:
+        monkeypatch.delenv(MODE_ENV, raising=False)
+    else:
+        monkeypatch.setenv(MODE_ENV, guard_mode)
+    data = {
+        AdapterKeys.ADAPTER_ID: OPENAI_EMBEDDING,
+        AdapterKeys.ADAPTER_METADATA: {
+            "model": "vertex_ai/text-embedding-005",
+            "api_key": "k",
+        },
+    }
+    with pytest.raises(ValidationError) as exc:
+        _internal_value(data)
+    assert "served by Vertex AI" in str(exc.value.detail[AdapterKeys.ADAPTER_METADATA])

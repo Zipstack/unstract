@@ -888,7 +888,7 @@ class VertexAILLMParameters(BaseChatCompletionParameters):
             metadata["vertex_location"] = loc.strip()
 
     @staticmethod
-    def check_blank_credentials(adapter_metadata: Mapping[str, "Any"]) -> None:
+    def check_blank_credentials(adapter_metadata: object) -> None:
         """Refuse a blank or missing key.
 
         LiteLLM reads an empty ``vertex_credentials`` as none and falls back to

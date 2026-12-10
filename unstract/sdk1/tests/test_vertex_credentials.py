@@ -12,11 +12,15 @@ import pytest
 from unstract.core.network.destination import MODE_ENV
 from unstract.sdk1.adapters.adapterkit import Adapterkit
 from unstract.sdk1.adapters.base1 import (
+    AWSBedrockEmbeddingParameters,
+    OpenAIEmbeddingParameters,
     VertexAIEmbeddingParameters,
     VertexAILLMParameters,
 )
 from unstract.sdk1.adapters.blank_credentials import (
+    VERTEX_ROUTE_REQUIRES_CREDENTIALS,
     check_blank_credentials_by_id,
+    check_vertex_route,
     has_blank_credentials_check,
 )
 from unstract.sdk1.adapters.constants import Common
@@ -140,7 +144,8 @@ def test_the_save_check_does_not_trip_on_other_malformed_fields(
 @pytest.mark.parametrize(
     ("metadata", "refused"),
     [
-        # vertex_credentials wins over json_credentials, as in validate().
+        # A non-empty vertex_credentials wins over json_credentials; an empty
+        # one falls through to it, as in _map_vertex_fields.
         ({"vertex_credentials": SA_KEY, "json_credentials": ""}, False),
         ({"vertex_credentials": "", "json_credentials": SA_KEY}, False),
         ({"vertex_credentials": "  ", "json_credentials": SA_KEY}, True),
@@ -198,3 +203,157 @@ def test_other_adapters_have_no_save_check() -> None:
 
 def test_an_unknown_adapter_id_is_left_alone() -> None:
     check_blank_credentials_by_id("nope|00000000", {})
+
+
+# --------------------------------------------------------------------------- #
+# Another adapter routed to Vertex AI by its model name
+# --------------------------------------------------------------------------- #
+
+ROUTE_REFUSED = "served by Vertex AI"
+VERTEX_MODELS = ["vertex_ai/text-embedding-005", "text-embedding-005"]
+OPENAI_EMBEDDING = {"api_key": "k"}
+BEDROCK_EMBEDDING = {
+    "aws_region_name": "us-east-1",
+    "aws_access_key_id": "a",
+    "aws_secret_access_key": "s",
+}
+
+
+def _embedding_id(provider: str) -> str:
+    return next(
+        a.get_id()
+        for a in (
+            entry[Common.METADATA][Common.ADAPTER]
+            for entry in Adapterkit().adapters.values()
+        )
+        if a.get_id().startswith(f"{provider}|")
+        and a.get_adapter_type().name == "EMBEDDING"
+    )
+
+
+@pytest.mark.parametrize(
+    ("params", "base"),
+    [
+        pytest.param(OpenAIEmbeddingParameters, OPENAI_EMBEDDING, id="openai"),
+        pytest.param(AWSBedrockEmbeddingParameters, BEDROCK_EMBEDDING, id="bedrock"),
+    ],
+)
+@pytest.mark.parametrize("model", VERTEX_MODELS)
+@pytest.mark.parametrize("guard_mode", [None, "report"])
+def test_another_adapter_routed_to_vertex_without_a_key_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+    params: type,
+    base: dict[str, str],
+    model: str,
+    guard_mode: str | None,
+) -> None:
+    # Without enforce, these adapters keep a Vertex model name unprefixed, so
+    # LiteLLM routes the call to Vertex AI with no key.
+    if guard_mode is not None:
+        monkeypatch.setenv(MODE_ENV, guard_mode)
+    validated = params.validate({**base, "model": model})
+    with pytest.raises(ValueError, match=ROUTE_REFUSED):
+        check_vertex_route(validated)
+
+
+@pytest.mark.parametrize("model", VERTEX_MODELS)
+def test_enforce_prefixes_the_adapter_provider_so_the_route_is_not_vertex(
+    monkeypatch: pytest.MonkeyPatch, model: str
+) -> None:
+    monkeypatch.setenv(MODE_ENV, "enforce")
+    check_vertex_route(
+        OpenAIEmbeddingParameters.validate({**OPENAI_EMBEDDING, "model": model})
+    )
+
+
+@pytest.mark.parametrize(
+    "validated",
+    [
+        {"model": "vertex_ai/text-embedding-005", "vertex_credentials": SA_KEY},
+        {"model": "openai/text-embedding-3-small"},
+        {"model": "text-embedding-3-small"},
+        {"model": "not-a-model-litellm-knows"},
+        {"model": ""},
+        {},
+    ],
+)
+def test_a_route_that_is_not_keyless_vertex_passes(validated: dict[str, str]) -> None:
+    check_vertex_route(validated)
+
+
+@pytest.mark.parametrize("blank", ["", "  "])
+def test_a_keyless_vertex_beta_route_is_refused(blank: str) -> None:
+    with pytest.raises(ValueError, match=ROUTE_REFUSED):
+        check_vertex_route({"model": "vertex_ai_beta/x", "vertex_credentials": blank})
+
+
+def test_the_embedding_refuses_a_route_to_vertex_and_identifies_the_adapter() -> None:
+    from unstract.sdk1.embedding import Embedding
+
+    with pytest.raises(SdkError) as exc:
+        Embedding(
+            adapter_id=_embedding_id("openai"),
+            adapter_metadata={
+                **OPENAI_EMBEDDING,
+                "model": "vertex_ai/text-embedding-005",
+            },
+        )
+    assert ROUTE_REFUSED in str(exc.value)
+    # The adapter's saved name is added when it is loaded by instance id.
+    assert "for OpenAI" in str(exc.value)
+
+
+def test_the_llm_refusal_identifies_the_adapter() -> None:
+    from unstract.sdk1.llm import LLM
+
+    with pytest.raises(SdkError, match="for vertex_ai"):
+        LLM(
+            adapter_id=_adapter_id("LLM"),
+            adapter_metadata={
+                **LLM_METADATA,
+                "json_credentials": "",
+            },
+        )
+
+
+def test_the_save_check_refuses_another_adapter_routed_to_vertex() -> None:
+    with pytest.raises(ValueError, match=ROUTE_REFUSED):
+        check_blank_credentials_by_id(
+            _embedding_id("openai"),
+            {**OPENAI_EMBEDDING, "model": "vertex_ai/text-embedding-005"},
+        )
+
+
+def test_the_save_check_passes_another_adapter_with_its_own_model() -> None:
+    check_blank_credentials_by_id(
+        _embedding_id("openai"),
+        {**OPENAI_EMBEDDING, "model": "text-embedding-3-small"},
+    )
+
+
+def test_the_route_message_is_the_one_refused() -> None:
+    assert ROUTE_REFUSED in VERTEX_ROUTE_REQUIRES_CREDENTIALS
+
+
+def test_the_llm_refuses_a_route_to_vertex_from_another_adapter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Every LLM adapter prefixes its own provider today; this pins the check
+    # for one whose validate() ever lets a Vertex model through unprefixed.
+    from unstract.sdk1.llm import LLM
+
+    openai_llm = next(
+        a
+        for a in (
+            entry[Common.METADATA][Common.ADAPTER]
+            for entry in Adapterkit().adapters.values()
+        )
+        if a.get_id().startswith("openai|") and a.get_adapter_type().name == "LLM"
+    )
+    monkeypatch.setattr(
+        openai_llm,
+        "validate",
+        staticmethod(lambda metadata: {"model": "vertex_ai/gemini-2.5-flash"}),
+    )
+    with pytest.raises(SdkError, match=ROUTE_REFUSED):
+        LLM(adapter_id=openai_llm.get_id(), adapter_metadata={"api_key": "k"})
