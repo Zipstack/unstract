@@ -154,8 +154,8 @@ class _Unreadable(SimpleNamespace):
 
 
 def test_a_type_change_with_unreadable_stored_settings_is_not_blocked(monkeypatch):
-    # Settings encrypted under an older key fail when used; the save that
-    # would repair them must not be refused for them.
+    # Settings encrypted under an older key fail when used, so they cannot
+    # make a keyless call; the type change is not refused for them.
     monkeypatch.delenv(MODE_ENV, raising=False)
     attrs = {AdapterKeys.ADAPTER_ID: VERTEX_LLM}
     assert _validate(_Unreadable(adapter_id=OPENAI_LLM), attrs) == attrs
@@ -190,20 +190,30 @@ def test_another_adapter_routed_to_vertex_without_a_key_is_refused(
     assert "served by Vertex AI" in str(exc.value.detail[AdapterKeys.ADAPTER_METADATA])
 
 
+GEMINI_EMBEDDING = next(
+    i
+    for i in Adapterkit().adapters
+    if i.startswith("gemini|")
+    and Adapterkit().get_adapter_class_by_adapter_id(i).get_adapter_type().name
+    == "EMBEDDING"
+)
+
+
 @pytest.mark.parametrize("guard_mode", [None, "report"])
 def test_a_type_change_to_another_adapter_routed_to_vertex_is_refused(
     monkeypatch, guard_mode
 ):
-    # Stored settings that OpenAI's validate() accepts but whose model it keeps
-    # unprefixed outside enforce, so LiteLLM would send the call to Vertex AI
-    # with no key.
+    # A Gemini embedding adapter (API key plus a Google model name) changed to
+    # OpenAI embedding without new settings: OpenAI's validate() keeps the
+    # model unprefixed outside enforce, so LiteLLM would send the call to
+    # Vertex AI with no key.
     if guard_mode is None:
         monkeypatch.delenv(MODE_ENV, raising=False)
     else:
         monkeypatch.setenv(MODE_ENV, guard_mode)
     stored = SimpleNamespace(
-        adapter_id=VERTEX_LLM,
-        metadata={"model": "text-embedding-005", "api_key": "k"},
+        adapter_id=GEMINI_EMBEDDING,
+        metadata={"model": "gemini-embedding-001", "api_key": "k"},
     )
     with (
         patch(
