@@ -230,10 +230,7 @@ class PipelineViewSet(
         return Response(data=serializer.data, status=status.HTTP_201_CREATED)
 
     def perform_update(self, serializer: serializers.Serializer) -> None:
-        # ``save()`` writes the row and *then* reschedules the cron job. If the
-        # scheduling step raises (JobSchedulingError), the row update must roll
-        # back with it; otherwise the stored ``cron_string``/``active`` drift from
-        # the schedule that actually fires, while the caller sees a 500.
+        # save() reschedules after writing; roll the row back if scheduling fails.
         with transaction.atomic():
             super().perform_update(serializer)
 
