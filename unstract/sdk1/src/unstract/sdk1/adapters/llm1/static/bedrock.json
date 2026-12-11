@@ -29,7 +29,7 @@
       "type": "string",
       "title": "Model",
       "default": "amazon.titan-text-express-v1",
-      "description": "Model name. Refer to [Bedrock's documentation](https://docs.aws.amazon.com/bedrock/latest/userguide/models-supported.html) for the list of available models. Models served by the Bedrock Mantle endpoint (the OpenAI GPT-5.x and GPT-OSS, Google Gemma 4 and xAI Grok families) are detected and routed there automatically — enter the bare model ID, e.g. `openai.gpt-5.6-terra`, not a `us.`/`global.` cross-Region inference profile ID."
+      "description": "Model name. Refer to [Bedrock's documentation](https://docs.aws.amazon.com/bedrock/latest/userguide/models-supported.html) for the list of available models. Models served by the Bedrock Mantle endpoint (the OpenAI GPT-5.x and GPT-OSS, Google Gemma 4 and xAI Grok families) are detected and routed there automatically — for those families enter the bare model ID, e.g. `openai.gpt-5.6-terra`, not a `us.`/`global.` cross-Region inference profile ID. Anthropic Claude models are served only through the standard Bedrock endpoint: enter the full Bedrock model ID or inference profile ID exactly as AWS lists it, e.g. `us.anthropic.claude-haiku-4-5-20251001-v1:0`. Shortened IDs such as `anthropic.claude-haiku-4-5`, a `bedrock_mantle/` prefix and `claude-*-latest` aliases are not supported for Claude."
     },
     "model_id": {
       "type": "string",
