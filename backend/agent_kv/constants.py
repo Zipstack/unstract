@@ -142,3 +142,11 @@ HITL_QUEUE_NAME_RE = r"^[A-Za-z0-9_-]{1,50}$"
 #: API-deployment path. It marks where a record came from; it does not scope
 #: it -- the review app resolves the queue identity itself.
 HITL_QUEUE_TYPE_API = "api"
+
+#: Executor param asking for the OCR text on the result; true when the job has
+#: a review queue. The executor puts the text under `REVIEW_TEXT_KEY`, and
+#: finalize takes it off before storing the result, so the API caller never
+#: reads it. Accepted: in a mixed-version
+#: rollout or a rollback, a backend that predates this param stores the text.
+INCLUDE_REVIEW_TEXT_PARAM = "include_review_text"
+REVIEW_TEXT_KEY = "_review_text"
