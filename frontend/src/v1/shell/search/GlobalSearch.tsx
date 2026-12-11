@@ -1,4 +1,5 @@
 import { type JSX, useState } from "react";
+import { useLocation } from "react-router-dom";
 import {
   GlobalSearchPanel,
   type GlobalSearchPanelProps,
@@ -27,6 +28,14 @@ export function GlobalSearch({
   ...panel
 }: GlobalSearchProps): JSX.Element {
   const [open, setOpen] = useState(false);
+  // The shell outlives its pages, so a new path (Back, Forward or any other
+  // navigation) closes the panel; opening a result already closes it.
+  const { pathname } = useLocation();
+  const [openedOn, setOpenedOn] = useState(pathname);
+  if (pathname !== openedOn) {
+    setOpenedOn(pathname);
+    setOpen(false);
+  }
   useGlobalSearchShortcut(() => setOpen(true));
   return (
     <>
