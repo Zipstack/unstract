@@ -1828,6 +1828,42 @@ class NvidiaBuildEmbeddingParameters(OpenAIEmbeddingParameters):
         return f"{_NVIDIA_NIM_PROVIDER_PREFIX}{model}"
 
 
+_ASSETFEED_API_BASE = "https://api.assetfeed.com/api/v1/models"
+
+
+class AssetFeedEmbeddingParameters(OpenAIEmbeddingParameters):
+    """OpenAI-format embeddings from the AssetFeed models API."""
+
+    api_base: str = _ASSETFEED_API_BASE
+
+    @staticmethod
+    def validate(adapter_metadata: dict[str, "Any"]) -> dict[str, "Any"]:
+        adapter_metadata = dict(adapter_metadata)
+        api_base = adapter_metadata.get("api_base")
+        if not (isinstance(api_base, str) and api_base.strip()):
+            adapter_metadata["api_base"] = _ASSETFEED_API_BASE
+        adapter_metadata.setdefault("encoding_format", "float")
+        adapter_metadata["model"] = AssetFeedEmbeddingParameters.validate_model(
+            adapter_metadata
+        )
+        result = OpenAIEmbeddingParameters(**adapter_metadata).model_dump()
+        # LiteLLM rejects a top-level `dimensions` for models it does not know;
+        # extra_body sends it in the request unchanged.
+        dimensions = result.pop("dimensions", None)
+        if dimensions is not None:
+            result["extra_body"] = {"dimensions": dimensions}
+        return result
+
+    @staticmethod
+    def validate_model(adapter_metadata: dict[str, "Any"]) -> str:
+        model = str(adapter_metadata.get("model", "")).strip()
+        if not model:
+            raise ValueError("model is required for the AssetFeed embedding adapter.")
+        if model.startswith(_OPENAI_PROVIDER_PREFIX):
+            return model
+        return f"{_OPENAI_PROVIDER_PREFIX}{model}"
+
+
 class OpenAICompatibleEmbeddingParameters(OpenAIEmbeddingParameters):
     """Embeddings for any OpenAI-compatible server (vLLM, self-hosted, etc.).
 
