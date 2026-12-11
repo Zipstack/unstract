@@ -206,7 +206,7 @@ function addField(acc: Acc, field: FieldSpec): void {
     return;
   }
   const prior = acc.fields[index];
-  // A later declaration wins key by key, as rjsf merges branches.
+  // A later declaration wins key by key.
   acc.fields[index] = {
     ...prior,
     ...defined(field),
@@ -550,11 +550,43 @@ export function submitValues(
   schema: JsonSchema,
   values: FormValues,
 ): Record<string, unknown> {
+  return withUnshown(
+    schema,
+    values,
+    submittable(resolveSchema(schema, values), values),
+  );
+}
+
+/** `shown` plus the stored keys `schema` never shows, at every object level. */
+function withUnshown(
+  schema: JsonSchema,
+  values: FormValues,
+  shown: Record<string, unknown>,
+): Record<string, unknown> {
   const fields = fieldKeys(schema);
-  const kept = Object.fromEntries(
+  const out: Record<string, unknown> = Object.fromEntries(
     Object.entries(values).filter(
       ([key]) => !fields.has(key) && !key.startsWith(VARIANT_PREFIX),
     ),
   );
-  return { ...kept, ...submittable(resolveSchema(schema, values), values) };
+  Object.assign(out, shown);
+  // Every declaration of an object field, from any branch: a key one of them shows is the form's.
+  const objects = new Map<string, JsonSchema[]>();
+  eachProperty(schema, (name, property) => {
+    if (kindOf(property) === "object") {
+      objects.set(name, [...(objects.get(name) ?? []), property]);
+    }
+  });
+  for (const [name, declarations] of objects) {
+    const nested = out[name];
+    const stored = values[name];
+    if (isRecord(nested) && isRecord(stored)) {
+      out[name] = withUnshown(
+        { allOf: declarations },
+        stored as FormValues,
+        nested,
+      );
+    }
+  }
+  return out;
 }

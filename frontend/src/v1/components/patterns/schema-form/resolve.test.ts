@@ -650,4 +650,41 @@ describe("submitValues", () => {
       prompt_registry_id: "r",
     });
   });
+
+  it("keeps a nested object's unshown keys and drops its hidden branch's fields", () => {
+    const schema: JsonSchema = {
+      type: "object",
+      properties: {
+        settings: {
+          type: "object",
+          properties: {
+            name: { type: "string" },
+            mode: { type: "string", enum: ["a", "b"] },
+            opaque: { type: "object" },
+          },
+          if: { properties: { mode: { const: "b" } } },
+          // biome-ignore lint/suspicious/noThenProperty: JSON Schema's if/then keyword.
+          then: { properties: { extra: { type: "string" } } },
+        },
+      },
+    };
+    expect(
+      submitValues(schema, {
+        settings: {
+          name: "kept",
+          mode: "a",
+          extra: "hidden branch",
+          opaque: { token: "saved" },
+          stored: 1,
+        },
+      }),
+    ).toEqual({
+      settings: {
+        name: "kept",
+        mode: "a",
+        opaque: { token: "saved" },
+        stored: 1,
+      },
+    });
+  });
 });
