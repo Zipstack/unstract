@@ -185,6 +185,16 @@ describe("resolveSchema", () => {
     expect(resolved.variants[0].selected).toBe(1);
   });
 
+  it("keeps an inferred variant when one of its fields is cleared", () => {
+    const saved = withDefaults(POSTGRES, { host: "db", password: "x" });
+    const cleared = withDefaults(POSTGRES, { ...saved, password: "" });
+    expect(names(POSTGRES, cleared)).toEqual([
+      "connectorName",
+      "host",
+      "password",
+    ]);
+  });
+
   it("adds a dependency branch for the chosen enum value, defaults included", () => {
     expect(names(SHAREPOINT, {})).toEqual(["connectorName", "auth_type"]);
     const fields = resolveSchema(SHAREPOINT, {

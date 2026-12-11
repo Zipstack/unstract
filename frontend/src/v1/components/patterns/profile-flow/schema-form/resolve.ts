@@ -323,6 +323,12 @@ export function withDefaults(
       break;
     }
   }
+  // An inferred variant stays chosen: clearing one of its fields must not switch it.
+  for (const variant of resolveSchema(schema, next).variants) {
+    if (next[variant.key] === undefined) {
+      next[variant.key] = variant.selected;
+    }
+  }
   // Settings the form cannot show still get their defaults, as v0 sends them.
   eachProperty(schema, (name, property) => {
     if (!kindOf(property) && next[name] === undefined) {
