@@ -121,7 +121,7 @@ function stringSchema(field: FieldSpec): z.ZodType {
     );
   }
   if (field.kind === "url") {
-    // As v0's ajv: `url` is a web address with a host; `uri` takes any scheme.
+    // `url` is a web address with a host; `uri` takes any scheme.
     const web =
       field.format === "url"
         ? { protocol: /^(?:https?|ftp)$/, hostname: z.regexes.hostname }

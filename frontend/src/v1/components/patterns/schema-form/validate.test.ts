@@ -29,7 +29,7 @@ describe("validate", () => {
       expect(check(property, undefined)).toBeUndefined();
       expect(check(property, "")).toBeUndefined();
     }
-    // An empty list is present, as ajv's `required` saw it; minItems limits it.
+    // An empty list is present; minItems limits it.
     expect(
       check({ type: "array", items: { type: "string" } }, [], true),
     ).toBeUndefined();
@@ -227,7 +227,7 @@ describe("web addresses and unreadable numbers", () => {
     expect(check(url, "http://localhost:8000")).toBeUndefined();
     expect(check(url, "https://api.example.com/v1")).toBeUndefined();
     expect(check(url, "ftp://files.example.com")).toBeUndefined();
-    // ajv's uri format, which v0 used, takes any scheme.
+    // `uri` takes any scheme.
     expect(
       check({ type: "string", format: "uri" }, "localhost:19530"),
     ).toBeUndefined();
