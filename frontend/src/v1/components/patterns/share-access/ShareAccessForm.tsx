@@ -5,6 +5,7 @@ import {
   DialogFooter,
 } from "@v1/components/ui/dialog";
 import { Avatar } from "@v1/components/ui/display";
+import { InlineAlert } from "@v1/components/ui/feedback";
 import { Field } from "@v1/components/ui/form";
 import { type MenuAction, RowActionMenu } from "@v1/components/ui/menu";
 import { Switch } from "@v1/components/ui/toggles";
@@ -53,7 +54,8 @@ export type ShareAccessFormProps = Readonly<{
 /**
  * The body and footer of the share dialog: the organisation-wide switch, the
  * people and group picker, and the access list. Every change is staged until
- * Apply; a new `access` (after Apply) starts the draft again from it.
+ * Apply. A new `access` starts the draft again from it unless the user has
+ * unsaved changes; then they keep them and may start over from the new list.
  */
 export function ShareAccessForm({
   access,
@@ -70,19 +72,30 @@ export function ShareAccessForm({
 }: ShareAccessFormProps): JSX.Element {
   const [draft, setDraft] = useState<ShareDraft>(() => draftFrom(access));
   const [picked, setPicked] = useState<readonly string[]>([]);
+  // Someone else changed the access while this user had unsaved changes.
+  const [changedElsewhere, setChangedElsewhere] = useState(false);
+  const startOver = () => {
+    setDraft(draftFrom(access));
+    setPicked([]);
+    setChangedElsewhere(false);
+  };
   // Re-seeded while rendering, not in an effect, so no frame shows a draft
   // from the previous access list.
   const [seededFrom, setSeededFrom] = useState(access);
   if (seededFrom !== access) {
     setSeededFrom(access);
-    setDraft(draftFrom(access));
-    setPicked([]);
+    const unsaved =
+      planChanges(seededFrom, stagedDraft(draft, picked), selfId).length > 0;
+    if (unsaved) {
+      setChangedElsewhere(true);
+    } else {
+      startOver();
+    }
   }
 
   const memberIds = useMemo(() => new Set(members.map((m) => m.id)), [members]);
   const rows = accessRows(draft, { access, members, groups, selfId });
-  // Chips left in the picker count, unless the switch has hidden the picker.
-  const withPicked = draft.sharedToOrg ? draft : addPrincipals(draft, picked);
+  const withPicked = stagedDraft(draft, picked);
   const steps = planChanges(access, withPicked, selfId);
   const listId = useId();
 
@@ -138,13 +151,24 @@ export function ShareAccessForm({
     <>
       <DialogBody className="ui:flex ui:flex-col ui:gap-5">
         {error}
+        {changedElsewhere ? (
+          <InlineAlert
+            kind="warning"
+            title="Someone else changed this access"
+            onRetry={startOver}
+            retryLabel="Start over"
+          >
+            Apply saves your version of the list; Start over drops your changes
+            and shows theirs.
+          </InlineAlert>
+        ) : null}
         {allowOrgShare ? (
           <Switch
             label={`Share with everyone in ${orgName}`}
             description={orgShareDescription}
             checked={draft.sharedToOrg}
             onCheckedChange={(on) => setDraft((d) => setOrgShare(d, on))}
-            disabled={!canEdit}
+            disabled={!canEdit || applying}
           />
         ) : null}
         {canEdit && !draft.sharedToOrg ? (
@@ -160,12 +184,13 @@ export function ShareAccessForm({
                 excludeGroups={excludeGroups}
                 value={picked}
                 onValueChange={setPicked}
+                disabled={applying}
               />
             </Field>
             <Button
               size="md"
               onClick={addPicked}
-              disabled={picked.length === 0}
+              disabled={applying || picked.length === 0}
             >
               Add
             </Button>
@@ -187,6 +212,7 @@ export function ShareAccessForm({
                 key={row.key}
                 row={row}
                 actions={canEdit ? actionsFor(row) : []}
+                disabled={applying}
               />
             ))}
           </ul>
@@ -220,6 +246,12 @@ export function ShareAccessForm({
   );
 }
 
+/** Chips left in the picker count, unless the switch has hidden the picker. */
+const stagedDraft = (
+  draft: ShareDraft,
+  picked: readonly string[],
+): ShareDraft => (draft.sharedToOrg ? draft : addPrincipals(draft, picked));
+
 function removeAction(onSelect: () => void): MenuAction {
   return {
     id: "remove",
@@ -239,7 +271,12 @@ const accessLabel = (row: AccessRow): string =>
 function AccessListRow({
   row,
   actions,
-}: Readonly<{ row: AccessRow; actions: MenuAction[] }>): JSX.Element {
+  disabled,
+}: Readonly<{
+  row: AccessRow;
+  actions: MenuAction[];
+  disabled: boolean;
+}>): JSX.Element {
   const name = row.isSelf ? `${row.name} (you)` : row.name;
   return (
     <li className="ui:flex ui:min-h-12 ui:items-center ui:gap-3 ui:py-2">
@@ -256,7 +293,14 @@ function AccessListRow({
         {ROLE_LABELS[row.role]}
       </span>
       {actions.length > 0 ? (
-        <RowActionMenu label={accessLabel(row)} actions={actions} />
+        <RowActionMenu
+          label={accessLabel(row)}
+          // An already-open menu keeps its items, so they are locked too.
+          actions={
+            disabled ? actions.map((a) => ({ ...a, disabled: true })) : actions
+          }
+          disabled={disabled}
+        />
       ) : null}
     </li>
   );

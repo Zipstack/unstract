@@ -438,6 +438,10 @@ it("stops at a failed step, says what was saved and shows the access as it is no
     expect(rowNames(dialog)).toContain("linuslinus@example.comCo-owner"),
   );
   expect(within(dialog).getByRole("button", { name: "Apply" })).toBeDisabled();
+  // The refetch after our own Apply is not someone else's change.
+  expect(
+    within(dialog).queryByText("Someone else changed this access"),
+  ).not.toBeInTheDocument();
 });
 
 it("says nothing was saved when the first step fails", async () => {
@@ -556,4 +560,113 @@ it("reads nothing while closed", async () => {
   renderV1(<Harness open={false} />);
   await delay(10);
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("locks every control while Apply runs", async () => {
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  mockApi(
+    http.post(path("/adapter/r-1/owners/"), async () => {
+      await gate;
+      return HttpResponse.json({ id: "r-1", co_owners: [] });
+    }),
+    ...adapterHandlers([]),
+  );
+  const { user } = renderV1(<Harness />);
+  const dialog = await openDialog();
+  await user.click(
+    within(dialog).getByRole("button", {
+      name: "Access for linus@example.com",
+    }),
+  );
+  await user.click(screen.getByRole("menuitem", { name: "Make co-owner" }));
+  await user.click(within(dialog).getByRole("button", { name: "Apply" }));
+
+  await waitFor(() =>
+    expect(
+      within(dialog).getByRole("switch", {
+        name: "Share with everyone in Example Org",
+      }),
+    ).toBeDisabled(),
+  );
+  expect(
+    within(dialog).getByRole("combobox", { name: "Add people or groups" }),
+  ).toBeDisabled();
+  expect(within(dialog).getByRole("button", { name: "Add" })).toBeDisabled();
+  for (const name of [
+    "Access for linus@example.com",
+    "Access for group Platform team",
+  ]) {
+    expect(within(dialog).getByRole("button", { name })).toBeDisabled();
+  }
+  release();
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+  );
+});
+
+/** Linus's access, with Margaret added by someone else once `changed` is set. */
+function changingAccess() {
+  const state = { changed: false };
+  const read = (): RawAccess =>
+    state.changed
+      ? {
+          ...accessFixture,
+          shared_users: [
+            ...accessFixture.shared_users,
+            { id: 6, email: "margaret@example.com" },
+          ],
+        }
+      : accessFixture;
+  return { state, read };
+}
+
+it("keeps unsaved changes when someone else changes the access, until Start over", async () => {
+  const { state, read } = changingAccess();
+  mockApi(
+    ...resourceHandlers("/adapter/r-1/", "/adapter/users/r-1/", read, []),
+  );
+  const { user, queryClient } = renderV1(<Harness />);
+  const dialog = await openDialog();
+  await user.click(
+    within(dialog).getByRole("button", {
+      name: "Access for linus@example.com",
+    }),
+  );
+  await user.click(screen.getByRole("menuitem", { name: "Make co-owner" }));
+
+  state.changed = true;
+  await queryClient.invalidateQueries();
+  expect(
+    await within(dialog).findByText("Someone else changed this access"),
+  ).toBeInTheDocument();
+  expect(rowNames(dialog)).toContain("linuslinus@example.comCo-owner");
+  expect(within(dialog).getByRole("button", { name: "Apply" })).toBeEnabled();
+
+  await user.click(within(dialog).getByRole("button", { name: "Start over" }));
+  expect(
+    within(dialog).queryByText("Someone else changed this access"),
+  ).not.toBeInTheDocument();
+  expect(rowNames(dialog)).toContain("linuslinus@example.comCan use");
+  expect(rowNames(dialog)).toContain("margaretmargaret@example.comCan use");
+  expect(within(dialog).getByRole("button", { name: "Apply" })).toBeDisabled();
+});
+
+it("shows a changed access list at once when nothing is unsaved", async () => {
+  const { state, read } = changingAccess();
+  mockApi(
+    ...resourceHandlers("/adapter/r-1/", "/adapter/users/r-1/", read, []),
+  );
+  const { queryClient } = renderV1(<Harness />);
+  const dialog = await openDialog();
+  state.changed = true;
+  await queryClient.invalidateQueries();
+  await waitFor(() =>
+    expect(rowNames(dialog)).toContain("margaretmargaret@example.comCan use"),
+  );
+  expect(
+    within(dialog).queryByText("Someone else changed this access"),
+  ).not.toBeInTheDocument();
 });
