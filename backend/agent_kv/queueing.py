@@ -435,14 +435,18 @@ def _org_queue_bounds(organization_id, *, strict: bool = False) -> tuple[int, in
     wait_is_derived = not getattr(
         settings, "AGENT_KV_MAX_QUEUE_WAIT_SECONDS_PINNED", False
     ) and configured_wait == queue_bounds.wait_budget_seconds(installation)
-    # Compared against what the INSTALLATION derives on its own, NOT against
-    # `configured_wait`. Feeding the configured wait in made a pinned WAIT
-    # change what the depth would derive, so the depth stopped matching and read
-    # as pinned too -- both then looked explicit and the early return below
-    # skipped the drain invariant, which is the one case that needed it.
+    # Against BOTH derivations, because `settings/base.py` derives the depth
+    # default from the wait IN FORCE: pinning the wait alone moves that default
+    # off `max_queued(installation)`. Comparing against that one figure read an
+    # unpinned depth as pinned, both bounds then looked explicit, and the early
+    # return below skipped the drain invariant -- admitting 32 against 5
+    # drainable at ceiling 5, with the expiry deleting the tail's documents.
     depth_is_derived = not getattr(
         settings, "AGENT_KV_MAX_QUEUED_PER_ORG_PINNED", False
-    ) and configured_depth == queue_bounds.max_queued(installation)
+    ) and configured_depth in (
+        queue_bounds.max_queued(installation),
+        queue_bounds.max_queued(installation, wait_seconds=configured_wait),
+    )
     if not (wait_is_derived or depth_is_derived):
         # Both pinned: no reason to resolve the row at all. The invariant below
         # is NOT applied here -- with both numbers set explicitly the operator

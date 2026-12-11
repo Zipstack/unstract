@@ -1021,6 +1021,53 @@ def test_a_pinned_wait_is_raised_to_cover_the_depth_it_admits(
     assert wait > 900
 
 
+def test_a_wait_pinned_in_the_environment_still_gets_the_drain_invariant(
+    _org_ceiling_from_settings,
+):
+    """The state env pinning actually produces, which `override_settings` cannot.
+
+    `settings/base.py` derives the depth default from the wait IN FORCE, so
+    pinning only `AGENT_KV_MAX_QUEUE_WAIT_SECONDS` moves that default off
+    `max_queued(installation)` -- 32 rather than 35 at the installation
+    ceiling. Comparing the depth against that one figure read an unpinned depth
+    as pinned; both bounds then looked explicit, `_org_queue_bounds` returned
+    before the drain invariant, and a 32-file batch was admitted against 5
+    drainable at a ceiling of 5, leaving `fail_expired_queued_jobs` to write
+    FAILED on the tail and DELETE those documents.
+
+    The sibling test above cannot reach this state. `override_settings` sets no
+    environment variable, so `_PINNED` stays False and the depth stays at the
+    unpinned-derived 35 -- which still reads as derived, so the early return is
+    never taken there and the invariant runs whether or not it is detected.
+
+    Fails if `depth_is_derived` compares against only one derivation.
+    """
+    pinned_wait = 3600
+    installation = settings.AGENT_KV_CONCURRENT_LIMIT
+    # Exactly what `settings/base.py` computes once the environment pins the wait.
+    derived_depth = queue_bounds.max_queued(installation, wait_seconds=pinned_wait)
+    assert derived_depth != queue_bounds.max_queued(installation), (
+        "vacuous unless pinning the wait moves the depth default off the "
+        "installation derivation -- that divergence is the whole defect"
+    )
+
+    _org_ceiling_from_settings.side_effect = lambda org_id, **kw: 5
+    with override_settings(
+        AGENT_KV_MAX_QUEUE_WAIT_SECONDS=pinned_wait,
+        # Env pinning sets this; `override_settings` on its own does not, which
+        # is why the flag has to be stated here to reproduce a deployment.
+        AGENT_KV_MAX_QUEUE_WAIT_SECONDS_PINNED=True,
+        AGENT_KV_MAX_QUEUED_PER_ORG=derived_depth,
+        AGENT_KV_MAX_QUEUED_PER_ORG_PINNED=False,
+    ):
+        wait, depth = queueing._org_queue_bounds("x")
+
+    assert wait >= queue_bounds.drain_seconds(depth, 5), (
+        f"admitted {depth} jobs against a {wait}s budget, which drains "
+        f"{5 * (wait // queue_bounds.WORST_CASE_EXTRACTION_SECONDS)}"
+    )
+
+
 def test_the_bounds_follow_the_platform_ceiling_when_it_is_the_binding_one(
     _org_ceiling_from_settings,
 ):
