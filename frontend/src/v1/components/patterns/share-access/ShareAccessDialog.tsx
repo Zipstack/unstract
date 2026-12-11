@@ -65,7 +65,7 @@ export function ShareAccessDialog({
 }: ShareAccessDialogProps): JSX.Element {
   const session = useSession();
   const queries = useShareAccess(adapter, resourceId, open);
-  const apply = useApplyShare(adapter, resourceId);
+  const apply = useApplyShare(adapter, resourceId, session.user.id);
 
   const handleOpenChange = (next: boolean) => {
     if (!next) {
@@ -148,9 +148,8 @@ function ApplyFailed({
   return (
     <InlineAlert kind="error" title={error.message}>
       {error.applied > 0
-        ? `${error.applied} of ${error.total} changes were saved; the other ${notSent} were not. `
-        : "No changes were saved. "}
-      The list shows the access as it is now.
+        ? `${error.applied} of ${error.total} changes were saved; the other ${notSent} were not. The list shows the access as it is now.`
+        : "No changes were saved; your changes are still here to try again."}
       {error.requestId ? (
         <>
           {" "}

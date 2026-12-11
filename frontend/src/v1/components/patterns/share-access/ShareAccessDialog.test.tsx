@@ -252,13 +252,15 @@ it("shares a workflow with the whole organisation, listing only its owners", asy
   });
 });
 
-it("shows the last owner without a remove or demote control, and says why", async () => {
+it("shows the last owner without a remove control, and says why", async () => {
   mockApi(...adapterHandlers([], soleOwnerFixture));
   renderV1(<Harness />);
   const dialog = await openDialog();
   expect(rowNames(dialog)).toEqual(["ada (you)ada@example.comOwner"]);
   expect(
-    within(dialog).queryByRole("button", { name: "Access for ada" }),
+    within(dialog).queryByRole("button", {
+      name: "Access for ada@example.com",
+    }),
   ).toBeNull();
   expect(
     within(dialog).getByText(/You are the only owner/),
@@ -271,33 +273,22 @@ it("guards the remaining owner once the other is removed", async () => {
   const dialog = await openDialog();
   expect(within(dialog).queryByText(/the only owner/)).toBeNull();
   await user.click(
-    within(dialog).getByRole("button", { name: "Access for grace" }),
+    within(dialog).getByRole("button", {
+      name: "Access for grace@example.com",
+    }),
   );
-  // Grace is not the caller, so she can be demoted as well as removed.
+  // No demotion: the backend has no atomic owner-to-viewer change.
   expect(
-    screen.getByRole("menuitem", { name: "Change to can use" }),
-  ).toBeInTheDocument();
+    screen.getAllByRole("menuitem").map((item) => item.textContent),
+  ).toEqual(["Remove access"]);
   await user.click(screen.getByRole("menuitem", { name: "Remove access" }));
   expect(
-    within(dialog).queryByRole("button", { name: "Access for ada" }),
+    within(dialog).queryByRole("button", {
+      name: "Access for ada@example.com",
+    }),
   ).toBeNull();
   expect(
     within(dialog).getByText(/You are the only owner/),
-  ).toBeInTheDocument();
-});
-
-it("never offers to demote yourself", async () => {
-  mockApi(...adapterHandlers([]));
-  const { user } = renderV1(<Harness />);
-  const dialog = await openDialog();
-  await user.click(
-    within(dialog).getByRole("button", { name: "Access for ada" }),
-  );
-  expect(
-    screen.queryByRole("menuitem", { name: "Change to can use" }),
-  ).toBeNull();
-  expect(
-    screen.getByRole("menuitem", { name: "Remove access" }),
   ).toBeInTheDocument();
 });
 
@@ -307,7 +298,9 @@ it("promotes a person to co-owner from the row menu", async () => {
   const { user } = renderV1(<Harness />);
   const dialog = await openDialog();
   await user.click(
-    within(dialog).getByRole("button", { name: "Access for linus" }),
+    within(dialog).getByRole("button", {
+      name: "Access for linus@example.com",
+    }),
   );
   await user.click(screen.getByRole("menuitem", { name: "Make co-owner" }));
   expect(rowNames(dialog)).toContain("linuslinus@example.comCo-owner");
@@ -327,23 +320,19 @@ it("promotes a person to co-owner from the row menu", async () => {
   ]);
 });
 
-it("demotes a co-owner: the owner row goes before the share re-adds them", async () => {
+it("removes a co-owner, a person and a group in one Apply", async () => {
   const calls: Call[] = [];
   mockApi(...adapterHandlers(calls));
   const { user } = renderV1(<Harness />);
   const dialog = await openDialog();
-  await user.click(
-    within(dialog).getByRole("button", { name: "Access for grace" }),
-  );
-  await user.click(screen.getByRole("menuitem", { name: "Change to can use" }));
-  await user.click(
-    within(dialog).getByRole("button", { name: "Access for linus" }),
-  );
-  await user.click(screen.getByRole("menuitem", { name: "Remove access" }));
-  await user.click(
-    within(dialog).getByRole("button", { name: "Access for Platform team" }),
-  );
-  await user.click(screen.getByRole("menuitem", { name: "Remove access" }));
+  for (const name of [
+    "Access for grace@example.com",
+    "Access for linus@example.com",
+    "Access for group Platform team",
+  ]) {
+    await user.click(within(dialog).getByRole("button", { name }));
+    await user.click(screen.getByRole("menuitem", { name: "Remove access" }));
+  }
   await user.click(within(dialog).getByRole("button", { name: "Apply" }));
   await waitFor(() => expect(calls).toHaveLength(2));
   expect(calls).toEqual([
@@ -355,9 +344,44 @@ it("demotes a co-owner: the owner row goes before the share re-adds them", async
     {
       method: "POST",
       path: path("/adapter/r-1/share/"),
-      body: { shared_users: [2], shared_groups: [] },
+      body: { shared_users: [], shared_groups: [] },
     },
   ]);
+});
+
+it("gives up your own ownership last, and does not read the list again", async () => {
+  const calls: Call[] = [];
+  let reads = 0;
+  mockApi(
+    http.get(path("/adapter/users/r-1/"), () => {
+      reads += 1;
+      return reads === 1
+        ? HttpResponse.json(accessFixture)
+        : HttpResponse.json({ detail: "Not found." }, { status: 404 });
+    }),
+    ...adapterHandlers(calls),
+  );
+  const onClosed = vi.fn();
+  const { user } = renderV1(<Harness onClosed={onClosed} />);
+  const dialog = await openDialog();
+  await user.click(
+    within(dialog).getByRole("button", {
+      name: "Access for linus@example.com",
+    }),
+  );
+  await user.click(screen.getByRole("menuitem", { name: "Remove access" }));
+  await user.click(
+    within(dialog).getByRole("button", { name: "Access for ada@example.com" }),
+  );
+  await user.click(screen.getByRole("menuitem", { name: "Remove access" }));
+  await user.click(within(dialog).getByRole("button", { name: "Apply" }));
+  await waitFor(() => expect(onClosed).toHaveBeenCalled());
+  expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+    `POST ${path("/adapter/r-1/share/")}`,
+    `DELETE ${path("/adapter/r-1/owners/1/")}`,
+  ]);
+  await delay(20);
+  expect(reads).toBe(1);
 });
 
 it("stops at a failed step, says what was saved and shows the access as it is now", async () => {
@@ -396,7 +420,9 @@ it("stops at a failed step, says what was saved and shows the access as it is no
   const { user } = renderV1(<Harness onClosed={onClosed} />);
   const dialog = await openDialog();
   await user.click(
-    within(dialog).getByRole("button", { name: "Access for linus" }),
+    within(dialog).getByRole("button", {
+      name: "Access for linus@example.com",
+    }),
   );
   await user.click(screen.getByRole("menuitem", { name: "Make co-owner" }));
   promoted = true;
@@ -431,8 +457,15 @@ it("says nothing was saved when the first step fails", async () => {
   );
   await user.click(within(dialog).getByRole("button", { name: "Apply" }));
   expect(await within(dialog).findByRole("alert")).toHaveTextContent(
-    "No changes were saved.",
+    "No changes were saved; your changes are still here to try again.",
   );
+  // Nothing changed on the server, so the draft is kept for another try.
+  expect(
+    within(dialog).getByRole("switch", {
+      name: "Share with everyone in Example Org",
+    }),
+  ).toBeChecked();
+  expect(within(dialog).getByRole("button", { name: "Apply" })).toBeEnabled();
 });
 
 it("throws staged changes away on Cancel", async () => {

@@ -10,7 +10,7 @@ import { type MenuAction, RowActionMenu } from "@v1/components/ui/menu";
 import { Switch } from "@v1/components/ui/toggles";
 import { ACTION_ICONS } from "@v1/lib/icons";
 import type { OrgGroup, OrgMember, ShareAccess } from "@v1/services/sharing";
-import { Crown, UserRound } from "lucide-react";
+import { Crown } from "lucide-react";
 import { type JSX, type ReactNode, useId, useMemo, useState } from "react";
 import {
   type AccessRow,
@@ -18,7 +18,6 @@ import {
   accessRows,
   addPrincipals,
   canDropOwner,
-  demoteToViewer,
   draftFrom,
   planChanges,
   promoteToOwner,
@@ -46,7 +45,7 @@ export type ShareAccessFormProps = Readonly<{
   /** False shows the access list only, with a Close button. */
   canEdit: boolean;
   applying?: boolean;
-  /** Shown above the footer, e.g. why the last Apply stopped. */
+  /** Shown at the top of the body, e.g. why the last Apply stopped. */
   error?: ReactNode;
   onApply: (steps: readonly ApplyStep[]) => void;
 }>;
@@ -124,21 +123,9 @@ export function ShareAccessForm({
     if (!canDropOwner(draft, row.id, memberIds)) {
       return [];
     }
-    return [
-      // Demoting yourself would end your ownership before the share that
-      // re-adds you could run, so it is not offered.
-      ...(row.isSelf
-        ? []
-        : [
-            {
-              id: "demote",
-              label: "Change to can use",
-              icon: UserRound,
-              onSelect: () => setDraft((d) => demoteToViewer(d, row.id)),
-            },
-          ]),
-      removeAction(() => setDraft((d) => removeOwner(d, row.id))),
-    ];
+    // No demotion to "Can use": the backend has no atomic one, and removing
+    // the owner row first clears the user's adapter defaults and mails them.
+    return [removeAction(() => setDraft((d) => removeOwner(d, row.id)))];
   };
 
   const lastOwner = rows.find(
@@ -243,6 +230,12 @@ function removeAction(onSelect: () => void): MenuAction {
   };
 }
 
+/** Unique per row: two people can share an e-mail's local part. */
+const accessLabel = (row: AccessRow): string =>
+  row.role === "group"
+    ? `Access for group ${row.name}`
+    : `Access for ${row.email ?? row.name}`;
+
 function AccessListRow({
   row,
   actions,
@@ -263,7 +256,7 @@ function AccessListRow({
         {ROLE_LABELS[row.role]}
       </span>
       {actions.length > 0 ? (
-        <RowActionMenu label={`Access for ${row.name}`} actions={actions} />
+        <RowActionMenu label={accessLabel(row)} actions={actions} />
       ) : null}
     </li>
   );

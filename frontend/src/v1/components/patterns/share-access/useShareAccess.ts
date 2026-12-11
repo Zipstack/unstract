@@ -100,15 +100,24 @@ export async function runApplySteps(
 export function useApplyShare(
   adapter: ShareAdapter,
   resourceId: string,
+  selfId: string,
 ): UseMutationResult<void, ShareApplyError, readonly ApplyStep[]> {
   const queryClient = useQueryClient();
+  const queryKey = sharingKeys.access(adapter.resource, resourceId);
   return useMutation<void, ShareApplyError, readonly ApplyStep[]>({
     mutationFn: (steps) => runApplySteps(adapter, resourceId, steps),
     // The dialog shows the failure itself.
     meta: { notify: false },
-    onSettled: () =>
-      queryClient.invalidateQueries({
-        queryKey: sharingKeys.access(adapter.resource, resourceId),
-      }),
+    onSuccess: (_data, steps) => {
+      const leftOwnership = steps.some(
+        (step) => step.kind === "removeOwner" && step.userId === selfId,
+      );
+      // A caller who gave up ownership may no longer read the list: a
+      // refetch would fail, and toast, behind the success.
+      return leftOwnership
+        ? queryClient.removeQueries({ queryKey })
+        : queryClient.invalidateQueries({ queryKey });
+    },
+    onError: () => queryClient.invalidateQueries({ queryKey }),
   });
 }

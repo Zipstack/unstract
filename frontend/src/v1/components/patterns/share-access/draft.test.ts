@@ -5,7 +5,6 @@ import {
   accessRows,
   addPrincipals,
   canDropOwner,
-  demoteToViewer,
   draftFrom,
   groupValue,
   memberCountText,
@@ -87,17 +86,12 @@ describe("the draft", () => {
     ).toEqual({ ...draft, viewers: ["3", "6"], groups: [11, 12] });
   });
 
-  it("promotes, demotes and removes", () => {
+  it("promotes and removes", () => {
     expect(promoteToOwner(draft, "3")).toMatchObject({
       owners: ["1", "2", "3"],
       viewers: [],
     });
     expect(promoteToOwner(draft, "2").owners).toEqual(["1", "2"]);
-    expect(demoteToViewer(draft, "2")).toMatchObject({
-      owners: ["1"],
-      viewers: ["3", "2"],
-    });
-    expect(demoteToViewer(draft, "3").viewers).toEqual(["3"]);
     expect(removeOwner(draft, "2").owners).toEqual(["1"]);
     expect(removeViewer(draft, "3").viewers).toEqual([]);
     expect(removeGroup(draft, 11).groups).toEqual([]);
@@ -151,15 +145,6 @@ describe("planChanges", () => {
       [
         { kind: "addOwner", userId: "3" },
         { kind: "share", update: { sharedUsers: [] } },
-      ],
-    );
-  });
-
-  it("drops an owner row before the share re-adds it as a viewer", () => {
-    expect(planChanges(shareAccess, demoteToViewer(before, "2"), SELF)).toEqual(
-      [
-        { kind: "removeOwner", userId: "2" },
-        { kind: "share", update: { sharedUsers: ["3", "2"] } },
       ],
     );
   });

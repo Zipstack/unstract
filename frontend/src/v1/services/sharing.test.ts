@@ -81,6 +81,16 @@ describe("toShareAccess", () => {
     expect(toShareAccess({}).createdBy).toBeNull();
   });
 
+  it("finds a pipeline's creator, sent as a username, by e-mail", () => {
+    expect(
+      toShareAccess({
+        ...accessFixture,
+        created_by: "grace",
+        created_by_email: "grace@example.com",
+      }).createdBy,
+    ).toBe("2");
+  });
+
   it("treats missing lists as empty and a username-only user as having no email", () => {
     expect(
       toShareAccess({

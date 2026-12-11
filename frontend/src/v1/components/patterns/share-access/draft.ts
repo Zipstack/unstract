@@ -91,12 +91,6 @@ export const promoteToOwner = (draft: ShareDraft, id: string): ShareDraft => ({
   owners: draft.owners.includes(id) ? draft.owners : [...draft.owners, id],
 });
 
-export const demoteToViewer = (draft: ShareDraft, id: string): ShareDraft => ({
-  ...draft,
-  owners: without(draft.owners, id),
-  viewers: draft.viewers.includes(id) ? draft.viewers : [...draft.viewers, id],
-});
-
 export const removeOwner = (draft: ShareDraft, id: string): ShareDraft => ({
   ...draft,
   owners: without(draft.owners, id),
@@ -131,8 +125,7 @@ const sameSet = <T>(a: readonly T[], b: readonly T[]): boolean =>
 /**
  * The calls Apply makes, in order: new owners first (the backend refuses to
  * remove the last owner, and promotes a viewer in place), then other owners
- * removed (a demotion drops the owner row before the share re-adds it as a
- * viewer), then the share, then the caller's own removal, after which they
+ * removed, then the share, then the caller's own removal, after which they
  * may no longer be able to retry.
  */
 export function planChanges(
@@ -179,6 +172,8 @@ export type AccessRow = Readonly<{
   /** A user id, or a group id as a string. */
   id: string;
   name: string;
+  /** A person's e-mail when known; null for a group. */
+  email: string | null;
   detail: string;
   isSelf: boolean;
 }>;
@@ -225,6 +220,7 @@ export function accessRows(
       role,
       id,
       name: email ? nameFromEmail(email) : `User ${id}`,
+      email,
       detail: email ?? "No longer in the organisation",
       isSelf: id === selfId,
     };
@@ -254,6 +250,7 @@ export function accessRows(
         role: "group",
         id: String(id),
         name: group?.name ?? sharedGroupNames.get(id) ?? `Group ${id}`,
+        email: null,
         detail: group ? memberCountText(group.memberCount) : "Group",
         isSelf: false,
       };

@@ -96,6 +96,8 @@ export type RawAccess = Readonly<{
   co_owners?: readonly RawUser[] | null;
   shared_to_org?: boolean | null;
   created_by?: RawUser | string | number | null;
+  /** Pipelines send `created_by` as a username, and the e-mail here. */
+  created_by_email?: string | null;
 }>;
 
 /** `GET /api/v1/unstract/<org>/users/`. */
@@ -153,15 +155,19 @@ function creatorId(createdBy: RawAccess["created_by"]): string | null {
 
 /** Every resource's `users/` reply, read the same way. */
 export function toShareAccess(raw: RawAccess): ShareAccess {
+  const owners = (raw.co_owners ?? []).map(toAccessUser);
+  const byEmail = raw.created_by_email
+    ? owners.find((owner) => owner.email === raw.created_by_email)
+    : undefined;
   return {
-    owners: (raw.co_owners ?? []).map(toAccessUser),
+    owners,
     sharedUsers: (raw.shared_users ?? []).map(toAccessUser),
     sharedGroups: (raw.shared_groups ?? []).map(({ id, name }) => ({
       id,
       name,
     })),
     sharedToOrg: raw.shared_to_org === true,
-    createdBy: creatorId(raw.created_by),
+    createdBy: byEmail ? byEmail.id : creatorId(raw.created_by),
   };
 }
 

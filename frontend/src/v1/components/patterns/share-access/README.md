@@ -64,8 +64,9 @@ shareable resource adds one there: backend URLs live only in `services/`.
   underneath, so switching it off again brings them back.
 - **Access list.** The creator ("Owner"), co-owners, then people and groups
   ("Can use"). A person's row menu has Make co-owner and Remove access; an
-  owner's has Change to can use and Remove access; a group's, Remove access.
-  You are never offered Change to can use on your own row.
+  owner's and a group's, Remove access. There is no demotion to "Can use":
+  the backend has no atomic one, and removing the owner row first would clear
+  the user's adapter defaults and mail them that they lost access.
 - **Last-owner guard.** An owner can lose ownership only while another owner
   who is still in the organisation remains (as the backend checks). Otherwise
   the row has no menu, and a line under the list says why.
@@ -73,6 +74,8 @@ shareable resource adds one there: backend URLs live only in `services/`.
   with only the changed axes, then your own removal last. It stops at the
   first failure, shows how many changes were saved with the request id, and
   reads the access list again so the dialog shows what the backend holds.
+  After you give up your own ownership the list is not read again (you may
+  no longer see it); the dialog closes.
 - **States.** A skeleton while the access list, members and groups load; a
   failed read shows its error with Retry.
 
@@ -94,7 +97,7 @@ shareable resource adds one there: backend URLs live only in `services/`.
 ## Tests
 
 `draft.test.ts` (guard, plan order, rows), `ShareAccessDialog.test.tsx`
-(two resources, the switch, group sharing, promotion and demotion, partial
+(two resources, the switch, group sharing, promotion, removing yourself, partial
 failure, read-only), `PrincipalPicker.test.tsx`, and `markup.test.tsx`,
 which snapshots every `share-access.gallery.tsx` entry into
 `__snapshots__/markup.md` and runs axe on each.
