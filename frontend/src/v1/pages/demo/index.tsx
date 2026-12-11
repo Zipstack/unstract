@@ -10,14 +10,20 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { QueryView } from "@v1/components/patterns/QueryView";
+import { ShareAccessDialog } from "@v1/components/patterns/share-access";
+import { Button } from "@v1/components/ui/button";
 import { adapterQueries } from "@v1/services/adapters";
+import { shareAdapters } from "@v1/services/sharing";
 import { ContextBar, TabBar } from "@v1/shell";
 import { useOldVersionStore } from "@v1/stores/oldVersion";
-import type { JSX } from "react";
+import { type JSX, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 
 function LlmAdapters(): JSX.Element {
   const adapters = useQuery(adapterQueries.list({ adapterType: "LLM" }));
+  const [sharing, setSharing] = useState<{ id: string; name: string } | null>(
+    null,
+  );
   return (
     <QueryView query={adapters}>
       {(rows) =>
@@ -26,8 +32,35 @@ function LlmAdapters(): JSX.Element {
         ) : (
           <ul className="ui:flex ui:flex-col ui:gap-1">
             {rows.map((row) => (
-              <li key={row.id}>{row.adapter_name}</li>
+              <li key={row.id} className="ui:flex ui:items-center ui:gap-3">
+                {row.adapter_name}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    setSharing({ id: row.id, name: row.adapter_name })
+                  }
+                >
+                  Share
+                </Button>
+              </li>
             ))}
+            {sharing ? (
+              <ShareAccessDialog
+                open
+                onOpenChange={(open) => {
+                  if (!open) {
+                    setSharing(null);
+                  }
+                }}
+                adapter={shareAdapters.adapter}
+                resourceId={sharing.id}
+                resourceName={sharing.name}
+                description="Co-owners can edit this profile and use it in their own workflows"
+                orgShareDescription="Everyone can use the profile in a workflow · only co-owners can edit it"
+                canEdit
+              />
+            ) : null}
           </ul>
         )
       }
