@@ -8,7 +8,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
- * The log viewer for one Agentic Extraction job.
+ * The log viewer for one SuperExtract job.
  *
  * What these pin is the pair of URLs and the two "nothing to show" cases. The
  * URLs matter because there are TWO log surfaces for the same data: the public
