@@ -2,6 +2,7 @@ import { makeSession, toV1Session } from "@v1/test";
 import { describe, expect, it } from "vitest";
 import {
   type Capability,
+  canChangePlatformSettings,
   canCreate,
   canDelete,
   canDeleteWorkflowOrDeployment,
@@ -62,4 +63,17 @@ it("canDeleteWorkflowOrDeployment also needs the organisation's delete capabilit
   expect(canDeleteWorkflowOrDeployment(member, { is_owner: false }, open)).toBe(
     false,
   );
+});
+
+it("canChangePlatformSettings: admins, or members the capability opens it to", () => {
+  const opened = [
+    { key: "change_platform_defaults", allowed_for_me: true },
+  ] as const;
+  const closed = [
+    { key: "change_platform_defaults", allowed_for_me: false },
+  ] as const;
+  expect(canChangePlatformSettings(admin, undefined)).toBe(true);
+  expect(canChangePlatformSettings(member, undefined)).toBe(false);
+  expect(canChangePlatformSettings(member, closed)).toBe(false);
+  expect(canChangePlatformSettings(member, opened)).toBe(true);
 });

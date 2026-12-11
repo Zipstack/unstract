@@ -71,6 +71,19 @@ export function canCreate(
 }
 
 /**
+ * The organisation-wide platform settings (the notification interval):
+ * admins, or members the organisation opened `change_platform_defaults` to,
+ * as the backend's CanChangePlatformDefaults checks. The default profiles
+ * are per user and need neither.
+ */
+export function canChangePlatformSettings(
+  session: Session,
+  capabilities: Capabilities,
+): boolean {
+  return isAdmin(session) || allows(capabilities, "change_platform_defaults");
+}
+
+/**
  * A workflow, pipeline or API deployment: an owner or admin, and the
  * organisation's delete capability, as the backend's destroy checks.
  */

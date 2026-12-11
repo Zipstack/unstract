@@ -2,6 +2,7 @@ import { PLATFORM_MENU_ICONS, RAIL_ICONS } from "@v1/lib/icons";
 import { RAIL_DESTINATIONS } from "@v1/lib/rail";
 import { describe, expect, it, vi } from "vitest";
 import {
+  currentRow,
   type Destination,
   DOCUMENT_STUDIO,
   destinationHref,
@@ -245,9 +246,23 @@ describe("destinationHref", () => {
       expect(destinationHref(row, "acme", () => null)).toBe(
         "/acme/settings/platform",
       );
-      expect(destinationHref(general, "acme", resolve(true))).toBe(
+      const undeclared: MenuRow = { ...general, page: undefined };
+      expect(destinationHref(undeclared, "acme", resolve(true))).toBe(
         "/acme/settings/platform",
       );
+    });
+
+    it("links General and Defaults to the Platform page's tabs (UN17)", () => {
+      expect(platformRow("General").page).toEqual({
+        key: "UN17",
+        pattern: "/:orgName/settings/platform",
+      });
+      expect(platformRow("Defaults").page).toEqual({
+        key: "UN17",
+        pattern: "/:orgName/settings/platform/defaults",
+      });
+      expect(platformRow("Access").page).toBeUndefined();
+      expect(platformRow("API keys").page).toBeUndefined();
     });
   });
 });
@@ -306,5 +321,34 @@ describe("isActive", () => {
         "/acme/platform/general",
       ),
     ).toBe(true);
+  });
+});
+
+describe("currentRow", () => {
+  const menu = item("Platform").menu ?? [];
+
+  it.each([
+    ["/acme/settings/platform", "General"],
+    ["/acme/settings/platform/defaults", "Defaults"],
+    ["/acme/settings/triad", "Defaults"],
+    ["/acme/groups", "Access"],
+    ["/acme/settings/platform/access", "Access"],
+    ["/acme/settings/platform/api-keys", "API keys"],
+  ])("on %s is %s", (path, label) => {
+    expect(currentRow(menu, "acme", path)?.label).toBe(label);
+  });
+
+  it("picks the closest match whatever the rows' order", () => {
+    const reversed = [...menu].reverse();
+    expect(
+      currentRow(reversed, "acme", "/acme/settings/platform/defaults")?.label,
+    ).toBe("Defaults");
+    expect(currentRow(reversed, "acme", "/acme/settings/platform")?.label).toBe(
+      "General",
+    );
+  });
+
+  it("is none off the Platform pages", () => {
+    expect(currentRow(menu, "acme", "/acme/tools")).toBeUndefined();
   });
 });

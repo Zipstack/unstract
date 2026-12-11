@@ -9,7 +9,37 @@
 import type { PageKey, RegistryEntry } from "./types";
 
 /** Every declared v1 page, live or not. */
-export const PAGES: readonly RegistryEntry[] = [];
+export const PAGES: readonly RegistryEntry[] = [
+  {
+    // Platform (page 17): one page with five tabs. P3-T06 declares the
+    // frame; Access (P3-T07), API keys (P3-T08) and the Audit log (P3-T09)
+    // add their v0 routes as they land, and P3-T09 registers it.
+    page: "UN17",
+    v1Routes: [
+      "/:orgName/settings/platform",
+      "/:orgName/settings/platform/access",
+      "/:orgName/settings/platform/api-keys",
+      "/:orgName/settings/platform/defaults",
+      "/:orgName/settings/platform/audit-log",
+    ],
+    replaces: ["/:orgName/settings/platform", "/:orgName/settings/triad"],
+    access: "authenticated",
+    toV0: {
+      "/:orgName/settings/platform": "/:orgName/settings/platform",
+      "/:orgName/settings/platform/access": "/:orgName/settings/platform",
+      "/:orgName/settings/platform/api-keys": "/:orgName/settings/platform",
+      "/:orgName/settings/platform/defaults": "/:orgName/settings/triad",
+      "/:orgName/settings/platform/audit-log": "/:orgName/settings/platform",
+    },
+    toV1: {
+      "/:orgName/settings/platform": "/:orgName/settings/platform",
+      "/:orgName/settings/triad": "/:orgName/settings/platform/defaults",
+    },
+    toggle: false,
+    distributions: ["oss", "cloud", "onprem"],
+    registeredBy: "P3-T09",
+  },
+];
 
 /** The pages users get as v1 (D9): a page's go-live task adds its key here. */
 export const REGISTERED_PAGES: readonly PageKey[] = [];

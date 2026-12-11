@@ -103,6 +103,7 @@ const PLATFORM_MENU: readonly MenuRow[] = [
     description: "Platform Settings",
     icon: PLATFORM_MENU_ICONS.general,
     v0Path: "/:orgName/settings/platform",
+    page: { key: "UN17", pattern: "/:orgName/settings/platform" },
   },
   {
     id: "access",
@@ -111,7 +112,7 @@ const PLATFORM_MENU: readonly MenuRow[] = [
     icon: PLATFORM_MENU_ICONS.access,
     v0Path: "/:orgName/users",
     adminOnly: true,
-    activeOn: ["/:orgName/groups"],
+    activeOn: ["/:orgName/groups", "/:orgName/settings/platform/access"],
   },
   {
     id: "api-keys",
@@ -123,6 +124,7 @@ const PLATFORM_MENU: readonly MenuRow[] = [
     activeOn: [
       "/:orgName/settings/global-api-deployment-keys",
       "/:orgName/settings/agent-kv-keys",
+      "/:orgName/settings/platform/api-keys",
     ],
   },
   {
@@ -131,6 +133,8 @@ const PLATFORM_MENU: readonly MenuRow[] = [
     description: "Default LLM Profile",
     icon: PLATFORM_MENU_ICONS.defaults,
     v0Path: "/:orgName/settings/triad",
+    page: { key: "UN17", pattern: "/:orgName/settings/platform/defaults" },
+    activeOn: ["/:orgName/settings/platform/defaults"],
   },
 ];
 
@@ -332,4 +336,26 @@ export function isActive(
     patterns.some((p) => under(pathname, p, orgName)) ||
     (item.menu ?? []).some((row) => isActive(row, orgName, pathname))
   );
+}
+
+/**
+ * The menu row the pathname is on: of the rows active there, the one whose
+ * path matches most of it. General's /settings/platform sits above the
+ * Platform page's other tabs, so on /settings/platform/defaults both match.
+ */
+export function currentRow(
+  menu: readonly MenuRow[],
+  orgName: string,
+  pathname: string,
+): MenuRow | undefined {
+  let best: { row: MenuRow; length: number } | undefined;
+  for (const row of menu) {
+    for (const pattern of [row.v0Path, ...(row.activeOn ?? [])]) {
+      const length = fill(pattern, orgName).length;
+      if (under(pathname, pattern, orgName) && length > (best?.length ?? -1)) {
+        best = { row, length };
+      }
+    }
+  }
+  return best?.row;
 }

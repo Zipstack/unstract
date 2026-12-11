@@ -40,7 +40,12 @@ it.each([
       ],
       "cloud",
     ),
-  ).toThrow(/\/:orgName\/v1-demo.*\bOSS\b.*\bclash\b/);
+  ).toThrow(
+    // A splat overlaps every OSS route; it names the first one it meets.
+    path.endsWith("*")
+      ? /\/:orgName\/\S+.*\bOSS\b.*\bclash\b/
+      : /\/:orgName\/v1-demo.*\bOSS\b.*\bclash\b/,
+  );
 });
 
 it.each([

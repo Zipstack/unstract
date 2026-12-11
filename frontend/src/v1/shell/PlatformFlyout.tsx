@@ -9,6 +9,7 @@ import { DropdownMenu as RadixDropdownMenu } from "radix-ui";
 import type { JSX } from "react";
 import { Link } from "react-router-dom";
 import {
+  currentRow,
   type Destination,
   destinationHref,
   isActive,
@@ -41,6 +42,7 @@ export function PlatformFlyout({
   resolveUrl,
 }: PlatformFlyoutProps): JSX.Element {
   const active = isActive(item, orgName, pathname);
+  const current = currentRow(item.menu ?? [], orgName, pathname);
   return (
     <li className="ui:flex ui:justify-center">
       <DropdownMenu>
@@ -69,16 +71,16 @@ export function PlatformFlyout({
         >
           {(item.menu ?? []).map((row) => {
             const Icon = row.icon;
-            const current = isActive(row, orgName, pathname);
+            const isCurrent = row === current;
             return (
               <RadixDropdownMenu.Item
                 key={row.id}
                 asChild
-                className={cn(ROW, current && ROW_ACTIVE)}
+                className={cn(ROW, isCurrent && ROW_ACTIVE)}
               >
                 <Link
                   to={destinationHref(row, orgName, resolveUrl)}
-                  aria-current={current ? "page" : undefined}
+                  aria-current={isCurrent ? "page" : undefined}
                 >
                   <Icon aria-hidden className="ui:size-4 ui:shrink-0" />
                   {row.label}

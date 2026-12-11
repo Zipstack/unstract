@@ -1,3 +1,4 @@
+import { queryOptions } from "@tanstack/react-query";
 import type { OrganizationDetails } from "@v1/lib/organizations";
 import axios from "axios";
 import { ApiError } from "./errors";
@@ -97,3 +98,16 @@ export function organizationLoginUrl(id: string): string {
   const query = new URLSearchParams({ organization: id, prompt: "none" });
   return `/api/v1/login?${query.toString()}`;
 }
+
+/** Query keys: `["organizations", "list"]`; the list spans organisations, so it has no org. */
+export const organizationListKeys = {
+  list: () => ["organizations", "list"] as const,
+};
+
+export const organizationListQueries = {
+  list: () =>
+    queryOptions({
+      queryKey: organizationListKeys.list(),
+      queryFn: ({ signal }) => listOrganizations({ signal }),
+    }),
+};

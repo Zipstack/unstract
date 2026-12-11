@@ -207,7 +207,14 @@ for (const route of [
         `routes: [{ path: "${route}", load: () => import("./X") }],`,
       ),
     });
-    await assert.rejects(check(dir), /\/:orgName\/v1-demo.*\bOSS\b.*\bclash\b/);
+    // A splat overlaps every OSS route; it names the first one it meets.
+    const named = route.endsWith("*")
+      ? String.raw`\/:orgName\/\S+`
+      : String.raw`\/:orgName\/v1-demo`;
+    await assert.rejects(
+      check(dir),
+      new RegExp(`${named}.*\\bOSS\\b.*\\bclash\\b`),
+    );
   });
 }
 

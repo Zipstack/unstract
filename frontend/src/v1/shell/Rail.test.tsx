@@ -463,6 +463,15 @@ describe("Rail", () => {
     );
   });
 
+  it("marks only the closest flyout row current where two rows' paths match", async () => {
+    const { user } = setup({ route: "/acme/settings/platform/defaults" });
+    await user.click(screen.getByRole("button", { name: "Platform" }));
+    const current = within(screen.getByRole("menu"))
+      .getAllByRole("menuitem")
+      .filter((row) => row.getAttribute("aria-current") === "page");
+    expect(current.map((row) => row.textContent)).toEqual(["Defaults"]);
+  });
+
   it("shows Platform active when one of its rows is", () => {
     setup({ route: "/acme/settings/agent-kv-keys" });
     expect(screen.getByRole("button", { name: "Platform" })).toHaveAttribute(
