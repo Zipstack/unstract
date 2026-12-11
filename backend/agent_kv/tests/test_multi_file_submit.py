@@ -368,6 +368,17 @@ def test_three_files_become_three_jobs_under_one_batch_id(
     assert len(batch_ids) == 1
     assert str(batch_ids.pop()) == resp.data["batch_id"]
     assert resp.data["batch_url"].endswith(f"/batches/{resp.data['batch_id']}")
+    # And each row records ITS OWN document. `input_name` was carried over
+    # from the single-file path, where one name per request was the only
+    # possibility -- so the single-file assertion in `test_submit_view` passes
+    # just as well if this is set once from the first upload, which would
+    # label every document in a batch with the first one's file name. The
+    # names come from `_validated`, which builds `upload{i}.pdf`.
+    assert [c.args[0].input_name for c in m_save.call_args_list] == [
+        "upload0.pdf",
+        "upload1.pdf",
+        "upload2.pdf",
+    ]
 
 
 @mock.patch.object(ev, "dispatch_job")
