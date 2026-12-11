@@ -22,7 +22,7 @@ export function fileNameOf(value: string | undefined): string | undefined {
   return match ? decodeURIComponent(match[1]) : undefined;
 }
 
-/** Reads `file` as a data URL with its name added, as rjsf's FileWidget does. */
+/** Reads `file` as a data URL with its name added. */
 export function readAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
