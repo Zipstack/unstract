@@ -1,5 +1,5 @@
 import { Button } from "@v1/components/ui/button";
-import { SearchField } from "@v1/components/ui/form";
+import { isComposing, SearchField } from "@v1/components/ui/form";
 import { Chip } from "@v1/components/ui/select";
 import { cn } from "@v1/lib/cn";
 import { type JSX, type ReactNode, useLayoutEffect, useRef } from "react";
@@ -182,7 +182,8 @@ export function ListToolbar<
           value={list.searchInput}
           onValueChange={list.setSearch}
           onKeyDown={(event) => {
-            if (event.key === "Enter") {
+            // Enter that confirms an IME candidate is not a search.
+            if (event.key === "Enter" && !isComposing(event)) {
               list.commitSearch();
             }
           }}

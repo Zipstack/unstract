@@ -1,4 +1,4 @@
-import { act, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import { DataTable, type DataTableColumn } from "@v1/components/ui/data-table";
 import { renderV1 } from "@v1/test";
 import type { JSX } from "react";
@@ -247,6 +247,18 @@ describe("ListToolbar", () => {
     expect(url()).toBe("?q=masa");
     await user.type(search, "_cms{Enter}");
     expect(url()).toBe("?q=masa_cms");
+  });
+
+  it("leaves the search waiting on an Enter that confirms an IME candidate", () => {
+    vi.useFakeTimers();
+    setup();
+    const search = screen.getByRole("searchbox");
+    fireEvent.change(search, { target: { value: "にほん" } });
+    fireEvent.keyDown(search, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(search, { key: "Enter", keyCode: 229 });
+    expect(url()).toBe("");
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(url()).toBe(`?${new URLSearchParams({ q: "にほん" })}`);
   });
 
   it("lists every active value with a remove button, and moves focus on removal", async () => {
