@@ -474,11 +474,11 @@ AGENT_KV_KV_EXTRACTOR_ENABLED = (
 #: its Studio can run it. Read once, when `extractor_registry` builds its
 #: catalogue, so it is per-environment and needs a restart to change.
 #:
-#: Defaults false. Do not set it before the cloud tree registers the agent's
-#: parameter builder (UN-3917, slice 3). Setting it early fails safe but badly:
-#: the Studio's accept path refuses the profile save, yet the agent picker
-#: still lists Multi-Stage as enabled, so the user reaches a form that cannot
-#: be saved.
+#: Defaults false. Needs the cloud tree to register the agent's parameter
+#: builder, which it does as of UN-3917 slice 3; against an older one, the
+#: agent picker offers Multi-Stage but the profile save is refused. Also needs
+#: `AGENT_KV_KV_EXTRACTOR_ENABLED` above: every Multi-Stage run is an Agent-KV
+#: job, and is refused by name where nothing drains that queue.
 APS_MULTI_STAGE_ENABLED = (
     os.environ.get("APS_MULTI_STAGE_ENABLED", "false").lower() == "true"
 )
