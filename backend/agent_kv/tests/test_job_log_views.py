@@ -26,10 +26,10 @@ from datetime import UTC, datetime, timedelta  # noqa: E402
 from django.utils import timezone  # noqa: E402
 from rest_framework.exceptions import NotFound, PermissionDenied  # noqa: E402
 
-from agent_kv import access, job_views  # noqa: E402
+from agent_kv import access, job_log, job_views  # noqa: E402
 from agent_kv.job_filters import AgentKVJobLogFilter  # noqa: E402
 from agent_kv.job_serializers import AgentKVJobListSerializer  # noqa: E402
-from agent_kv.models import AgentKVJobLog  # noqa: E402
+from agent_kv.models import AgentKVJob, AgentKVJobLog  # noqa: E402
 
 JOB_ID = "11111111-2222-3333-4444-555555555555"
 
@@ -119,7 +119,7 @@ class TestLogQuerysetIsGated:
         with mock.patch.object(
             job_views, "get_accessible_job", side_effect=PermissionDenied
         ) as gate:
-            with mock.patch.object(job_views, "AgentKVJobLog") as rows:
+            with mock.patch.object(job_log, "AgentKVJobLog") as rows:
                 with pytest.raises(PermissionDenied):
                     view.get_queryset()
         gate.assert_called_once_with(JOB_ID)
@@ -139,7 +139,7 @@ class TestLogQuerysetIsGated:
             with mock.patch.object(
                 job_views, "assert_logs_retained", side_effect=NotFound
             ) as retained:
-                with mock.patch.object(job_views, "AgentKVJobLog") as rows:
+                with mock.patch.object(job_log, "AgentKVJobLog") as rows:
                     with pytest.raises(NotFound):
                         view.get_queryset()
         retained.assert_called_once()
@@ -148,11 +148,23 @@ class TestLogQuerysetIsGated:
     def test_an_allowed_job_selects_only_that_job_s_lines(self):
         view = job_views.AgentKVJobLogViewSet()
         view.kwargs = {"pk": JOB_ID}
-        with mock.patch.object(job_views, "get_accessible_job"):
+        job = AgentKVJob(id=JOB_ID, extractor="kv")
+        with mock.patch.object(job_views, "get_accessible_job", return_value=job):
             with mock.patch.object(job_views, "assert_logs_retained"):
-                with mock.patch.object(job_views, "AgentKVJobLog") as rows:
+                with mock.patch.object(job_log, "AgentKVJobLog") as rows:
                     view.get_queryset()
-        assert rows.objects.filter.call_args.kwargs == {"job_id": JOB_ID}
+        assert rows.objects.filter.call_args.kwargs == {"job": job}
+
+    def test_a_multi_extractor_job_selects_its_children_s_lines(self):
+        """The parent runs nothing and writes no lines; its children do."""
+        view = job_views.AgentKVJobLogViewSet()
+        view.kwargs = {"pk": JOB_ID}
+        job = AgentKVJob(id=JOB_ID, extractor="multi")
+        with mock.patch.object(job_views, "get_accessible_job", return_value=job):
+            with mock.patch.object(job_views, "assert_logs_retained"):
+                with mock.patch.object(job_log, "AgentKVJobLog") as rows:
+                    view.get_queryset()
+        assert rows.objects.filter.call_args.kwargs == {"job__parent_id": JOB_ID}
 
 
 class TestOrgScopingOfLogRows:

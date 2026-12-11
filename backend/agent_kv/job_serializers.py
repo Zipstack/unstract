@@ -70,7 +70,11 @@ class AgentKVJobLogSerializer(serializers.ModelSerializer):
     """
 
     seq = serializers.IntegerField(source="id", read_only=True)
+    #: Which extractor's run wrote the line. Needed for a multi-extractor job,
+    #: whose log interleaves several runs; on any other job it is that job's
+    #: one extractor.
+    extractor = serializers.CharField(source="job.extractor", read_only=True)
 
     class Meta:
         model = AgentKVJobLog
-        fields = ["seq", "event_time", "level", "stage", "message"]
+        fields = ["seq", "event_time", "level", "stage", "message", "extractor"]

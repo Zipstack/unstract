@@ -6,7 +6,11 @@ from django.utils import timezone
 from utils.models.base_model import BaseModel
 from utils.models.organization_mixin import DefaultOrganizationMixin
 
-from agent_kv.constants import TABLE_EXTRACTOR_NAME, V1_EXTRACTOR_NAME
+from agent_kv.constants import (
+    MULTI_EXTRACTOR_NAME,
+    TABLE_EXTRACTOR_NAME,
+    V1_EXTRACTOR_NAME,
+)
 
 
 class AgentKVKey(DefaultOrganizationMixin, BaseModel):
@@ -61,8 +65,9 @@ class JobExtractor(models.TextChoices):
     questions and should not be read off this enum:
 
     * `EXTRACTOR_ROUTES` decides ROUTABILITY -- which executor and operation a
-      name dispatches to. It and this enum are currently the same set,
-      `{kv, table}`.
+      name dispatches to. It and this enum are the same set, `{kv, table}`,
+      plus `multi` here: the parent row of a multi-extractor job, which runs
+      nothing and so has no route.
     * `enabled_extractors()` decides ACCEPTANCE at submit, per deployment, from
       the settings flags in `_EXTRACTOR_ENABLE_FLAGS`. That is the only one of
       the three that varies by environment.
@@ -76,6 +81,9 @@ class JobExtractor(models.TextChoices):
 
     KV = V1_EXTRACTOR_NAME
     TABLE = TABLE_EXTRACTOR_NAME
+    #: Recorded on the PARENT of a multi-extractor job, which runs nothing
+    #: itself. Not in `EXTRACTOR_ROUTES`, so it can never be dispatched.
+    MULTI = MULTI_EXTRACTOR_NAME
 
 
 class AgentKVJob(DefaultOrganizationMixin, BaseModel):
@@ -231,6 +239,30 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
     hitl_ttl_hours = models.PositiveIntegerField(null=True, blank=True)
     webhook_url = models.URLField(max_length=1024, blank=True, default="")
 
+    # Set on the CHILD rows of a multi-extractor job, NULL everywhere else.
+    #
+    # A child is an ordinary single-extractor job in every respect the
+    # executor, the callback worker and the internal API can see: its own id,
+    # staged input, stage reports, finalize, result, slot and TTL. What makes
+    # it a child is only that the caller never addresses it -- every public
+    # lookup filters `parent__isnull=True` -- and that it owns no webhook and
+    # no review push; the parent does, once every child is terminal
+    # (`agent_kv.multi.roll_up`).
+    parent = models.ForeignKey(
+        "self",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="children",
+    )
+    # What a child needs to be dispatched LATER, by a request other than the
+    # submit that accepted it: `{"schema": ..., "options": ...}`, both already
+    # validated and `{{custom_data.*}}`-resolved. A follower waits for the OCR
+    # leader (see `OCR_LEADER_ORDER`), so its dispatch happens in a stage
+    # report or a sweep, neither of which has the request body. NULL on every
+    # row that is not a child.
+    dispatch_spec = models.JSONField(null=True, blank=True)
+
     class Meta:
         db_table = "agent_kv_job"
         indexes = [
@@ -261,6 +293,11 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
                 name="agent_kv_job_key_status_done",
             ),
         ]
+
+    @property
+    def is_multi(self) -> bool:
+        """Whether this is the parent of a multi-extractor job."""
+        return self.extractor == MULTI_EXTRACTOR_NAME
 
     @classmethod
     def mark_files_purged(cls, job_id, organization_id):

@@ -642,19 +642,61 @@ def test_unknown_extractor_name_rejected():
     assert "unknown extractor" in _errs(s)
 
 
-def test_multiple_extractors_rejected_until_fan_out_exists():
-    """The FORMAT is fixed before launch; the fan-out execution is not built.
-
-    Accepting two entries and running only the first would be the silent kind
-    of wrong -- the caller is billed for a job that ignored half the request.
-    """
+def test_the_same_extractor_twice_is_rejected():
+    """Results and stages are keyed by extractor name, so a repeat has nowhere to go."""
     two = [
-        {"name": "table", "keys": TABLE_KEYS},
-        {"name": "table", "keys": TABLE_KEYS},
+        {"name": "table", "keys": TABLE_KEYS, "adapters": TABLE_ADAPTERS},
+        {"name": " table ", "keys": TABLE_KEYS, "adapters": TABLE_ADAPTERS},
     ]
     s = SubmitSerializer(data=_data(extractors=json.dumps(two)))
     assert not s.is_valid()
-    assert "multiple extractors are not supported yet" in _errs(s)
+    # Compared after trimming: " table " is `table`.
+    assert "each extractor may appear once per job" in _errs(s)
+
+
+def test_more_entries_than_extractors_is_refused_before_any_is_compiled():
+    many = [{"name": "kv", "keys": {}}] * 50
+    with mock.patch.object(
+        ExtractorSerializer, "is_valid", side_effect=AssertionError("compiled")
+    ):
+        s = SubmitSerializer(data=_data(extractors=json.dumps(many)))
+        assert not s.is_valid()
+    assert "one of each" in _errs(s)
+
+
+@override_settings(AGENT_KV_KV_EXTRACTOR_ENABLED=True)
+def test_kv_and_table_together_are_accepted():
+    both = [
+        {"name": "kv", "keys": _KV_SCHEMA["keys"], "adapters": TABLE_ADAPTERS},
+        {"name": "table", "keys": TABLE_KEYS, "adapters": TABLE_ADAPTERS},
+    ]
+    s = SubmitSerializer(data=_data(extractors=json.dumps(both)))
+    assert s.is_valid(), _errs(s)
+    assert [e["name"] for e in s.validated_data["extractors"]] == ["kv", "table"]
+
+
+@override_settings(AGENT_KV_KV_EXTRACTOR_ENABLED=True)
+def test_extractors_of_one_job_must_share_the_ocr_adapter():
+    """The document is OCR'd once and shared; a second adapter would OCR it again."""
+    other = {**TABLE_ADAPTERS, "x2text": "99999999-9999-4999-8999-999999999999"}
+    both = [
+        {"name": "kv", "keys": _KV_SCHEMA["keys"], "adapters": TABLE_ADAPTERS},
+        {"name": "table", "keys": TABLE_KEYS, "adapters": other},
+    ]
+    s = SubmitSerializer(data=_data(extractors=json.dumps(both)))
+    assert not s.is_valid()
+    assert "same x2text adapter" in _errs(s)
+
+
+@override_settings(AGENT_KV_KV_EXTRACTOR_ENABLED=True)
+def test_the_language_models_may_differ_between_extractors():
+    other = {**TABLE_ADAPTERS, "llm": "99999999-9999-4999-8999-999999999999"}
+    both = [
+        {"name": "kv", "keys": _KV_SCHEMA["keys"], "adapters": TABLE_ADAPTERS},
+        {"name": "table", "keys": TABLE_KEYS, "adapters": other},
+    ]
+    s = SubmitSerializer(data=_data(extractors=json.dumps(both)))
+    assert s.is_valid(), _errs(s)
 
 
 def test_empty_or_non_list_extractors_rejected():

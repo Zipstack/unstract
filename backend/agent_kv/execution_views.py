@@ -3,6 +3,7 @@ import time
 from datetime import timedelta
 
 from django.conf import settings
+from django.db import transaction
 from django.http import QueryDict
 from django.utils import timezone
 from plugins import get_plugin
@@ -10,9 +11,10 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from agent_kv import job_log
+from agent_kv import job_log, multi
 from agent_kv.constants import (
     LLM_WHISPERER_ADAPTER_ID,
+    MULTI_EXTRACTOR_NAME,
     STAGE_NAMES_BY_EXTRACTOR,
     TABLE_EXTRACTOR_NAME,
     V1_EXTRACTOR_NAME,
@@ -46,10 +48,17 @@ def _get_job(agent_kv_key, job_id):
     Unknown job_id and a job that belongs to a different org must be
     indistinguishable to the caller, so both funnel through the same
     ``DoesNotExist`` -> ``JobNotFound`` (404) path.
+
+    ``parent__isnull=True``: the child jobs of a multi-extractor job are an
+    implementation detail the caller is never given an id for, and their rows
+    must not become a second way to read, cancel or delete one extractor of a
+    job behind the parent's back. A child id is a 404 like any unknown id.
     """
     try:
         return AgentKVJob.objects.get(
-            id=job_id, organization_id=agent_kv_key.organization_id
+            id=job_id,
+            organization_id=agent_kv_key.organization_id,
+            parent__isnull=True,
         )
     except AgentKVJob.DoesNotExist:
         raise JobNotFound()
@@ -57,6 +66,8 @@ def _get_job(agent_kv_key, job_id):
 
 def _status_document(job) -> dict:
     """Build the status document per spec §7.2."""
+    if job.is_multi:
+        return _multi_status_document(job)
     stages_json = job.stages or {}
     # `.get`, not a subscript. No row can hold an out-of-dict value today (the
     # sole creation site is serializer-validated and the migration backfills
@@ -74,31 +85,51 @@ def _status_document(job) -> dict:
             job.extractor,
         )
         stage_names = []
+    doc = _job_level_fields(job)
+    # Stage names are extractor-specific (`qa`/`challenge`/`codegen` mean
+    # nothing to the table extractor) and they ARE returned to clients, so
+    # they are wire format and namespaced with everything else.
+    doc["extractors"] = {
+        job.extractor: {
+            "stage": job.stage,
+            "stages": [
+                {"name": name, **stages_json[name]}
+                for name in stage_names
+                if name in stages_json
+            ],
+        }
+    }
+    # Which adapters this run spent, by role. Reported because the caller
+    # chose them and is paying for them: a run naming the wrong `llm` id
+    # produces a correct-looking result at a different price, and without
+    # this the only record is in `usage_v2`, which the caller cannot read.
+    # `{}` only for a job predating the field. Both shipped extractors
+    # now require all three roles, so a new job always carries them.
+    doc["adapters"] = job.adapters or {}
+    return doc
+
+
+def _multi_status_document(job) -> dict:
+    """The status document for the parent of a multi-extractor job.
+
+    The single-extractor document, with two differences. Each extractor's block
+    carries its own ``status``, ``adapters`` and (when it failed) ``error`` --
+    the extractors run independently, so one can be done while another is
+    still running. And there is no top-level ``adapters``: the language models
+    may differ per extractor, so a single role->id map cannot describe the job.
+    """
+    doc = _job_level_fields(job)
+    doc["extractors"] = multi.status_extractors(multi.children_of(job))
+    return doc
+
+
+def _job_level_fields(job) -> dict:
+    """Everything in the status document that describes the job, not an extractor."""
     doc = {
         "job_id": str(job.id),
         # The JOB's state, not an extractor's: a job is not complete until every
         # extractor is, so this stays top level (spec §7.2).
         "status": job.status.lower(),
-        # Stage names are extractor-specific (`qa`/`challenge`/`codegen` mean
-        # nothing to the table extractor) and they ARE returned to clients, so
-        # they are wire format and namespaced with everything else.
-        "extractors": {
-            job.extractor: {
-                "stage": job.stage,
-                "stages": [
-                    {"name": name, **stages_json[name]}
-                    for name in stage_names
-                    if name in stages_json
-                ],
-            }
-        },
-        # Which adapters this run spent, by role. Reported because the caller
-        # chose them and is paying for them: a run naming the wrong `llm` id
-        # produces a correct-looking result at a different price, and without
-        # this the only record is in `usage_v2`, which the caller cannot read.
-        # `{}` only for a job predating the field. Both shipped extractors
-        # now require all three roles, so a new job always carries them.
-        "adapters": job.adapters or {},
         "created_at": job.created_at.isoformat() if job.created_at else None,
         "started_at": job.dispatched_at.isoformat() if job.dispatched_at else None,
         "completed_at": job.completed_at.isoformat() if job.completed_at else None,
@@ -111,7 +142,6 @@ def _status_document(job) -> dict:
     # feature sees the document they saw before it existed.
     if job.custom_data:
         doc["custom_data"] = job.custom_data
-
     # Only when a queue was named: its absence is the honest statement that
     # this job has nothing to do with review.
     if job.hitl_queue_name:
@@ -622,9 +652,11 @@ class SubmitView(APIView):
         # ever normalizes (it returns the dict unchanged today) must land where
         # dispatch will see it. Discarding the return made the two paths agree
         # only by the accident of being the same dict object.
-        v["extractors"][0]["adapters"] = _resolved_adapters(
-            v["extractors"][0], agent_kv_key
-        )
+        #
+        # Every entry, not just the first: a multi-extractor submit names
+        # adapters per extractor, and each set is spent on its own run.
+        for entry in v["extractors"]:
+            entry["adapters"] = _resolved_adapters(entry, agent_kv_key)
 
         # The request is only the narrowest of three sources; the key's own
         # review configuration and the organisation default stand behind it.
@@ -682,6 +714,9 @@ class SubmitView(APIView):
                         )
                     }
                 )
+
+        if len(v["extractors"]) > 1:
+            return _accept_multi(agent_kv_key, v, hitl, serializer.pages_total)
 
         job = AgentKVJob(
             api_key=agent_kv_key,
@@ -750,6 +785,146 @@ class SubmitView(APIView):
             },
             status=202,
         )
+
+
+def _entry_options(entry: dict, v: dict) -> dict:
+    """An extractor entry's options as the engine reads them.
+
+    The page range is job-level on the wire but read from `options` by the
+    engine (§7.1: it drives the shared OCR pass, so it cannot be per-extractor).
+    """
+    options = dict(entry["options"])
+    options["page_start"] = v["page_start"]
+    options["page_end"] = v["page_end"]
+    return options
+
+
+def _accept_multi(agent_kv_key, v: dict, hitl, pages_total) -> Response:
+    """Accept a submit naming several extractors: a parent plus a child each.
+
+    See ``agent_kv.multi`` for the model. In order, and with the same "nothing
+    billed until dispatch" rule the single-extractor path follows:
+
+    1. A concurrency slot per child, all or nothing. A child is an executor
+       run, so a two-extractor job counts twice against the limit.
+    2. The upload staged once per child, under the child's own directory. The
+       executor refuses an input outside the directory of the job id it was
+       given, so a child cannot read its parent's copy. The parent gets a
+       copy too only when it will push to review, which is the one thing it
+       reads the document for.
+    3. Every row in one transaction, so a failure leaves no half-created job.
+    4. The OCR leader dispatched. The others wait for its OCR pass and are
+       dispatched from its stage report (``multi.release_followers``).
+    """
+    org_id = str(agent_kv_key.organization_id)
+    common = {
+        "api_key": agent_kv_key,
+        "organization_id": agent_kv_key.organization_id,
+        "pages_total": pages_total,
+        "tags": v["tags"],
+        "custom_data": v["custom_data"],
+        "expires_at": timezone.now() + timedelta(days=settings.AGENT_KV_RESULT_TTL_DAYS),
+    }
+    parent = AgentKVJob(
+        extractor=MULTI_EXTRACTOR_NAME,
+        adapters={},
+        hitl_queue_name=hitl.queue_name,
+        hitl_rules=hitl.rules,
+        hitl_ttl_hours=hitl.ttl_hours,
+        webhook_url=v["webhook_url"],
+        **common,
+    )
+    children = [
+        AgentKVJob(
+            parent=parent,
+            extractor=entry["name"],
+            adapters=entry.get("adapters") or {},
+            dispatch_spec={"schema": entry["keys"], "options": _entry_options(entry, v)},
+            **common,
+        )
+        for entry in v["extractors"]
+    ]
+
+    acquired = []
+    for child in children:
+        if not AgentKVConcurrencyLimiter.check_and_acquire(org_id, str(child.id)):
+            for held in acquired:
+                AgentKVConcurrencyLimiter.release(org_id, str(held.id))
+            raise RateLimited("Concurrent job limit reached")
+        acquired.append(child)
+
+    staged = []
+    try:
+        name = document_name(v["file"])
+        parent.input_name = name
+        if parent.hitl_queue_name:
+            parent.input_ref = stage_input(org_id, str(parent.id), v["file"])
+            staged.append(parent)
+        for child in children:
+            child.input_ref = stage_input(org_id, str(child.id), v["file"])
+            child.input_name = name
+            staged.append(child)
+        with transaction.atomic():
+            parent.save()
+            for child in children:
+                child.save()
+    except Exception:
+        logger.exception("agent-kv staging/save failed for job %s", parent.id)
+        for job in staged:
+            _discard_orphaned_input(job)
+        for child in children:
+            AgentKVConcurrencyLimiter.release(org_id, str(child.id))
+        message = "Job could not be accepted; nothing was billed."
+        return Response(
+            {"job_id": str(parent.id), "status": "failed", "error": message},
+            status=500,
+        )
+
+    leader_name = multi.leader_of(c.extractor for c in children)
+    leader = next(c for c in children if c.extractor == leader_name)
+    if not multi.dispatch_child(leader, parent=parent):
+        # The leader is FAILED and its slot released (`dispatch_child`). A job
+        # whose first run cannot be enqueued is refused whole, as a
+        # single-extractor one is: the followers would hit the same fault,
+        # and nothing has been spent yet.
+        for child in children:
+            if child is leader:
+                continue
+            if AgentKVJob.mark_terminal(
+                child.id,
+                child.organization_id,
+                JobStatus.FAILED,
+                error=multi.DISPATCH_FAILED_ERROR,
+            ):
+                AgentKVConcurrencyLimiter.release(org_id, str(child.id))
+        AgentKVJob.mark_terminal(
+            parent.id,
+            parent.organization_id,
+            JobStatus.FAILED,
+            error=multi.DISPATCH_FAILED_ERROR,
+        )
+        return Response(
+            {
+                "job_id": str(parent.id),
+                "status": JobStatus.FAILED.lower(),
+                "error": multi.DISPATCH_FAILED_ERROR,
+            },
+            status=500,
+        )
+    parent.refresh_from_db()
+
+    inline = _sync_wait_response(parent, v["timeout"])
+    if inline is not None:
+        return inline
+    return Response(
+        {
+            "job_id": str(parent.id),
+            "status": parent.status.lower(),
+            "status_url": f"/{settings.AGENT_KV_PATH_PREFIX}/{parent.id}",
+            "created_at": parent.created_at.isoformat(),
+        },
+        status=202,
+    )
 
 
 class ValidateView(APIView):
@@ -881,6 +1056,8 @@ class JobStatusView(APIView):
                     AgentKVConcurrencyLimiter.release(
                         str(job.organization_id), str(job.id)
                     )
+                if job.is_multi:
+                    multi.cancel_children(job)
                 # This request owns the terminal notification: no fresh finalize
                 # can follow a cancel that won, so nothing else will send it.
                 # (A later finalize that SALVAGES a finished extraction's result
@@ -945,6 +1122,10 @@ class JobStatusView(APIView):
             for field in cleared:
                 setattr(purged, field, "")
             purged.save(update_fields=cleared)
+        # A multi-extractor job's results live on its children, so the purge
+        # has to reach them too, with the same per-row guarantees.
+        if job.is_multi:
+            multi.purge_children(job)
         return Response(status=204)
 
 
@@ -974,11 +1155,14 @@ class JobResultView(APIView):
         # serving it, reading the very file the caller asked to have destroyed.
         # A ref-based check cannot see that case at all, which is the whole
         # reason purge state is recorded on its own column.
-        if (
-            job.files_purged
-            or (job.expires_at and job.expires_at < timezone.now())
-            or (job.status == JobStatus.COMPLETED and not job.result_ref)
-        ):
+        if job.files_purged or (job.expires_at and job.expires_at < timezone.now()):
+            raise JobNotFound()
+        if job.is_multi:
+            # Results live on the children, so "nothing left to serve" is
+            # asked of them.
+            if multi.result_gone(job, multi.children_of(job)):
+                raise JobNotFound()
+        elif job.status == JobStatus.COMPLETED and not job.result_ref:
             raise JobNotFound()
         return Response(result_payload(job), status=200)
 
@@ -1065,6 +1249,10 @@ class JobCancelView(APIView):
             # lands, and `release()` is idempotent (zrem).
             if _never_dispatched(job):
                 AgentKVConcurrencyLimiter.release(str(job.organization_id), str(job.id))
+            # The parent's cancel is the job's; each child is cancelled the way
+            # a single-extractor job is, slot release included.
+            if job.is_multi:
+                multi.cancel_children(job)
             # Docs §8 promises a terminal notification, and cancellation never
             # reaches finalize -- so this path has to send it. Guarded on `won`
             # so a cancel that LOST leaves the notification to the finalize that

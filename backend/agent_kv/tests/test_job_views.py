@@ -73,7 +73,10 @@ def test_every_job_scoped_view_filters_by_organization(m_keys, m_jobs, view, met
 
     view.as_view()(_authed(method=method), job_id=job_id)
 
-    m_jobs.get.assert_called_once_with(id=job_id, organization_id=7)
+    # `parent__isnull`: a multi-extractor job's child rows are not addressable.
+    m_jobs.get.assert_called_once_with(
+        id=job_id, organization_id=7, parent__isnull=True
+    )
 
 
 # ---------------------------------------------------------------------------

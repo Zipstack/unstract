@@ -172,4 +172,6 @@ class TestTheLogsEndpoint:
         resp = ev.JobLogsView.as_view()(_authed(), job_id=JOB)
 
         assert resp.status_code == 404
-        m_jobs.get.assert_called_once_with(id=JOB, organization_id=7)
+        m_jobs.get.assert_called_once_with(
+            id=JOB, organization_id=7, parent__isnull=True
+        )

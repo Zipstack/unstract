@@ -16,7 +16,7 @@ from django.db.models.expressions import CombinedExpression
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from agent_kv import job_log
+from agent_kv import job_log, multi
 from agent_kv.dispatch import dispatch_terminal_webhook
 from agent_kv.hitl import pop_review_text, push_completed_job
 from agent_kv.maintenance import run_sweep, run_ttl_cleanup
@@ -199,7 +199,21 @@ class StageReportView(APIView):
         # Re-guarded at update time: job_qs still excludes TERMINAL, so if
         # the job raced to terminal between the read above and this
         # UPDATE's WHERE clause, this becomes a silent no-op too.
-        job_qs.update(**updates)
+        updated = job_qs.update(**updates)
+        if updated and job.parent_id:
+            # A multi-extractor child: the parent follows it to RUNNING, and
+            # the OCR leader finishing `document_processing` is what releases
+            # the other extractors (`agent_kv.multi`). Isolated, because the
+            # executor reads this response for its cancel signal, and a fault
+            # in the parent's bookkeeping must not turn a stored report into
+            # a 500 it retries.
+            try:
+                multi.on_child_stage(job, stage, status_value)
+            except Exception:
+                logger.exception(
+                    "agent-kv: parent bookkeeping for stage report of job %s raised",
+                    job_id,
+                )
         return Response({"ok": True})
 
 
@@ -346,6 +360,12 @@ class FinalizeView(APIView):
             # not turn a paid result into a job failure (see `hitl`).
             if job.hitl_queue_name:
                 push_completed_job(job, result, review_text=review_text)
+            elif job.parent_id:
+                # A multi-extractor child owns no review push; its parent does,
+                # once every child is done -- possibly long after this request.
+                # Only `kv` returns the OCR text the record needs, so it is
+                # parked for the parent rather than dropped.
+                multi.park_review_text(job, review_text)
             return True, False
         return False, _attach_or_discard(
             job_id, org_id, result_ref, body.get("usage_summary")
@@ -504,6 +524,24 @@ class FinalizeView(APIView):
         return _attach_or_discard(job_id, org_id, result_ref, body.get("usage_summary"))
 
     @staticmethod
+    def _report_to_parent(job) -> None:
+        """Tell a multi-extractor parent that one of its children is done.
+
+        Isolated for the same reason the review push is: the child is
+        terminal and its result stored, so nothing here may fail the finalize
+        -- the callback worker would retry it, and the retry would find the
+        child terminal and do nothing, leaving the parent to the sweep.
+        """
+        try:
+            multi.on_child_terminal(job)
+        except Exception:
+            logger.exception(
+                "agent-kv: rolling up the parent of job %s raised; the sweep "
+                "will reconcile it",
+                job.id,
+            )
+
+    @staticmethod
     def _drop_staged_input(job, job_id, org_id: str) -> None:
         """Delete the staged input now the run is over (spec D10).
 
@@ -562,6 +600,8 @@ class FinalizeView(APIView):
                     # failure would leave neither side sending.
                     webhook_enqueued = dispatch_terminal_webhook(job, job.status.lower())
                     self._drop_staged_input(job, job_id, org_id)
+                    if job.parent_id:
+                        self._report_to_parent(job)
             elif job is not None and success and job.status == JobStatus.CANCELLED:
                 # The job was already CANCELLED when this request read it, and
                 # the executor still reported success with a full output --
