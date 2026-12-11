@@ -23,4 +23,9 @@ export const PAGE_COMPONENTS: Readonly<
       default: m.DemoViewerPage,
     })),
   ),
+  "DEMO-SEARCH": lazy(() =>
+    import("@v1/pages/demo/search").then((m) => ({
+      default: m.DemoSearchPage,
+    })),
+  ),
 };

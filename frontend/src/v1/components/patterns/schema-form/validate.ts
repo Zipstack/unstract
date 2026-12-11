@@ -194,7 +194,7 @@ function fieldSchema(field: FieldSpec): z.ZodType {
   if (field.kind === "object") {
     return present;
   }
-  // An empty list is a value, as ajv's `required` saw it; minItems limits it.
+  // An empty list is a value; minItems limits it.
   const blankToUndefined = (value: unknown) =>
     isBlank(value) && !Array.isArray(value) ? undefined : value;
   if (!field.required) {

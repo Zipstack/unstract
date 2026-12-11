@@ -164,8 +164,7 @@ function Control({
           step={field.integer ? 1 : (field.multipleOf ?? "any")}
           min={field.minimum}
           max={field.maximum}
-          // A number, not its text: React then leaves "1.0" as typed rather
-          // than rewriting it to "1" on the way to "1.05".
+          // The number itself, not its text: React then keeps "1.0" as typed.
           value={typeof value === "number" ? value : asText(value)}
           onChange={(event) =>
             onValue(event.target.value === "" ? "" : Number(event.target.value))
