@@ -12,6 +12,7 @@ import { adapterQueries } from "@v1/services/adapters";
 import { useOldVersionStore } from "@v1/stores/oldVersion";
 import type { JSX } from "react";
 import { Link, useParams } from "react-router-dom";
+import { SchemaFormDemo } from "./schemaFormDemo";
 
 function LlmAdapters(): JSX.Element {
   const adapters = useQuery(adapterQueries.list({ adapterType: "LLM" }));
@@ -33,6 +34,10 @@ function LlmAdapters(): JSX.Element {
 }
 
 export function DemoPage(): JSX.Element {
+  return <SchemaFormDemo />;
+}
+
+export function OriginalDemoPage(): JSX.Element {
   return (
     <main className="ui:flex ui:flex-col ui:gap-4 ui:p-6" data-testid="v1-demo">
       <h1 className="ui:text-page-title">v1 demo page</h1>
