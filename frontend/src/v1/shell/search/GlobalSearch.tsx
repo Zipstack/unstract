@@ -28,8 +28,7 @@ export function GlobalSearch({
   ...panel
 }: GlobalSearchProps): JSX.Element {
   const [open, setOpen] = useState(false);
-  // The shell outlives its pages, so a new path (Back, Forward or any other
-  // navigation) closes the panel; opening a result already closes it.
+  // The shell outlives its pages, so a new path closes the panel.
   const { pathname } = useLocation();
   const [openedOn, setOpenedOn] = useState(pathname);
   if (pathname !== openedOn) {
