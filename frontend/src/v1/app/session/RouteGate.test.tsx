@@ -49,14 +49,22 @@ vi.mock("@v1/shell/TopBar", async (actual) => {
   };
 });
 // Off by default: the real registry declares no page yet, so it resolves
-// nothing. On, it opens every page at one URL, to show the shell passes it.
+// nothing. On, it fills the route's pattern with the params it is given, to
+// show the shell passes the registry's resolver and the result's params.
 const resolver = vi.hoisted(() => ({ resolvesAll: false }));
 vi.mock("@v1/app/api", async (actual) => {
   const real = await actual<typeof import("@v1/app/api")>();
   return {
     ...real,
-    resolveUrl: (...args: Parameters<typeof real.resolveUrl>) =>
-      resolver.resolvesAll ? "/example-org/opened" : real.resolveUrl(...args),
+    resolveUrl: (...args: Parameters<typeof real.resolveUrl>) => {
+      const [, pattern, params] = args;
+      return resolver.resolvesAll
+        ? pattern.replace(
+            /:(\w+)/g,
+            (slot, name: string) => params[name] ?? slot,
+          )
+        : real.resolveUrl(...args);
+    },
   };
 });
 const signOutAndLeave = vi.hoisted(() => vi.fn<() => Promise<void>>());
@@ -426,8 +434,8 @@ describe("RouteGate shell", () => {
     }
   });
 
-  // ⌘K on a Mac is the shortcut hook's (shortcut.test.tsx): jsdom is not an
-  // Apple platform, so here Ctrl+K is the modifier shortcut.
+  // ⌘K on a Mac is the shortcut hook's (shortcut.test.tsx): happy-dom is not
+  // an Apple platform, so here Ctrl+K is the modifier shortcut.
   it("mounts search once: one trigger, and Ctrl+K or / opens one panel", async () => {
     mockApi(...sessionHandlers(member));
     renderGate("authenticated", { shell: true });
@@ -442,6 +450,18 @@ describe("RouteGate shell", () => {
 
     fireEvent.keyDown(document.body, { key: "/" });
     expect(palettes()).toHaveLength(1);
+  });
+
+  it("does not open search over an open menu", async () => {
+    mockApi(...sessionHandlers(member));
+    renderGate("authenticated", { shell: true });
+    await screen.findByText("page for Ada in Example Org");
+    await userEvent.click(screen.getByRole("button", { name: "Account menu" }));
+    await screen.findByRole("menu");
+
+    fireEvent.keyDown(document.body, { key: "/" });
+    fireEvent.keyDown(document.body, { key: "k", code: "KeyK", ctrlKey: true });
+    expect(screen.queryByRole("dialog", { name: "Search" })).toBeNull();
   });
 
   const searchAnswer: SearchResponse = {
@@ -479,7 +499,8 @@ describe("RouteGate shell", () => {
     return screen.findByRole("option", { name: /Invoice to ERP sync/ });
   }
 
-  // Flips once PAGES declares the workflow page (app/registry/entries.ts).
+  // Flips once PAGES (app/registry/entries.ts) declares a page whose v1
+  // routes include the result's pattern, `/:orgName/workflows/:id`.
   it("greys out a result while no v1 page or route can open it", async () => {
     const row = await searchInShell();
     expect(row).toHaveAttribute("aria-disabled", "true");
@@ -491,7 +512,10 @@ describe("RouteGate shell", () => {
     try {
       const row = await searchInShell();
       expect(row).not.toHaveAttribute("aria-disabled", "true");
-      expect(row).not.toHaveTextContent(UNAVAILABLE_HINT);
+      await userEvent.click(row);
+      expect(await screen.findByTestId("where")).toHaveTextContent(
+        `/${ORG}/workflows/w1`,
+      );
     } finally {
       resolver.resolvesAll = false;
     }

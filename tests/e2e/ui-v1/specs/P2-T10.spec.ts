@@ -6,7 +6,8 @@
  * The shell passes the registry's own resolver, and no v1 page is declared
  * yet, so every result is shown greyed out ("Can't be opened yet") and Enter
  * opens nothing. Opening a row is covered by the panel's unit tests. This
- * flips once PAGES declares the workflow page (app/registry/entries.ts).
+ * flips once PAGES (app/registry/entries.ts) declares a page whose v1 routes
+ * include `/:orgName/workflows/:id`.
  * The searched workflow is seeded with a unique name, so it is the only match.
  */
 
