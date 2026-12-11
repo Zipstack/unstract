@@ -130,7 +130,7 @@ import {
   plain `<button>`s styled here, not `IconButton`: `IconButton` comes in 32
   and 28 only. Swap them in if it gains a 24px size. The 16px Clear and
   remove buttons draw at 16 but take clicks over 24 × 24 (`HIT_AREA_24` in
-  `trigger.ts`: an `after` box 4px past each edge, checked in Chromium);
+  `lib/hitArea.ts`: an `after` box 4px past each edge, checked in Chromium);
   `styles.test.tsx` pins the classes.
 
 ### Keyboard
