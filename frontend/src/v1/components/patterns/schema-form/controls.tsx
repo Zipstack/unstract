@@ -109,6 +109,7 @@ export function TagsInput({
             add();
           } else if (
             event.key === "Backspace" &&
+            !event.repeat &&
             draft === "" &&
             value.length > 0 &&
             !locked

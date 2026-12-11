@@ -186,6 +186,7 @@ function toField(
     kind,
     label: schema.title ?? name,
     description: schema.description,
+    format: schema.format,
     placeholder:
       schema.placeholder ?? (typeof example === "string" ? example : undefined),
     required,
@@ -208,28 +209,21 @@ function toField(
   };
 }
 
-type Acc = { fields: FieldSpec[]; variants: VariantGroup[] };
-
-const defined = <T extends object>(value: T): Partial<T> =>
-  Object.fromEntries(
-    Object.entries(value).filter(([, v]) => v !== undefined),
-  ) as Partial<T>;
+type Acc = {
+  fields: FieldSpec[];
+  variants: VariantGroup[];
+  /** Each field's schema so far, every declaration merged. */
+  raw: Map<string, JsonSchema>;
+};
 
 function addField(acc: Acc, field: FieldSpec): void {
   const index = acc.fields.findIndex((f) => f.name === field.name);
   if (index === -1) {
     acc.fields.push(field);
-    return;
+  } else {
+    // Built from every declaration merged, so it replaces the earlier one.
+    acc.fields[index] = field;
   }
-  const prior = acc.fields[index];
-  // A later declaration wins key by key.
-  acc.fields[index] = {
-    ...prior,
-    ...defined(field),
-    label: field.label === field.name ? prior.label : field.label,
-    required: prior.required || field.required,
-    options: field.options.length > 0 ? field.options : prior.options,
-  };
 }
 
 function markRequired(acc: Acc, names: readonly string[]): void {
@@ -263,35 +257,16 @@ function pickVariant(
   return Math.max(0, touched);
 }
 
-/** `known` with what a branch's untyped redeclaration adds: its description, choices, default and limits. */
-function narrowed(
-  known: FieldSpec,
-  prop: JsonSchema,
-  required: boolean,
-): FieldSpec {
-  const choices = prop.enum ? optionsOf(prop) : undefined;
-  return {
-    ...known,
-    ...defined({
-      description: prop.description,
-      default:
-        prop.default === undefined
-          ? undefined
-          : usableDefault(prop, required || known.required),
-      minimum: prop.minimum,
-      maximum: prop.maximum,
-      exclusiveMinimum: prop.exclusiveMinimum,
-      exclusiveMaximum: prop.exclusiveMaximum,
-      multipleOf: prop.multipleOf,
-      minLength: prop.minLength,
-      maxLength: prop.maxLength,
-      pattern: prop.pattern,
-      minItems: prop.minItems,
-      maxItems: prop.maxItems,
-    }),
-    kind: choices && known.kind !== "choice" ? "choice" : known.kind,
-    options: choices ?? known.options,
-  };
+/**
+ * `prior` with `prop`'s keywords over it, as one schema. A new `enum`
+ * without its own `enumNames` drops the old names, which label other values.
+ */
+function redeclared(prior: JsonSchema, prop: JsonSchema): JsonSchema {
+  const merged: Record<string, unknown> = { ...prior, ...prop };
+  if (prop.enum && !prop.enumNames) {
+    delete merged.enumNames;
+  }
+  return merged as JsonSchema;
 }
 
 function walkProperties(
@@ -301,16 +276,19 @@ function walkProperties(
 ): void {
   const required = schema.required ?? [];
   for (const [name, prop] of Object.entries(schema.properties ?? {})) {
-    const known = acc.fields.find((f) => f.name === name);
-    // An untyped, untitled redeclaration (a branch's `enum`, `default` or
-    // `description`) narrows the field rather than replacing it.
-    if (known && prop.title === undefined && prop.type === undefined) {
-      const index = acc.fields.indexOf(known);
-      acc.fields[index] = narrowed(known, prop, required.includes(name));
-      continue;
-    }
-    const field = toField(name, prop, required.includes(name), values);
+    // A redeclaration (a branch's `enum`, `default`, `type`) adds to the
+    // field's schema; what it leaves out, such as a password format, stays.
+    const prior = acc.raw.get(name);
+    const merged = prior ? redeclared(prior, prop) : prop;
+    const known = acc.fields.some((f) => f.name === name && f.required);
+    const field = toField(
+      name,
+      merged,
+      known || required.includes(name),
+      values,
+    );
     if (field) {
+      acc.raw.set(name, merged);
       addField(acc, field);
     }
   }
@@ -430,7 +408,7 @@ export function resolveSchema(
   schema: JsonSchema,
   values: FormValues,
 ): ResolvedForm {
-  const acc: Acc = { fields: [], variants: [] };
+  const acc: Acc = { fields: [], variants: [], raw: new Map() };
   if (isRecord(schema)) {
     walk(schema, values, acc, "root");
   }
@@ -575,6 +553,24 @@ export function toNumber(value: unknown): unknown {
   return value;
 }
 
+/** Fields typed as free text, where a blank is a value the user can choose. */
+const TEXT_KINDS: ReadonlySet<FieldKind> = new Set([
+  "text",
+  "secret",
+  "email",
+  "url",
+]);
+
+/** Whether clearing `field` means "blank", not "the default": optional free text with a non-blank default. */
+function clearsDefault(field: FieldSpec): boolean {
+  return (
+    !field.required &&
+    TEXT_KINDS.has(field.kind) &&
+    typeof field.default === "string" &&
+    field.default !== ""
+  );
+}
+
 /** The values to send: shown fields only (objects too), blanks dropped, numbers typed, no variant keys. */
 export function submittable(
   form: ResolvedForm,
@@ -583,6 +579,11 @@ export function submittable(
   const out: Record<string, unknown> = {};
   for (const field of form.fields) {
     const value = values[field.name];
+    // Sent blank, or the backend would apply the default again.
+    if (value === "" && clearsDefault(field)) {
+      out[field.name] = "";
+      continue;
+    }
     if (value === undefined || value === "" || value === null) {
       continue;
     }

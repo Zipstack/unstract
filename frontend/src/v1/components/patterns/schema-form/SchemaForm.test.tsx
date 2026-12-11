@@ -6,6 +6,7 @@ import {
   within,
 } from "@testing-library/react";
 import { Toaster } from "@v1/components/ui/feedback";
+import type { FormErrors } from "@v1/services/errors";
 import { expectNoA11yViolations, renderV1 } from "@v1/test";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -463,6 +464,86 @@ describe("SchemaForm", () => {
     expect(
       await screen.findByText("Could not read the file"),
     ).toBeInTheDocument();
+    expect(values().upload).toBeUndefined();
+  });
+
+  it("takes the server's field errors in mapFieldErrors' shape", () => {
+    const fields: FormErrors<string>["fields"] = { name: "Name is taken." };
+    renderV1(
+      <SchemaForm
+        schema={ALL}
+        values={{}}
+        onChange={() => undefined}
+        errors={fields}
+      />,
+    );
+    expect(screen.getByText("Name is taken.")).toBeInTheDocument();
+  });
+
+  it("keeps a number the browser could not read, for validate to reject", () => {
+    const { container } = renderV1(<Harness initial={{ retries: 16000 }} />);
+    const box = screen.getByLabelText("Retries");
+    // The browser reports "" for text such as "12-3", with validity.badInput set.
+    Object.defineProperty(box, "validity", { value: { badInput: true } });
+    fireEvent.change(box, { target: { value: "" } });
+    // JSON has no NaN: the harness shows it as null.
+    expect(values().retries).toBeNull();
+    expect(container.querySelector("input[type=number]")).toHaveValue(null);
+  });
+
+  it("keeps focus on the variant chooser when switching changes the fields after it", async () => {
+    const schema: JsonSchema = {
+      oneOf: [
+        { title: "URL", properties: { url: { type: "string", title: "URL" } } },
+        {
+          title: "Params",
+          properties: { host: { type: "string", title: "Host" } },
+        },
+      ],
+    };
+    const { user } = renderV1(<Harness schema={schema} />);
+    await user.click(screen.getByRole("radio", { name: "Params" }));
+    expect(screen.getByLabelText("Host")).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Params" })).toHaveFocus();
+  });
+
+  it("removes one tag per Backspace press, not one per key repeat", async () => {
+    const { user } = renderV1(
+      <Harness initial={{ folders: ["/a", "/b", "/c"] }} />,
+    );
+    const box = screen.getByLabelText("Folders");
+    await user.click(box);
+    fireEvent.keyDown(box, { key: "Backspace" });
+    fireEvent.keyDown(box, { key: "Backspace", repeat: true });
+    fireEvent.keyDown(box, { key: "Backspace", repeat: true });
+    expect(values().folders).toEqual(["/a", "/b"]);
+  });
+
+  it("keeps the latest file choice when an earlier read ends last", async () => {
+    const finishes: Array<() => void> = [];
+    vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(
+      function (this: FileReader, blob: Blob) {
+        const name = (blob as File).name;
+        finishes.push(() => {
+          Object.defineProperty(this, "result", {
+            value: `data:text/plain;base64,${btoa(name)}`,
+          });
+          this.onload?.(new ProgressEvent("load") as ProgressEvent<FileReader>);
+        });
+      },
+    );
+    const { user } = renderV1(<Harness />);
+    const picker = screen.getByTestId("schema-form-file");
+    await user.upload(picker, new File(["x"], "big.txt"));
+    await user.upload(picker, new File(["y"], "small.txt"));
+    act(() => finishes[1]());
+    await waitFor(() => expect(values().upload).toMatch(/name=small\.txt/));
+    act(() => finishes[0]());
+    expect(values().upload).toMatch(/name=small\.txt/);
+
+    await user.upload(picker, new File(["z"], "late.txt"));
+    await user.click(screen.getByRole("button", { name: "Remove small.txt" }));
+    act(() => finishes[2]());
     expect(values().upload).toBeUndefined();
   });
 

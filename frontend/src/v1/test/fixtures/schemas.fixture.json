@@ -3280,30 +3280,6 @@
   },
   {
     "endpoint": "connector",
-    "id": "filesystems/box",
-    "source": "unstract/connectors/src/unstract/connectors/filesystems/box/static/json_schema.json",
-    "schema": {
-      "title": "Box Connector",
-      "description": "A connector that allows for fetching data from [Box content management](https://www.box.com/overview)",
-      "type": "object",
-      "required": ["connectorName", "box_app_settings"],
-      "properties": {
-        "connectorName": {
-          "type": "string",
-          "title": "Name of the connector",
-          "default": "Unstract's Box connector"
-        },
-        "box_app_settings": {
-          "type": "string",
-          "title": "Box App Settings JSON",
-          "description": "A JSON of your app configuration settings downloaded from the Box dev console. Ensure that the private key is filled and you're using an Enterprise Box account due to [this issue](https://forum.box.com/t/free-developer-accounts-please-read/152/3)",
-          "format": "password"
-        }
-      }
-    }
-  },
-  {
-    "endpoint": "connector",
     "id": "filesystems/google_cloud_storage",
     "source": "unstract/connectors/src/unstract/connectors/filesystems/google_cloud_storage/static/json_schema.json",
     "schema": {
@@ -3344,63 +3320,6 @@
           "type": "string",
           "title": "Name of the connector",
           "default": "Unstract's google drive"
-        }
-      }
-    }
-  },
-  {
-    "endpoint": "connector",
-    "id": "filesystems/http",
-    "source": "unstract/connectors/src/unstract/connectors/filesystems/http/static/json_schema.json",
-    "schema": {
-      "title": "HTTP(S) File Server",
-      "description": "A connector that allows for fetching data via HTTP(S) which also supports Basic authentication",
-      "type": "object",
-      "required": ["connectorName", "base_url"],
-      "properties": {
-        "connectorName": {
-          "type": "string",
-          "title": "Name of the connector",
-          "default": "Unstract's HTTP(S) connector"
-        },
-        "base_url": {
-          "type": "string",
-          "title": "Base URL",
-          "description": "Base URL of the file server to connect to (for example: `https://demo.unstract.connectors.com/`)"
-        },
-        "username": {
-          "type": "string",
-          "title": "Username",
-          "description": "Username for Basic authentication"
-        },
-        "password": {
-          "type": "string",
-          "title": "Password",
-          "description": "Password for Basic authentication",
-          "format": "password"
-        }
-      }
-    }
-  },
-  {
-    "endpoint": "connector",
-    "id": "filesystems/local_storage",
-    "source": "unstract/connectors/src/unstract/connectors/filesystems/local_storage/static/json_schema.json",
-    "schema": {
-      "title": "Local File Storage",
-      "type": "object",
-      "required": ["connectorName", "path"],
-      "properties": {
-        "connectorName": {
-          "type": "string",
-          "title": "Name of the connector",
-          "default": "Unstract's Local file connector"
-        },
-        "path": {
-          "type": "string",
-          "title": "Path",
-          "default": "",
-          "description": "Path to restrict to. (example `/path/to/restrict/to`)"
         }
       }
     }
@@ -3625,7 +3544,7 @@
       "title": "Document classifier tool settings",
       "description": "Classify documents based on their content",
       "type": "object",
-      "required": ["classificationBins"],
+      "required": ["classificationBins", "LLM-1", "X2TEXT-1"],
       "properties": {
         "classificationBins": {
           "type": "array",
@@ -3642,6 +3561,30 @@
           "title": "Cache and use cached results",
           "default": true,
           "description": "Use cached results"
+        },
+        "LLM-1": {
+          "adapterType": "LLM",
+          "type": "string",
+          "title": "Classifier LLM",
+          "description": "LLM to use for classification",
+          "enum": [
+            "5f2b8c8e-0000-4000-8000-000000000001",
+            "5f2b8c8e-0000-4000-8000-000000000002"
+          ],
+          "adapterIdKey": "llmAdapterId",
+          "enumNames": ["Team GPT", "Claude for extraction"]
+        },
+        "X2TEXT-1": {
+          "adapterType": "X2TEXT",
+          "type": "string",
+          "title": "Text Extraction Adapter",
+          "description": "Choose extractor adapter to extract text",
+          "enum": [
+            "5f2b8c8e-0000-4000-8000-000000000001",
+            "5f2b8c8e-0000-4000-8000-000000000002"
+          ],
+          "adapterIdKey": "textExtractorId",
+          "enumNames": ["Team GPT", "Claude for extraction"]
         }
       }
     }
@@ -3654,8 +3597,21 @@
       "title": "Text Extractor tool settings",
       "description": "Text extraction from documents",
       "type": "object",
-      "required": [],
-      "properties": {}
+      "required": ["X2TEXT-1"],
+      "properties": {
+        "X2TEXT-1": {
+          "adapterType": "X2TEXT",
+          "type": "string",
+          "title": "Text Extraction Adapter",
+          "description": "Adapter to extract",
+          "enum": [
+            "5f2b8c8e-0000-4000-8000-000000000001",
+            "5f2b8c8e-0000-4000-8000-000000000002"
+          ],
+          "adapterIdKey": "extractorId",
+          "enumNames": ["Team GPT", "Claude for extraction"]
+        }
+      }
     }
   },
   {

@@ -26,12 +26,16 @@ on:
       # The schema-form fixture's sources (scripts/v1-schema-fixtures.mjs).
       - "unstract/sdk1/src/unstract/sdk1/adapters/**/static/**"
       - "unstract/connectors/src/unstract/connectors/**/static/**"
+      - "unstract/connectors/src/unstract/connectors/*/register.py"
+      - "unstract/connectors/src/unstract/connectors/*/*/__init__.py"
       - "unstract/tool-registry/tool_registry_config/public_tools.json"
       - "backend/workflow_manager/endpoint_v2/static/**"
       - "backend/prompt_studio/prompt_studio_registry_v2/prompt_studio_registry_helper.py"
       - "backend/adapter_processor_v2/image_output_gating.py"
       - "backend/tool_instance_v2/tool_processor.py"
       - "unstract/tool-registry/src/unstract/tool_registry/dto.py"
+      - "unstract/tool-registry/src/unstract/tool_registry/tool_utils.py"
+      - "unstract/tool-registry/src/unstract/tool_registry/constants.py"
       - "backend/connector_processor/connector_processor.py"
   # No `paths` on pull_request: an untriggered workflow reports no check run,
   # so a required check would wait forever on non-frontend PRs. Filtering is
@@ -76,12 +80,16 @@ jobs:
               - "tests/groups.yaml"
               - "unstract/sdk1/src/unstract/sdk1/adapters/**/static/**"
               - "unstract/connectors/src/unstract/connectors/**/static/**"
+              - "unstract/connectors/src/unstract/connectors/*/register.py"
+              - "unstract/connectors/src/unstract/connectors/*/*/__init__.py"
               - "unstract/tool-registry/tool_registry_config/public_tools.json"
               - "backend/workflow_manager/endpoint_v2/static/**"
               - "backend/prompt_studio/prompt_studio_registry_v2/prompt_studio_registry_helper.py"
               - "backend/adapter_processor_v2/image_output_gating.py"
               - "backend/tool_instance_v2/tool_processor.py"
               - "unstract/tool-registry/src/unstract/tool_registry/dto.py"
+              - "unstract/tool-registry/src/unstract/tool_registry/tool_utils.py"
+              - "unstract/tool-registry/src/unstract/tool_registry/constants.py"
               - "backend/connector_processor/connector_processor.py"
 
   # Biome's recommended rules and the accessibility rules as errors: biome.json

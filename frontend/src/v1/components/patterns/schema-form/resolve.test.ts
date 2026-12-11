@@ -775,3 +775,43 @@ describe("submitValues", () => {
     });
   });
 });
+
+describe("redeclared fields and cleared defaults", () => {
+  it("keeps what a typed redeclaration leaves out, such as a password format", () => {
+    const schema: JsonSchema = {
+      properties: {
+        mode: { type: "string", enum: ["a", "b"], default: "a" },
+        secret: { type: "string", title: "Secret", format: "password" },
+      },
+      if: { properties: { mode: { const: "a" } } },
+      // biome-ignore lint/suspicious/noThenProperty: JSON Schema's if/then keyword.
+      then: {
+        properties: { secret: { type: "string", description: "For a" } },
+      },
+    };
+    const secret = resolveSchema(schema, { mode: "a" }).fields.find(
+      (f) => f.name === "secret",
+    );
+    expect(secret).toMatchObject({
+      kind: "secret",
+      label: "Secret",
+      description: "For a",
+    });
+  });
+
+  it("sends a cleared optional text field blank, so the backend does not apply its default", () => {
+    const schema: JsonSchema = {
+      required: ["name"],
+      properties: {
+        name: { type: "string", default: "x" },
+        separator: { type: "string", default: "<<<" },
+        note: { type: "string" },
+        mode: { type: "string", enum: ["a", "b"], default: "a" },
+      },
+    };
+    const values = { name: "", separator: "", note: "", mode: "" };
+    expect(submittable(resolveSchema(schema, values), values)).toEqual({
+      separator: "",
+    });
+  });
+});

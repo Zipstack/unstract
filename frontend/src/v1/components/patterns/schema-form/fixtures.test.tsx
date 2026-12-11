@@ -3,7 +3,10 @@
  * workflow endpoint schema endpoints return renders and submits. The schemas
  * come from the backend sources (scripts/v1-schema-fixtures.mjs); a test per
  * schema shows every field, fills what is blank, and validates and submits
- * each branch the user can reach.
+ * each branch the user can reach. The fields each branch shows, with their
+ * kinds and required flags, are held in __snapshots__/fields.md:
+ * a resolver change that alters any of them fails until the snapshot is
+ * reviewed and updated.
  */
 import { renderV1 } from "@v1/test";
 import fixtures from "@v1/test/fixtures/schemas.fixture.json";
@@ -97,29 +100,49 @@ function fill(form: ResolvedForm, values: FormValues): Record<string, unknown> {
   return next;
 }
 
+type Scenario = Readonly<{ name: string; start: Record<string, unknown> }>;
+
 /** Defaults, then every variant, then every option of every choice and every boolean flipped: the states a user can reach in one step. */
-function scenarios(schema: JsonSchema): Record<string, unknown>[] {
+function scenarios(schema: JsonSchema): Scenario[] {
   const base = withDefaults(schema, {});
   const form = resolveSchema(schema, base);
-  const out: Record<string, unknown>[] = [base];
+  const out: Scenario[] = [{ name: "defaults", start: base }];
   for (const group of form.variants) {
-    group.options.forEach((_, index) => {
-      out.push(withDefaults(schema, { ...base, [group.key]: index }));
+    group.options.forEach((option, index) => {
+      out.push({
+        name: `variant ${option}`,
+        start: withDefaults(schema, { ...base, [group.key]: index }),
+      });
     });
   }
   for (const field of form.fields) {
     if (field.kind === "choice") {
       for (const option of field.options) {
-        out.push(withDefaults(schema, { ...base, [field.name]: option.raw }));
+        out.push({
+          name: `${field.name} = ${option.value}`,
+          start: withDefaults(schema, { ...base, [field.name]: option.raw }),
+        });
       }
     }
     if (field.kind === "boolean") {
-      out.push(
-        withDefaults(schema, { ...base, [field.name]: !base[field.name] }),
-      );
+      out.push({
+        name: `${field.name} = ${!base[field.name]}`,
+        start: withDefaults(schema, {
+          ...base,
+          [field.name]: !base[field.name],
+        }),
+      });
     }
   }
   return out;
+}
+
+/** Each field as `name: kind`, `*` when required, an object's fields under it. */
+function outline(form: ResolvedForm, prefix = ""): string[] {
+  return form.fields.flatMap((f) => [
+    `${prefix}${f.name}: ${f.kind}${f.required ? " *" : ""}`,
+    ...(f.form ? outline(f.form, `${prefix}${f.name}.`) : []),
+  ]);
 }
 
 /** Every property name at the top of the schema, in any branch, the form cannot show. */
@@ -177,7 +200,7 @@ describe("schema fixtures", () => {
     const count = (endpoint: string) =>
       ALL.filter((f) => f.endpoint === endpoint).length;
     expect(count("adapter")).toBeGreaterThanOrEqual(30);
-    expect(count("connector")).toBeGreaterThanOrEqual(15);
+    expect(count("connector")).toBeGreaterThanOrEqual(14);
     expect(count("tool-settings")).toBeGreaterThanOrEqual(3);
     expect(count("workflow-endpoint")).toBe(4);
   });
@@ -200,6 +223,31 @@ describe("schema fixtures", () => {
       "reprocessInterval",
       "intervalUnit",
     ]);
+  });
+
+  it("shows the expected fields in every reachable branch, blank and filled", async () => {
+    const list = (lines: readonly string[]) =>
+      lines.length > 0
+        ? lines.map((line) => `- ${line}`).join("\n")
+        : "- (none)";
+    const doc = ALL.flatMap(({ endpoint, id, schema }) => [
+      `## ${endpoint} ${id}`,
+      ...scenarios(schema).flatMap(({ name, start }) => {
+        const blank = outline(resolveSchema(schema, start));
+        const filled = outline(
+          resolveSchema(schema, fill(resolveSchema(schema, start), start)),
+        );
+        const same = blank.join("\n") === filled.join("\n");
+        return [
+          `### ${name}`,
+          list(blank),
+          ...(same ? [] : ["Once filled:", list(filled)]),
+        ];
+      }),
+    ]);
+    await expect(
+      `# Fields each schema fixture shows\n\n${doc.join("\n\n")}\n`,
+    ).toMatchFileSnapshot("./__snapshots__/fields.md");
   });
 
   describe.each(
@@ -229,7 +277,7 @@ describe("schema fixtures", () => {
     });
 
     it("validates and submits every reachable branch once filled", () => {
-      for (const start of scenarios(schema)) {
+      for (const { start } of scenarios(schema)) {
         const values = fill(resolveSchema(schema, start), start);
         const form = resolveSchema(schema, values);
         expect(validate(form, values), JSON.stringify(start)).toEqual({});

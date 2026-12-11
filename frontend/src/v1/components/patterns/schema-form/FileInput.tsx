@@ -51,6 +51,8 @@ export function FileInput({
     disabled,
   });
   const input = useRef<HTMLInputElement>(null);
+  // Each pick or Remove takes a new number; only the latest read may set the value.
+  const latestRead = useRef(0);
   const name = fileNameOf(value) ?? (value ? "Chosen file" : undefined);
   return (
     <div className="ui:flex ui:items-center ui:gap-2">
@@ -78,12 +80,19 @@ export function FileInput({
           const file = event.target.files?.[0];
           const input = event.target;
           if (file) {
+            latestRead.current += 1;
+            const read = latestRead.current;
             try {
-              onValue(await readAsDataUrl(file));
+              const url = await readAsDataUrl(file);
+              if (read === latestRead.current) {
+                onValue(url);
+              }
             } catch {
-              toast.error("Could not read the file", {
-                description: "Choose it again, or another file.",
-              });
+              if (read === latestRead.current) {
+                toast.error("Could not read the file", {
+                  description: "Choose it again, or another file.",
+                });
+              }
             }
           }
           input.value = "";
@@ -100,7 +109,10 @@ export function FileInput({
             size="sm"
             disabled={control.disabled}
             aria-label={`Remove ${name}`}
-            onClick={() => onValue(undefined)}
+            onClick={() => {
+              latestRead.current += 1;
+              onValue(undefined);
+            }}
           >
             Remove
           </Button>

@@ -218,3 +218,25 @@ describe("isCron", () => {
     expect(isCron("soon")).toBe(false);
   });
 });
+
+describe("web addresses and unreadable numbers", () => {
+  it("takes only a web address with a host for format url, any scheme for uri", () => {
+    const url: JsonSchema = { type: "string", format: "url" };
+    expect(check(url, "localhost:8000")).toBe("F must be a valid URL.");
+    expect(check(url, "foo:bar")).toBe("F must be a valid URL.");
+    expect(check(url, "http://localhost:8000")).toBeUndefined();
+    expect(check(url, "https://api.example.com/v1")).toBeUndefined();
+    expect(check(url, "ftp://files.example.com")).toBeUndefined();
+    // ajv's uri format, which v0 used, takes any scheme.
+    expect(
+      check({ type: "string", format: "uri" }, "localhost:19530"),
+    ).toBeUndefined();
+  });
+
+  it("rejects a number the browser could not read", () => {
+    expect(check({ type: "number" }, Number.NaN)).toBe("F must be a number.");
+    expect(check({ type: "number" }, Number.NaN, true)).toBe(
+      "F must be a number.",
+    );
+  });
+});

@@ -1,8 +1,8 @@
 /*
  * Validation for the fields a schema shows, as a zod schema: the form
- * system's validator (P1-T06). `toZod` gives it to a caller that runs its own
- * form (useAppForm's resolver); `validate` runs it on the values and returns
- * one message per invalid field, keyed by its dotted path, for `errors`.
+ * system's validator (P1-T06). `toZod` gives it to a caller as a zod schema;
+ * `validate` runs it on the values and returns one message per invalid
+ * field, keyed by its dotted path, for `errors`.
  */
 
 import cronstrue from "cronstrue";
@@ -121,7 +121,14 @@ function stringSchema(field: FieldSpec): z.ZodType {
     );
   }
   if (field.kind === "url") {
-    return schema.pipe(z.url({ error: `${label} must be a valid URL.` }));
+    // As v0's ajv: `url` is a web address with a host; `uri` takes any scheme.
+    const web =
+      field.format === "url"
+        ? { protocol: /^(?:https?|ftp)$/, hostname: z.regexes.hostname }
+        : {};
+    return schema.pipe(
+      z.url({ ...web, error: `${label} must be a valid URL.` }),
+    );
   }
   return schema;
 }

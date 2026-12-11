@@ -84,6 +84,8 @@ export type FieldSpec = Readonly<{
   kind: FieldKind;
   label: string;
   description?: string;
+  /** The schema's `format`; `url` and `uri` check differently. */
+  format?: string;
   placeholder?: string;
   required: boolean;
   readOnly: boolean;

@@ -39,7 +39,7 @@ export type SchemaFormProps = Readonly<{
   /** Every change, with the whole next values object. */
   onChange: (values: Record<string, unknown>) => void;
   /** One message per field, keyed by its dotted path (`safety_settings.hate_speech`): `validate`'s output, or the server's. */
-  errors?: Readonly<Record<string, string>>;
+  errors?: Readonly<Partial<Record<string, string>>>;
   disabled?: boolean;
   /** Shows the schema's own description above the fields. Off by default: the caller usually titles the form. */
   showDescription?: boolean;
@@ -48,7 +48,7 @@ export type SchemaFormProps = Readonly<{
   className?: string;
 }>;
 
-const NO_ERRORS: Readonly<Record<string, string>> = {};
+const NO_ERRORS: Readonly<Partial<Record<string, string>>> = {};
 
 type Change = (value: unknown) => void;
 
@@ -62,7 +62,10 @@ type ControlProps = Readonly<{
 }>;
 
 const asText = (value: unknown): string =>
-  typeof value === "string" || typeof value === "number" ? String(value) : "";
+  typeof value === "string" ||
+  (typeof value === "number" && !Number.isNaN(value))
+    ? String(value)
+    : "";
 
 const asList = (value: unknown): unknown[] =>
   Array.isArray(value) ? value : [];
@@ -180,10 +183,20 @@ function Control({
           min={field.minimum}
           max={field.maximum}
           // The number itself, not its text: React then keeps "1.0" as typed.
-          value={typeof value === "number" ? value : asText(value)}
-          onChange={(event) =>
-            onValue(event.target.value === "" ? "" : Number(event.target.value))
+          value={
+            typeof value === "number" && !Number.isNaN(value)
+              ? value
+              : asText(value)
           }
+          onChange={(event) => {
+            const { value: text, validity } = event.target;
+            // Text the browser cannot read as a number reports "": kept as NaN, which validate rejects.
+            if (validity.badInput) {
+              onValue(Number.NaN);
+            } else {
+              onValue(text === "" ? "" : Number(text));
+            }
+          }}
           placeholder={field.placeholder}
         />
       );
@@ -267,7 +280,7 @@ type LevelProps = Readonly<{
   form: ResolvedForm;
   values: FormValues;
   onChange: (values: Record<string, unknown>) => void;
-  errors: Readonly<Record<string, string>>;
+  errors: Readonly<Partial<Record<string, string>>>;
   /** The dotted path of this level, "" at the root. */
   prefix: string;
   disabled?: boolean;
@@ -287,7 +300,7 @@ function SchemaField({
   path: string;
   value: unknown;
   onValue: Change;
-  errors: Readonly<Record<string, string>>;
+  errors: Readonly<Partial<Record<string, string>>>;
   disabled?: boolean;
   onChildValues: (values: Record<string, unknown>) => void;
 }>): JSX.Element | null {
@@ -406,25 +419,25 @@ function Level({
     />
   );
 
+  // One flat keyed list: a chooser keeps its node, and focus, when its variant's fields change.
   return (
     <>
-      {form.fields.map((field) => {
+      {form.fields.flatMap((field) => {
         const group = chooserBefore.get(field.name);
         const path = prefix ? `${prefix}.${field.name}` : field.name;
-        return (
-          <div key={field.name} className="ui:contents">
-            {group && chooser(group)}
-            <SchemaField
-              field={field}
-              path={path}
-              value={values[field.name]}
-              onValue={(value) => setValue(field.name, value)}
-              onChildValues={(child) => setValue(field.name, child)}
-              errors={errors}
-              disabled={disabled}
-            />
-          </div>
+        const shown = (
+          <SchemaField
+            key={`field:${field.name}`}
+            field={field}
+            path={path}
+            value={values[field.name]}
+            onValue={(value) => setValue(field.name, value)}
+            onChildValues={(child) => setValue(field.name, child)}
+            errors={errors}
+            disabled={disabled}
+          />
         );
+        return group ? [chooser(group), shown] : [shown];
       })}
       {trailing.map(chooser)}
     </>
