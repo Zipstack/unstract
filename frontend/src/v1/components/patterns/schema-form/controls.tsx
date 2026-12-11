@@ -3,6 +3,8 @@ import { Markdown } from "@v1/components/ui/code";
 import {
   HELPER_TEXT_CLASS,
   Input,
+  isComposing,
+  joinIds,
   useFieldControl,
 } from "@v1/components/ui/form";
 import { Chip } from "@v1/components/ui/select";
@@ -11,7 +13,6 @@ import { cn } from "@v1/lib/cn";
 import cronstrue from "cronstrue";
 import { type JSX, useId, useState } from "react";
 import type { FieldOption } from "./types";
-import { isCron } from "./validate";
 
 type ControlBase = Readonly<{
   disabled?: boolean;
@@ -103,7 +104,7 @@ export function TagsInput({
         onChange={(event) => setDraft(event.target.value)}
         onBlur={add}
         onKeyDown={(event) => {
-          if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+          if (event.key === "Enter" && !isComposing(event)) {
             event.preventDefault();
             add();
           } else if (
@@ -171,7 +172,8 @@ export function toLocalInput(iso: unknown): string {
   if (Number.isNaN(date.getTime())) {
     return "";
   }
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const year = String(date.getFullYear()).padStart(4, "0");
+  return `${year}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 /** A local date-time input backed by an ISO string. */
@@ -202,7 +204,11 @@ export function DateTimeInput({
 
 /** What a cron expression means, in words; null when it does not parse. */
 export function describeCron(value: string): string | null {
-  return isCron(value) ? cronstrue.toString(value) : null;
+  try {
+    return cronstrue.toString(value, { throwExceptionOnParseError: true });
+  } catch {
+    return null;
+  }
 }
 
 /** A cron schedule, with what it means in words under it. */
@@ -223,11 +229,10 @@ export function ScheduleInput({
     <div className="ui:grid ui:gap-1.5">
       <Input
         {...base}
-        aria-describedby={
-          [meaning ? meaningId : undefined, base["aria-describedby"]]
-            .filter(Boolean)
-            .join(" ") || undefined
-        }
+        aria-describedby={joinIds(
+          meaning ? meaningId : undefined,
+          base["aria-describedby"],
+        )}
         value={value}
         placeholder={placeholder ?? "0 9 * * 1-5"}
         spellCheck={false}

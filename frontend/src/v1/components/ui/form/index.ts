@@ -11,6 +11,7 @@ export {
   type FieldContextValue,
   type FieldControlInput,
   type FieldControlState,
+  joinIds,
   useFieldContext,
   useFieldControl,
 } from "./field-context";

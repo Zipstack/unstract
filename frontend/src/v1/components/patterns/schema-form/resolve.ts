@@ -43,6 +43,10 @@ export function matches(schema: JsonSchema, values: FormValues): boolean {
   const props = schema.properties ?? {};
   for (const [name, rule] of Object.entries(props)) {
     const value = values[name];
+    // `properties` constrains only the keys present, as JSON Schema reads it.
+    if (value === undefined) {
+      continue;
+    }
     if ("const" in rule && !sameValue(value, rule.const)) {
       return false;
     }
@@ -132,12 +136,24 @@ export function kindOf(schema: JsonSchema): FieldKind | null {
 const asOptionText = (raw: JsonValue): string =>
   typeof raw === "object" && raw !== null ? JSON.stringify(raw) : String(raw);
 
+/** Marks an option value that is not its own text: a blank or repeated one. */
+const OPTION_INDEX_PREFIX = "__option:";
+
 function optionsOf(schema: JsonSchema): FieldOption[] {
   const source = schema.enum ?? schema.items?.enum ?? [];
   const names = schema.enumNames ?? schema.items?.enumNames;
+  const seen = new Set<string>();
   return source.map((raw, index) => {
-    const value = asOptionText(raw);
-    return { value, label: names?.[index] ?? value, raw };
+    const text = asOptionText(raw);
+    // A select item's value must be non-empty and unique; the raw value is what is kept.
+    const value =
+      text === "" || seen.has(text) ? `${OPTION_INDEX_PREFIX}${index}` : text;
+    seen.add(value);
+    return {
+      value,
+      label: names?.[index] ?? (text === "" ? "None" : text),
+      raw,
+    };
   });
 }
 
@@ -247,6 +263,37 @@ function pickVariant(
   return Math.max(0, touched);
 }
 
+/** `known` with what a branch's untyped redeclaration adds: its description, choices, default and limits. */
+function narrowed(
+  known: FieldSpec,
+  prop: JsonSchema,
+  required: boolean,
+): FieldSpec {
+  const choices = prop.enum ? optionsOf(prop) : undefined;
+  return {
+    ...known,
+    ...defined({
+      description: prop.description,
+      default:
+        prop.default === undefined
+          ? undefined
+          : usableDefault(prop, required || known.required),
+      minimum: prop.minimum,
+      maximum: prop.maximum,
+      exclusiveMinimum: prop.exclusiveMinimum,
+      exclusiveMaximum: prop.exclusiveMaximum,
+      multipleOf: prop.multipleOf,
+      minLength: prop.minLength,
+      maxLength: prop.maxLength,
+      pattern: prop.pattern,
+      minItems: prop.minItems,
+      maxItems: prop.maxItems,
+    }),
+    kind: choices && known.kind !== "choice" ? "choice" : known.kind,
+    options: choices ?? known.options,
+  };
+}
+
 function walkProperties(
   schema: JsonSchema,
   values: FormValues,
@@ -255,12 +302,11 @@ function walkProperties(
   const required = schema.required ?? [];
   for (const [name, prop] of Object.entries(schema.properties ?? {})) {
     const known = acc.fields.find((f) => f.name === name);
-    // A property that only constrains or describes (a branch's `enum` or
-    // `description`) is not a new field: it may only change the description.
+    // An untyped, untitled redeclaration (a branch's `enum`, `default` or
+    // `description`) narrows the field rather than replacing it.
     if (known && prop.title === undefined && prop.type === undefined) {
-      if (prop.description !== undefined) {
-        addField(acc, { ...known, description: prop.description });
-      }
+      const index = acc.fields.indexOf(known);
+      acc.fields[index] = narrowed(known, prop, required.includes(name));
       continue;
     }
     const field = toField(name, prop, required.includes(name), values);
@@ -314,6 +360,10 @@ function walkDependency(
   }
   const value =
     values[name] ?? acc.fields.find((f) => f.name === name)?.default;
+  // A dependency applies only once its key has a value.
+  if (value === undefined) {
+    return;
+  }
   const branch = sub.oneOf.find((b) =>
     matches(
       { properties: { [name]: b.properties?.[name] ?? {} } },
@@ -321,7 +371,9 @@ function walkDependency(
     ),
   );
   if (branch) {
-    walk(branch, values, acc, `${path}.dep.${name}`);
+    // The branch's own `name` entry picks the branch; it does not narrow the field.
+    const { [name]: _picker, ...rest } = branch.properties ?? {};
+    walk({ ...branch, properties: rest }, values, acc, `${path}.dep.${name}`);
   }
 }
 
@@ -398,29 +450,35 @@ function objectValues(field: FieldSpec, value: unknown): FormValues {
   return isRecord(field.default) ? (field.default as FormValues) : {};
 }
 
-/** Fills each shown field that has no value with its default, objects included. */
-function fillDefaults(
-  form: ResolvedForm,
-  values: FormValues,
-): Record<string, unknown> {
-  const next: Record<string, unknown> = { ...values };
+/**
+ * Fills each shown field that has no value with its default, objects
+ * included. Returns `values` itself when nothing was filled.
+ */
+function fillDefaults(form: ResolvedForm, values: FormValues): FormValues {
+  let next: Record<string, unknown> | null = null;
+  const set = (key: string, value: unknown) => {
+    next ??= { ...values };
+    next[key] = value;
+  };
   // Pin each inferred variant, so clearing one of its fields does not switch it.
   for (const group of form.variants) {
-    if (next[group.key] === undefined) {
-      next[group.key] = group.selected;
+    if (values[group.key] === undefined) {
+      set(group.key, group.selected);
     }
   }
   for (const field of form.fields) {
+    const value = values[field.name];
     if (field.kind === "object" && field.form) {
-      next[field.name] = fillDefaults(
-        field.form,
-        objectValues(field, next[field.name]),
-      );
-    } else if (next[field.name] === undefined && field.default !== undefined) {
-      next[field.name] = field.default;
+      const own = objectValues(field, value);
+      const filled = fillDefaults(field.form, own);
+      if (filled !== value) {
+        set(field.name, filled);
+      }
+    } else if (value === undefined && field.default !== undefined) {
+      set(field.name, field.default);
     }
   }
-  return next;
+  return next ?? values;
 }
 
 /** Each shown field's default, under the values already given. */
@@ -432,11 +490,10 @@ export function withDefaults(
   // Defaults can reveal branches with defaults of their own; a few passes settle it.
   for (let pass = 0; pass < 4; pass += 1) {
     const filled = fillDefaults(resolveSchema(schema, next), next);
-    const settled = JSON.stringify(filled) === JSON.stringify(next);
-    next = filled;
-    if (settled) {
+    if (filled === next) {
       break;
     }
+    next = { ...filled };
   }
   // Settings the form cannot show still get their defaults: the server expects them.
   eachProperty(schema, (name, property) => {

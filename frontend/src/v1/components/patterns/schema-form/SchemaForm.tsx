@@ -1,4 +1,10 @@
-import { ErrorText, Field, Input, SecretField } from "@v1/components/ui/form";
+import {
+  ErrorText,
+  Field,
+  Input,
+  joinIds,
+  SecretField,
+} from "@v1/components/ui/form";
 import {
   MultiSelect,
   SegmentedControl,
@@ -6,7 +12,7 @@ import {
 } from "@v1/components/ui/select";
 import { Switch } from "@v1/components/ui/toggles";
 import { cn } from "@v1/lib/cn";
-import { type JSX, type ReactNode, useId, useMemo } from "react";
+import { type JSX, type ReactNode, useId, useMemo, useRef } from "react";
 import {
   CheckboxGroup,
   DateTimeInput,
@@ -60,6 +66,15 @@ const asText = (value: unknown): string =>
 
 const asList = (value: unknown): unknown[] =>
   Array.isArray(value) ? value : [];
+
+// Controls that cannot carry aria-required: their label says "required" to assistive tech instead.
+const NAMES_REQUIRED: ReadonlySet<FieldSpec["kind"]> = new Set([
+  "choice",
+  "multi-choice",
+  "checkboxes",
+  "file",
+  "boolean",
+]);
 
 const INPUT_TYPES: Partial<Record<FieldSpec["kind"], string>> = {
   email: "email",
@@ -283,11 +298,14 @@ function SchemaField({
     <Description id={descriptionId}>{field.description}</Description>
   ) : null;
   const describedBy = field.description ? descriptionId : undefined;
-  // The asterisk is for the eye; the control carries aria-required.
+  // The asterisk is for the eye; the control carries aria-required, or the label says it.
   const label = (
     <>
       {field.label}
       {field.required && <span aria-hidden> *</span>}
+      {field.required && NAMES_REQUIRED.has(field.kind) && (
+        <span className="ui:sr-only"> (required)</span>
+      )}
     </>
   );
 
@@ -298,11 +316,7 @@ function SchemaField({
     return (
       <fieldset
         className="ui:grid ui:gap-4 ui:rounded-lg ui:border ui:border-border ui:p-4"
-        aria-describedby={
-          [describedBy, error ? errorId : undefined]
-            .filter(Boolean)
-            .join(" ") || undefined
-        }
+        aria-describedby={joinIds(describedBy, error ? errorId : undefined)}
         disabled={disabled}
       >
         <legend className="ui:px-1 ui:text-body-small ui:font-medium">
@@ -331,11 +345,7 @@ function SchemaField({
           disabled={disabled || field.readOnly}
           name={field.name}
           aria-invalid={error ? true : undefined}
-          aria-describedby={
-            [describedBy, error ? errorId : undefined]
-              .filter(Boolean)
-              .join(" ") || undefined
-          }
+          aria-describedby={joinIds(describedBy, error ? errorId : undefined)}
         />
         {description}
         {error && <ErrorText id={errorId}>{error}</ErrorText>}
@@ -371,8 +381,11 @@ function Level({
   prefix,
   disabled,
 }: LevelProps): JSX.Element {
+  // The values at call time: a file read that ends later must not undo edits made meanwhile.
+  const latest = useRef(values);
+  latest.current = values;
   const setValue = (name: string, value: unknown) =>
-    onChange({ ...values, [name]: value });
+    onChange({ ...latest.current, [name]: value });
 
   const chooserBefore = new Map<string, VariantGroup>();
   const trailing: VariantGroup[] = [];

@@ -75,7 +75,14 @@ JavaScript cannot compile, such as Python's `(?i)`, is left to the server),
 `minItems`, `maxItems`, `uniqueItems`, `format`, `ui:order` (`*` for the
 rest) and an inline `ui:widget`. A later declaration of a field (a branch)
 merges into the earlier one key by key, so a `then` can rewrite a
-description. Descriptions render as Markdown and describe their control.
+description; one with no `type` or `title` narrows the field (its `enum`,
+`default` and limits). As JSON Schema reads it, an `if` on `const` or `enum`
+holds while the property is absent, and a `dependencies` branch applies only
+once its key has a value. An `enum` value that is blank or repeats another's
+text still gets its own option (a blank one reads "None"). Descriptions
+render as Markdown and describe their control. A required field's control
+carries `aria-required`; a select, multi-select, checkbox group, file or
+switch, which cannot, says "(required)" in its label to assistive tech.
 
 ## Parity with v0
 

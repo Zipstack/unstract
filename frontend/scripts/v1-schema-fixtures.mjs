@@ -108,39 +108,89 @@ function toolSettings(spec) {
 
 const FRAME_SPEC_SOURCE =
   "backend/prompt_studio/prompt_studio_registry_v2/prompt_studio_registry_helper.py";
-// frame_spec builds its spec in Python, so PROMPT_STUDIO_SPEC copies it by
-// hand. The digest of that function's text pins the copy: when it changes,
-// the build fails until both are updated together.
-const FRAME_SPEC_SHA256 =
-  "e77ce4ce6e6d153ef0dc591a727bfd27a49c5db6dd73e4b6a66df00093c6ddb9";
 
-/** frame_spec's own lines: from its `def` to the next method of the class. */
-function frameSpecSource() {
-  const lines = fs
-    .readFileSync(path.join(REPO, FRAME_SPEC_SOURCE), "utf8")
-    .split("\n");
-  const start = lines.findIndex((line) =>
-    line.startsWith("    def frame_spec("),
-  );
+/*
+ * The backend code this script copies by hand. The digest of each
+ * definition's text pins its copy: when one changes, the build fails until
+ * the copy and its digest are updated together. CI's path filter
+ * (ci-frontend-v1.yaml) lists each file, so a backend-only PR runs the check.
+ */
+const PINS = [
+  {
+    file: FRAME_SPEC_SOURCE,
+    def: "    def frame_spec(",
+    copy: "PROMPT_STUDIO_SPEC",
+    sha256: "e77ce4ce6e6d153ef0dc591a727bfd27a49c5db6dd73e4b6a66df00093c6ddb9",
+  },
+  {
+    file: "backend/adapter_processor_v2/image_output_gating.py",
+    def: "def filter_image_output_mode(",
+    copy: "withoutImageMode",
+    sha256: "ea430b9c59b7759f6dfa878133728fe3605901cc80473912a76e466789010c6f",
+  },
+  {
+    file: "backend/tool_instance_v2/tool_processor.py",
+    def: "    def get_json_schema_for_tool(",
+    copy: "toolSettings",
+    sha256: "49e1c02f6b3959bb9d8aec1a55bd5d1cda7d7d8a2fb32e0f3efa3df00d667bd0",
+  },
+  {
+    file: "backend/tool_instance_v2/tool_processor.py",
+    def: "    def update_schema_with_adapter_configurations(",
+    copy: "toolSettings (SAMPLE_ADAPTERS)",
+    sha256: "987ead7a8073e97ce04e0b9537641b035fd893feb16f7a584f4b4a277eb2914a",
+  },
+  {
+    file: "unstract/tool-registry/src/unstract/tool_registry/dto.py",
+    def: "class Spec",
+    copy: "toolSettings",
+    sha256: "68c7e2a4889787b7610ebaae2f8c927defadb0603e9f4d99a4597570187277fe",
+  },
+  {
+    file: "backend/connector_processor/connector_processor.py",
+    def: "    def get_json_schema(",
+    copy: "build (filesystems/ucs)",
+    sha256: "87fd669a205b8c1755239583a41d6e4a37af59e16638caf13aab2b7e696fa82a",
+  },
+  {
+    file: "backend/connector_processor/connector_processor.py",
+    def: "    def get_all_supported_connectors(",
+    copy: "build (queues/, databases/oracle_db)",
+    sha256: "0943a9d9f227e68aeb61133f3e65e888cdfe88f6b1b23826add5aa2cdda9a64d",
+  },
+];
+
+/** A definition's own lines: from its line to the next definition at its indent or less. */
+function definitionSource({ file, def }) {
+  const lines = fs.readFileSync(path.join(REPO, file), "utf8").split("\n");
+  const start = lines.findIndex((line) => line.startsWith(def));
   if (start === -1) {
-    throw new Error(
-      `v1-schema-fixtures: no frame_spec in ${FRAME_SPEC_SOURCE}`,
-    );
+    throw new Error(`v1-schema-fixtures: no \`${def.trim()}\` in ${file}`);
   }
+  const indent = def.length - def.trimStart().length;
+  const next = new RegExp(`^ {0,${indent}}(@|def |class |async def )`);
   const end = lines.findIndex(
-    (line, index) => index > start && /^ {4}(@|def )/.test(line),
+    (line, index) => index > start && next.test(line),
   );
   return `${lines.slice(start, end === -1 ? undefined : end).join("\n")}\n`;
 }
 
-function checkFrameSpec() {
-  const digest = createHash("sha256").update(frameSpecSource()).digest("hex");
-  if (digest !== FRAME_SPEC_SHA256) {
-    console.error(
-      `v1-schema-fixtures: frame_spec in ${FRAME_SPEC_SOURCE} changed ` +
-        `(sha256 ${digest}). Update PROMPT_STUDIO_SPEC to match it, then ` +
-        "FRAME_SPEC_SHA256.",
-    );
+function checkPins() {
+  let stale = false;
+  for (const pin of PINS) {
+    const digest = createHash("sha256")
+      .update(definitionSource(pin))
+      .digest("hex");
+    if (digest !== pin.sha256) {
+      console.error(
+        `v1-schema-fixtures: \`${pin.def.trim()}\` in ${pin.file} changed ` +
+          `(sha256 ${digest}). Update ${pin.copy} to match it, then its ` +
+          "sha256 in PINS.",
+      );
+      stale = true;
+    }
+  }
+  if (stale) {
     process.exit(1);
   }
 }
@@ -264,7 +314,7 @@ function build() {
   return `${JSON.stringify(entries, null, 2)}\n`;
 }
 
-checkFrameSpec();
+checkPins();
 const text = build();
 if (process.argv.includes("--check")) {
   // Compared as data: Biome reformats the written file.
