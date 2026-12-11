@@ -1,5 +1,3 @@
-/* Fixtures for the profile flows (services/adapters, services/connectors), typed against their contracts. */
-
 import type {
   Adapter,
   AdapterDetail,

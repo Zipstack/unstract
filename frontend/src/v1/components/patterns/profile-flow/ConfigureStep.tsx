@@ -246,9 +246,7 @@ function ConfigureForm({
     needsOAuth && oauth.state.status === "signed-in"
       ? oauth.state.cacheKey
       : undefined;
-  // Nothing is tested or saved without an account: a connector with no stored
-  // tokens (new, or switched to OAuth on edit) signs in first. Nor while a
-  // sign-in is open: its account would be lost.
+  // Test and save wait for a sign-in when there are no stored tokens, or one is open.
   const storedTokens = Boolean(
     editing?.values.access_token || editing?.values.refresh_token,
   );

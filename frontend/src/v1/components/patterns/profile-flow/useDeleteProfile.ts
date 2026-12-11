@@ -61,8 +61,7 @@ export function useDeleteProfile(
         });
         return false;
       }
-      // The deleted profile's own settings are not refetched: they are gone,
-      // and its open drawer would only fetch a 404.
+      // Skip the deleted profile's own settings; an open drawer would fetch a 404.
       const gone = api.settings(profile.id).queryKey;
       await queryClient.invalidateQueries({
         queryKey: api.allKey(),
