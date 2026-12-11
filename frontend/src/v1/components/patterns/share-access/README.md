@@ -55,7 +55,11 @@ shareable resource adds one there: backend URLs live only in `services/`.
 
 - **Staged.** Every change (the switch, Add, the row menus) is staged; Apply
   sends them, Cancel drops them. Chips picked but not yet added are applied
-  too.
+  too. While Apply runs every control is locked.
+- **Changed underneath.** If the access list changes while you have unsaved
+  changes (another owner, or a refused Apply's re-read), your changes are
+  kept and a warning offers Start over, which shows the new list and clears
+  the last Apply's error. With nothing unsaved the new list just shows.
 - **Search.** People by name or e-mail and groups by name, in one picker
   (`PrincipalPicker`). Never offered: yourself, admins (they reach every
   resource), service accounts, and anyone or any group already listed.
@@ -73,7 +77,8 @@ shareable resource adds one there: backend URLs live only in `services/`.
 - **Apply order.** New owners, then other owners removed, then one share call
   with only the changed axes, then your own removal last. It stops at the
   first failure, shows how many changes were saved with the request id, and
-  reads the access list again so the dialog shows what the backend holds.
+  reads the access list again. If some were saved, the dialog shows what the
+  backend holds; if none were, your changes stay for another try.
   After you give up your own ownership the list is not read again (you may
   no longer see it); the dialog closes.
 - **States.** A skeleton while the access list, members and groups load; a

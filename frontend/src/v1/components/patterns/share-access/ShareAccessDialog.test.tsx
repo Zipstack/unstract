@@ -670,3 +670,35 @@ it("shows a changed access list at once when nothing is unsaved", async () => {
     within(dialog).queryByText("Someone else changed this access"),
   ).not.toBeInTheDocument();
 });
+
+it("clears a refused Apply's error on Start over", async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  const { state, read } = changingAccess();
+  mockApi(
+    http.post(path("/adapter/r-1/share/"), () => {
+      state.changed = true;
+      return HttpResponse.json({ detail: "Forbidden" }, { status: 403 });
+    }),
+    ...resourceHandlers("/adapter/r-1/", "/adapter/users/r-1/", read, []),
+  );
+  const { user } = renderV1(<Harness />);
+  const dialog = await openDialog();
+  await user.click(
+    within(dialog).getByRole("switch", {
+      name: "Share with everyone in Example Org",
+    }),
+  );
+  await user.click(within(dialog).getByRole("button", { name: "Apply" }));
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+    "No changes were saved",
+  );
+  await user.click(
+    await within(dialog).findByRole("button", { name: "Start over" }),
+  );
+  expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+  expect(
+    within(dialog).getByRole("switch", {
+      name: "Share with everyone in Example Org",
+    }),
+  ).not.toBeChecked();
+});

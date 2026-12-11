@@ -100,6 +100,7 @@ export function ShareAccessDialog({
             canEdit={canEdit}
             applying={apply.isPending}
             error={apply.error ? <ApplyFailed error={apply.error} /> : null}
+            onStartOver={apply.reset}
             onApply={(steps) =>
               apply.mutate(steps, {
                 onSuccess: () => {

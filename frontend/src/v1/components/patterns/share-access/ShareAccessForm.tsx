@@ -49,6 +49,8 @@ export type ShareAccessFormProps = Readonly<{
   /** Shown at the top of the body, e.g. why the last Apply stopped. */
   error?: ReactNode;
   onApply: (steps: readonly ApplyStep[]) => void;
+  /** The user chose Start over: drop anything describing the abandoned draft, e.g. `error`. */
+  onStartOver?: () => void;
 }>;
 
 /**
@@ -69,6 +71,7 @@ export function ShareAccessForm({
   applying = false,
   error,
   onApply,
+  onStartOver,
 }: ShareAccessFormProps): JSX.Element {
   const [draft, setDraft] = useState<ShareDraft>(() => draftFrom(access));
   const [picked, setPicked] = useState<readonly string[]>([]);
@@ -155,7 +158,10 @@ export function ShareAccessForm({
           <InlineAlert
             kind="warning"
             title="Someone else changed this access"
-            onRetry={startOver}
+            onRetry={() => {
+              startOver();
+              onStartOver?.();
+            }}
             retryLabel="Start over"
           >
             Apply saves your version of the list; Start over drops your changes
