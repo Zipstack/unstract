@@ -25,7 +25,7 @@ if not apps.ready:
 
 from account_v2.models import Organization  # noqa: E402
 from django.core.files.uploadedfile import SimpleUploadedFile  # noqa: E402
-from django.test import TestCase  # noqa: E402
+from django.test import TestCase, override_settings  # noqa: E402
 from django.utils import timezone  # noqa: E402
 from rest_framework.test import APIRequestFactory  # noqa: E402
 from utils.user_context import UserContext  # noqa: E402
@@ -260,6 +260,7 @@ class TestSubmit(MultiExtractorTestCase):
         # Both children's slots, and nothing was dispatched.
         assert len(self.released) == 2
 
+    @override_settings(AGENT_KV_HITL_ENABLED=True)
     def test_review_queue_puts_the_document_on_the_parent_too(self):
         resp = self.submit(hitl_queue_name="q1")
 
@@ -497,6 +498,7 @@ class TestPublicSurface(MultiExtractorTestCase):
         ]
 
 
+@override_settings(AGENT_KV_HITL_ENABLED=True)
 class TestReviewPush(MultiExtractorTestCase):
     def test_pushed_once_with_both_results_and_the_kv_ocr_text(self):
         resp = self.submit(hitl_queue_name="q1")
