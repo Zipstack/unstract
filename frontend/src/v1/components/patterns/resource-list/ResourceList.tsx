@@ -6,7 +6,6 @@ import {
 } from "@v1/components/ui/data-table";
 import { ACTION_ICONS } from "@v1/lib/icons";
 import { type JSX, useCallback, useEffect, useMemo, useState } from "react";
-import { ContextBar } from "./ContextBar";
 import { clientRows } from "./clientRows";
 import { ResourceDrawerHost } from "./ResourceDrawerHost";
 import { deleteResource } from "./remove";
@@ -58,6 +57,7 @@ export function ResourceList<TRow>(
 ): JSX.Element {
   const {
     title,
+    contextBar: ContextBar,
     noun,
     list,
     data,

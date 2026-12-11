@@ -10,7 +10,7 @@ import {
 import { STATE_TEST_IDS } from "@v1/lib/testIds";
 import { ApiError } from "@v1/services/errors";
 import { renderV1 } from "@v1/test";
-import type { JSX, ReactElement } from "react";
+import type { JSX, ReactElement, ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ResourceList } from "./ResourceList";
@@ -210,6 +210,26 @@ describe("permissions remove actions, never disable them", () => {
     expect(screen.queryByRole("checkbox")).toBeNull();
     const menu = await openMenu(user, "dep-1");
     expect(menuLabels(menu)).toEqual(["View logs"]);
+  });
+
+  it("renders the page's context bar with the title and the create action", () => {
+    function Bar({
+      title,
+      actions,
+    }: Readonly<{ title: string; actions?: ReactNode }>): JSX.Element {
+      return (
+        <header data-testid="page-bar">
+          {title}
+          {actions}
+        </header>
+      );
+    }
+    render(<BarePage contextBar={Bar} create={{ dialog: () => null }} />);
+    const bar = screen.getByTestId("page-bar");
+    expect(bar).toHaveTextContent("API deployments");
+    expect(
+      within(bar).getByRole("button", { name: "New API deployment" }),
+    ).toBeInTheDocument();
   });
 
   it("read-only drawer has no Delete and no empty footer", async () => {

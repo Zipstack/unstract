@@ -6,7 +6,7 @@ import type {
   DataTableRowTone,
   DataTableSort,
 } from "@v1/components/ui/data-table";
-import type { ReactNode } from "react";
+import type { ComponentType, ReactNode } from "react";
 
 /* The resource list pattern's contract, shared by every list page: add fields, never rename them. */
 
@@ -164,9 +164,21 @@ export type ResourceEmptyCopy = Readonly<{
  */
 export type ResourceAccess = "full" | "read-only" | "none";
 
+/** What the pattern gives the context bar: `ContextBarProps` from `@v1/shell` accepts it. */
+export type ResourceContextBarProps = Readonly<{
+  title: string;
+  actions?: ReactNode;
+}>;
+
 export type ResourceListProps<TRow> = Readonly<{
   /** The page's title ("API Deployments"): the context bar's h1 and the table's label. */
   title: string;
+  /**
+   * The shell's context bar: pass `ContextBar` from `@v1/shell`. A pattern
+   * may not import the shell (the shell imports patterns), so the page hands
+   * it in; the pattern renders it with the title and the create action.
+   */
+  contextBar: ComponentType<ResourceContextBarProps>;
   /** One of them, lower case ("API deployment"): "New API deployment", "Delete API deployment". */
   noun: string;
   list: ResourceListState;

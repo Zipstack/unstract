@@ -7,6 +7,7 @@ export { ResourceList } from "./ResourceList";
 export { inUseRefusal } from "./remove";
 export type {
   ResourceAccess,
+  ResourceContextBarProps,
   ResourceCreate,
   ResourceCreateDialogProps,
   ResourceDelete,

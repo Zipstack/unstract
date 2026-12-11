@@ -23,6 +23,7 @@ import type { JSX, ReactElement } from "react";
 import { ResourceList } from "./ResourceList";
 import type {
   ResourceAccess,
+  ResourceContextBarProps,
   ResourceCreate,
   ResourceCreateDialogProps,
   ResourceDelete,
@@ -189,9 +190,35 @@ export type MockResourceListProps = Readonly<{
   bulkActions?: NonNullable<ResourceListProps<MockDeployment>["bulkActions"]>;
 }>;
 
+/**
+ * The context bar a page would pass from `@v1/shell`, drawn in place: a
+ * pattern's gallery and tests may not import the shell.
+ */
+function MockContextBar({
+  title,
+  actions,
+}: ResourceContextBarProps): JSX.Element {
+  return (
+    <div
+      data-slot="context-bar"
+      className="ui:flex ui:h-13 ui:min-w-0 ui:shrink-0 ui:items-center ui:gap-2.5 ui:border-b ui:border-border ui:px-4"
+    >
+      <h1 className="ui:m-0 ui:min-w-0 ui:truncate ui:text-body ui:font-semibold ui:text-foreground">
+        {title}
+      </h1>
+      {actions && (
+        <div className="ui:ml-auto ui:flex ui:shrink-0 ui:items-center ui:gap-2">
+          {actions}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** What every page of the mock resource shares: the props a page writes once. */
 export const MOCK_RESOURCE = {
   title: "API deployments",
+  contextBar: MockContextBar,
   noun: "API deployment",
   columns: MOCK_COLUMNS,
   getRowId: (row: MockDeployment) => row.id,

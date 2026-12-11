@@ -15,6 +15,7 @@ const query = useQuery(deploymentQueries.list({ ...list.state, … }));
 
 <ResourceList
   title="API deployments"
+  contextBar={ContextBar}          // from @v1/shell; see Context bar
   noun="API deployment"
   list={list}
   data={{ status: query.status, rows: query.data?.results, total: query.data?.count,
@@ -44,7 +45,7 @@ const query = useQuery(deploymentQueries.list({ ...list.state, … }));
 
 | The page supplies | The pattern provides |
 | --- | --- |
-| `title`, `noun`, `columns` (with `priority`), `getRowId`, `getRowLabel`, `getRowTone`, `renderExpanded` | the context bar's h1, the table, row expansion in place, the failure tint |
+| `title`, `contextBar` (the shell's `ContextBar`), `noun`, `columns` (with `priority`), `getRowId`, `getRowLabel`, `getRowTone`, `renderExpanded` | the context bar's h1 and primary action, the table, row expansion in place, the failure tint |
 | `rowActions`, with `allowed` and `changes` | one kebab per row (and right-click), Delete last; actions removed, never disabled |
 | `drawer` | a row click opens it; its id lives in the URL (`?id=`), so it deep-links |
 | `create` | the context bar's primary action and the empty state's, opening the page's dialog |
@@ -58,6 +59,7 @@ const query = useQuery(deploymentQueries.list({ ...list.state, … }));
 | Prop | Type | |
 | --- | --- | --- |
 | `title` | `string` | the context bar's h1 and the table's label |
+| `contextBar` | `ComponentType<{ title, actions? }>` | required: the shell's `ContextBar` from `@v1/shell` |
 | `noun` | `string` | lower case, one of them: "New {noun}", "Delete {noun}" |
 | `list` | `ResourceListState` | `useListState`'s handle; the pattern reads search, sort, page, page size, `isFiltered` and `config.pageSizes`, and calls `setSort`, `setPage`, `setPageSize` and `clear` |
 | `data` | `{ status, rows, total?, error?, refetch }` | `status` is the list query's; `total` is required with server paging |
@@ -157,13 +159,20 @@ const query = useQuery(deploymentQueries.list({ ...list.state, … }));
 | no permission | `access` `read-only` | the list with create, Delete, selection and every action with `changes` not false removed |
 | | `access` `none` | the context bar's title over `NoPermission` |
 
+## Context bar
+
+The page passes the shell's `ContextBar` (`contextBar={ContextBar}`, from
+`@v1/shell`). A pattern may not import the shell, which imports patterns, so
+the bar comes in as a prop; the pattern renders it with `title` and the
+create action, and with the title alone when `access` is `none`. Inside the
+shell it portals into the shell's bar; in a page's own test it renders in
+place. The gallery and tests pass a stand-in drawn in place.
+
 ## Seams
 
 - `states.tsx` (`EmptyState`, `NoResults`): replace with P1-T14's screen-state
   kit (UN-4376). Loading, error and no permission already use the shared
   pieces (`DataTable`'s skeleton and error, `NoPermission`, `QueryView`).
-- `ContextBar.tsx`: replace with P2-T01's `ContextBar` from `@v1/shell`
-  (#2554, UN-4274), same props.
 
 ## Gallery and tests
 
