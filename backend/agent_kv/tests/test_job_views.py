@@ -491,7 +491,7 @@ def test_delete_on_running_job_cancels_before_deleting_files(
 # ---------------------------------------------------------------------------
 # (8e) DELETE on an in-flight job RELEASES the concurrency slot, exactly as
 # JobCancelView does (Greptile review #2). The slot is taken at submit and
-# released by _fail_job_response, the finalize callback and the sweep -- a job
+# released by _abandon_job, the finalize callback and the sweep -- a job
 # terminalized here before dispatch hits none of those, and the sweep's phase-1
 # only targets PENDING, never CANCELLED. Without the release each such delete
 # leaked a slot until the 6h TTL, and enough of them exhaust the org's

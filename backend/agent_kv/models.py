@@ -320,15 +320,6 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
             # query removed the NULLS FIRST rather than adding a second index
             # with a non-default null order.
             models.Index(fields=["cleanup_failed_at", "expires_at"]),
-            # `GET /batches/{batch_id}`: equality on a UUID, so one column is
-            # enough to make the lookup selective. The organisation predicate
-            # the view adds for tenancy filters the handful of rows this
-            # returns rather than needing to lead the index.
-            # Partial: `batch_id` is NULL for every single-document submit
-            # (the legacy `file` form) on the one table in this app that grows
-            # without bound, and a NULL can never match the equality lookup
-            # this serves. Indexing only the non-NULL rows carries the same
-            # lookup at a fraction of the size.
             # PARTIAL, on the queue predicate. `queue_depth` counts and the
             # promoter selects FIFO on exactly these three columns, and both run
             # on every submit and every sweep tick -- on the one table in this
@@ -353,6 +344,16 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
                     dispatch_payload__isnull=False,
                 ),
             ),
+            #
+            # `GET /batches/{batch_id}`: equality on a UUID, so one column is
+            # enough to make the lookup selective. The organisation predicate
+            # the view adds for tenancy filters the handful of rows this
+            # returns rather than needing to lead the index.
+            # Partial: `batch_id` is NULL for every single-document submit
+            # (the legacy `file` form) on the one table in this app that grows
+            # without bound, and a NULL can never match the equality lookup
+            # this serves. Indexing only the non-NULL rows carries the same
+            # lookup at a fraction of the size.
             models.Index(
                 fields=["batch_id"],
                 name="agent_kv_job_batch_idx",

@@ -246,10 +246,11 @@ def _abandon_job(job, org_id: str, message: str, *, job_saved: bool) -> None:
     matches zero rows), but ``job_saved`` keeps the write guard's intent
     (only terminalize rows that exist) obvious at the call site.
 
-    Separate from ``_fail_job_response`` because a multi-file submit owes the
-    same cleanup for one failed file while still answering 202 for the files
-    that were accepted: there the message goes into that file's entry in the
-    batch body, not into the HTTP response.
+    The single entry point for post-acquire submit cleanup, and deliberately
+    cleanup only: a multi-file submit owes the same cleanup for one failed file
+    while still answering 202 for the files that were accepted, so the message
+    goes into that file's entry in the batch body rather than into a response.
+    The one path that still answers 500 builds that body itself.
     """
     # Release FIRST, and never let the status write stop it. "Always releases"
     # above was not true while the release sat after `mark_terminal`: a failed
@@ -275,15 +276,6 @@ def _abandon_job(job, org_id: str, message: str, *, job_saved: bool) -> None:
                 "the sweep will reconcile it",
                 job.id,
             )
-
-
-def _fail_job_response(job, org_id: str, message: str, *, job_saved: bool) -> Response:
-    """``_abandon_job`` plus the single-file 500 body it has always returned."""
-    _abandon_job(job, org_id, message, job_saved=job_saved)
-    return Response(
-        {"job_id": str(job.id), "status": JobStatus.FAILED.lower(), "error": message},
-        status=500,
-    )
 
 
 def _subscription_denial(plugin, agent_kv_key, request) -> Response | None:
@@ -1305,7 +1297,7 @@ class JobStatusView(APIView):
                 # dispatched.
                 #
                 # The slot is taken at submit and released by
-                # `_fail_job_response`, the finalize callback and the sweep. A
+                # `_abandon_job`, the finalize callback and the sweep. A
                 # job cancelled BEFORE dispatch gets no finalize callback, and
                 # the sweep's phase-1 only targets PENDING, never CANCELLED --
                 # so without this release its slot would leak until the 6h TTL.
@@ -1510,7 +1502,7 @@ class JobCancelView(APIView):
             # dispatched.
             #
             # The slot is taken at submit and released by
-            # `_fail_job_response`, the finalize callback and the sweep. A
+            # `_abandon_job`, the finalize callback and the sweep. A
             # job cancelled BEFORE dispatch gets no finalize callback, and
             # the sweep's phase-1 only targets PENDING, never CANCELLED --
             # so without this release its slot would leak until the 6h TTL.

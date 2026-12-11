@@ -150,6 +150,7 @@
               "format": "binary",
               "type": "string"
             },
+            "maxItems": 32,
             "type": "array"
           },
           "hitl_packet_id": {
@@ -180,6 +181,7 @@
               "maxLength": 2048,
               "type": "string"
             },
+            "maxItems": 32,
             "type": "array"
           },
           "tags": {
@@ -1093,7 +1095,7 @@
                 }
               }
             },
-            "description": "Only reachable with `timeout` set. A synchronous submit holds the request open and then reads the result, and a `delete_after_read` job whose files were purged while the caller was still waiting answers 404 here for the same reason `GET /{job_id}/result` does -- the caller who cannot poll must not be the one caller still handed data they asked to have destroyed. An asynchronous submit never answers 404."
+            "description": "Only reachable with `timeout` set. A synchronous submit holds the request open and then reads the result through the same guard as `GET /{job_id}/result`, which answers 404 once the job has passed its retention window (`expires_at`, set from `AGENT_KV_RESULT_TTL_DAYS`) or its result reference has been cleared -- so a `timeout` longer than that window, or a TTL sweep landing mid-wait, reaches it. An asynchronous submit never answers 404."
           },
           "429": {
             "content": {

@@ -961,7 +961,30 @@ class SubmitSerializer(serializers.Serializer):
     # an old caller keeps the flat job body it parses today, and a `files`
     # caller gets the batch body, whether it passed one file or thirty-two.
     file = UploadField(required=False)
-    files = serializers.ListField(child=UploadField(), required=False)
+    # `max_length` so the generated spec publishes `maxItems`. The prose said
+    # "up to 32" and the schema carried no bound at all, so a generated client
+    # happily built a 50-file request and learned the cap from a 400. It is an
+    # upper bound, not the whole rule -- the real cap is COMBINED with
+    # `presigned_urls` below, which no per-field constraint can express, so
+    # `validate` still owns that and still produces the message naming both.
+    files = serializers.ListField(
+        child=UploadField(),
+        required=False,
+        max_length=MAX_FILES_ALLOWED,
+        # The custom message is load-bearing, not cosmetic. A field-level
+        # `max_length` is checked BEFORE `validate`, so adding it made a 33-file
+        # upload answer DRF's generic "Ensure this field has no more than 32
+        # elements" instead of the message that names the combined rule -- the
+        # caller then halves `files`, keeps 20 presigned URLs, and is refused
+        # again for a reason they were never told. `validate` still owns the
+        # genuinely combined case and still reports the real total.
+        error_messages={
+            "max_length": (
+                "the maximum is {max_length} documents per request (uploads "
+                "and presigned URLs combined)"
+            )
+        },
+    )
     # Documents the caller already has in their own S3 bucket. Combined with
     # `files` against MAX_FILES_ALLOWED, because what the cap bounds is
     # documents per request, not uploads per request.
@@ -975,6 +998,16 @@ class SubmitSerializer(serializers.Serializer):
     presigned_urls = serializers.ListField(
         child=serializers.CharField(max_length=2048, allow_blank=False),
         required=False,
+        # Same upper bound, same caveat and same reason for the message as
+        # `files` above: published so a generated client sees one, while
+        # `validate` owns the combined rule.
+        max_length=MAX_FILES_ALLOWED,
+        error_messages={
+            "max_length": (
+                "the maximum is {max_length} documents per request (uploads "
+                "and presigned URLs combined)"
+            )
+        },
     )
     extractors = serializers.CharField()  # JSON array string, or a file part
     # Job-level: the page range drives the shared OCR pass and the §6.1 page
