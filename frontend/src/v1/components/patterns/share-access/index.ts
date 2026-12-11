@@ -1,7 +1,3 @@
-/*
- * The share access pattern (P2-T06): one share dialog for every shareable
- * resource, and the people and group picker it is built on.
- */
 export {
   type AccessRole,
   type AccessRow,

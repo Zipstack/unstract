@@ -17,7 +17,7 @@ import { toast } from "@v1/lib/notify";
 import { useSession } from "@v1/lib/session";
 import { STATE_TEST_IDS } from "@v1/lib/testIds";
 import type { ShareAdapter } from "@v1/services/sharing";
-import type { JSX } from "react";
+import { type JSX, useState } from "react";
 import { ShareAccessForm } from "./ShareAccessForm";
 import {
   type ShareAccessQueries,
@@ -66,6 +66,9 @@ export function ShareAccessDialog({
   const session = useSession();
   const queries = useShareAccess(adapter, resourceId, open);
   const apply = useApplyShare(adapter, resourceId, session.user.id);
+  // Remounting the form after a partly saved Apply drops the draft, so the
+  // refetched list shows what was saved instead of the user's leftovers.
+  const [formKey, setFormKey] = useState(0);
 
   const handleOpenChange = (next: boolean) => {
     if (!next) {
@@ -86,6 +89,7 @@ export function ShareAccessDialog({
         />
         {queries.access.data && queries.members.data && queries.groups.data ? (
           <ShareAccessForm
+            key={formKey}
             access={queries.access.data}
             members={queries.members.data}
             groups={queries.groups.data}
@@ -102,6 +106,11 @@ export function ShareAccessDialog({
                   toast.success("Sharing updated");
                   onApplied?.();
                   handleOpenChange(false);
+                },
+                onError: (failure) => {
+                  if (failure.applied > 0) {
+                    setFormKey((k) => k + 1);
+                  }
                 },
               })
             }

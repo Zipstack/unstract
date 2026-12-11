@@ -214,11 +214,25 @@ describe("accessRows", () => {
     const draft = addPrincipals(draftFrom(access), [groupValue(31)]);
     const rows = accessRows(draft, { ...sources, access });
     expect(rows.slice(3).map((r) => [r.name, r.detail])).toEqual([
-      ["gone", "gone@example.com"],
+      ["gone", "No longer in the organisation"],
       ["User 9", "No longer in the organisation"],
       ["Old team", "Group"],
       ["Group 31", "Group"],
     ]);
+  });
+
+  it("marks a departed owner by membership, not by a missing e-mail", () => {
+    const access: ShareAccess = {
+      ...shareAccess,
+      owners: [...shareAccess.owners, { id: "8", email: "gone@example.com" }],
+    };
+    const rows = accessRows(draftFrom(access), { ...sources, access });
+    expect(rows.find((r) => r.id === "8")).toMatchObject({
+      name: "gone",
+      email: "gone@example.com",
+      detail: "No longer in the organisation",
+    });
+    expect(rows.find((r) => r.id === "2")?.detail).toBe("grace@example.com");
   });
 });
 

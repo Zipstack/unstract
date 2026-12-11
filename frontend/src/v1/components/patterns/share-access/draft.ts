@@ -221,7 +221,9 @@ export function accessRows(
       id,
       name: email ? nameFromEmail(email) : `User ${id}`,
       email,
-      detail: email ?? "No longer in the organisation",
+      // A departed owner keeps an e-mail on the owner row, so membership decides.
+      detail:
+        email && memberById.has(id) ? email : "No longer in the organisation",
       isSelf: id === selfId,
     };
   };
