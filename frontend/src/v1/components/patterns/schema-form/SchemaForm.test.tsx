@@ -1,8 +1,15 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { Toaster } from "@v1/components/ui/feedback";
 import { expectNoA11yViolations, renderV1 } from "@v1/test";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
+import { toLocalInput } from "./controls";
 import { withDefaults } from "./resolve";
 import { SchemaForm, type SchemaFormProps } from "./SchemaForm";
 import type { JsonSchema } from "./types";
@@ -384,6 +391,57 @@ describe("SchemaForm", () => {
     expect(screen.getByLabelText("Contact")).not.toHaveAttribute(
       "aria-required",
     );
+  });
+
+  it("names a required choice or file control as required to assistive technology", () => {
+    renderV1(
+      <Harness
+        schema={{
+          required: ["effort", "upload"],
+          properties: {
+            effort: { type: "string", title: "Effort", enum: ["low", "high"] },
+            upload: { type: "string", title: "Key file", format: "data-url" },
+          },
+        }}
+      />,
+    );
+    expect(
+      screen.getByRole("combobox", { name: "Effort (required)" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Key file (required)" }),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps edits made while a chosen file is still being read", async () => {
+    let finish: () => void = () => undefined;
+    vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(
+      function (this: FileReader) {
+        finish = () => {
+          Object.defineProperty(this, "result", {
+            value: "data:text/plain;base64,eA==",
+          });
+          this.onload?.(new ProgressEvent("load") as ProgressEvent<FileReader>);
+        };
+      },
+    );
+    const { user } = renderV1(<Harness />);
+    await user.upload(
+      screen.getByTestId("schema-form-file"),
+      new File(["x"], "a.txt", { type: "text/plain" }),
+    );
+    await user.type(screen.getByRole("textbox", { name: "Name" }), "kept");
+    act(() => finish());
+    await waitFor(() =>
+      expect(values().upload).toMatch(/^data:text\/plain;name=a\.txt;base64,/),
+    );
+    expect(values().name).toBe("kept");
+  });
+
+  it("pads a year below 1000, so the date-time input keeps it", () => {
+    const date = new Date(2000, 2, 4, 10, 0);
+    date.setFullYear(2);
+    expect(toLocalInput(date.toISOString())).toBe("0002-03-04T10:00");
   });
 
   it("says so when a chosen file cannot be read", async () => {

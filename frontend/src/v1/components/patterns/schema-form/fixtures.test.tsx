@@ -157,11 +157,16 @@ const collapse = (text: string | null) =>
   (text ?? "").replace(/\s+/g, " ").trim();
 
 /** The text of every label and legend on screen; the required asterisk sits in its own span. */
+// The visible label: the screen-reader-only "(required)" left out.
 const shownLabels = () =>
   new Set(
-    Array.from(document.querySelectorAll("label, legend"), (e) =>
-      collapse(e.textContent),
-    ),
+    Array.from(document.querySelectorAll("label, legend"), (e) => {
+      const copy = e.cloneNode(true) as Element;
+      for (const hidden of copy.querySelectorAll(".ui\\:sr-only")) {
+        hidden.remove();
+      }
+      return collapse(copy.textContent);
+    }),
   );
 
 const label = (field: FieldSpec) =>

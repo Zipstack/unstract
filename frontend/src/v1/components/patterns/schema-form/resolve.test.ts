@@ -121,7 +121,7 @@ const names = (schema: JsonSchema, values: Record<string, unknown>) =>
 
 describe("resolveSchema", () => {
   it("maps types to field kinds, with password fields as secrets", () => {
-    const fields = resolveSchema(OPENAI, {}).fields;
+    const fields = resolveSchema(OPENAI, { enable_reasoning: false }).fields;
     expect(fields.map((f) => [f.name, f.kind])).toEqual([
       ["adapter_name", "text"],
       ["api_key", "secret"],
@@ -229,6 +229,15 @@ describe("resolveSchema", () => {
 });
 
 describe("matches", () => {
+  it("lets an absent property meet its const or enum, as JSON Schema does", () => {
+    expect(matches({ properties: { a: { const: true } } }, {})).toBe(true);
+    expect(matches({ properties: { a: { enum: ["x"] } } }, {})).toBe(true);
+    expect(names(OPENAI, {})).toContain("reasoning_effort");
+    expect(names(OPENAI, { enable_reasoning: false })).not.toContain(
+      "reasoning_effort",
+    );
+  });
+
   it("checks const, enum and required", () => {
     expect(matches({ properties: { a: { const: 1 } } }, { a: 1 })).toBe(true);
     expect(matches({ properties: { a: { const: 1 } } }, { a: 2 })).toBe(false);
@@ -252,6 +261,13 @@ describe("withDefaults", () => {
     });
   });
 
+  it("returns settled values unchanged on another pass", () => {
+    const once = withDefaults(OPENAI, {});
+    const twice = withDefaults(OPENAI, once);
+    expect(twice).toEqual(once);
+    expect(twice.max_tokens).toBe(4096);
+  });
+
   it("drops a required field's blank default, as v0's removeBlankDefault does", () => {
     expect(withDefaults(OPENAI, {})).not.toHaveProperty("adapter_name");
     expect(
@@ -261,7 +277,7 @@ describe("withDefaults", () => {
 });
 
 describe("validate", () => {
-  const form = resolveSchema(OPENAI, {});
+  const form = resolveSchema(OPENAI, { enable_reasoning: false });
   it("requires required fields", () => {
     expect(validate(form, { adapter_name: "n" })).toEqual({
       api_key: "API Key is required.",
@@ -584,6 +600,77 @@ describe("branches beyond the seam", () => {
       "a",
       "c",
     ]);
+  });
+
+  it("lets a branch narrow a field's choices, default and limits", () => {
+    const schema: JsonSchema = {
+      properties: {
+        tier: { type: "string", title: "Tier", enum: ["a", "b"] },
+        model: { type: "string", title: "Model" },
+        size: { type: "number", title: "Size" },
+      },
+      if: { properties: { tier: { const: "a" } } },
+      // biome-ignore lint/suspicious/noThenProperty: JSON Schema's if/then keyword.
+      then: {
+        properties: {
+          model: { enum: ["m1", "m2"], default: "m1" },
+          size: { maximum: 5 },
+        },
+      },
+    };
+    const fields = resolveSchema(schema, { tier: "a" }).fields;
+    const model = fields.find((f) => f.name === "model");
+    expect(model).toMatchObject({
+      kind: "choice",
+      label: "Model",
+      default: "m1",
+    });
+    expect(model?.options.map((o) => o.raw)).toEqual(["m1", "m2"]);
+    expect(fields.find((f) => f.name === "size")?.maximum).toBe(5);
+    expect(
+      validate(resolveSchema(schema, { tier: "a" }), { tier: "a", model: "m9" })
+        .model,
+    ).toBeDefined();
+  });
+
+  it("keeps a dependency's enum picker whole while its branch applies", () => {
+    const schema: JsonSchema = {
+      properties: {
+        auth: {
+          type: "string",
+          title: "Auth",
+          enum: ["key", "role"],
+          default: "key",
+        },
+      },
+      dependencies: {
+        auth: {
+          oneOf: [
+            {
+              properties: {
+                auth: { enum: ["key"] },
+                secret: { type: "string", title: "Secret" },
+              },
+            },
+            { properties: { auth: { enum: ["role"] } } },
+          ],
+        },
+      },
+    };
+    const form = resolveSchema(schema, { auth: "key" });
+    expect(form.fields.find((f) => f.name === "auth")?.options).toHaveLength(2);
+    expect(form.fields.map((f) => f.name)).toEqual(["auth", "secret"]);
+  });
+
+  it("gives blank and repeated enum values distinct, non-empty option values", () => {
+    const options = resolveSchema(
+      { properties: { a: { title: "A", enum: ["", "x", 1, "1"] } } },
+      {},
+    ).fields[0].options;
+    expect(options.every((o) => o.value !== "")).toBe(true);
+    expect(new Set(options.map((o) => o.value)).size).toBe(4);
+    expect(options.map((o) => o.raw)).toEqual(["", "x", 1, "1"]);
+    expect(options[0].label).toBe("None");
   });
 
   it("keeps an enum's own values, so a numeric enum stays numeric", () => {
