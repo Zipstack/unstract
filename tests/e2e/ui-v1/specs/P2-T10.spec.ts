@@ -1,20 +1,22 @@
 /**
- * P2-T10 global search, on its development-only demo page
- * (`/:orgName/v1-demo-search`, registered in the E2E image like the other
- * demo pages). The page runs the real search API; its stand-in resolver
- * opens workflows and Prompt Studio projects back on the page
- * (`?opened=<page>:<id>`), so opening a row is observable.
+ * P2-T10 global search, from the app shell's top bar, on P0-T03's
+ * demo page (`/:orgName/v1-demo`, registered in the E2E image), against the
+ * real search API, by keyboard only.
  *
- * Driven by keyboard only: ⌘K / Ctrl+K and "/" open, typing searches, the
- * arrows move, Enter opens, Escape closes. The searched workflow is seeded
- * with a unique name, so it is the only match.
+ * The shell passes the registry's own resolver, and no v1 page is declared
+ * yet, so every result is shown greyed out ("Can't be opened yet") and Enter
+ * opens nothing. Opening a row is covered by the panel's unit tests. This
+ * flips once PAGES (app/registry/entries.ts) declares a page whose v1 routes
+ * include `/:orgName/workflows/:id`.
+ * The searched workflow is seeded with a unique name, so it is the only match.
  */
 
 import { randomUUID } from "node:crypto";
 import type { Page } from "@playwright/test";
+import { V1_ROOT_SELECTOR } from "../contract/v1-ui.ts";
 import { DIST, expect, test } from "../fixtures/index.ts";
 
-const ROUTE = "v1-demo-search";
+const ROUTE = "v1-demo";
 
 const dialog = (page: Page) => page.getByRole("dialog", { name: "Search" });
 const searchBox = (page: Page) =>
@@ -22,58 +24,47 @@ const searchBox = (page: Page) =>
 /** The visible state below the search box; a hidden announcer repeats it. */
 const shownState = (page: Page) =>
   dialog(page).locator('[data-slot="command-empty"]');
+const trigger = (page: Page) =>
+  page.getByRole("banner").getByRole("button", { name: "Search", exact: true });
 
 test.describe("P2-T10 global search", { tag: DIST.all }, () => {
   test.beforeEach(async ({ page, app }) => {
     await app.goto(ROUTE);
-    await expect(page.getByTestId("v1-demo-search")).toBeVisible();
+    await expect(page.locator(V1_ROOT_SELECTOR)).toBeVisible();
+    await expect(trigger(page)).toBeVisible();
   });
 
-  test("opens with ⌘K / Ctrl+K, finds a seeded workflow and opens it with Enter", async ({
+  test("⌘K / Ctrl+K opens one panel, which finds a seeded workflow it cannot open yet", async ({
     page,
     seed,
   }) => {
     const name = seed.name("search");
-    const workflow = await seed.create<{ id: string }>("workflow/", {
-      workflow_name: name,
-    });
+    await seed.create<{ id: string }>("workflow/", { workflow_name: name });
+    const url = page.url();
 
     await page.keyboard.press("ControlOrMeta+k");
+    // Strict mode fails this on a second panel: one keypress, one panel.
     await expect(dialog(page)).toBeVisible();
     await expect(searchBox(page)).toBeFocused();
 
     await page.keyboard.type(name);
     const row = dialog(page).getByRole("option", { name: new RegExp(name) });
     await expect(row).toBeVisible();
-    // Then for the full name's answer, where it is the only row: a prefix
-    // typed on the way can list other rows in the shared org, and Down would
-    // land on one of them.
-    await expect(dialog(page).getByRole("option")).toHaveCount(1);
-    await expect(row).not.toHaveAttribute("aria-disabled", "true");
+    await expect(row).toHaveAttribute("aria-disabled", "true");
+    await expect(row).toContainText("Can't be opened yet");
 
-    // The only row: Down wraps onto it, and the search box points at it.
-    await page.keyboard.press("ArrowDown");
-    const rowId = await row.getAttribute("id");
-    await expect(searchBox(page)).toHaveAttribute(
-      "aria-activedescendant",
-      rowId ?? "",
-    );
-
+    // No row can be opened, so Enter leaves the panel open where it was. The
+    // next keystroke lands in the search box only after Enter was handled.
     await page.keyboard.press("Enter");
-    await expect(dialog(page)).toBeHidden();
-    await expect(page).toHaveURL(
-      new RegExp(`/${ROUTE}\\?opened=UN05%3A${workflow.id}$`),
-    );
-    await expect(page.getByTestId("v1-demo-search-opened")).toHaveText(
-      `Opened UN05:${workflow.id}`,
-    );
+    await page.keyboard.type("!");
+    await expect(searchBox(page)).toHaveValue(`${name}!`);
+    await expect(page).toHaveURL(url);
   });
 
   test('opens with "/", says what it covers, then that nothing matches; Escape closes', async ({
     page,
   }) => {
-    const trigger = page.getByRole("button", { name: "Search", exact: true });
-    await trigger.focus();
+    await trigger(page).focus();
     await page.keyboard.press("/");
     await expect(dialog(page)).toBeVisible();
     await expect(shownState(page)).toHaveText(
@@ -88,6 +79,6 @@ test.describe("P2-T10 global search", { tag: DIST.all }, () => {
 
     await page.keyboard.press("Escape");
     await expect(dialog(page)).toBeHidden();
-    await expect(trigger).toBeFocused();
+    await expect(trigger(page)).toBeFocused();
   });
 });

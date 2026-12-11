@@ -27,7 +27,6 @@ it("falls back to OSS, with a console error, on an unknown distribution", async 
     "DEMO-PAGE",
     "DEMO-REVIEW",
     "DEMO-VIEWER",
-    "DEMO-SEARCH",
   ]);
 });
 

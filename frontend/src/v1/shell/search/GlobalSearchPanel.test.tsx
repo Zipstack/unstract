@@ -1,4 +1,10 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import type { SearchResponse } from "@v1/services/globalSearch";
 import {
   apiPath,
@@ -11,7 +17,11 @@ import {
   renderV1,
 } from "@v1/test";
 import { type JSX, useState } from "react";
-import { useLocation } from "react-router-dom";
+import {
+  type NavigateFunction,
+  useLocation,
+  useNavigate,
+} from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GlobalSearch } from "./GlobalSearch";
 import {
@@ -651,5 +661,34 @@ describe("GlobalSearch", () => {
     await waitFor(() => expect(trigger).toHaveFocus());
     fireEvent.keyDown(document.body, { key: "/" });
     expect(await screen.findByRole("dialog", { name: "Search" })).toBeVisible();
+  });
+
+  it("closes when the path changes, as on Back or Forward", async () => {
+    let navigate: NavigateFunction = () => undefined;
+    function Navigator(): null {
+      navigate = useNavigate();
+      return null;
+    }
+    renderV1(
+      <>
+        <Navigator />
+        <Location />
+        <GlobalSearch resolveUrl={resolveUrl} />
+      </>,
+      { route: "/acme/one" },
+    );
+    const panel = () => screen.queryByRole("dialog", { name: "Search" });
+
+    fireEvent.keyDown(document.body, { key: "/" });
+    expect(panel()).toBeInTheDocument();
+    act(() => navigate("/acme/two"));
+    expect(screen.getByTestId("location")).toHaveTextContent("/acme/two");
+    expect(panel()).toBeNull();
+
+    fireEvent.keyDown(document.body, { key: "/" });
+    expect(panel()).toBeInTheDocument();
+    act(() => navigate(-1));
+    expect(screen.getByTestId("location")).toHaveTextContent("/acme/one");
+    expect(panel()).toBeNull();
   });
 });
