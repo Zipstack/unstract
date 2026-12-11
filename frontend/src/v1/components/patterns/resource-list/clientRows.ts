@@ -47,15 +47,22 @@ function normalise(value: DataTableSortValue | undefined): DataTableSortValue {
   return value;
 }
 
-/** Two present values: text case-blind and numeric-aware ("run 2" before "run 10"), the rest by value. */
+/**
+ * Two present values, as the data table compares them: numbers (dates are
+ * numbers by now) and booleans by value when both are that type; text, and
+ * mixed types as text, case-blind and numeric-aware ("run 2" before "run 10").
+ */
 function compareValues(
   x: Exclude<DataTableSortValue, null>,
   y: Exclude<DataTableSortValue, null>,
 ): number {
-  if (typeof x === "string" && typeof y === "string") {
-    return collator.compare(x, y);
+  if (typeof x === "number" && typeof y === "number") {
+    return x - y;
   }
-  return Number(x) - Number(y);
+  if (typeof x === "boolean" && typeof y === "boolean") {
+    return Number(x) - Number(y);
+  }
+  return collator.compare(String(x), String(y));
 }
 
 function sortValueOf<TRow>(

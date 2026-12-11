@@ -127,6 +127,33 @@ describe("clientRows", () => {
     expect(capped.truncated).toBe(true);
   });
 
+  it("sorts a column of mixed numbers and text as text, as the table does", () => {
+    const mixed: readonly DataTableColumn<Row>[] = [
+      {
+        id: "mixed",
+        header: "Mixed",
+        sortKey: (r) => (r.id === "b" ? "Unknown" : (r.runs ?? 0)),
+        cell: () => null,
+      },
+    ];
+    const sorted = clientRows(
+      ROWS.map((r) => ({ ...r, runs: r.runs ?? 7 })).filter(
+        (r) => !Number.isNaN(r.runs),
+      ),
+      {
+        paging: { mode: "client", limit: 100 },
+        columns: mixed,
+        getRowLabel: (r) => r.name,
+        search: "",
+        sort: { columnId: "mixed", direction: "asc" },
+        page: 1,
+        pageSize: 25,
+      },
+    );
+    // 1, 3, then "Unknown": numbers before letters, compared as text.
+    expect(ids(sorted.rows)).toEqual(["d", "a", "b"]);
+  });
+
   it("searches past the limit, so a row it cut is found by searching", () => {
     const found = run(null, {
       search: "other",
