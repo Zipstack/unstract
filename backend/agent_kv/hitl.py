@@ -259,7 +259,7 @@ def rules_gate_available() -> bool:
 
 
 def _document_name(job) -> str:
-    """The caller's file name, or the job id for a job stored without one."""
+    # Empty for jobs stored before the column existed.
     if job.input_name:
         return job.input_name
     ext = os.path.splitext(job.input_ref or "")[1]
