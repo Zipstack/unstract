@@ -96,7 +96,8 @@ jobs:
                      "- `patch/X.Y`: also copy it to release/X.Y and every newer active line. Name the oldest line that "
                      "needs the fix. Backport copies it to each of those lines after the merge, released lines "
                      "included.\n"
-                     "- `security-update`: a security fix for every active line (same as `patch/<oldest line>`).\n"
+                     "- `security-update`: rare; only when every active line must get it (same as `patch/<oldest line>`). "
+                     "Auto RC then takes an on-prem RC on each released line. A security fix otherwise takes `patch/X.Y`.\n"
                      "- `main-only`: keep it on main only.\n"
                      "A revert takes the label of the PR it reverts.\n")
               advice = f"Advice: {la.render(adv)}\n" if adv else ""

@@ -5545,7 +5545,10 @@ esac
             self.assertIn(
                 "::error title=Lint PR::no backport label: add `patch/X.Y`", out
             )
-            self.assertIn("`security-update`: a security fix for every active line", out)
+            self.assertIn(
+                "`security-update`: rare; only when every active line must get it", out
+            )
+            self.assertIn("Auto RC then takes an on-prem RC on each released line", out)
         for t in ("FEAT", "GATED-FEAT", "DOCS", "DEPS", "DEV", "WIP"):
             rc, out = self.classify(f"UN-1 [{t}] x", [], "main")
             self.assertEqual(rc, 0, (t, out))
