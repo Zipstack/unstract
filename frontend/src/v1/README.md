@@ -199,6 +199,15 @@ is convention.
   `dismissible={false}` (a destructive confirm). `beforeClose` guards unsaved
   changes. Focus returns to the opener.
 
+## Sharing
+
+- Every resource is shared through `ShareAccessDialog` from
+  `components/patterns/share-access/`; its README has the props and rules.
+  Do not build another share or co-owner dialog.
+- A resource passes its endpoints as a `ShareAdapter` from
+  `shareAdapters` in `services/sharing.ts`, and decides `canEdit` itself.
+  People and group pickers elsewhere use its `PrincipalPicker`.
+
 ## Text inputs
 
 - Text controls come from `components/ui/form/` (`Input`, `Textarea`,

@@ -1,0 +1,526 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import type { RawAccess } from "@v1/services/sharing";
+import { shareAdapters } from "@v1/services/sharing";
+import {
+  apiPath,
+  DEFAULT_SESSION,
+  delay,
+  expectNoA11yViolations,
+  HttpResponse,
+  http,
+  mockApi,
+  renderV1,
+} from "@v1/test";
+import {
+  accessFixture,
+  directoryHandlers,
+  soleOwnerFixture,
+} from "@v1/test/fixtures/sharing";
+import { type JSX, useState } from "react";
+import { expect, it, vi } from "vitest";
+import {
+  ShareAccessDialog,
+  type ShareAccessDialogProps,
+} from "./ShareAccessDialog";
+
+const path = (p: `/${string}`) => apiPath(DEFAULT_SESSION, p);
+
+// A modal hides the page behind it and adds focus guards, which axe flags.
+const MODAL_SCAN = { rules: { "aria-hidden-focus": { enabled: false } } };
+
+type Call = Readonly<{ method: string; path: string; body: unknown }>;
+
+/** Answers one resource's endpoints, recording every write in order. */
+function resourceHandlers(
+  base: `/${string}`,
+  accessPath: `/${string}`,
+  access: RawAccess | (() => RawAccess),
+  calls: Call[],
+) {
+  const record = async (request: Request) => {
+    const url = new URL(request.url);
+    const text = await request.text();
+    calls.push({
+      method: request.method,
+      path: url.pathname,
+      body: text ? JSON.parse(text) : null,
+    });
+  };
+  return [
+    ...directoryHandlers(DEFAULT_SESSION),
+    http.get(path(accessPath), () =>
+      HttpResponse.json(typeof access === "function" ? access() : access),
+    ),
+    http.post(path(`${base}share/`), async ({ request }) => {
+      await record(request);
+      return new HttpResponse(null, { status: 200 });
+    }),
+    http.post(path(`${base}owners/`), async ({ request }) => {
+      await record(request);
+      return HttpResponse.json({ id: "r-1", co_owners: [] });
+    }),
+    http.delete(path(`${base}owners/:userId/`), async ({ request }) => {
+      await record(request);
+      return new HttpResponse(null, { status: 204 });
+    }),
+  ];
+}
+
+const adapterHandlers = (calls: Call[], access: RawAccess = accessFixture) =>
+  resourceHandlers("/adapter/r-1/", "/adapter/users/r-1/", access, calls);
+
+function Harness(
+  props: Partial<ShareAccessDialogProps> & { onClosed?: () => void },
+): JSX.Element {
+  const [open, setOpen] = useState(true);
+  const { onClosed, ...rest } = props;
+  return (
+    <ShareAccessDialog
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) {
+          onClosed?.();
+        }
+      }}
+      adapter={shareAdapters.adapter}
+      resourceId="r-1"
+      resourceName="Sonnet 5 bedrock"
+      description="Co-owners can edit this profile and use it in their own workflows"
+      orgShareDescription="Everyone can use the profile in a workflow · only co-owners can edit it"
+      canEdit
+      {...rest}
+    />
+  );
+}
+
+async function openDialog() {
+  const dialog = await screen.findByRole("dialog", {
+    name: "Share “Sonnet 5 bedrock”",
+  });
+  await within(dialog).findByText("SHARED WITH", { exact: false });
+  return dialog;
+}
+
+/** An element's text as read out: avatar initials are hidden. */
+function visibleText(element: HTMLElement): string | null {
+  const copy = element.cloneNode(true) as HTMLElement;
+  for (const hidden of copy.querySelectorAll("[aria-hidden='true']")) {
+    hidden.remove();
+  }
+  return copy.textContent;
+}
+
+const rowNames = (dialog: HTMLElement) =>
+  within(within(dialog).getByRole("list"))
+    .getAllByRole("listitem")
+    .map(visibleText);
+
+it("shows a skeleton, then who has access, and passes the accessibility scan", async () => {
+  mockApi(
+    ...directoryHandlers(DEFAULT_SESSION),
+    http.get(path("/adapter/users/r-1/"), async () => {
+      await delay(20);
+      return HttpResponse.json(accessFixture);
+    }),
+  );
+  renderV1(<Harness />);
+  expect(await screen.findByText("Loading access")).toBeInTheDocument();
+  const dialog = await openDialog();
+  expect(
+    within(dialog).getByText(
+      "Co-owners can edit this profile and use it in their own workflows",
+    ),
+  ).toBeInTheDocument();
+  expect(
+    within(dialog).getByRole("switch", {
+      name: "Share with everyone in Example Org",
+    }),
+  ).not.toBeChecked();
+  expect(rowNames(dialog)).toEqual([
+    "ada (you)ada@example.comOwner",
+    "gracegrace@example.comCo-owner",
+    "linuslinus@example.comCan use",
+    "Platform team24 membersCan use",
+  ]);
+  expect(within(dialog).getByRole("button", { name: "Apply" })).toBeDisabled();
+  await expectNoA11yViolations(document.body, MODAL_SCAN);
+});
+
+it("shares with a group picked by name", async () => {
+  const calls: Call[] = [];
+  mockApi(...adapterHandlers(calls));
+  const onApplied = vi.fn();
+  const onClosed = vi.fn();
+  const { user } = renderV1(
+    <Harness onApplied={onApplied} onClosed={onClosed} />,
+  );
+  const dialog = await openDialog();
+
+  const picker = within(dialog).getByRole("combobox", {
+    name: "Add people or groups",
+  });
+  await user.click(picker);
+  await user.type(picker, "fin");
+  await user.click(await screen.findByRole("option", { name: /Finance/ }));
+  // Platform team is shared already, so it is not offered again.
+  await user.clear(picker);
+  await user.type(picker, "platform");
+  expect(screen.queryByRole("option", { name: /Platform team/ })).toBeNull();
+  await user.keyboard("{Escape}");
+  await user.click(within(dialog).getByRole("button", { name: "Add" }));
+
+  expect(rowNames(dialog)).toContain("Finance1 memberCan use");
+  await user.click(within(dialog).getByRole("button", { name: "Apply" }));
+
+  await waitFor(() => expect(onClosed).toHaveBeenCalled());
+  expect(onApplied).toHaveBeenCalledTimes(1);
+  expect(calls).toEqual([
+    {
+      method: "POST",
+      path: path("/adapter/r-1/share/"),
+      body: { shared_groups: [11, 12] },
+    },
+  ]);
+});
+
+it("offers people by e-mail, never yourself, an admin, a service account or anyone listed", async () => {
+  mockApi(...adapterHandlers([]));
+  const { user } = renderV1(<Harness />);
+  const dialog = await openDialog();
+  await user.click(
+    within(dialog).getByRole("combobox", { name: "Add people or groups" }),
+  );
+  const options = (await screen.findAllByRole("option")).map(visibleText);
+  expect(options).toEqual(["margaretmargaret@example.com", "Finance1 member"]);
+});
+
+it("applies picked chips that were not added yet", async () => {
+  const calls: Call[] = [];
+  mockApi(...adapterHandlers(calls));
+  const { user } = renderV1(<Harness />);
+  const dialog = await openDialog();
+  const picker = within(dialog).getByRole("combobox", {
+    name: "Add people or groups",
+  });
+  await user.click(picker);
+  await user.type(picker, "margaret@");
+  await user.click(await screen.findByRole("option", { name: /margaret/ }));
+  await user.keyboard("{Escape}");
+  await user.click(within(dialog).getByRole("button", { name: "Apply" }));
+  await waitFor(() => expect(calls).toHaveLength(1));
+  expect(calls[0]?.body).toEqual({ shared_users: [3, 6] });
+});
+
+it("shares a workflow with the whole organisation, listing only its owners", async () => {
+  const calls: Call[] = [];
+  mockApi(
+    ...resourceHandlers(
+      "/workflow/w-9/",
+      "/workflow/w-9/users/",
+      accessFixture,
+      calls,
+    ),
+  );
+  const { user } = renderV1(
+    <Harness
+      adapter={shareAdapters.workflow}
+      resourceId="w-9"
+      resourceName="Sonnet 5 bedrock"
+    />,
+  );
+  const dialog = await openDialog();
+  await user.click(
+    within(dialog).getByRole("switch", {
+      name: "Share with everyone in Example Org",
+    }),
+  );
+  expect(rowNames(dialog)).toEqual([
+    "ada (you)ada@example.comOwner",
+    "gracegrace@example.comCo-owner",
+  ]);
+  expect(
+    within(dialog).queryByRole("combobox", { name: "Add people or groups" }),
+  ).toBeNull();
+  await user.click(within(dialog).getByRole("button", { name: "Apply" }));
+  await waitFor(() => expect(calls).toHaveLength(1));
+  // The people and the group are kept for when the switch goes off again.
+  expect(calls[0]).toEqual({
+    method: "POST",
+    path: path("/workflow/w-9/share/"),
+    body: { shared_to_org: true },
+  });
+});
+
+it("shows the last owner without a remove or demote control, and says why", async () => {
+  mockApi(...adapterHandlers([], soleOwnerFixture));
+  renderV1(<Harness />);
+  const dialog = await openDialog();
+  expect(rowNames(dialog)).toEqual(["ada (you)ada@example.comOwner"]);
+  expect(
+    within(dialog).queryByRole("button", { name: "Access for ada" }),
+  ).toBeNull();
+  expect(
+    within(dialog).getByText(/You are the only owner/),
+  ).toBeInTheDocument();
+});
+
+it("guards the remaining owner once the other is removed", async () => {
+  mockApi(...adapterHandlers([]));
+  const { user } = renderV1(<Harness />);
+  const dialog = await openDialog();
+  expect(within(dialog).queryByText(/the only owner/)).toBeNull();
+  await user.click(
+    within(dialog).getByRole("button", { name: "Access for grace" }),
+  );
+  // Grace is not the caller, so she can be demoted as well as removed.
+  expect(
+    screen.getByRole("menuitem", { name: "Change to can use" }),
+  ).toBeInTheDocument();
+  await user.click(screen.getByRole("menuitem", { name: "Remove access" }));
+  expect(
+    within(dialog).queryByRole("button", { name: "Access for ada" }),
+  ).toBeNull();
+  expect(
+    within(dialog).getByText(/You are the only owner/),
+  ).toBeInTheDocument();
+});
+
+it("never offers to demote yourself", async () => {
+  mockApi(...adapterHandlers([]));
+  const { user } = renderV1(<Harness />);
+  const dialog = await openDialog();
+  await user.click(
+    within(dialog).getByRole("button", { name: "Access for ada" }),
+  );
+  expect(
+    screen.queryByRole("menuitem", { name: "Change to can use" }),
+  ).toBeNull();
+  expect(
+    screen.getByRole("menuitem", { name: "Remove access" }),
+  ).toBeInTheDocument();
+});
+
+it("promotes a person to co-owner from the row menu", async () => {
+  const calls: Call[] = [];
+  mockApi(...adapterHandlers(calls));
+  const { user } = renderV1(<Harness />);
+  const dialog = await openDialog();
+  await user.click(
+    within(dialog).getByRole("button", { name: "Access for linus" }),
+  );
+  await user.click(screen.getByRole("menuitem", { name: "Make co-owner" }));
+  expect(rowNames(dialog)).toContain("linuslinus@example.comCo-owner");
+  await user.click(within(dialog).getByRole("button", { name: "Apply" }));
+  await waitFor(() => expect(calls).toHaveLength(2));
+  expect(calls).toEqual([
+    {
+      method: "POST",
+      path: path("/adapter/r-1/owners/"),
+      body: { user_id: 3 },
+    },
+    {
+      method: "POST",
+      path: path("/adapter/r-1/share/"),
+      body: { shared_users: [] },
+    },
+  ]);
+});
+
+it("demotes a co-owner: the owner row goes before the share re-adds them", async () => {
+  const calls: Call[] = [];
+  mockApi(...adapterHandlers(calls));
+  const { user } = renderV1(<Harness />);
+  const dialog = await openDialog();
+  await user.click(
+    within(dialog).getByRole("button", { name: "Access for grace" }),
+  );
+  await user.click(screen.getByRole("menuitem", { name: "Change to can use" }));
+  await user.click(
+    within(dialog).getByRole("button", { name: "Access for linus" }),
+  );
+  await user.click(screen.getByRole("menuitem", { name: "Remove access" }));
+  await user.click(
+    within(dialog).getByRole("button", { name: "Access for Platform team" }),
+  );
+  await user.click(screen.getByRole("menuitem", { name: "Remove access" }));
+  await user.click(within(dialog).getByRole("button", { name: "Apply" }));
+  await waitFor(() => expect(calls).toHaveLength(2));
+  expect(calls).toEqual([
+    {
+      method: "DELETE",
+      path: path("/adapter/r-1/owners/2/"),
+      body: null,
+    },
+    {
+      method: "POST",
+      path: path("/adapter/r-1/share/"),
+      body: { shared_users: [2], shared_groups: [] },
+    },
+  ]);
+});
+
+it("stops at a failed step, says what was saved and shows the access as it is now", async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  const calls: Call[] = [];
+  let promoted = false;
+  mockApi(
+    http.post(path("/adapter/r-1/share/"), () =>
+      HttpResponse.json(
+        {
+          type: "validation_error",
+          errors: [
+            { code: "invalid", detail: "Not allowed.", attr: "shared_users" },
+          ],
+        },
+        { status: 400, headers: { "X-Request-ID": "req-7" } },
+      ),
+    ),
+    ...resourceHandlers(
+      "/adapter/r-1/",
+      "/adapter/users/r-1/",
+      () =>
+        promoted
+          ? {
+              ...accessFixture,
+              co_owners: [
+                ...accessFixture.co_owners,
+                { id: 3, email: "linus@example.com" },
+              ],
+            }
+          : accessFixture,
+      calls,
+    ),
+  );
+  const onClosed = vi.fn();
+  const { user } = renderV1(<Harness onClosed={onClosed} />);
+  const dialog = await openDialog();
+  await user.click(
+    within(dialog).getByRole("button", { name: "Access for linus" }),
+  );
+  await user.click(screen.getByRole("menuitem", { name: "Make co-owner" }));
+  promoted = true;
+  await user.click(within(dialog).getByRole("button", { name: "Apply" }));
+
+  const alert = await within(dialog).findByRole("alert");
+  expect(alert).toHaveTextContent("1 of 2 changes were saved");
+  expect(alert).toHaveTextContent("req-7");
+  expect(calls.map((c) => c.method)).toEqual(["POST"]);
+  expect(onClosed).not.toHaveBeenCalled();
+  // Read again: Linus is a co-owner now, and the draft starts from that.
+  await waitFor(() =>
+    expect(rowNames(dialog)).toContain("linuslinus@example.comCo-owner"),
+  );
+  expect(within(dialog).getByRole("button", { name: "Apply" })).toBeDisabled();
+});
+
+it("says nothing was saved when the first step fails", async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  mockApi(
+    http.post(path("/adapter/r-1/share/"), () =>
+      HttpResponse.json({ detail: "Forbidden" }, { status: 403 }),
+    ),
+    ...adapterHandlers([]),
+  );
+  const { user } = renderV1(<Harness />);
+  const dialog = await openDialog();
+  await user.click(
+    within(dialog).getByRole("switch", {
+      name: "Share with everyone in Example Org",
+    }),
+  );
+  await user.click(within(dialog).getByRole("button", { name: "Apply" }));
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+    "No changes were saved.",
+  );
+});
+
+it("throws staged changes away on Cancel", async () => {
+  const calls: Call[] = [];
+  mockApi(...adapterHandlers(calls));
+  const onClosed = vi.fn();
+  const { user } = renderV1(<Harness onClosed={onClosed} />);
+  const dialog = await openDialog();
+  await user.click(
+    within(dialog).getByRole("switch", {
+      name: "Share with everyone in Example Org",
+    }),
+  );
+  await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  expect(onClosed).toHaveBeenCalled();
+  expect(calls).toEqual([]);
+});
+
+it("is read-only for someone who may not change access", async () => {
+  mockApi(...adapterHandlers([]));
+  renderV1(<Harness canEdit={false} />);
+  const dialog = await openDialog();
+  expect(
+    within(dialog).getByRole("switch", {
+      name: "Share with everyone in Example Org",
+    }),
+  ).toBeDisabled();
+  expect(within(dialog).queryByRole("combobox")).toBeNull();
+  expect(
+    within(dialog).queryByRole("button", { name: /^Access for/ }),
+  ).toBeNull();
+  expect(within(dialog).queryByText(/the only owner/)).toBeNull();
+  expect(within(dialog).queryByRole("button", { name: "Apply" })).toBeNull();
+  expect(
+    within(dialog).getAllByRole("button", { name: "Close" }).length,
+  ).toBeGreaterThan(0);
+});
+
+it("leaves out the organisation switch for a resource that cannot be shared org-wide", async () => {
+  mockApi(...adapterHandlers([]));
+  renderV1(<Harness allowOrgShare={false} />);
+  const dialog = await openDialog();
+  expect(within(dialog).queryByRole("switch")).toBeNull();
+});
+
+it("shows a failed read with Retry, which reads again", async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  let fail = true;
+  mockApi(
+    ...directoryHandlers(DEFAULT_SESSION),
+    http.get(path("/adapter/users/r-1/"), () =>
+      fail
+        ? HttpResponse.json({ detail: "Not found." }, { status: 404 })
+        : HttpResponse.json(accessFixture),
+    ),
+  );
+  const { user } = renderV1(<Harness />);
+  const dialog = await screen.findByRole("dialog");
+  const alert = await within(dialog).findByRole("alert");
+  fail = false;
+  await user.click(within(alert).getByRole("button", { name: "Retry" }));
+  await openDialog();
+});
+
+it("drops chips left in the picker once the switch hides it", async () => {
+  const calls: Call[] = [];
+  mockApi(...adapterHandlers(calls));
+  const { user } = renderV1(<Harness />);
+  const dialog = await openDialog();
+  const picker = within(dialog).getByRole("combobox", {
+    name: "Add people or groups",
+  });
+  await user.click(picker);
+  await user.type(picker, "margaret@");
+  await user.click(await screen.findByRole("option", { name: /margaret/ }));
+  await user.keyboard("{Escape}");
+  await user.click(
+    within(dialog).getByRole("switch", {
+      name: "Share with everyone in Example Org",
+    }),
+  );
+  await user.click(within(dialog).getByRole("button", { name: "Apply" }));
+  await waitFor(() => expect(calls).toHaveLength(1));
+  expect(calls[0]?.body).toEqual({ shared_to_org: true });
+});
+
+it("reads nothing while closed", async () => {
+  renderV1(<Harness open={false} />);
+  await delay(10);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
