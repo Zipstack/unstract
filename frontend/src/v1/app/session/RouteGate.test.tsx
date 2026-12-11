@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { RouteAccess } from "@v1/app/registry/types";
 import {
@@ -9,8 +9,12 @@ import {
 } from "@v1/lib/plugins";
 import { useSession } from "@v1/lib/session";
 import { currentOrganizationId } from "@v1/services/context";
+import type { SearchResponse } from "@v1/services/globalSearch";
+import { SIDEBAR_ICON_BUTTON_CLASS } from "@v1/shell";
+import { UNAVAILABLE_HINT } from "@v1/shell/search/GlobalSearchPanel";
 import { useOldVersionStore } from "@v1/stores/oldVersion";
 import {
+  apiPath,
   DEFAULT_SESSION,
   HttpResponse,
   http,
@@ -396,6 +400,74 @@ describe("RouteGate shell", () => {
     expect(banner).toBeInTheDocument();
     expect(rail).toBeInTheDocument();
     expect(main).toContainElement(content);
+  });
+
+  it("puts global search in the top bar, styled for it", async () => {
+    mockApi(...sessionHandlers(member));
+    renderGate("authenticated", { shell: true });
+    await screen.findByText("page for Ada in Example Org");
+    const trigger = within(shellParts().banner as HTMLElement).getByRole(
+      "button",
+      { name: "Search" },
+    );
+    for (const name of SIDEBAR_ICON_BUTTON_CLASS.split(" ")) {
+      expect(trigger).toHaveClass(name);
+    }
+  });
+
+  it("opens one search panel per shortcut: ⌘K / Ctrl+K and / are bound once", async () => {
+    mockApi(...sessionHandlers(member));
+    renderGate("authenticated", { shell: true });
+    await screen.findByText("page for Ada in Example Org");
+    const palettes = () => screen.queryAllByRole("dialog", { name: "Search" });
+
+    fireEvent.keyDown(document.body, { key: "k", code: "KeyK", ctrlKey: true });
+    fireEvent.keyDown(document.body, { key: "k", code: "KeyK", metaKey: true });
+    expect(palettes()).toHaveLength(1);
+    await userEvent.keyboard("{Escape}");
+    expect(palettes()).toHaveLength(0);
+
+    fireEvent.keyDown(document.body, { key: "/" });
+    expect(palettes()).toHaveLength(1);
+  });
+
+  it("greys out a result while no v1 page or route can open it", async () => {
+    const answer: SearchResponse = {
+      query: "inv",
+      groups: [
+        {
+          type: "workflow",
+          label: "Workflows",
+          has_more: false,
+          results: [
+            {
+              type: "workflow",
+              id: "w1",
+              name: "Invoice to ERP sync",
+              context: null,
+              match: "name",
+              route: { key: "workflow.detail", params: { id: "w1" } },
+            },
+          ],
+        },
+      ],
+      failed_types: [],
+    };
+    mockApi(
+      ...sessionHandlers(member),
+      http.get(`*${apiPath(member, "/search/")}`, () =>
+        HttpResponse.json(answer),
+      ),
+    );
+    renderGate("authenticated", { shell: true });
+    await screen.findByText("page for Ada in Example Org");
+    await userEvent.click(screen.getByRole("button", { name: "Search" }));
+    await userEvent.keyboard("inv");
+    const row = await screen.findByRole("option", {
+      name: /Invoice to ERP sync/,
+    });
+    expect(row).toHaveAttribute("aria-disabled", "true");
+    expect(row).toHaveTextContent(UNAVAILABLE_HINT);
   });
 
   it("renders a signed-in page with no shell when not asked for one", async () => {
