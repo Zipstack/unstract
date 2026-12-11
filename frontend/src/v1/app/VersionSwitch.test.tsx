@@ -34,13 +34,22 @@ import { VersionSwitch } from "./VersionSwitch";
 
 // The version each page view is tagged with.
 const versions = vi.hoisted((): string[] => []);
+// Holds DEMO-PENDING's chunk until a test releases it.
+const pendingChunk = vi.hoisted(() => {
+  let release: () => void = () => undefined;
+  const loaded = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { loaded, release: () => release() };
+});
 // v1 pages load the session first, and the first v1 render loads its chunks: past findBy's 1 s default under coverage.
 configure({ asyncUtilTimeout: 3000 });
 
 // Core tests render without plugins, whatever the build's distribution.
 vi.mock("@v1/plugins", async () => {
   const { buildRegistry, makeSlot } = await import("@v1/lib/plugins");
-  return { PluginSlot: makeSlot(buildRegistry([], "oss"), () => undefined) };
+  const registry = buildRegistry([], "oss");
+  return { registry, PluginSlot: makeSlot(registry, () => undefined) };
 });
 
 vi.mock("@v1/lib/analytics", () => ({
@@ -57,22 +66,55 @@ const signedIn = (org = "acme") =>
     }),
   );
 
-// Two test-only pages beside the real demo ones: one that fails to render on
-// its sub-route, and one whose chunk is gone after a deploy.
+// Test-only pages beside the real demo ones: one that fails to render on its
+// sub-route, one whose chunk is gone after a deploy, and two that count.
 vi.mock("./pages", async (importOriginal) => {
   const real = await importOriginal<typeof import("./pages")>();
-  const { lazy } = await import("react");
+  const { lazy, useState } = await import("react");
   const { useLocation } = await import("react-router-dom");
+  const { ContextBar, TabBar } = await import("@v1/shell");
+  /** A page with its title in the context bar and one tab named after it. */
+  const titled = (title: string) =>
+    function TitledPage() {
+      return (
+        <div data-testid={title}>
+          <ContextBar title={title} />
+          <TabBar
+            label={`${title} tabs`}
+            tabs={[{ value: "one", label: `${title} tab` }]}
+            value="one"
+            onValueChange={() => undefined}
+          />
+          {title} content
+        </div>
+      );
+    };
   function FlakyPage() {
     if (useLocation().pathname.endsWith("/details")) {
       throw new Error("render failed");
     }
-    return <main data-testid="v1-flaky">flaky queue</main>;
+    return <div data-testid="v1-flaky">flaky queue</div>;
   }
+  /** Two pages with the same markup and state, but each its own component. */
+  const counter = (name: string) =>
+    function CounterPage() {
+      const [count, setCount] = useState(0);
+      return (
+        <button type="button" onClick={() => setCount(count + 1)}>
+          {name} count {count}
+        </button>
+      );
+    };
   return {
     PAGE_COMPONENTS: {
       ...real.PAGE_COMPONENTS,
       "DEMO-FLAKY": lazy(async () => ({ default: FlakyPage })),
+      "DEMO-COUNT-A": lazy(async () => ({ default: counter("a") })),
+      "DEMO-COUNT-B": lazy(async () => ({ default: counter("b") })),
+      "DEMO-TITLED": lazy(async () => ({ default: titled("First page") })),
+      "DEMO-PENDING": lazy(() =>
+        pendingChunk.loaded.then(() => ({ default: titled("Second page") })),
+      ),
       "DEMO-CHUNK": lazy(() =>
         Promise.reject(
           new TypeError(
@@ -226,11 +268,11 @@ describe("VersionSwitch", () => {
     expect(window.localStorage.getItem(oldVersionStorageKey("7"))).toBeNull();
   });
 
-  it("demo links keep an encoded org name in one segment", async () => {
+  it("demo tabs keep an encoded org name in one segment", async () => {
     const user = userEvent.setup();
     mockApi(...signedIn("a/b"));
     renderAt("/a%2Fb/v1-demo-review");
-    await user.click(await screen.findByRole("link", { name: "Details" }));
+    await user.click(await screen.findByRole("tab", { name: "Details" }));
     expect(where()).toBe("/a%2Fb/v1-demo-review/details");
     expect(screen.getByTestId("v1-demo-review")).toBeTruthy();
   });
@@ -540,5 +582,137 @@ describe("VersionSwitch", () => {
     renderAt("/acme/v1-demo", { registry });
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(reload).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("VersionSwitch between two v1 pages", () => {
+  const rail = () => screen.getByRole("navigation", { name: "Main" });
+
+  /** A test-only page at `/:orgName/<path>`, otherwise like the demo page. */
+  const page = (key: `DEMO-${string}`, path: string) =>
+    ({
+      ...DEMO_PAGES[0],
+      page: key,
+      v1Routes: [`/:orgName/${path}`],
+      replaces: [],
+      toV0: {},
+      toV1: {},
+    }) as const;
+
+  it("keeps the same rail element when moving between two v1 pages", async () => {
+    const user = userEvent.setup();
+    renderAt("/acme/v1-demo-review");
+    await screen.findByTestId("v1-demo-review");
+    const before = rail();
+    await user.click(
+      screen.getByRole("link", { name: "Back to v1 demo page" }),
+    );
+    expect(await screen.findByTestId("v1-demo")).toBeTruthy();
+    expect(where()).toBe("/acme/v1-demo");
+    expect(rail()).toBe(before);
+  });
+
+  it("gives the second page a fresh component", async () => {
+    const user = userEvent.setup();
+    const a = page("DEMO-COUNT-A", "count-a");
+    const b = page("DEMO-COUNT-B", "count-b");
+    renderAt("/acme/count-a", { registry: { pages: [a, b], entries: [a, b] } });
+    await user.click(await screen.findByRole("button", { name: "a count 0" }));
+    expect(screen.getByRole("button", { name: "a count 1" })).toBeTruthy();
+    const before = rail();
+
+    act(() => {
+      navigate("/acme/count-b");
+    });
+    expect(
+      await screen.findByRole("button", { name: "b count 0" }),
+    ).toBeTruthy();
+    expect(rail()).toBe(before);
+  });
+
+  it("while the next page's chunk loads, shows the loading state under the previous page's bars, keeping the rail", async () => {
+    const first = page("DEMO-TITLED", "first");
+    const second = page("DEMO-PENDING", "second");
+    renderAt("/acme/first", {
+      registry: { pages: [first, second], entries: [first, second] },
+    });
+    await screen.findByTestId("First page");
+    const contextBar = () =>
+      document.querySelector('[data-slot="context-bar-slot"]');
+    const tabBar = () => document.querySelector('[data-slot="tab-bar-slot"]');
+    expect(contextBar()).toHaveTextContent("First page");
+    expect(tabBar()).toHaveTextContent("First page tab");
+    const before = rail();
+
+    // A real router navigation, not a remount.
+    act(() => {
+      navigate("/acme/second");
+    });
+    expect(where()).toBe("/acme/second");
+    // React hides the old page's own elements (display: none) and main shows
+    // the page's loading state. The old page's bars are portals, which React
+    // does not hide, so its title and tabs stay in the bars until the new
+    // page mounts its own.
+    expect(screen.getByTestId("First page")).not.toBeVisible();
+    expect(
+      screen.getByRole("heading", { level: 1, name: "First page" }),
+    ).toBeVisible();
+    expect(screen.getByRole("tab", { name: "First page tab" })).toBeVisible();
+    expect(
+      screen.getByRole("main").querySelector('[data-slot="skeleton-text"]'),
+    ).toBeVisible();
+    expect(rail()).toBe(before);
+
+    await act(async () => {
+      pendingChunk.release();
+    });
+    expect(await screen.findByTestId("Second page")).toBeTruthy();
+    expect(screen.queryByTestId("First page")).toBeNull();
+    expect(contextBar()).toHaveTextContent("Second page");
+    expect(contextBar()).not.toHaveTextContent("First page");
+    expect(tabBar()).toHaveTextContent("Second page tab");
+    expect(tabBar()).not.toHaveTextContent("First page");
+    expect(
+      screen.getByRole("main").querySelector('[data-slot="skeleton-text"]'),
+    ).toBeNull();
+    expect(rail()).toBe(before);
+  });
+
+  it("clears a failure outside the page when the user moves to another page", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    // No component: V1App itself throws, above the page's own boundary.
+    const broken = page("DEMO-BROKEN", "broken");
+    const registry = {
+      pages: [broken, DEMO_PAGES[0]],
+      entries: [broken, DEMO_PAGES[0]],
+    };
+    renderAt("/acme/broken", { registry });
+    expect(await screen.findByRole("alert")).toBeTruthy();
+
+    act(() => {
+      navigate("/acme/v1-demo");
+    });
+    expect(await screen.findByTestId("v1-demo")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("clears a page's failure when the user moves to another page, keeping the shell", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const flaky = { ...DEMO_PAGES[1], page: "DEMO-FLAKY" } as const;
+    const registry = {
+      pages: [flaky, DEMO_PAGES[0]],
+      entries: [flaky, DEMO_PAGES[0]],
+    };
+    renderAt("/acme/v1-demo-review/details", { registry });
+    const alert = await screen.findByRole("alert");
+    expect(screen.getByRole("main")).toContainElement(alert);
+    const before = rail();
+
+    act(() => {
+      navigate("/acme/v1-demo");
+    });
+    expect(await screen.findByTestId("v1-demo")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(rail()).toBe(before);
   });
 });

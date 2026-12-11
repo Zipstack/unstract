@@ -38,7 +38,7 @@ const TABS = [
   { key: "API", label: "API Executions", Icon: ApiDeployments },
   { key: "WF", label: "Workflow Executions", Icon: Workflows },
   { key: "TASK", label: "Task Executions", Icon: Task },
-  { key: AGENT_KV_TAB, label: "Agentic Extraction", Icon: ScanText },
+  { key: AGENT_KV_TAB, label: "SuperExtract", Icon: ScanText },
 ];
 const TAB_KEYS = new Set(TABS.map((tab) => tab.key));
 
@@ -92,7 +92,7 @@ function ExecutionLogs() {
     setPagination((prev) => ({ ...prev, current: 1 }));
     // Clear the sort as well as the page. The four execution tabs share one
     // column set so a sort carried across them still meant something; the
-    // Agentic Extraction tab does not, and its endpoint lists a different set
+    // SuperExtract tab does not, and its endpoint lists a different set
     // of `ordering_fields`. A term naming a field the new tab does not offer
     // is dropped by DRF and replaced with the default, so the header would
     // keep showing a sort arrow for an order the rows are not in.

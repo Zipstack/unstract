@@ -3,15 +3,18 @@
  * ship in every build but are reachable only with VITE_V1_DEV_ROUTES=true.
  * DemoReviewPage stands in for Human Review: its "Switch to old version"
  * control is the shape of the one P6-T07 builds. DemoPage also lists the
- * organisation's LLM adapters, the sample of the data layer (UN-4313).
+ * organisation's LLM adapters, the sample of the data layer (UN-4313). Both
+ * render inside the app shell, which owns <main>: they put their title in a
+ * ContextBar, and the review page its Queue and Details in a TabBar.
  */
 
 import { useQuery } from "@tanstack/react-query";
 import { QueryView } from "@v1/components/patterns/QueryView";
 import { adapterQueries } from "@v1/services/adapters";
+import { ContextBar, TabBar } from "@v1/shell";
 import { useOldVersionStore } from "@v1/stores/oldVersion";
 import type { JSX } from "react";
-import { Link, useParams } from "react-router-dom";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 
 function LlmAdapters(): JSX.Element {
   const adapters = useQuery(adapterQueries.list({ adapterType: "LLM" }));
@@ -34,30 +37,54 @@ function LlmAdapters(): JSX.Element {
 
 export function DemoPage(): JSX.Element {
   return (
-    <main className="ui:flex ui:flex-col ui:gap-4 ui:p-6" data-testid="v1-demo">
-      <h1 className="ui:text-page-title">v1 demo page</h1>
+    <div className="ui:flex ui:flex-col ui:gap-4" data-testid="v1-demo">
+      <ContextBar title="v1 demo page" />
       <section className="ui:flex ui:flex-col ui:gap-2">
         <h2 className="ui:text-section-title">LLM adapters</h2>
         <LlmAdapters />
       </section>
-    </main>
+    </div>
   );
 }
+
+const REVIEW_TABS = [
+  { value: "queue", label: "Queue" },
+  { value: "details", label: "Details" },
+] as const;
 
 export function DemoReviewPage(): JSX.Element {
   // useParams decodes, so encode again to keep e.g. `a%2Fb` one segment.
   const org = encodeURIComponent(useParams().orgName ?? "");
+  const navigate = useNavigate();
+  // The tab is the route: /details is Details, the page's own URL is Queue.
+  const tab = useLocation().pathname.endsWith("/details") ? "details" : "queue";
   const setOldVersion = useOldVersionStore((s) => s.setOldVersion);
   return (
-    <main className="ui:p-6" data-testid="v1-demo-review">
-      <h1 className="ui:text-page-title">v1 demo review</h1>
-      <nav className="ui:flex ui:gap-4">
-        <Link to={`/${org}/v1-demo-review`}>Queue</Link>
-        <Link to={`/${org}/v1-demo-review/details`}>Details</Link>
-      </nav>
-      <button type="button" onClick={() => setOldVersion(true)}>
-        Switch to old version
-      </button>
-    </main>
+    <div className="ui:flex ui:flex-col ui:gap-4" data-testid="v1-demo-review">
+      <ContextBar
+        title="v1 demo review"
+        back={{ to: `/${org}/v1-demo`, label: "Back to v1 demo page" }}
+      />
+      <TabBar
+        label="Review views"
+        tabs={REVIEW_TABS}
+        value={tab}
+        onValueChange={(next) =>
+          navigate(
+            next === "details"
+              ? `/${org}/v1-demo-review/details`
+              : `/${org}/v1-demo-review`,
+          )
+        }
+      />
+      <p className="ui:text-body-small">
+        {tab === "details" ? "Review details" : "Review queue"}
+      </p>
+      <div>
+        <button type="button" onClick={() => setOldVersion(true)}>
+          Switch to old version
+        </button>
+      </div>
+    </div>
   );
 }
