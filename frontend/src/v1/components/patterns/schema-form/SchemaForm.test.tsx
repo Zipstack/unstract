@@ -8,6 +8,7 @@ import {
 import { Toaster } from "@v1/components/ui/feedback";
 import type { FormErrors } from "@v1/services/errors";
 import { expectNoA11yViolations, renderV1 } from "@v1/test";
+import fixtures from "@v1/test/fixtures/schemas.fixture.json";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { toLocalInput } from "./controls";
@@ -545,6 +546,52 @@ describe("SchemaForm", () => {
     await user.click(screen.getByRole("button", { name: "Remove small.txt" }));
     act(() => finishes[2]());
     expect(values().upload).toBeUndefined();
+  });
+
+  describe("a saved connection's inferred variant", () => {
+    const POSTGRES = fixtures.find((f) => f.id === "databases/postgresql")
+      ?.schema as JsonSchema;
+    const saved = {
+      connectorName: "pg",
+      host: "db.internal",
+      port: "5432",
+      database: "postgres",
+      user: "postgres",
+      password: "secret",
+    };
+    const expectParams = () => {
+      expect(
+        screen.getByRole("radio", { name: "Postgres Params" }),
+      ).toBeChecked();
+      expect(screen.getByLabelText(/^Host/)).toBeInTheDocument();
+      expect(
+        screen.queryByLabelText(/^Connection URL/),
+      ).not.toBeInTheDocument();
+    };
+
+    it("stays Params when host is cleared, seeded with withDefaults", async () => {
+      const { user } = renderV1(
+        <Harness schema={POSTGRES} initial={withDefaults(POSTGRES, saved)} />,
+      );
+      expectParams();
+      await user.clear(screen.getByLabelText(/^Host/));
+      expectParams();
+      await user.clear(screen.getByLabelText(/^Password/));
+      expectParams();
+      // With every Params field blank, only the pinned choice keeps Params.
+      for (const label of [/^Port/, /^Database/, /^User/]) {
+        await user.clear(screen.getByLabelText(label));
+      }
+      expectParams();
+    });
+
+    it("stays Params when host is cleared, seeded with the saved values as they are", async () => {
+      const { user } = renderV1(<Harness schema={POSTGRES} initial={saved} />);
+      expectParams();
+      await user.clear(screen.getByLabelText(/^Host/));
+      expectParams();
+      expect(values().host).toBe("");
+    });
   });
 
   it("is accessible with every widget shown, filled and in error", async () => {
