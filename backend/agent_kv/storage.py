@@ -22,6 +22,10 @@ from unstract.filesystem import FileStorageType, FileSystem
 
 logger = logging.getLogger(__name__)
 
+#: In bytes: the review plugin names a stored file after it, with a prefix, and
+#: object stores limit a path segment to 255.
+INPUT_NAME_MAX = 200
+
 
 def _fs():
     return FileSystem(FileStorageType.AGENT_KV).get_file_storage()
@@ -37,6 +41,16 @@ def stage_input(org_id: str, job_id: str, uploaded_file) -> str:
     data = b"".join(uploaded_file.chunks())
     _fs().write(path=ref, mode="wb", data=data)
     return ref
+
+
+def document_name(uploaded_file) -> str:
+    """The caller's file name, made safe to store and to show a reviewer."""
+    name = os.path.basename((uploaded_file.name or "").replace("\\", "/"))
+    name = "".join(c for c in name if c.isprintable() and c != '"').strip()
+    stem, ext = os.path.splitext(name)
+    while len((stem + ext).encode()) > INPUT_NAME_MAX:
+        stem, ext = (stem[:-1], ext) if stem else (stem, ext[:-1])
+    return stem + ext
 
 
 def write_result(
