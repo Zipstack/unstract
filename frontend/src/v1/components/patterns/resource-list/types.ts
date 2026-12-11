@@ -55,8 +55,9 @@ export type ResourceListData<TRow> = Readonly<{
  * Where paging, sorting and filtering run. `server`: the endpoint does them
  * from the list state, and `rows` is one page. `client`: the endpoint returns
  * every row and the pattern searches, filters, sorts and pages them in the
- * browser, up to `limit` rows (the page spec states the limit); past it, the
- * footer says only the first `limit` are shown.
+ * browser, showing at most `limit` rows (the page spec states the limit).
+ * Search and filters reach every row, so one past the limit is found by
+ * searching; while more match, the footer says only the first `limit` show.
  */
 export type ResourceListPaging<TRow> =
   | Readonly<{ mode: "server" }>

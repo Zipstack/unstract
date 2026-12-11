@@ -102,21 +102,31 @@ const query = useQuery(deploymentQueries.list({ ...list.state, … }));
   row; the pattern searches (`matchesSearch`, default the row label, given the
   search trimmed and lower case), filters (`matchesFilters`), sorts (as the
   table does: text case-blind and numeric-aware, missing values last) and
-  pages in the browser, up to `limit`, the limit the page spec states. Past
-  it, the footer says only the first `limit` are shown.
+  pages in the browser. It shows at most `limit` rows, the limit the page
+  spec states: the first `limit` in the list's order. Search and filters
+  reach every row the endpoint returned, so a row past the limit is found by
+  searching for it; while more rows match than the limit, the footer says
+  only the first `limit` are shown.
 - **Selection** (with `bulkActions`) is held by the pattern. A deleted row
-  leaves it. In client mode only selected rows that match the search and
-  filters reach `bulkActions`' `selectedIds`, as the table does with client
-  pagination; hidden ones come back when the search clears. With server
-  paging, act on `selectedIds` (it spans pages).
+  leaves it. In client mode only selected rows the list shows (matching the
+  search and filters, within the limit) reach `bulkActions`, as the table does
+  with client pagination; hidden ones come back when the search clears, and
+  `selectedRows` holds them on every page. With server paging the table holds
+  one page, so act on `selectedIds` (it spans pages); `selectedRows` holds
+  only the loaded page's.
 - **Rows.** One kebab per row, which also opens on right-click. A row click
   (or Enter on it) opens the drawer. Row expansion is the table's.
 - **Drawer.** Opening it pushes `?id=<row id>`, marked in the history state
-  as this list's, so Back closes it. Closing goes back over that entry, so
-  no dead entry is left; a drawer that arrived by link has no entry of ours,
-  and closing it replaces the id away. A row on the page opens at once. A row
-  that is not (a deep link to another page) loads through `drawer.rowQuery`;
-  without one, or while the list still loads, the drawer shows a skeleton,
+  as this list's, so Back closes it; clicking the open row again pushes
+  nothing. Closing goes back over that entry, so no dead entry is left; a
+  drawer that arrived by link has no entry of ours, and closing it replaces
+  the id away. One edge: a list write that replaces the drawer's entry while
+  it is open (a search typed just before the row click, landing after its
+  pause) drops the mark, so closing replaces too and one extra Back step is
+  left. A row on the page opens at once. A row that is not (a deep link to
+  another page) loads through `drawer.rowQuery`, with all its options
+  (`select`, `retry`…); without one, or while the list still loads, the
+  drawer shows a skeleton,
   then "{Noun} not found". The drawer is one element throughout, so a row
   that loads late fills it. It opens in a handler of its own, as the list
   toolbar requires of other URL writers.

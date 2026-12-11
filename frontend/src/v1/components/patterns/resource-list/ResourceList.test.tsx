@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { ConfirmHost } from "@v1/components/ui/dialog";
 import { Toaster } from "@v1/components/ui/feedback";
 import { defineListState, useListState } from "@v1/components/ui/list-toolbar";
@@ -478,6 +478,114 @@ describe("review follow-ups", () => {
     );
   });
 
+  it("gives client-mode bulk actions the selected rows of every page", async () => {
+    const bulk = ({
+      selectedRows,
+    }: {
+      selectedRows: readonly MockDeployment[];
+    }) => (
+      <output data-testid="bulk-rows">
+        {selectedRows.map((row) => row.id).join(",")}
+      </output>
+    );
+    const { user } = render(
+      <MockResourceList
+        rows={mockDeployments(20)}
+        clientLimit={100}
+        bulkActions={bulk}
+      />,
+      "/?pageSize=10",
+    );
+    await user.click(
+      screen.getByRole("checkbox", { name: "Select health-monitoring API" }),
+    );
+    await user.click(screen.getByRole("button", { name: /Next/ }));
+    await user.click(
+      await screen.findByRole("checkbox", {
+        name: "Select masa_eob_extraction 2",
+      }),
+    );
+    expect(screen.getByTestId("bulk-rows")).toHaveTextContent(/^dep-1,dep-11$/);
+  });
+
+  it("closes a drawer it opened by going back once its row is deleted", async () => {
+    const { user } = render(<MockResourceList />);
+    const before = locationKey();
+    await user.click(within(rowOf("dep-1")).getByText("health-monitoring API"));
+    const drawer = await screen.findByRole("dialog", {
+      name: "health-monitoring API",
+    });
+    await user.click(within(drawer).getByRole("button", { name: "Delete" }));
+    const confirm = await screen.findByRole("alertdialog");
+    passGuard();
+    await user.click(
+      within(confirm).getByRole("button", { name: "Delete API deployment" }),
+    );
+    await waitFor(() => expect(locationKey()).toBe(before));
+    expect(search()).toBe("");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("leaves no way Back into a deep-linked drawer once it is closed", async () => {
+    const { user } = render(<MockResourceList />, "/?q=masa&id=dep-3");
+    const drawer = await screen.findByRole("dialog", { name: "masa_cms" });
+    await user.click(within(drawer).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await user.click(screen.getByTestId("browser-back"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("pushes one entry when the same row is clicked twice", async () => {
+    const { user } = render(<MockResourceList />);
+    const before = locationKey();
+    // Two clicks that both reach the row (a modal's outside dismiss listens
+    // for pointerdown, which these do not send).
+    const cell = within(rowOf("dep-3")).getByText("masa_cms");
+    fireEvent.click(cell);
+    fireEvent.click(cell);
+    const drawer = await screen.findByRole("dialog", { name: "masa_cms" });
+    await user.click(within(drawer).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(locationKey()).toBe(before);
+  });
+
+  it("keeps the page's rowQuery options, such as select", async () => {
+    function Page(): JSX.Element {
+      const list = useListState(MOCK_LIST);
+      return (
+        <ResourceList
+          title="API deployments"
+          noun="API deployment"
+          list={list}
+          data={{
+            status: "success",
+            rows: ROWS,
+            total: 900,
+            refetch: () => undefined,
+          }}
+          paging={{ mode: "server" }}
+          columns={MOCK_COLUMNS}
+          getRowId={(row) => row.id}
+          getRowLabel={(row) => row.name}
+          drawer={{
+            title: (row) => row.name,
+            content: (row) => row.workflow,
+            rowQuery: (id) => ({
+              queryKey: ["mock-select", id],
+              queryFn: async () => ({ ...ROWS[0], id, name: "raw" }),
+              select: (row) => ({ ...row, name: "selected API" }),
+            }),
+          }}
+          empty={{ title: "None", description: "None yet." }}
+        />
+      );
+    }
+    render(<Page />, "/?id=dep-900");
+    expect(
+      await screen.findByRole("dialog", { name: "selected API" }),
+    ).toBeInTheDocument();
+  });
+
   it("does not fetch the row its drawer is deleting", async () => {
     const far: MockDeployment = {
       ...ROWS[0],
@@ -648,12 +756,37 @@ describe("list state", () => {
     const names = screen
       .getAllByTestId(/^mock-deployment-list-row-/)
       .map((row) => within(row).getAllByRole("cell")[1]?.textContent ?? "");
-    // Only rows within the first 30 that match, descending.
+    // Every row that matches, the limit not reached, descending.
     expect(names.every((name) => name.includes("masa"))).toBe(true);
+    expect(names).toHaveLength(12);
     expect(names).toEqual([...names].sort().reverse());
+    expect(screen.queryByText(/Showing the first 30/)).toBeNull();
+  });
+
+  it("states the client limit, and finds a row past it by searching", async () => {
+    const { user } = render(
+      <MockResourceList rows={mockDeployments(40)} clientLimit={30} />,
+    );
     expect(
       screen.getByText(/Showing the first 30 API deployments/),
     ).toBeInTheDocument();
+    // dep-31, the 31st row, is "masa_cms 5".
+    expect(screen.queryByTestId("mock-deployment-list-row-dep-31")).toBeNull();
+    await user.type(
+      screen.getByRole("searchbox", { name: "Search API deployments" }),
+      "masa_cms 5{Enter}",
+    );
+    expect(rowOf("dep-31")).toBeInTheDocument();
+    expect(screen.queryByText(/Showing the first 30/)).toBeNull();
+  });
+
+  it("brings a client page past the end into range in place", () => {
+    render(
+      <MockResourceList rows={mockDeployments(40)} clientLimit={30} />,
+      "/?page=9&pageSize=10",
+    );
+    expect(search()).toBe("?page=3&pageSize=10");
+    expect(rowOf("dep-21")).toBeInTheDocument();
   });
 });
 

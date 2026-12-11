@@ -20,11 +20,11 @@ export type ClientRowsInput<TRow> = Readonly<{
 export type ClientRows<TRow> = Readonly<{
   /** The rows on the current page. */
   rows: readonly TRow[];
-  /** Rows that match, across every page. */
+  /** Rows shown across every page: the matches, up to the limit. */
   total: number;
-  /** Every row that matches the search and filters, sorted. */
+  /** The rows shown across every page, sorted: the matches, up to the limit. */
   matching: readonly TRow[];
-  /** The endpoint returned more than the stated limit; the rest are not shown. */
+  /** More rows match than the stated limit; the rest are not shown. */
   truncated: boolean;
 }>;
 
@@ -108,18 +108,20 @@ export function clientRows<TRow>(
     pageSize,
   }: ClientRowsInput<TRow>,
 ): ClientRows<TRow> {
-  const truncated = all.length > paging.limit;
-  const capped = truncated ? all.slice(0, paging.limit) : all;
   const needle = search.trim().toLowerCase();
   const matchesSearch =
     paging.matchesSearch ??
     ((row: TRow) => getRowLabel(row).toLowerCase().includes(needle));
-  const matching = capped.filter(
+  // Search and filters reach every row; only what is shown is capped, so a
+  // row past the limit is found by searching for it, as the footer says.
+  const matching = all.filter(
     (row) =>
       (needle === "" || matchesSearch(row, needle)) &&
       (paging.matchesFilters?.(row) ?? true),
   );
-  const sorted = sortRows(matching, columns, sort);
+  const truncated = matching.length > paging.limit;
+  const ordered = sortRows(matching, columns, sort);
+  const sorted = truncated ? ordered.slice(0, paging.limit) : ordered;
   const start = (Math.max(page, 1) - 1) * pageSize;
   return {
     rows: sorted.slice(start, start + pageSize),

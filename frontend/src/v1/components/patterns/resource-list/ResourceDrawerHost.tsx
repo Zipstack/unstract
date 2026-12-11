@@ -47,10 +47,11 @@ export function ResourceDrawerHost<TRow>({
   const fetchOwn =
     !frozen && listed === undefined && drawer.rowQuery !== undefined;
   const own = drawer.rowQuery?.(id);
+  // The page's options whole (select, retry, enabled…); only the fetch is gated.
   const query = useQuery({
+    ...own,
     queryKey: own?.queryKey ?? ["resource-list", "no-row-query", id],
     queryFn: fetchOwn && own?.queryFn ? own.queryFn : skipToken,
-    staleTime: own?.staleTime,
   });
   const found = listed ?? (fetchOwn ? query.data : undefined);
   const row =

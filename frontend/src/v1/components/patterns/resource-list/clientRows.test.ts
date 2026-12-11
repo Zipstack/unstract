@@ -123,6 +123,25 @@ describe("clientRows", () => {
     expect(paged.truncated).toBe(false);
     const capped = run(null, { paging: { mode: "client", limit: 2 } });
     expect(ids(capped.rows)).toEqual(["a", "b"]);
+    expect(capped.total).toBe(2);
+    expect(capped.truncated).toBe(true);
+  });
+
+  it("searches past the limit, so a row it cut is found by searching", () => {
+    const found = run(null, {
+      search: "other",
+      paging: { mode: "client", limit: 2 },
+    });
+    expect(ids(found.rows)).toEqual(["d"]);
+    expect(found.truncated).toBe(false);
+  });
+
+  it("caps after sorting: the first rows in the list's order", () => {
+    const capped = run(
+      { columnId: "name", direction: "asc" },
+      { paging: { mode: "client", limit: 2 } },
+    );
+    expect(ids(capped.rows)).toEqual(["d", "c"]);
     expect(capped.truncated).toBe(true);
   });
 });

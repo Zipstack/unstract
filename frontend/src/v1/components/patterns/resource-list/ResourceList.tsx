@@ -2,10 +2,11 @@ import { NoPermission } from "@v1/components/patterns/NoPermission";
 import { Button } from "@v1/components/ui/button";
 import {
   DataTable,
+  type DataTableBulkContext,
   type DataTableRowAction,
 } from "@v1/components/ui/data-table";
 import { ACTION_ICONS } from "@v1/lib/icons";
-import { type JSX, useCallback, useMemo, useState } from "react";
+import { type JSX, useCallback, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { ContextBar } from "./ContextBar";
 import { clientRows } from "./clientRows";
@@ -63,6 +64,13 @@ export function ResourceList<TRow>(
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const readOnly = access !== "full";
   const openId = drawer ? params.get(drawerParam) : null;
+  // A deleted row's drawer stays frozen until its id leaves the URL; after
+  // that the id is free, so a row that later takes it is not frozen.
+  useEffect(() => {
+    if (deletingId !== null && openId !== deletingId) {
+      setDeletingId(null);
+    }
+  }, [openId, deletingId]);
 
   // Open pushes a history entry marked as this list's, so Back closes the
   // drawer. Close goes back over that entry; a drawer that arrived by link
@@ -70,6 +78,11 @@ export function ResourceList<TRow>(
   const openDrawer = useCallback(
     (row: TRow) => {
       const id = getRowId(row);
+      // A second click before the drawer covers the row would push a second
+      // entry, and Close would go back to the first, still open.
+      if (id === openId) {
+        return;
+      }
       setParams(
         (prev) => {
           const next = new URLSearchParams(prev);
@@ -79,7 +92,7 @@ export function ResourceList<TRow>(
         { state: { [DRAWER_STATE]: id } },
       );
     },
-    [drawerParam, getRowId, setParams],
+    [drawerParam, getRowId, setParams, openId],
   );
   const pushedId = (location.state as Record<string, unknown> | null)?.[
     DRAWER_STATE
@@ -115,7 +128,7 @@ export function ResourceList<TRow>(
       try {
         gone = await deleteResource(remove, row, getRowLabel(row), noun);
       } finally {
-        // A deleted row stays frozen: its id leaves the URL a render later.
+        // A deleted row stays frozen until its id leaves the URL (see above).
         if (!gone) {
           setDeletingId(null);
         }
@@ -193,6 +206,20 @@ export function ResourceList<TRow>(
   const selectedIds = matchingIds
     ? selected.filter((id) => matchingIds.has(id))
     : selected;
+  // The table holds one page, so its `selectedRows` would miss rows selected
+  // on other pages; in client mode the pattern holds them all.
+  const bulkFor =
+    readOnly || !bulkActions
+      ? undefined
+      : shown
+        ? (context: DataTableBulkContext<TRow>) =>
+            bulkActions({
+              ...context,
+              selectedRows: shown.matching.filter((row) =>
+                context.selectedIds.includes(getRowId(row)),
+              ),
+            })
+        : bulkActions;
   const onSelectionChange = (ids: readonly string[]) =>
     setSelected(
       matchingIds
@@ -232,7 +259,7 @@ export function ResourceList<TRow>(
           onRowClick={drawer ? openDrawer : undefined}
           rowActions={actionsFor}
           selectable={bulkActions !== undefined && !readOnly}
-          bulkActions={readOnly ? undefined : bulkActions}
+          bulkActions={bulkFor}
           selectedIds={selectedIds}
           onSelectionChange={onSelectionChange}
           sort={sort}
