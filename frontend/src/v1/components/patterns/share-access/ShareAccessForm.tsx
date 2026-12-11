@@ -158,10 +158,15 @@ export function ShareAccessForm({
           <InlineAlert
             kind="warning"
             title="Someone else changed this access"
-            onRetry={() => {
-              startOver();
-              onStartOver?.();
-            }}
+            // Not while Apply runs: its requests keep going either way.
+            onRetry={
+              applying
+                ? undefined
+                : () => {
+                    startOver();
+                    onStartOver?.();
+                  }
+            }
             retryLabel="Start over"
           >
             Apply saves your version of the list; Start over drops your changes

@@ -702,3 +702,45 @@ it("clears a refused Apply's error on Start over", async () => {
     }),
   ).not.toBeChecked();
 });
+
+it("offers no Start over while Apply runs", async () => {
+  const { state, read } = changingAccess();
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  mockApi(
+    http.post(path("/adapter/r-1/owners/"), async () => {
+      await gate;
+      return HttpResponse.json({ id: "r-1", co_owners: [] });
+    }),
+    ...resourceHandlers("/adapter/r-1/", "/adapter/users/r-1/", read, []),
+  );
+  const { user, queryClient } = renderV1(<Harness />);
+  const dialog = await openDialog();
+  await user.click(
+    within(dialog).getByRole("button", {
+      name: "Access for linus@example.com",
+    }),
+  );
+  await user.click(screen.getByRole("menuitem", { name: "Make co-owner" }));
+  state.changed = true;
+  await queryClient.invalidateQueries();
+  expect(
+    await within(dialog).findByRole("button", { name: "Start over" }),
+  ).toBeInTheDocument();
+
+  await user.click(within(dialog).getByRole("button", { name: "Apply" }));
+  await waitFor(() =>
+    expect(
+      within(dialog).queryByRole("button", { name: "Start over" }),
+    ).not.toBeInTheDocument(),
+  );
+  expect(
+    within(dialog).getByText("Someone else changed this access"),
+  ).toBeInTheDocument();
+  release();
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+  );
+});
