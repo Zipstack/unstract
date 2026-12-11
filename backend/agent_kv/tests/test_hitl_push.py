@@ -31,6 +31,7 @@ def _job(queue="high-value-invoices", **over):
     job.hitl_queue_name = queue
     job.organization = _Org()
     job.input_ref = "unstract/agent_kv/org_abc123/11111111/input.pdf"
+    job.input_name = ""
     job.status = "COMPLETED"
     job.extractor = "kv"
     job.custom_data = {"vendor": "Acme"}
@@ -725,6 +726,7 @@ class TestTheGateFailsOpen:
             hitl_queue_name = "high-value-invoices"
             organization = _Org()
             input_ref = "x/input.pdf"
+            input_name = ""
             status = "COMPLETED"
             extractor = "kv"
             custom_data = None
@@ -772,6 +774,7 @@ class TestWhatTheRecordCarries:
 
         metadata = plugin.enqueue_api_record.call_args.kwargs["metadata"]
         assert metadata["agent_kv_key_id"] == str(key_id)
+        assert metadata["job_id"] == "11111111-2222-3333-4444-555555555555"
 
     def test_a_job_whose_key_was_deleted_carries_no_key_id(self):
         """`AgentKVJob.api_key` is SET_NULL, so this is a real row state."""
@@ -1309,3 +1312,18 @@ class TestAReviewAppThatCannotRouteAPacket:
         assert "could not be routed" in decision
         assert "no queue was named" in decision
         assert len(decision) <= 512, "the column is CharField(max_length=512)"
+
+@pytest.mark.parametrize(
+    ("input_name", "shown"),
+    [
+        ("COA 42.pdf", "COA 42.pdf"),
+        ("", "11111111-2222-3333-4444-555555555555.pdf"),
+    ],
+    ids=["named", "stored-before-the-column"],
+)
+def test_the_review_record_shows_the_callers_file_name(hitl_on, input_name, shown):
+    plugin = _plugin()
+    with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+        hitl.push_completed_job(_job(input_name=input_name), {})
+
+    assert plugin.enqueue_api_record.call_args.kwargs["document_name"] == shown

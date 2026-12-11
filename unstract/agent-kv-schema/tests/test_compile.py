@@ -843,3 +843,28 @@ def test_alias_warnings_are_bounded_per_compile(caplog):
     assert any("600" in r.getMessage() or "57" in r.getMessage() for r in records) or any(
         "suppressed" in r.getMessage() for r in records
     )
+
+
+def test_correct_from_custom_data_reaches_the_key_spec():
+    spec = {"a": {"description": "d", "correct_from_custom_data": " x.batch "}}
+
+    assert compile_schema(spec).key_specs[0].correct_from_custom_data == "x.batch"
+    assert (
+        compile_schema({"a": {"description": "d"}}).key_specs[0].correct_from_custom_data
+        == ""
+    )
+
+
+@pytest.mark.parametrize("path", ["", "a..b", ".a", 5, True, ["a"]])
+def test_correct_from_custom_data_must_be_a_path(path):
+    with pytest.raises(SchemaError, match="correct_from_custom_data"):
+        compile_schema({"a": {"description": "d", "correct_from_custom_data": path}})
+
+
+def test_correct_from_custom_data_is_refused_where_one_value_cannot_apply():
+    leaf = {"description": "d", "correct_from_custom_data": "x"}
+
+    with pytest.raises(SchemaError, match="multivalued"):
+        compile_schema({"a": {**leaf, "multivalued": True}})
+    with pytest.raises(SchemaError, match="array column"):
+        compile_schema({"rows": {"_array": {"a": leaf}}})

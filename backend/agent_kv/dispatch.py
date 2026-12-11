@@ -225,9 +225,7 @@ def dispatch_job(
                 # The engines do NOT need this for `{{custom_data.*}}` --
                 # `execution_serializers` resolves those before dispatch, so
                 # what arrives in `options` and `schema` is already final text.
-                # It is passed because the value is part of the job's input and
-                # an engine may need to carry or echo it; an engine that does
-                # not simply ignores the key.
+                # The `kv` engine reads it for `correct_from_custom_data`.
                 "custom_data": custom_data or {},
                 "platform_api_key": _platform_api_key(job),
                 # The CAP the engine must enforce (spec §6.1/§6.6), not the

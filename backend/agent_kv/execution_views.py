@@ -49,11 +49,8 @@ from agent_kv.openapi_schema import (
     SUBMIT_SCHEMA,
 )
 from agent_kv.queueing import promote_after_release, queue_has_room
-from agent_kv.rate_limiter import (
-    AgentKVConcurrencyLimiter,
-    check_key_rate,
-)
-from agent_kv.storage import delete_job_files, stage_input
+from agent_kv.rate_limiter import AgentKVConcurrencyLimiter, check_key_rate
+from agent_kv.storage import delete_job_files, document_name, stage_input
 from unstract.agent_kv_schema.compile import SchemaError, compile_schema
 
 logger = logging.getLogger(__name__)
@@ -873,6 +870,11 @@ def _accept_one_file(
             return {"job": job, "queued": False, "error": doc_error}
         job.pages_total = spec["pages_total"]
         job.input_ref = stage_input(org_id, str(job.id), upload)
+        # Carried over from the single-file path this loop replaced (main
+        # added it there). Per FILE, not per request: each job in a batch
+        # records the document it actually ran on, and a presigned fetch names
+        # the object it pulled rather than the URL it came from.
+        job.input_name = document_name(upload)
         if queued:
             job.dispatch_payload = queueing.payload_for(entry["keys"], options)
         job.save()

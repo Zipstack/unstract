@@ -1,8 +1,9 @@
 import { screen } from "@testing-library/react";
 import { DEFAULT_SESSION, mockApi, renderV1 } from "@v1/test";
 import { adapterFixtures, adapterHandlers } from "@v1/test/fixtures/adapters";
+import { useLocation } from "react-router-dom";
 import { expect, it } from "vitest";
-import { DemoPage } from "./index";
+import { DemoPage, DemoReviewPage } from "./index";
 
 const ORG = DEFAULT_SESSION.organization.id;
 const at = {
@@ -15,6 +16,9 @@ it("lists the organisation's LLM adapters through the sample service", async () 
   mockApi(...adapterHandlers(DEFAULT_SESSION, adapterFixtures.llm, seen));
   const { container } = renderV1(<DemoPage />, at);
   expect(await screen.findByText("OpenAI GPT-4o")).toBeInTheDocument();
+  expect(
+    screen.getByRole("heading", { level: 1, name: "v1 demo page" }),
+  ).toBeInTheDocument();
   expect(screen.getByText("Claude")).toBeInTheDocument();
   expect(seen[0]?.pathname).toBe(`/api/v1/unstract/${ORG}/adapter/`);
   expect(seen[0]?.searchParams.get("adapter_type")).toBe("LLM");
@@ -25,4 +29,54 @@ it("says so when there are none", async () => {
   mockApi(...adapterHandlers(DEFAULT_SESSION, []));
   renderV1(<DemoPage />, at);
   expect(await screen.findByText("No LLM adapters yet.")).toBeInTheDocument();
+});
+
+const URL_NAME = DEFAULT_SESSION.organization.urlName;
+
+function Where() {
+  return <output data-testid="where">{useLocation().pathname}</output>;
+}
+
+it.each([
+  ["Queue", `/${URL_NAME}/v1-demo-review`, "Review queue"],
+  ["Details", `/${URL_NAME}/v1-demo-review/details`, "Review details"],
+])("the review page selects %s from the route", (tab, route, content) => {
+  renderV1(<DemoReviewPage />, {
+    route,
+    path: "/:orgName/v1-demo-review/*",
+  });
+  expect(screen.getByRole("tab", { name: tab })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  expect(screen.getByText(content)).toBeInTheDocument();
+});
+
+it("the review page has a back link to the demo page and tabs that change the route", async () => {
+  const { container, user } = renderV1(
+    <>
+      <DemoReviewPage />
+      <Where />
+    </>,
+    {
+      route: `/${URL_NAME}/v1-demo-review`,
+      path: "/:orgName/v1-demo-review/*",
+    },
+  );
+  expect(
+    screen.getByRole("heading", { level: 1, name: "v1 demo review" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("link", { name: "Back to v1 demo page" }),
+  ).toHaveAttribute("href", `/${URL_NAME}/v1-demo`);
+  await user.click(screen.getByRole("tab", { name: "Details" }));
+  expect(screen.getByTestId("where")).toHaveTextContent(
+    `/${URL_NAME}/v1-demo-review/details`,
+  );
+  expect(screen.getByText("Review details")).toBeInTheDocument();
+  await user.click(screen.getByRole("tab", { name: "Queue" }));
+  expect(screen.getByTestId("where")).toHaveTextContent(
+    `/${URL_NAME}/v1-demo-review`,
+  );
+  await expect(container).toHaveNoA11yViolations();
 });

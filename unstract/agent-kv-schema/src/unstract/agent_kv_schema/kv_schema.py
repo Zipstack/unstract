@@ -15,7 +15,14 @@ from .dataclasses import ArraySpec, KeySpec
 
 logger = logging.getLogger(__name__)
 
-RESERVED = {"description", "format", "required", "aliases", "multivalued"}
+RESERVED = {
+    "description",
+    "format",
+    "required",
+    "aliases",
+    "multivalued",
+    "correct_from_custom_data",
+}
 RESERVED_NODE = {
     "_array",
     "description",
@@ -266,6 +273,23 @@ def _parse_dedup(raw: Any, path: str) -> bool:
     raise ValueError(f"'{path}' _dedup must be true or false (got {type(raw).__name__})")
 
 
+def _parse_correction(node: dict[str, Any], path: str) -> str:
+    """Validate a leaf's `correct_from_custom_data` path; "" when unset."""
+    raw = node.get("correct_from_custom_data")
+    if raw is None:
+        return ""
+    if not isinstance(raw, str) or not all(raw.strip().split(".")):
+        raise ValueError(
+            f"'{path}' correct_from_custom_data must be a dotted path into "
+            "custom_data, such as 'batch_id'"
+        )
+    if node.get("multivalued"):
+        raise ValueError(
+            f"'{path}' correct_from_custom_data is not supported on a multivalued key"
+        )
+    return raw.strip()
+
+
 def _parse_format(raw: str):
     """Return (kind, enum_values, regex_pattern) for a declared format string."""
     if raw.startswith("enum:"):
@@ -404,6 +428,12 @@ def _walk_array(
                 array_path or "<root>",
                 key_column,
             )
+    for spec in item_specs:
+        if spec.correct_from_custom_data:
+            raise ValueError(
+                f"'{'.'.join(path_parts)}.{spec.path}' correct_from_custom_data is "
+                "not supported on an array column: one value cannot name a row"
+            )
     arrays.append(
         ArraySpec(
             path=array_path,
@@ -443,6 +473,7 @@ def _append_leaf(
             required=bool(node.get("required", False)),
             aliases=_parse_aliases(node.get("aliases", []), ".".join(path_parts)),
             multivalued=bool(node.get("multivalued", False)),
+            correct_from_custom_data=_parse_correction(node, ".".join(path_parts)),
         )
     )
 

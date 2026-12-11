@@ -134,3 +134,8 @@ class SubscriptionGateUnavailable(APIException):
         "SuperExtract cannot verify subscription entitlement on this deployment; "
         "the engine plugin exposes no subscription gate"
     )
+
+
+class InactiveKey(APIException):
+    status_code = 409
+    default_detail = "Activate this key before downloading its Postman collection"

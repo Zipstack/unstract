@@ -30,6 +30,9 @@ class KeySpec:
     required: bool = False
     aliases: list[str] = field(default_factory=list)
     multivalued: bool = False  # value is a comma-separated string
+    #: Dotted path into the request's `custom_data` holding this key's known
+    #: value. The engine uses it only for characters OCR confuses; "" = off.
+    correct_from_custom_data: str = ""
 
 
 @dataclass(frozen=True)

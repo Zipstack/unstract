@@ -297,11 +297,9 @@ def rules_gate_available() -> bool:
 
 
 def _document_name(job) -> str:
-    """A name for the staged document, since the caller's own is not kept.
-
-    `stage_input` writes `{...}/{job_id}/input{ext}`, discarding the uploaded
-    name, so the extension is the only part of it that survives.
-    """
+    # Empty for jobs stored before the column existed.
+    if job.input_name:
+        return job.input_name
     ext = os.path.splitext(job.input_ref or "")[1]
     return f"{job.id}{ext}"
 
@@ -576,12 +574,6 @@ def push_completed_job(
             # The approved-results reader REQUIRES `file` and `status`, and
             # rejects the record after it has already dequeued it -- on Postgres
             # that is an unrecoverable loss. Only this side can supply them.
-            #
-            # The caller's own filename is not available: `stage_input` writes
-            # `input{ext}` and keeps no record of it. The job id carries the
-            # real extension instead, so a reviewer gets something that
-            # identifies the document and the caller gets something they can
-            # match to their own job.
             document_name=_document_name(job),
             job_status=(job.status or "").lower(),
             queue_type=HITL_QUEUE_TYPE_API,
@@ -591,6 +583,9 @@ def push_completed_job(
             metadata={
                 "source": "agentic-extract",
                 "extractor": job.extractor,
+                # A bulk download carries no `execution_id`, and file names
+                # repeat.
+                "job_id": str(job.id),
                 # Which key submitted this. Every key in an organisation shares
                 # one reserved workflow, so the queue class cannot tell them
                 # apart -- and per-key review rules make "which key sent this?"

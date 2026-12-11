@@ -276,7 +276,13 @@ def _authed_post(query: str = ""):
 
 def _validated(n: int):
     return {
-        "files": [mock.Mock(name=f"upload{i}") for i in range(n)],
+        # REAL uploads, not `mock.Mock(name=...)`: `name=` is the mock's repr
+        # label, not a `.name` attribute, and `_accept_one_file` now reads
+        # `document_name(upload)` per file. Distinct names, so a test can tell
+        # which job recorded which document.
+        "files": [
+            SimpleUploadedFile(f"upload{i}.pdf", b"%PDF") for i in range(n)
+        ],
         "extractors": [
             {
                 "name": "table",

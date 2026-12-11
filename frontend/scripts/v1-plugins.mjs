@@ -5,8 +5,9 @@
  * it transpiles with esbuild, loaded only then, because the cloud overlay runs
  * this with Bun before any dependency is installed. Runs the registry's
  * shape and conflict checks for every distribution, including plugin routes
- * on pages the v1 route registry declares and route paths its pattern rule
- * rejects, and returns the distribution matrix.
+ * on pages the v1 route registry declares, route paths its pattern rule
+ * rejects and rail destinations lib/rail.ts does not define, and returns the
+ * distribution matrix.
  * vite.config.js runs it in every build and publishes the matrix as
  * plugin-matrix.json.
  *
@@ -143,6 +144,7 @@ export async function check(dir = DEFAULT_DIR) {
       distributions: [...m.distributions],
       slots: Object.keys(m.slots ?? {}),
       routes: (m.routes ?? []).map((r) => r.path),
+      rail: [...(m.rail ?? [])],
     })),
   };
 }

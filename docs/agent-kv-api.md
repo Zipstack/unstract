@@ -99,7 +99,8 @@ ids are listable at
 `settings/agent-kv-keys` behind `RequireAdmin`). It is a thin wrapper over the shared
 `ApiKeyManager` screen that also backs Platform API keys and Global API deployment
 keys — create, copy, rotate, enable/disable and delete. Admin-only, matching
-`IsOrganizationAdmin` on the viewset.
+`IsOrganizationAdmin` on the viewset. Each active key also has a **Download Postman
+collection** button. The file contains that key in full, so treat it as a secret.
 
 Routes (`backend/agent_kv/urls.py`, mounted at `agent-kv/` under
 `backend/backend/urls_v2.py`):
@@ -108,6 +109,7 @@ Routes (`backend/agent_kv/urls.py`, mounted at `agent-kv/` under
 GET/POST    .../agent-kv/keys/
 GET/PATCH/DELETE .../agent-kv/keys/<uuid:pk>/
 POST        .../agent-kv/keys/<uuid:pk>/rotate/     # replaces `key` with a new UUID
+GET         .../agent-kv/keys/<uuid:pk>/postman-collection/   # 409 if the key is inactive
 ```
 
 Key storage follows the same conventions as Platform API key management (D5) —
@@ -147,6 +149,7 @@ A schema node is one of three shapes, decided structurally:
   | `required` | no (default `false`) | Completeness is checked separately from format. |
   | `aliases` | no (default `[]`) | Other labels the same field appears under on the page (`"Supplier"` for `vendor_name`). They are given to the extractor alongside the `description`, so they are worth setting wherever your documents disagree on wording. **A list of strings.** A bare string (`"aliases": "Supplier"`) is a 400, not eight one-letter aliases: it produced nonsense while nothing read the field, and now that the prompt does, the author has to see it. A non-string *entry* inside the list is dropped with a warning rather than refused — see section 13. A blank alias is dropped and one over 100 characters is truncated, each with a warning rather than a 400: both compiled on earlier releases, where this field reached nothing, so a schema you already have keeps working. Stripped and de-duplicated, and the 10-alias cap counts what is left. |
   | `multivalued` | no (default `false`) | Value is a comma-separated string, also when the model answers with a list (`["Moisture", "Ash"]` comes back as `"Moisture, Ash"`); each element is format-checked independently. |
+  | `correct_from_custom_data` | no | Dotted path into `custom_data` holding this key's known value, e.g. `"batch_id"`. See §3b-1. Not allowed on a `multivalued` key or an array column. |
 
   A node mixing object values and scalar attributes is a **compile-time error**
   ("mixes object children and scalar attributes"), as is a leaf with unknown attribute
@@ -471,6 +474,39 @@ and booleans keep the lowercase JSON spelling you sent.
 
 The dialect is identical to `{{custom_data.*}}` in workflows, deliberately —
 one placeholder syntax across the platform.
+
+#### 3b-1. `correct_from_custom_data` — fix characters OCR confuses
+
+Set it on a key whose value you already know, and the engine uses your value to
+correct lookalike characters after extraction and all checks have run:
+
+```json
+{"batch": {"description": "Batch number", "correct_from_custom_data": "batch_id"}}
+```
+
+| Document says | `custom_data` says | Result |
+|---|---|---|
+| `AB 114/251` | `AB 114/25I` | `AB 114/25I`, with `document_value: "AB 114/251"` on the `keys[]` entry |
+| `AB 114/251` | `AB 114/252` | `AB 114/251`, with `qa_status: "failed"` |
+| not found | `AB 114/25I` | left blank, with `qa_status: "failed"` |
+| anything | `null` | no change |
+
+Lookalikes are `I`/`L`/`1`/`|`, `O`/`0`, `S`/`5`, `B`/`8`, `Z`/`2` and `G`/`6`;
+case and repeated spaces are ignored too. If `custom_data` itself is wrong by a
+lookalike, the wrong value is used, so read `document_value` where that matters.
+
+On a key whose `format` is `number`, `currency` or `date`, values with the same
+`normalized_value` count as equal, so a date given only as a month equals the
+first of it. A lookalike that does not fit the key's `format` is not used, and
+fails the key. A key QA had already failed stays failed after a correction. With
+`qa=false`, a difference sets the key's `qa_status` but not `qa_passed`. The review screen shows the corrected
+value, not `document_value`.
+
+Do not also tell the model in `key_notes` to output the `custom_data` value: it
+is then not the value read from the document, and the checks may reject it.
+
+A path that is missing, or holds anything but a string, a number or `null`, is
+a 400 at submit.
 
 ### 3c. `hitl_queue_name` — push the result to a review queue
 
