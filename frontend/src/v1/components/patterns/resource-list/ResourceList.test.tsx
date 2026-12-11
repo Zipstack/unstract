@@ -212,6 +212,15 @@ describe("permissions remove actions, never disable them", () => {
     expect(menuLabels(menu)).toEqual(["View logs"]);
   });
 
+  it("read-only drawer has no Delete and no empty footer", async () => {
+    render(<MockResourceList access="read-only" />, "/?id=dep-1");
+    const drawer = await screen.findByRole("dialog", {
+      name: "health-monitoring API",
+    });
+    expect(within(drawer).queryByRole("button", { name: "Delete" })).toBeNull();
+    expect(drawer.querySelector('[data-slot="overlay-footer"]')).toBeNull();
+  });
+
   it("read-only empty state has no create action", () => {
     render(<MockResourceList rows={[]} access="read-only" />);
     const empty = screen.getByTestId(STATE_TEST_IDS.empty);

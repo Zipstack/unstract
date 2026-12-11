@@ -261,10 +261,7 @@ function MockExpanded({ row }: Readonly<{ row: MockDeployment }>): JSX.Element {
 
 function MockDrawerActions({
   remove,
-}: Readonly<{ remove?: () => Promise<boolean> }>): JSX.Element | null {
-  if (!remove) {
-    return null;
-  }
+}: Readonly<{ remove: () => Promise<boolean> }>): JSX.Element {
   return (
     <Button variant="outline" onClick={() => void remove()}>
       Delete
@@ -278,7 +275,9 @@ const MOCK_DRAWER: ResourceDrawer<MockDeployment> = {
   content: (row) => (
     <DrawerSection title="Workflow">{row.workflow}</DrawerSection>
   ),
-  actions: (_row, { remove }) => <MockDrawerActions remove={remove} />,
+  // Null, not an empty element, so a drawer with nothing to do has no footer.
+  actions: (_row, { remove }) =>
+    remove ? <MockDrawerActions remove={remove} /> : null,
 };
 
 const MOCK_CREATE: ResourceCreate = {
