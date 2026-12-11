@@ -33,7 +33,7 @@ from rest_framework.exceptions import ValidationError
 
 from agent_kv.models import AgentKVJob, JobStatus
 from agent_kv.rate_limiter import AgentKVConcurrencyLimiter
-from agent_kv.storage import stage_input
+from agent_kv.storage import document_name, stage_input
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +57,7 @@ def _check_deployment(extractor: str) -> None:
         # Nothing drains the queue this would go to, so accepting it would
         # leave the job DISPATCHED until the sweep times it out.
         raise JobRefused(
-            f"The Agent-KV '{extractor}' extractor is not enabled on this deployment."
+            f"The SuperExtract '{extractor}' extractor is not enabled on this deployment."
         )
 
 
@@ -126,7 +126,7 @@ def open_job(
     if not AgentKVConcurrencyLimiter.check_and_acquire(org, str(job_id)):
         raise ConcurrencyLimitReached(
             "Your organization is already running its limit of "
-            f"{settings.AGENT_KV_CONCURRENT_LIMIT} Agent-KV jobs."
+            f"{settings.AGENT_KV_CONCURRENT_LIMIT} SuperExtract jobs."
         )
 
     job = AgentKVJob(
@@ -141,6 +141,7 @@ def open_job(
         document = load_file()
         _check_caps(size=document.size, pages_total=pages_total)
         job.input_ref = stage_input(org, str(job_id), document)
+        job.input_name = document_name(document)
         job.save()
     except BaseException:
         # The slot would otherwise stay held until its TTL, and a copy with no

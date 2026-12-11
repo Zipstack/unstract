@@ -72,6 +72,7 @@ def test_opens_a_job_in_order(env):
     assert job.pages_total == 2
     assert job.status == JobStatus.PENDING
     assert job.input_ref == "unstract/agent_kv/7/j/input.pdf"
+    assert job.input_name == "doc.pdf"
     assert job.api_key_id is None
 
 
