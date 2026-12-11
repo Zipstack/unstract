@@ -25,12 +25,25 @@ import {
   sessionHandlers,
 } from "@v1/test/fixtures/session";
 import type { ReactNode } from "react";
-import { Route, Routes, useLocation } from "react-router-dom";
+import { Link, Route, Routes, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RouteGate } from "./RouteGate";
 
 const identify = vi.hoisted(() => vi.fn());
 vi.mock("@v1/lib/analytics", () => ({ identifyUser: identify }));
+const topBar = vi.hoisted(() => ({ throws: false }));
+vi.mock("@v1/shell/TopBar", async (actual) => {
+  const real = await actual<typeof import("@v1/shell/TopBar")>();
+  return {
+    ...real,
+    TopBar: (props: Parameters<typeof real.TopBar>[0]) => {
+      if (topBar.throws) {
+        throw new Error("top bar bug");
+      }
+      return real.TopBar(props);
+    },
+  };
+});
 const signOutAndLeave = vi.hoisted(() => vi.fn<() => Promise<void>>());
 vi.mock("@v1/services/session", async (actual) => ({
   ...(await actual<typeof import("@v1/services/session")>()),
@@ -93,28 +106,45 @@ function renderGate(
     route = `/${ORG}/page`,
     wrap = (ui: ReactNode) => ui,
     page = access === "guest" ? <p>guest page</p> : <Page />,
+    shell = false,
   }: {
     route?: string;
     wrap?: (ui: ReactNode) => ReactNode;
     page?: ReactNode;
+    shell?: boolean;
   } = {},
 ) {
+  const gate = (
+    <RouteGate access={access} shell={shell}>
+      {page}
+    </RouteGate>
+  );
   const ui = (
     <Routes>
-      <Route
-        path="/:orgName/page"
-        element={<RouteGate access={access}>{page}</RouteGate>}
-      />
-      <Route
-        path="/sign-in-page"
-        element={<RouteGate access={access}>{page}</RouteGate>}
-      />
+      <Route path="/:orgName/page" element={gate} />
+      <Route path="/:orgName/other" element={gate} />
+      <Route path="/sign-in-page" element={gate} />
       <Route path="*" element={<Where />} />
     </Routes>
   );
   // No session from the harness: the gate loads its own.
-  return renderV1(wrap(ui), { route, session: null });
+  return renderV1(
+    wrap(
+      <>
+        {ui}
+        <Link to={`/${ORG}/other`}>Go elsewhere</Link>
+      </>,
+    ),
+    { route, session: null },
+  );
 }
+
+/** The shell's landmarks: its top bar, its rail and its main. */
+const shellParts = () => ({
+  banner: screen.queryByRole("banner"),
+  rail: screen.queryByRole("navigation", { name: "Main" }),
+  main: screen.queryByRole("main"),
+});
 
 const landed = async () => {
   const where = await screen.findByTestId("where");
@@ -124,7 +154,15 @@ const landed = async () => {
   };
 };
 
+/** The v1 error boundary's fallback, which has no InlineAlert (GATE_FAILED does). */
+const boundaryFallback = async () => {
+  const text = await screen.findByText("This page could not be loaded.");
+  expect(text.closest("[data-slot='inline-alert']")).toBeNull();
+  return text;
+};
+
 beforeEach(() => {
+  topBar.throws = false;
   useOldVersionStore.setState({ userId: null, oldVersion: null, chosen: {} });
   signOutAndLeave.mockReset().mockResolvedValue();
 });
@@ -346,5 +384,95 @@ describe("RouteGate", () => {
     expect(screen.getByText(/entitled:/)).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: DENIED })).toBeNull();
     expect(report).not.toHaveBeenCalled();
+  });
+});
+
+describe("RouteGate shell", () => {
+  it("wraps a signed-in organisation page in the shell", async () => {
+    mockApi(...sessionHandlers(member));
+    renderGate("authenticated", { shell: true });
+    const content = await screen.findByText("page for Ada in Example Org");
+    const { banner, rail, main } = shellParts();
+    expect(banner).toBeInTheDocument();
+    expect(rail).toBeInTheDocument();
+    expect(main).toContainElement(content);
+  });
+
+  it("renders a signed-in page with no shell when not asked for one", async () => {
+    mockApi(...sessionHandlers(member));
+    renderGate("authenticated");
+    await screen.findByText("page for Ada in Example Org");
+    expect(shellParts()).toEqual({ banner: null, rail: null, main: null });
+  });
+
+  it("renders a guest page with no shell", async () => {
+    mockApi(...guestHandlers());
+    renderGate("guest", { route: "/sign-in-page", shell: true });
+    await screen.findByText("guest page");
+    expect(shellParts()).toEqual({ banner: null, rail: null, main: null });
+  });
+
+  it("shows the entitlement gate's screen without the shell", async () => {
+    mockApi(...sessionHandlers(member));
+    // A filler that withholds the page, as cloud's does when a trial ends.
+    const wrap = gates({
+      "route.entitlement": async () => ({
+        default: () => <p>Your trial has ended</p>,
+      }),
+    });
+    renderGate("authenticated", { wrap, shell: true });
+    expect(await screen.findByText("Your trial has ended")).toBeInTheDocument();
+    expect(shellParts()).toEqual({ banner: null, rail: null, main: null });
+    expect(screen.queryByText(/page for/)).not.toBeInTheDocument();
+  });
+
+  it("keeps a shell error the shell's, not the gate plugin's, and clears it on navigation", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    mockApi(...sessionHandlers(member));
+    const report = vi.fn();
+    const wrap = gates(
+      { "route.entitlement": passThrough("entitled") },
+      report,
+    );
+    topBar.throws = true;
+    const { user } = renderGate("authenticated", { wrap, shell: true });
+    const fallback = await boundaryFallback();
+    expect(screen.getByText(/entitled:/)).toContainElement(fallback);
+    expect(report).not.toHaveBeenCalled();
+
+    topBar.throws = false;
+    await user.click(screen.getByRole("link", { name: "Go elsewhere" }));
+    const content = await screen.findByText("page for Ada in Example Org");
+    expect(shellParts().main).toContainElement(content);
+    expect(shellParts().banner).toBeInTheDocument();
+    expect(
+      screen.queryByText("This page could not be loaded."),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps a page error in a gated shell inside main, with the rail and top bar standing", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    mockApi(...sessionHandlers(member));
+    const report = vi.fn();
+    const wrap = gates(
+      { "route.entitlement": passThrough("entitled") },
+      report,
+    );
+    renderGate("authenticated", { wrap, shell: true, page: <Broken /> });
+    const fallback = await boundaryFallback();
+    const { banner, rail, main } = shellParts();
+    expect(main).toContainElement(fallback);
+    expect(banner).toBeInTheDocument();
+    expect(rail).toBeInTheDocument();
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it("keeps a page error inside the shell, with the rail still there", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    mockApi(...sessionHandlers(member));
+    renderGate("authenticated", { shell: true, page: <Broken /> });
+    const alert = await screen.findByText("This page could not be loaded.");
+    expect(shellParts().main).toContainElement(alert);
+    expect(shellParts().rail).toBeInTheDocument();
   });
 });
