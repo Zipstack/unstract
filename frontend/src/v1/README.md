@@ -111,6 +111,10 @@ is convention.
   breakpoints (1024, 1280, 1440). Pages set priorities, never their own
   breakpoints.
 
+## Data display
+
+- Cards, badges, status chips, run history, avatars, stat tiles, key-value lists, separators and scroll areas come from `components/ui/display/`; see its README.
+
 ## Code and data
 
 - Code, JSON, diffs, Markdown, copy controls and code editors come from
@@ -127,7 +131,8 @@ is convention.
 
 - Dropdowns, searchable pickers, chip inputs and segmented switches come
   from `@v1/components/ui/select` (`Select`, `Combobox`, `MultiSelect`,
-  `SegmentedControl`, `Chip`); its README lists every prop and the keyboard.
+  `SegmentedControl`, and `Chip`, which lives in `components/ui/display/`
+  and select re-exports); its README lists every prop and the keyboard.
   Do not build another dropdown, picker or chip input.
 - Pick by list size: `Select` for a short, known list (under about 50
   options; it renders every one), `Combobox` for a long or server-loaded
@@ -264,7 +269,8 @@ only when a v1 page first renders.
   false and changes nothing.
 - `VITE_V1_DEV_ROUTES=true` (the E2E image, or `.env` locally) registers the
   demo pages (`/:orgName/v1-demo`, `/:orgName/v1-demo-review`, and their v0
-  stand-ins `/:orgName/v0-demo…`). It also renders declared pages as v1 before
+  stand-ins `/:orgName/v0-demo…`; `/:orgName/v1-demo-search`, global search
+  before the shell mounts it, has no stand-in). It also renders declared pages as v1 before
   they go live: set `localStorage["unstract.v1.preview"] = '["UN05"]'`, then
   reload (it is read when the app loads).
 - `VITE_DISTRIBUTION` (`oss` by default, `cloud` or `onprem`) selects

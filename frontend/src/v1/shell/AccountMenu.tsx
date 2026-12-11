@@ -1,6 +1,7 @@
+import { Avatar } from "@v1/components/ui/display";
 import { InlineAlert } from "@v1/components/ui/feedback";
 import { ACTION_ICONS, SHELL_ICONS } from "@v1/lib/icons";
-import { initial, initials } from "@v1/lib/organizations";
+import { initial } from "@v1/lib/organizations";
 import { Slot } from "@v1/lib/plugins";
 import { getPortalContainer } from "@v1/lib/portal";
 import { ApiError } from "@v1/services/errors";
@@ -140,9 +141,13 @@ export function AccountMenu({ user, profileHref }: AccountMenuProps) {
           aria-label="Account menu"
           className="ui:flex ui:h-10 ui:items-center ui:gap-2 ui:rounded-lg ui:pr-1.5 ui:pl-1 ui:outline-none ui:hover:bg-muted ui:focus-visible:focus-ring"
         >
-          <span className="ui:flex ui:size-8 ui:items-center ui:justify-center ui:rounded-md ui:bg-primary ui:text-body-small ui:font-semibold ui:text-primary-foreground">
-            {initial(label)}
-          </span>
+          <Avatar
+            name={label}
+            initials={initial(label)}
+            tone="primary"
+            decorative
+            className="ui:rounded-md ui:text-body-small"
+          />
           <MenuIcon
             aria-hidden
             className="ui:size-3.25 ui:text-muted-foreground"
@@ -156,9 +161,7 @@ export function AccountMenu({ user, profileHref }: AccountMenuProps) {
             className="ui:z-50 ui:flex ui:w-70 ui:flex-col ui:gap-0.5 ui:rounded-lg ui:border ui:border-border ui:bg-popover ui:p-1.5 ui:shadow-md"
           >
             <div className="ui:flex ui:items-center ui:gap-2.5 ui:px-2.25 ui:pt-1.5 ui:pb-2">
-              <span className="ui:flex ui:size-9 ui:shrink-0 ui:items-center ui:justify-center ui:rounded-full ui:bg-primary-muted ui:text-body-small ui:font-semibold ui:text-primary">
-                {initials(label)}
-              </span>
+              <Avatar name={label} size="lg" tone="primary-muted" decorative />
               <span className="ui:flex ui:min-w-0 ui:flex-col ui:gap-px">
                 <span className="ui:truncate ui:text-body ui:font-semibold ui:text-foreground">
                   {user.name || user.email}
