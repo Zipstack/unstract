@@ -1,16 +1,13 @@
 /**
  * P2-T10 global search, from the app shell's top bar, on P0-T03's
  * demo page (`/:orgName/v1-demo`, registered in the E2E image), against the
- * real search API.
+ * real search API, by keyboard only.
  *
  * The shell passes the registry's own resolver, and no v1 page is declared
  * yet, so every result is shown greyed out ("Can't be opened yet") and Enter
  * opens nothing. Opening a row is covered by the panel's unit tests. This
  * flips once PAGES declares the workflow page (app/registry/entries.ts).
- *
- * Driven by keyboard only: ⌘K / Ctrl+K and "/" open, typing searches, Enter
- * does nothing on a greyed row, Escape closes. The searched workflow is
- * seeded with a unique name, so it is the only match.
+ * The searched workflow is seeded with a unique name, so it is the only match.
  */
 
 import { randomUUID } from "node:crypto";
