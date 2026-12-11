@@ -48,6 +48,17 @@ vi.mock("@v1/shell/TopBar", async (actual) => {
     },
   };
 });
+// Off by default: the real registry declares no page yet, so it resolves
+// nothing. On, it opens every page at one URL, to show the shell passes it.
+const resolver = vi.hoisted(() => ({ resolvesAll: false }));
+vi.mock("@v1/app/api", async (actual) => {
+  const real = await actual<typeof import("@v1/app/api")>();
+  return {
+    ...real,
+    resolveUrl: (...args: Parameters<typeof real.resolveUrl>) =>
+      resolver.resolvesAll ? "/example-org/opened" : real.resolveUrl(...args),
+  };
+});
 const signOutAndLeave = vi.hoisted(() => vi.fn<() => Promise<void>>());
 vi.mock("@v1/services/session", async (actual) => ({
   ...(await actual<typeof import("@v1/services/session")>()),
@@ -415,14 +426,16 @@ describe("RouteGate shell", () => {
     }
   });
 
-  it("opens one search panel per shortcut: ⌘K / Ctrl+K and / are bound once", async () => {
+  // ⌘K on a Mac is the shortcut hook's (shortcut.test.tsx): jsdom is not an
+  // Apple platform, so here Ctrl+K is the modifier shortcut.
+  it("mounts search once: one trigger, and Ctrl+K or / opens one panel", async () => {
     mockApi(...sessionHandlers(member));
     renderGate("authenticated", { shell: true });
     await screen.findByText("page for Ada in Example Org");
+    expect(screen.getAllByRole("button", { name: "Search" })).toHaveLength(1);
     const palettes = () => screen.queryAllByRole("dialog", { name: "Search" });
 
     fireEvent.keyDown(document.body, { key: "k", code: "KeyK", ctrlKey: true });
-    fireEvent.keyDown(document.body, { key: "k", code: "KeyK", metaKey: true });
     expect(palettes()).toHaveLength(1);
     await userEvent.keyboard("{Escape}");
     expect(palettes()).toHaveLength(0);
@@ -431,43 +444,57 @@ describe("RouteGate shell", () => {
     expect(palettes()).toHaveLength(1);
   });
 
-  it("greys out a result while no v1 page or route can open it", async () => {
-    const answer: SearchResponse = {
-      query: "inv",
-      groups: [
-        {
-          type: "workflow",
-          label: "Workflows",
-          has_more: false,
-          results: [
-            {
-              type: "workflow",
-              id: "w1",
-              name: "Invoice to ERP sync",
-              context: null,
-              match: "name",
-              route: { key: "workflow.detail", params: { id: "w1" } },
-            },
-          ],
-        },
-      ],
-      failed_types: [],
-    };
+  const searchAnswer: SearchResponse = {
+    query: "inv",
+    groups: [
+      {
+        type: "workflow",
+        label: "Workflows",
+        has_more: false,
+        results: [
+          {
+            type: "workflow",
+            id: "w1",
+            name: "Invoice to ERP sync",
+            context: null,
+            match: "name",
+            route: { key: "workflow.detail", params: { id: "w1" } },
+          },
+        ],
+      },
+    ],
+    failed_types: [],
+  };
+  async function searchInShell() {
     mockApi(
       ...sessionHandlers(member),
       http.get(`*${apiPath(member, "/search/")}`, () =>
-        HttpResponse.json(answer),
+        HttpResponse.json(searchAnswer),
       ),
     );
     renderGate("authenticated", { shell: true });
     await screen.findByText("page for Ada in Example Org");
     await userEvent.click(screen.getByRole("button", { name: "Search" }));
     await userEvent.keyboard("inv");
-    const row = await screen.findByRole("option", {
-      name: /Invoice to ERP sync/,
-    });
+    return screen.findByRole("option", { name: /Invoice to ERP sync/ });
+  }
+
+  // Flips once PAGES declares the workflow page (app/registry/entries.ts).
+  it("greys out a result while no v1 page or route can open it", async () => {
+    const row = await searchInShell();
     expect(row).toHaveAttribute("aria-disabled", "true");
     expect(row).toHaveTextContent(UNAVAILABLE_HINT);
+  });
+
+  it("opens results through the registry's resolver", async () => {
+    resolver.resolvesAll = true;
+    try {
+      const row = await searchInShell();
+      expect(row).not.toHaveAttribute("aria-disabled", "true");
+      expect(row).not.toHaveTextContent(UNAVAILABLE_HINT);
+    } finally {
+      resolver.resolvesAll = false;
+    }
   });
 
   it("renders a signed-in page with no shell when not asked for one", async () => {

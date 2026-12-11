@@ -364,8 +364,9 @@ a login.
   `PopoverTrigger asChild` wraps an `IconButton` (`SHELL_ICONS.search` /
   `SHELL_ICONS.notifications`, styled with `SIDEBAR_ICON_BUTTON_CLASS` from
   `@v1/shell`), so the popover anchors to the trigger and returns focus to
-  it. Nothing passes them until P2-T10 and P2-T11, so neither shows yet: a
-  control that does nothing is not shown.
+  it. RouteGate passes `search`, the P2-T10 `GlobalSearch`, which greys out
+  each result no v1 page or route can open yet. Nothing passes
+  `notifications` until P2-T11, so it does not show yet.
 - **Plugin routes (R6).** `pluginRoutes()` stays unmounted: no plugin
   declares a route yet, and mounting them means teaching `VersionSwitch` to
   match them. The first plugin route's task does that.

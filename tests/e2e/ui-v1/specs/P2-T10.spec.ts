@@ -1,11 +1,12 @@
 /**
- * P2-T10 global search, from the app shell's top bar (UN-4278), on P0-T03's
+ * P2-T10 global search, from the app shell's top bar, on P0-T03's
  * demo page (`/:orgName/v1-demo`, registered in the E2E image), against the
  * real search API.
  *
  * The shell passes the registry's own resolver, and no v1 page is declared
  * yet, so every result is shown greyed out ("Can't be opened yet") and Enter
- * opens nothing. Opening a row is covered by the panel's unit tests.
+ * opens nothing. Opening a row is covered by the panel's unit tests. This
+ * flips once PAGES declares the workflow page (app/registry/entries.ts).
  *
  * Driven by keyboard only: ⌘K / Ctrl+K and "/" open, typing searches, Enter
  * does nothing on a greyed row, Escape closes. The searched workflow is
@@ -44,9 +45,8 @@ test.describe("P2-T10 global search", { tag: DIST.all }, () => {
     const url = page.url();
 
     await page.keyboard.press("ControlOrMeta+k");
+    // Strict mode fails this on a second panel: one keypress, one panel.
     await expect(dialog(page)).toBeVisible();
-    // Bound once: one keypress, one panel.
-    await expect(dialog(page)).toHaveCount(1);
     await expect(searchBox(page)).toBeFocused();
 
     await page.keyboard.type(name);
@@ -55,10 +55,12 @@ test.describe("P2-T10 global search", { tag: DIST.all }, () => {
     await expect(row).toHaveAttribute("aria-disabled", "true");
     await expect(row).toContainText("Can't be opened yet");
 
-    // No row can be opened, so Enter leaves the panel open where it was.
+    // No row can be opened, so Enter leaves the panel open where it was. The
+    // next keystroke lands in the search box only after Enter was handled.
     await page.keyboard.press("Enter");
-    await expect(dialog(page)).toBeVisible();
-    expect(page.url()).toBe(url);
+    await page.keyboard.type("!");
+    await expect(searchBox(page)).toHaveValue(`${name}!`);
+    await expect(page).toHaveURL(url);
   });
 
   test('opens with "/", says what it covers, then that nothing matches; Escape closes', async ({
@@ -67,7 +69,6 @@ test.describe("P2-T10 global search", { tag: DIST.all }, () => {
     await trigger(page).focus();
     await page.keyboard.press("/");
     await expect(dialog(page)).toBeVisible();
-    await expect(dialog(page)).toHaveCount(1);
     await expect(shownState(page)).toHaveText(
       "Search projects, workflows, deployments, adapters and connectors you can open.",
     );
