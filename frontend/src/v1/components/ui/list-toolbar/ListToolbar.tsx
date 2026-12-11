@@ -32,9 +32,9 @@ export type ListToolbarProps<
   searchPlaceholder?: string;
   /** Values for facets declared without `options` (owners from the server). */
   options?: ListOptions<F>;
-  /** Counts on the facet menus (PB-T13). Leave out for a list without counts. */
+  /** Counts on the facet menus. Leave out for a list without counts. */
   counts?: ListCounts<F>;
-  /** The date-range control (P1-T19), after the facets. */
+  /** The date-range control, after the facets. */
   dateRange?: ReactNode;
   /** Controls at the row's end, after sort (Logs: auto-refresh and Refresh). */
   actions?: ReactNode;
@@ -61,10 +61,10 @@ function facetCounts(
 }
 
 /**
- * The toolbar above every v1 list (P1-T12): search, facet chips, quick
- * filters, a date-range slot and sort on one row; under it, while anything
- * narrows the list, a summary of each active value with Clear. It reads and
- * writes the URL through `useListState`, which the `DataTable` shares.
+ * The toolbar above every v1 list: search, facet chips, quick filters, a
+ * date-range slot and sort on one row; under it, while anything narrows the
+ * list, a summary of each active value with Clear. It reads and writes the
+ * URL through `useListState`, which the `DataTable` shares.
  */
 export function ListToolbar<
   F extends FacetConfigs,

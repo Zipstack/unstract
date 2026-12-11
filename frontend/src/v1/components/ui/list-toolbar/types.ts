@@ -84,7 +84,7 @@ export type ListState<F extends FacetConfigs = FacetConfigs> = Readonly<{
   pageSize: number;
 }>;
 
-/** One facet's counts, from the page (PB-T13 aggregates). */
+/** One facet's counts, from the page's aggregates. */
 export type FacetCounts<V extends string = string> = Readonly<{
   /** Shown on the "All" row. */
   total?: number;

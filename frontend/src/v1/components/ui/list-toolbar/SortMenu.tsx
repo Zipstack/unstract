@@ -31,9 +31,9 @@ function isDirection(value: string): value is DataTableSortDirection {
 }
 
 /**
- * The toolbar's sort control (frame A01 1082:49, "Sort · Last run"): the
- * field, then the direction. It reads and writes the same sort as the table's
- * headers, so the two never disagree. A new field starts ascending.
+ * The toolbar's sort control: the field, then the direction. It reads and
+ * writes the same sort as the table's headers, so the two never disagree. A
+ * new field starts ascending.
  */
 export function SortMenu({
   sorts,
