@@ -80,7 +80,8 @@ ids are listable at
 `settings/agent-kv-keys` behind `RequireAdmin`). It is a thin wrapper over the shared
 `ApiKeyManager` screen that also backs Platform API keys and Global API deployment
 keys — create, copy, rotate, enable/disable and delete. Admin-only, matching
-`IsOrganizationAdmin` on the viewset.
+`IsOrganizationAdmin` on the viewset. Each active key also has a **Download Postman
+collection** button. The file contains that key in full, so treat it as a secret.
 
 Routes (`backend/agent_kv/urls.py`, mounted at `agent-kv/` under
 `backend/backend/urls_v2.py`):
@@ -89,6 +90,7 @@ Routes (`backend/agent_kv/urls.py`, mounted at `agent-kv/` under
 GET/POST    .../agent-kv/keys/
 GET/PATCH/DELETE .../agent-kv/keys/<uuid:pk>/
 POST        .../agent-kv/keys/<uuid:pk>/rotate/     # replaces `key` with a new UUID
+GET         .../agent-kv/keys/<uuid:pk>/postman-collection/   # 409 if the key is inactive
 ```
 
 Key storage follows the same conventions as Platform API key management (D5) —

@@ -108,14 +108,12 @@ describe("ExecutionLogs active tab on a cold drill-down load", () => {
     params.type = undefined;
   });
 
-  it("highlights Agentic Extraction for an AGENT_KV job log", async () => {
+  it("highlights SuperExtract for an AGENT_KV job log", async () => {
     params.id = JOB_ID;
     params.type = "AGENT_KV";
     render(<ExecutionLogs />);
 
-    await waitFor(() =>
-      expect(selected().join(" ")).toContain("Agentic Extraction"),
-    );
+    await waitFor(() => expect(selected().join(" ")).toContain("SuperExtract"));
     expect(screen.getByTestId("agent-kv-logs")).toBeInTheDocument();
   });
 
@@ -170,9 +168,7 @@ describe("ExecutionLogs active tab on a cold drill-down load", () => {
     params.id = JOB_ID;
     params.type = "AGENT_KV";
     const { rerender } = render(<ExecutionLogs />);
-    await waitFor(() =>
-      expect(selected().join(" ")).toContain("Agentic Extraction"),
-    );
+    await waitFor(() => expect(selected().join(" ")).toContain("SuperExtract"));
 
     params.type = "API";
     await act(async () => {
@@ -180,7 +176,7 @@ describe("ExecutionLogs active tab on a cold drill-down load", () => {
     });
 
     expect(selected().join(" ")).toContain("API");
-    expect(selected().join(" ")).not.toContain("Agentic Extraction");
+    expect(selected().join(" ")).not.toContain("SuperExtract");
   });
 
   it("resets the page and the sort when the route changes the tab", async () => {
