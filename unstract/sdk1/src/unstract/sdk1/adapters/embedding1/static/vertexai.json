@@ -17,6 +17,7 @@
       "json_credentials": {
         "type": "string",
         "title": "Credentials",
+        "minLength": 1,
         "default": "",
         "description": "Refer [GCloud docs](https://developers.google.com/workspace/guides/create-credentials#create_credentials_for_a_service_account) on adding keys for service account."
       },

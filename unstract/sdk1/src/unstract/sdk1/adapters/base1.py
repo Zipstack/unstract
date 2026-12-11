@@ -859,6 +859,15 @@ class AzureOpenAILLMParameters(BaseChatCompletionParameters):
         return f"azure/{model}"
 
 
+VERTEX_CREDENTIALS_REQUIRED = (
+    "Vertex AI credentials are required. Paste the JSON key of the service "
+    "account to use."
+)
+VERTEX_CREDENTIALS_NOT_TEXT = (
+    "Vertex AI credentials must be the JSON key of the service account, as text."
+)
+
+
 class VertexAILLMParameters(BaseChatCompletionParameters):
     """See https://docs.litellm.ai/docs/providers/vertex."""
 
@@ -877,6 +886,36 @@ class VertexAILLMParameters(BaseChatCompletionParameters):
         loc = metadata.get("location")
         if loc and loc.strip() and not metadata.get("vertex_location"):
             metadata["vertex_location"] = loc.strip()
+
+    @staticmethod
+    def check_blank_credentials(adapter_metadata: object) -> None:
+        """Refuse a blank or missing key.
+
+        LiteLLM reads an empty ``vertex_credentials`` as none and falls back to
+        the pod's own credentials (an env var — ``VERTEXAI_CREDENTIALS``, and
+        for embeddings also ``VERTEX_CREDENTIALS`` — then
+        ``google.auth.default()``), so the call would run as the pod's Google
+        identity instead of the tenant's service account. A key that is
+        present is not judged here; its format is the destination guard's.
+
+        Applies on every deployment, including unchanged settings resubmitted
+        on save (UN-4757).
+
+        Raises:
+            ValueError: when the settings are not a mapping, or the key is
+                blank, missing or not text.
+        """
+        if not isinstance(adapter_metadata, Mapping):
+            raise ValueError("Adapter settings must be a JSON object.")
+        # Read only the key _map_vertex_fields would pass on, so a malformed
+        # sibling field (a non-string location) cannot break the check.
+        credentials = adapter_metadata.get("vertex_credentials") or adapter_metadata.get(
+            "json_credentials"
+        )
+        if credentials is not None and not isinstance(credentials, str):
+            raise ValueError(VERTEX_CREDENTIALS_NOT_TEXT)
+        if not credentials or not credentials.strip():
+            raise ValueError(VERTEX_CREDENTIALS_REQUIRED)
 
     @staticmethod
     def _get_thinking_config(
@@ -913,6 +952,7 @@ class VertexAILLMParameters(BaseChatCompletionParameters):
 
         # Map user-facing fields to litellm's vertex_* parameter names
         VertexAILLMParameters._map_vertex_fields(metadata_copy)
+        VertexAILLMParameters.check_blank_credentials(metadata_copy)
 
         # Handle Vertex AI thinking configuration (for Gemini models)
         enable_thinking = metadata_copy.get("enable_thinking", False)
@@ -1927,6 +1967,8 @@ class VertexAIEmbeddingParameters(BaseEmbeddingParameters):
     embed_batch_size: int | None = 10
     embed_mode: str | None = "default"
 
+    check_blank_credentials = staticmethod(VertexAILLMParameters.check_blank_credentials)
+
     @staticmethod
     def validate(adapter_metadata: dict[str, "Any"]) -> dict[str, "Any"]:
         # Make a copy so we don't modify the original
@@ -1937,6 +1979,7 @@ class VertexAIEmbeddingParameters(BaseEmbeddingParameters):
 
         # Map user-facing fields to litellm's vertex_* parameter names
         VertexAILLMParameters._map_vertex_fields(metadata_copy)
+        VertexAIEmbeddingParameters.check_blank_credentials(metadata_copy)
 
         validated = VertexAIEmbeddingParameters(**metadata_copy).model_dump()
         return _keep_usage_model_name(validated, adapter_metadata.get("model"))
