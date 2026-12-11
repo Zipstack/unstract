@@ -8,13 +8,9 @@ import { defineListState } from "./url";
 import { useListState } from "./useListState";
 
 /*
- * Every variant and state of the list toolbar, for the component gallery
- * (P1-T01, not merged yet: register these there, where each entry is shown in
- * Light, Dark and Unstract). Until then markup.test.tsx renders each one,
- * snapshots its markup and runs the accessibility scan on it in all three
- * modes. The toolbar keeps its state in the URL, so an entry names the URL it
- * starts at (`route`) and renders inside the app's router, as `renderV1`
- * gives it; it cannot carry a router of its own, since routers do not nest.
+ * Every variant and state of the list toolbar, for the component gallery.
+ * Entries render inside the app's router, since routers do not nest; `route`
+ * sets each entry's starting URL.
  */
 
 export type ListToolbarGalleryEntry = Readonly<{
