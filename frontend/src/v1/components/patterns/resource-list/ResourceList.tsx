@@ -115,7 +115,6 @@ export function ResourceList<TRow>(
       try {
         gone = await deleteResource(remove, row, getRowLabel(row), noun);
       } finally {
-        // A deleted row stays frozen until its id leaves the URL (see above).
         if (!gone) {
           setDeletingId(null);
         }
@@ -130,7 +129,6 @@ export function ResourceList<TRow>(
     [remove, getRowLabel, getRowId, noun, closeIfOpen],
   );
 
-  // Actions the user may not take are removed, never shown disabled.
   const actionsFor = useMemo(() => {
     if (!rowActions && !remove) {
       return undefined;
