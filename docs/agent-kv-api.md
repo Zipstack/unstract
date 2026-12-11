@@ -802,14 +802,17 @@ one status document, one result, one webhook, one review record.
 - **Outcome.** The job is `completed` only when both extractors complete. If one
   fails, the job is `failed`, but the extractor that succeeded still returns its
   result (§5).
-- **Cancel and DELETE** apply to the whole job.
+- **Cancel and DELETE** apply to the whole job. If an extractor finishes just
+  after the cancel, its result is kept (§6). The `result_available` follow-up
+  webhook carries the job's `job_id`, and is sent once for each extractor whose
+  result was kept.
 - **Review** (§3c–§3e): one record per job, holding both results keyed by
   extractor. Rules are evaluated against the `kv` result, the only one
   `conditions` can match.
 - **Usage**: `usage_summary.total` adds up both extractors, and `by_extractor` lists
-  each one separately. While each extractor runs its own OCR, both bill the
-  document's pages, and the total includes both. Once `table` reads the OCR
-  pass `kv` ran, it bills no pages of its own.
+  each one separately. The document's pages are billed once, by `kv`: `table` reads
+  the OCR text `kv` produced and reports `pages: 0`. If `kv` fails before finishing
+  OCR, `table` runs its own OCR and reports its own pages.
 - **Logs** (§4a) combine both extractors' lines, each carrying an `extractor` field.
 
 ## 4. Status — `GET /api/v1/agentic-extract/{job_id}`

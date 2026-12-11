@@ -624,10 +624,28 @@ class FinalizeView(APIView):
                 org_id,
             )
 
+        # Who the caller knows this job as. A child of a multi-extractor job
+        # has no webhook of its own and an id the caller has never seen, so
+        # the one notification a child's finalize can still owe -- the
+        # `result_available` follow-up for a result kept after a cancel -- is
+        # addressed to the PARENT. Every other child finalize reports no
+        # webhook: the parent's terminal notification belongs to its roll-up.
+        notify = job
+        if job is not None and job.parent_id and result_attached:
+            notify = (
+                AgentKVJob.objects.filter(id=job.parent_id)
+                .only("id", "webhook_url")
+                .first()
+            ) or job
+
         return Response(
             {
                 "finalized": finalized,
-                "webhook_url": job.webhook_url if job else "",
+                "webhook_url": notify.webhook_url if notify else "",
+                # The id the webhook is about. The finalized job's own id
+                # except in the case above. Absent from older backends, which
+                # the worker reads as "the job I finalized".
+                "webhook_job_id": str(notify.id) if notify else "",
                 "status": job.status.lower() if job else "",
                 # Lets the callback worker tell "already terminal" (ordinary)
                 # from "no such job" (a wiring fault) -- they were byte-identical.

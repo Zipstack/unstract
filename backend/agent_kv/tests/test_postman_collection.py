@@ -48,7 +48,8 @@ def test_every_sample_submit_is_accepted_once_its_adapters_are_filled_in():
     """Through the real submit gate, so a sample cannot drift into a 400."""
     collection = build_postman_collection(_key()).to_dict()
     submits = _submits(collection)
-    assert len(submits) == len(EXTRACTOR_ROUTES)
+    # One per extractor, plus the one running them all in a single job.
+    assert len(submits) == len(EXTRACTOR_ROUTES) + 1
 
     for item in submits:
         raw = _extractors_field(item)
@@ -62,6 +63,16 @@ def test_every_sample_submit_is_accepted_once_its_adapters_are_filled_in():
 
 def test_every_routed_extractor_has_a_sample():
     assert set(_SAMPLES) == set(EXTRACTOR_ROUTES)
+
+
+@override_settings(AGENT_KV_KV_EXTRACTOR_ENABLED=True)
+def test_the_combined_submit_names_every_extractor_once():
+    combined = _submits(build_postman_collection(_key()).to_dict())[-1]
+
+    entries = json.loads(_extractors_field(combined))
+
+    assert combined["name"] == "Submit document (kv and table in one job)"
+    assert sorted(e["name"] for e in entries) == sorted(EXTRACTOR_ROUTES)
 
 
 @override_settings(AGENT_KV_KV_EXTRACTOR_ENABLED=False)

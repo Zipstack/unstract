@@ -451,6 +451,27 @@ class TestPublicSurface(MultiExtractorTestCase):
         report = self.stage(children["kv"], "extraction", "running")
         assert report.data.get("reason") == "already_terminal"
 
+    def test_a_result_kept_after_cancel_is_announced_under_the_jobs_own_id(self):
+        resp = self.submit()
+        parent, children = self.parent_and_children(resp)
+        ev.JobCancelView.as_view()(self._authed("post"), job_id=parent.id)
+
+        with mock.patch.object(
+            AgentKVJob, "attach_result_to_cancelled", return_value=True
+        ):
+            out = self.finalize(children["kv"], result={"record": {}})
+
+        assert out.data["result_attached"] is True
+        assert out.data["webhook_url"] == "https://hook.example/x"
+        assert out.data["webhook_job_id"] == str(parent.id)
+
+    def test_a_childs_own_finalize_names_no_webhook(self):
+        _, children = self.parent_and_children(self.submit())
+
+        out = self.finalize(children["kv"], success=False, error="x")
+
+        assert out.data["webhook_url"] == ""
+
     def test_delete_purges_the_children_too(self):
         resp = self.submit()
         parent, _ = self.parent_and_children(resp)

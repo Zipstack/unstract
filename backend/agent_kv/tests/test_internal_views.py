@@ -365,6 +365,7 @@ def test_finalize_success_writes_result_then_marks_terminal(
     assert resp.data == {
         "finalized": True,
         "webhook_url": "https://example.com/hook",
+        "webhook_job_id": str(job.id),
         "status": "completed",
         "reason": "ok",
         # Additive, and False on every path but one: the result was
@@ -731,6 +732,7 @@ def test_finalize_duplicate_does_not_rewrite_result(
     assert resp.data == {
         "finalized": False,
         "webhook_url": "https://example.com/hook",
+        "webhook_job_id": str(job.id),
         "status": "completed",
         "reason": "ok",
         # Additive, and False on every path but one: the result was
@@ -793,6 +795,7 @@ def test_finalize_failure_records_error(m_jobs, m_write, m_mark_terminal, m_rele
     assert resp.data == {
         "finalized": True,
         "webhook_url": "",
+        "webhook_job_id": str(job.id),
         "status": "failed",
         "reason": "ok",
         # Additive, and False on every path but one: the result was

@@ -730,6 +730,28 @@ class TestTheResultAvailableFollowUp:
         )
 
     @patch(_PATCH_SEND_WEBHOOK, return_value=True)
+    def test_the_follow_up_names_the_job_the_backend_says_it_is_about(self, mock_send):
+        """One extractor of a multi-extractor job: the caller knows the parent's id."""
+        from ide_callback import agent_kv_tasks as akt
+
+        akt._maybe_webhook(
+            {
+                "finalized": False,
+                "result_attached": True,
+                "webhook_url": "https://hook.example/x",
+                "webhook_job_id": "parent-1",
+                "status": "cancelled",
+            },
+            "child-1",
+        )
+
+        mock_send.assert_called_once_with(
+            "https://hook.example/x",
+            {"job_id": "parent-1", "status": "cancelled", "result_available": True},
+            allow_insecure=False,
+        )
+
+    @patch(_PATCH_SEND_WEBHOOK, return_value=True)
     def test_an_ordinary_non_fresh_finalize_still_notifies_nobody(self, mock_send):
         """The guard the flag replaces must not widen: a duplicate finalize, or
         a cancel with nothing salvaged, is already accounted for by whoever won.

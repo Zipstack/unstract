@@ -467,8 +467,12 @@ def _maybe_webhook(finalize_response: dict[str, Any], job_id: str) -> None:
     # cancellation webhook went out when that cancel won and nothing follows
     # it -- a webhook-driven caller, with no reason to poll a job they were
     # told was cancelled, would never learn the answer is there to read.
+    #
+    # Addressed to `webhook_job_id` when the backend names one: for an
+    # extractor of a job running several, that is the job the caller
+    # submitted, not the internal one this callback finalized.
     if finalize_response.get("result_attached"):
-        _notify_result_available(url, job_id)
+        _notify_result_available(url, finalize_response.get("webhook_job_id") or job_id)
 
 
 def _notify_result_available(url: str, job_id: str) -> None:

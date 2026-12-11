@@ -100,17 +100,24 @@ def _capture_job_id() -> EventItem:
     )
 
 
-def _submit_item(extractor: str) -> PostmanItem:
-    name, keys = _SAMPLES[extractor]
+def _submit_item(names: list[str]) -> PostmanItem:
+    """One submit request: a single extractor, or all of ``names`` in one job."""
+    if len(names) == 1:
+        name = _SAMPLES[names[0]][0]
+    else:
+        name = f"Submit document ({' and '.join(names)} in one job)"
+    # The same adapter variables in every entry: one job's extractors must
+    # name the same x2text adapter, which this makes true by construction.
     extractors = [
         {
             "name": extractor,
-            "keys": keys,
+            "keys": _SAMPLES[extractor][1],
             "adapters": {
                 role: _ref(variable) for role, variable in ADAPTER_VARIABLES.items()
             },
             "options": {},
         }
+        for extractor in names
     ]
     body = BodyItem(
         formdata=[
@@ -143,6 +150,15 @@ def _submit_item(extractor: str) -> PostmanItem:
     )
 
 
+def _submit_items() -> list[PostmanItem]:
+    """A submit per enabled extractor, then one running them all, if there are several."""
+    names = list(enabled_extractors())
+    items = [_submit_item([name]) for name in names]
+    if len(names) > 1:
+        items.append(_submit_item(names))
+    return items
+
+
 def build_postman_collection(key: AgentKVKey) -> PostmanCollection:
     job = _ref(JOB_ID_VARIABLE)
     return PostmanCollection(
@@ -156,7 +172,7 @@ def build_postman_collection(key: AgentKVKey) -> PostmanCollection:
             ),
         ),
         item=[
-            *(_submit_item(extractor) for extractor in enabled_extractors()),
+            *_submit_items(),
             PostmanItem(name="Job status", request=_request(HTTPMethod.GET, job)),
             PostmanItem(
                 name="Job result", request=_request(HTTPMethod.GET, f"{job}/result")
