@@ -25,8 +25,11 @@ import oss
 import relmgr as rm
 import relstate as rs
 
+# A test reaching main() must not write these; CI fails the run if one does.
+for _var in ("GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT"):
+    os.environ.pop(_var, None)
+
 os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
-os.environ.pop("GITHUB_STEP_SUMMARY", None)
 
 
 def dev_git(repo, *a):
@@ -858,6 +861,18 @@ def step(workflow, name, exprs=()):
     )
 
 
+def unfinished_run(title):
+    """A runs listing, as inflight.runs reads it after gh applies its --jq."""
+    run = {
+        "status": "in_progress",
+        "conclusion": None,
+        "html_url": "https://example.test/runs/9",
+        "display_title": title,
+        "created_at": "2026-01-01T00:00:00Z",
+    }
+    return json.dumps(run) + "\n"
+
+
 @unittest.skipUnless(
     os.path.exists(os.path.join(HERE, "..", "workflows", "retire.yaml")),
     "the cloud repo's workflows",
@@ -1166,7 +1181,9 @@ class RetireWorkflow(Workflow):
 
     def test_an_unfinished_run_refuses_before_any_change(self):
         self.line("1.7", "v1.7.0-rc.1")
-        self.write("runs-take-rc-build.yaml", "https://example.test/runs/9\n")
+        self.write(
+            "runs-take-rc-build.yaml", unfinished_run("Take RC · release/1.7 · on-prem")
+        )
         origin = self.repos["cloud"][0]
         tags = rm.git(origin, "tag", "-l")
         for dry in ("true", "false"):
@@ -1189,8 +1206,7 @@ class RetireWorkflow(Workflow):
             r.stdout,
         )
         self.assertIn(
-            "cloud-token api repos/Zipstack/unstract-cloud/actions/workflows/promote.yaml/runs?per_page=100 "
-            '--jq .workflow_runs[] | select(.status != "completed") | .html_url',
+            "cloud-token api repos/Zipstack/unstract-cloud/actions/workflows/promote.yaml/runs?per_page=100 ",
             self.read("gh.log"),
         )
         self.assertIn("release/1.7", rm.git(origin, "branch", "-l", "release/*"))
@@ -1508,7 +1524,7 @@ class RetireWorkflow(Workflow):
 
     def test_nothing_past_end_of_support_ignores_other_runs(self):
         self.line("1.7", "v1.7.0-rc.1", "v1.7.0")
-        self.write("runs-promote.yaml", "https://example.test/runs/9\n")
+        self.write("runs-promote.yaml", unfinished_run("Promote RC · release/1.7"))
         self.retire()  # real, Promote unfinished: nothing to retire, so it does not wait
         self.assertIn("Nothing past end of support.", self.read("summary"))
         self.assertFalse(os.path.exists(os.path.join(self.d, "gh.log")))
@@ -4325,8 +4341,12 @@ class InputSteps(unittest.TestCase):
 
     def test_backport_form(self):
         form = dispatch_inputs("backport.yaml")
-        self.assertEqual(list(form), ["commits", "lines"])
-        self.assertIn("required: true", form["commits"])
+        self.assertEqual(list(form), ["commits", "lines", "auto_rc_dry_run"])
+        self.assertIn(
+            "required: false", form["commits"]
+        )  # empty only for an Auto RC dry run
+        self.assertIn("type: boolean", form["auto_rc_dry_run"])
+        self.assertIn("default: false", form["auto_rc_dry_run"])
         with open(os.path.join(HERE, "..", "workflows", "backport.yaml")) as fh:
             text = fh.read()
         for old in ("confirm_stabilized", "confirm-stabilized", "CONFIRM:"):
@@ -4356,6 +4376,16 @@ class InputSteps(unittest.TestCase):
                 "backport.yaml", **{"github.event_name": "push", "github.sha": "abc123"}
             ),
             "picks abc123",
+        )
+        self.assertEqual(
+            run_name(
+                "backport.yaml",
+                **{
+                    "github.event_name": "workflow_dispatch",
+                    "inputs.auto_rc_dry_run": True,
+                },
+            ),
+            "Auto RC (dry run)",
         )
 
     def test_publish_version(self):
@@ -5029,6 +5059,20 @@ elif a[1].endswith("/releases/generate-notes"):
         print(f"* [FIX] fix {n} by @dev in https://github.com/{a[1].split('/')[1]}/{a[1].split('/')[2]}/pull/{n}")
 """  # a commit's PR lookup prints nothing: no PR
 
+    # update-changelogs reads GitHub through requests, not gh: generate-notes as above, and no PR is readable.
+    REQUESTS = """
+from unittest.mock import Mock
+class exceptions:
+    class RequestException(Exception):
+        pass
+def post(url, **_):
+    owner, repo = url.split("/repos/")[1].split("/")[:2]
+    lines = [f"* [FIX] fix {n} by @dev in https://github.com/{owner}/{repo}/pull/{n}" for n in (5, 6)]
+    return Mock(json=lambda: {"body": "## What's Changed\\n" + "\\n".join(lines)})
+def get(url, **_):
+    raise exceptions.RequestException(url)
+"""
+
     def pick(self, work, subject, tag, stable):
         # Fix `subject` merged on main, tagged `tag`, and was picked into `stable`.
         base = dev_git(work, "rev-parse", "HEAD")
@@ -5059,8 +5103,15 @@ elif a[1].endswith("/releases/generate-notes"):
         env = {"OSS_REPO": self.repos["oss"][1]} if oss_clone else {}
         os.makedirs(os.path.join(c, ".github"))
         os.symlink(HERE, os.path.join(c, ".github", "release"))
+        os.makedirs(os.path.join(c, ".github", "actions"))
+        os.symlink(
+            os.path.join(HERE, "..", "actions", "update-changelogs"),
+            os.path.join(c, ".github", "actions", "update-changelogs"),
+        )
         bin_ = os.path.join(self.d, "bin-shipped")
         os.mkdir(bin_)
+        with open(os.path.join(bin_, "requests.py"), "w") as fh:
+            fh.write(self.REQUESTS)
         with open(os.path.join(bin_, "gh"), "w") as fh:
             fh.write(self.GH)
         os.chmod(os.path.join(bin_, "gh"), 0o755)
@@ -5070,6 +5121,8 @@ elif a[1].endswith("/releases/generate-notes"):
             env={
                 **os.environ,
                 "PATH": f"{bin_}:{self.path}",
+                "PYTHONPATH": bin_,
+                "GH_TOKEN": "t",
                 "TAG": "v1.7.0-rc.1",
                 "SHA": fix,
                 **env,
@@ -5090,7 +5143,7 @@ elif a[1].endswith("/releases/generate-notes"):
         return self.read("sent"), r.stderr
 
     def sections(self, sent):
-        cloud, oss = sent.split("## Platform OSS changes")
+        cloud, oss = sent.split("## Platform OSS Changes")
         return cloud, oss
 
     def test_each_section_leaves_out_its_own_repos_shipped_prs(self):
@@ -5100,28 +5153,26 @@ elif a[1].endswith("/releases/generate-notes"):
         self.assertIn("unstract-cloud/pull/6\n", cloud)
         self.assertIn("Zipstack/unstract/pull/5\n", oss)
         self.assertNotIn("Zipstack/unstract/pull/6\n", oss)
-        self.assertIn("Leaves out 1 PRs already shipped in `ee-v1.6.0`.", oss)
 
     def test_a_failed_oss_scan_keeps_every_oss_pr_and_says_so(self):
-        cloud, oss = self.sections(self.prerelease("[FIX] y (#5)", "[FIX] y")[0])
+        sent = self.prerelease("[FIX] y (#5)", "[FIX] y")[0]
+        cloud, oss = self.sections(sent)
         self.assertNotIn("unstract-cloud/pull/5\n", cloud)
         self.assertIn("Zipstack/unstract/pull/5\n", oss)
         self.assertIn("Zipstack/unstract/pull/6\n", oss)
-        self.assertIn("Could not list the PRs `ee-v1.6.0` already shipped", oss)
+        self.assertIn("Could not list the PRs `ee-v1.6.0` already shipped", sent)
 
     def test_without_the_oss_clone_the_oss_notes_keep_every_pr(self):
-        cloud, oss = self.sections(
-            self.prerelease("[FIX] y (#5)", "[FIX] y (#6)", oss_clone=False)[0]
-        )
+        sent = self.prerelease("[FIX] y (#5)", "[FIX] y (#6)", oss_clone=False)[0]
+        cloud, oss = self.sections(sent)
         self.assertNotIn("unstract-cloud/pull/5\n", cloud)
         self.assertIn("Zipstack/unstract/pull/6\n", oss)
-        self.assertIn("Could not list the PRs `ee-v1.6.0` already shipped", oss)
+        self.assertIn("Could not list the PRs `ee-v1.6.0` already shipped", sent)
 
     def test_shipped_prs_are_left_out(self):
         sent, _ = self.prerelease("[FIX] y (#5)")
         self.assertNotIn("/pull/5\n", sent)
         self.assertIn("/pull/6\n", sent)
-        self.assertIn("Leaves out 1 PRs already shipped in `v1.6.0`.", sent)
 
     def test_a_failed_scan_keeps_every_pr_and_says_so(self):
         sent, err = self.prerelease("[FIX] y")  # no (#n), and the lookup finds no PR
@@ -5608,11 +5659,12 @@ class NoRetireRunning(unittest.TestCase):
             ) as fh:  # fake gh: applies --jq to runs.json
                 fh.write(
                     f'#!/bin/sh\n[ {gh_exit} = 0 ] || exit {gh_exit}\necho "$1 $2" >> "{d}/calls"\n'
-                    f'jq -r "$4" "{d}/runs.json"\n'
+                    f'jq -c "$4" "{d}/runs.json"\n'
                 )
             os.chmod(os.path.join(d, "gh"), 0o755)
             r = subprocess.run(
                 ["bash", "-e", "-c", step(wf, "No Retire running")],
+                cwd=os.path.join(HERE, "..", ".."),
                 env={
                     **os.environ,
                     "PATH": f"{d}:{os.environ['PATH']}",

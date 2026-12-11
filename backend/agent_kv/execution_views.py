@@ -34,7 +34,7 @@ from agent_kv.hitl_config import resolve as resolve_hitl
 from agent_kv.key_validator import AgentKVKeyValidator
 from agent_kv.models import AgentKVJob, AgentKVJobLog, JobStatus
 from agent_kv.rate_limiter import AgentKVConcurrencyLimiter, check_key_rate
-from agent_kv.storage import delete_job_files, stage_input
+from agent_kv.storage import delete_job_files, document_name, stage_input
 from unstract.agent_kv_schema.compile import SchemaError, compile_schema
 
 logger = logging.getLogger(__name__)
@@ -707,6 +707,7 @@ class SubmitView(APIView):
         job_saved = False
         try:
             job.input_ref = stage_input(org_id, str(job.id), v["file"])
+            job.input_name = document_name(v["file"])
             job.save()
             job_saved = True
         except Exception:

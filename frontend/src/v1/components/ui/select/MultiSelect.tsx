@@ -1,3 +1,4 @@
+import { Chip } from "@v1/components/ui/display";
 import { fieldControlClass, fieldFrameVariants } from "@v1/components/ui/form";
 import { cn } from "@v1/lib/cn";
 import { mergeRefs } from "@v1/lib/merge-refs";
@@ -11,7 +12,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { Chip } from "./Chip";
 import type { SelectOption } from "./options";
 import {
   ChevronButton,
@@ -168,6 +168,7 @@ export function MultiSelect(props: MultiSelectProps): JSX.Element {
         <div
           ref={frameRef}
           data-slot="multi-select"
+          data-testid={props["data-testid"]}
           data-state={listbox.open ? "open" : "closed"}
           data-invalid={control.invalid ? "" : undefined}
           data-disabled={disabled ? "" : undefined}
@@ -182,6 +183,9 @@ export function MultiSelect(props: MultiSelectProps): JSX.Element {
             <Chip
               key={item}
               label={lookup(item)?.label ?? item}
+              data-testid={
+                props["data-testid"] && `${props["data-testid"]}-chip-${item}`
+              }
               disabled={disabled}
               // Backspace removes chips from the input; one tab stop, not N.
               removeFocusable={false}
@@ -233,6 +237,7 @@ export function MultiSelect(props: MultiSelectProps): JSX.Element {
         frameRef={frameRef}
         contentRef={contentRef}
         {...listName(props, control)}
+        testId={props["data-testid"]}
       />
     </PopoverPrimitive.Root>
   );

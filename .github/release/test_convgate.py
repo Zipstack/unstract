@@ -18,9 +18,11 @@ import convgate as cg
 import relmgr as rm
 import relstate as rs
 
+# A test reaching main() must not write these; CI fails the run if one does.
+for _var in ("GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT"):
+    os.environ.pop(_var, None)
+
 os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
-os.environ.pop("GITHUB_OUTPUT", None)
-os.environ.pop("GITHUB_STEP_SUMMARY", None)
 os.environ.pop("OSS_REPO", None)
 NOW = dt.datetime(2026, 9, 29, tzinfo=dt.UTC)
 DEV = ["-c", "user.name=Dev", "-c", "user.email=dev@example.com"]
@@ -266,6 +268,30 @@ class Gate(unittest.TestCase):
         self.assertEqual(
             set(rm.decline_records(self.repo, "release/1.6")),
             rm.declined_originals(self.repo, "release/1.6"),
+        )
+
+    def test_revert_reason_is_its_subject(self):
+        # A squashed Revert PR quotes the reverted commits' messages, a "Declined:" line included.
+        self.g("checkout", "-q", "release/1.6")
+        self.g(
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            f"x\n\n(cherry picked from commit {self.c})\n\nDeclined: old",
+        )
+        self.pick(self.c, "release/1.6")
+        p = self.tip("release/1.6")
+        self.g("revert", "--no-commit", p)
+        self.g(
+            "commit",
+            "-q",
+            "-m",
+            f'Revert "x"\n\nThis reverts commit {p}.\n\n* x\n\nDeclined: old',
+        )
+        r = self.tip("release/1.6")
+        self.assertEqual(
+            rm.decline_records(self.repo, "release/1.6"), {self.c: (r, 'Revert "x"')}
         )
 
     def test_revert_of_non_pick_is_invalid(self):

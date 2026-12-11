@@ -7,6 +7,10 @@ from unittest import mock
 
 import backport_merge as bm
 
+# A test reaching main() must not write these; CI fails the run if one does.
+for _var in ("GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT"):
+    os.environ.pop(_var, None)
+
 
 def setUpModule():
     """Jitter off: each wait is its upper bound, so the schedule is exact."""

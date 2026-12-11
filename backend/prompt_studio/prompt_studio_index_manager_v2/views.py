@@ -3,6 +3,7 @@ from rest_framework import viewsets
 from rest_framework.versioning import URLPathVersioning
 from utils.filtering import FilterHelper
 
+from prompt_studio.prompt_studio_core_v2.models import CustomTool
 from prompt_studio.prompt_studio_index_manager_v2.constants import IndexManagerKeys
 from prompt_studio.prompt_studio_index_manager_v2.serializers import (
     IndexManagerSerializer,
@@ -23,5 +24,8 @@ class IndexManagerView(viewsets.ModelViewSet):
         )
         queryset = None
         if filter_args:
-            queryset = IndexManager.objects.filter(**filter_args)
+            queryset = IndexManager.objects.filter(
+                document_manager__tool__in=CustomTool.objects.for_user(self.request.user),
+                **filter_args,
+            )
         return queryset

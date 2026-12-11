@@ -2,7 +2,7 @@ from platform_api.permissions import IsOrganizationAdmin as PlatformIsOrganizati
 
 
 class IsOrganizationAdmin(PlatformIsOrganizationAdmin):
-    message = "Only organization admins can manage Agent-KV API keys."
+    message = "Only organization admins can manage SuperExtract API keys."
 
 
 __all__ = ["IsOrganizationAdmin"]

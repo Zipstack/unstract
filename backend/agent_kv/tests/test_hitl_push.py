@@ -31,6 +31,7 @@ def _job(queue="high-value-invoices", **over):
     job.hitl_queue_name = queue
     job.organization = _Org()
     job.input_ref = "unstract/agent_kv/org_abc123/11111111/input.pdf"
+    job.input_name = ""
     job.status = "COMPLETED"
     job.extractor = "kv"
     job.custom_data = {"vendor": "Acme"}
@@ -76,7 +77,7 @@ def _plugin(returns=None):
 
 
 def _without_ttl_seconds():
-    """A review app whose `enqueue_api_record` predates `ttl_seconds`.
+    """A review app whose `enqueue_api_record` takes only the original keywords.
 
     A bare `MagicMock` has signature `(*args, **kwargs)`, which `inspect`
     reports as taking no named `ttl_seconds` -- so it already stands in for
@@ -720,6 +721,7 @@ class TestTheGateFailsOpen:
             hitl_queue_name = "high-value-invoices"
             organization = _Org()
             input_ref = "x/input.pdf"
+            input_name = ""
             status = "COMPLETED"
             extractor = "kv"
             custom_data = None
@@ -767,6 +769,7 @@ class TestWhatTheRecordCarries:
 
         metadata = plugin.enqueue_api_record.call_args.kwargs["metadata"]
         assert metadata["agent_kv_key_id"] == str(key_id)
+        assert metadata["job_id"] == "11111111-2222-3333-4444-555555555555"
 
     def test_a_job_whose_key_was_deleted_carries_no_key_id(self):
         """`AgentKVJob.api_key` is SET_NULL, so this is a real row state."""
@@ -1061,3 +1064,117 @@ class TestTheResolvedTtlReachesThePush:
 
         assert "ttl_seconds" not in older.enqueue_api_record.call_args.kwargs
         assert "does not accept one" in caplog.text
+
+
+@pytest.mark.usefixtures("hitl_on")
+class TestRawViewGetsTheOcrText:
+    """The OCR text reaches the push as `extracted_text`, for Raw View."""
+
+    def test_the_text_goes_as_extracted_text(self):
+        plugin = _plugin()
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            hitl.push_completed_job(_job(), {}, review_text="L1:    Pasta COA")
+
+        assert (
+            plugin.enqueue_api_record.call_args.kwargs["extracted_text"]
+            == "L1:    Pasta COA"
+        )
+
+    def test_no_text_means_no_keyword(self):
+        plugin = _plugin()
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            hitl.push_completed_job(_job(), {})
+
+        assert "extracted_text" not in plugin.enqueue_api_record.call_args.kwargs
+
+    def test_no_text_is_logged_for_each_job(self, caplog):
+        plugin = _plugin()
+        first, second = _job(), _job()
+        second.id = "99999999-2222-3333-4444-555555555555"
+        with (
+            mock.patch.object(hitl, "_review_plugin", return_value=plugin),
+            caplog.at_level(logging.INFO, logger=hitl.logger.name),
+        ):
+            hitl.push_completed_job(first, {})
+            hitl.push_completed_job(second, {})
+
+        logged = [
+            r.getMessage() for r in caplog.records if "has no OCR text" in r.getMessage()
+        ]
+        assert logged == [
+            f"agentic-extract: job {first.id} has no OCR text; its review record "
+            "opens without Raw View",
+            f"agentic-extract: job {second.id} has no OCR text; its review record "
+            "opens without Raw View",
+        ]
+
+    def test_a_review_app_that_cannot_take_it_still_gets_the_push(self):
+        older = mock.MagicMock()
+        older.enqueue_api_record = _without_ttl_seconds()
+        with mock.patch.object(hitl, "_review_plugin", return_value=older):
+            assert hitl.push_completed_job(_job(), {}, review_text="L1:    a") is True
+
+        assert "extracted_text" not in older.enqueue_api_record.call_args.kwargs
+
+    def test_a_review_app_that_cannot_take_it_is_logged(self, caplog):
+        older = mock.MagicMock()
+        older.enqueue_api_record = _without_ttl_seconds()
+        hitl._MISSING_LOGGED.discard("text")
+        hitl._MISSING_LOGGED.add(
+            "file"
+        )  # the file_content warning must not silence this one
+        with (
+            mock.patch.object(hitl, "_review_plugin", return_value=older),
+            caplog.at_level(logging.WARNING, logger=hitl.logger.name),
+        ):
+            hitl.push_completed_job(_job(), {}, review_text="L1:    a")
+            hitl.push_completed_job(_job(), {}, review_text="L1:    a")
+
+        assert caplog.text.count("opens without Raw View") == 1
+
+
+class TestPopReviewText:
+    def test_it_is_removed_from_the_result_and_returned(self):
+        result = {"record": {}, "_review_text": "L1:    a"}
+
+        assert hitl.pop_review_text(result) == "L1:    a"
+        assert result == {"record": {}}
+
+    @pytest.mark.parametrize(
+        "result", [{}, None, {"_review_text": "  "}, {"_review_text": 3}]
+    )
+    def test_nothing_usable_is_none(self, result):
+        assert hitl.pop_review_text(result) is None
+        assert "_review_text" not in (result or {})
+
+    def test_a_value_that_is_not_text_is_logged_by_type(self, caplog):
+        with caplog.at_level(logging.WARNING, logger=hitl.logger.name):
+            assert hitl.pop_review_text({"_review_text": ["L1:    a"]}, "job-7") is None
+
+        assert "job job-7 review text arrived as list" in caplog.text
+        assert "L1:" not in caplog.text
+
+    def test_nul_is_removed(self):
+        assert hitl.pop_review_text({"_review_text": "L1:    a\x00b"}) == "L1:    ab"
+
+    def test_a_lone_surrogate_is_replaced(self):
+        text = hitl.pop_review_text({"_review_text": "L1:    a\ud800b"})
+
+        assert text == "L1:    a?b"
+        text.encode("utf-8")
+
+
+@pytest.mark.parametrize(
+    ("input_name", "shown"),
+    [
+        ("COA 42.pdf", "COA 42.pdf"),
+        ("", "11111111-2222-3333-4444-555555555555.pdf"),
+    ],
+    ids=["named", "stored-before-the-column"],
+)
+def test_the_review_record_shows_the_callers_file_name(hitl_on, input_name, shown):
+    plugin = _plugin()
+    with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+        hitl.push_completed_job(_job(input_name=input_name), {})
+
+    assert plugin.enqueue_api_record.call_args.kwargs["document_name"] == shown

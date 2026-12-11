@@ -35,6 +35,8 @@ export type SegmentedControlProps = Readonly<{
   className?: string;
   /** The radiogroup element. */
   ref?: Ref<HTMLDivElement>;
+  /** Lands on the group; each item derives `<id>-option-<value>`. */
+  "data-testid"?: string;
 }>;
 
 /**
@@ -84,6 +86,7 @@ export function SegmentedControl({
   "aria-describedby": ariaDescribedBy,
   className,
   ref,
+  "data-testid": testId,
 }: SegmentedControlProps): JSX.Element {
   // Inside a Field: its id, description and state, and its label as the
   // group's name (a `<label for>` cannot name a radiogroup).
@@ -135,6 +138,7 @@ export function SegmentedControl({
       aria-invalid={control["aria-invalid"]}
       data-invalid={control.invalid ? "" : undefined}
       data-slot="segmented-control"
+      data-testid={testId}
       className={cn(GROUP_CLASS, className)}
     >
       {options.map((option) => (
@@ -144,6 +148,7 @@ export function SegmentedControl({
           // Radix also disables every item when the group is disabled.
           disabled={option.disabled}
           data-slot="segmented-item"
+          data-testid={testId && `${testId}-option-${option.value}`}
           className={ITEM_CLASS}
         >
           {option.icon ? (

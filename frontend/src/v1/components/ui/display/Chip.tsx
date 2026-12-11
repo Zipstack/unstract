@@ -1,7 +1,7 @@
 import { cn } from "@v1/lib/cn";
+import { HIT_AREA_24 } from "@v1/lib/hitArea";
 import { ACTION_ICONS } from "@v1/lib/icons";
 import type { JSX } from "react";
-import { HIT_AREA_24 } from "./trigger";
 
 const RemoveIcon = ACTION_ICONS.close;
 
@@ -17,6 +17,7 @@ export type ChipProps = Readonly<{
   removeFocusable?: boolean;
   disabled?: boolean;
   className?: string;
+  "data-testid"?: string;
 }>;
 
 /**
@@ -29,10 +30,12 @@ export function Chip({
   removeFocusable = true,
   disabled,
   className,
+  "data-testid": testId,
 }: ChipProps): JSX.Element {
   return (
     <span
       data-slot="chip"
+      data-testid={testId}
       // The transparent outline, inside the edge, is the chip's outline in
       // forced-colors mode, which drops the muted background.
       className={cn(

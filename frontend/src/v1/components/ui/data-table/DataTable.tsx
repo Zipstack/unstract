@@ -184,7 +184,14 @@ export function DataTable<TRow>({
   footer,
   scroll = "page",
   className,
+  testIdPrefix,
 }: DataTableProps<TRow>): JSX.Element {
+  // `<prefix>-<part>[-<row id>]`, or nothing when the caller gave no prefix.
+  const testId = (part: string, id?: string): string | undefined =>
+    testIdPrefix &&
+    (id === undefined
+      ? `${testIdPrefix}-${part}`
+      : `${testIdPrefix}-${part}-${id}`);
   const server = pagination?.mode === "server";
   const clientPaged = pagination?.mode === "client";
   const tier = usePriorityTier();
@@ -628,6 +635,7 @@ export function DataTable<TRow>({
               onCheckedChange={() => toggleRow(row.id)}
               aria-label={`Select ${rowLabel}`}
               tabIndex={controlTab}
+              data-testid={testId("select", row.id)}
             />
           </div>
         ),
@@ -644,6 +652,7 @@ export function DataTable<TRow>({
             aria-expanded={isExpanded}
             aria-controls={isExpanded ? detailId : undefined}
             tabIndex={controlTab}
+            data-testid={testId("expand", row.id)}
             onClick={() => toggleExpanded(row.id)}
             className={cn(
               "ui:[&>svg]:transition-transform ui:motion-reduce:[&>svg]:transition-none",
@@ -673,6 +682,7 @@ export function DataTable<TRow>({
               label={`Actions for ${rowLabel}`}
               actions={actions}
               tabIndex={controlTab}
+              data-testid={testId("actions", row.id)}
             />
           </div>
         ),
@@ -688,6 +698,7 @@ export function DataTable<TRow>({
           }
         }}
         data-slot="data-table-row"
+        data-testid={testId("row", row.id)}
         data-selected={isSelected ? "" : undefined}
         data-tone={tone === "failure" ? "failure" : undefined}
         aria-rowindex={virtual ? ariaRowIndex[index] : undefined}
@@ -727,7 +738,16 @@ export function DataTable<TRow>({
     );
     return (
       <Fragment key={row.id}>
-        {actions ? <RowContextMenu actions={actions}>{tr}</RowContextMenu> : tr}
+        {actions ? (
+          <RowContextMenu
+            actions={actions}
+            data-testid={testId("context-menu", row.id)}
+          >
+            {tr}
+          </RowContextMenu>
+        ) : (
+          tr
+        )}
         {isExpanded && renderExpanded && (
           <tr
             data-slot="data-table-expanded"
@@ -838,6 +858,7 @@ export function DataTable<TRow>({
                 checked={someOnPage ? "indeterminate" : allOnPage}
                 onCheckedChange={togglePage}
                 aria-label="Select all rows on this page"
+                data-testid={testId("select-all")}
                 disabled={loading || pageIds.length === 0}
               />
             </div>
@@ -873,6 +894,7 @@ export function DataTable<TRow>({
     <div
       ref={rootRef}
       data-slot="data-table"
+      data-testid={testIdPrefix}
       className={cn(
         "ui:flex ui:min-h-0 ui:flex-col ui:gap-3 ui:font-sans",
         className,
@@ -930,6 +952,7 @@ export function DataTable<TRow>({
           {pagination && (
             <Pagination
               aria-label={`${label} pages`}
+              data-testid={testId("pagination")}
               page={server ? pagination.page : page.pageIndex + 1}
               pageSize={pageSize}
               total={totalRows}

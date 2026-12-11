@@ -39,6 +39,11 @@ urlpatterns = [
         AgentKVKeyViewSet.as_view({"post": "rotate"}),
         name="agent_kv_key_rotate",
     ),
+    path(
+        "keys/<uuid:pk>/postman-collection/",
+        AgentKVKeyViewSet.as_view({"get": "download_postman_collection"}),
+        name="agent_kv_key_postman_collection",
+    ),
     # Read-only, session-authenticated, and NOT the public
     # `/api/v1/agentic-extract/...` surface -- see `job_views` for why the Logs
     # screen cannot call that one.

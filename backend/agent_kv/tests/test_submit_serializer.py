@@ -1481,3 +1481,26 @@ def test_the_DECLARED_json_fields_are_depth_guarded(name):
     with pytest.raises(serializers.ValidationError) as caught:
         field.to_internal_value(field.get_value(source))
     assert f"{name} is nested too deeply" in str(caught.value)
+
+
+class TestCorrectFromCustomDataThroughTheSerializer:
+    @override_settings(AGENT_KV_KV_EXTRACTOR_ENABLED=True)
+    def _submit(self, leaf, custom_data):
+        entry = {"name": "kv", "keys": {"a": leaf}, "adapters": TABLE_ADAPTERS}
+        s = SubmitSerializer(
+            data=_data(extractors=json.dumps([entry]), custom_data=custom_data)
+        )
+        s.is_valid()
+        return s
+
+    def test_a_path_with_no_value_is_refused(self):
+        leaf = {"description": "d", "correct_from_custom_data": "batch_id"}
+
+        assert self._submit(leaf, {"batch_id": "B1"}).errors == {}
+        assert "batch_id" in _errs(self._submit(leaf, {"other": "B1"}))
+
+    def test_substituted_text_may_exceed_the_description_cap(self):
+        """The cap binds the text as sent; only its size is capped after."""
+        leaf = {"description": "One of: {{custom_data.codes}}"}
+
+        assert self._submit(leaf, {"codes": "x" * 600}).errors == {}

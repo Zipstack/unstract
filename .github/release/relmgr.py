@@ -737,16 +737,24 @@ def is_converged(repo, c_main, branch, main="main"):
     )
 
 
+def trailer_walk(repo, commits, main="main"):
+    """(commit, kind, original) for each original a pick or decline among commits names; a revert of a pick names
+    the pick's originals.
+    """
+    for c in commits:
+        kind = classify_commit(repo, c, main=main)
+        if kind in ("cherry-pick", "declined"):
+            for o in picked_from(repo, reverted_pick(repo, c, main) or c):
+                yield c, kind, o
+
+
 def trailer_states(repo, branch, main="main"):
     """The newest commit per original wins: a pick after a decline ships the fix again (a reopened PR merged), a
     revert of a pick declines it.
     """
     state = {}
-    for c in branch_range(repo, branch, main):
-        kind = classify_commit(repo, c, main=main)
-        if kind in ("cherry-pick", "declined"):
-            for o in picked_from(repo, reverted_pick(repo, c, main) or c):
-                state[o] = kind
+    for _, kind, o in trailer_walk(repo, branch_range(repo, branch, main), main):
+        state[o] = kind
     return state
 
 
@@ -758,20 +766,17 @@ def declined_originals(repo, branch, main="main"):
 
 def decline_records(repo, branch, main="main"):
     rec = {}
-    for c in branch_range(repo, branch, main):
-        kind = classify_commit(repo, c, main=main)
-        if kind in ("cherry-pick", "declined"):
-            _record_decline(repo, c, kind, main, rec)
+    for c, kind, o in trailer_walk(repo, branch_range(repo, branch, main), main):
+        rec[o] = (c, _decline_reason(repo, c, main)) if kind == "declined" else None
     return {o: r for o, r in rec.items() if r}
 
 
-def _record_decline(repo, c, kind, main, rec):
-    rp = reverted_pick(repo, c, main)
+def _decline_reason(repo, c, main):
     body = message(repo, c)
     reasons = DECLINED_RE.findall(body)
-    reason = reasons[-1].strip() if reasons and not rp else body.splitlines()[0]
-    for o in picked_from(repo, rp or c):
-        rec[o] = (c, reason) if kind == "declined" else None
+    if reasons and not reverted_pick(repo, c, main):
+        return reasons[-1].strip()
+    return body.splitlines()[0]
 
 
 def shipped_prs(repo, tags, main="main", lookup=None, line=None):
