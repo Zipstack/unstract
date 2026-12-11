@@ -1,8 +1,5 @@
 import { Button } from "@v1/components/ui/button";
-import type {
-  DataTableColumn,
-  DataTableSort,
-} from "@v1/components/ui/data-table";
+import type { DataTableColumn } from "@v1/components/ui/data-table";
 import {
   Dialog,
   DialogBody,
@@ -11,18 +8,21 @@ import {
   DialogFooter,
   DialogHeader,
 } from "@v1/components/ui/dialog";
+import {
+  defineListState,
+  ListToolbar,
+  useListState,
+} from "@v1/components/ui/list-toolbar";
 import { DrawerSection } from "@v1/components/ui/overlay";
 import { ACTION_ICONS } from "@v1/lib/icons";
 import { ApiError } from "@v1/services/errors";
-import { type JSX, type ReactElement, useMemo } from "react";
-import { useSearchParams } from "react-router-dom";
+import type { JSX, ReactElement } from "react";
 import { ResourceList } from "./ResourceList";
 import type {
   ResourceAccess,
   ResourceCreateDialogProps,
   ResourceListData,
   ResourceListProps,
-  ResourceListState,
 } from "./types";
 
 /*
@@ -126,61 +126,31 @@ export const MOCK_COLUMNS: readonly DataTableColumn<MockDeployment>[] = [
   },
 ];
 
-function parseSort(value: string | null): DataTableSort | null {
-  if (!value) {
-    return null;
-  }
-  const desc = value.startsWith("-");
-  return {
-    columnId: desc ? value.slice(1) : value,
-    direction: desc ? "desc" : "asc",
-  };
-}
-
 /*
- * A stand-in for `useListState` (P1-T12, #2603) holding search, sort, page
- * and page size in the URL, so the gallery and tests run before the list
- * toolbar lands. It goes when the toolbar is wired in.
+ * The mock list's state, declared once at module scope as a page declares
+ * its own: a status facet and the three sortable columns. `useListState`
+ * holds it in the URL and the list toolbar (P1-T12) edits it.
  */
-export function useMockListState(): ResourceListState {
-  const [params, setParams] = useSearchParams();
-  return useMemo(() => {
-    const search = params.get("q") ?? "";
-    const write = (changes: Record<string, string | null>) =>
-      setParams((prev) => {
-        const next = new URLSearchParams(prev);
-        for (const [key, value] of Object.entries(changes)) {
-          if (value === null) {
-            next.delete(key);
-          } else {
-            next.set(key, value);
-          }
-        }
-        return next;
-      });
-    return {
-      state: {
-        search,
-        sort: parseSort(params.get("sort")),
-        page: Number(params.get("page") ?? "1") || 1,
-        pageSize: Number(params.get("pageSize") ?? "25") || 25,
-      },
-      key: search,
-      isFiltered: search !== "",
-      setSort: (sort) =>
-        write({
-          sort: sort
-            ? `${sort.direction === "desc" ? "-" : ""}${sort.columnId}`
-            : null,
-          page: null,
-        }),
-      setPage: (page) => write({ page: page === 1 ? null : String(page) }),
-      setPageSize: (pageSize) =>
-        write({ pageSize: String(pageSize), page: null }),
-      clear: () => write({ q: null, page: null }),
-    };
-  }, [params, setParams]);
-}
+export const MOCK_LIST = defineListState({
+  filters: {
+    status: {
+      label: "Status",
+      allLabel: "All statuses",
+      options: [
+        { value: "failed", label: "Failed" },
+        { value: "succeeded", label: "Succeeded" },
+      ],
+    },
+  },
+  sorts: [
+    { columnId: "name", label: "Name" },
+    { columnId: "owner", label: "Owner" },
+    { columnId: "runs", label: "Total runs" },
+  ],
+});
+
+const statusOf = (row: MockDeployment) =>
+  row.failing ? "failed" : "succeeded";
 
 function MockCreateDialog({
   open,
@@ -225,11 +195,16 @@ export function MockResourceList({
   onRetry = () => undefined,
   bulkActions,
 }: MockResourceListProps): JSX.Element {
-  const list = useMockListState();
-  const { search, page, pageSize } = list.state;
-  // The "server": searches and pages the fixture as an endpoint would.
-  const matching = rows.filter((row) =>
-    row.name.toLowerCase().includes(search.toLowerCase()),
+  const list = useListState(MOCK_LIST);
+  const { search, filters, page, pageSize } = list.state;
+  // An empty facet is "All".
+  const matchesStatus = (row: MockDeployment) =>
+    filters.status.length === 0 || filters.status.includes(statusOf(row));
+  // The "server": searches, filters and pages the fixture as an endpoint would.
+  const matching = rows.filter(
+    (row) =>
+      row.name.toLowerCase().includes(search.toLowerCase()) &&
+      matchesStatus(row),
   );
   const serverPage = matching.slice((page - 1) * pageSize, page * pageSize);
   const data: ResourceListData<MockDeployment> = {
@@ -250,7 +225,11 @@ export function MockResourceList({
       data={data}
       paging={
         clientLimit
-          ? { mode: "client", limit: clientLimit }
+          ? {
+              mode: "client",
+              limit: clientLimit,
+              matchesFilters: matchesStatus,
+            }
           : { mode: "server" }
       }
       columns={MOCK_COLUMNS}
@@ -311,6 +290,13 @@ export function MockResourceList({
       }}
       access={access}
       bulkActions={bulkActions}
+      toolbar={
+        <ListToolbar
+          list={list}
+          label="API deployments"
+          searchPlaceholder="Search deployments by name"
+        />
+      }
       empty={{
         title: "No API deployments yet",
         description:
@@ -329,6 +315,11 @@ export const RESOURCE_LIST_GALLERY: readonly ResourceListGalleryEntry[] = [
     name: "No results",
     element: <MockResourceList />,
     route: "/?q=rent%20roll",
+  },
+  {
+    name: "Filtered and sorted",
+    element: <MockResourceList />,
+    route: "/?status=failed&sort=-runs",
   },
   { name: "Error", element: <MockResourceList status="error" /> },
   { name: "Read-only", element: <MockResourceList access="read-only" /> },

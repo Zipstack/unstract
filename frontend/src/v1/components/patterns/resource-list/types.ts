@@ -28,8 +28,8 @@ export type ResourceListState = Readonly<{
     page: number;
     pageSize: number;
   }>;
-  /** Changes with search and filters: the client table's reset key. */
-  key: string;
+  /** The list's config; its `pageSizes` are the sizes the table offers. */
+  config?: Readonly<{ pageSizes?: readonly number[] }>;
   /** Search or a filter narrows the list: no rows means no results. */
   isFiltered: boolean;
   setSort: (sort: DataTableSort | null) => void;
@@ -205,6 +205,9 @@ export type ResourceListProps<TRow> = Readonly<{
   drawerParam?: string;
   /** Test ids after the screen ("api-deployment-list"), passed on to the table. */
   testIdPrefix?: string;
-  /** Sizes the user may pick; pass `list.config.pageSizes` with the list toolbar. */
+  /**
+   * Sizes the user may pick. Default `list.config.pageSizes`, so the table
+   * never offers a size `useListState` would ignore.
+   */
   pageSizeOptions?: readonly number[];
 }>;

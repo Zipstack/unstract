@@ -7,10 +7,16 @@ Review queues. Import from `@v1/components/patterns/resource-list`. The props
 are a contract: add to them, do not rename them.
 
 ```tsx
+// Module scope: the list's URL state, as the list toolbar's README declares it.
+const DEPLOYMENTS = defineListState({ filters: { status: … }, sorts: [ … ] });
+
+const list = useListState(DEPLOYMENTS);  // @v1/components/ui/list-toolbar
+const query = useQuery(deploymentQueries.list({ ...list.state, … }));
+
 <ResourceList
   title="API deployments"
   noun="API deployment"
-  list={list}                      // useListState(...) from list-toolbar
+  list={list}
   data={{ status: query.status, rows: query.data?.results, total: query.data?.count,
           error: query.error?.message, refetch: () => void query.refetch() }}
   paging={{ mode: "server" }}
@@ -53,7 +59,7 @@ are a contract: add to them, do not rename them.
 | --- | --- | --- |
 | `title` | `string` | the context bar's h1 and the table's label |
 | `noun` | `string` | lower case, one of them: "New {noun}", "Delete {noun}" |
-| `list` | `ResourceListState` | `useListState`'s handle fits; the pattern reads search, sort, page and page size, and calls `setSort`, `setPage`, `setPageSize` and `clear` |
+| `list` | `ResourceListState` | `useListState`'s handle; the pattern reads search, sort, page, page size, `isFiltered` and `config.pageSizes`, and calls `setSort`, `setPage`, `setPageSize` and `clear` |
 | `data` | `{ status, rows, total?, error?, refetch }` | `status` is the list query's; `total` is required with server paging |
 | `paging` | `{ mode: "server" }` or `{ mode: "client", limit, matchesSearch?, matchesFilters? }` | see Paging |
 | `columns`, `getRowId`, `getRowLabel`, `getRowTone`, `renderExpanded`, `canExpand` | | as `DataTable` |
@@ -67,7 +73,7 @@ are a contract: add to them, do not rename them.
 | `noResults` | `(search) => { title, description }` | default "Nothing matches “{search}”" |
 | `toolbar`, `banner` | `ReactNode` | the list toolbar; the failing banner above it |
 | `drawerParam` | `string` | default `id` |
-| `pageSizeOptions` | `number[]` | pass `list.config.pageSizes` |
+| `pageSizeOptions` | `number[]` | default `list.config.pageSizes`, the only sizes `setPageSize` accepts |
 | `testIdPrefix` | `string` | passed to the table |
 
 ## Behaviour
@@ -75,9 +81,22 @@ are a contract: add to them, do not rename them.
 - **Quiet unless something is wrong.** The only saturated colour the pattern
   draws is the failure tint on a row (`getRowTone`) and whatever the page puts
   in `banner`. Destructive red stays in the menu's Delete and the confirm.
-- **List state lives in the URL** through `list`. Sort is always controlled
-  (`list.state.sort`, `list.setSort`); the page number and size come from
-  `list.state` in both paging modes, so a shared link restores the page.
+- **List state lives in the URL** through `list`, `useListState`'s handle:
+  search, filters, sort, page and page size, so a shared link or a reload
+  restores the list and Back undoes a change. The page puts `ListToolbar`
+  in `toolbar` and reads `list.state` for its query. Sort is always
+  controlled (`list.state.sort`, `list.setSort`), so the header and the
+  toolbar's sort menu agree. The table pages from `list.state.page` and
+  `pageSize` in both paging modes, and offers only `list.config.pageSizes`.
+  The table is always told server paging, even in `client` mode, where the
+  pattern slices the rows itself: the page stays in the URL, and the hook
+  already goes back to page 1 when search or a filter changes, so the
+  client table's `resetKey` (`list.key`) is not needed.
+- **The drawer's `?id=` sits beside the list's parameters.** Opening and
+  closing it keep them, and the toolbar treats only changes to its own
+  parameters as outside changes, so the drawer coming and going never resets
+  the search box. A link may carry both (`?q=masa&sort=-name&id=dep-4`).
+  The list's parameter names must not include `drawerParam`.
 - **Paging.** `server`: the endpoint searches, filters, sorts and pages from
   the list state, and `rows` is one page. `client`: the endpoint returns every
   row; the pattern searches (`matchesSearch`, default the row label, given the
@@ -137,8 +156,9 @@ are a contract: add to them, do not rename them.
 ## Gallery and tests
 
 `resource-list.gallery.tsx` is the reference implementation: a mock resource
-(API deployments, frames A01 to A12) in every state, each entry with the URL it
-starts at. `markup.test.tsx` snapshots each entry into
+(API deployments, frames A01 to A12) on `useListState` and `ListToolbar`
+(`MOCK_LIST`: a status facet and three sorts) in every state, each entry with
+the URL it starts at. `markup.test.tsx` snapshots each entry into
 `__snapshots__/markup.md` and runs the accessibility scan in Light, Dark and
 Unstract. `ResourceList.test.tsx` covers the states, permission removal, the
 drawer's deep link, delete and blocked delete and the URL state;

@@ -51,7 +51,7 @@ export function ResourceList<TRow>(
     banner,
     drawerParam = "id",
     testIdPrefix,
-    pageSizeOptions,
+    pageSizeOptions = props.list.config?.pageSizes,
   } = props;
   const [params, setParams] = useSearchParams();
   const location = useLocation();

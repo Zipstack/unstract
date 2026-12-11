@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { screen, waitFor, within } from "@testing-library/react";
 import { ConfirmHost } from "@v1/components/ui/dialog";
 import { Toaster } from "@v1/components/ui/feedback";
+import { defineListState, useListState } from "@v1/components/ui/list-toolbar";
 import { STATE_TEST_IDS } from "@v1/lib/testIds";
 import { ApiError } from "@v1/services/errors";
 import { renderV1 } from "@v1/test";
@@ -11,10 +12,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ResourceList } from "./ResourceList";
 import {
   MOCK_COLUMNS,
+  MOCK_LIST,
   type MockDeployment,
   MockResourceList,
   mockDeployments,
-  useMockListState,
 } from "./resource-list.gallery";
 
 // A modal sets pointer-events: none on <body>.
@@ -242,7 +243,7 @@ describe("drawer", () => {
       name: "far-away API",
     };
     function Page(): JSX.Element {
-      const list = useMockListState();
+      const list = useListState(MOCK_LIST);
       return (
         <ResourceList
           title="API deployments"
@@ -494,7 +495,7 @@ describe("review follow-ups", () => {
       return { ...far, id };
     });
     function Page(): JSX.Element {
-      const list = useMockListState();
+      const list = useListState(MOCK_LIST);
       const queryClient = useQueryClient();
       return (
         <ResourceList
@@ -567,7 +568,7 @@ describe("client paging", () => {
 describe("delete failures", () => {
   it("keeps any other failure in the confirm with its message", async () => {
     function Page(): JSX.Element {
-      const list = useMockListState();
+      const list = useListState(MOCK_LIST);
       return (
         <ResourceList
           title="API deployments"
@@ -634,7 +635,7 @@ describe("list state", () => {
       "/?pageSize=10",
     );
     await user.click(screen.getByRole("button", { name: /Next/ }));
-    expect(search()).toBe("?pageSize=10&page=2");
+    expect(search()).toBe("?page=2&pageSize=10");
     expect(rowOf("dep-11")).toBeInTheDocument();
     expect(screen.queryByTestId("mock-deployment-list-row-dep-1")).toBeNull();
   });
@@ -653,5 +654,144 @@ describe("list state", () => {
     expect(
       screen.getByText(/Showing the first 30 API deployments/),
     ).toBeInTheDocument();
+  });
+});
+
+describe("list toolbar", () => {
+  // `hidden`: an open drawer hides the page behind it from the tree.
+  const searchBox = () =>
+    screen.getByRole("searchbox", {
+      name: "Search API deployments",
+      hidden: true,
+    });
+  const chip = (name: RegExp) => screen.getByRole("button", { name });
+  const shownIds = () =>
+    screen
+      .queryAllByTestId(/^mock-deployment-list-row-/)
+      .map((row) =>
+        row.dataset.testid?.replace("mock-deployment-list-row-", ""),
+      );
+
+  it("restores search, filter, sort and page from a pasted URL", () => {
+    render(
+      <MockResourceList rows={mockDeployments(40)} />,
+      "/?q=masa&status=succeeded&sort=-name&page=2&pageSize=10",
+    );
+    expect(searchBox()).toHaveValue("masa");
+    expect(chip(/^Status/)).toHaveAccessibleName("Status: Succeeded");
+    expect(chip(/^Sort/)).toHaveAccessibleName("Sort: Name, descending");
+    // 12 succeeding "masa" rows at ten a page: page 2 holds the last two.
+    expect(shownIds()).toHaveLength(2);
+    expect(screen.getByLabelText("Page number, 1 to 2")).toHaveValue("2");
+    expect(screen.getByRole("combobox", { name: "Rows per page" })).toHaveValue(
+      "10",
+    );
+    expect(search()).toBe(
+      "?q=masa&status=succeeded&sort=-name&page=2&pageSize=10",
+    );
+  });
+
+  it("narrows the list from the toolbar and goes back to page 1", async () => {
+    const { user } = render(
+      <MockResourceList rows={mockDeployments(40)} />,
+      "/?page=2&pageSize=10",
+    );
+    await user.click(chip(/^Status/));
+    await user.click(screen.getByRole("menuitemradio", { name: /Failed/ }));
+    expect(search()).toBe("?status=failed&pageSize=10");
+    // Every seventh row from the second is failing.
+    expect(shownIds()).toEqual([
+      "dep-2",
+      "dep-9",
+      "dep-16",
+      "dep-23",
+      "dep-30",
+      "dep-37",
+    ]);
+  });
+
+  it("commits a search on Enter, and Clear search empties the box", async () => {
+    const { user } = render(<MockResourceList />);
+    await user.type(searchBox(), "rent roll{Enter}");
+    expect(search()).toBe("?q=rent+roll");
+    const none = screen.getByTestId("v1-state-no-results");
+    await user.click(
+      within(none).getByRole("button", { name: "Clear search" }),
+    );
+    expect(search()).toBe("");
+    expect(searchBox()).toHaveValue("");
+  });
+
+  it("opens the drawer over a narrowed list, keeping its params, and Back closes it", async () => {
+    const { user } = render(<MockResourceList />, "/?q=masa&status=succeeded");
+    const before = locationKey();
+    await user.click(within(rowOf("dep-3")).getByText("masa_cms"));
+    expect(search()).toBe("?q=masa&status=succeeded&id=dep-3");
+    await screen.findByRole("dialog", { name: "masa_cms" });
+    // The drawer's id is not the list's: the toolbar keeps what it shows.
+    expect(searchBox()).toHaveValue("masa");
+    await user.click(screen.getByTestId("browser-back"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(search()).toBe("?q=masa&status=succeeded");
+    expect(locationKey()).toBe(before);
+    expect(searchBox()).toHaveValue("masa");
+  });
+
+  it("deep-links a drawer alongside the list's params, and closing keeps them", async () => {
+    const { user } = render(
+      <MockResourceList />,
+      "/?q=masa&sort=-name&id=dep-4",
+    );
+    const drawer = await screen.findByRole("dialog", {
+      name: "masa_eob_extraction",
+    });
+    expect(searchBox()).toHaveValue("masa");
+    await user.click(within(drawer).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(search()).toBe("?q=masa&sort=-name");
+    expect(chip(/^Sort/)).toHaveAccessibleName("Sort: Name, descending");
+  });
+
+  it("Back undoes a toolbar change, and the toolbar and rows follow", async () => {
+    const { user } = render(<MockResourceList />, "/?status=failed");
+    await user.click(chip(/^Status/));
+    await user.click(screen.getByRole("menuitemradio", { name: /Succeeded/ }));
+    expect(search()).toBe("?status=succeeded");
+    await user.click(screen.getByTestId("browser-back"));
+    expect(search()).toBe("?status=failed");
+    expect(chip(/^Status/)).toHaveAccessibleName("Status: Failed");
+    expect(shownIds()).toEqual(["dep-2"]);
+  });
+
+  it("offers the list's page sizes in the table", () => {
+    const SIZED = defineListState({ pageSizes: [20, 40], defaultPageSize: 20 });
+    function Page(): JSX.Element {
+      const list = useListState(SIZED);
+      return (
+        <ResourceList
+          title="API deployments"
+          noun="API deployment"
+          list={list}
+          data={{
+            status: "success",
+            rows: ROWS,
+            total: 8,
+            refetch: () => undefined,
+          }}
+          paging={{ mode: "server" }}
+          columns={MOCK_COLUMNS}
+          getRowId={(row) => row.id}
+          getRowLabel={(row) => row.name}
+          empty={{ title: "None", description: "None yet." }}
+        />
+      );
+    }
+    render(<Page />);
+    const sizes = within(
+      screen.getByRole("combobox", { name: "Rows per page" }),
+    )
+      .getAllByRole("option")
+      .map((option) => Number(option.textContent));
+    expect(sizes).toEqual([20, 40]);
   });
 });
