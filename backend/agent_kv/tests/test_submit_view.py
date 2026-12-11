@@ -11,6 +11,7 @@ if not apps.ready:
     django.setup()
 
 from django.conf import settings  # noqa: E402
+from django.core.files.uploadedfile import SimpleUploadedFile  # noqa: E402
 from django.utils import timezone  # noqa: E402
 from rest_framework.parsers import MultiPartParser  # noqa: E402
 from rest_framework.request import Request  # noqa: E402
@@ -91,7 +92,7 @@ def _valid_validated_data(**overrides):
     }
     options.update({k: overrides.pop(k) for k in list(overrides) if k not in _JOB_LEVEL})
     data = {
-        "file": mock.Mock(name="uploaded_file"),
+        "file": SimpleUploadedFile("invoice.pdf", b"%PDF"),
         "extractors": [
             {"name": "table", "keys": keys, "adapters": adapters, "options": options}
         ],
@@ -325,6 +326,7 @@ def test_happy_path_returns_202_with_job_id_status_and_status_url(
     assert m_limiter.check_and_acquire.called
     assert m_stage.called
     assert m_save.called
+    assert m_save.call_args.args[0].input_name == "invoice.pdf"
     assert m_dispatch.called
 
 
@@ -768,7 +770,6 @@ def _real_multipart_post(extractors, **job_level):
     import json as _json  # noqa: PLC0415
     import os as _os  # noqa: PLC0415
 
-    from django.core.files.uploadedfile import SimpleUploadedFile  # noqa: PLC0415
 
     fixture = _os.path.join(_os.path.dirname(__file__), "fixtures", "two_page.pdf")
     with open(fixture, "rb") as fh:
@@ -847,7 +848,6 @@ def test_real_serializer_rejects_the_old_flat_shape_with_400(m_keys, m_plugin, m
     import json as _json  # noqa: PLC0415
     import os as _os  # noqa: PLC0415
 
-    from django.core.files.uploadedfile import SimpleUploadedFile  # noqa: PLC0415
 
     m_keys.get.return_value = kv_key()
     fixture = _os.path.join(_os.path.dirname(__file__), "fixtures", "two_page.pdf")
@@ -880,7 +880,6 @@ def test_real_serializer_rejects_the_old_flat_shape_with_400(m_keys, m_plugin, m
 #
 # Reported as 2.7 in the branch review.
 # ---------------------------------------------------------------------------
-from django.core.files.uploadedfile import SimpleUploadedFile  # noqa: E402
 
 
 @mock.patch.object(ev, "check_key_rate", return_value=True)
