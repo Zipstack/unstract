@@ -69,6 +69,23 @@ MIME_SAMPLE_BYTES = 8192
 # classified again from a path, where libmagic sees the whole container.
 WRAPPER_MIME_TYPES = INCONCLUSIVE_MIME_TYPES | {"application/CDFV2"}
 EXTRACTION_MODES = ("whole-doc", "per-page")
+#: Which source is authoritative for values, for the whole job: the OCR text
+#: ("text", the default) or the page image ("image"). The names are the ones
+#: the table engine and Prompt Studio already use for the same choice.
+EXTRACTION_PRIORITIES = ("text", "image")
+
+
+def _refuse_job_level_option(unknown: set) -> None:
+    """A clear error for a job-wide field sent inside one extractor's options."""
+    if "extraction_priority" in unknown:
+        raise serializers.ValidationError(
+            {
+                "extraction_priority": (
+                    "is job-wide: send it as a top-level submit field, not "
+                    "inside an extractor's options"
+                )
+            }
+        )
 
 
 # Derived, not repeated: the result and status documents key their payloads by
@@ -401,6 +418,7 @@ class KVOptionsSerializer(serializers.Serializer):
         # would be discarded and the job would run with a silently different
         # configuration than the caller asked for. Reject instead.
         unknown = set(self.initial_data) - set(self.fields)
+        _refuse_job_level_option(unknown)
         if unknown:
             raise serializers.ValidationError(
                 f"unknown options for extractor 'kv': {sorted(unknown)}"
@@ -490,6 +508,7 @@ class TableOptionsSerializer(serializers.Serializer):
         # explicitly so a caller who sent it to the wrong extractor is told
         # that, rather than reading "unknown option" for a field they can see
         # documented. See the class docstring for why `table` cannot serve it.
+        _refuse_job_level_option(unknown)
         if "enable_word_confidence" in unknown:
             raise serializers.ValidationError(
                 {
@@ -799,6 +818,12 @@ class SubmitSerializer(serializers.Serializer):
         required=False, default=None, allow_null=True, min_value=1
     )
     timeout = serializers.IntegerField(required=False, default=0, min_value=0)
+    # Job-level for the same reason as the page range: in a job running `kv`
+    # and `table` both read one document, and they must agree on whether its
+    # OCR text or its page images are the authority for values.
+    extraction_priority = serializers.ChoiceField(
+        choices=EXTRACTION_PRIORITIES, required=False, default="text"
+    )
     tags = serializers.ListField(
         child=serializers.CharField(max_length=64),
         required=False,

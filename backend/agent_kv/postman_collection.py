@@ -141,6 +141,17 @@ def _submit_item(names: list[str]) -> PostmanItem:
                     "result."
                 ),
             ),
+            FormDataItem(
+                key="extraction_priority",
+                type="text",
+                value="text",
+                description=(
+                    "Which source is authoritative for values, for every extractor "
+                    "in the job: `text` (the OCR text; the page image is for layout) "
+                    "or `image` (the page image; the OCR text is a cross-reference, "
+                    "for handwriting, rotated text or dense grids)."
+                ),
+            ),
         ]
     )
     return PostmanItem(

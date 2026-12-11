@@ -67,6 +67,7 @@ _JOB_LEVEL = {
     "extractors",
     "page_start",
     "page_end",
+    "extraction_priority",
     "timeout",
     "tags",
     "custom_data",
@@ -564,6 +565,38 @@ def test_page_start_past_the_end_of_the_document_is_rejected():
     s = SubmitSerializer(data=_data(page_start=5))
     assert not s.is_valid()
     assert "past the end" in _errs(s)
+
+
+def test_extraction_priority_defaults_to_text():
+    s = SubmitSerializer(data=_data())
+    assert s.is_valid(), s.errors
+    assert s.validated_data["extraction_priority"] == "text"
+
+
+def test_extraction_priority_image_is_accepted():
+    s = SubmitSerializer(data=_data(extraction_priority="image"))
+    assert s.is_valid(), s.errors
+    assert s.validated_data["extraction_priority"] == "image"
+
+
+def test_an_unknown_extraction_priority_is_rejected():
+    s = SubmitSerializer(data=_data(extraction_priority="vision"))
+    assert not s.is_valid()
+    assert "extraction_priority" in s.errors
+
+
+@override_settings(AGENT_KV_KV_EXTRACTOR_ENABLED=True)
+@pytest.mark.parametrize("name", ["kv", "table"])
+def test_extraction_priority_inside_options_is_pointed_at_the_top_level(name):
+    """It is job-wide, so an extractor's options refuse it with a clear reason."""
+    if name == "kv":
+        entry = {"name": "kv", "keys": _KV_SCHEMA, "adapters": TABLE_ADAPTERS}
+    else:
+        entry = {"name": "table", "keys": TABLE_KEYS, "adapters": TABLE_ADAPTERS}
+    entry["options"] = {"extraction_priority": "image"}
+    s = SubmitSerializer(data=_data(extractors=json.dumps([entry])))
+    assert not s.is_valid()
+    assert "top-level submit field" in _errs(s)
 
 
 def test_extractors_not_json_rejected():
@@ -1281,9 +1314,7 @@ def test_conditions_on_a_table_submit_are_refused(settings):
     """
     settings.AGENT_KV_HITL_ENABLED = True
     settings.AGENT_KV_KV_EXTRACTOR_ENABLED = True
-    s = SubmitSerializer(
-        data=_data(hitl_rules=_RULES, hitl_queue_name="invoices")
-    )
+    s = SubmitSerializer(data=_data(hitl_rules=_RULES, hitl_queue_name="invoices"))
     assert not s.is_valid()
     assert "conditions are not supported" in str(_errs(s))
     # Keyed on the field, not raised as a bare string: `drf_standardized_errors`
@@ -1299,8 +1330,10 @@ def test_conditions_on_a_table_submit_are_refused(settings):
         # `conditions` alone is the refused shape; alongside a selector that
         # does work on `table`, under the default `match: "any"`, the request
         # selects jobs as written and is not refused.
-        {"conditions": [{"metric": "qa_status", "op": "eq", "value": "failed"}],
-         "rule_json": {"properties": {"field": "filterByValue.total"}}},
+        {
+            "conditions": [{"metric": "qa_status", "op": "eq", "value": "failed"}],
+            "rule_json": {"properties": {"field": "filterByValue.total"}},
+        },
     ],
     ids=["rule_json", "conditions-with-a-working-selector"],
 )
@@ -1376,13 +1409,14 @@ def test_a_nul_anywhere_in_hitl_rules_is_a_400(settings):
     """Including inside `rule_json`, which no per-key check can see into."""
     settings.AGENT_KV_HITL_ENABLED = True
     for rules in (
-        {"conditions": [{"key": "a\u0000b", "metric": "found", "op": "eq",
-                         "value": True}]},
+        {
+            "conditions": [
+                {"key": "a\u0000b", "metric": "found", "op": "eq", "value": True}
+            ]
+        },
         {"rule_json": {"properties": {"value": ["a\u0000b"]}}},
     ):
-        s = SubmitSerializer(
-            data=_data(hitl_rules=rules, hitl_queue_name="invoices")
-        )
+        s = SubmitSerializer(data=_data(hitl_rules=rules, hitl_queue_name="invoices"))
         assert not s.is_valid(), rules
         assert "hitl_rules" in s.errors
 
@@ -1408,11 +1442,18 @@ def test_rules_are_refused_when_the_evaluator_is_absent(settings):
     [
         ('{"rule_json": {"v": -1e400}}', "Infinity or NaN"),
         ('{"rule_json": {"v": 1e400}}', "Infinity or NaN"),
-        ('{"conditions": [{"key": "\\ud800", "metric": "found", "op": "eq", "value": true}]}',
-         "unpaired surrogates"),
+        (
+            '{"conditions": [{"key": "\\ud800", "metric": "found", "op": "eq", "value": true}]}',
+            "unpaired surrogates",
+        ),
         ('{"rule_json": {"v": "\\ud800"}}', "unpaired surrogates"),
     ],
-    ids=["-inf-in-rule-json", "inf-in-rule-json", "surrogate-in-key", "surrogate-in-rule-json"],
+    ids=[
+        "-inf-in-rule-json",
+        "inf-in-rule-json",
+        "surrogate-in-key",
+        "surrogate-in-rule-json",
+    ],
 )
 def test_values_postgres_cannot_store_are_a_400_not_a_500(settings, raw, expected):
     """`json.loads` accepts all of these; the `jsonb` column stores none.

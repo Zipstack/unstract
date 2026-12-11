@@ -54,6 +54,7 @@ def _validated(**over):
         ],
         "page_start": 1,
         "page_end": None,
+        "extraction_priority": "text",
         "timeout": 0,
         "tags": ["t"],
         "custom_data": {"batch": "b1"},
@@ -122,22 +123,44 @@ class MultiExtractorTestCase(TestCase):
         s = self.storage
         patches = [
             mock.patch.object(multi, "dispatch_job", side_effect=_dispatch),
-            mock.patch.object(ev, "get_plugin", return_value={"service_class": lambda: gate}),
+            mock.patch.object(
+                ev, "get_plugin", return_value={"service_class": lambda: gate}
+            ),
             mock.patch.object(ev, "check_key_rate", return_value=True),
             mock.patch.object(ev, "_lookup_adapter", side_effect=_lookup),
-            mock.patch.object(ev, "stage_input", side_effect=lambda o, j, f: f"mem/{j}/input.pdf"),
-            mock.patch.object(ev, "dispatch_cancelled_webhook", side_effect=lambda job: self._webhook(job, "cancelled")),
-            mock.patch.object(ev, "delete_job_files", return_value=["input_ref", "result_ref"]),
-            mock.patch.object(multi, "delete_job_files", return_value=["input_ref", "result_ref"]),
-            mock.patch.object(AgentKVConcurrencyLimiter, "check_and_acquire", return_value=True),
-            mock.patch.object(AgentKVConcurrencyLimiter, "release", side_effect=lambda o, j: self.released.append(j)),
+            mock.patch.object(
+                ev, "stage_input", side_effect=lambda o, j, f: f"mem/{j}/input.pdf"
+            ),
+            mock.patch.object(
+                ev,
+                "dispatch_cancelled_webhook",
+                side_effect=lambda job: self._webhook(job, "cancelled"),
+            ),
+            mock.patch.object(
+                ev, "delete_job_files", return_value=["input_ref", "result_ref"]
+            ),
+            mock.patch.object(
+                multi, "delete_job_files", return_value=["input_ref", "result_ref"]
+            ),
+            mock.patch.object(
+                AgentKVConcurrencyLimiter, "check_and_acquire", return_value=True
+            ),
+            mock.patch.object(
+                AgentKVConcurrencyLimiter,
+                "release",
+                side_effect=lambda o, j: self.released.append(j),
+            ),
             mock.patch.object(iv, "write_result", side_effect=s.write_result),
             mock.patch.object(iv, "delete_input", return_value=True),
             mock.patch.object(iv, "dispatch_terminal_webhook", side_effect=self._webhook),
-            mock.patch.object(multi, "dispatch_terminal_webhook", side_effect=self._webhook),
+            mock.patch.object(
+                multi, "dispatch_terminal_webhook", side_effect=self._webhook
+            ),
             mock.patch.object(multi, "read_result", side_effect=s.read_result),
             mock.patch.object(multi, "delete_input", return_value=True),
-            mock.patch.object(multi, "write_review_text", side_effect=s.write_review_text),
+            mock.patch.object(
+                multi, "write_review_text", side_effect=s.write_review_text
+            ),
             mock.patch.object(multi, "take_review_text", side_effect=s.take_review_text),
         ]
         for p in patches:
@@ -158,7 +181,9 @@ class MultiExtractorTestCase(TestCase):
             m_cls.return_value.is_valid.return_value = True
             m_cls.return_value.validated_data = _validated(**over)
             m_cls.return_value.pages_total = 3
-            req = APIRequestFactory().post("/api/v1/agentic-extract/", {}, format="multipart")
+            req = APIRequestFactory().post(
+                "/api/v1/agentic-extract/", {}, format="multipart"
+            )
             req.META["HTTP_AUTHORIZATION"] = f"Bearer {self.key.key}"
             return ev.SubmitView.as_view()(req)
 
@@ -175,7 +200,9 @@ class MultiExtractorTestCase(TestCase):
 
     def stage(self, child, stage, status="done"):
         req = APIRequestFactory().post(
-            "/x", {"org_id": str(self.org.id), "stage": stage, "status": status}, format="json"
+            "/x",
+            {"org_id": str(self.org.id), "stage": stage, "status": status},
+            format="json",
         )
         return iv.StageReportView.as_view()(req, job_id=child.id)
 
@@ -226,6 +253,15 @@ class TestSubmit(MultiExtractorTestCase):
         assert parent.status == JobStatus.DISPATCHED
         assert resp.data["status"] == "dispatched"
 
+    def test_both_extractors_run_with_the_jobs_priority(self):
+        resp = self.submit(extraction_priority="image")
+
+        _, children = self.parent_and_children(resp)
+        kv_options = dict(self.dispatched)["kv"]["options"]
+        assert kv_options["extraction_priority"] == "image"
+        table_options = children["table"].dispatch_spec["options"]
+        assert table_options["extraction_priority"] == "image"
+
     def test_a_slot_per_child_and_none_for_the_parent(self):
         with mock.patch.object(
             AgentKVConcurrencyLimiter, "check_and_acquire", return_value=True
@@ -248,7 +284,9 @@ class TestSubmit(MultiExtractorTestCase):
         assert not AgentKVJob.objects.exists()
 
     def test_a_leader_that_cannot_be_dispatched_fails_the_whole_job(self):
-        with mock.patch.object(multi, "dispatch_job", side_effect=RuntimeError("queue down")):
+        with mock.patch.object(
+            multi, "dispatch_job", side_effect=RuntimeError("queue down")
+        ):
             resp = self.submit()
 
         assert resp.status_code == 500
@@ -327,7 +365,6 @@ class TestFollowerRelease(MultiExtractorTestCase):
         assert out["swept"] == 0
         assert AgentKVJob.objects.get(id=children["table"].id).status == JobStatus.PENDING
 
-
     def test_a_claimed_follower_whose_dispatch_never_landed_is_swept(self):
         """The claim stops phase 0 retrying it, so phase 1 must still reach it."""
         _, children = self.parent_and_children(self.submit())
@@ -350,7 +387,12 @@ class TestRollUp(MultiExtractorTestCase):
             self.finalize(
                 children["kv"],
                 result={"record": {"invoice_total": "10"}},
-                usage={"pages": 3, "input_tokens": 100, "output_tokens": 10, "total_cost": 0.5},
+                usage={
+                    "pages": 3,
+                    "input_tokens": 100,
+                    "output_tokens": 10,
+                    "total_cost": 0.5,
+                },
             )
         else:
             self.finalize(children["kv"], success=False, error="kv broke")
@@ -358,7 +400,12 @@ class TestRollUp(MultiExtractorTestCase):
             self.finalize(
                 children["table"],
                 result={"tables": [[1]]},
-                usage={"pages": 3, "input_tokens": 50, "output_tokens": 5, "total_cost": 0.25},
+                usage={
+                    "pages": 3,
+                    "input_tokens": 50,
+                    "output_tokens": 5,
+                    "total_cost": 0.25,
+                },
             )
         else:
             self.finalize(children["table"], success=False, error="table broke")
@@ -415,8 +462,12 @@ class TestRollUp(MultiExtractorTestCase):
         resp = self.submit()
         parent, children = self.parent_and_children(resp)
         for child in children.values():
-            AgentKVJob.mark_terminal(child.id, self.org.id, JobStatus.COMPLETED,
-                                     result_ref=self.storage.write_result(None, child.id, {}))
+            AgentKVJob.mark_terminal(
+                child.id,
+                self.org.id,
+                JobStatus.COMPLETED,
+                result_ref=self.storage.write_result(None, child.id, {}),
+            )
 
         assert multi.sweep_stale_parents(500) == 1
         parent.refresh_from_db()
@@ -492,7 +543,9 @@ class TestPublicSurface(MultiExtractorTestCase):
 
         out = ev.JobLogsView.as_view()(self._authed("get"), job_id=parent.id)
 
-        assert sorted((line["extractor"], line["message"]) for line in out.data["logs"]) == [
+        assert sorted(
+            (line["extractor"], line["message"]) for line in out.data["logs"]
+        ) == [
             ("kv", "kv"),
             ("table", "table"),
         ]

@@ -760,11 +760,7 @@ class SubmitView(APIView):
         # changed at the API edge only: the engine still receives exactly the
         # option names it always did, so no cloud change is required.
         entry = v["extractors"][0]
-        options = dict(entry["options"])
-        # Job-level, but the engine reads them from `options` (§7.1: the page
-        # range drives the shared OCR pass, so it cannot be per-extractor).
-        options["page_start"] = v["page_start"]
-        options["page_end"] = v["page_end"]
+        options = _entry_options(entry, v)
 
         failed = _dispatch_or_fail(job, org_id, entry, options)
         if failed is not None:
@@ -790,12 +786,15 @@ class SubmitView(APIView):
 def _entry_options(entry: dict, v: dict) -> dict:
     """An extractor entry's options as the engine reads them.
 
-    The page range is job-level on the wire but read from `options` by the
-    engine (§7.1: it drives the shared OCR pass, so it cannot be per-extractor).
+    The page range and `extraction_priority` are job-level on the wire but read
+    from `options` by the engines. The page range drives the shared OCR pass
+    (§7.1), and the extractors of one job must agree on whether the OCR text
+    or the page image is authoritative, so neither can be per-extractor.
     """
     options = dict(entry["options"])
     options["page_start"] = v["page_start"]
     options["page_end"] = v["page_end"]
+    options["extraction_priority"] = v["extraction_priority"]
     return options
 
 

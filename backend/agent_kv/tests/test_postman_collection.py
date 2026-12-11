@@ -52,13 +52,22 @@ def test_every_sample_submit_is_accepted_once_its_adapters_are_filled_in():
     assert len(submits) == len(EXTRACTOR_ROUTES) + 1
 
     for item in submits:
-        raw = _extractors_field(item)
+        # Every text field the form carries, so a sample value of any of them
+        # that the serializer would refuse fails here.
+        data = {
+            f["key"]: f["value"]
+            for f in item["request"]["body"]["formdata"]
+            if f["type"] == "text"
+        }
         for variable in collection["variable"]:
-            raw = raw.replace("{{%s}}" % variable["key"], str(uuid.uuid4()))
+            data["extractors"] = data["extractors"].replace(
+                "{{%s}}" % variable["key"], str(uuid.uuid4())
+            )
         with open(os.path.join(FIXTURES, "two_page.pdf"), "rb") as f:
-            upload = SimpleUploadedFile("doc.pdf", f.read(), "application/pdf")
-        ser = SubmitSerializer(data={"file": upload, "extractors": raw, "timeout": "0"})
+            data["file"] = SimpleUploadedFile("doc.pdf", f.read(), "application/pdf")
+        ser = SubmitSerializer(data=data)
         assert ser.is_valid(), (item["name"], json.dumps(ser.errors))
+        assert ser.validated_data["extraction_priority"] == "text"
 
 
 def test_every_routed_extractor_has_a_sample():

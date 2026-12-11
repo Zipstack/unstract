@@ -228,6 +228,7 @@ The request is **extractor-scoped**: a per-extractor schema and its knobs live i
 | `file` | yes | One document per job (D12). |
 | `extractors` | yes | JSON array (file part or inline JSON string), one entry per extractor. Compiled synchronously; invalid ⇒ 400, nothing billed. |
 | `page_start`, `page_end` | no | 1-based inclusive range. **Job-level, not per-extractor**: the range drives the shared OCR pass and the page cap, so it cannot differ between extractors reading the same document. |
+| `extraction_priority` | no | `text` (default) or `image`: which source is authoritative for values. `text` reads values from the OCR text and uses the page image for layout; `image` reads them from the page image and uses the OCR text as a cross-reference. **Job-level, not per-extractor**: every extractor in the job runs with it, and inside an extractor's `options` it is a 400. See [§3g](#3g-extraction_priority--ocr-text-or-page-image). |
 | `timeout` | no | Omitted or `0` = pure async (immediate 202). `1–300`: the view polls the job row up to the deadline and returns the result inline if the job completes, else 202 with the job id. |
 | `tags` | no | Echoed through. |
 | `custom_data` | no | A JSON **object**, capped at `AGENT_KV_MAX_CUSTOM_DATA_BYTES` (20 KB). Echoed in the status document and in the terminal result (omitted entirely when you sent none), **and** substituted into instruction text as `{{custom_data.<path>}}` — see §3b. Arrays and scalars are a 400: a dotted path has no key to address on them. |
@@ -814,6 +815,47 @@ one status document, one result, one webhook, one review record.
   the OCR text `kv` produced and reports `pages: 0`. If `kv` fails before finishing
   OCR, `table` runs its own OCR and reports its own pages.
 - **Logs** (§4a) combine both extractors' lines, each carrying an `extractor` field.
+- **`extraction_priority`** (§3g) is job-level, so both extractors run with the same one.
+
+### 3g. `extraction_priority` — OCR text or page image
+
+Both extractors read every page twice: as OCR text and as a page image. This
+field decides which of the two is the authority for values, for the whole job.
+
+| Value | Values come from | The other source is for | Use it for |
+|---|---|---|---|
+| `text` (default) | the OCR text, copied exactly | the page image: layout, which value belongs to which field, row and column alignment, checkbox marks | typed and printed documents the OCR reads well |
+| `image` | the page image, read by the vision model | the OCR text: a cross-reference, and the line numbers highlights point at | handwriting, rotated text, dense grids and other pages the OCR misreads |
+
+What changes with `image`:
+
+- **`kv`**: extraction, QA and the challenger all treat the image as the
+  authority. QA's grounding check, which is what stops a value the document does
+  not contain, still runs. A value found in the OCR text passes it as before. A
+  value the OCR text does not contain passes only if a vision check confirms the
+  page images show it, so the values the OCR misread are kept and invented ones
+  are still caught. The vision check uses the `lite_llm` adapter and asks about
+  the pending values together, not one call per value. It is billed like any
+  other LLM call.
+- **`table`**: table detection and extraction read the image; extraction gets
+  no OCR text at all. A further vision pass checks the extracted cells against
+  the image. The `rentroll_v2` engine has its own fixed mix of text and image
+  checks and ignores this field.
+- **The OCR still runs, and is billed the same.** It supplies the
+  cross-reference and the line numbers for highlights. In a job running both
+  extractors it is still done once (§3f).
+- **Spreadsheets have no page image**, so a `.xlsx`/`.xls` job runs with `text`
+  priority whatever this field says. `kv`'s job log (§4a) says so.
+- **`kv` highlights are best effort.** They point at the OCR lines holding the field.
+  Where the OCR misread a value, the highlight is where the field is, not where
+  the OCR found the value's characters, and on a page the OCR could not read at
+  all a value may have no highlight.
+- **Expect more LLM cost and time** than with `text`: image-read values, the
+  vision check and the `table` cell pass are all extra model work.
+- **Use `image` only for documents the OCR reads badly.** On a document it reads
+  well, `text` is the more accurate choice. On a clean two-page invoice, `table`'s
+  cell pass changed five quantities that the OCR text had right, and most `table`
+  rows read from the image carried no line citation, so no highlight.
 
 ## 4. Status — `GET /api/v1/agentic-extract/{job_id}`
 
