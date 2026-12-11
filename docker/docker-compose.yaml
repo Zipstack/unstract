@@ -30,8 +30,6 @@ services:
         condition: service_started
       redis:
         condition: service_started
-      rabbitmq:
-        condition: service_started
       reverse-proxy:
         condition: service_started
       minio:
@@ -50,15 +48,16 @@ services:
       - ${TOOL_REGISTRY_CONFIG_SRC_PATH}:/data/tool_registry_config
     environment:
       - APPLICATION_NAME=unstract-backend
-      # Redis log transport (UN-4046) — set on EVERY publisher: backend, runner
-      # and all twelve workers. worker-log-consumer-v2 is gone from this stack, so
-      # the "celery" default publishes execution logs to a RabbitMQ queue nothing
-      # drains; LogPublisher swallows its errors, so the only symptom is execution
-      # logs that stay empty while the queue grows.
+      # Redis log transport — set on EVERY publisher: backend, runner and each
+      # worker that publishes execution logs. Redis is also the code default;
+      # stating it here keeps an older image, whose default was "celery", from
+      # publishing execution logs to a broker this stack no longer runs
+      # (LogPublisher swallows those errors, so the only symptom is execution
+      # logs that stay empty).
       #
       # Deliberately here and not in essentials.env: that file is git-ignored and
       # generated, and copy_or_merge_envs only merges new keys on --only-env or
-      # --update, so an existing checkout would silently keep the old default.
+      # --update, so an existing checkout would silently keep the old value.
       - LOG_TRANSPORT=redis
       # Adopt the non-pipeline periodics (dashboard_metrics.*) onto the PG
       # scheduler (UN-4046). converge_pg_scheduler only adopts them with
@@ -161,7 +160,7 @@ services:
     stop_grace_period: ${PG_SANDBOX_STOP_GRACE:-150s}
     # NOTE: `./essentials.env` is deliberately NOT loaded here, unlike every
     # other worker service. Nothing under `workers/` reads any key in it
-    # (MINIO_ROOT_*, MINIO_*_KEY, POSTGRES_*, QDRANT_*, RABBITMQ_DEFAULT_*), so
+    # (MINIO_ROOT_*, MINIO_*_KEY, POSTGRES_*, QDRANT_*), so
     # it is surplus everywhere -- but this is the one container that executes
     # code an LLM wrote, and `gate.py` records that generated code reads the
     # parent's unscrubbed environment through /proc/<ppid>/environ with no
@@ -210,29 +209,6 @@ services:
       - XDG_CACHE_HOME=/tmp/.cache
     labels:
       - traefik.enable=false
-
-  # Celery Flower
-  celery-flower:
-    <<: *host_gateway
-    image: unstract/backend:${VERSION}
-    container_name: unstract-celery-flower
-    restart: unless-stopped
-    entrypoint: .venv/bin/celery
-    command: "-A backend flower --port=5555 --purge_offline_workers=5"
-    env_file:
-      - ../backend/.env
-    depends_on:
-      - rabbitmq
-    labels:
-      - traefik.enable=false
-    ports:
-      - "5555:5555"
-    environment:
-      - APPLICATION_NAME=unstract-celery-flower
-    volumes:
-      - unstract_data:/data
-    profiles:
-      - optional
 
   frontend:
     image: unstract/frontend:${VERSION}
@@ -306,7 +282,6 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
     depends_on:
       - redis
-      - rabbitmq
     labels:
       - traefik.enable=false
 
@@ -323,7 +298,6 @@ services:
     depends_on:
       - db
       - redis
-      - rabbitmq
     environment:
       - APPLICATION_NAME=unstract-worker-log-history-scheduler-v2
       # Log publisher — see the note on the backend service (UN-4046).
@@ -417,7 +391,6 @@ services:
     depends_on:
       - db
       - redis
-      - rabbitmq   # unused: nothing publishes to it; remove together with the rabbitmq service
     environment:
       - ENVIRONMENT=development
       - APPLICATION_NAME=unstract-worker-pg-fileproc
@@ -458,7 +431,6 @@ services:
     depends_on:
       - db
       - redis
-      - rabbitmq   # unused: nothing publishes to it; remove together with the rabbitmq service
     environment:
       - ENVIRONMENT=development
       - APPLICATION_NAME=unstract-worker-pg-callback
@@ -497,7 +469,6 @@ services:
     depends_on:
       - db
       - redis
-      - rabbitmq   # unused: nothing publishes to it; remove together with the rabbitmq service
     environment:
       - ENVIRONMENT=development
       - APPLICATION_NAME=unstract-worker-pg-scheduler
@@ -528,8 +499,8 @@ services:
   # runs for minutes; under the scheduler's 240s bound it would trip the liveness
   # probe, restart the pod, and take in-flight pipeline triggers down with it.
   #
-  # No rabbitmq dependency — the tasks are thin HTTP proxies to the backend internal
-  # API and dispatch nothing onward. MAX_ATTEMPTS=1 because for a periodic the next
+  # The tasks are thin HTTP proxies to the backend internal API and dispatch
+  # nothing onward. MAX_ATTEMPTS=1 because for a periodic the next
   # cron tick supersedes a failed run; retrying would let a persistently failing
   # aggregation stack up in-flight messages.
   worker-pg-metrics:
@@ -581,11 +552,10 @@ services:
   # explicitly discard at their 10k cap. Despite the name it speaks to Redis, not
   # Postgres; it is part of the PG-era fleet by association, not by transport.
   #
-  # LOG_TRANSPORT must be set to "redis" on every PUBLISHER too or this drains an
-  # empty list while logs keep going to RabbitMQ — where, since UN-4046 removed
-  # worker-log-consumer-v2 from this stack, nothing reads them. Set on backend and
-  # runner in their own environment blocks, and in each worker's own environment
-  # block too — deliberately NOT essentials.env (that file is git-ignored and
+  # Every PUBLISHER must use LOG_TRANSPORT=redis too, or this drains an empty list
+  # while logs go to a broker this stack does not run. Redis is the code default,
+  # and backend, runner and each worker also set it in their own environment
+  # blocks — deliberately NOT essentials.env (that file is git-ignored and
   # generated, so an existing checkout only picks up new keys on --update).
   worker-log-stream-consumer:
     image: unstract/worker-unified:${VERSION}
@@ -790,7 +760,6 @@ services:
 
 volumes:
   prompt_studio_data:
-  unstract_data:
 
 networks:
   default:

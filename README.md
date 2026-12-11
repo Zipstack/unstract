@@ -131,6 +131,16 @@ That's it!
 ./run-platform.sh -d -v v0.1.0
 ```
 
+> [!NOTE]
+> Earlier releases also ran a RabbitMQ container (and an optional Celery Flower), which the platform no longer uses. After upgrading an existing setup, remove those containers and their volumes:
+>
+> ```bash
+> docker rm -f unstract-rabbitmq unstract-celery-flower
+> docker volume rm docker_rabbitmq_data docker_unstract_data
+> ```
+>
+> The volume names assume the default project name (`docker`); run `docker volume ls` to find them if you set `COMPOSE_PROJECT_NAME`. Flower was optional, so an error saying its container or volume does not exist is harmless. Leftover `RABBITMQ_*` and `CELERY_BROKER_*` entries in your `.env` files are ignored and can be deleted.
+
 ## 🔐 Backup Encryption Key
 
 > [!WARNING]

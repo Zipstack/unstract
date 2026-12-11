@@ -18,7 +18,7 @@ _BROKER_SETTINGS = (CELERY_BROKER_BASE_URL, CELERY_BROKER_USER, CELERY_BROKER_PA
 
 def uses_redis_log_transport(env: Mapping[str, str]) -> bool:
     """Mirror ``unstract.core.pubsub_helper.use_redis_log_transport``."""
-    return env.get("LOG_TRANSPORT", "celery").strip().lower() == "redis"
+    return env.get("LOG_TRANSPORT", "redis").strip().lower() == "redis"
 
 
 def required_broker_settings(env: Mapping[str, str]) -> tuple[str, ...]:
