@@ -1,10 +1,10 @@
-# Unstract Frontend
+# Unstract Document Studio Frontend
 
 [![Vite](https://img.shields.io/badge/Vite-7.x-646CFF?logo=vite&logoColor=white)](https://vite.dev/)
 [![Bun](https://img.shields.io/badge/Bun-1.x-000000?logo=bun&logoColor=white)](https://bun.sh/)
 [![Biome](https://img.shields.io/badge/Biome-2.x-60A5FA?logo=biome&logoColor=white)](https://biomejs.dev/)
 
-The Unstract frontend is built with React 18 and uses [Vite](https://vite.dev) as the build tool for fast development and optimized production builds.
+The Document Studio frontend is built with React 18 and uses [Vite](https://vite.dev) as the build tool for fast development and optimized production builds.
 
 **Migration Note:** This project was migrated from Create React App to Vite 6 on 2025-10-19, and upgraded to Vite 7 on 2026-02-04. See [VITE_MIGRATION.md](docs/VITE_MIGRATION.md) for details.
 

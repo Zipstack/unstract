@@ -47,6 +47,7 @@ export type OptionRowProps = Readonly<{
   /** A virtual list's size and this row's 1-based place in it. */
   "aria-setsize"?: number;
   "aria-posinset"?: number;
+  "data-testid"?: string;
   className?: string;
 }>;
 
@@ -64,6 +65,7 @@ export function OptionRow({
   onActivate,
   "aria-setsize": setSize,
   "aria-posinset": posInSet,
+  "data-testid": testId,
   className,
 }: OptionRowProps): JSX.Element {
   return (
@@ -78,6 +80,7 @@ export function OptionRow({
       aria-posinset={posInSet}
       data-active={active ? "" : undefined}
       data-slot="option"
+      data-testid={testId}
       onMouseDown={(event) => event.preventDefault()}
       onClick={option.disabled ? undefined : onSelect}
       onMouseMove={option.disabled ? undefined : onActivate}

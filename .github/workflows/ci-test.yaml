@@ -425,11 +425,25 @@ jobs:
       - name: Run the release suites
         working-directory: .github/release
         run: |
+          # Tests print ::error:: and ::warning:: on purpose: stop-commands keeps them off the run's annotations.
+          # A test that reaches main() must not write the real summary or outputs; the sentinels catch one that does.
+          export GITHUB_STEP_SUMMARY="$RUNNER_TEMP/leaked-summary" GITHUB_OUTPUT="$RUNNER_TEMP/leaked-output"
+          token=$(python3 -c 'import secrets; print(secrets.token_hex(16))')
           rc=0
           for t in test_*.py; do
             echo "::group::$t"
+            echo "::stop-commands::$token"
             python3 "$t" || rc=1
+            # A test's unterminated last line would swallow the resume command.
+            printf '\n::%s::\n' "$token"
             echo "::endgroup::"
+          done
+          for v in GITHUB_STEP_SUMMARY GITHUB_OUTPUT; do
+            if [ -s "${!v}" ]; then
+              echo "::error::a release test wrote to \$$v; unset it in that test file"
+              cat "${!v}"
+              rc=1
+            fi
           done
           exit "$rc"
 

@@ -4,6 +4,10 @@ from unittest import mock
 
 import relmgr as rm
 
+# A test reaching main() must not write these; CI fails the run if one does.
+for _var in ("GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT"):
+    os.environ.pop(_var, None)
+
 ACTIONS = {
     "GITHUB_SERVER_URL": "https://github.com",
     "GITHUB_REPOSITORY": "Zipstack/example",

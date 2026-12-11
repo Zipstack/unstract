@@ -63,7 +63,7 @@ class AgentKVHitlConfigView(APIView):
             #
             # Deliberately the same answer for "no such key" and "another
             # organisation's key", so this is not an existence oracle.
-            raise NotFound("No such Agent-KV key") from None
+            raise NotFound("No such SuperExtract API key") from None
 
     def _row(self, key):
         organization = UserContext.get_organization()

@@ -1,6 +1,6 @@
-# Unstract test rig
+# Unstract Document Studio test rig
 
-This directory hosts the test foundation for the Unstract platform: cross-service integration + end-to-end tests, plus the rig that orchestrates every test
+This directory hosts the test foundation for the Document Studio platform: cross-service integration + end-to-end tests, plus the rig that orchestrates every test
 suite in the repo (including the per-service unit tests that live alongside their source code).
 
 > Per-service **unit tests stay co-located** with the code they exercise (`backend/<app>/tests/`, `workers/tests/`, `unstract/sdk1/tests/`, etc.).

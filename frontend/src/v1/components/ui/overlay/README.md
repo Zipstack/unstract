@@ -100,6 +100,8 @@ put Retry or Undo in the drawer (an `InlineAlert`), not only on a toast.
 
 - `content` is a string, so a tooltip never holds interactive content. The
   trigger is described by it (`aria-describedby`).
+- `title` (a string) adds a bold first line above `content`, for a name plus
+  its description; the trigger is still described by `content` alone.
 - It opens after `TOOLTIP_DELAY_MS` (500) on hover and at once on keyboard
   focus. `side` (default `top`) and `align` place it; `defaultOpen` shows it
   at first render.

@@ -1,6 +1,6 @@
 ### Introduction
 
-Tools for Unstract can be written in any language. The only requirement is that they need to be containerised and expose
+Tools for Document Studio can be written in any language. The only requirement is that they need to be containerised and expose
 a script which follows the Unstract tools protocol.
 
 ### Unstract tools protocol

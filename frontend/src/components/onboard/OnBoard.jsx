@@ -9,7 +9,7 @@ import ConnectEmbedding from "../../assets/connect_embedding.svg";
 import ConnectLLM from "../../assets/connect_llm.svg";
 import ConnectVectorDb from "../../assets/connect_vector_db.svg";
 import ConnectTextExtractor from "../../assets/connect_x2text.svg";
-import logo from "../../assets/UnstractLogoBlack.svg";
+import documentStudioMark from "../../assets/document-studio.svg";
 import { homePagePath, onboardCompleted } from "../../helpers/GetStaticData.js";
 import { useSessionStore } from "../../store/session-store.js";
 import { AddSourceModal } from "../input-output/add-source-modal/AddSourceModal.jsx";
@@ -40,7 +40,7 @@ function OnBoard() {
       icon: ConnectLLM,
       type: "llm",
       description:
-        "Unstract harnesses Large Language Models (LLMs) to organize and analyze vast unstructured data, offering support for diverse LLMs from multiple providers.",
+        "Document Studio harnesses Large Language Models (LLMs) to organize and analyze vast unstructured data, offering support for diverse LLMs from multiple providers.",
     },
     {
       id: 2,
@@ -82,7 +82,14 @@ function OnBoard() {
     <>
       <Content className="onboard-content">
         <div>
-          <img src={logo} alt="Logo" className="landing-logo" />
+          <div className="landing-logo">
+            <img
+              src={documentStudioMark}
+              alt=""
+              className="landing-logo-mark"
+            />
+            <span className="landing-logo-name">Unstract Document Studio</span>
+          </div>
           <h1 className="uppercase-text">
             You&apos;re 4 steps away from nirvana
           </h1>

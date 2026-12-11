@@ -138,6 +138,8 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
     #: provider credentials live, and this column is returned to the caller.
     adapters = models.JSONField(default=dict, blank=True)
     input_ref = models.CharField(max_length=512, blank=True, default="")
+    # `input_ref` does not carry it.
+    input_name = models.CharField(max_length=255, blank=True, default="")
     result_ref = models.CharField(max_length=512, blank=True, default="")
     usage_summary = models.JSONField(null=True, blank=True)
     error = models.TextField(blank=True, default="")

@@ -8,6 +8,7 @@ import {
 } from "@v1/assets/marks";
 import { cn } from "@v1/lib/cn";
 import { CATEGORY_ICONS, type ProviderCategory } from "@v1/lib/icons";
+import { initial } from "@v1/lib/organizations";
 import { iconSource, providerKey } from "@v1/lib/provider";
 import { type JSX, useState } from "react";
 
@@ -126,7 +127,7 @@ export function ProviderLogo({
   const content = Glyph ? (
     <Glyph className="ui:size-3/4" aria-hidden="true" />
   ) : (
-    name.trim().charAt(0).toUpperCase() || "?"
+    initial(name)
   );
   if (decorative) {
     return (

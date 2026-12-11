@@ -1,12 +1,16 @@
 import type { UseQueryResult } from "@tanstack/react-query";
 import { InlineCode } from "@v1/components/ui/code";
 import { InlineAlert, SkeletonText } from "@v1/components/ui/feedback";
+import { STATE_TEST_IDS } from "@v1/lib/testIds";
 import { toApiError } from "@v1/services/errors";
 import type { JSX, ReactNode } from "react";
 
 export type QueryViewProps<T> = Readonly<{
   query: UseQueryResult<T>;
-  /** Shown while loading; default three skeleton lines. */
+  /**
+   * Shown while loading; default three skeleton lines. A custom one carries
+   * `STATE_TEST_IDS.loading` itself, which the default has.
+   */
   loading?: ReactNode;
   children: (data: T) => ReactNode;
 }>;
@@ -22,7 +26,9 @@ export function QueryView<T>({
   loading,
   children,
 }: QueryViewProps<T>): JSX.Element {
-  const skeleton = <>{loading ?? <SkeletonText />}</>;
+  const skeleton = (
+    <>{loading ?? <SkeletonText data-testid={STATE_TEST_IDS.loading} />}</>
+  );
   if (query.status === "pending") {
     return skeleton;
   }
@@ -51,7 +57,11 @@ function FirstFetchError({
 }: Readonly<{ query: UseQueryResult<unknown> }>): JSX.Element {
   const error = toApiError(query.error);
   return (
-    <InlineAlert title={error.message} onRetry={() => void query.refetch()}>
+    <InlineAlert
+      title={error.message}
+      onRetry={() => void query.refetch()}
+      data-testid={STATE_TEST_IDS.error}
+    >
       {error.requestId ? (
         <>
           Request ID <InlineCode variant="plain">{error.requestId}</InlineCode>

@@ -60,7 +60,7 @@ def tags_on(oss, sha, branch):
 
 def choose(tags):
     stable = [t for t in tags if "-rc." not in t]
-    return max(stable or tags, key=rs._vkey) if tags else None
+    return max(stable or tags, key=rs.vkey) if tags else None
 
 
 def _bot(oss, *args):
@@ -189,7 +189,7 @@ def cut(oss, line, slack_url=""):
         if VER.fullmatch(t)
     ]:
         raise RuntimeError(
-            f"OSS minor {line} already has tags ({', '.join(sorted(used, key=rs._vkey))})"
+            f"OSS minor {line} already has tags ({', '.join(sorted(used, key=rs.vkey))})"
         )
     _bump(
         oss,
@@ -202,13 +202,20 @@ def cut(oss, line, slack_url=""):
     return tag
 
 
-def rc(oss, branch, slack_url="", force=False, reason="", notes=None):
-    """The OSS-line gate blocks on MISSING picks unless forced; notes: the RC notes file the override goes into."""
+def next_pin(oss, branch):
+    """(OSS line tip, the tag an RC pins there, whether that tag is a new RC not yet made)."""
     sha = tip(oss, branch)
     if not sha:
         raise RuntimeError(f"OSS {branch} does not exist: cloud Cut makes it")
-    if not (tag := choose(tags_on(oss, sha, branch))):
-        tag = rm.rc_version(oss, f"refs/remotes/origin/{branch}", PREFIX)
+    if tag := choose(tags_on(oss, sha, branch)):
+        return sha, tag, False
+    return sha, rm.rc_version(oss, f"refs/remotes/origin/{branch}", PREFIX), True
+
+
+def rc(oss, branch, slack_url="", force=False, reason="", notes=None):
+    """The OSS-line gate blocks on MISSING picks unless forced; notes: the RC notes file the override goes into."""
+    sha, tag, new = next_pin(oss, branch)
+    if new:
         _bump(oss, branch, sha, tag, slack_url, sha)
         print(f"OSS {branch}: new RC {tag}", file=sys.stderr)
     if "-rc." not in tag:
@@ -328,7 +335,7 @@ def retire(oss, branch, reason, dry_run=True):
                 for t in rm.git(oss, "tag", "-l", f"{PREFIX}v{line}.*-rc.*").split()
                 if VER.fullmatch(t)
             ),
-            key=rs._vkey,
+            key=rs.vkey,
         )
     )
     out = [

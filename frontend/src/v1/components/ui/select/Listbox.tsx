@@ -28,6 +28,8 @@ export type ListboxProps = Readonly<{
   /** The field's name for the listbox; `aria-labelledby` wins when both are given. */
   "aria-label"?: string;
   "aria-labelledby"?: string;
+  /** Each option derives `<testId>-option-<value>`. */
+  testId?: string;
   className?: string;
 }>;
 
@@ -48,6 +50,7 @@ export function Listbox({
   multiselectable,
   "aria-label": ariaLabel,
   "aria-labelledby": ariaLabelledBy,
+  testId,
   className,
 }: ListboxProps): JSX.Element {
   const { visible, activeIndex, optionId, setActiveIndex } = listbox;
@@ -99,6 +102,7 @@ export function Listbox({
         onActivate={() => setActiveIndex(index)}
         aria-setsize={virtual ? visible.length : undefined}
         aria-posinset={virtual ? index + 1 : undefined}
+        data-testid={testId && `${testId}-option-${option.value}`}
       />
     );
   };
