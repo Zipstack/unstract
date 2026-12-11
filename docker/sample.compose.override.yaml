@@ -111,8 +111,6 @@ services:
     build:
       dockerfile: docker/dockerfiles/platform.Dockerfile
       context: ..
-    ports:
-      - "3001:3001"
     entrypoint: ["bash", "-c"]
     command: [
       "uv run python -Xfrozen_modules=off .venv/bin/gunicorn
