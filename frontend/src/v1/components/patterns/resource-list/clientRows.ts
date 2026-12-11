@@ -85,8 +85,11 @@ function sortRows<TRow>(
     const x = normalise(sortValueOf(column, a));
     const y = normalise(sortValueOf(column, b));
     // Missing last whichever way the column sorts.
+    if (x === null && y === null) {
+      return 0;
+    }
     if (x === null || y === null) {
-      return x === null ? (y === null ? 0 : 1) : -1;
+      return x === null ? 1 : -1;
     }
     return sign * compareValues(x, y);
   });

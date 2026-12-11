@@ -2,22 +2,50 @@ import { NoPermission } from "@v1/components/patterns/NoPermission";
 import { Button } from "@v1/components/ui/button";
 import {
   DataTable,
-  type DataTableBulkContext,
   type DataTableRowAction,
 } from "@v1/components/ui/data-table";
 import { ACTION_ICONS } from "@v1/lib/icons";
 import { type JSX, useCallback, useEffect, useMemo, useState } from "react";
-import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { ContextBar } from "./ContextBar";
 import { clientRows } from "./clientRows";
 import { ResourceDrawerHost } from "./ResourceDrawerHost";
 import { deleteResource } from "./remove";
+import { nextSelection, visibleSelection, withEveryPage } from "./selection";
 import { EmptyState, NoResults } from "./states";
-import type { ResourceListProps, ResourceRowAction } from "./types";
+import type {
+  ResourceEmptyCopy,
+  ResourceListProps,
+  ResourceRowAction,
+} from "./types";
+import { useDrawerUrl } from "./useDrawerUrl";
 
 const DELETE_ACTION_ID = "delete";
-/** The history state key marking a drawer entry this list pushed. */
-const DRAWER_STATE = "resourceListDrawer";
+
+/** The page's actions the user may take: the rest are removed, never disabled. */
+function allowedActions(
+  actions: readonly ResourceRowAction[],
+  readOnly: boolean,
+): DataTableRowAction[] {
+  return actions
+    .filter(
+      (action) =>
+        action.allowed !== false && !(readOnly && action.changes !== false),
+    )
+    .map(({ allowed: _allowed, changes: _changes, ...action }) => action);
+}
+
+function defaultNoResults(search: string, title: string): ResourceEmptyCopy {
+  if (search) {
+    return {
+      title: `Nothing matches “${search}”`,
+      description: "Check the spelling, or clear the search.",
+    };
+  }
+  return {
+    title: `No ${title} match`,
+    description: "No rows match these filters. Clear them to see everything.",
+  };
+}
 
 /**
  * The resource list page (P2-T04): the context bar's title and primary
@@ -54,16 +82,14 @@ export function ResourceList<TRow>(
     testIdPrefix,
     pageSizeOptions = props.list.config?.pageSizes,
   } = props;
-  const [params, setParams] = useSearchParams();
-  const location = useLocation();
-  const navigate = useNavigate();
   const [creating, setCreating] = useState(false);
   // Held here so ids of deleted rows, and in client mode rows the search hides, never reach a bulk action.
   const [selected, setSelected] = useState<readonly string[]>([]);
   // The row whose delete is under way: its drawer keeps the row it shows and stops fetching it.
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const readOnly = access !== "full";
-  const openId = drawer ? params.get(drawerParam) : null;
+  const drawerUrl = useDrawerUrl(drawerParam, drawer !== undefined);
+  const { openId, closeIfOpen } = drawerUrl;
   // A deleted row's drawer stays frozen until its id leaves the URL; after
   // that the id is free, so a row that later takes it is not frozen.
   useEffect(() => {
@@ -71,46 +97,7 @@ export function ResourceList<TRow>(
       setDeletingId(null);
     }
   }, [openId, deletingId]);
-
-  // Open pushes a history entry marked as this list's, so Back closes the
-  // drawer. Close goes back over that entry; a drawer that arrived by link
-  // has no entry of ours, so its id is replaced away instead.
-  const openDrawer = useCallback(
-    (row: TRow) => {
-      const id = getRowId(row);
-      // A second click before the drawer covers the row would push a second
-      // entry, and Close would go back to the first, still open.
-      if (id === openId) {
-        return;
-      }
-      setParams(
-        (prev) => {
-          const next = new URLSearchParams(prev);
-          next.set(drawerParam, id);
-          return next;
-        },
-        { state: { [DRAWER_STATE]: id } },
-      );
-    },
-    [drawerParam, getRowId, setParams, openId],
-  );
-  const pushedId = (location.state as Record<string, unknown> | null)?.[
-    DRAWER_STATE
-  ];
-  const closeDrawer = useCallback(() => {
-    if (pushedId !== undefined && pushedId === openId) {
-      navigate(-1);
-      return;
-    }
-    setParams(
-      (prev) => {
-        const next = new URLSearchParams(prev);
-        next.delete(drawerParam);
-        return next;
-      },
-      { replace: true },
-    );
-  }, [drawerParam, setParams, navigate, pushedId, openId]);
+  const openDrawer = (row: TRow) => drawerUrl.open(getRowId(row));
 
   const canRemove = useCallback(
     (row: TRow) =>
@@ -135,13 +122,12 @@ export function ResourceList<TRow>(
       }
       if (gone) {
         setSelected((ids) => ids.filter((held) => held !== id));
-        if (openId === id) {
-          closeDrawer();
-        }
+        // As the URL stands now: Back during the delete may have closed it.
+        closeIfOpen(id);
       }
       return gone;
     },
-    [remove, getRowLabel, getRowId, noun, openId, closeDrawer],
+    [remove, getRowLabel, getRowId, noun, closeIfOpen],
   );
 
   // Actions the user may not take are removed, never shown disabled.
@@ -150,13 +136,7 @@ export function ResourceList<TRow>(
       return undefined;
     }
     return (row: TRow): readonly DataTableRowAction[] => {
-      const own = (rowActions?.(row) ?? []).filter(
-        (action: ResourceRowAction) =>
-          action.allowed !== false && !(readOnly && action.changes !== false),
-      );
-      const actions: DataTableRowAction[] = own.map(
-        ({ allowed: _allowed, changes: _changes, ...action }) => action,
-      );
+      const actions = allowedActions(rowActions?.(row) ?? [], readOnly);
       if (canRemove(row)) {
         actions.push({
           id: DELETE_ACTION_ID,
@@ -199,39 +179,12 @@ export function ResourceList<TRow>(
       : null;
   const rows = shown ? shown.rows : (data.rows ?? []);
   const total = shown ? shown.total : (data.total ?? 0);
-  // Client mode: only rows matching the search and filters count as selected,
-  // as the table does with client pagination; hidden ones come back when the
-  // search clears.
-  const matchingIds = shown ? new Set(shown.matching.map(getRowId)) : null;
-  const selectedIds = matchingIds
-    ? selected.filter((id) => matchingIds.has(id))
-    : selected;
-  // The table holds one page, so its `selectedRows` would miss rows selected
-  // on other pages; in client mode the pattern holds them all.
-  const bulkFor =
-    readOnly || !bulkActions
-      ? undefined
-      : shown
-        ? (context: DataTableBulkContext<TRow>) =>
-            bulkActions({
-              ...context,
-              selectedRows: shown.matching.filter((row) =>
-                context.selectedIds.includes(getRowId(row)),
-              ),
-            })
-        : bulkActions;
-  const onSelectionChange = (ids: readonly string[]) =>
-    setSelected(
-      matchingIds
-        ? [...selected.filter((id) => !matchingIds.has(id)), ...ids]
-        : ids,
-    );
-  const noResultsCopy = noResults?.(search) ?? {
-    title: search ? `Nothing matches “${search}”` : `No ${title} match`,
-    description: search
-      ? "Check the spelling, or clear the search."
-      : "No rows match these filters. Clear them to see everything.",
-  };
+  const shownIds = shown ? new Set(shown.matching.map(getRowId)) : null;
+  let bulkFor = readOnly ? undefined : bulkActions;
+  if (bulkFor && shown) {
+    bulkFor = withEveryPage(bulkFor, shown.matching, getRowId);
+  }
+  const noResultsCopy = noResults?.(search) ?? defaultNoResults(search, title);
 
   return (
     <div className="ui:flex ui:min-h-0 ui:flex-1 ui:flex-col">
@@ -260,8 +213,10 @@ export function ResourceList<TRow>(
           rowActions={actionsFor}
           selectable={bulkActions !== undefined && !readOnly}
           bulkActions={bulkFor}
-          selectedIds={selectedIds}
-          onSelectionChange={onSelectionChange}
+          selectedIds={visibleSelection(selected, shownIds)}
+          onSelectionChange={(ids) =>
+            setSelected(nextSelection(selected, ids, shownIds))
+          }
           sort={sort}
           onSortChange={list.setSort}
           pagination={{
@@ -309,10 +264,10 @@ export function ResourceList<TRow>(
             />
           }
           footer={
-            shown?.truncated ? (
+            shown?.truncated && paging.mode === "client" ? (
               <p className="ui:m-0 ui:text-caption ui:text-muted-foreground">
-                Showing the first {paging.mode === "client" ? paging.limit : 0}{" "}
-                {title}. Search to find the others.
+                Showing the first {paging.limit} {title}. Search to find the
+                others.
               </p>
             ) : undefined
           }
@@ -327,7 +282,7 @@ export function ResourceList<TRow>(
           rows={data.rows}
           listSettled={data.status !== "pending"}
           getRowId={getRowId}
-          onClose={closeDrawer}
+          onClose={drawerUrl.close}
           frozen={deletingId === openId}
           remove={(row) => (canRemove(row) ? () => removeRow(row) : undefined)}
         />

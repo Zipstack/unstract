@@ -111,7 +111,9 @@ const query = useQuery(deploymentQueries.list({ ...list.state, … }));
   leaves it. In client mode only selected rows the list shows (matching the
   search and filters, within the limit) reach `bulkActions`, as the table does
   with client pagination; hidden ones come back when the search clears, and
-  `selectedRows` holds them on every page. With server paging the table holds
+  `selectedRows` holds them on every page. Once none of the rows shown is
+  selected (Clear selection, or the last one unticked), hidden ones are
+  cleared too, so nothing stays selected out of sight. With server paging the table holds
   one page, so act on `selectedIds` (it spans pages); `selectedRows` holds
   only the loaded page's.
 - **Rows.** One kebab per row, which also opens on right-click. A row click

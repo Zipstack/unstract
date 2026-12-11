@@ -2,7 +2,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { ConfirmHost } from "@v1/components/ui/dialog";
 import { Toaster } from "@v1/components/ui/feedback";
-import { defineListState, useListState } from "@v1/components/ui/list-toolbar";
+import {
+  defineListState,
+  type ListStateConfig,
+  useListState,
+} from "@v1/components/ui/list-toolbar";
 import { STATE_TEST_IDS } from "@v1/lib/testIds";
 import { ApiError } from "@v1/services/errors";
 import { renderV1 } from "@v1/test";
@@ -11,12 +15,13 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ResourceList } from "./ResourceList";
 import {
-  MOCK_COLUMNS,
   MOCK_LIST,
+  MOCK_RESOURCE,
   type MockDeployment,
   MockResourceList,
   mockDeployments,
 } from "./resource-list.gallery";
+import type { ResourceListProps } from "./types";
 
 // A modal sets pointer-events: none on <body>.
 const OPTIONS = { userEventOptions: { pointerEventsCheck: 0 } } as const;
@@ -64,6 +69,25 @@ function render(element: ReactElement, route = "/") {
 }
 
 const ROWS = mockDeployments(8);
+
+/** The mock resource on the pattern with only what a test passes: one server page of ROWS. */
+function BarePage({
+  listConfig = MOCK_LIST,
+  total = 900,
+  ...props
+}: Partial<ResourceListProps<MockDeployment>> &
+  Readonly<{ listConfig?: ListStateConfig; total?: number }>): JSX.Element {
+  const list = useListState(listConfig);
+  return (
+    <ResourceList
+      {...MOCK_RESOURCE}
+      list={list}
+      data={{ status: "success", rows: ROWS, total, refetch: () => undefined }}
+      paging={{ mode: "server" }}
+      {...props}
+    />
+  );
+}
 const rowOf = (id: string) =>
   screen.getByTestId(`mock-deployment-list-row-${id}`);
 
@@ -242,37 +266,20 @@ describe("drawer", () => {
       id: "dep-900",
       name: "far-away API",
     };
-    function Page(): JSX.Element {
-      const list = useListState(MOCK_LIST);
-      return (
-        <ResourceList
-          title="API deployments"
-          noun="API deployment"
-          list={list}
-          data={{
-            status: "success",
-            rows: ROWS,
-            total: 900,
-            refetch: () => undefined,
-          }}
-          paging={{ mode: "server" }}
-          columns={MOCK_COLUMNS}
-          getRowId={(row) => row.id}
-          getRowLabel={(row) => row.name}
-          drawer={{
-            title: (row) => row.name,
-            content: (row) => row.workflow,
-            rowQuery: (id) => ({
-              queryKey: ["mock", id],
-              queryFn: async () =>
-                id === far.id ? far : Promise.reject(new Error("no")),
-            }),
-          }}
-          empty={{ title: "None", description: "None yet." }}
-        />
-      );
-    }
-    render(<Page />, "/?id=dep-900");
+    render(
+      <BarePage
+        drawer={{
+          title: (row) => row.name,
+          content: (row) => row.workflow,
+          rowQuery: (id) => ({
+            queryKey: ["mock", id],
+            queryFn: async () =>
+              id === far.id ? far : Promise.reject(new Error("no")),
+          }),
+        }}
+      />,
+      "/?id=dep-900",
+    );
     expect(
       await screen.findByRole("dialog", { name: "far-away API" }),
     ).toBeInTheDocument();
@@ -549,38 +556,76 @@ describe("review follow-ups", () => {
     expect(locationKey()).toBe(before);
   });
 
+  it("does not go back again when Back closed the drawer during its delete", async () => {
+    const resolvers: Array<() => void> = [];
+    const pending = new Promise<void>((resolve) => {
+      resolvers.push(resolve);
+    });
+    const finish = () => {
+      for (const resolve of resolvers) {
+        resolve();
+      }
+    };
+    const { user } = render(<MockResourceList onDelete={() => pending} />);
+    await user.click(screen.getByRole("button", { name: /^Name/ }));
+    expect(search()).toBe("?sort=name");
+    await user.click(within(rowOf("dep-1")).getByText("health-monitoring API"));
+    const drawer = await screen.findByRole("dialog", {
+      name: "health-monitoring API",
+    });
+    await user.click(within(drawer).getByRole("button", { name: "Delete" }));
+    const confirm = await screen.findByRole("alertdialog");
+    passGuard();
+    await user.click(
+      within(confirm).getByRole("button", { name: "Delete API deployment" }),
+    );
+    await user.click(screen.getByTestId("browser-back"));
+    expect(search()).toBe("?sort=name");
+    finish();
+    await screen.findByText(/Deleted “health-monitoring API”/);
+    expect(search()).toBe("?sort=name");
+  });
+
+  it("Clear selection also clears selected rows the search hides", async () => {
+    const bulk = ({ selectedIds }: { selectedIds: readonly string[] }) => (
+      <output data-testid="bulk">{selectedIds.join(",")}</output>
+    );
+    const { user } = render(
+      <MockResourceList clientLimit={100} bulkActions={bulk} />,
+    );
+    await user.click(
+      screen.getByRole("checkbox", { name: "Select health-monitoring API" }),
+    );
+    await user.type(
+      screen.getByRole("searchbox", { name: "Search API deployments" }),
+      "invoice{Enter}",
+    );
+    await user.click(
+      await screen.findByRole("checkbox", { name: "Select invoice-parser" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Clear selection" }));
+    await user.clear(
+      screen.getByRole("searchbox", { name: "Search API deployments" }),
+    );
+    expect(search()).toBe("");
+    expect(screen.queryByTestId("bulk")).toBeNull();
+  });
+
   it("keeps the page's rowQuery options, such as select", async () => {
-    function Page(): JSX.Element {
-      const list = useListState(MOCK_LIST);
-      return (
-        <ResourceList
-          title="API deployments"
-          noun="API deployment"
-          list={list}
-          data={{
-            status: "success",
-            rows: ROWS,
-            total: 900,
-            refetch: () => undefined,
-          }}
-          paging={{ mode: "server" }}
-          columns={MOCK_COLUMNS}
-          getRowId={(row) => row.id}
-          getRowLabel={(row) => row.name}
-          drawer={{
-            title: (row) => row.name,
-            content: (row) => row.workflow,
-            rowQuery: (id) => ({
-              queryKey: ["mock-select", id],
-              queryFn: async () => ({ ...ROWS[0], id, name: "raw" }),
-              select: (row) => ({ ...row, name: "selected API" }),
-            }),
-          }}
-          empty={{ title: "None", description: "None yet." }}
-        />
-      );
-    }
-    render(<Page />, "/?id=dep-900");
+    render(
+      <BarePage
+        drawer={{
+          title: (row) => row.name,
+          content: (row) => row.workflow,
+          rowQuery: (id) => ({
+            queryKey: ["mock-select", id],
+            queryFn: async () => ({ ...ROWS[0], id, name: "raw" }),
+            select: (row) => ({ ...row, name: "selected API" }),
+          }),
+        }}
+      />,
+      "/?id=dep-900",
+    );
     expect(
       await screen.findByRole("dialog", { name: "selected API" }),
     ).toBeInTheDocument();
@@ -603,23 +648,9 @@ describe("review follow-ups", () => {
       return { ...far, id };
     });
     function Page(): JSX.Element {
-      const list = useListState(MOCK_LIST);
       const queryClient = useQueryClient();
       return (
-        <ResourceList
-          title="API deployments"
-          noun="API deployment"
-          list={list}
-          data={{
-            status: "success",
-            rows: ROWS,
-            total: 900,
-            refetch: () => undefined,
-          }}
-          paging={{ mode: "server" }}
-          columns={MOCK_COLUMNS}
-          getRowId={(row) => row.id}
-          getRowLabel={(row) => row.name}
+        <BarePage
           drawer={{
             title: (row) => row.name,
             content: (row) => row.workflow,
@@ -640,7 +671,6 @@ describe("review follow-ups", () => {
               await queryClient.invalidateQueries({ queryKey: ["mock"] });
             },
           }}
-          empty={{ title: "None", description: "None yet." }}
         />
       );
     }
@@ -675,39 +705,21 @@ describe("client paging", () => {
 
 describe("delete failures", () => {
   it("keeps any other failure in the confirm with its message", async () => {
-    function Page(): JSX.Element {
-      const list = useListState(MOCK_LIST);
-      return (
-        <ResourceList
-          title="API deployments"
-          noun="API deployment"
-          list={list}
-          data={{
-            status: "success",
-            rows: ROWS,
-            total: 8,
-            refetch: () => undefined,
-          }}
-          paging={{ mode: "server" }}
-          columns={MOCK_COLUMNS}
-          getRowId={(row) => row.id}
-          getRowLabel={(row) => row.name}
-          remove={{
-            confirm: () => ({ description: "Gone for good." }),
-            run: async () => {
-              throw new ApiError({
-                kind: "server",
-                status: 500,
-                message: "The database is down.",
-              });
-            },
-          }}
-          empty={{ title: "None", description: "None yet." }}
-          testIdPrefix="mock-deployment-list"
-        />
-      );
-    }
-    const { user } = render(<Page />);
+    const { user } = render(
+      <BarePage
+        total={8}
+        remove={{
+          confirm: () => ({ description: "Gone for good." }),
+          run: async () => {
+            throw new ApiError({
+              kind: "server",
+              status: 500,
+              message: "The database is down.",
+            });
+          },
+        }}
+      />,
+    );
     const menu = await openMenu(user, "dep-1");
     await user.click(
       within(menu).getByRole("menuitem", { name: "Delete API deployment" }),
@@ -813,8 +825,9 @@ describe("list toolbar", () => {
     expect(searchBox()).toHaveValue("masa");
     expect(chip(/^Status/)).toHaveAccessibleName("Status: Succeeded");
     expect(chip(/^Sort/)).toHaveAccessibleName("Sort: Name, descending");
-    // 12 succeeding "masa" rows at ten a page: page 2 holds the last two.
-    expect(shownIds()).toHaveLength(2);
+    // 12 succeeding "masa" rows, name descending, ten a page: page 2 holds
+    // the last two, "masa_cms 2" and "masa_cms".
+    expect(shownIds()).toEqual(["dep-10", "dep-3"]);
     expect(screen.getByLabelText("Page number, 1 to 2")).toHaveValue("2");
     expect(screen.getByRole("combobox", { name: "Rows per page" })).toHaveValue(
       "10",
@@ -898,28 +911,7 @@ describe("list toolbar", () => {
 
   it("offers the list's page sizes in the table", () => {
     const SIZED = defineListState({ pageSizes: [20, 40], defaultPageSize: 20 });
-    function Page(): JSX.Element {
-      const list = useListState(SIZED);
-      return (
-        <ResourceList
-          title="API deployments"
-          noun="API deployment"
-          list={list}
-          data={{
-            status: "success",
-            rows: ROWS,
-            total: 8,
-            refetch: () => undefined,
-          }}
-          paging={{ mode: "server" }}
-          columns={MOCK_COLUMNS}
-          getRowId={(row) => row.id}
-          getRowLabel={(row) => row.name}
-          empty={{ title: "None", description: "None yet." }}
-        />
-      );
-    }
-    render(<Page />);
+    render(<BarePage listConfig={SIZED} total={8} />);
     const sizes = within(
       screen.getByRole("combobox", { name: "Rows per page" }),
     )

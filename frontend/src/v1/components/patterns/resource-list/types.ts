@@ -8,12 +8,7 @@ import type {
 } from "@v1/components/ui/data-table";
 import type { ReactNode } from "react";
 
-/*
- * The contract of the resource list page pattern (P2-T04). Nine pages build on
- * it (API Deployments, ETL and Task Pipelines, LLMs and the other profile
- * lists, Prompt Studio and Agentic Studio projects, Look-Ups, Workflows,
- * Human Review queues), so add to it, do not rename.
- */
+/* The resource list pattern's contract, shared by every list page: add fields, never rename them. */
 
 /**
  * The list state the pattern reads. `ListStateHandle` from

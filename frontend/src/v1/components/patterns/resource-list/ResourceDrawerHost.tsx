@@ -1,4 +1,8 @@
-import { skipToken, useQuery } from "@tanstack/react-query";
+import {
+  skipToken,
+  type UseQueryResult,
+  useQuery,
+} from "@tanstack/react-query";
 import { QueryView } from "@v1/components/patterns/QueryView";
 import { InlineAlert, SkeletonText } from "@v1/components/ui/feedback";
 import { Drawer } from "@v1/components/ui/overlay";
@@ -82,21 +86,43 @@ export function ResourceDrawerHost<TRow>({
       }
       data-testid="resource-drawer"
     >
-      {row !== undefined ? (
-        drawer.content(row)
-      ) : fetchOwn ? (
-        <QueryView query={query}>{() => null}</QueryView>
-      ) : listSettled ? (
-        <InlineAlert
-          kind="warning"
-          title={`${fallback} not found`}
-          data-testid={STATE_TEST_IDS.error}
-        >
-          It may have been deleted, or the link is out of date.
-        </InlineAlert>
+      {row === undefined ? (
+        <Missing
+          loading={fetchOwn ? query : null}
+          settled={listSettled}
+          noun={fallback}
+        />
       ) : (
-        <SkeletonText data-testid={STATE_TEST_IDS.loading} />
+        drawer.content(row)
       )}
     </Drawer>
+  );
+}
+
+/** The drawer's body while it has no row: loading it, or not found. */
+function Missing({
+  loading,
+  settled,
+  noun,
+}: Readonly<{
+  /** The page's row query, while it is the one finding the row. */
+  loading: UseQueryResult | null;
+  settled: boolean;
+  noun: string;
+}>): JSX.Element {
+  if (loading) {
+    return <QueryView query={loading}>{() => null}</QueryView>;
+  }
+  if (!settled) {
+    return <SkeletonText data-testid={STATE_TEST_IDS.loading} />;
+  }
+  return (
+    <InlineAlert
+      kind="warning"
+      title={`${noun} not found`}
+      data-testid={STATE_TEST_IDS.error}
+    >
+      It may have been deleted, or the link is out of date.
+    </InlineAlert>
   );
 }

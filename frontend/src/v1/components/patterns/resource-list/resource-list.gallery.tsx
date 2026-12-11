@@ -1,5 +1,8 @@
 import { Button } from "@v1/components/ui/button";
-import type { DataTableColumn } from "@v1/components/ui/data-table";
+import type {
+  DataTableColumn,
+  DataTableSort,
+} from "@v1/components/ui/data-table";
 import {
   Dialog,
   DialogBody,
@@ -20,19 +23,20 @@ import type { JSX, ReactElement } from "react";
 import { ResourceList } from "./ResourceList";
 import type {
   ResourceAccess,
+  ResourceCreate,
   ResourceCreateDialogProps,
+  ResourceDelete,
+  ResourceDrawer,
   ResourceListData,
   ResourceListProps,
+  ResourceRowAction,
 } from "./types";
 
 /*
  * The reference implementation: a mock resource (API deployments, after frames
- * A01 to A12, page 1078:935) on the pattern, in every state. For the component
- * gallery (P1-T01, not merged yet: register these there, where each entry is
- * shown in Light, Dark and Unstract). Until then markup.test.tsx renders each
- * one, snapshots its markup and runs the accessibility scan in all three
- * modes. List state lives in the URL, so an entry names the URL it starts at
- * (`route`) and renders inside the app's router, as `renderV1` gives it.
+ * A01 to A12, page 1078:935) on the pattern, in every state. List state lives
+ * in the URL, so an entry names the URL it starts at (`route`) and renders
+ * inside the app's router, as `renderV1` gives it.
  */
 
 export type ResourceListGalleryEntry = Readonly<{
@@ -178,12 +182,130 @@ export type MockResourceListProps = Readonly<{
   access?: ResourceAccess;
   /** `client` pages in the browser with this limit; default server paging. */
   clientLimit?: number;
-  /** Called with a row's id when its delete runs. */
-  onDelete?: (id: string) => void;
+  /** Called with a row's id when its delete runs; the delete waits for it. */
+  onDelete?: (id: string) => void | Promise<void>;
   onRetry?: () => void;
   /** Turns on selection; the bulk bar shows what it would act on. */
-  bulkActions?: ResourceListProps<MockDeployment>["bulkActions"];
+  bulkActions?: NonNullable<ResourceListProps<MockDeployment>["bulkActions"]>;
 }>;
+
+/** What every page of the mock resource shares: the props a page writes once. */
+export const MOCK_RESOURCE = {
+  title: "API deployments",
+  noun: "API deployment",
+  columns: MOCK_COLUMNS,
+  getRowId: (row: MockDeployment) => row.id,
+  getRowLabel: (row: MockDeployment) => row.name,
+  empty: {
+    title: "No API deployments yet",
+    description:
+      "An API deployment turns a workflow into an HTTPS endpoint your systems can post documents to.",
+  },
+  testIdPrefix: "mock-deployment-list",
+} as const;
+
+const MOCK_SORT_VALUES: Readonly<
+  Record<string, (row: MockDeployment) => string | number>
+> = {
+  name: (row) => row.name,
+  owner: (row) => row.owner,
+  runs: (row) => row.totalRuns,
+};
+
+/** The mock endpoint's ordering: the list's sort, as a server applies it. */
+function serverSort(
+  rows: readonly MockDeployment[],
+  sort: DataTableSort | null,
+): readonly MockDeployment[] {
+  const value = sort ? MOCK_SORT_VALUES[sort.columnId] : undefined;
+  if (!sort || !value) {
+    return rows;
+  }
+  const sign = sort.direction === "asc" ? 1 : -1;
+  return [...rows].sort((a, b) => {
+    const x = value(a);
+    const y = value(b);
+    if (x === y) {
+      return 0;
+    }
+    return x < y ? -sign : sign;
+  });
+}
+
+function mockRowActions(row: MockDeployment): readonly ResourceRowAction[] {
+  return [
+    {
+      id: "logs",
+      label: "View logs",
+      icon: ACTION_ICONS.view,
+      changes: false,
+      onSelect: () => undefined,
+    },
+    {
+      id: "edit",
+      label: "Edit deployment",
+      icon: ACTION_ICONS.edit,
+      allowed: row.isOwner,
+      onSelect: () => undefined,
+    },
+  ];
+}
+
+function MockExpanded({ row }: Readonly<{ row: MockDeployment }>): JSX.Element {
+  return (
+    <p className="ui:m-0 ui:text-body-small ui:text-muted-foreground">
+      Runs the {row.workflow} workflow.
+    </p>
+  );
+}
+
+function MockDrawerActions({
+  remove,
+}: Readonly<{ remove?: () => Promise<boolean> }>): JSX.Element | null {
+  if (!remove) {
+    return null;
+  }
+  return (
+    <Button variant="outline" onClick={() => void remove()}>
+      Delete
+    </Button>
+  );
+}
+
+const MOCK_DRAWER: ResourceDrawer<MockDeployment> = {
+  title: (row) => row.name,
+  description: (row) => `API deployment · owner ${row.owner}`,
+  content: (row) => (
+    <DrawerSection title="Workflow">{row.workflow}</DrawerSection>
+  ),
+  actions: (_row, { remove }) => <MockDrawerActions remove={remove} />,
+};
+
+const MOCK_CREATE: ResourceCreate = {
+  dialog: (props) => <MockCreateDialog {...props} />,
+};
+
+function mockRemove(
+  onDelete: MockResourceListProps["onDelete"],
+): ResourceDelete<MockDeployment> {
+  return {
+    allowed: (row) => row.isOwner,
+    confirm: () => ({
+      description: "Systems that post to its endpoint will get errors.",
+    }),
+    run: async (row) => {
+      if (row.inUse) {
+        throw new ApiError({
+          kind: "client",
+          status: 409,
+          message:
+            "A pipeline still uses this deployment. Remove it from the pipeline first.",
+        });
+      }
+      await onDelete?.(row.id);
+    },
+  };
+}
 
 /** The mock resource on the pattern: what a page supplies, and nothing more. */
 export function MockResourceList({
@@ -196,20 +318,25 @@ export function MockResourceList({
   bulkActions,
 }: MockResourceListProps): JSX.Element {
   const list = useListState(MOCK_LIST);
-  const { search, filters, page, pageSize } = list.state;
+  const { search, filters, sort, page, pageSize } = list.state;
   // An empty facet is "All".
   const matchesStatus = (row: MockDeployment) =>
     filters.status.length === 0 || filters.status.includes(statusOf(row));
-  // The "server": searches, filters and pages the fixture as an endpoint would.
-  const matching = rows.filter(
-    (row) =>
-      row.name.toLowerCase().includes(search.toLowerCase()) &&
-      matchesStatus(row),
+  // The "server": searches, filters, sorts and pages the fixture as an endpoint would.
+  const matching = serverSort(
+    rows.filter(
+      (row) =>
+        row.name.toLowerCase().includes(search.toLowerCase()) &&
+        matchesStatus(row),
+    ),
+    sort,
   );
-  const serverPage = matching.slice((page - 1) * pageSize, page * pageSize);
+  const loaded = clientLimit
+    ? rows
+    : matching.slice((page - 1) * pageSize, page * pageSize);
   const data: ResourceListData<MockDeployment> = {
     status,
-    rows: status === "success" ? (clientLimit ? rows : serverPage) : undefined,
+    rows: status === "success" ? loaded : undefined,
     total: matching.length,
     error:
       status === "error"
@@ -219,8 +346,7 @@ export function MockResourceList({
   };
   return (
     <ResourceList
-      title="API deployments"
-      noun="API deployment"
+      {...MOCK_RESOURCE}
       list={list}
       data={data}
       paging={
@@ -232,62 +358,12 @@ export function MockResourceList({
             }
           : { mode: "server" }
       }
-      columns={MOCK_COLUMNS}
-      getRowId={(row) => row.id}
-      getRowLabel={(row) => row.name}
       getRowTone={(row) => (row.failing ? "failure" : "default")}
-      renderExpanded={(row) => (
-        <p className="ui:m-0 ui:text-body-small ui:text-muted-foreground">
-          Runs the {row.workflow} workflow.
-        </p>
-      )}
-      rowActions={(row) => [
-        {
-          id: "logs",
-          label: "View logs",
-          icon: ACTION_ICONS.view,
-          changes: false,
-          onSelect: () => undefined,
-        },
-        {
-          id: "edit",
-          label: "Edit deployment",
-          icon: ACTION_ICONS.edit,
-          allowed: row.isOwner,
-          onSelect: () => undefined,
-        },
-      ]}
-      drawer={{
-        title: (row) => row.name,
-        description: (row) => `API deployment · owner ${row.owner}`,
-        content: (row) => (
-          <DrawerSection title="Workflow">{row.workflow}</DrawerSection>
-        ),
-        actions: (_row, { remove }) =>
-          remove ? (
-            <Button variant="outline" onClick={() => void remove()}>
-              Delete
-            </Button>
-          ) : undefined,
-      }}
-      create={{ dialog: (props) => <MockCreateDialog {...props} /> }}
-      remove={{
-        allowed: (row) => row.isOwner,
-        confirm: () => ({
-          description: "Systems that post to its endpoint will get errors.",
-        }),
-        run: async (row) => {
-          if (row.inUse) {
-            throw new ApiError({
-              kind: "client",
-              status: 409,
-              message:
-                "A pipeline still uses this deployment. Remove it from the pipeline first.",
-            });
-          }
-          onDelete?.(row.id);
-        },
-      }}
+      renderExpanded={(row) => <MockExpanded row={row} />}
+      rowActions={mockRowActions}
+      drawer={MOCK_DRAWER}
+      create={MOCK_CREATE}
+      remove={mockRemove(onDelete)}
       access={access}
       bulkActions={bulkActions}
       toolbar={
@@ -297,12 +373,6 @@ export function MockResourceList({
           searchPlaceholder="Search deployments by name"
         />
       }
-      empty={{
-        title: "No API deployments yet",
-        description:
-          "An API deployment turns a workflow into an HTTPS endpoint your systems can post documents to.",
-      }}
-      testIdPrefix="mock-deployment-list"
     />
   );
 }
