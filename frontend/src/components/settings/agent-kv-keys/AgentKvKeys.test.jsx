@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
@@ -7,8 +7,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
  * `AgentKvKeys` is a thin wrapper over the shared `ApiKeyManager`, and every
  * request it makes is built from one prop: `resourcePath`. A copy of
  * `PlatformApiKeys` that forgot to change that prop renders an identical,
- * entirely plausible screen — titled "Agent-KV API Keys", reached from the
- * Agent-KV nav entry — while creating, rotating and DELETING platform API
+ * entirely plausible screen — titled "SuperExtract API Keys", reached from the
+ * SuperExtract nav entry — while creating, rotating and DELETING platform API
  * keys. Nothing visible distinguishes the two, so the URL is the assertion.
  */
 const axiosPrivate = vi.fn(() => Promise.resolve({ data: [] }));
@@ -55,6 +55,47 @@ describe("AgentKvKeys", () => {
   it("is titled for the API the key is used against", async () => {
     render(<AgentKvKeys />);
 
-    expect(await screen.findByText("Agent-KV API Keys")).toBeInTheDocument();
+    expect(
+      await screen.findByText("SuperExtract API Keys"),
+    ).toBeInTheDocument();
+  });
+
+  it("downloads the row's own Postman collection", async () => {
+    const list = [
+      { id: "key-1", name: "invoices", key: "****-1111", is_active: true },
+      { id: "key-2", name: "receipts", key: "****-2222", is_active: true },
+    ];
+    axiosPrivate.mockImplementation(({ responseType }) =>
+      Promise.resolve(
+        responseType === "blob"
+          ? { data: new Blob(["{}"]), headers: {} }
+          : { data: list },
+      ),
+    );
+    URL.createObjectURL = vi.fn(() => "blob:x");
+    URL.revokeObjectURL = vi.fn();
+    render(<AgentKvKeys />);
+
+    fireEvent.click(
+      await screen.findByLabelText("Download Postman collection for receipts"),
+    );
+
+    expect(axiosPrivate).toHaveBeenLastCalledWith({
+      method: "GET",
+      url: "/api/v1/unstract/org_test/agent-kv/keys/key-2/postman-collection/",
+      responseType: "blob",
+    });
+    await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalled());
+  });
+
+  it("does not offer the download for an inactive key", async () => {
+    axiosPrivate.mockResolvedValue({
+      data: [{ id: "k", name: "old", key: "****-1111", is_active: false }],
+    });
+    render(<AgentKvKeys />);
+
+    expect(
+      await screen.findByLabelText("Download Postman collection for old"),
+    ).toBeDisabled();
   });
 });

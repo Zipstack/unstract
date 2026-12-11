@@ -17,7 +17,9 @@ export const REGISTERED_PAGES: readonly PageKey[] = [];
 /**
  * Development-only demo pages that prove the switch. Registered only in a
  * build with VITE_V1_DEV_ROUTES=true (the E2E image), never in a release.
- * Their v0 side is the stand-in rendered by routes/Router.jsx.
+ * Their v0 side is the stand-in rendered by routes/Router.jsx; DEMO-VIEWER
+ * and DEMO-SEARCH have none, as nothing tests their v0 side beyond the
+ * redirect.
  */
 export const DEMO_PAGES: readonly RegistryEntry[] = [
   {
@@ -50,5 +52,29 @@ export const DEMO_PAGES: readonly RegistryEntry[] = [
     toggle: true,
     distributions: ["oss", "cloud", "onprem"],
     registeredBy: "P0-T03",
+  },
+  {
+    // The document viewer's gallery (UN-4645), where its browser tests run.
+    page: "DEMO-VIEWER",
+    v1Routes: ["/:orgName/v1-demo-viewer"],
+    replaces: ["/:orgName/v0-demo-viewer"],
+    access: "authenticated",
+    toV0: { "/:orgName/v1-demo-viewer": "/:orgName/v0-demo-viewer" },
+    toV1: { "/:orgName/v0-demo-viewer": "/:orgName/v1-demo-viewer" },
+    toggle: false,
+    distributions: ["oss", "cloud", "onprem"],
+    registeredBy: "P1-T21",
+  },
+  {
+    // Global search, where its browser tests run.
+    page: "DEMO-SEARCH",
+    v1Routes: ["/:orgName/v1-demo-search"],
+    replaces: ["/:orgName/v0-demo-search"],
+    access: "authenticated",
+    toV0: { "/:orgName/v1-demo-search": "/:orgName/v0-demo-search" },
+    toV1: { "/:orgName/v0-demo-search": "/:orgName/v1-demo-search" },
+    toggle: false,
+    distributions: ["oss", "cloud", "onprem"],
+    registeredBy: "P2-T10",
   },
 ];

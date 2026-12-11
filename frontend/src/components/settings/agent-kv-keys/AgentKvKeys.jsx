@@ -1,10 +1,13 @@
-import { SlidersHorizontal } from "lucide-react";
+import { Download, SlidersHorizontal } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/shims/antd-button";
 import { Tooltip } from "@/components/ui/shims/antd-overlays";
 import { Typography } from "@/components/ui/shims/antd-typography";
 
+import { useAxiosPrivate } from "../../../hooks/useAxiosPrivate";
+import usePipelineHelper from "../../../hooks/usePipelineHelper";
+import { useSessionStore } from "../../../store/session-store";
 import { ApiKeyManager } from "../api-key-manager/ApiKeyManager.jsx";
 
 /**
@@ -33,7 +36,8 @@ try {
  * `GlobalApiDeploymentKeys`: the shared screen owns the table and the
  * create/edit/rotate/delete/copy flows. An Agent-KV key carries no permission
  * tier and no deployment scope, so neither `extraColumns` nor the field hooks
- * are passed — `renderRowActions` is, for the review-settings action.
+ * are passed — `renderRowActions` is, for the Postman download and the
+ * review-settings action.
  *
  * `resourcePath` resolves to `/api/v1/unstract/{orgId}/agent-kv/keys/`
  * (`backend/agent_kv/urls.py`, mounted in `urls_v2.py`). That is the
@@ -49,31 +53,60 @@ function AgentKvKeys() {
   // key's rules for as long as the fetch took.
   const [settingsFor, setSettingsFor] = useState(null);
 
+  const { sessionDetails } = useSessionStore();
+  const axiosPrivate = useAxiosPrivate();
+  const { downloadPostmanCollection } = usePipelineHelper();
+  const postmanService = {
+    downloadPostmanCollection: (id) =>
+      axiosPrivate({
+        method: "GET",
+        url: `/api/v1/unstract/${sessionDetails?.orgId}/agent-kv/keys/${id}/postman-collection/`,
+        responseType: "blob",
+      }),
+  };
+
   return (
     <>
       <ApiKeyManager
-        title="Agent-KV API Keys"
-        entityLabel="Agent-KV API Key"
+        title="SuperExtract API Keys"
+        entityLabel="SuperExtract API Key"
         resourcePath="agent-kv"
-        renderRowActions={
-          AgentKvHitlSettings
-            ? (record) => (
-                <Tooltip title="Human review settings">
-                  <Button
-                    size="small"
-                    icon={<SlidersHorizontal />}
-                    aria-label={`Human review settings for ${record?.name}`}
-                    onClick={() => setSettingsFor(record)}
-                  />
-                </Tooltip>
-              )
-            : undefined
-        }
+        renderRowActions={(record) => (
+          <>
+            <Tooltip
+              title={
+                record?.is_active
+                  ? "Download Postman collection"
+                  : "Activate this key to download its Postman collection"
+              }
+            >
+              <Button
+                size="small"
+                icon={<Download />}
+                aria-label={`Download Postman collection for ${record?.name}`}
+                disabled={!record?.is_active}
+                onClick={() =>
+                  downloadPostmanCollection(postmanService, record?.id)
+                }
+              />
+            </Tooltip>
+            {AgentKvHitlSettings && (
+              <Tooltip title="Human review settings">
+                <Button
+                  size="small"
+                  icon={<SlidersHorizontal />}
+                  aria-label={`Human review settings for ${record?.name}`}
+                  onClick={() => setSettingsFor(record)}
+                />
+              </Tooltip>
+            )}
+          </>
+        )}
         renderCreateFields={() => (
           <Typography.Text type="secondary">
             Send this key as <code>Authorization: Bearer &lt;key&gt;</code> when
-            calling the Agent-KV extraction API. It is shown in full once, here
-            and on rotate; the list only ever shows the last four characters.
+            calling the SuperExtract API. It is shown in full once, here and on
+            rotate; the list only ever shows the last four characters.
           </Typography.Text>
         )}
       />

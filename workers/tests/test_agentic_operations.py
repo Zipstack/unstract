@@ -4,9 +4,18 @@ dispatches agentic extract to it (not legacy). Also guards that the old
 AGENTIC_EXTRACTION enum stays removed.
 """
 
+import itertools
+import logging
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+# Imported here, not lazily: its first import configures worker logging and
+# clears the root handlers, which would drop a caplog handler set up before it.
+from file_processing import structure_tool_task
+
+from unstract.sdk1.constants import LogLevel
 from unstract.sdk1.execution.context import ExecutionContext, Operation
 from unstract.sdk1.execution.executor import BaseExecutor
 from unstract.sdk1.execution.registry import ExecutorRegistry
@@ -116,9 +125,7 @@ class TestAgenticQueueRouting:
     @pytest.mark.parametrize("op", AGENTIC_OPERATIONS)
     def test_dispatch_sends_to_agentic_queue(self, op):
         transport = FakeExecutorTransport(
-            result=ExecutionResult(
-                success=True, data={"output": {}}
-            ).to_dict()
+            result=ExecutionResult(success=True, data={"output": {}}).to_dict()
         )
         dispatcher = PgExecutionDispatcher(transport)
         ctx = ExecutionContext(
@@ -397,3 +404,478 @@ class TestAgenticExtractionMetrics:
         from executor.executors.constants import PromptServiceConstants as PSKeys
 
         assert " " not in PSKeys.FILE
+
+
+# ---------------------------------------------------------------------------
+# Look-ups on the agentic output
+# ---------------------------------------------------------------------------
+
+
+class TestAgenticLookups:
+    LINKS = [{"link_id": "l1", "field_path": "vendor.name", "config": {}}]
+
+    def _run(self, tmp_path, dispatch_results, tool_metadata=None):
+        from file_processing.structure_tool_task import _run_agentic_extraction
+
+        dispatcher = MagicMock()
+        dispatcher.dispatch.side_effect = dispatch_results
+        fs = MagicMock()
+        self.shim = MagicMock(platform_api_key="key-1")
+        with patch("unstract.sdk1.x2txt.X2Text") as x2text_cls:
+            x2text_cls.return_value.process.return_value = MagicMock(
+                extracted_text="text"
+            )
+            result = _run_agentic_extraction(
+                tool_metadata=tool_metadata or {"lookup_links": self.LINKS},
+                input_file_path=str(tmp_path / "test.pdf"),
+                output_dir_path=str(tmp_path / "output"),
+                tool_instance_metadata={},
+                dispatcher=dispatcher,
+                shim=self.shim,
+                file_execution_id="fe-1",
+                execution_id="ex-1",
+                organization_id="org-1",
+                source_file_name="test.pdf",
+                fs=fs,
+            )
+        written = fs.json_dump.call_args_list[0].kwargs["data"]
+        return dispatcher, result, written
+
+    @staticmethod
+    def _extracted():
+        return ExecutionResult(
+            success=True,
+            data={"output": {"vendor": {"name": "Acme"}}, "metadata": {"m": 1}},
+        )
+
+    def test_enriched_output_is_written(self, tmp_path):
+        enriched = ExecutionResult(
+            success=True,
+            data={
+                "enriched": {"vendor": {"name": "ACME Corporation"}},
+                "results": [
+                    {
+                        "field_path": "vendor.name",
+                        "original": "Acme",
+                        "enriched": "ACME Corporation",
+                        "error": None,
+                    }
+                ],
+            },
+        )
+        dispatcher, result, written = self._run(tmp_path, [self._extracted(), enriched])
+
+        lookup_ctx = dispatcher.dispatch.call_args_list[1][0][0]
+        assert lookup_ctx.executor_name == "lookup_test"
+        assert lookup_ctx.operation == "agentic_lookup_enrich"
+        assert lookup_ctx.executor_params["data"] == {"vendor": {"name": "Acme"}}
+        assert lookup_ctx.executor_params["links"] == self.LINKS
+        assert lookup_ctx.executor_params["platform_api_key"] == "key-1"
+        # The look-ups' usage is billed to the organisation and counted with
+        # the file's own tokens.
+        assert lookup_ctx.organization_id == "org-1"
+        assert lookup_ctx.run_id == "fe-1"
+        assert lookup_ctx.execution_id == "ex-1"
+        assert lookup_ctx.file_execution_id == "fe-1"
+
+        assert written["output"] == {"vendor": {"name": "ACME Corporation"}}
+        assert written["metadata"]["m"] == 1
+        assert written["metadata"]["lookups"][0]["original"] == "Acme"
+        assert written["metadata"]["lookups"][0]["status"] == "enriched"
+        assert result["data"]["output"] == written["output"]
+        warnings = [
+            c
+            for c in self.shim.stream_log.call_args_list
+            if c.kwargs.get("level") == LogLevel.WARN
+        ]
+        assert warnings == []
+        self.shim.stream_log.assert_any_call("Look-ups updated 1 of 1 linked fields.")
+
+    @staticmethod
+    def _link_meta(**extra):
+        """The ``meta`` the look-up executor puts on every result."""
+        return {
+            "lookup_id": "lk-1",
+            "version_id": "v-1",
+            "lookup_name": "Vendors",
+            "lookup_version": "1",
+            "no_match": 0,
+            **extra,
+        }
+
+    @pytest.mark.parametrize(
+        ("link_result", "status"),
+        [
+            (
+                {
+                    "field_path": "vendor.name",
+                    "per_row": False,
+                    "original": "Acme",
+                    "enriched": None,
+                    "error": "The look-up's model call failed.",
+                    "meta": {},
+                },
+                "failed",
+            ),
+            (
+                {
+                    "field_path": "items[].sku",
+                    "per_row": True,
+                    "original": ["SKU-1", "SKU-2"],
+                    "enriched": ["P-1", None],
+                    "error": "1 of 2 rows failed: The look-up's model call failed.",
+                    "meta": {
+                        "row_errors": [None, "The look-up's model call failed."],
+                        "rows": 2,
+                    },
+                },
+                "partial",
+            ),
+        ],
+    )
+    def test_a_link_that_fails_in_a_successful_run_is_logged(
+        self, tmp_path, caplog, link_result, status
+    ):
+        link_result = {**link_result, "meta": self._link_meta(**link_result["meta"])}
+        enriched = ExecutionResult(
+            success=True,
+            data={"enriched": {"vendor": {"name": "Acme"}}, "results": [link_result]},
+        )
+        with caplog.at_level(logging.WARNING, logger="file_processing"):
+            _, result, written = self._run(tmp_path, [self._extracted(), enriched])
+        assert result["success"] is True
+        assert written["metadata"]["lookups"][0]["status"] == status
+        updated = 1 if status == "partial" else 0
+        self.shim.stream_log.assert_any_call(
+            f"Look-ups updated {updated} of 1 linked fields."
+        )
+        call = self.shim.stream_log.call_args
+        assert call.kwargs["level"] == LogLevel.WARN
+        assert link_result["field_path"] in call.args[0]
+        assert any(
+            "Look-ups failed for file execution fe-1" in r.getMessage()
+            and link_result["error"] in r.getMessage()
+            for r in caplog.records
+        )
+
+    @pytest.mark.parametrize(
+        ("link_result", "status"),
+        [
+            # Some rows matched, the rest found no match: nothing failed.
+            (
+                {
+                    "field_path": "items[].sku",
+                    "per_row": True,
+                    "original": ["SKU-1", "SKU-2"],
+                    "enriched": ["P-1", None],
+                    "error": None,
+                    "meta": {"no_match": 1, "row_errors": [None, None], "rows": 2},
+                },
+                "partial",
+            ),
+            (
+                {
+                    "field_path": "vendor.name",
+                    "per_row": False,
+                    "original": "Acme",
+                    "enriched": None,
+                    "error": None,
+                    "meta": {"no_match": 1},
+                },
+                "no_match",
+            ),
+            (
+                {
+                    "field_path": "items[].sku",
+                    "per_row": True,
+                    "original": ["", None],
+                    "enriched": [None, None],
+                    "error": None,
+                    "meta": {"row_errors": [None, None], "rows": 2},
+                },
+                "skipped",
+            ),
+        ],
+    )
+    def test_a_link_without_an_error_is_not_reported_as_failed(
+        self, tmp_path, link_result, status
+    ):
+        link_result = {**link_result, "meta": self._link_meta(**link_result["meta"])}
+        enriched = ExecutionResult(
+            success=True,
+            data={"enriched": {"vendor": {"name": "Acme"}}, "results": [link_result]},
+        )
+        _, _, written = self._run(tmp_path, [self._extracted(), enriched])
+        assert written["metadata"]["lookups"][0]["status"] == status
+        updated = 1 if status == "partial" else 0
+        self.shim.stream_log.assert_any_call(
+            f"Look-ups updated {updated} of 1 linked fields."
+        )
+        warnings = [
+            c
+            for c in self.shim.stream_log.call_args_list
+            if c.kwargs.get("level") == LogLevel.WARN
+        ]
+        assert warnings == []
+
+    def test_the_warning_names_only_the_links_that_failed(self, tmp_path):
+        failed = {
+            "field_path": "vendor.name",
+            "per_row": False,
+            "original": "Acme",
+            "enriched": None,
+            "error": "The look-up's model call failed.",
+            "meta": self._link_meta(),
+        }
+        no_match = {
+            "field_path": "items[].sku",
+            "per_row": True,
+            "original": ["SKU-1", "SKU-2"],
+            "enriched": ["P-1", None],
+            "error": None,
+            "meta": self._link_meta(no_match=1, row_errors=[None, None], rows=2),
+        }
+        links = [
+            {"link_id": "l1", "field_path": "vendor.name", "config": {}},
+            {"link_id": "l2", "field_path": "items[].sku", "config": {}},
+        ]
+        enriched = ExecutionResult(
+            success=True,
+            data={
+                "enriched": {"vendor": {"name": "Acme"}},
+                "results": [failed, no_match],
+            },
+        )
+        self._run(
+            tmp_path,
+            [self._extracted(), enriched],
+            tool_metadata={"lookup_links": links},
+        )
+        message = self.shim.stream_log.call_args.args[0]
+        assert "vendor.name" in message
+        assert "items[].sku" not in message
+
+    def _run_with_elapsed(self, tmp_path, elapsed, dispatch_results):
+        """Run with the extraction taking ``elapsed`` seconds of its budget."""
+        clock = itertools.chain([1000.0], itertools.repeat(1000.0 + elapsed))
+        fake_time = SimpleNamespace(monotonic=lambda: next(clock), time=lambda: 5000.0)
+        with patch.object(structure_tool_task, "time", fake_time):
+            return self._run(tmp_path, dispatch_results)
+
+    @pytest.mark.parametrize(
+        "elapsed",
+        [
+            structure_tool_task.EXECUTOR_TIMEOUT // 2,
+            # The last moment the look-ups still run.
+            structure_tool_task.EXECUTOR_TIMEOUT - structure_tool_task.LOOKUP_MIN_TIMEOUT,
+        ],
+    )
+    def test_the_lookups_get_what_the_extraction_left_of_the_timeout(
+        self, tmp_path, elapsed
+    ):
+        enriched = ExecutionResult(
+            success=True, data={"enriched": {"vendor": {"name": "A"}}, "results": []}
+        )
+        dispatcher, _, _ = self._run_with_elapsed(
+            tmp_path, elapsed, [self._extracted(), enriched]
+        )
+        timeout = structure_tool_task.EXECUTOR_TIMEOUT
+        timeouts = [c.kwargs["timeout"] for c in dispatcher.dispatch.call_args_list]
+        assert timeouts == [timeout, timeout - elapsed]
+        # The executor stops starting look-ups before the wait ends.
+        lookup_ctx = dispatcher.dispatch.call_args_list[1][0][0]
+        assert lookup_ctx.executor_params["deadline"] == (
+            5000.0 + timeout - elapsed - structure_tool_task.LOOKUP_REPLY_MARGIN
+        )
+
+    @pytest.mark.parametrize("past_budget", [1, 600])
+    def test_no_lookups_are_dispatched_without_time_left(self, tmp_path, past_budget):
+        from file_processing.structure_tool_task import (
+            EXECUTOR_TIMEOUT,
+            LOOKUP_MIN_TIMEOUT,
+        )
+
+        elapsed = EXECUTOR_TIMEOUT - LOOKUP_MIN_TIMEOUT + past_budget
+        dispatcher, result, written = self._run_with_elapsed(
+            tmp_path, elapsed, [self._extracted()]
+        )
+        assert dispatcher.dispatch.call_count == 1
+        assert result["success"] is True
+        assert written["output"] == {"vendor": {"name": "Acme"}}
+        assert written["metadata"]["lookups"] == [
+            {
+                "field_path": "vendor.name",
+                "status": "failed",
+                "original": None,
+                "enriched": None,
+                "error": "Too little time was left for the look-ups.",
+            }
+        ]
+
+    @pytest.mark.parametrize(
+        ("lookup_outcome", "reason"),
+        [
+            # What PgExecutionDispatcher.dispatch returns on a timeout: it
+            # never raises.
+            (
+                ExecutionResult.failure(
+                    error="TimeoutError: executor reply not received within 3600s"
+                ),
+                "The look-up run timed out.",
+            ),
+            # What it returns when the enqueue or the executor itself failed.
+            (
+                ExecutionResult.failure(
+                    error="OperationalError: connection to server failed"
+                ),
+                "The look-up run failed.",
+            ),
+            # The executor raised TimeoutError itself (the orchestrator wraps
+            # it as "TimeoutError: ..."): a crash, not a timed-out wait.
+            (
+                ExecutionResult.failure(
+                    error="TimeoutError: The read operation timed out"
+                ),
+                "The look-up run failed.",
+            ),
+            # A raise can only be a bug in the call itself.
+            (
+                TypeError("dispatch() got an unexpected keyword argument 'headers'"),
+                "The look-up run could not be dispatched.",
+            ),
+        ],
+    )
+    def test_a_failed_lookup_keeps_the_extracted_output(
+        self, tmp_path, lookup_outcome, reason
+    ):
+        _, result, written = self._run(tmp_path, [self._extracted(), lookup_outcome])
+        assert result["success"] is True
+        assert written["output"] == {"vendor": {"name": "Acme"}}
+        assert written["metadata"]["m"] == 1
+        assert written["metadata"]["lookups"] == [
+            {
+                "field_path": "vendor.name",
+                "status": "failed",
+                "original": None,
+                "enriched": None,
+                "error": reason,
+            }
+        ]
+        assert self.shim.stream_log.call_args.kwargs["level"] == LogLevel.WARN
+        assert reason in self.shim.stream_log.call_args.args[0]
+        assert "Error" not in self.shim.stream_log.call_args.args[0]
+
+    def test_a_non_json_output_is_not_sent_to_the_lookups(self, tmp_path):
+        # Guards a contract break: the agentic executor returns a JSON object
+        # today, so this output stands in for one that changed shape.
+        extracted = ExecutionResult(
+            success=True, data={"output": "plain text", "metadata": {}}
+        )
+        dispatcher, result, written = self._run(tmp_path, [extracted])
+        assert dispatcher.dispatch.call_count == 1
+        assert result["success"] is True
+        assert written["output"] == "plain text"
+        assert written["metadata"]["lookups"][0]["status"] == "failed"
+        assert (
+            written["metadata"]["lookups"][0]["error"]
+            == "The extracted output is not a JSON object or list."
+        )
+
+    def test_a_list_output_is_sent_to_the_lookups(self, tmp_path):
+        rows = [{"vendor": {"name": "Acme"}}]
+        extracted = ExecutionResult(success=True, data={"output": rows, "metadata": {}})
+        enriched = ExecutionResult(
+            success=True, data={"enriched": [{"vendor": {"name": "ACME"}}], "results": []}
+        )
+        dispatcher, _, written = self._run(tmp_path, [extracted, enriched])
+        assert dispatcher.dispatch.call_count == 2
+        assert dispatcher.dispatch.call_args_list[1][0][0].executor_params["data"] == rows
+        assert written["output"] == [{"vendor": {"name": "ACME"}}]
+
+    def test_a_reply_without_enriched_output_is_a_failure(self, tmp_path):
+        empty = ExecutionResult(success=True, data={"results": []})
+        _, result, written = self._run(tmp_path, [self._extracted(), empty])
+        assert result["success"] is True
+        assert written["output"] == {"vendor": {"name": "Acme"}}
+        assert written["metadata"]["lookups"][0]["status"] == "failed"
+        assert written["metadata"]["lookups"][0]["field_path"] == "vendor.name"
+
+    def test_no_links_dispatches_no_lookup(self, tmp_path):
+        dispatcher, _, written = self._run(
+            tmp_path, [self._extracted()], tool_metadata={"name": "t"}
+        )
+        assert dispatcher.dispatch.call_count == 1
+        assert written["output"] == {"vendor": {"name": "Acme"}}
+
+
+def _row_result(original, enriched, error=None, no_match=0):
+    """A per-row result as the look-up executor returns it."""
+    return {
+        "field_path": "items[].sku",
+        "per_row": True,
+        "original": original,
+        "enriched": enriched,
+        "error": error,
+        "meta": {"no_match": no_match, "rows": len(original)},
+    }
+
+
+def _scalar_result(original, enriched, error=None, no_match=0):
+    return {
+        "field_path": "vendor.name",
+        "per_row": False,
+        "original": original,
+        "enriched": enriched,
+        "error": error,
+        "meta": {"no_match": no_match},
+    }
+
+
+@pytest.mark.parametrize(
+    ("result", "status"),
+    [
+        # Scalar links.
+        (_scalar_result("Acme", "ACME Corp"), "enriched"),
+        (_scalar_result("Acme", None, no_match=1), "no_match"),
+        (_scalar_result("Acme", None, error="boom"), "failed"),
+        (_scalar_result(None, None), "skipped"),
+        (_scalar_result("", None), "skipped"),
+        # A scalar field whose value is a list is still one look-up, even when
+        # the JSON answer it got back holds a null.
+        (_scalar_result(["a", "b"], ["A", None]), "enriched"),
+        # Per-row links.
+        (_row_result(["a", "b"], ["A", "B"]), "enriched"),
+        (_row_result(["a", "b"], ["A", None], no_match=1), "partial"),
+        (_row_result(["a", None], ["A", None]), "enriched"),
+        (_row_result(["a", ""], ["A", None]), "enriched"),
+        (_row_result(["a", "  "], ["A", None]), "enriched"),
+        (_row_result(["a", []], ["A", None]), "enriched"),
+        (_row_result(["a", {}], ["A", None]), "enriched"),
+        (_row_result([None, ""], [None, None]), "skipped"),
+        (_row_result([], []), "skipped"),
+        (_row_result(["a"], [None], error="1 of 1 rows failed: x"), "failed"),
+        (_row_result(["a", "b"], [None, None], no_match=2), "no_match"),
+        (_row_result([0, False], ["zero", "no"]), "enriched"),
+        (
+            _row_result(["a", "b"], ["A", None], error="1 of 2 rows failed: x"),
+            "partial",
+        ),
+        # What enrich_document returns when a per-row link raises.
+        (
+            {
+                "link_id": "l1",
+                "field_path": "items[].sku",
+                "per_row": True,
+                "original": None,
+                "enriched": None,
+                "error": "boom",
+                "meta": {},
+            },
+            "failed",
+        ),
+    ],
+)
+def test_lookup_status(result, status):
+    from file_processing.structure_tool_task import _lookup_status
+
+    assert _lookup_status(result) == status

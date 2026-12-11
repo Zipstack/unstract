@@ -1,96 +1,83 @@
 # Unstract Document Studio Workers
 
-Lightweight Celery workers for distributed task processing in the Document Studio platform.
+Lightweight workers for asynchronous task processing in the Document Studio platform.
 
 ## Overview
 
-Independent, microservices-based workers that communicate with the Document Studio backend via internal APIs, providing:
-- **75% memory reduction** compared to Django-based workers
-- **Independent scaling** and deployment
+The workers run every asynchronous job: API deployment and ETL/Task executions, file processing, LLM extraction (the executor), notifications and scheduled jobs. They talk to the Document Studio backend through its internal API instead of the Django ORM, which gives:
+
+- **Lower memory use** than Django-based workers
+- **Independent scaling** and deployment per role
 - **Better fault isolation** and resilience
-- **Simplified dependencies** without Django ORM
+
+### Transport
+
+Tasks travel over **PostgreSQL**, not a message broker. A producer inserts a row into `pg_queue_message`, and a `pg-queue-consumer` process claims it with `SELECT ... FOR UPDATE SKIP LOCKED`. PG is the only task transport. Execution logs go through a Redis list instead when `LOG_TRANSPORT=redis`, which the compose stack sets on the backend, the runner and every worker service except `worker-sandbox`.
+
+See [`queue_backend/pg_queue/README.md`](queue_backend/pg_queue/README.md) for the queue terminology and every `WORKER_PG_QUEUE_*` variable.
 
 ## Workers
 
-| Worker | Queue | Purpose |
-|--------|-------|---------|
-| **api-deployment** | `celery_api_deployments` | API workflow deployments and executions |
-| **general** | `celery` | General tasks, webhooks, standard workflows |
-| **file-processing** | `file_processing` | File processing through workflow tools |
-| **callback** | `file_processing_callback` | Result aggregation and workflow finalization |
+All roles run from one image, `unstract/worker-unified`. In [`docker/docker-compose.yaml`](../docker/docker-compose.yaml) each role is its own service:
+
+| Service | Queues | Purpose |
+|---------|--------|---------|
+| `worker-pg-orchestrator-api` | `celery_api_deployments` | Start API deployment executions |
+| `worker-pg-orchestrator-general` | `celery` | Start ETL and Task pipeline executions |
+| `worker-pg-fileproc` | `file_processing`, `file_processing_priority`, `api_file_processing` | Process file batches through the workflow's tools |
+| `worker-pg-callback` | `file_processing_callback`, `celery_callback`, `api_file_processing_callback` | Finalise an execution once all its batches are done |
+| `worker-pg-executor` | `celery_executor_*` | LLM extraction, indexing and Prompt Studio runs |
+| `worker-pg-ide-callback` | `ide_callback`, `agent_kv_callback` | Prompt Studio post-run callbacks; Agent KV job completion and webhooks |
+| `worker-pg-notification` | `notifications*` | Webhook notifications |
+| `worker-pg-scheduler` | `scheduler` | Run scheduled pipeline triggers |
+| `worker-pg-metrics` | `dashboard_metric_events` | Dashboard metric aggregation |
+| `worker-sandbox` | `sandbox_codegen` | Run generated code in a sandboxed subprocess |
+| `worker-pg-reaper` | — | Leader-elected loop: fires due schedules, recovers stranded work |
+| `worker-log-stream-consumer` | Redis list | Drain execution logs to the UI and to `log_history_queue` |
+| `worker-log-history-scheduler-v2` | — | Periodically has the backend persist `log_history_queue` to the database, and flush buffered notifications |
+
+Several queue names keep their old `celery` prefix; they are PostgreSQL queues all the same.
 
 ## Quick Start
 
 ### 1. Install Dependencies
 
 ```bash
-cd /home/ali/projects/unstract/workers
+cd workers
 uv sync
-
-# Install all workers
-for dir in api-deployment general file-processing callback; do
-    cd $dir && uv sync && cd ..
-done
 ```
 
 ### 2. Configuration
 
-**Quick Setup (Recommended):**
 ```bash
-# Copy environment file
 cp sample.env .env
-
-# Automatic configuration for your development setup
-./setup-dev-env.sh
 ```
 
-**Manual Setup:**
-```bash
-# Edit .env based on your setup:
-# 1. Full Docker:     DJANGO_APP_BACKEND_URL=http://unstract-backend:8000
-# 2. Backend on host:  DJANGO_APP_BACKEND_URL=http://172.17.0.1:8000 (Linux)
-#                      DJANGO_APP_BACKEND_URL=http://host.docker.internal:8000 (Mac/Win)
-# 3. Local dev:       DJANGO_APP_BACKEND_URL=http://localhost:8000
+Then set `DJANGO_APP_BACKEND_URL` for your setup:
 
-# Or use environment variables
-export INTERNAL_API_BASE_URL="http://localhost:8000/internal"
-export INTERNAL_SERVICE_API_KEY="internal-celery-worker-key-123"
-export CELERY_BROKER_URL="redis://localhost:6379/0"
-```
+- Full Docker: `http://unstract-backend:8000`
+- Backend on host, workers in Docker: `http://172.17.0.1:8000` (Linux) or `http://host.docker.internal:8000` (Mac/Windows)
+- Everything local: `http://localhost:8000`, and apply the "Local Development Overrides" block in `sample.env` (localhost hosts for the internal API, database, Redis and the other services)
 
-**Test Configuration:**
-```bash
-python test_backend_connection.py  # Verify backend connectivity
-```
+Also set `LOG_TRANSPORT=redis`. The code default is `celery`, which publishes execution logs through the `CELERY_BROKER_*` settings instead of Redis.
 
 ### 3. Run Workers
 
 ```bash
-# Quick start - run all workers
-./run-worker.sh all
+# Every PG-queue role + the reaper (always runs in the background)
+./run-worker.sh pg
 
-# Or run individual workers
-./run-worker.sh api           # API deployment worker
-./run-worker.sh general       # General worker
-./run-worker.sh file          # File processing worker
-./run-worker.sh callback      # Callback worker
+# Or a single role
+./run-worker.sh pg-fileproc
 
 # With options
-./run-worker.sh -l DEBUG api  # Debug logging
-./run-worker.sh -d general    # Background mode
-./run-worker.sh -s            # Show status
-./run-worker.sh -k            # Kill all
+./run-worker.sh -l DEBUG pg-fileproc   # Debug logging
+./run-worker.sh -d pg-fileproc         # Background mode
+./run-worker.sh -s                     # Show status
+./run-worker.sh -k                     # Kill all
 ```
 
-## Health Monitoring
-
-```bash
-# Check worker health
-curl http://localhost:8080/health  # API deployment
-curl http://localhost:8081/health  # General
-curl http://localhost:8082/health  # File processing
-curl http://localhost:8083/health  # Callback
-```
+The roles are listed in `PG_CONSUMER_ROLES` at the top of `run-worker.sh` (`pg-ide-callback` and `pg-notification` start only as part of `pg`); `./run-worker.sh --help` covers the options. The log-stream consumer is not a `run-worker.sh` role: run `worker-log-stream-consumer` from compose to see execution logs.
 
 ## Architecture
 
@@ -102,63 +89,22 @@ For deployment, monitoring, and troubleshooting, see [OPERATIONS.md](OPERATIONS.
 
 ## Development
 
-### Project Structure
-
-```
-workers/
-├── shared/              # Common utilities and API clients
-│   ├── api_client.py   # Main internal API client
-│   ├── clients/        # Modular API clients
-│   ├── config.py       # Configuration management
-│   └── utils/          # Helper utilities
-├── api-deployment/     # API workflow deployment worker
-├── general/           # General purpose worker
-├── file-processing/   # File processing worker
-└── callback/          # Callback aggregation worker
-```
-
-### Adding New Workers
-
-1. Create worker directory with `pyproject.toml`
-2. Implement `worker.py` and `tasks.py`
-3. Add to `run-worker.sh` script
-4. Create deployment configurations
-
 ### Testing
 
 ```bash
-# Run tests
-cd /home/ali/projects/unstract/workers
+cd workers
 uv run pytest
-
-# Test individual worker
-cd api-deployment
-uv run pytest tests/
 ```
 
-## Docker Deployment
+### Docker
 
 ```bash
-# Build all workers
-VERSION=local docker compose -f docker-compose.build.yaml build \
-    worker-api-deployment worker-callback worker-file-processing worker-general
-
-# Run workers
-VERSION=local docker compose --profile workers-new up -d
-
-# Check status
-docker compose --profile workers-new ps
-
-# View logs
-docker compose --profile workers-new logs -f
+# Build the unified worker image
+cd docker
+VERSION=local docker compose -f docker-compose.build.yaml build worker-unified
 ```
 
-## Contributing
-
-1. Follow the architecture principles in [ARCHITECTURE_PRINCIPLES.md](../ARCHITECTURE_PRINCIPLES.md)
-2. Ensure backward compatibility with existing workers
-3. Add tests for new functionality
-4. Update documentation as needed
+The workers start with the rest of the stack (`docker compose up` in `docker/`).
 
 ## License
 

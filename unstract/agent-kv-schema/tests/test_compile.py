@@ -519,3 +519,28 @@ class TestASchemaMustNameSomething:
         """A table-only schema declares no scalar leaf and is still a schema."""
         compiled = compile_schema({"rows": {"_array": {"sku": {"description": "s"}}}})
         assert not compiled.key_specs and len(compiled.array_specs) == 1
+
+
+def test_correct_from_custom_data_reaches_the_key_spec():
+    spec = {"a": {"description": "d", "correct_from_custom_data": " x.batch "}}
+
+    assert compile_schema(spec).key_specs[0].correct_from_custom_data == "x.batch"
+    assert (
+        compile_schema({"a": {"description": "d"}}).key_specs[0].correct_from_custom_data
+        == ""
+    )
+
+
+@pytest.mark.parametrize("path", ["", "a..b", ".a", 5, True, ["a"]])
+def test_correct_from_custom_data_must_be_a_path(path):
+    with pytest.raises(SchemaError, match="correct_from_custom_data"):
+        compile_schema({"a": {"description": "d", "correct_from_custom_data": path}})
+
+
+def test_correct_from_custom_data_is_refused_where_one_value_cannot_apply():
+    leaf = {"description": "d", "correct_from_custom_data": "x"}
+
+    with pytest.raises(SchemaError, match="multivalued"):
+        compile_schema({"a": {**leaf, "multivalued": True}})
+    with pytest.raises(SchemaError, match="array column"):
+        compile_schema({"rows": {"_array": {"a": leaf}}})
