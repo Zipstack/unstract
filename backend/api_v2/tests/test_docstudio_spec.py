@@ -85,6 +85,7 @@ def _admits_handler_body(spec: dict, ref: str) -> bool:
         for member in schema.get("oneOf", [])
     )
 
+
 #: The operations served by an API deployment, as opposed to the platform-key
 #: operations that describe the account. They authenticate differently and can
 #: fail differently, so several checks below split on this.
@@ -125,19 +126,26 @@ REJECTABLE_REQUEST_OPERATIONS = (
 #: receives -- `docs/agent-kv-api.md` documents it as the contract. Note this
 #: is the AUTHENTICATION refusal; authorization stays indistinguishable from
 #: absence, so another organisation's job is still a 404.
-REFUSABLE_OPERATIONS = (
-    DEPLOYMENT_OPERATIONS | {"list_deployments"} | AGENT_KV_OPERATIONS
-)
+REFUSABLE_OPERATIONS = DEPLOYMENT_OPERATIONS | {"list_deployments"} | AGENT_KV_OPERATIONS
 
 #: The operations that name a resource which may not exist.
 #:
-#: Submit is included, which is not obvious: it creates the job it answers
-#: with, so it names no resource a caller could get wrong. But with `timeout`
-#: set it holds the request open and then READS the result, and a
-#: `delete_after_read` job whose files were purged while the caller was still
-#: waiting answers 404 there -- the same answer `GET /{job_id}/result` gives a
-#: purged job, for the same reason. An asynchronous submit never answers 404,
-#: so this covers one branch of the operation rather than all of it.
+#: Every agent-kv operation is here, for two different reasons, and the
+#: distinction matters because only the first is about retention:
+#:
+#: - `status`, `result`, `logs` and `cancel` name a `job_id`. Another
+#:   organisation's job and one that never existed are the same 404, and
+#:   `result` additionally 404s once a `delete_after_read` or TTL purge has
+#:   taken the files.
+#: - `batch_status` names a `batch_id`, and those first two causes are the ONLY
+#:   ones: job rows are retained as an audit trail, so the handle keeps
+#:   answering after the results it points at have been blanked.
+#: - `submit` is the non-obvious member: it creates the job it answers with, so
+#:   it names no resource a caller could get wrong. But with `timeout` set it
+#:   holds the request open and then READS the result, and a `delete_after_read`
+#:   job whose files were purged while the caller was still waiting answers 404
+#:   there. An asynchronous submit never does, so this covers one branch of the
+#:   operation rather than all of it.
 MISSING_RESOURCE_OPERATIONS = DEPLOYMENT_OPERATIONS | AGENT_KV_OPERATIONS
 
 

@@ -207,9 +207,13 @@ because spend was running away would have kept paying for up to
 time until the backlog drained.
 
 Queued rows keep their `dispatch_payload`, so setting it back to `true` resumes
-them where they stopped; if it stays `false`, each is still bounded by its own
-`AGENT_KV_MAX_QUEUE_WAIT_SECONDS` budget and terminalizes `FAILED`. Neither path
-bills anything while the flag is off.
+them where they stopped. The sweep's queue-expiry phase is gated on the same
+flag, deliberately: its clock is `created_at` and it deletes the staged
+document, so leaving it running meant the freeze held each row in place while
+its budget ran out underneath it and then destroyed the very documents the
+freeze was preserving. The cost is that a stop left on indefinitely accumulates
+queued rows and their staged inputs — reversible, which the alternative was not.
+Nothing bills while the flag is off.
 
 ## When Redis is unreachable
 
@@ -229,14 +233,15 @@ open.
 ## What a caller sees
 
 Every `429` carries a machine-readable code in `errors[0].code`, because the
-four conditions that produce one need different responses and the status cannot
-tell them apart.
+five codes that produce one need different responses and the status cannot tell
+them apart. They occupy four rows below: the two concurrency codes share one,
+because a caller does nothing different between them.
 
 | `code` | Means | What the caller should do |
 |---|---|---|
 | `key_rate_limit_exceeded` | The API key is over its 60/minute | Wait out `Retry-After`, then retry. Nothing was accepted or billed |
 | `limiter_unavailable` | A limiter's backend is unreachable; the request was refused rather than run unmetered | Wait out `Retry-After` (a fixed 30s — the only one here that is a guess, since nothing knows when Redis returns), then retry. **This is a deployment problem, not the caller's** |
-| `queue_full` | The organization is at `AGENT_KV_MAX_QUEUED_PER_ORG` waiting jobs | Stop submitting and drain. **No `Retry-After`** — capacity frees as jobs finish, not after a fixed interval, so poll a job you already hold rather than retrying blind |
+| `queue_full` | The organization is at its **derived** depth bound — `AGENT_KV_MAX_QUEUED_PER_ORG` is the installation default, and an `AgentKVOrganizationRateLimit` row moves it (ceiling 1 refuses at 32, ceiling 10 at 40). The refusal message carries the number that applied | Stop submitting and drain. **No `Retry-After`** — capacity frees as jobs finish, not after a fixed interval, so poll a job you already hold rather than retrying blind |
 | `org_concurrency_limit_exceeded` / `platform_concurrency_limit_exceeded` | A ceiling is full **and queueing is disabled** (`AGENT_KV_QUEUEING_ENABLED=false`) | Retry with backoff. **No `Retry-After`**, for the same reason as `queue_full`. With queueing on — the default — these are never sent |
 
 ```http
@@ -258,9 +263,11 @@ Retry-After: 17
 `Retry-After` is sent on `key_rate_limit_exceeded` and `limiter_unavailable`
 only. On the first it is **exact** -- the remainder of the current minute
 window, and never `0`. On the second it is a fixed backoff and the only guess
-here: nothing knows how long a Redis failover takes. The other two codes clear
-as jobs finish rather than after a fixed interval, so inventing a number for
-them would send every refused caller back at the same moment.
+here: nothing knows how long a Redis failover takes. The other three --
+`queue_full`, `org_concurrency_limit_exceeded` and
+`platform_concurrency_limit_exceeded` -- clear as jobs finish rather than after
+a fixed interval, so inventing a number for them would send every refused caller
+back at the same moment.
 
 **A full ceiling normally produces no 429 at all** -- it produces a `202` with
 the job queued. So an operator reading a 429 rate as a capacity signal will see

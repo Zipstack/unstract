@@ -641,9 +641,12 @@ endpoint, and shaped by the same three query parameters (§5b).
 
 `501`: [engine unavailable](#10-when-the-engine-is-unavailable-501-behavior).
 `429`: the API key is over its per-minute request rate (`key_rate_limit_exceeded`,
-with an exact `Retry-After`), or a limiter's backend is unreachable and the request
-was refused rather than run unmetered (`limiter_unavailable`). A full concurrency
-ceiling is **not** a 429 — it queues (§3f). Operator reference:
+with an exact `Retry-After`), a limiter's backend is unreachable and the request
+was refused rather than run unmetered (`limiter_unavailable`), or the
+organisation's queue is already at its depth bound (`queue_full`, deliberately
+with **no** `Retry-After` — nothing can say when a slot frees). A full
+*concurrency ceiling* is not a 429 — it queues (§3f); a full *queue* is.
+Operator reference:
 [`AGENT_KV_RATE_LIMITING.md`](AGENT_KV_RATE_LIMITING.md).
 `402`: the organization's subscription does not permit the request — its trial has
 expired, or the subscription is inactive. Nothing is dispatched and nothing is
@@ -827,12 +830,18 @@ job is accepted and waiting for a concurrency slot — a promoter dispatches it
 when one frees, and the per-organisation ceiling therefore bounds how many
 documents are *extracting*, not how many may be submitted.
 
-**A per-file `error` is possible on a 202, and that is deliberate.** Staging
-or the row insert can fail for one document after earlier ones are already
-staged, dispatched and costing money. There is nothing to roll back, so
-refusing the request wholesale would leave the caller with no handle for work
-that is already running. The failed document's job is marked `failed` and its
-slot released; `accepted` says how many got through. The response is a **500**
+**A per-file `error` is possible on a 202, and that is deliberate.** A document
+can be refused — rejected by the MIME gate, a presigned fetch that failed, the
+queue already full, the limiter unreachable — or its staging or row insert can
+fail, after earlier documents are already staged, dispatched and costing money.
+There is nothing to roll back, so refusing the request wholesale would leave the
+caller with no handle for work that is already running.
+
+For such an entry the `error` carries the reason, `status_url` is `null`, and
+**there is no job row to poll** — its `job_id` resolves to a 404, so do not
+write a reconciliation loop that reads each errored entry's job. The one
+exception is a failure during dispatch, after the row was saved: that job is
+marked `failed`. `accepted` says how many got through. The response is a **500**
 only when `accepted` is 0 — a 202 there would claim work was accepted when
 none was.
 
@@ -850,9 +859,11 @@ share a timestamp, so the tie-break is what makes the order stable between
 calls.
 
 Organisation-scoped like every job route: a batch id belonging to another
-organisation and one that never existed are the same 404. A batch whose rows
-have all passed `AGENT_KV_RESULT_TTL_DAYS` and been reaped is also a 404,
-which is accurate — there is nothing left to report on.
+organisation and one that never existed are the same 404 — those are the only
+two causes. The handle does **not** expire: job rows are retained as an audit
+trail and no path deletes one, so this endpoint keeps answering after
+`AGENT_KV_RESULT_TTL_DAYS` has blanked the results it points at. A poll loop
+here will not terminate on its own; stop it on each job's terminal `status`.
 
 **Only `files` submits have one.** A `file` submit's response carries no batch
 handle, so its row's `batch_id` is NULL rather than being backfilled with the
@@ -2529,7 +2540,7 @@ with the default shown:
 | `AGENT_KV_MAX_TIMEOUT_SECONDS` | `300` | Upper bound on the submit `timeout` (synchronous-wait) field. |
 | `AGENT_KV_CONCURRENT_LIMIT` | `5` | **Default** ceiling on an organization's concurrently-extracting jobs (own Redis namespace); an `AgentKVOrganizationRateLimit` row overrides it per organization. Exceeding it **queues** rather than refusing — see [`AGENT_KV_RATE_LIMITING.md`](AGENT_KV_RATE_LIMITING.md) for the operator commands. Fails **closed** (429 `limiter_unavailable`) when Redis is unreachable, since a job accepted then could not be promoted either — see `AGENT_KV_LIMITER_FAIL_OPEN`. |
 | `AGENT_KV_GLOBAL_CONCURRENT_LIMIT` | `0` *(disabled)* | Platform-wide ceiling across every organization, enforced in the same atomic script as the per-org one. `0` disables it, and is the default because no deployment has ever set the per-org sibling — the chart derives the real figure from the worker pool that serves the jobs. A guard against oversubscribing that pool, not a measured capacity. Exceeding it queues, and an unreachable Redis fails **closed**, exactly as above. |
-| `AGENT_KV_ORG_LIMIT_CACHE_TTL_SECONDS` | `600` | How long a resolved per-organization ceiling is cached. Read-refreshed, so a busy organization never pays the lookup; saving or deleting the row invalidates immediately, so this bounds only a change made outside the management commands. |
+| `AGENT_KV_ORG_LIMIT_CACHE_TTL_SECONDS` | `600` | How long a resolved per-organization ceiling is cached. **Not** refreshed on read, so it is a real bound for every organization however busy; saving or deleting the row invalidates immediately, so this bounds only a change made outside the management commands. |
 | `AGENT_KV_MAX_QUEUE_WAIT_SECONDS` | `25200` (7h, at the default ceiling) | How long an accepted job may wait for a free slot before it is failed. Derived from `AGENT_KV_CONCURRENT_LIMIT` and so moves with it: `ceil(32 / ceiling)` extraction cycles at `EXECUTOR_TASK_TIME_LIMIT` (3600s) each, i.e. how long a full 32-file batch can legitimately take to DRAIN. It is deliberately NOT `AGENT_KV_SWEEP_GRACE_SECONDS`: that hour failed the tail of this feature's own headline case whenever one document took over ten minutes, while capacity was draining normally. |
 | `AGENT_KV_MAX_QUEUED_PER_ORG` | `35` (at the default ceiling) | How many jobs ONE organisation may have waiting. Beyond it a submit is refused with a 429 rather than accepted, because acceptance stages the document to object storage for work that may never run. Derived from the same two figures as the wait budget — `ceiling x (wait / 3600)`, floored at one full submit — so the queue never admits more than the budget can drain. |
 | `AGENT_KV_QUEUEING_ENABLED` | `true` | Does a full ceiling QUEUE the submit (`true`) or refuse it with a 429 (`false`)? `false` restores the pre-queueing behaviour and is the rollback lever. |
@@ -2582,8 +2593,9 @@ full concurrency ceiling:
 |---|---|
 | Over `AGENT_KV_KEY_RATE_LIMIT_PER_MINUTE` | `key_rate_limit_exceeded` |
 | Limiter backend unreachable | `limiter_unavailable` |
-| Queue at `AGENT_KV_MAX_QUEUED_PER_ORG` | `queue_full` |
-| At a ceiling with queueing disabled | `org_` / `platform_concurrency_limit_exceeded` |
+| Queue at the organisation's derived depth bound | `queue_full` |
+| At the org ceiling with queueing disabled | `org_concurrency_limit_exceeded` |
+| At the platform ceiling with queueing disabled | `platform_concurrency_limit_exceeded` |
 
 The body **shape** is unchanged. A client matching the literal string
 `"error"`, or matching on `detail` text, needs updating; one branching on the

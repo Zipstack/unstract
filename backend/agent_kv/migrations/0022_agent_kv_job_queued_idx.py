@@ -33,21 +33,21 @@ stops on the assertion below until it is dropped:
 then re-run. Without the `search_path` line `IF EXISTS` matches nothing in the
 default schema and reports success, leaving the index in place.
 
-**And that does NOT stop the deploy.** `backend/entrypoint.sh` has no `set -e`:
-`manage.py migrate` at `:29` is unguarded and `gunicorn` at `:97` runs
-unconditionally, so the pods come up GREEN serving a half-migrated schema. Worse,
-Django aborts the whole `migrate` at the FIRST failure, so every later migration
-in the project -- not just this app's -- silently never applies while nothing
-reports a problem. The symptom reaches you as unrelated errors from whichever
-app owned the next migration. Check `showmigrations` after any deploy that
-touches this, rather than trusting a green rollout.
+**And that does NOT stop the deploy** -- `entrypoint.sh` has no `set -e`, so the
+pods come up green on a half-migrated schema and every later migration in the
+project silently never applies. `0021_agent_kv_job_batch_idx` explains the chain
+in full; check `showmigrations` after any deploy that touches this.
 
 Run these in an INTERACTIVE `psql` session, where each statement is its own
 transaction. Do NOT paste them into a single `psql -c "..."`: that sends both
 statements in ONE transaction and `CONCURRENTLY` cannot run inside a
 transaction block, so the whole thing errors and does nothing. For a one-liner,
-drop the `SET` and schema-qualify the index instead -- which is the form the
-runtime hint below prints, and why it prints it without a `SET`.
+drop the `SET` and qualify the TABLE -- `ON unstract.agent_kv_job (...)`. Note it
+is the table, NOT the index: `CREATE INDEX` takes a bare index name (the index
+is always created in the schema of its parent table), so the identifier that
+resolves against `search_path` here is the table. The runtime DROP hint below
+qualifies the index name instead, which is correct for `DROP INDEX` and does
+not carry over to this statement.
 """
 
 from django.db import migrations, models

@@ -1456,6 +1456,44 @@ def test_exactly_the_routes_that_can_dispatch_are_exempted():
     )
 
 
+def test_the_internal_dispatching_routes_are_exempted_too():
+    """Finalize is the ORDINARY promotion path, and it is on a different
+    URLconf -- `backend.internal_base_urls`, not `ROOT_URLCONF` -- so the test
+    above cannot see it. Scoped to the public routes, the check passed while
+    the route that actually drains the queue stayed atomic.
+
+    Under `DJANGO_ATOMIC_REQUESTS=True` an unexempted finalize would stop the
+    queue draining at all: every completion would commit its release without
+    promoting anything, leaving the whole backlog to the sweep -- which is not
+    scheduled in this repo, so on a self-hosted install it would never drain.
+
+    `stage` is the control: it only records, so it must stay inside whatever
+    transaction the deployment wants.
+    """
+    from django.urls import get_resolver, reverse
+
+    resolver = get_resolver("backend.internal_base_urls")
+    job = {"job_id": "00000000-0000-0000-0000-000000000001"}
+
+    def exempt(name, **kwargs):
+        url = reverse(name, kwargs=kwargs or None, urlconf="backend.internal_base_urls")
+        match = resolver.resolve(url)
+        return bool(getattr(match.func, "_non_atomic_requests", set()))
+
+    assert exempt("agent_kv_internal_finalize", **job), (
+        "finalize promotes the queue, which dispatches, so it must not run "
+        "inside ATOMIC_REQUESTS -- this is the ordinary drain path"
+    )
+    assert exempt("agent_kv_internal_sweep"), (
+        "the sweep promotes, which dispatches, so it must not run inside "
+        "ATOMIC_REQUESTS"
+    )
+    assert not exempt("agent_kv_internal_stage", **job), (
+        "stage only records; exempting it opts out of a transaction the "
+        "deployment may want for no reason"
+    )
+
+
 # ---------------------------------------------------------------------------
 # The rules reach the row. This is the only link between the submit parameter
 # and the finalize gate, and `push_completed_job` reads a falsy value as "no

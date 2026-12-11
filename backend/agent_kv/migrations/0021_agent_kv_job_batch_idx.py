@@ -26,8 +26,12 @@ Run these in an INTERACTIVE `psql` session, where each statement is its own
 transaction. Do NOT paste them into a single `psql -c "..."`: that sends both
 statements in ONE transaction and `CONCURRENTLY` cannot run inside a
 transaction block, so the whole thing errors and does nothing. For a one-liner,
-drop the `SET` and schema-qualify the index instead -- which is the form the
-runtime hint below prints, and why it prints it without a `SET`.
+drop the `SET` and qualify the TABLE -- `ON unstract.agent_kv_job (...)`. Note it
+is the table, NOT the index: `CREATE INDEX` takes a bare index name (the index
+is always created in the schema of its parent table), so the identifier that
+resolves against `search_path` here is the table. The runtime DROP hint below
+qualifies the index name instead, which is correct for `DROP INDEX` and does
+not carry over to this statement.
 
 The definition check also fires on a database that applied an **earlier,
 pre-split `0019`** -- the version of that migration which created this index
@@ -44,14 +48,14 @@ build is interrupted the index is left INVALID and every later `migrate` stops
 on the assertion below until it is dropped:
 `DROP INDEX CONCURRENTLY IF EXISTS agent_kv_job_batch_idx;` then re-run.
 
-**And that does NOT stop the deploy.** `backend/entrypoint.sh` has no `set -e`:
-`manage.py migrate` at `:29` is unguarded and `gunicorn` at `:97` runs
-unconditionally, so the pods come up GREEN serving a half-migrated schema. Worse,
-Django aborts the whole `migrate` at the FIRST failure, so every later migration
-in the project -- not just this app's -- silently never applies while nothing
-reports a problem. The symptom reaches you as unrelated errors from whichever
-app owned the next migration. Check `showmigrations` after any deploy that
-touches this, rather than trusting a green rollout.
+**And that does NOT stop the deploy.** `backend/entrypoint.sh` has no `set -e`,
+so an unguarded `manage.py migrate` is followed by an unconditional `gunicorn`
+and the pods come up GREEN serving a half-migrated schema. Worse, Django aborts
+the whole `migrate` at the FIRST failure, so every later migration in the
+project -- not just this app's -- silently never applies while nothing reports a
+problem. The symptom reaches you as unrelated errors from whichever app owned
+the next migration. Check `showmigrations` after any deploy that touches this,
+rather than trusting a green rollout.
 """
 
 from django.db import migrations, models

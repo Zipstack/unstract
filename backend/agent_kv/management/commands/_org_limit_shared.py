@@ -27,16 +27,19 @@ def resolve_organization(org_ref: str) -> Organization:
     org = Organization.objects.filter(organization_id=org_ref).first()
     if org is not None:
         return org
-    by_name = list(
-        Organization.objects.filter(name=org_ref).order_by("organization_id")[:6]
-    )
+    matches = Organization.objects.filter(name=org_ref).order_by("organization_id")
+    # Sliced for the SAMPLE only. `len()` of the slice reported "matches 6" for
+    # any number at or above 6, so an operator with 50 same-named organisations
+    # was told a figure the slice had invented.
+    by_name = list(matches[:6])
     if not by_name:
         raise CommandError(f'No organization with ID or name "{org_ref}"')
     if len(by_name) > 1:
+        total = matches.count()
         slugs = ", ".join(o.organization_id for o in by_name[:5])
-        more = ", ..." if len(by_name) > 5 else ""
+        more = ", ..." if total > 5 else ""
         raise CommandError(
-            f'"{org_ref}" matches {len(by_name)} organizations by name '
+            f'"{org_ref}" matches {total} organizations by name '
             f"({slugs}{more}). Organization names are not unique -- re-run with "
             f"the organization ID of the one you mean."
         )

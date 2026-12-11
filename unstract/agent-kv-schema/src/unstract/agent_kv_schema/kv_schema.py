@@ -41,27 +41,36 @@ _DEFAULT_MAX_DEPTH = 100
 MAX_ALIAS_LEN = 100
 
 
-#: How many leaves may emit alias warnings in one compile, before the rest are
+#: How many nodes may narrate in one compile, per level, before the rest are
 #: summarised in a single line.
 #:
-#: The per-leaf tally below bounds lines per LEAF, which is what the
-#: one-line-per-entry defect needed. It does not bound the number of leaves, and
+#: The per-node tally below bounds lines per NODE, which is what the
+#: one-line-per-entry defect needed. It does not bound the number of nodes, and
 #: nothing does until `_enforce_shape_caps` runs -- which is AFTER this walk, by
 #: necessity: the walk is what produces the specs those caps count. So a 256 KiB
 #: payload of 1,303 offending leaves emitted 2,606 WARNING records (~100 KB of
 #: message text) and was then refused for `max_leaves=200`. At 60 submits/min
 #: from one key inside its own quota that is ~156,000 warning lines a minute.
 #:
-#: Generous on purpose: a real schema has a handful of offending leaves, so this
-#: never truncates a useful diagnostic. It only bounds the pathological case.
+#: Counted SEPARATELY per level -- see `_NarrationBudget`. One shared counter let
+#: the cheap INFO notice spend the actionable WARNING's allowance.
 _NARRATION_BUDGET = 25
 
 
 class _NarrationBudget:
-    """Per-compile budget for alias warnings.
+    """Per-compile, per-level budget for the lines this module narrates.
 
     Bounds every per-node line this module narrates during one compile: the
-    per-leaf alias warnings and the per-array `_key`/`_dedup` notice.
+    per-leaf alias WARNINGS and the per-array `_key`/`_dedup` INFO notice.
+
+    **Two counters, not one.** The alias warnings are actionable -- an alias was
+    dropped or truncated and the caller's key set is not what they wrote -- while
+    the `_dedup` notice is a benign observation emitted for every `_key` array.
+    Sharing one counter let a schema whose first 25 arrays declared `_key`
+    suppress every alias warning that followed, so the submit returned 202 with
+    its aliases silently dropped. It also made `flush()` -- a WARNING -- fire for
+    a schema where nothing was wrong, telling the author to "fix the ones above"
+    when nothing above had been emitted at WARNING at all.
 
     Held in a `ContextVar` rather than threaded through `_walk` ->
     `_walk_array` -> `_append_leaf` -> `_parse_aliases`, and rather than kept
@@ -76,18 +85,31 @@ class _NarrationBudget:
     warnings.
     """
 
-    __slots__ = ("remaining", "suppressed")
+    __slots__ = ("remaining", "suppressed", "notices_remaining")
 
     def __init__(self) -> None:
         self.remaining = _NARRATION_BUDGET
         self.suppressed = 0
+        self.notices_remaining = _NARRATION_BUDGET
 
     def take(self) -> bool:
-        """True while this leaf may narrate."""
+        """True while this node may emit an actionable WARNING."""
         if self.remaining > 0:
             self.remaining -= 1
             return True
         self.suppressed += 1
+        return False
+
+    def take_notice(self) -> bool:
+        """True while this node may emit a benign INFO notice.
+
+        Its own counter, so it cannot spend `take()`'s. Suppressed notices are
+        NOT counted into `flush()`: that line is a WARNING about work the author
+        has to do, and a dropped observation is not.
+        """
+        if self.notices_remaining > 0:
+            self.notices_remaining -= 1
+            return True
         return False
 
     def flush(self) -> None:
@@ -368,8 +390,13 @@ def _walk_array(
         # request that is otherwise a cheap 400 wrote ~750 KB of log; at the
         # per-key rate limit that is ~250,000 records a minute from one caller
         # inside its own quota. Exactly what `_NarrationBudget` was built for.
+        #
+        # `take_notice`, NOT `take`: this is a benign observation and it must not
+        # spend the alias warnings' allowance. And the level is checked FIRST, so
+        # a deployment running at WARNING neither pays for these nor lets them
+        # consume a budget whose suppression it could never see.
         budget = _narration_budget.get()
-        if budget is None or budget.take():
+        if logger.isEnabledFor(logging.INFO) and (budget is None or budget.take_notice()):
             logger.info(
                 "agent-kv schema: array %r declares _key=%r with no explicit "
                 "_dedup, so rows sharing that key will be COLLAPSED (dedup "

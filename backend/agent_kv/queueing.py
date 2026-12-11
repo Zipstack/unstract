@@ -34,7 +34,11 @@ from django.utils import timezone
 from agent_kv import queue_bounds
 from agent_kv.dispatch import dispatch_job, dispatch_terminal_webhook
 from agent_kv.models import AgentKVJob, JobStatus
-from agent_kv.rate_limiter import AgentKVConcurrencyLimiter, _org_limit
+from agent_kv.rate_limiter import (
+    AgentKVConcurrencyLimiter,
+    _global_limit,
+    _org_limit,
+)
 from agent_kv.storage import delete_job_files
 
 logger = logging.getLogger(__name__)
@@ -101,9 +105,11 @@ def promote_for_organization(organization_id, budget: int = 1) -> int:
         # the backlog is exactly the state it has to cover.
         #
         # Returning 0 rather than terminalizing: the queued rows keep their
-        # payloads, so turning the flag back on resumes them, and
-        # `fail_expired_queued_jobs` still bounds them by their own wait budget
-        # if it stays off. Neither path bills anything while it is off.
+        # payloads, so turning the flag back on resumes them. For that promise
+        # to hold, `fail_expired_queued_jobs` has to be off too -- it is, on the
+        # same flag, because its clock is `created_at` and it deletes the staged
+        # document. Freezing promotion while the expiry sweep kept running
+        # destroyed exactly what the freeze was there to preserve.
         return 0
     org_id = str(organization_id)
     promoted = 0
@@ -177,13 +183,20 @@ def promote_for_organization(organization_id, budget: int = 1) -> int:
             # again -- which is correct: a dispatch failure is terminal here
             # exactly as it is on the submit path.
             logger.exception("agent-kv promotion dispatch failed for job %s", job.id)
+            # Released FIRST, before the status write, for the reason the claim
+            # failure above gives: `mark_terminal` is a bare queryset UPDATE and
+            # raises on a database error -- the company a failed dispatch keeps.
+            # Escaping before the release left the slot held against a job that
+            # will never run until SLOT_TTL_SECONDS (6h), and the exception is
+            # swallowed by this function's callers, so nothing reported it.
+            AgentKVConcurrencyLimiter.release(org_id, str(job.id))
             # NO `require=` here. The claim above has already set
             # `dispatch_payload` NULL and `dispatched_at` non-NULL, so passing
             # `QUEUED` -- which asserts the opposite of both -- matched zero
-            # rows on EVERY dispatch failure, not just under a race. The job
-            # was never failed, never notified, and the row it left (PENDING
-            # with `dispatched_at` set) is selected by no sweep phase, so it
-            # stranded with its document forever.
+            # rows on EVERY dispatch failure, not just under a race. The job was
+            # never failed and never notified, and the row it left (PENDING with
+            # `dispatched_at` set) was selected by no sweep phase until
+            # `maintenance._STUCK_STATUSES` grew its PENDING arm.
             #
             # The return value alone gives the exclusivity this needs:
             # `mark_terminal` excludes TERMINAL statuses itself, so a
@@ -198,7 +211,6 @@ def promote_for_organization(organization_id, budget: int = 1) -> int:
                 error="Job could not be dispatched; nothing was billed.",
             ):
                 dispatch_terminal_webhook(job, "failed")
-            AgentKVConcurrencyLimiter.release(org_id, str(job.id))
             continue
 
         promoted += 1
@@ -217,10 +229,12 @@ def promote_after_release(organization_id) -> int:
     This DISPATCHES, so every in-request caller's view needs
     `non_atomic_requests` -- dispatch must not run inside an open transaction,
     the precondition `execution_urls.py` documents for `SubmitView` and
-    `pg_queue/executor_rpc.py` for `wait_for_result`. The four in-request
-    callers are the queued-submit path, cancel, finalize and the internal
-    release; `execution_urls.py` and `internal_urls.py` carry the flag for all
-    of them.
+    `pg_queue/executor_rpc.py` for `wait_for_result`. `execution_urls.py` and
+    `internal_urls.py` each state the rule for the routes they own, which is
+    where a reader touching routing already is; a third enumeration here was a
+    third thing to keep in step, and it had drifted -- it named an internal
+    release endpoint that does not exist and omitted the DELETE on the status
+    route, whose flag sits on a `path()` whose visible method is GET.
 
     Not deferred to `transaction.on_commit` here, which would fix it in one
     place: `on_commit` asks the connection for its autocommit state, and this
@@ -294,6 +308,19 @@ def fail_expired_queued_jobs() -> int:
     a storage failure here is logged and ignored rather than retried: the row
     keeps its `input_ref`, so it stays in the TTL candidate set.
     """
+    if not settings.AGENT_KV_EXTRACTION_ENABLED:
+        # Gated on the master stop, same as `promote_for_organization`. The
+        # stop freezes promotion so the queued rows can resume when it is
+        # turned back on -- which `sample.env` and the API reference both
+        # promise. This clock is `created_at`, so leaving it running meant the
+        # freeze held each row in place while its budget ran out underneath it,
+        # and then this phase wrote FAILED and `_drop_staged_input` DELETED the
+        # document: the freeze destroying what it promised to preserve.
+        #
+        # The cost of gating is that a stop left on indefinitely accumulates
+        # queued rows and their staged documents. That is the right trade --
+        # it is reversible, and the alternative is not.
+        return 0
     # The NARROWEST budget any organisation could have decides what the query
     # selects; each candidate is then re-checked against ITS OWN budget below.
     #
@@ -408,24 +435,63 @@ def _org_queue_bounds(organization_id, *, strict: bool = False) -> tuple[int, in
     wait_is_derived = not getattr(
         settings, "AGENT_KV_MAX_QUEUE_WAIT_SECONDS_PINNED", False
     ) and configured_wait == queue_bounds.wait_budget_seconds(installation)
+    # Compared against what the INSTALLATION derives on its own, NOT against
+    # `configured_wait`. Feeding the configured wait in made a pinned WAIT
+    # change what the depth would derive, so the depth stopped matching and read
+    # as pinned too -- both then looked explicit and the early return below
+    # skipped the drain invariant, which is the one case that needed it.
     depth_is_derived = not getattr(
         settings, "AGENT_KV_MAX_QUEUED_PER_ORG_PINNED", False
-    ) and configured_depth == queue_bounds.max_queued(
-        installation, wait_seconds=configured_wait
-    )
+    ) and configured_depth == queue_bounds.max_queued(installation)
     if not (wait_is_derived or depth_is_derived):
-        # Both pinned: no reason to resolve the row at all.
+        # Both pinned: no reason to resolve the row at all. The invariant below
+        # is NOT applied here -- with both numbers set explicitly the operator
+        # can see the pair and reconciling them is their call. It is the
+        # half-pinned case that hides the mismatch, which is what the invariant
+        # is for.
         return configured_wait, configured_depth
 
     ceiling = _org_limit(str(organization_id), strict=strict)
+    # The PLATFORM ceiling binds this organisation's drain rate too, and both
+    # bounds are a statement about drain rate. Reading only the per-org ceiling
+    # computed every tenant's budget as though it owned that ceiling outright:
+    # with a platform limit of 10 and twenty tenants at 5, each was budgeted for
+    # 5 concurrent extractions while its real share was 0.5, so the expiry
+    # failed almost the whole backlog and deleted the documents while the
+    # platform drained exactly as configured.
+    #
+    # `min` is still optimistic -- the platform ceiling is SHARED, so a tenant's
+    # true share is smaller again -- but it is no longer optimistic by the
+    # number of tenants, which is the part that made the budget meaningless.
+    # Sizing for the real share needs a tenant count this function has no
+    # business querying per submit.
+    platform = _global_limit()
+    effective = min(ceiling, platform) if platform > 0 else ceiling
+
     wait = (
-        queue_bounds.wait_budget_seconds(ceiling) if wait_is_derived else configured_wait
+        queue_bounds.wait_budget_seconds(effective)
+        if wait_is_derived
+        else configured_wait
     )
     depth = (
-        queue_bounds.max_queued(ceiling, wait_seconds=wait)
+        queue_bounds.max_queued(effective, wait_seconds=wait)
         if depth_is_derived
         else configured_depth
     )
+    # THE INVARIANT: whatever depth is admitted must be drainable inside `wait`.
+    # `max_queued` floors at one full submit so a documented-maximum batch is
+    # never refused for depth -- and for a throttled tenant that floor exceeds
+    # what a pinned wait can drain. Pinning the wait to its own documented
+    # default (the action `sample.env` steers an operator into) then admitted 32
+    # against 7 drainable and the expiry deleted the other 25's documents.
+    #
+    # Raising the wait rather than lowering the depth, deliberately: refusing
+    # part of a legitimate 32-file submit with `queue_full` is a worse contract
+    # than taking longer to drain it, and the wait budget is not a promise of
+    # speed -- it is the point past which a job is presumed stuck.
+    needed = queue_bounds.drain_seconds(depth, effective)
+    if needed > wait:
+        wait = needed
     return wait, depth
 
 
@@ -471,7 +537,9 @@ def queue_has_room(organization_id) -> tuple[bool, int]:
         # `_accept_one_file`'s try, so a database error here escaped the
         # per-file containment and took the whole batch down with it -- losing
         # the handles for documents already staged, dispatched and billed.
-        # Admitting one job too many is recoverable; losing a caller's only
+        # Called once PER FILE, so a 32-file batch admits up to 32 over the
+        # bound while the error persists, not one. Still the right trade --
+        # admitting over the bound is recoverable; losing a caller's only
         # reference to running, billable work is not.
         logger.exception(
             "agent-kv could not evaluate the queue depth bound for "

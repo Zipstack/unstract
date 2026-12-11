@@ -52,9 +52,15 @@ from agent_kv.result_shape import ResultShapeSerializer
 class SubmitRequest(SubmitSerializer):
     """The documents to extract from, and the extractor to run over them.
 
-    Supply the documents as `file` (one), `files` (up to 32), or
-    `presigned_urls` (fetched from your own S3 bucket) -- `files` and
-    `presigned_urls` combine, and `file` combines with neither.
+    Supply the documents as `file` (one), `files`, or `presigned_urls` (fetched
+    from your own S3 bucket) -- `files` and `presigned_urls` combine, and `file`
+    combines with neither.
+
+    **At most 32 documents per request in total, counting `files` and
+    `presigned_urls` together.** The per-field `maxItems` below bounds each list
+    on its own; it cannot express the combined budget, which OpenAPI has no
+    keyword for, so 32 uploads plus 32 presigned URLs validates against this
+    schema and is refused with a 400. Size against the total, not the fields.
 
     `extractors` is a JSON array, sent either inline as a string or as its
     own file part.
@@ -468,7 +474,11 @@ SUBMIT_SCHEMA = extend_schema_view(
             400: OpenApiResponse(
                 ErrorResponse,
                 description="The request failed validation; nothing was started "
-                "and nothing is billed.",
+                "and nothing is billed. The document cap answers two "
+                '`errors[].code` values, both with `attr: "files"`: '
+                "`max_length` when one list alone exceeds 32, and `invalid` "
+                "when the two together do. Branch on neither if you only need "
+                "the reason -- `detail` names the combined rule in both cases.",
             ),
             402: OpenApiResponse(
                 ErrorResponse,
@@ -498,13 +508,15 @@ SUBMIT_SCHEMA = extend_schema_view(
             404: OpenApiResponse(
                 ErrorResponse,
                 description="Only reachable with `timeout` set. A synchronous "
-                "submit holds the request open and then reads the result "
-                "through the same guard as `GET /{job_id}/result`, which "
-                "answers 404 once the job has passed its retention window "
-                "(`expires_at`, set from `AGENT_KV_RESULT_TTL_DAYS`) or its "
-                "result reference has been cleared -- so a `timeout` longer "
-                "than that window, or a TTL sweep landing mid-wait, reaches it. "
-                "An asynchronous submit never answers 404.",
+                "submit holds the request open, and answers 404 when the job's "
+                "files were purged while it was still waiting: a concurrent "
+                "`DELETE /{job_id}`, or a TTL sweep landing mid-wait. Both mark "
+                "the job purged, and this reader owes the same answer "
+                "`GET /{job_id}/result` gives a purged job rather than serving "
+                "a result whose document is gone. Note it does NOT check the "
+                "retention window -- an asynchronous submit never answers 404, "
+                "and a `timeout` cannot outlive `AGENT_KV_RESULT_TTL_DAYS` at "
+                "any sanctioned `AGENT_KV_MAX_TIMEOUT_SECONDS`.",
             ),
             501: OpenApiResponse(
                 ErrorResponse,
@@ -591,9 +603,10 @@ RESULT_SCHEMA = extend_schema_view(
             400: OpenApiResponse(
                 ErrorResponse,
                 description="A shaping flag carried a value that is not a "
-                "boolean. Refused rather than read as `false`, so "
-                "`?include_metadata=flase` cannot quietly delete the audit "
-                "trail from the response.",
+                "boolean. A misspelled value such as "
+                "`?include_metadata=flase` is refused rather than read as "
+                "`false`, so a typo cannot quietly delete the audit trail from "
+                "the response.",
             ),
             409: OpenApiResponse(
                 JobStatusOnly,

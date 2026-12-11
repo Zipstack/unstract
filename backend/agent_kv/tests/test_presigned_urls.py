@@ -939,12 +939,21 @@ def test_the_whole_submit_shares_one_fetch_budget():
     fake = _FakeResponse(
         headers={"Content-Type": "application/pdf"}, chunks=[b"x" * 16]
     )
-    with mock.patch.object(presigned.requests, "get", return_value=fake):
+    with mock.patch.object(presigned.requests, "get", return_value=fake) as m_get:
         with pytest.raises(presigned.PresignedFetchError) as exc:
             presigned.fetch(
                 "https://b.s3.amazonaws.com/k.pdf",
                 batch_deadline=time.monotonic() - 1,
             )
+
+    # THE ASSERTION THAT SEPARATES THE TWO GUARDS, and the whole point of the
+    # pre-request one. The in-loop check raises a message carrying both
+    # substrings below, so without this line the test passed identically with
+    # the pre-request refusal deleted -- and the cost it exists to avoid is
+    # exactly the round trip this proves was never made. A 32-URL submit
+    # against a stalling origin otherwise pays 31 further connect + header
+    # round trips, holding a worker ~21 min against a 180s budget.
+    m_get.assert_not_called()
 
     # Names the budget that was actually exceeded: a caller told "exceeded 60s"
     # for a file whose own fetch had barely started cannot act on it.

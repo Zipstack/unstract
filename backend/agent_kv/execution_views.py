@@ -276,6 +276,17 @@ def _abandon_job(job, org_id: str, message: str, *, job_saved: bool) -> None:
                 "the sweep will reconcile it",
                 job.id,
             )
+    # Drain one, as cancel, DELETE and finalize do after THEIR release. This was
+    # the only release in the module with no promotion after it: the row is
+    # reconciled by the sweep, but the QUEUE was not, and promotion is driven
+    # only by releases and the sweep. An organisation whose last in-flight job
+    # abandoned here was left with free capacity, a queued backlog, and no
+    # further release event to trigger one -- and the sweep is not scheduled in
+    # this repo, so on a self-hosted install that is permanent.
+    #
+    # Idempotent, non-raising, and a single no-op query when capacity really is
+    # exhausted -- the same argument the queued-submit site makes.
+    promote_after_release(job.organization_id)
 
 
 def _subscription_denial(plugin, agent_kv_key, request) -> Response | None:

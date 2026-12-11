@@ -308,6 +308,24 @@ def test_the_invalidation_still_deletes_the_right_key():
 # Resolving the organisation. `Organization.name` has no uniqueness constraint;
 # only `organization_id` does.
 # ---------------------------------------------------------------------------
+def _name_matches(rows):
+    """A name-lookup queryset over `rows`.
+
+    `count()` and the `[:6]` slice both come from the one list, so the sample
+    the message prints and the total it reports cannot drift apart in the fake
+    the way they did in the code.
+    """
+    # Both the slice and `count()` are taken off the ORDERED queryset, which is
+    # what the code holds -- it keeps `filter(...).order_by(...)` and slices
+    # that, rather than slicing the unordered filter.
+    ordered = mock.MagicMock()
+    ordered.count.return_value = len(rows)
+    ordered.__getitem__.side_effect = lambda key: rows[key]
+    qs = mock.MagicMock()
+    qs.order_by.return_value = ordered
+    return qs
+
+
 def test_an_ambiguous_organisation_name_is_refused_not_guessed():
     """Two tenants can share a name, and this command edits a live ceiling.
 
@@ -327,9 +345,7 @@ def test_an_ambiguous_organisation_name_is_refused_not_guessed():
         # No slug match, two name matches.
         m_org.objects.filter.side_effect = [
             mock.MagicMock(**{"first.return_value": None}),
-            mock.MagicMock(
-                **{"order_by.return_value.__getitem__.return_value": [a, b]}
-            ),
+            _name_matches([a, b]),
         ]
         with pytest.raises(CommandError) as err:
             shared.resolve_organization("Acme")
@@ -338,6 +354,42 @@ def test_an_ambiguous_organisation_name_is_refused_not_guessed():
     assert "matches 2 organizations" in message
     # Both candidates named, so the operator can pick without another query.
     assert "acme-eu" in message and "acme-us" in message
+
+
+def test_the_refusal_reports_the_real_total_not_the_sample_size():
+    """The count is the queryset's, not `len()` of the six-row sample.
+
+    The sample is sliced `[:6]` to cap the rows pulled back, and counting the
+    SLICE reported "matches 6" for any number at or above six -- so an operator
+    with 50 same-named tenants was handed a figure the slice had invented, in
+    the one message whose job is to tell them how bad the ambiguity is.
+
+    Fails if the count is taken from the sliced list again.
+    """
+    from django.core.management.base import CommandError
+
+    from agent_kv.management.commands import _org_limit_shared as shared
+
+    rows = [
+        mock.MagicMock(organization_id=f"acme-{i:02d}", name="Acme") for i in range(50)
+    ]
+
+    with mock.patch.object(shared, "Organization") as m_org:
+        m_org.objects.filter.side_effect = [
+            mock.MagicMock(**{"first.return_value": None}),
+            _name_matches(rows),
+        ]
+        with pytest.raises(CommandError) as err:
+            shared.resolve_organization("Acme")
+
+    message = str(err.value)
+    assert "matches 50 organizations" in message, (
+        "the refusal reported the sample size rather than the real total"
+    )
+    # Still only five slugs and an ellipsis -- the fix is the count, not the
+    # sample, and a 50-slug error message would be unreadable.
+    assert message.count("acme-") == 5
+    assert ", ..." in message
 
 
 def test_an_unambiguous_organisation_name_still_resolves():
@@ -349,8 +401,6 @@ def test_an_unambiguous_organisation_name_still_resolves():
     with mock.patch.object(shared, "Organization") as m_org:
         m_org.objects.filter.side_effect = [
             mock.MagicMock(**{"first.return_value": None}),
-            mock.MagicMock(
-                **{"order_by.return_value.__getitem__.return_value": [only]}
-            ),
+            _name_matches([only]),
         ]
         assert shared.resolve_organization("Acme") is only

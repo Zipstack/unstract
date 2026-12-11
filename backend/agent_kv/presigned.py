@@ -146,15 +146,12 @@ def url_refusal(url: str) -> str | None:
     # `hostname`, NOT `netloc`: it strips userinfo and port and lowercases,
     # so what is matched below is the host the request will actually go to.
     #
-    # The worked example this comment used to carry was wrong, and a false
-    # rationale beside a security check is worse than none -- it mis-models the
-    # surface for whoever hardens the next one. For
+    # Userinfo precedes the `@`, so the host is always the TAIL of netloc: for
     # `https://s3.amazonaws.com@evil.com/x` the netloc is
-    # `s3.amazonaws.com@evil.com`, which does NOT end in `.amazonaws.com`:
-    # userinfo precedes the `@`, so the host is always the TAIL of netloc and a
-    # netloc-based `endswith` would refuse that payload too. The
-    # parser-disagreement check in `webhook_url_refusal` above is what actually
-    # closes the userinfo/IDN family, as an invariant rather than a blocklist.
+    # `s3.amazonaws.com@evil.com`, which does not end in `.amazonaws.com`, so a
+    # netloc-based `endswith` would refuse it too. The parser-disagreement check
+    # in `webhook_url_refusal` above is what closes the userinfo/IDN family, as
+    # an invariant rather than a blocklist.
     host = (urlparse(url).hostname or "").lower()
     is_aws = host.endswith(".amazonaws.com")
     looks_like_s3 = (
@@ -205,6 +202,35 @@ def fetch(url: str, *, batch_deadline: float | None = None) -> TemporaryUploaded
         f"Document at {safe} exceeds the " f"{settings.AGENT_KV_MAX_FILE_SIZE_MB}MB limit"
     )
 
+    # Started before the request, so connect time counts against it too, and
+    # before the TemporaryUploadedFile below, so the refusal that follows does
+    # not have to clean one up.
+    started = time.monotonic()
+    if batch_deadline is not None and started > batch_deadline:
+        # Refuse BEFORE issuing the request, or the batch bound is not a
+        # bound. `stream=True` defers only the body: the status line and headers
+        # are read eagerly, under the 30s read timeout. Checking the budget only
+        # inside the chunk loop therefore let every remaining file in the batch
+        # pay a full connect + header round trip first, so a 32-URL submit
+        # against an origin that accepts connections and then stalls held a
+        # worker for 180 + 31 x 35 s (~21 min) rather than the 180 s this
+        # constant promises.
+        logger.warning(
+            "agent-kv presigned fetch not attempted for host %s: the "
+            "%ss budget for the whole submit was already spent",
+            parsed.hostname or "?",
+            _BATCH_DEADLINE_SECONDS,
+        )
+        raise PresignedFetchError(
+            f"Fetching {safe} was not attempted: the "
+            f"{_BATCH_DEADLINE_SECONDS}s budget for the whole submit "
+            f"was already spent"
+        )
+
+    # Constructed only once the batch budget has admitted this file. Nothing
+    # else deletes it: the `finally` below is the only closer, and it is reached
+    # only from inside the `try`. Built above the refusal, each file a spent
+    # batch refused left an on-disk temp file to garbage collection.
     upload = TemporaryUploadedFile(
         name=_filename(parsed),
         content_type="application/octet-stream",
@@ -213,33 +239,11 @@ def fetch(url: str, *, batch_deadline: float | None = None) -> TemporaryUploaded
     )
     downloaded = 0
     delivered = False
-    # Started before the request, so connect time counts against it too.
-    started = time.monotonic()
     deadline = started + _DEADLINE_SECONDS
     if batch_deadline is not None:
         # Whichever bites first. The batch bound is absolute, so a late file in
         # a slow batch gets whatever is left of it rather than a fresh 60s.
         deadline = min(deadline, batch_deadline)
-        if started > batch_deadline:
-            # Refuse BEFORE issuing the request, or the batch bound is not a
-            # bound. `stream=True` defers only the body: the status line and
-            # headers are read eagerly, under the 30s read timeout. Checking
-            # the budget only inside the chunk loop therefore let every
-            # remaining file in the batch pay a full connect + header round
-            # trip first, so a 32-URL submit against an origin that accepts
-            # connections and then stalls held a worker for 180 + 31 x 35 s
-            # (~21 min) rather than the 180 s this constant promises.
-            logger.warning(
-                "agent-kv presigned fetch not attempted for host %s: the "
-                "%ss budget for the whole submit was already spent",
-                parsed.hostname or "?",
-                _BATCH_DEADLINE_SECONDS,
-            )
-            raise PresignedFetchError(
-                f"Fetching {safe} was not attempted: the "
-                f"{_BATCH_DEADLINE_SECONDS}s budget for the whole submit "
-                f"was already spent"
-            )
     try:
         with requests.get(
             url, stream=True, timeout=_TIMEOUTS, allow_redirects=False

@@ -809,13 +809,9 @@ def _clear_org_limit_cache(organization_id) -> None:
     wrote it back into the cache. `on_commit` fires immediately when there is
     no transaction, so the uncommitted case is unchanged.
 
-    The window is the whole reason, and it does not depend on cache-hit TTL
-    refresh: an earlier version of this note justified `on_commit` by
-    `_org_limit` re-`set`ting the key on every hit, "so that stale value never
-    expired". That refresh is gone, and the window is still real -- a value
-    written back inside the transaction is served until its own TTL lapses,
-    which is exactly as long as an operator waits for an edit they have already
-    been told succeeded.
+    A value written back inside the transaction is served until its own TTL
+    lapses, which is exactly as long as an operator waits for an edit they have
+    already been told succeeded.
     """
     from django.core.cache import cache
     from django.db import transaction
@@ -831,8 +827,7 @@ def _clear_org_limit_cache(organization_id) -> None:
         # change -- an operator then reads "it failed" and re-runs or escalates
         # against a row that was in fact written. django-redis raises by default
         # (this project sets no `IGNORE_EXCEPTIONS`), so a Redis outage really
-        # does reach here, and `cache.delete(..., robust=True)` is a django-redis
-        # extension the locmem backend used in tests does not accept.
+        # does reach here.
         #
         # The stale ceiling this leaves is self-correcting: the key carries
         # AGENT_KV_ORG_LIMIT_CACHE_TTL_SECONDS, and a Redis that is down is not

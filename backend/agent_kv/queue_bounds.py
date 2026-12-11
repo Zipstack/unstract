@@ -23,18 +23,29 @@ MAX_FILES_PER_SUBMIT = 32
 WORST_CASE_EXTRACTION_SECONDS = 3600
 
 
+def drain_seconds(depth: int, ceiling: int) -> int:
+    """How long `depth` queued jobs take to drain at `ceiling`.
+
+    The queue advances one job per completion, so `depth` jobs take
+    `ceil(depth / ceiling)` extraction cycles. This is the inverse of
+    `max_queued`'s arithmetic and the one place the relationship is stated:
+    whatever depth is admitted must be drainable inside the wait budget, or the
+    budget fails jobs that were draining normally and deletes their documents.
+    """
+    ceiling = max(1, int(ceiling))
+    cycles = -(-max(0, int(depth)) // ceiling)
+    return cycles * WORST_CASE_EXTRACTION_SECONDS
+
+
 def wait_budget_seconds(ceiling: int) -> int:
     """How long a queued job may wait, for an organisation at `ceiling`.
 
-    The queue advances one job per completion, so the tail of a full
-    `MAX_FILES_PER_SUBMIT` batch waits `ceil(files / ceiling)` extraction
-    cycles. At the default ceiling of 5 that is 7 cycles -- 7h. At a ceiling of
-    1 it is 32, and a budget fixed at the default would fail 25 of those 32
-    jobs while the queue drained normally.
+    The time to drain one full `MAX_FILES_PER_SUBMIT` batch. At the default
+    ceiling of 5 that is 7 cycles -- 7h. At a ceiling of 1 it is 32, and a
+    budget fixed at the default would fail 25 of those 32 jobs while the queue
+    drained normally.
     """
-    ceiling = max(1, int(ceiling))
-    cycles = -(-MAX_FILES_PER_SUBMIT // ceiling)
-    return cycles * WORST_CASE_EXTRACTION_SECONDS
+    return drain_seconds(MAX_FILES_PER_SUBMIT, ceiling)
 
 
 def max_queued(ceiling: int, wait_seconds: int | None = None) -> int:

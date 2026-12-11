@@ -1253,7 +1253,7 @@ class TestAReviewAppThatCannotRouteAPacket:
     record in the wrong place, or nowhere at all.
     """
 
-    def test_it_falls_back_to_the_queue_when_there_is_one(self, caplog):
+    def test_it_falls_back_to_the_queue_when_there_is_one(self, caplog, _rows):
         older = mock.MagicMock()
         older.enqueue_api_record = _without_packet_id()
         with (
@@ -1267,6 +1267,20 @@ class TestAReviewAppThatCannotRouteAPacket:
         assert "hitl_packet_id" not in kwargs
         assert kwargs["hitl_queue_name"] == "high-value-invoices"
         assert "cannot route" in caplog.text
+
+        # THE DURABLE RECORD, not just the log line. This is the success branch,
+        # so the caller got `hitl_pushed: true` and has no other way to learn
+        # their packet was dropped and the job routed elsewhere -- and the log
+        # line is gone by the time they ask. The sibling test below asserts this
+        # for the refusal branch; asserting it only there left the silently
+        # succeeding path, which is the one a caller actually hits, uncovered.
+        written = _rows.objects.filter.return_value.update.call_args.kwargs
+        assert written["hitl_pushed"] is True
+        decision = written["hitl_push_decision"]
+        assert "pkt_4f2a" in decision, "the dropped packet is not named"
+        assert "could not be routed" in decision
+        assert "high-value-invoices" in decision, "the queue used instead"
+        assert len(decision) <= 512, "the column is CharField(max_length=512)"
 
     def test_it_refuses_to_push_when_the_packet_was_the_only_destination(
         self, caplog, _rows

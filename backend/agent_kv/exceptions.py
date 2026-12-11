@@ -45,7 +45,13 @@ class KeyRateLimited(RateLimited):
 
 
 class QueueFull(RateLimited):
-    """The organisation already has `AGENT_KV_MAX_QUEUED_PER_ORG` jobs waiting.
+    """The organisation is already at its derived queue depth bound.
+
+    NOT `AGENT_KV_MAX_QUEUED_PER_ORG` -- that is the installation default, and
+    an `AgentKVOrganizationRateLimit` row moves the real bound away from it
+    (ceiling 1 refuses at 32, ceiling 10 at 40, the default at 35). The refusal
+    message carries the number that actually applied, because quoting the
+    installation figure contradicted the refusal the caller had just received.
 
     A 429 rather than a 202, because accepting it is what costs: the document
     is staged to object storage before the dispatch payload is recorded, so a
