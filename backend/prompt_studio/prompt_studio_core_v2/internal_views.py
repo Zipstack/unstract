@@ -19,6 +19,13 @@ from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 from rest_framework import status
+from rest_framework.decorators import (
+    api_view,
+    authentication_classes,
+    permission_classes,
+)
+from rest_framework.exceptions import APIException, NotFound, ValidationError
+from rest_framework.response import Response
 
 # 50 MB — agentic table extraction output with highlight coordinates
 # can exceed Django's default 2.5 MB DATA_UPLOAD_MAX_MEMORY_SIZE.
@@ -28,6 +35,7 @@ _PROMPT_OUTPUT_MAX_BODY = 50 * 1024 * 1024
 logger = logging.getLogger(__name__)
 
 _ERR_INVALID_JSON = "Invalid JSON"
+_ERR_INDEX_FAILURE_NOT_RECORDED = "Index failure could not be recorded"
 
 
 def _resolve_profile(profile_manager_id):
@@ -482,7 +490,8 @@ def indexing_status(request):
                 org_id=org_id, user_id=user_id, doc_id_key=doc_id_key, doc_id=doc_id
             )
         elif action == "remove":
-            DocumentIndexingService.remove_document_indexing(
+            # Workers send this only after a failed attempt.
+            DocumentIndexingService.clear_indexing_flag(
                 org_id=org_id, user_id=user_id, doc_id_key=doc_id_key
             )
         else:
@@ -652,3 +661,77 @@ def summary_index_key(request):
             {"success": False, "error": str(e)},
             status=status.HTTP_500_INTERNAL_SERVER_ERROR,
         )
+
+
+# InternalAPIAuthMiddleware authenticates the worker; DRF auth would 403 it.
+@api_view(["POST"])
+@authentication_classes([])
+@permission_classes([])
+def index_error(request):
+    """Record why indexing a document under a profile failed.
+
+    Called by the ide_callback worker when an ide_index run fails, so the
+    Documents tab can show the reason after a reload.
+
+    Expected JSON payload:
+    {
+        "document_id": str,
+        "profile_manager_id": str,
+        "error": str,
+        "org_id": str, "user_id": str, "doc_id_key": str  (optional)
+    }
+
+    With the attempt's indexing-cache key, the write is dropped when that
+    key says indexed: the failed attempt cleared it before posting, so the
+    value comes from a newer attempt that succeeded.
+    """
+    data = request.data if isinstance(request.data, dict) else {}
+    document_id = data.get("document_id", "")
+    profile_manager_id = data.get("profile_manager_id", "")
+    error = data.get("error", "")
+
+    if not document_id or not profile_manager_id or not error:
+        raise ValidationError("document_id, profile_manager_id, and error are required")
+
+    cache_key = {
+        "org_id": data.get("org_id", ""),
+        "user_id": data.get("user_id", ""),
+        "doc_id_key": data.get("doc_id_key", ""),
+    }
+
+    # Uncaught errors reach the DRF handler: a logged, generic 500.
+    from prompt_studio.prompt_studio_core_v2.document_indexing_service import (
+        DocumentIndexingService,
+    )
+    from prompt_studio.prompt_studio_index_manager_v2.prompt_studio_index_helper import (
+        ExtractionStatusResult,
+        PromptStudioIndexHelper,
+    )
+
+    profile_manager, err = _resolve_profile(profile_manager_id)
+    if err:
+        return err
+    superseded = None
+    if all(cache_key.values()):
+
+        def superseded() -> bool:
+            return bool(DocumentIndexingService.get_indexed_document_id(**cache_key))
+
+    result = PromptStudioIndexHelper.mark_index_failed(
+        document_id=document_id,
+        profile_manager=profile_manager,
+        error=str(error),
+        superseded=superseded,
+    )
+
+    # 404 for a missing document stays outside the client's retry set,
+    # as in extraction_status.
+    match result:
+        case ExtractionStatusResult.OK:
+            return Response({"success": True})
+        case ExtractionStatusResult.DOCUMENT_MISSING:
+            raise NotFound("Document not found")
+        case ExtractionStatusResult.WRITE_FAILED:
+            raise APIException(_ERR_INDEX_FAILURE_NOT_RECORDED)
+        case unhandled:
+            raise AssertionError(f"Unhandled ExtractionStatusResult: {unhandled!r}")
