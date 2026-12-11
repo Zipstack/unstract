@@ -65,18 +65,40 @@ _CACHE_SWEEP_LIMIT = 500
 #: re-checking it would be noise. Of the three keys below, `status` is the
 #: terminal-race re-check and the other two are the columns a dispatch mutates.
 #: `dispatch_payload__isnull` is what separates a NEVER-DISPATCHED job from a
-#: QUEUED one -- a stuck job has a `dispatched_at` by definition and is phase
-#: 2's business, not this predicate's.
-#: Both are PENDING with no `dispatched_at`, so without this clause every job
-#: waiting for a free slot would be force-failed as "never dispatched" one
-#: grace period after it was accepted -- the queue would work for an hour and
-#: then start killing its own backlog. Queued jobs have their own bound and
-#: their own error; see `queueing.fail_expired_queued_jobs`.
+#: QUEUED one. A never-dispatched job and a queued job are both PENDING with no
+#: `dispatched_at`, so without that clause every job waiting for a free slot
+#: would be force-failed as "never dispatched" one grace period after it was
+#: accepted -- the queue would work for an hour and then start killing its own
+#: backlog. Queued jobs have their own bound and their own error; see
+#: `queueing.fail_expired_queued_jobs`.
 _NEVER_DISPATCHED = {
     "status": JobStatus.PENDING,
     "dispatched_at__isnull": True,
     "dispatch_payload__isnull": True,
 }
+
+#: Phase 2's candidates. DISPATCHED/RUNNING is the ordinary case; the PENDING
+#: arm is the promoter's claim window.
+#:
+#: `queueing.promote_for_organization` claims a queued job by clearing
+#: `dispatch_payload` and stamping `dispatched_at` in one UPDATE, then calls
+#: `dispatch_job`. Between those two the row is PENDING with a `dispatched_at`,
+#: and until this arm existed that shape was selected by NOTHING: phase 1
+#: requires `dispatched_at IS NULL`, phase 3 wants CANCELLED, and
+#: `fail_expired_queued_jobs` requires a payload. A dispatch failure, a lost
+#: `_record_dispatch`, or a pod dying in that window therefore stranded the row
+#: non-terminal forever, holding its staged document because `run_ttl_cleanup`
+#: only reaps TERMINAL rows.
+#:
+#: Both halves of the arm are load-bearing. `dispatch_payload__isnull=True`
+#: excludes a job that is merely waiting for a slot, and
+#: `dispatched_at__isnull=False` excludes the never-dispatched shape phase 1
+#: owns -- without them this phase would force-fail the live backlog.
+_STUCK_STATUSES = Q(status__in=[JobStatus.DISPATCHED, JobStatus.RUNNING]) | Q(
+    status=JobStatus.PENDING,
+    dispatch_payload__isnull=True,
+    dispatched_at__isnull=False,
+)
 _NEVER_DISPATCHED_ERROR = "Job was never dispatched"
 _STUCK_JOB_ERROR = "Job timed out"
 
@@ -181,9 +203,7 @@ def run_sweep() -> dict:
     # back to `created_at` for the age test, which is the only timestamp it
     # has.
     stuck_candidates = (
-        AgentKVJob.objects.filter(
-            status__in=[JobStatus.DISPATCHED, JobStatus.RUNNING],
-        )
+        AgentKVJob.objects.filter(_STUCK_STATUSES)
         .filter(
             Q(dispatched_at__lt=stuck_cutoff)
             | Q(dispatched_at__isnull=True, created_at__lt=stuck_cutoff)

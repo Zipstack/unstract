@@ -91,6 +91,20 @@ def promote_for_organization(organization_id, budget: int = 1) -> int:
 
     Returns the number actually dispatched.
     """
+    if not settings.AGENT_KV_EXTRACTION_ENABLED:
+        # The master stop has to stop the BACKLOG too, or it is not a stop.
+        # Honoured only in `enabled_extractors()` -- i.e. at submit validation
+        # -- it refused new submits while up to `AGENT_KV_MAX_QUEUED_PER_ORG`
+        # already-queued jobs PER ORGANISATION kept being promoted, dispatched
+        # and billed, one slot at a time, for as long as they took to drain.
+        # An operator reaches for this lever because spend is running away, so
+        # the backlog is exactly the state it has to cover.
+        #
+        # Returning 0 rather than terminalizing: the queued rows keep their
+        # payloads, so turning the flag back on resumes them, and
+        # `fail_expired_queued_jobs` still bounds them by their own wait budget
+        # if it stays off. Neither path bills anything while it is off.
+        return 0
     org_id = str(organization_id)
     promoted = 0
     # Over-fetched deliberately: the budget bounds PROMOTIONS, not candidates.
@@ -129,9 +143,9 @@ def promote_for_organization(organization_id, budget: int = 1) -> int:
             # was never dispatched" while its executor ran and billed.
             #
             # Stamping it here hands the row to phase 2's stuck grace instead,
-            # which is the correct phase: it HAS been dispatched.
-            # `_record_dispatch` filters on `dispatched_at__isnull=True`, so it
-            # keeps this earlier timestamp rather than overwriting it.
+            # which is the correct phase: it HAS been dispatched. Phase 2
+            # selects PENDING alongside DISPATCHED/RUNNING for exactly this
+            # window -- see `maintenance._STUCK_STATUSES`.
             claimed = AgentKVJob.objects.filter(id=job.id, **QUEUED).update(
                 dispatch_payload=None, dispatched_at=timezone.now()
             )
@@ -163,21 +177,25 @@ def promote_for_organization(organization_id, budget: int = 1) -> int:
             # again -- which is correct: a dispatch failure is terminal here
             # exactly as it is on the submit path.
             logger.exception("agent-kv promotion dispatch failed for job %s", job.id)
-            # `require=QUEUED` and the return value, for the same reason the
-            # expiry sweep below uses both: `mark_terminal` documents that
-            # "whoever lands first wins and everyone else no-ops", and
-            # `dispatch_terminal_webhook` documents "call ONLY when
-            # `mark_terminal` actually won -- exactly one path notifies".
-            # Discarding the result POSTed `failed` after a concurrent cancel
-            # had already written CANCELLED and POSTed `cancelled`, so the
-            # caller got two contradictory terminal notifications and the
-            # second disagreed with the row `GET /{job_id}` reports.
+            # NO `require=` here. The claim above has already set
+            # `dispatch_payload` NULL and `dispatched_at` non-NULL, so passing
+            # `QUEUED` -- which asserts the opposite of both -- matched zero
+            # rows on EVERY dispatch failure, not just under a race. The job
+            # was never failed, never notified, and the row it left (PENDING
+            # with `dispatched_at` set) is selected by no sweep phase, so it
+            # stranded with its document forever.
+            #
+            # The return value alone gives the exclusivity this needs:
+            # `mark_terminal` excludes TERMINAL statuses itself, so a
+            # concurrent cancel leaves the row CANCELLED, this update matches
+            # nothing, and the `failed` webhook is not sent on top of the
+            # `cancelled` one. That is the double-notify this guard was added
+            # for; the extra filter was never what delivered it.
             if AgentKVJob.mark_terminal(
                 job.id,
                 job.organization_id,
                 JobStatus.FAILED,
                 error="Job could not be dispatched; nothing was billed.",
-                require=QUEUED,
             ):
                 dispatch_terminal_webhook(job, "failed")
             AgentKVConcurrencyLimiter.release(org_id, str(job.id))
@@ -320,12 +338,17 @@ def _org_queue_bounds(organization_id) -> tuple[int, int]:
     FAILED hours later while capacity drained exactly as designed, each having
     already committed its document.
 
-    **An explicitly configured value wins, for every organisation.** That is
-    detected by comparing the setting against what the INSTALLATION ceiling
-    would derive -- not by looking for the variable in `os.environ`, which
-    cannot see `override_settings` or a value `cloud.py` assigns, so
-    `AGENT_KV_MAX_QUEUED_PER_ORG=0` ("disable the bound") would be re-derived
-    straight back into force.
+    **An explicitly configured value wins, for every organisation.** Detected
+    two ways, in order: the `*_PINNED` flags `settings/base.py` records from
+    `os.environ`, then -- for a value those cannot see, because `override_settings`
+    and a `cloud.py` assignment set no environment variable -- a comparison
+    against what the INSTALLATION ceiling would derive.
+
+    Neither alone is sufficient. Without the flags, pinning a bound to exactly
+    the figure the default derives read as "unset" and was re-derived per
+    organisation. Without the comparison, `AGENT_KV_MAX_QUEUED_PER_ORG=0`
+    ("disable the bound") assigned in `cloud.py` would be re-derived straight
+    back into force.
 
     Non-strict: this is a bounds calculation, not an admission decision, so a
     limiter lookup failure must not 500 a submit. `acquire_slot` is the strict
@@ -335,8 +358,20 @@ def _org_queue_bounds(organization_id) -> tuple[int, int]:
     configured_wait = settings.AGENT_KV_MAX_QUEUE_WAIT_SECONDS
     configured_depth = getattr(settings, "AGENT_KV_MAX_QUEUED_PER_ORG", 0)
 
-    wait_is_derived = configured_wait == queue_bounds.wait_budget_seconds(installation)
-    depth_is_derived = configured_depth == queue_bounds.max_queued(
+    # Explicit first, inferred second. An operator who pinned a bound to exactly
+    # the figure the installation default derives -- the likely pin, since
+    # `sample.env` carries those numbers commented out and pinning begins by
+    # uncommenting one -- was read as "not configured" by the comparison alone,
+    # and had the value re-derived per organisation: the opposite of pinning.
+    # The comparison stays as the fallback because `override_settings` and a
+    # value `cloud.py` assigns set no environment variable, so neither sets the
+    # flag. See the flags' own comment in `settings/base.py`.
+    wait_is_derived = not getattr(
+        settings, "AGENT_KV_MAX_QUEUE_WAIT_SECONDS_PINNED", False
+    ) and configured_wait == queue_bounds.wait_budget_seconds(installation)
+    depth_is_derived = not getattr(
+        settings, "AGENT_KV_MAX_QUEUED_PER_ORG_PINNED", False
+    ) and configured_depth == queue_bounds.max_queued(
         installation, wait_seconds=configured_wait
     )
     if not (wait_is_derived or depth_is_derived):
@@ -360,8 +395,15 @@ def queue_depth(organization_id) -> int:
     return AgentKVJob.objects.filter(organization_id=organization_id, **QUEUED).count()
 
 
-def queue_has_room(organization_id) -> bool:
-    """False once the organisation is at ITS depth bound.
+def queue_has_room(organization_id) -> tuple[bool, int]:
+    """`(has_room, the bound that was applied)`, for this organisation.
+
+    Returns the bound, not just the verdict, because the caller's 429 has to
+    name the number that actually refused it. Interpolating
+    `settings.AGENT_KV_MAX_QUEUED_PER_ORG` instead told a tenant pinned to a
+    ceiling of 1 that it had "35 jobs waiting" while the refusal fired at 32,
+    and a tenant at 10 that it had 35 while the bound was 40 -- a backpressure
+    signal naming a number the caller can neither reach nor rely on.
 
     Counted per organisation, not globally: the ceiling that the queue waits
     on is per organisation, so one tenant's backlog must not refuse another's
@@ -375,13 +417,29 @@ def queue_has_room(organization_id) -> bool:
     there was room for, and every file that is accepted has already been
     staged. The per-file errors are how the caller learns which.
     """
-    limit = _org_queue_bounds(organization_id)[1]
-    if limit <= 0:
-        # 0 or negative disables the bound, as it does for the platform
-        # ceiling. Unlike the per-org CONCURRENCY ceiling, 0 here cannot mean
-        # "refuse everything": a submit that gets a slot never queues at all.
-        return True
-    return queue_depth(organization_id) < limit
+    try:
+        limit = _org_queue_bounds(organization_id)[1]
+        if limit <= 0:
+            # 0 or negative disables the bound, as it does for the platform
+            # ceiling. Unlike the per-org CONCURRENCY ceiling, 0 here cannot
+            # mean "refuse everything": a submit that gets a slot never queues
+            # at all.
+            return True, limit
+        return queue_depth(organization_id) < limit, limit
+    except Exception:
+        # Non-raising, matching `_org_queue_bounds`' own stated contract: this
+        # is a bounds calculation, not an admission decision. It runs OUTSIDE
+        # `_accept_one_file`'s try, so a database error here escaped the
+        # per-file containment and took the whole batch down with it -- losing
+        # the handles for documents already staged, dispatched and billed.
+        # Admitting one job too many is recoverable; losing a caller's only
+        # reference to running, billable work is not.
+        logger.exception(
+            "agent-kv could not evaluate the queue depth bound for "
+            "organization %s; admitting the job",
+            organization_id,
+        )
+        return True, 0
 
 
 def _drop_staged_input(job) -> None:

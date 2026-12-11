@@ -8,8 +8,8 @@ not have to download and re-upload them through a second request to use this
 endpoint.
 
 Every piece of hardening comes across: HTTPS only, `hostname` rather than
-`netloc` (so `https://s3.amazonaws.com@evil.com/x` cannot pass the host
-check -- see the worked example below), no redirects followed, a connect
+`netloc` (which strips userinfo and port before the host is matched), no
+redirects followed, a connect
 timeout, a per-read timeout AND a wall-clock deadline, the
 `Content-Length` pre-check AND the running byte count, and the query string
 stripped from every message and log line so a signature never reaches either.
@@ -143,9 +143,18 @@ def url_refusal(url: str) -> str | None:
     reason = webhook_url_refusal(url, allowed_schemes=("https",), resolve=False)
     if reason is not None:
         return f"must be an https URL on a public host ({reason})"
-    # `hostname`, NOT `netloc`. `netloc` carries any userinfo and port, so
-    # `https://s3.amazonaws.com@evil.com/x` has a netloc ENDING in the allowed
-    # suffix while the request goes to `evil.com`.
+    # `hostname`, NOT `netloc`: it strips userinfo and port and lowercases,
+    # so what is matched below is the host the request will actually go to.
+    #
+    # The worked example this comment used to carry was wrong, and a false
+    # rationale beside a security check is worse than none -- it mis-models the
+    # surface for whoever hardens the next one. For
+    # `https://s3.amazonaws.com@evil.com/x` the netloc is
+    # `s3.amazonaws.com@evil.com`, which does NOT end in `.amazonaws.com`:
+    # userinfo precedes the `@`, so the host is always the TAIL of netloc and a
+    # netloc-based `endswith` would refuse that payload too. The
+    # parser-disagreement check in `webhook_url_refusal` above is what actually
+    # closes the userinfo/IDN family, as an invariant rather than a blocklist.
     host = (urlparse(url).hostname or "").lower()
     is_aws = host.endswith(".amazonaws.com")
     looks_like_s3 = (
@@ -205,11 +214,32 @@ def fetch(url: str, *, batch_deadline: float | None = None) -> TemporaryUploaded
     downloaded = 0
     delivered = False
     # Started before the request, so connect time counts against it too.
-    deadline = time.monotonic() + _DEADLINE_SECONDS
+    started = time.monotonic()
+    deadline = started + _DEADLINE_SECONDS
     if batch_deadline is not None:
         # Whichever bites first. The batch bound is absolute, so a late file in
         # a slow batch gets whatever is left of it rather than a fresh 60s.
         deadline = min(deadline, batch_deadline)
+        if started > batch_deadline:
+            # Refuse BEFORE issuing the request, or the batch bound is not a
+            # bound. `stream=True` defers only the body: the status line and
+            # headers are read eagerly, under the 30s read timeout. Checking
+            # the budget only inside the chunk loop therefore let every
+            # remaining file in the batch pay a full connect + header round
+            # trip first, so a 32-URL submit against an origin that accepts
+            # connections and then stalls held a worker for 180 + 31 x 35 s
+            # (~21 min) rather than the 180 s this constant promises.
+            logger.warning(
+                "agent-kv presigned fetch not attempted for host %s: the "
+                "%ss budget for the whole submit was already spent",
+                parsed.hostname or "?",
+                _BATCH_DEADLINE_SECONDS,
+            )
+            raise PresignedFetchError(
+                f"Fetching {safe} was not attempted: the "
+                f"{_BATCH_DEADLINE_SECONDS}s budget for the whole submit "
+                f"was already spent"
+            )
     try:
         with requests.get(
             url, stream=True, timeout=_TIMEOUTS, allow_redirects=False
@@ -239,6 +269,9 @@ def fetch(url: str, *, batch_deadline: float | None = None) -> TemporaryUploaded
             # check below.
             while True:
                 if time.monotonic() > deadline:
+                    whole_batch = (
+                        batch_deadline is not None and time.monotonic() > batch_deadline
+                    )
                     # Logged, with the two numbers that distinguish a
                     # trickling origin from an expired signature: without this
                     # the only server-side record was the caller's generic
@@ -247,16 +280,24 @@ def fetch(url: str, *, batch_deadline: float | None = None) -> TemporaryUploaded
                     # with "acme's presigned submits are failing" could not
                     # tell the two apart. Host only -- `safe` keeps the object
                     # key, which is the customer's filename.
+                    #
+                    # BOTH numbers are measured, not reconstructed. Elapsed was
+                    # `_DEADLINE_SECONDS + (now - deadline)`, which is the real
+                    # elapsed time only when the per-fetch bound won: for a
+                    # late file in a slow batch it reported ~60s for a fetch
+                    # that had run microseconds, against a budget (60s) that
+                    # was not the one exceeded (180s). An operator then read 32
+                    # identical 60-second timeouts and concluded every origin
+                    # was trickling, when one slow origin had spent the shared
+                    # budget -- the one diagnosis this line exists to prevent.
                     logger.warning(
-                        "agent-kv presigned fetch exceeded the %ss deadline "
+                        "agent-kv presigned fetch exceeded the %ss %s deadline "
                         "for host %s after %s bytes in %.1fs",
-                        _DEADLINE_SECONDS,
+                        _BATCH_DEADLINE_SECONDS if whole_batch else _DEADLINE_SECONDS,
+                        "whole-submit" if whole_batch else "per-fetch",
                         parsed.hostname or "?",
                         downloaded,
-                        _DEADLINE_SECONDS + (time.monotonic() - deadline),
-                    )
-                    whole_batch = (
-                        batch_deadline is not None and time.monotonic() > batch_deadline
+                        time.monotonic() - started,
                     )
                     raise PresignedFetchError(
                         f"Fetching {safe} exceeded the "

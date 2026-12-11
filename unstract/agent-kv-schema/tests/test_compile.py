@@ -834,12 +834,12 @@ def test_alias_warnings_are_bounded_per_compile(caplog):
 
     records = [r for r in caplog.records if r.levelno >= logging.WARNING]
     # Two lines per narrating leaf (blanks + truncated), plus one summary.
-    assert len(records) <= kv_schema._WARN_LEAF_BUDGET * 2 + 1, (
+    assert len(records) <= kv_schema._NARRATION_BUDGET * 2 + 1, (
         f"{len(records)} warning records for one refused request"
     )
     # The suppressed ones are still accounted for, so the bound does not hide
     # the scale of the problem from whoever reads the log.
-    assert any("further leaf" in r.getMessage() for r in records)
+    assert any("further node" in r.getMessage() for r in records)
     assert any("600" in r.getMessage() or "57" in r.getMessage() for r in records) or any(
         "suppressed" in r.getMessage() for r in records
     )

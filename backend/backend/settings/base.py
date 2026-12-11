@@ -475,6 +475,26 @@ AGENT_KV_MAX_QUEUED_PER_ORG = int(
         ),
     )
 )
+
+#: Was each bound above set EXPLICITLY, rather than left to derive?
+#:
+#: Recorded here because this is the only place the environment is visible.
+#: `queueing._org_queue_bounds` has to tell a deliberate pin from an unset value
+#: so it knows which bounds to re-derive from a lowered per-org ceiling, and it
+#: inferred that by comparing the value against what the installation ceiling
+#: would derive. That comparison cannot distinguish the two: an operator who
+#: pinned a bound to exactly the figure the default happens to produce -- the
+#: likely case, since `sample.env` documents those very numbers (25200 and 35)
+#: and pinning starts by uncommenting them -- read as "not configured", and the
+#: value was then silently re-derived per organisation, which is the opposite of
+#: what pinning it asked for.
+#:
+#: These flags do not REPLACE that comparison, they precede it: `override_settings`
+#: and a value `cloud.py` assigns set no environment variable, so a bound changed
+#: by either is correctly `False` here and still detected by value. Explicit
+#: beats inferred; inferred still covers what explicit cannot see.
+AGENT_KV_MAX_QUEUE_WAIT_SECONDS_PINNED = "AGENT_KV_MAX_QUEUE_WAIT_SECONDS" in os.environ
+AGENT_KV_MAX_QUEUED_PER_ORG_PINNED = "AGENT_KV_MAX_QUEUED_PER_ORG" in os.environ
 # Does a full ceiling QUEUE the job (True) or refuse it with a 429 (False)?
 #
 # True is the feature: a 32-file batch against a ceiling of 5 would otherwise
@@ -568,6 +588,18 @@ AGENT_KV_STRUCTURED_OUTPUT_ENABLED = (
     os.environ.get("AGENT_KV_STRUCTURED_OUTPUT_ENABLED", "false").lower() == "true"
 )
 
+# The one lever that stops ALL agentic extraction, whatever each extractor's own
+# gate says. It exists because the per-extractor flags do not add up to a stop:
+# `table` is deliberately `_UNGATED` in `_EXTRACTOR_ENABLE_FLAGS` and has no flag
+# of its own, so `AGENT_KV_KV_EXTRACTOR_ENABLED=false` leaves it extracting. The
+# clamp warning above points operators here, and before queueing the thing it
+# pointed at was `AGENT_KV_CONCURRENT_LIMIT=0`, which really did refuse every
+# submit -- so removing that stop without providing this one would take a lever
+# away from anyone who had used it.
+AGENT_KV_EXTRACTION_ENABLED = (
+    os.environ.get("AGENT_KV_EXTRACTION_ENABLED", "true").lower() == "true"
+)
+
 #: Whether this deployment ACCEPTS `kv` submits. False by default, and that
 #: default is the whole point.
 #:
@@ -601,17 +633,6 @@ AGENT_KV_STRUCTURED_OUTPUT_ENABLED = (
 #: repo merges before the chart (the cloud half imports `unstract-agent-kv-schema`
 #: from here), and until the chart lands a `kv` submit is refused at validation
 #: rather than accepted into a queue nothing serves.
-# The one lever that stops ALL agentic extraction, whatever each extractor's own
-# gate says. It exists because the per-extractor flags do not add up to a stop:
-# `table` is deliberately `_UNGATED` in `_EXTRACTOR_ENABLE_FLAGS` and has no flag
-# of its own, so `AGENT_KV_KV_EXTRACTOR_ENABLED=false` leaves it extracting. The
-# clamp warning above points operators here, and before queueing the thing it
-# pointed at was `AGENT_KV_CONCURRENT_LIMIT=0`, which really did refuse every
-# submit -- so removing that stop without providing this one would take a lever
-# away from anyone who had used it.
-AGENT_KV_EXTRACTION_ENABLED = (
-    os.environ.get("AGENT_KV_EXTRACTION_ENABLED", "true").lower() == "true"
-)
 AGENT_KV_KV_EXTRACTOR_ENABLED = (
     os.environ.get("AGENT_KV_KV_EXTRACTOR_ENABLED", "false").lower() == "true"
 )

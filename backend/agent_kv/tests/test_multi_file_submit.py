@@ -429,7 +429,7 @@ def test_one_file_through_the_files_field_still_gets_the_batch_body(
     assert resp.data["batch_id"]
 
 
-@mock.patch.object(ev, "queue_has_room", return_value=True)
+@mock.patch.object(ev, "queue_has_room", return_value=(True, 35))
 @mock.patch.object(ev, "dispatch_job")
 @mock.patch.object(AgentKVJob, "save", autospec=True)
 @mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")

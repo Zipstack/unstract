@@ -54,23 +54,32 @@ MAX_ALIAS_LEN = 100
 #:
 #: Generous on purpose: a real schema has a handful of offending leaves, so this
 #: never truncates a useful diagnostic. It only bounds the pathological case.
-_WARN_LEAF_BUDGET = 25
+_NARRATION_BUDGET = 25
 
 
-class _AliasWarnBudget:
+class _NarrationBudget:
     """Per-compile budget for alias warnings.
+
+    Bounds every per-node line this module narrates during one compile: the
+    per-leaf alias warnings and the per-array `_key`/`_dedup` notice.
 
     Held in a `ContextVar` rather than threaded through `_walk` ->
     `_walk_array` -> `_append_leaf` -> `_parse_aliases`, and rather than kept
     at module scope: a module-level counter is shared by concurrent compiles in
-    the same process and has to be reset on every error path, while a
-    ContextVar is per-request by construction and needs neither.
+    the same process, while a ContextVar is per-thread and per-task, so
+    concurrent compiles cannot see each other's budget.
+
+    It still has to be reset -- `_compile_both` does it in a `finally`. A
+    ContextVar is per-CONTEXT, not per-request, and sync Django reuses a worker
+    thread's context across requests, so a budget left set would leak a spent
+    one into the next compile on that thread and silently suppress its
+    warnings.
     """
 
     __slots__ = ("remaining", "suppressed")
 
     def __init__(self) -> None:
-        self.remaining = _WARN_LEAF_BUDGET
+        self.remaining = _NARRATION_BUDGET
         self.suppressed = 0
 
     def take(self) -> bool:
@@ -84,18 +93,18 @@ class _AliasWarnBudget:
     def flush(self) -> None:
         if self.suppressed:
             logger.warning(
-                "alias normalisation: %d further leaf/leaves had aliases "
-                "dropped or truncated; per-leaf detail suppressed after %d "
-                "leaves. Fix the ones above and re-submit to see the rest.",
+                "agent-kv schema: %d further node(s) had something to report; "
+                "per-node detail suppressed after %d nodes. Fix the ones above "
+                "and re-submit to see the rest.",
                 self.suppressed,
-                _WARN_LEAF_BUDGET,
+                _NARRATION_BUDGET,
             )
 
 
 #: Unset outside a compile, which is what makes `_parse_aliases` usable on its
 #: own (the tests call it directly) -- no budget means no suppression.
-_alias_warn_budget: "contextvars.ContextVar[_AliasWarnBudget | None]" = (
-    contextvars.ContextVar("agent_kv_alias_warn_budget", default=None)
+_narration_budget: "contextvars.ContextVar[_NarrationBudget | None]" = (
+    contextvars.ContextVar("agent_kv_narration_budget", default=None)
 )
 
 
@@ -182,7 +191,7 @@ def _parse_aliases(raw: Any, path: str) -> list[str]:
     # One decision per LEAF, so a leaf either narrates all of its problems or
     # none of them -- a leaf that reported its blanks but not its truncations
     # would read as having none.
-    budget = _alias_warn_budget.get()
+    budget = _narration_budget.get()
     if (blanks or dropped_types or truncated) and budget is not None:
         if not budget.take():
             return seen
@@ -351,13 +360,23 @@ def _walk_array(
     # evidence is rows that are missing rather than rows that are wrong. Say so
     # once, at compile, where the schema is in front of whoever wrote it.
     if key_column and "_dedup" not in node:
-        logger.info(
-            "agent-kv schema: array %r declares _key=%r with no explicit "
-            "_dedup, so rows sharing that key will be COLLAPSED (dedup "
-            'defaults to true). Set "_dedup": false to keep every row.',
-            array_path or "<root>",
-            key_column,
-        )
+        # Budgeted, like the alias warnings. `max_arrays` is enforced by
+        # `compile._enforce_shape_caps`, which runs AFTER this walk, so during
+        # the walk the only bound is AGENT_KV_MAX_SCHEMA_BYTES -- and 256 KiB
+        # holds 4,178 minimal `_key`-declaring arrays. Unbudgeted, one submit
+        # emitted 4,178 INFO records and then refused the schema anyway, so a
+        # request that is otherwise a cheap 400 wrote ~750 KB of log; at the
+        # per-key rate limit that is ~250,000 records a minute from one caller
+        # inside its own quota. Exactly what `_NarrationBudget` was built for.
+        budget = _narration_budget.get()
+        if budget is None or budget.take():
+            logger.info(
+                "agent-kv schema: array %r declares _key=%r with no explicit "
+                "_dedup, so rows sharing that key will be COLLAPSED (dedup "
+                'defaults to true). Set "_dedup": false to keep every row.',
+                array_path or "<root>",
+                key_column,
+            )
     arrays.append(
         ArraySpec(
             path=array_path,
@@ -402,8 +421,8 @@ def _append_leaf(
 
 
 def _compile_both(spec_json: dict[str, Any], max_depth: int = _DEFAULT_MAX_DEPTH):
-    budget = _AliasWarnBudget()
-    token = _alias_warn_budget.set(budget)
+    budget = _NarrationBudget()
+    token = _narration_budget.set(budget)
     try:
         return _compile_both_inner(spec_json, max_depth)
     finally:
@@ -411,7 +430,7 @@ def _compile_both(spec_json: dict[str, Any], max_depth: int = _DEFAULT_MAX_DEPTH
         # a bad format has still already logged whatever it logged, and the
         # suppressed count is only meaningful next to those lines.
         budget.flush()
-        _alias_warn_budget.reset(token)
+        _narration_budget.reset(token)
 
 
 def _compile_both_inner(spec_json: dict[str, Any], max_depth: int = _DEFAULT_MAX_DEPTH):

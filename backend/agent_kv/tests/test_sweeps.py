@@ -270,8 +270,35 @@ def test_stuck_sweep_queries_dispatched_and_running_older_than_stuck_grace(
 
     assert resp.status_code == 200
     assert resp.data == {"swept": 0, "timed_out": 0, "released": 0, "promoted": 0, "queue_expired": 0}
-    filter_kwargs = m_objects.filter.call_args_list[1].kwargs
-    assert set(filter_kwargs["status__in"]) == {JobStatus.DISPATCHED, JobStatus.RUNNING}
+    # Phase 2's status predicate is now a `Q`, passed positionally, because it
+    # has two arms rather than one list of statuses.
+    (status_q,), status_kwargs = m_objects.filter.call_args_list[1]
+    assert status_kwargs == {}
+    assert status_q == maintenance._STUCK_STATUSES
+    # The PENDING arm is the promoter's claim window, and it is load-bearing.
+    # `promote_for_organization` claims a queued job by clearing
+    # `dispatch_payload` and stamping `dispatched_at`, then dispatches. Between
+    # those two the row is PENDING WITH a `dispatched_at`, and that shape was
+    # selected by NOTHING: phase 1 requires `dispatched_at IS NULL`, phase 3
+    # wants CANCELLED, and `fail_expired_queued_jobs` requires a payload. A
+    # dispatch failure or a pod dying in that window stranded the row
+    # non-terminal forever, holding its staged document, because
+    # `run_ttl_cleanup` reaps only TERMINAL rows.
+    assert status_q == (
+        Q(status__in=[JobStatus.DISPATCHED, JobStatus.RUNNING])
+        | Q(
+            status=JobStatus.PENDING,
+            dispatch_payload__isnull=True,
+            dispatched_at__isnull=False,
+        )
+    )
+    # Both halves of that arm matter: without `dispatch_payload__isnull` this
+    # phase would force-fail the live queued backlog, and without
+    # `dispatched_at__isnull=False` it would poach the never-dispatched shape
+    # phase 1 owns.
+    pending_arm = status_q.children[1]
+    assert ("dispatch_payload__isnull", True) in pending_arm.children
+    assert ("dispatched_at__isnull", False) in pending_arm.children
     cutoff = frozen_now - timedelta(seconds=settings.AGENT_KV_STUCK_JOB_GRACE_SECONDS)
     # The age test is an OR, and the second arm is load-bearing: a `__lt`
     # filter alone can never match a NULL `dispatched_at`, so such a row would

@@ -251,11 +251,30 @@ def _abandon_job(job, org_id: str, message: str, *, job_saved: bool) -> None:
     that were accepted: there the message goes into that file's entry in the
     batch body, not into the HTTP response.
     """
-    if job_saved:
-        AgentKVJob.mark_terminal(
-            job.id, job.organization_id, JobStatus.FAILED, error=message
-        )
+    # Release FIRST, and never let the status write stop it. "Always releases"
+    # above was not true while the release sat after `mark_terminal`: a failed
+    # status write -- a dropped connection mid-batch is the realistic one, since
+    # this runs on the error path -- skipped the release AND raised out of the
+    # handler. That cost the organisation a slot for `SLOT_TTL_SECONDS` (6h) and
+    # aborted the whole submit, so documents already staged, dispatched and
+    # billed lost their `job_id`s and the caller got a bare 500 with no
+    # `batch_id` -- exactly what `_batch_response` exists to prevent.
+    # `release` is itself non-raising (`rate_limiter` logs and swallows).
     AgentKVConcurrencyLimiter.release(org_id, str(job.id))
+    if job_saved:
+        try:
+            AgentKVJob.mark_terminal(
+                job.id, job.organization_id, JobStatus.FAILED, error=message
+            )
+        except Exception:
+            # Contained, not propagated: this is already the failure path, the
+            # slot is back, and the sweep reconciles a row left non-terminal.
+            # Propagating would lose the rest of the batch to clean up one row.
+            logger.exception(
+                "agent-kv could not terminalize job %s after a submit failure; "
+                "the sweep will reconcile it",
+                job.id,
+            )
 
 
 def _fail_job_response(job, org_id: str, message: str, *, job_saved: bool) -> Response:
@@ -811,15 +830,25 @@ def _accept_one_file(
     # Checked HERE, on the about-to-queue path, rather than once per request:
     # a submit that gets a slot never joins the queue, so asking the database
     # for a count on every submit would be a SELECT that changes no outcome.
-    if queued and not queue_has_room(job.organization_id):
-        full = (
-            f"This organisation already has "
-            f"{settings.AGENT_KV_MAX_QUEUED_PER_ORG} jobs waiting for a "
-            f"concurrency slot; retry once some have run"
-        )
-        if not accepted_any:
-            raise QueueFull(full)
-        return {"job": job, "queued": False, "error": full}
+    if queued:
+        # Still short-circuited on `queued`, deliberately: a submit that got a
+        # slot never joins the queue, so asking for the count would be a SELECT
+        # that changes no outcome. `test_a_job_that_gets_a_slot_is_not_charged
+        # _a_depth_query` holds this.
+        has_room, depth_bound = queue_has_room(job.organization_id)
+        if not has_room:
+            # `depth_bound`, not `settings.AGENT_KV_MAX_QUEUED_PER_ORG`: the
+            # gate is this organisation's DERIVED bound, which a rate-limit row
+            # may have moved, and quoting the installation default contradicted
+            # the refusal the caller had just received.
+            full = (
+                f"This organisation already has "
+                f"{depth_bound} jobs waiting for a "
+                f"concurrency slot; retry once some have run"
+            )
+            if not accepted_any:
+                raise QueueFull(full)
+            return {"job": job, "queued": False, "error": full}
 
     # The slot is held BEFORE the download, not after.
     #
@@ -871,6 +900,22 @@ def _accept_one_file(
         error = _dispatch_or_abandon(job, org_id, entry, options)
         if error is not None:
             return {"job": job, "queued": False, "error": error}
+    else:
+        # Promote once now that the row exists. The slot was refused back at
+        # `acquire_slot`, but the row that makes this job visible to a promoter
+        # is only written above -- after a presigned fetch of up to
+        # `presigned._DEADLINE_SECONDS` and a staging write. Every in-flight job
+        # for the organisation can finalize inside that interval, and each
+        # `promote_after_release` then finds an empty queue, so the row lands
+        # QUEUED with the organisation's slots FREE and no further release event
+        # coming. Promotion is driven only by releases and the sweep, and the
+        # sweep is not scheduled in this repo, so the job sat until its wait
+        # budget failed it hours later with the document already staged.
+        #
+        # Idempotent and non-raising, and the atomic claim makes a concurrent
+        # promoter harmless -- so this is safe to call even when capacity really
+        # is exhausted, where it is a single no-op query.
+        promote_after_release(job.organization_id)
 
     return {"job": job, "queued": queued, "error": None}
 

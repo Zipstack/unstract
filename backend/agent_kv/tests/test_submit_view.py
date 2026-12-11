@@ -251,7 +251,7 @@ def test_key_rate_limited_429s(m_keys, m_plugin, m_rate):
 # hand the caller a 202 followed by a queue-timeout failure instead of a 429
 # they can act on.
 # ---------------------------------------------------------------------------
-@mock.patch.object(ev, "queue_has_room", return_value=True)
+@mock.patch.object(ev, "queue_has_room", return_value=(True, 35))
 @mock.patch.object(ev, "dispatch_job")
 @mock.patch.object(AgentKVJob, "save", autospec=True)
 @mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")
@@ -282,7 +282,7 @@ def test_a_full_ceiling_queues_the_job_instead_of_refusing_it(
     assert not m_dispatch.called
 
 
-@mock.patch.object(ev, "queue_has_room", return_value=True)
+@mock.patch.object(ev, "queue_has_room", return_value=(True, 35))
 @mock.patch.object(ev, "dispatch_job")
 @mock.patch.object(AgentKVJob, "save", autospec=True)
 @mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")

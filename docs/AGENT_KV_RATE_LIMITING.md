@@ -199,6 +199,18 @@ Two settings that look like levers and are not:
 checked ahead of every per-extractor gate, so it covers each routed extractor
 including the ungated ones, and it is the lever the clamp warning names.
 
+It stops **both** halves, which is what makes it a stop rather than a refusal:
+new submits are refused at validation, and the promoter stops moving the queued
+backlog into dispatch. Without the second half an operator who set this flag
+because spend was running away would have kept paying for up to
+`AGENT_KV_MAX_QUEUED_PER_ORG` jobs *per organisation*, promoted one slot at a
+time until the backlog drained.
+
+Queued rows keep their `dispatch_payload`, so setting it back to `true` resumes
+them where they stopped; if it stays `false`, each is still bounded by its own
+`AGENT_KV_MAX_QUEUE_WAIT_SECONDS` budget and terminalizes `FAILED`. Neither path
+bills anything while the flag is off.
+
 ## When Redis is unreachable
 
 Both limiters **fail closed**: the request is refused with a `429`.

@@ -474,11 +474,15 @@ def test_a_terminal_transition_clears_the_dispatch_payload():
     assert chain.update.call_args.kwargs["dispatch_payload"] is None
 
 
-def _accept(accepted_any=False, **over):
+def _accept(accepted_any=False, spec=None, entry=None, **over):
     """Run the single-document acceptance path with the slot decision stubbed.
 
-    The refusal happens before the row is saved and before anything is
-    staged, so nothing here needs a database.
+    Most callers exercise a refusal, which happens before the row is saved and
+    before anything is staged, so nothing here needs a database -- and for those
+    the default empty `spec` is never read. Pass `spec` to reach PAST that point
+    (an already-uploaded document and no presigned URL is the cheap way in);
+    stub `stage_input` and `save` as well, since those do touch the world, and
+    pass `entry` with a `keys` member for the queued branch, which reads it.
     """
     from agent_kv.models import AgentKVKey
 
@@ -496,10 +500,10 @@ def _accept(accepted_any=False, **over):
         agent_kv_key=key,
         org_id="org1",
         v=v,
-        entry={"adapters": {}, "name": "kv"},
+        entry=entry if entry is not None else {"adapters": {}, "name": "kv"},
         options={},
         hitl=hitl,
-        spec={},
+        spec=spec if spec is not None else {},
         batch_id=None,
         accepted_any=accepted_any,
     )
@@ -587,9 +591,9 @@ def test_the_queue_has_a_depth_bound_not_just_a_wait_bound(settings):
     settings.AGENT_KV_MAX_QUEUED_PER_ORG = 3
 
     with mock.patch.object(queueing, "queue_depth", return_value=3):
-        assert queueing.queue_has_room(12) is False
+        assert queueing.queue_has_room(12) == (False, 3)
     with mock.patch.object(queueing, "queue_depth", return_value=2):
-        assert queueing.queue_has_room(12) is True
+        assert queueing.queue_has_room(12) == (True, 3)
 
 
 def test_a_zero_depth_bound_disables_it(settings):
@@ -601,7 +605,7 @@ def test_a_zero_depth_bound_disables_it(settings):
     settings.AGENT_KV_MAX_QUEUED_PER_ORG = 0
 
     with mock.patch.object(queueing, "queue_depth", return_value=10**6) as m_depth:
-        assert queueing.queue_has_room(12) is True
+        assert queueing.queue_has_room(12) == (True, 0)
     # And it does not even ask: the count is a query that would change nothing.
     assert not m_depth.called
 
@@ -628,7 +632,7 @@ def test_a_full_queue_refuses_the_submit_rather_than_accepting_it(settings):
 
     with mock.patch.object(
         ev.AgentKVConcurrencyLimiter, "acquire_slot", return_value=queued
-    ), mock.patch.object(ev, "queue_has_room", return_value=False):
+    ), mock.patch.object(ev, "queue_has_room", return_value=(False, 3)):
         with pytest.raises(QueueFull):
             _accept()
 
@@ -642,7 +646,7 @@ def test_a_full_queue_mid_batch_reports_the_file_and_keeps_the_rest(settings):
 
     with mock.patch.object(
         ev.AgentKVConcurrencyLimiter, "acquire_slot", return_value=queued
-    ), mock.patch.object(ev, "queue_has_room", return_value=False):
+    ), mock.patch.object(ev, "queue_has_room", return_value=(False, 3)):
         outcome = _accept(accepted_any=True)
 
     assert outcome["queued"] is False
@@ -963,3 +967,225 @@ def test_the_claim_leaves_no_window_matching_the_never_dispatched_sweep(
 
     assert _NEVER_DISPATCHED["dispatched_at__isnull"] is True
     assert claim["dispatched_at"] is not None
+
+
+# ---------------------------------------------------------------------------
+# The dispatch-failure path, driven end to end through `promote_for_organization`
+# against a row that actually EVALUATES the guarded UPDATE's filter.
+#
+# Every other test on this path patches `mark_terminal` to a fixed return value,
+# and that is why the defect below survived review and a 1,115-test suite: a
+# `MagicMock` auto-creates whatever it is asked for, so a mocked `mark_terminal`
+# returns truthy no matter what filter the caller composed. It can express "the
+# update matched" and "the update did not match", but not "the filter the caller
+# passed can never match the row the caller itself just wrote" -- which was
+# happening on EVERY dispatch failure, not under a race.
+#
+# Testing `mark_terminal` directly is not enough either: that pins the method's
+# semantics while leaving the call site free to pass anything. The fake below
+# therefore carries ONE mutable row from the claim into the terminalize, so the
+# contradiction between them is what the test observes.
+# ---------------------------------------------------------------------------
+class _Row:
+    """One row plus just enough queryset to evaluate filters against it."""
+
+    def __init__(self, **columns):
+        self.columns = columns
+        self.updates: list[dict] = []
+
+    def _matches(self, kwargs) -> bool:
+        for key, expected in kwargs.items():
+            if key.endswith("__isnull"):
+                actual = self.columns.get(key[: -len("__isnull")]) is None
+            else:
+                actual = self.columns.get(key)
+            if actual != expected:
+                return False
+        return True
+
+
+class _Qs:
+    """A queryset bound to one row, narrowing as filters are applied."""
+
+    def __init__(self, row, matched=True):
+        self.row = row
+        self.matched = matched
+
+    def filter(self, **kwargs):
+        return _Qs(self.row, self.matched and self.row._matches(kwargs))
+
+    def exclude(self, **kwargs):
+        matched = self.matched
+        for key, values in kwargs.items():
+            assert key.endswith("__in"), key
+            if self.row.columns.get(key[: -len("__in")]) in values:
+                matched = False
+        return _Qs(self.row, matched)
+
+    def update(self, **fields):
+        if not self.matched:
+            return 0
+        self.row.columns.update(fields)
+        self.row.updates.append(fields)
+        return 1
+
+
+def _wire_one_real_row(m_objects, job, row):
+    """Route `AgentKVJob.objects.filter(...)` by call shape onto one row.
+
+    Three callers, told apart by their kwargs: the candidate select (an org and
+    the QUEUED shape, no id), the claim (an id and the QUEUED shape), and
+    `mark_terminal` (an id and an organization_id).
+    """
+
+    def route(**kwargs):
+        if "id" not in kwargs:
+            qs = mock.MagicMock()
+            qs.order_by.return_value.__getitem__.return_value = [job]
+            return qs
+        return _Qs(row).filter(**kwargs)
+
+    m_objects.filter.side_effect = route
+
+
+@mock.patch.object(queueing, "dispatch_terminal_webhook")
+@mock.patch.object(queueing, "dispatch_job", side_effect=RuntimeError("broker down"))
+@mock.patch.object(queueing, "AgentKVConcurrencyLimiter")
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_failed_dispatch_terminalizes_the_job_it_just_claimed(
+    m_objects, m_limiter, m_dispatch, m_hook, settings
+):
+    """The job reaches FAILED and its caller is told, on the state the claim left.
+
+    The claim sets `dispatch_payload` NULL and stamps `dispatched_at`. Passing
+    `require=QUEUED` to the terminalize then asserts the inverse of BOTH --
+    `dispatched_at IS NULL` and `dispatch_payload IS NOT NULL` -- so the UPDATE
+    matched zero rows every time, the job was never failed, the `failed` webhook
+    was never sent, and the row it left (PENDING with a `dispatched_at`) is
+    selected by no sweep phase: phase 1 wants `dispatched_at IS NULL`, phase 3
+    wants CANCELLED, and `fail_expired_queued_jobs` wants a payload. The job and
+    its staged document stranded permanently, and `run_ttl_cleanup` reaps only
+    TERMINAL rows, so the document was never reclaimed either.
+    """
+    settings.AGENT_KV_EXTRACTION_ENABLED = True
+    settings.AGENT_KV_QUEUEING_ENABLED = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
+
+    job = _queued_job()
+    row = _Row(
+        id=job.id,
+        organization_id=job.organization_id,
+        status=JobStatus.PENDING,
+        dispatched_at=None,
+        dispatch_payload={"schema": {}},
+    )
+    _wire_one_real_row(m_objects, job, row)
+
+    assert queueing.promote_for_organization(job.organization_id, budget=1) == 0
+
+    # The claim landed, so the row is past the QUEUED shape...
+    assert row.columns["dispatched_at"] is not None
+    assert row.columns["dispatch_payload"] is None
+    # ...and the terminalize still matched it.
+    assert row.columns["status"] == JobStatus.FAILED
+    m_hook.assert_called_once_with(job, "failed")
+    m_limiter.release.assert_called()
+
+
+def test_the_queued_shape_is_unsatisfiable_once_the_claim_has_run():
+    """The guard for the test above -- it has to be able to FAIL.
+
+    A test asserting only the fixed behaviour would pass just as well against a
+    fake that ignored its filters. This pins that the fake really discriminates:
+    on the post-claim row, a `require=QUEUED` terminalize matches nothing. If
+    this ever returns True, the fake has stopped evaluating filters and the test
+    above has stopped testing anything.
+    """
+    row = _Row(
+        id=1,
+        organization_id=12,
+        status=JobStatus.PENDING,
+        dispatched_at=timezone.now(),
+        dispatch_payload=None,
+    )
+
+    with mock.patch.object(AgentKVJob, "objects") as m_objects:
+        m_objects.filter.side_effect = lambda **kw: _Qs(row).filter(**kw)
+        assert (
+            AgentKVJob.mark_terminal(
+                1, 12, JobStatus.FAILED, error="x", require=queueing.QUEUED
+            )
+            is False
+        )
+
+    assert row.updates == []
+
+
+@mock.patch.object(queueing, "dispatch_job")
+@mock.patch.object(queueing, "AgentKVConcurrencyLimiter")
+@mock.patch.object(AgentKVJob, "objects")
+def test_the_master_stop_stops_the_queued_backlog_too(
+    m_objects, m_limiter, m_dispatch, settings
+):
+    """`AGENT_KV_EXTRACTION_ENABLED=false` has to stop PROMOTION, not just submits.
+
+    Honoured only in `enabled_extractors()` -- i.e. at submit validation -- it
+    refused new work while up to `AGENT_KV_MAX_QUEUED_PER_ORG` already-queued
+    jobs PER ORGANISATION kept being promoted, dispatched and billed, one slot
+    at a time, for as long as they took to drain. An operator reaches for this
+    lever because spend is running away, so the backlog is exactly the state it
+    has to cover. Not dispatching is the whole assertion.
+    """
+    settings.AGENT_KV_EXTRACTION_ENABLED = False
+    settings.AGENT_KV_QUEUEING_ENABLED = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
+    _wire_candidates(m_objects, [_queued_job()])
+
+    assert queueing.promote_for_organization(12, budget=5) == 0
+
+    m_dispatch.assert_not_called()
+    # And no slot was taken: the stop is ahead of the claim, so a queued row is
+    # left exactly as it was and resumes when the flag goes back to true.
+    m_limiter.acquire_slot.assert_not_called()
+    m_objects.filter.assert_not_called()
+
+
+def test_a_newly_queued_job_is_promoted_once_immediately(settings):
+    """A job can land QUEUED with every slot already FREE, and no release coming.
+
+    The slot was refused back at `acquire_slot`, but the row that makes this job
+    visible to a promoter is written AFTER a presigned fetch (up to
+    `presigned._BATCH_DEADLINE_SECONDS`) and a staging write. Every in-flight
+    job for the organisation can finalize inside that interval, and each
+    `promote_after_release` then finds an empty queue -- so the row lands with
+    the organisation idle. Promotion is driven only by releases and the sweep,
+    and the sweep is not scheduled in this repo, so the job sat until its wait
+    budget failed it hours later with its document already staged.
+    """
+    settings.AGENT_KV_QUEUEING_ENABLED = True
+    queued = SlotDecision(acquired=False, limit_type="organization")
+
+    with mock.patch.object(
+        ev.AgentKVConcurrencyLimiter, "acquire_slot", return_value=queued
+    ), mock.patch.object(ev, "queue_has_room", return_value=(True, 35)), mock.patch.object(
+        ev, "stage_input", return_value="ref"
+    ), mock.patch.object(
+        ev.queueing, "payload_for", return_value={}
+    ), mock.patch.object(
+        ev.AgentKVJob, "save"
+    ), mock.patch.object(
+        ev, "promote_after_release"
+    ) as m_promote:
+        out = _accept(
+            spec={
+                "upload": mock.MagicMock(),
+                "url": "",
+                "pages_total": 1,
+                "pages_selected": 1,
+            },
+            entry={"adapters": {}, "name": "kv", "keys": {}},
+        )
+
+    assert out["queued"] is True
+    assert out["error"] is None
+    m_promote.assert_called_once()
