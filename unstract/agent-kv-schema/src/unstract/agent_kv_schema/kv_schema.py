@@ -133,8 +133,8 @@ def _parse_aliases(raw: Any, path: str) -> list[str]:
     leading-space alias is a different string for no reason an author could
     see.
 
-    **One shape that submitted clean is now refused, deliberately: a bare
-    string or a mapping.** `"aliases": "Vendor"` returned `202` on the merge
+    **Two shapes that submitted clean are now refused, deliberately: a bare
+    string and a mapping.** `"aliases": "Vendor"` returned `202` on the merge
     base -- `list("Vendor")` is six one-character aliases, under the ten-alias
     cap -- so this is a real break for anyone who wrote it, and it is a `400`
     rather than a silent repair because all six of those characters would now

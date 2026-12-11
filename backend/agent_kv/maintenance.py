@@ -371,8 +371,35 @@ def run_sweep() -> dict:
     # `fail_expired` runs BEFORE `promote`, so a tick never promotes a job it
     # is about to fail for having waited too long -- which would dispatch
     # billable work and then terminalize it.
-    queue_expired = queueing.fail_expired_queued_jobs()
-    promoted = queueing.promote_all_organizations()
+    # Both halves guarded, for the same reason `promote_all_organizations`
+    # guards its own per-organisation loop: by this point phases 1-3 have
+    # already made durable changes and counted them, and `run_sweep`'s return
+    # value is the ONLY place those counts exist -- `SweepView` returns this
+    # dict verbatim and the scheduler task logs it. One transient failure here
+    # therefore discarded the record of every slot phase 3 had just recovered
+    # and every job phases 1-2 had terminalized, which is the "counted, then
+    # lost before the caller sees it" shape this function has already been
+    # fixed for twice.
+    #
+    # Each half is independently useful, so they are guarded separately rather
+    # than together: a failing `fail_expired` must not cost the tick its
+    # promotions, and the sweep is a backstop that runs again next tick.
+    try:
+        queue_expired = queueing.fail_expired_queued_jobs()
+    except Exception:
+        logger.exception(
+            "agent-kv sweep: the queue-expiry phase failed; the counts below "
+            "are from the phases that did run, and the next tick retries this"
+        )
+        queue_expired = 0
+    try:
+        promoted = queueing.promote_all_organizations()
+    except Exception:
+        logger.exception(
+            "agent-kv sweep: the promotion phase failed; queued jobs stay "
+            "queued and the next tick retries this"
+        )
+        promoted = 0
     if queue_expired:
         logger.warning(
             "agent-kv sweep failed %s queued job(s) past "

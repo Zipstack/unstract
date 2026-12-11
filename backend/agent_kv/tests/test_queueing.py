@@ -371,16 +371,23 @@ def test_the_queue_wait_budget_admits_a_full_batch_draining_at_worst_case():
 
     from agent_kv.execution_serializers import SubmitSerializer
 
-    per_extraction = 3600  # EXECUTOR_TASK_TIME_LIMIT
-    # Read from settings, not the literal 5: the ceiling is the one input an
-    # operator changes per deployment, so hardcoding it meant
-    # Read from the settings rather than restated as a literal `5`, so the
-    # test cannot drift from the value the code derives from. (It does NOT
-    # follow that a literal would have hidden a break at
-    # AGENT_KV_CONCURRENT_LIMIT=1: the wait budget derives from the same
-    # value, so both sides of this comparison move together. The axis a
-    # literal really did loosen was the extraction constant -- see
-    # `queue_bounds.WORST_CASE_EXTRACTION_SECONDS`, now read, not restated.)
+    # READ, not restated. A bare `3600` here carried the same number the code
+    # derives from, so the two agreed by coincidence rather than by
+    # construction -- the exact defect `queue_bounds`' own module docstring
+    # records for an earlier version of this test.
+    per_extraction = queue_bounds.WORST_CASE_EXTRACTION_SECONDS
+    # Read from settings rather than restated as a literal `5`, so the test
+    # cannot drift from the value the code derives from.
+    #
+    # Be clear about what this does and does not pin. On the CEILING axis it is
+    # an identity: `AGENT_KV_MAX_QUEUE_WAIT_SECONDS` derives from
+    # `AGENT_KV_CONCURRENT_LIMIT` and so does `cycles`, so both sides move
+    # together and the assertion holds at every ceiling (verified at 1-50).
+    # What it really pins is the other two axes -- the extraction constant and
+    # `MAX_FILES_ALLOWED` -- which do NOT feed the budget, and where a change
+    # on one side alone is exactly what this catches. The serializer cap is the
+    # live one: `test_the_queue_wait_budget_admits_a_full_batch_draining_at
+    # _worst_case` fails at 48 and 64 files.
     cycles = math.ceil(
         SubmitSerializer.MAX_FILES_ALLOWED / settings.AGENT_KV_CONCURRENT_LIMIT
     )
@@ -774,7 +781,9 @@ def test_the_queue_depth_bound_agrees_with_the_wait_budget():
     """
     from agent_kv.execution_serializers import SubmitSerializer
 
-    worst_case_extraction_seconds = 3600  # EXECUTOR_TASK_TIME_LIMIT
+    # READ, not restated -- see the sibling test above for why a bare 3600
+    # here made the two sides agree by coincidence.
+    worst_case_extraction_seconds = queue_bounds.WORST_CASE_EXTRACTION_SECONDS
     drainable = settings.AGENT_KV_CONCURRENT_LIMIT * (
         settings.AGENT_KV_MAX_QUEUE_WAIT_SECONDS // worst_case_extraction_seconds
     )
@@ -1189,3 +1198,31 @@ def test_a_newly_queued_job_is_promoted_once_immediately(settings):
     assert out["queued"] is True
     assert out["error"] is None
     m_promote.assert_called_once()
+
+
+@mock.patch.object(queueing, "_drop_staged_input")
+@mock.patch.object(queueing, "dispatch_terminal_webhook")
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(AgentKVJob, "objects")
+def test_an_unresolvable_ceiling_leaves_a_queued_job_alone(
+    m_objects, m_mark, m_hook, m_drop
+):
+    """A lookup failure must not be allowed to FAIL a job and delete its document.
+
+    The fallback is the INSTALLATION ceiling, and a row that lowers a tenant's
+    ceiling RAISES its wait budget -- fewer slots means a longer legitimate
+    drain. So on a Redis or database hiccup a ceiling-1 tenant's 32h budget
+    silently became the default 7h, and jobs still draining normally inside it
+    were written FAILED with their documents deleted. There is no undo, and
+    nothing in the outcome showed that a fallback had been used.
+    """
+    _wire_candidates(m_objects, [_queued_job()])
+
+    with mock.patch.object(
+        queueing, "_org_queue_bounds", side_effect=RuntimeError("redis down")
+    ):
+        assert queueing.fail_expired_queued_jobs() == 0
+
+    m_mark.assert_not_called()
+    m_hook.assert_not_called()
+    m_drop.assert_not_called()

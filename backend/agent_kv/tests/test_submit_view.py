@@ -1421,22 +1421,39 @@ def test_submit_is_exempt_from_atomic_requests():
     )
 
 
-def test_the_other_agent_kv_routes_are_not_exempted():
-    """Scoped to submit. Status/result/cancel do no in-request waiting, so
-    they have no reason to opt out of a transaction the deployment may want.
+def test_exactly_the_routes_that_can_dispatch_are_exempted():
+    """The exemption tracks "can this view DISPATCH", not "is this submit".
+
+    It was scoped to submit when submit was the only view that reached a
+    worker in-request. Queueing changed that: status and cancel both call
+    `promote_after_release` when they free a slot, and promotion dispatches.
+    Dispatch inside an open transaction cannot work -- a worker cannot see an
+    uncommitted row, so it picks up nothing while the claim is already written.
+
+    Asserted in BOTH directions, because either half alone is satisfied by
+    exempting everything or nothing. `result` is the control: it only reads.
     """
     from django.urls import get_resolver, reverse
 
     resolver = get_resolver()
-    for name, kwargs in (
-        ("agent_kv_status", {"job_id": "00000000-0000-0000-0000-000000000001"}),
-        ("agent_kv_result", {"job_id": "00000000-0000-0000-0000-000000000001"}),
-        ("agent_kv_cancel", {"job_id": "00000000-0000-0000-0000-000000000001"}),
-    ):
-        match = resolver.resolve(reverse(name, kwargs=kwargs))
-        assert not getattr(
-            match.func, "_non_atomic_requests", set()
-        ), f"{name} is exempt from ATOMIC_REQUESTS but has no in-request wait"
+    job = {"job_id": "00000000-0000-0000-0000-000000000001"}
+
+    def exempt(name):
+        match = resolver.resolve(reverse(name, kwargs=job))
+        return bool(getattr(match.func, "_non_atomic_requests", set()))
+
+    # These promote, so they dispatch.
+    for name in ("agent_kv_status", "agent_kv_cancel"):
+        assert exempt(name), (
+            f"{name} calls promote_after_release, which dispatches, so it must "
+            f"not run inside ATOMIC_REQUESTS"
+        )
+    # This one does not, so it stays inside whatever transaction the
+    # deployment wants.
+    assert not exempt("agent_kv_result"), (
+        "agent_kv_result only reads; exempting it opts out of a transaction "
+        "the deployment may want for no reason"
+    )
 
 
 # ---------------------------------------------------------------------------

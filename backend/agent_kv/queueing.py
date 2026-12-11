@@ -213,6 +213,20 @@ def promote_after_release(organization_id) -> int:
     terminal path (finalize, cancel) where the job's own accounting is already
     done, and failing to drain the queue must not turn that into an error the
     caller sees. The sweep covers whatever this misses.
+
+    This DISPATCHES, so every in-request caller's view needs
+    `non_atomic_requests` -- dispatch must not run inside an open transaction,
+    the precondition `execution_urls.py` documents for `SubmitView` and
+    `pg_queue/executor_rpc.py` for `wait_for_result`. The four in-request
+    callers are the queued-submit path, cancel, finalize and the internal
+    release; `execution_urls.py` and `internal_urls.py` carry the flag for all
+    of them.
+
+    Not deferred to `transaction.on_commit` here, which would fix it in one
+    place: `on_commit` asks the connection for its autocommit state, and this
+    module's whole test suite runs without a database on purpose. A production
+    fix that cannot be tested in the suite that covers this code is the worse
+    trade.
     """
     try:
         return promote_for_organization(organization_id, budget=1)
@@ -301,7 +315,23 @@ def fail_expired_queued_jobs() -> int:
     ).order_by("created_at")[:_EXPIRE_BATCH_LIMIT]
     failed = 0
     for job in expired:
-        budget = _org_queue_bounds(job.organization_id)[0]
+        try:
+            # STRICT: this loop writes FAILED and deletes the document, and
+            # the non-strict fallback silently shortens a lowered-ceiling
+            # tenant's budget -- so a Redis hiccup would terminalize jobs that
+            # were draining normally. Skipping costs one tick; the row keeps
+            # its payload and its place, and the next tick re-evaluates it.
+            budget = _org_queue_bounds(job.organization_id, strict=True)[0]
+        except Exception:
+            logger.warning(
+                "agent-kv could not resolve the wait budget for organization "
+                "%s; leaving job %s queued rather than failing it on a "
+                "fallback budget",
+                job.organization_id,
+                job.id,
+                exc_info=True,
+            )
+            continue
         if job.created_at >= now - timedelta(seconds=budget):
             # Still inside its own budget -- selected only because the query
             # above uses the narrowest budget any organisation could have.
@@ -326,7 +356,7 @@ def fail_expired_queued_jobs() -> int:
     return failed
 
 
-def _org_queue_bounds(organization_id) -> tuple[int, int]:
+def _org_queue_bounds(organization_id, *, strict: bool = False) -> tuple[int, int]:
     """This organisation's (wait budget, depth bound), in seconds and jobs.
 
     Both bounds answer "how much can this organisation's queue actually
@@ -350,9 +380,18 @@ def _org_queue_bounds(organization_id) -> tuple[int, int]:
     ("disable the bound") assigned in `cloud.py` would be re-derived straight
     back into force.
 
-    Non-strict: this is a bounds calculation, not an admission decision, so a
-    limiter lookup failure must not 500 a submit. `acquire_slot` is the strict
-    reader and still refuses on its own terms.
+    Non-strict BY DEFAULT: this is a bounds calculation, not an admission
+    decision, so a limiter lookup failure must not 500 a submit. `acquire_slot`
+    is the strict reader and still refuses on its own terms.
+
+    `strict=True` is for a caller whose decision is IRREVERSIBLE.
+    `fail_expired_queued_jobs` is the case: the fallback is the installation
+    ceiling, and a row that LOWERS a tenant's ceiling RAISES its wait budget
+    (fewer slots, longer legitimate drain), so on a Redis or database hiccup a
+    ceiling-1 tenant's 32h budget silently became the default 7h -- and the
+    jobs still draining normally inside it were written FAILED and their
+    documents DELETED. There is no undo for that, and the fallback was invisible
+    in the outcome. Raising instead lets that caller skip the tick and retry.
     """
     installation = settings.AGENT_KV_CONCURRENT_LIMIT
     configured_wait = settings.AGENT_KV_MAX_QUEUE_WAIT_SECONDS
@@ -378,7 +417,7 @@ def _org_queue_bounds(organization_id) -> tuple[int, int]:
         # Both pinned: no reason to resolve the row at all.
         return configured_wait, configured_depth
 
-    ceiling = _org_limit(str(organization_id))
+    ceiling = _org_limit(str(organization_id), strict=strict)
     wait = (
         queue_bounds.wait_budget_seconds(ceiling) if wait_is_derived else configured_wait
     )

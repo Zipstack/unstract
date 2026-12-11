@@ -68,7 +68,16 @@ def test_the_slug_is_tried_before_the_name():
 def test_the_name_is_tried_when_the_slug_misses():
     org = _Org()
     with mock.patch.object(_org_limit_shared, "Organization") as m_org:
-        m_org.objects.filter.return_value.first.side_effect = [None, org]
+        # The name lookup is ordered and sliced rather than `.first()`, because
+        # `Organization.name` is not unique and an ambiguous match is refused
+        # rather than resolved -- see
+        # `test_an_ambiguous_organisation_name_is_refused_not_guessed`.
+        m_org.objects.filter.side_effect = [
+            mock.MagicMock(**{"first.return_value": None}),
+            mock.MagicMock(
+                **{"order_by.return_value.__getitem__.return_value": [org]}
+            ),
+        ]
         assert _org_limit_shared.resolve_organization("Acme") is org
 
     assert m_org.objects.filter.call_args_list[1].kwargs == {"name": "Acme"}
@@ -79,7 +88,10 @@ def test_an_unknown_organisation_is_a_command_error_not_a_crash():
     Anything else gives an operator a traceback and no instruction.
     """
     with mock.patch.object(_org_limit_shared, "Organization") as m_org:
-        m_org.objects.filter.return_value.first.return_value = None
+        m_org.objects.filter.side_effect = [
+            mock.MagicMock(**{"first.return_value": None}),
+            mock.MagicMock(**{"order_by.return_value.__getitem__.return_value": []}),
+        ]
         with pytest.raises(CommandError) as exc:
             _org_limit_shared.resolve_organization("nope")
 
@@ -247,3 +259,98 @@ def test_clearing_the_cache_resolves_the_organisation_first():
     ):
         with pytest.raises(CommandError):
             call_command("agent_kv_clear_org_limit_cache", "nope")
+
+
+# ---------------------------------------------------------------------------
+# Cache invalidation after the row is already durable.
+# ---------------------------------------------------------------------------
+def test_a_redis_failure_in_the_invalidation_does_not_fail_the_command():
+    """The row is committed by the time this runs, so it must not raise.
+
+    `_clear_org_limit_cache` defers the delete to `on_commit`, which fires
+    AFTER the write is durable. django-redis raises on a Redis outage by default
+    and this project sets no `IGNORE_EXCEPTIONS`, so an unguarded `cache.delete`
+    there killed `agent_kv_set_org_limit` with a traceback having already made
+    the change -- and an operator who reads "it failed" re-runs or escalates
+    against a row that was in fact written.
+    """
+    from agent_kv import models
+
+    captured = []
+    with mock.patch.object(
+        models.transaction, "on_commit", side_effect=lambda fn: captured.append(fn)
+    ):
+        models._clear_org_limit_cache(42)
+
+    assert len(captured) == 1, "the delete must still be deferred to commit"
+    with mock.patch("django.core.cache.cache.delete", side_effect=RuntimeError("down")):
+        captured[0]()  # must not raise
+
+
+def test_the_invalidation_still_deletes_the_right_key():
+    """The containment above must not have turned the delete into a no-op."""
+    from agent_kv import models
+    from agent_kv.rate_limiter import org_limit_cache_key
+
+    captured = []
+    with mock.patch.object(
+        models.transaction, "on_commit", side_effect=lambda fn: captured.append(fn)
+    ):
+        models._clear_org_limit_cache(42)
+
+    with mock.patch("django.core.cache.cache.delete") as m_delete:
+        captured[0]()
+
+    m_delete.assert_called_once_with(org_limit_cache_key("42"))
+
+
+# ---------------------------------------------------------------------------
+# Resolving the organisation. `Organization.name` has no uniqueness constraint;
+# only `organization_id` does.
+# ---------------------------------------------------------------------------
+def test_an_ambiguous_organisation_name_is_refused_not_guessed():
+    """Two tenants can share a name, and this command edits a live ceiling.
+
+    `.filter(name=...).first()` with no ordering returned whichever row the
+    database handed back first, so the operator's change landed on an arbitrary
+    one of the matches and the confirmation line named the row it picked rather
+    than the one they meant.
+    """
+    from django.core.management.base import CommandError
+
+    from agent_kv.management.commands import _org_limit_shared as shared
+
+    a = mock.MagicMock(organization_id="acme-eu", name="Acme")
+    b = mock.MagicMock(organization_id="acme-us", name="Acme")
+
+    with mock.patch.object(shared, "Organization") as m_org:
+        # No slug match, two name matches.
+        m_org.objects.filter.side_effect = [
+            mock.MagicMock(**{"first.return_value": None}),
+            mock.MagicMock(
+                **{"order_by.return_value.__getitem__.return_value": [a, b]}
+            ),
+        ]
+        with pytest.raises(CommandError) as err:
+            shared.resolve_organization("Acme")
+
+    message = str(err.value)
+    assert "matches 2 organizations" in message
+    # Both candidates named, so the operator can pick without another query.
+    assert "acme-eu" in message and "acme-us" in message
+
+
+def test_an_unambiguous_organisation_name_still_resolves():
+    """The guard must refuse ambiguity, not every name lookup."""
+    from agent_kv.management.commands import _org_limit_shared as shared
+
+    only = mock.MagicMock(organization_id="acme-eu", name="Acme")
+
+    with mock.patch.object(shared, "Organization") as m_org:
+        m_org.objects.filter.side_effect = [
+            mock.MagicMock(**{"first.return_value": None}),
+            mock.MagicMock(
+                **{"order_by.return_value.__getitem__.return_value": [only]}
+            ),
+        ]
+        assert shared.resolve_organization("Acme") is only

@@ -82,9 +82,9 @@ Each of the first three takes an organization **ID or name**;
 `agent_kv_list_org_limits` takes none and lists every row. The ceiling is cached for
 `AGENT_KV_ORG_LIMIT_CACHE_TTL_SECONDS` (600 by default). The TTL is **not**
 refreshed on read, so it is a real bound for every organization however busy:
-a change made outside the commands below -- editing the row directly, or a
+a change made outside the commands above -- editing the row directly, or a
 `queryset.update()`, which bypasses the invalidation signal -- is felt within
-the TTL rather than persisting indefinitely. The commands above invalidate
+the TTL rather than persisting indefinitely. The commands themselves invalidate
 immediately on write.
 
 **A missing row is cached too.** Without that, every submit from every
@@ -182,7 +182,7 @@ The order that is safe:
 
 3. **Deploy** the older code, once that count is zero.
 
-Two settings that look like levers and are not:
+Three settings that look like levers and are not:
 
 - `AGENT_KV_MAX_QUEUE_WAIT_SECONDS=0` still returns `202` with
   `"queued": true` and fails the job at the next sweep tick, so callers get
@@ -235,7 +235,7 @@ tell them apart.
 | `code` | Means | What the caller should do |
 |---|---|---|
 | `key_rate_limit_exceeded` | The API key is over its 60/minute | Wait out `Retry-After`, then retry. Nothing was accepted or billed |
-| `limiter_unavailable` | A limiter's backend is unreachable; the request was refused rather than run unmetered | Back off and retry. **This is a deployment problem, not the caller's** |
+| `limiter_unavailable` | A limiter's backend is unreachable; the request was refused rather than run unmetered | Wait out `Retry-After` (a fixed 30s — the only one here that is a guess, since nothing knows when Redis returns), then retry. **This is a deployment problem, not the caller's** |
 | `queue_full` | The organization is at `AGENT_KV_MAX_QUEUED_PER_ORG` waiting jobs | Stop submitting and drain. **No `Retry-After`** — capacity frees as jobs finish, not after a fixed interval, so poll a job you already hold rather than retrying blind |
 | `org_concurrency_limit_exceeded` / `platform_concurrency_limit_exceeded` | A ceiling is full **and queueing is disabled** (`AGENT_KV_QUEUEING_ENABLED=false`) | Retry with backoff. **No `Retry-After`**, for the same reason as `queue_full`. With queueing on — the default — these are never sent |
 

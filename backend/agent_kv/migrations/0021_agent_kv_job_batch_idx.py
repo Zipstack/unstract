@@ -22,6 +22,13 @@ To build the index out of band first, so the migration no-ops on
     CREATE INDEX CONCURRENTLY IF NOT EXISTS agent_kv_job_batch_idx
         ON agent_kv_job (batch_id) WHERE batch_id IS NOT NULL;
 
+Run these in an INTERACTIVE `psql` session, where each statement is its own
+transaction. Do NOT paste them into a single `psql -c "..."`: that sends both
+statements in ONE transaction and `CONCURRENTLY` cannot run inside a
+transaction block, so the whole thing errors and does nothing. For a one-liner,
+drop the `SET` and schema-qualify the index instead -- which is the form the
+runtime hint below prints, and why it prints it without a `SET`.
+
 The definition check also fires on a database that applied an **earlier,
 pre-split `0019`** -- the version of that migration which created this index
 itself, before the index was moved here. That state exists only on a developer
@@ -36,6 +43,15 @@ long-running or idle-in-transaction session can hold `migrate` open. If the
 build is interrupted the index is left INVALID and every later `migrate` stops
 on the assertion below until it is dropped:
 `DROP INDEX CONCURRENTLY IF EXISTS agent_kv_job_batch_idx;` then re-run.
+
+**And that does NOT stop the deploy.** `backend/entrypoint.sh` has no `set -e`:
+`manage.py migrate` at `:29` is unguarded and `gunicorn` at `:97` runs
+unconditionally, so the pods come up GREEN serving a half-migrated schema. Worse,
+Django aborts the whole `migrate` at the FIRST failure, so every later migration
+in the project -- not just this app's -- silently never applies while nothing
+reports a problem. The symptom reaches you as unrelated errors from whichever
+app owned the next migration. Check `showmigrations` after any deploy that
+touches this, rather than trusting a green rollout.
 """
 
 from django.db import migrations, models

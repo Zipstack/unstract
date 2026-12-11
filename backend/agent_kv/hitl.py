@@ -514,6 +514,18 @@ def push_completed_job(
             queue,
         )
         packet_kwarg = {}
+        # Recorded, not only logged. The sibling branch above (no queue to fall
+        # back on) writes its reason onto the row, and this one wrote nothing --
+        # so a caller who named a packet and got `hitl_pushed: true` had no way
+        # to learn their packet had been dropped and the job routed somewhere
+        # else. The log line is gone by the time they ask, and this is the only
+        # durable record of what governed the push.
+        packet_fallback = (
+            f"packet {packet!r} could not be routed by this deployment's "
+            f"review app; fell back to queue {queue!r}"
+        )
+    else:
+        packet_fallback = ""
 
     if packet_kwarg:
         # Unconditional: no rules were resolved beside a packet (the resolver
@@ -523,6 +535,12 @@ def push_completed_job(
         selected, decision = True, PACKET_REASON
     else:
         selected, decision = _rules_decision(plugin, job, result)
+    if packet_fallback:
+        # Prefixed, so the fallback survives whichever branch above decided.
+        # `_record` filters falsy reasons, and `_rules_decision` can legitimately
+        # return an empty one when no rules were carried -- which is exactly the
+        # case a dropped packet produces, so appending to it would discard this.
+        decision = f"{packet_fallback}. {decision}" if decision else packet_fallback
     if not selected:
         # INFO, not WARNING: a rule declining a job is the feature working.
         # The reason is stored as well, because the log line is gone by the

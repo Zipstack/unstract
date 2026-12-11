@@ -14,13 +14,33 @@ def resolve_organization(org_ref: str) -> Organization:
     Both are accepted because an operator reading a support ticket has the
     slug and an operator reading a dashboard has the name, and guessing wrong
     costs a round trip.
+
+    An ambiguous NAME is refused rather than resolved. `Organization.name`
+    carries no uniqueness constraint -- only `organization_id` does -- so
+    `.filter(name=...).first()` with no ordering returned whichever row the
+    database happened to hand back first. These commands edit a production
+    concurrency ceiling, so that silently applied an operator's change to an
+    arbitrary one of the matching tenants, and the confirmation line named the
+    row it picked rather than the one they meant. The slug lookup needs no such
+    guard and keeps its fast path.
     """
     org = Organization.objects.filter(organization_id=org_ref).first()
-    if org is None:
-        org = Organization.objects.filter(name=org_ref).first()
-    if org is None:
+    if org is not None:
+        return org
+    by_name = list(
+        Organization.objects.filter(name=org_ref).order_by("organization_id")[:6]
+    )
+    if not by_name:
         raise CommandError(f'No organization with ID or name "{org_ref}"')
-    return org
+    if len(by_name) > 1:
+        slugs = ", ".join(o.organization_id for o in by_name[:5])
+        more = ", ..." if len(by_name) > 5 else ""
+        raise CommandError(
+            f'"{org_ref}" matches {len(by_name)} organizations by name '
+            f"({slugs}{more}). Organization names are not unique -- re-run with "
+            f"the organization ID of the one you mean."
+        )
+    return by_name[0]
 
 
 def describe(org: Organization) -> str:

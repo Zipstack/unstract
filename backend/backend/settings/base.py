@@ -419,7 +419,7 @@ from agent_kv import queue_bounds as _agent_kv_bounds  # noqa: E402
 # `MAX_FILES_ALLOWED`-file batch waits `ceil(MAX_FILES_ALLOWED / ceiling)`
 # extraction cycles. At the default ceiling of 5 and 32 files that is
 # `ceil(6.4)` = 7 cycles, each up to
-# `_AGENT_KV_WORST_CASE_EXTRACTION_SECONDS`.
+# `queue_bounds.WORST_CASE_EXTRACTION_SECONDS`.
 #
 # An hour -- the previous value, taken from AGENT_KV_SWEEP_GRACE_SECONDS --
 # failed the tail of the feature's own headline case whenever one document took

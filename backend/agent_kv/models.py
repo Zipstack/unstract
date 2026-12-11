@@ -1,3 +1,4 @@
+import logging
 import uuid
 
 from account_v2.models import User
@@ -10,6 +11,8 @@ from utils.models.base_model import BaseModel
 from utils.models.organization_mixin import DefaultOrganizationMixin
 
 from agent_kv.constants import TABLE_EXTRACTOR_NAME, V1_EXTRACTOR_NAME
+
+logger = logging.getLogger(__name__)
 
 
 class AgentKVKey(DefaultOrganizationMixin, BaseModel):
@@ -802,10 +805,16 @@ def _clear_org_limit_cache(organization_id) -> None:
     Deferred to COMMIT. `agent_kv_set_org_limit` goes through
     `update_or_create`, which Django wraps in `transaction.atomic`, so clearing
     inline left a window in which a concurrent submit read the pre-edit row and
-    wrote it back into the cache -- and `rate_limiter._org_limit` re-`set`s the
-    key on every hit, so that stale value never expired. `on_commit` fires
-    immediately when there is no transaction, so the uncommitted case is
-    unchanged.
+    wrote it back into the cache. `on_commit` fires immediately when there is
+    no transaction, so the uncommitted case is unchanged.
+
+    The window is the whole reason, and it does not depend on cache-hit TTL
+    refresh: an earlier version of this note justified `on_commit` by
+    `_org_limit` re-`set`ting the key on every hit, "so that stale value never
+    expired". That refresh is gone, and the window is still real -- a value
+    written back inside the transaction is served until its own TTL lapses,
+    which is exactly as long as an operator waits for an edit they have already
+    been told succeeded.
     """
     from django.core.cache import cache
     from django.db import transaction
@@ -813,7 +822,31 @@ def _clear_org_limit_cache(organization_id) -> None:
     from agent_kv.rate_limiter import org_limit_cache_key
 
     key = org_limit_cache_key(str(organization_id))
-    transaction.on_commit(lambda: cache.delete(key))
+
+    def _delete() -> None:
+        # Contained, because this runs AFTER the commit. The row is already
+        # durable by the time this fires, so letting a Redis failure escape
+        # kills the management command with a traceback having already made the
+        # change -- an operator then reads "it failed" and re-runs or escalates
+        # against a row that was in fact written. django-redis raises by default
+        # (this project sets no `IGNORE_EXCEPTIONS`), so a Redis outage really
+        # does reach here, and `cache.delete(..., robust=True)` is a django-redis
+        # extension the locmem backend used in tests does not accept.
+        #
+        # The stale ceiling this leaves is self-correcting: the key carries
+        # AGENT_KV_ORG_LIMIT_CACHE_TTL_SECONDS, and a Redis that is down is not
+        # serving the stale value either. Reporting it loudly is the whole fix.
+        try:
+            cache.delete(key)
+        except Exception:
+            logger.exception(
+                "agent-kv could not invalidate the cached concurrency ceiling "
+                "for organization %s; the row IS saved, and the old ceiling may "
+                "apply for up to AGENT_KV_ORG_LIMIT_CACHE_TTL_SECONDS",
+                organization_id,
+            )
+
+    transaction.on_commit(_delete)
 
 
 @receiver(post_delete, sender=AgentKVOrganizationRateLimit)

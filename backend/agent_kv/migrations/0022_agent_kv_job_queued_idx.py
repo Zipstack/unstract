@@ -32,6 +32,22 @@ stops on the assertion below until it is dropped:
 
 then re-run. Without the `search_path` line `IF EXISTS` matches nothing in the
 default schema and reports success, leaving the index in place.
+
+**And that does NOT stop the deploy.** `backend/entrypoint.sh` has no `set -e`:
+`manage.py migrate` at `:29` is unguarded and `gunicorn` at `:97` runs
+unconditionally, so the pods come up GREEN serving a half-migrated schema. Worse,
+Django aborts the whole `migrate` at the FIRST failure, so every later migration
+in the project -- not just this app's -- silently never applies while nothing
+reports a problem. The symptom reaches you as unrelated errors from whichever
+app owned the next migration. Check `showmigrations` after any deploy that
+touches this, rather than trusting a green rollout.
+
+Run these in an INTERACTIVE `psql` session, where each statement is its own
+transaction. Do NOT paste them into a single `psql -c "..."`: that sends both
+statements in ONE transaction and `CONCURRENTLY` cannot run inside a
+transaction block, so the whole thing errors and does nothing. For a one-liner,
+drop the `SET` and schema-qualify the index instead -- which is the form the
+runtime hint below prints, and why it prints it without a `SET`.
 """
 
 from django.db import migrations, models

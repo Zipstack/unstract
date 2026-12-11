@@ -6,17 +6,11 @@ two bounds for an organisation whose `AgentKVOrganizationRateLimit` row
 overrides that ceiling. Importing Django here would make the settings module
 import Django mid-load, so this file holds nothing but arithmetic.
 
-One definition, for two reasons that are both defects we have already had:
-
-* The bounds used to be computed only from `AGENT_KV_CONCURRENT_LIMIT` at
-  import. A per-org row lowering that ceiling left the budget assuming the
-  installation default, so one tenant's full batch was admitted by a depth
-  bound of 35 against 7 it could actually drain, and the tail came back FAILED
-  hours later while capacity drained exactly as designed -- each failed job
-  having already committed its document to object storage.
-* `_AGENT_KV_WORST_CASE_EXTRACTION_SECONDS` was restated as a bare `3600` in
-  the tests that check the two bounds agree, so raising the constant loosened
-  the assertion instead of failing it. A test that reads it from here cannot.
+**One definition, read by everyone.** Both bounds must be derived from the
+ceiling that actually applies -- which an `AgentKVOrganizationRateLimit` row may
+have lowered -- and the constants below must be read rather than restated, by
+production code and tests alike. A copy of either agrees with the original until
+one of them changes.
 """
 
 #: agent_kv.execution_serializers.SubmitSerializer.MAX_FILES_ALLOWED.
