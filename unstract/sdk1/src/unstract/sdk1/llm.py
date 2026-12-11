@@ -1238,9 +1238,17 @@ class LLM:
         completion_tokens = usage_data.get("completion_tokens", 0)
         total_tokens = usage_data.get("total_tokens", 0)
         # Prompt-caching token counts (populated by Anthropic / Bedrock-Anthropic
-        # when caching is enabled; 0 for every other provider/call).
+        # when caching is enabled).
         cache_creation_tokens = usage_data.get("cache_creation_input_tokens", 0) or 0
         cache_read_tokens = usage_data.get("cache_read_input_tokens", 0) or 0
+        if not cache_read_tokens:
+            # OpenAI / Azure OpenAI / Gemini report automatic prompt-cache hits
+            # only under prompt_tokens_details.cached_tokens.
+            details = usage_data.get("prompt_tokens_details")
+            if isinstance(details, Mapping):
+                cache_read_tokens = details.get("cached_tokens", 0) or 0
+            else:
+                cache_read_tokens = getattr(details, "cached_tokens", 0) or 0
 
         # Fall back to litellm when providers omit prompt tokens — avoids 0-token billing.
         if prompt_tokens == 0 and messages:
