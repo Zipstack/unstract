@@ -1,0 +1,3884 @@
+[
+  {
+    "endpoint": "adapter",
+    "id": "embedding1/azure",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/embedding1/static/azure.json",
+    "schema": {
+      "title": "Azure OpenAI Embedding",
+      "type": "object",
+      "required": [
+        "adapter_name",
+        "model",
+        "deployment_name",
+        "api_key",
+        "azure_endpoint",
+        "api_version"
+      ],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: azure-emb-1"
+        },
+        "model": {
+          "type": "string",
+          "title": "Model",
+          "default": "",
+          "description": "Provide the name of the model you defined in Azure console. Example: text-embedding-3-small, text-embedding-ada-002"
+        },
+        "deployment_name": {
+          "type": "string",
+          "title": "Deployment Name",
+          "default": "",
+          "description": "Provide the name of the deployment you defined in Azure console"
+        },
+        "api_key": {
+          "type": "string",
+          "title": "API Key",
+          "format": "password",
+          "description": "Provide the API key"
+        },
+        "api_version": {
+          "type": "string",
+          "title": "API Version",
+          "default": "2023-05-15",
+          "description": "Provide the API version. Refer to the documentation provided by Azure. Example: 2023-05-15"
+        },
+        "azure_endpoint": {
+          "type": "string",
+          "title": "Azure Endpoint",
+          "default": "",
+          "format": "uri",
+          "description": "Provide the Azure endpoint. Example: https://<your-deployment>.openai.azure.com/"
+        },
+        "dimensions": {
+          "type": "number",
+          "minimum": 1,
+          "multipleOf": 1,
+          "title": "Dimensions",
+          "description": "Output embedding dimensions. Only supported by text-embedding-3-* models. Leave empty for default dimensions."
+        },
+        "max_retries": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Max Retries",
+          "default": 3,
+          "description": "The maximum number of times to retry a request if it fails."
+        },
+        "timeout": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Timeout",
+          "default": 240,
+          "description": "Timeout for each request in seconds"
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "embedding1/bedrock",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/embedding1/static/bedrock.json",
+    "schema": {
+      "title": "Bedrock Embeddings",
+      "type": "object",
+      "required": ["region_name", "model", "adapter_name"],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: Bedrock-Embedding-1"
+        },
+        "model": {
+          "type": "string",
+          "title": "Model",
+          "default": "amazon.titan-embed-text-v2:0",
+          "description": "Model name. Refer to [Bedrock's documentation](https://docs.aws.amazon.com/bedrock/latest/userguide/models-supported.html) for the list of available models."
+        },
+        "region_name": {
+          "type": "string",
+          "title": "AWS Region name",
+          "description": "Provide the AWS Region name where the service is running. Eg. us-east-1"
+        },
+        "max_retries": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Max Retries",
+          "default": 3,
+          "description": "The maximum number of times to retry a request if it fails."
+        },
+        "timeout": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Timeout",
+          "default": 900,
+          "description": "Timeout in seconds"
+        },
+        "auth_type": {
+          "type": "string",
+          "title": "Authentication Type",
+          "enum": ["access_keys", "iam_role", "bearer_token"],
+          "enumNames": [
+            "Access Keys",
+            "IAM Role / Instance Profile (on-prem AWS only)",
+            "Bedrock API Key (Bearer Token)"
+          ],
+          "default": "access_keys",
+          "description": "Choose **Access Keys** for any deployment (provide your AWS Access Key ID and Secret). Choose **IAM Role / Instance Profile** only when Unstract is hosted on AWS infrastructure that already has ambient credentials — for example EKS pods with IRSA, ECS tasks with a task role, or EC2 instances with an instance profile. Choose **Bedrock API Key (Bearer Token)** to authenticate with an AWS Bedrock API key (`AWS_BEARER_TOKEN_BEDROCK`). The token is region-scoped — ensure the AWS Region below matches the key's region."
+        }
+      },
+      "dependencies": {
+        "auth_type": {
+          "oneOf": [
+            {
+              "properties": {
+                "auth_type": {
+                  "enum": ["access_keys"]
+                },
+                "aws_access_key_id": {
+                  "type": "string",
+                  "title": "AWS Access Key ID",
+                  "description": "Provide your AWS Access Key ID.",
+                  "format": "password"
+                },
+                "aws_secret_access_key": {
+                  "type": "string",
+                  "title": "AWS Secret Access Key",
+                  "description": "Provide your AWS Secret Access Key.",
+                  "format": "password"
+                }
+              },
+              "required": ["aws_access_key_id", "aws_secret_access_key"]
+            },
+            {
+              "properties": {
+                "auth_type": {
+                  "enum": ["iam_role"]
+                }
+              }
+            },
+            {
+              "properties": {
+                "auth_type": {
+                  "enum": ["bearer_token"]
+                },
+                "aws_bearer_token": {
+                  "type": "string",
+                  "title": "Bedrock API Key",
+                  "description": "Paste the Bedrock API key (bearer token) issued for your AWS account. See AWS docs on `AWS_BEARER_TOKEN_BEDROCK`.",
+                  "format": "password",
+                  "minLength": 1
+                }
+              },
+              "required": ["aws_bearer_token"]
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "embedding1/custom_openai",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/embedding1/static/custom_openai.json",
+    "schema": {
+      "title": "OpenAI Compatible Embedding",
+      "type": "object",
+      "required": ["adapter_name", "model", "api_base"],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: compatible-emb-1"
+        },
+        "model": {
+          "type": "string",
+          "title": "Model",
+          "description": "The embedding model name expected by your OpenAI-compatible endpoint. Examples: text-embedding-3-small, BAAI/bge-m3, nomic-embed-text"
+        },
+        "api_key": {
+          "type": ["string", "null"],
+          "title": "API Key",
+          "format": "password",
+          "description": "API key for your OpenAI-compatible endpoint. Leave empty if the endpoint does not require one."
+        },
+        "api_base": {
+          "type": "string",
+          "format": "uri",
+          "title": "API Base",
+          "description": "Base URL for the OpenAI-compatible embeddings endpoint. Examples: https://gateway.example.com/v1, https://llm.example.net/openai/v1"
+        },
+        "max_retries": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Max Retries",
+          "default": 3,
+          "description": "The maximum number of times to retry a request if it fails."
+        },
+        "timeout": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Timeout",
+          "default": 240,
+          "description": "Timeout in seconds"
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "embedding1/gemini",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/embedding1/static/gemini.json",
+    "schema": {
+      "title": "Gemini Embedding",
+      "type": "object",
+      "required": ["adapter_name", "api_key", "model"],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: gemini-emb-1"
+        },
+        "model": {
+          "type": "string",
+          "title": "Model",
+          "default": "gemini-embedding-001",
+          "description": "Provide the name of the model. The gemini/ prefix will be added automatically if omitted. Recommended: gemini-embedding-001 (stable, text-only). For multimodal input, use gemini-embedding-2-preview."
+        },
+        "api_key": {
+          "type": "string",
+          "title": "API Key",
+          "default": "",
+          "format": "password"
+        },
+        "timeout": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Timeout",
+          "default": 240,
+          "description": "Timeout in seconds"
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "embedding1/mistral",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/embedding1/static/mistral.json",
+    "schema": {
+      "title": "Mistral Embedding",
+      "type": "object",
+      "required": ["adapter_name", "api_key", "model"],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: mistral-emb-1"
+        },
+        "model": {
+          "type": "string",
+          "title": "Model",
+          "default": "mistral-embed",
+          "description": "Provide the name of the model. The mistral/ prefix will be added automatically if omitted. Recommended: mistral-embed."
+        },
+        "api_key": {
+          "type": "string",
+          "title": "API Key",
+          "default": "",
+          "format": "password",
+          "description": "API Key for Mistral embeddings"
+        },
+        "timeout": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Timeout",
+          "default": 240,
+          "description": "Timeout in seconds"
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "embedding1/nvidia_build",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/embedding1/static/nvidia_build.json",
+    "schema": {
+      "title": "NVIDIA Build Embedding",
+      "type": "object",
+      "required": ["adapter_name", "api_key", "model"],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: nvidia-build-emb-1"
+        },
+        "model": {
+          "type": "string",
+          "title": "Model",
+          "description": "The embedding model name as listed on [build.nvidia.com/models](https://build.nvidia.com/models). Examples: nvidia/nv-embedqa-e5-v5, nvidia/llama-3.2-nv-embedqa-1b-v2"
+        },
+        "api_key": {
+          "type": "string",
+          "title": "API Key",
+          "format": "password",
+          "description": "Your NVIDIA API key from [build.nvidia.com](https://build.nvidia.com)."
+        },
+        "api_base": {
+          "type": "string",
+          "format": "uri",
+          "title": "API Base",
+          "default": "https://integrate.api.nvidia.com/v1",
+          "description": "NVIDIA Build endpoint. Pre-filled with the default; change only if NVIDIA moves the base URL."
+        },
+        "max_retries": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Max Retries",
+          "default": 3,
+          "description": "The maximum number of times to retry a request if it fails."
+        },
+        "timeout": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Timeout",
+          "default": 240,
+          "description": "Timeout in seconds"
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "embedding1/ollama",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/embedding1/static/ollama.json",
+    "schema": {
+      "title": "Ollama Embedding",
+      "type": "object",
+      "required": ["adapter_name", "base_url", "model_name"],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: ollama-emb-1"
+        },
+        "model_name": {
+          "type": "string",
+          "title": "Model Name",
+          "default": "mxbai-embed-large",
+          "description": "Provide the name of the model to use for embedding. Example: mxbai-embed-large"
+        },
+        "base_url": {
+          "type": "string",
+          "title": "Base URL",
+          "default": "",
+          "description": "Provide the base URL where Ollama server is running. Example: `http://host.docker.internal:11434` or `http://localhost:11434`"
+        },
+        "max_retries": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Max Retries",
+          "default": 3,
+          "description": "The maximum number of times to retry a request if it fails."
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "embedding1/openai",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/embedding1/static/openai.json",
+    "schema": {
+      "title": "OpenAI Embedding",
+      "type": "object",
+      "required": ["adapter_name", "api_key"],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: openai-emb-1"
+        },
+        "model": {
+          "type": "string",
+          "title": "Model",
+          "default": "text-embedding-3-small",
+          "description": "Provide the name of the model. Recommended: text-embedding-3-small, text-embedding-3-large"
+        },
+        "api_key": {
+          "type": "string",
+          "title": "API Key",
+          "default": "",
+          "format": "password"
+        },
+        "api_base": {
+          "type": "string",
+          "title": "API Base",
+          "format": "uri",
+          "default": "https://api.openai.com/v1/"
+        },
+        "dimensions": {
+          "type": "number",
+          "minimum": 1,
+          "multipleOf": 1,
+          "title": "Dimensions",
+          "description": "Output embedding dimensions. Only supported by text-embedding-3-* models. Leave empty for default dimensions (1536 for small, 3072 for large)."
+        },
+        "max_retries": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Max Retries",
+          "default": 3,
+          "description": "The maximum number of times to retry a request if it fails."
+        },
+        "timeout": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Timeout",
+          "default": 240,
+          "description": "Timeout in seconds"
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "embedding1/vertexai",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/embedding1/static/vertexai.json",
+    "schema": {
+      "title": "Vertex AI Embedding",
+      "type": "object",
+      "required": ["adapter_name", "project", "json_credentials", "model"],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: vertexai-group-1"
+        },
+        "json_credentials": {
+          "type": "string",
+          "title": "Credentials",
+          "default": "",
+          "description": "Refer [GCloud docs](https://developers.google.com/workspace/guides/create-credentials#create_credentials_for_a_service_account) on adding keys for service account."
+        },
+        "model": {
+          "type": "string",
+          "title": "Model",
+          "default": "",
+          "description": "Provide the name of the model you defined for Vertex AI."
+        },
+        "project": {
+          "type": "string",
+          "title": "Project",
+          "default": "",
+          "description": "Provide the name of the deployment or project you defined for Vertex AI"
+        },
+        "location": {
+          "type": "string",
+          "title": "Location",
+          "default": "global",
+          "description": "The Google Cloud region for the Vertex AI endpoint (e.g., us-central1, global). If left empty, defaults to us-central1."
+        },
+        "embed_mode": {
+          "type": "string",
+          "title": "Embed Mode",
+          "description": "Embedding mode for Vertex AI's embedding model. Refer to [Vertext AI's documentation](https://cloud.google.com/vertex-ai/generative-ai/docs/embeddings/task-types) for more details.",
+          "enum": [
+            "default",
+            "classification",
+            "clustering",
+            "similarity",
+            "retrieval"
+          ],
+          "default": "default"
+        },
+        "max_retries": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Max Retries",
+          "default": 3,
+          "description": "The maximum number of times to retry a request if it fails."
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "llm1/anthropic",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/llm1/static/anthropic.json",
+    "schema": {
+      "title": "Anthropic LLM",
+      "type": "object",
+      "required": ["api_key", "model", "adapter_name"],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: anthropic-group-1"
+        },
+        "model": {
+          "type": "string",
+          "title": "Model",
+          "default": "claude-instant-1.2",
+          "description": "Model name. Refer to Anthropic's documentation for the list of available models."
+        },
+        "api_key": {
+          "type": "string",
+          "title": "API Key",
+          "default": "",
+          "description": "API Key",
+          "format": "password"
+        },
+        "max_tokens": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "default": 4096,
+          "title": "Maximum Output Tokens",
+          "description": "Maximum number of output tokens to limit LLM replies, the maximum possible differs from model to model."
+        },
+        "max_retries": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Max Retries",
+          "default": 3,
+          "format": "number",
+          "description": "Maximum number of retries"
+        },
+        "timeout": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Timeout",
+          "default": 900,
+          "description": "Timeout in seconds. Replies are streamed, so this bounds the wait for the first token and any silence between chunks, not the length of the whole reply."
+        },
+        "enable_streaming": {
+          "type": "boolean",
+          "title": "Enable Streaming",
+          "default": true,
+          "description": "Stream the model's reply and assemble it in the platform. Keeps the connection alive on long replies so a provider read timeout is not hit. Turn it off only for an endpoint that cannot stream."
+        },
+        "enable_thinking": {
+          "type": "boolean",
+          "title": "Enable Extended Thinking",
+          "default": false,
+          "description": "Enhances reasoning for complex tasks with step-by-step transparency. For more information checkout Anthropic's official [doc](https://docs.anthropic.com/en/docs/build-with-claude/extended-thinking)."
+        },
+        "enable_extended_context": {
+          "type": "boolean",
+          "title": "Enable Extended Context (1M)",
+          "default": false,
+          "description": "Enables 1M token context window (beta). Available for Sonnet 4 and 4.5. [Learn more](https://platform.claude.com/docs/en/build-with-claude/context-windows#1-m-token-context-window)"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "enable_thinking": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "budget_tokens": {
+                "type": "number",
+                "minimum": 1024,
+                "default": 1024,
+                "title": "Thinking Budget Tokens",
+                "description": "Sets the max tokens for Claude's internal reasoning when thinking is enabled"
+              }
+            },
+            "required": ["budget_tokens"]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "enable_thinking": {
+                "const": false
+              }
+            }
+          },
+          "then": {
+            "properties": {}
+          }
+        }
+      ]
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "llm1/anyscale",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/llm1/static/anyscale.json",
+    "schema": {
+      "title": "AnyScale LLM",
+      "type": "object",
+      "required": ["api_key", "adapter_name"],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: anyscale-group-1"
+        },
+        "model": {
+          "type": "string",
+          "title": "Model",
+          "default": "mistralai/Mistral-7B-Instruct-v0.1",
+          "description": "Model name. Example: mistralai/Mistral-7B-Instruct-v0.1"
+        },
+        "additional_kwargs": {
+          "type": "string",
+          "title": "Additional kwargs",
+          "default": "",
+          "description": "Additional kwargs to pass to the model."
+        },
+        "api_base": {
+          "type": "string",
+          "title": "API Base",
+          "default": "https://api.endpoints.anyscale.com/v1",
+          "format": "uri",
+          "description": "Base URL for the AnyScale API. Change it from the default if you are using a custom deployment."
+        },
+        "api_key": {
+          "type": "string",
+          "title": "API Key",
+          "format": "password",
+          "description": "API Key for the AnyScale API."
+        },
+        "max_tokens": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Maximum Output Tokens",
+          "default": 4096,
+          "description": "Maximum number of output tokens to limit LLM replies, maximum possible varies from model to model."
+        },
+        "max_retries": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Max Retries",
+          "default": 5,
+          "description": "Maximum number of retries to attempt when a request fails."
+        },
+        "enable_streaming": {
+          "type": "boolean",
+          "title": "Enable Streaming",
+          "default": true,
+          "description": "Stream the model's reply and assemble it in the platform. Keeps the connection alive on long replies so a provider read timeout is not hit. Turn it off only for an endpoint that cannot stream."
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "llm1/azure",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/llm1/static/azure.json",
+    "schema": {
+      "title": "Azure OpenAI LLM",
+      "type": "object",
+      "required": [
+        "adapter_name",
+        "deployment_name",
+        "api_key",
+        "azure_endpoint"
+      ],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: azure-group-1"
+        },
+        "model": {
+          "type": "string",
+          "title": "Model",
+          "default": "",
+          "description": "Provide the name of the model you defined in Azure console"
+        },
+        "deployment_name": {
+          "type": "string",
+          "title": "Deployment Name",
+          "default": "",
+          "description": "Provide the name of the deployment you defined in Azure console"
+        },
+        "api_key": {
+          "type": "string",
+          "title": "API Key",
+          "format": "password",
+          "description": "Provide the API key"
+        },
+        "api_version": {
+          "type": "string",
+          "title": "API Version",
+          "default": "2023-05-15",
+          "description": "Provide the API version. Refer to the documentation provided by Azure. Example: 2023-05-15"
+        },
+        "azure_endpoint": {
+          "type": "string",
+          "title": "Azure Endpoint",
+          "default": "",
+          "format": "uri",
+          "description": "Provide the Azure endpoint. Example: https://<your-deployment>.openai.azure.com/"
+        },
+        "max_tokens": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Maximum Output Tokens",
+          "default": 4096,
+          "description": "Maximum number of output tokens to limit LLM replies, leave it empty to use the maximum possible for the selected model."
+        },
+        "max_retries": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Max Retries",
+          "default": 5,
+          "description": "Maximum number of retries to attempt when a request fails."
+        },
+        "timeout": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Timeout",
+          "default": 900,
+          "description": "Timeout in seconds"
+        },
+        "enable_streaming": {
+          "type": "boolean",
+          "title": "Enable Streaming",
+          "default": true,
+          "description": "Stream the model's reply and assemble it in the platform. Keeps the connection alive on long replies so a provider read timeout is not hit. Turn it off only for an endpoint that cannot stream."
+        },
+        "enable_reasoning": {
+          "type": "boolean",
+          "title": "Enable Reasoning",
+          "default": false,
+          "description": "Allow the model to apply extra reasoning for complex tasks. May slightly increase latency and cost, typically within 20–50% depending on the level selected. Only applicable for [O series models](https://platform.openai.com/docs/models#reasoning)."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "enable_reasoning": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "reasoning_effort": {
+                "type": "string",
+                "enum": ["low", "medium", "high"],
+                "default": "medium",
+                "title": "Reasoning Effort",
+                "description": "Sets the Reasoning Strength when Reasoning Effort is enabled"
+              }
+            },
+            "required": ["reasoning_effort"]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "enable_reasoning": {
+                "const": false
+              }
+            }
+          },
+          "then": {
+            "properties": {}
+          }
+        }
+      ]
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "llm1/azure_ai",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/llm1/static/azure_ai.json",
+    "schema": {
+      "title": "Azure AI Foundry LLM",
+      "type": "object",
+      "required": ["adapter_name", "api_key", "api_base"],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: azure-ai-foundry-1"
+        },
+        "api_key": {
+          "type": "string",
+          "title": "API Key",
+          "format": "password",
+          "description": "Your Azure AI Foundry API key from the Azure portal."
+        },
+        "api_base": {
+          "type": "string",
+          "title": "Endpoint URL",
+          "format": "uri",
+          "default": "",
+          "description": "Azure AI Foundry endpoint URL. Example: https://<resource-name>.<region>.inference.ai.azure.com/ or https://<deployment>-serverless.<region>.inference.ai.azure.com/"
+        },
+        "model": {
+          "type": "string",
+          "title": "Model",
+          "default": "",
+          "description": "The model name deployed in Azure AI Foundry. Examples: command-r-plus, mistral-large-latest, gpt-4o"
+        },
+        "max_tokens": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Maximum Output Tokens",
+          "description": "Maximum number of output tokens to limit LLM replies. Leave empty to use model default."
+        },
+        "max_retries": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Max Retries",
+          "default": 5,
+          "description": "Maximum number of retries to attempt when a request fails."
+        },
+        "timeout": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Timeout",
+          "default": 900,
+          "description": "Request timeout in seconds."
+        },
+        "enable_streaming": {
+          "type": "boolean",
+          "title": "Enable Streaming",
+          "default": true,
+          "description": "Stream the model's reply and assemble it in the platform. Keeps the connection alive on long replies so a provider read timeout is not hit. Turn it off only for an endpoint that cannot stream."
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "llm1/bedrock",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/llm1/static/bedrock.json",
+    "schema": {
+      "title": "Bedrock LLM",
+      "type": "object",
+      "ui:order": [
+        "adapter_name",
+        "model",
+        "model_id",
+        "auth_type",
+        "aws_access_key_id",
+        "aws_secret_access_key",
+        "aws_bearer_token",
+        "aws_profile_name",
+        "region_name",
+        "*"
+      ],
+      "required": ["region_name", "model", "adapter_name"],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: Bedrock-1"
+        },
+        "model": {
+          "type": "string",
+          "title": "Model",
+          "default": "amazon.titan-text-express-v1",
+          "description": "Model name. Refer to [Bedrock's documentation](https://docs.aws.amazon.com/bedrock/latest/userguide/models-supported.html) for the list of available models. Models served by the Bedrock Mantle endpoint (the OpenAI GPT-5.x and GPT-OSS, Google Gemma 4 and xAI Grok families) are detected and routed there automatically — enter the bare model ID, e.g. `openai.gpt-5.6-terra`, not a `us.`/`global.` cross-Region inference profile ID."
+        },
+        "model_id": {
+          "type": "string",
+          "title": "Application Inference Profile ARN",
+          "description": "Optional ARN for Application Inference Profile for cost tracking. Example: arn:aws:bedrock:us-east-1:000000000000:application-inference-profile/xxxx. Not supported for models served by Bedrock Mantle (including GPT-5.x, GPT-OSS, Gemma 4 and Grok) — ignored with a warning."
+        },
+        "auth_type": {
+          "type": "string",
+          "title": "Authentication Type",
+          "enum": ["access_keys", "iam_role", "bearer_token"],
+          "enumNames": [
+            "Access Keys",
+            "IAM Role / Instance Profile (on-prem AWS only)",
+            "Bedrock API Key (Bearer Token)"
+          ],
+          "default": "access_keys",
+          "description": "Choose **Access Keys** for any deployment (provide your AWS Access Key ID and Secret). Choose **IAM Role / Instance Profile** only when Unstract is hosted on AWS infrastructure that already has ambient credentials — for example EKS pods with IRSA, ECS tasks with a task role, or EC2 instances with an instance profile. Choose **Bedrock API Key (Bearer Token)** to authenticate with an AWS Bedrock API key (`AWS_BEARER_TOKEN_BEDROCK`). The token is region-scoped — ensure the AWS Region below matches the key's region."
+        },
+        "aws_profile_name": {
+          "type": "string",
+          "title": "AWS Profile Name",
+          "description": "AWS SSO profile name for authentication. Use this instead of access keys when using AWS SSO. Example: dev-profile"
+        },
+        "region_name": {
+          "type": "string",
+          "title": "AWS Region Name",
+          "description": "Provide the AWS Region name where the service is running. Eg. us-east-1"
+        },
+        "enable_thinking": {
+          "type": "boolean",
+          "title": "Enable Extended Thinking",
+          "default": false,
+          "description": "Enhance reasoning for complex tasks. For Claude models this enables extended thinking with the token budget below. For GPT-5.x, GPT-OSS and Nova 2 models it enables the model's own reasoning at medium effort; the budget below does not apply. Models without reasoning support gain no reasoning, but note this setting pins the sampling temperature to 1 for **every** Bedrock model, so leave it off unless you want that."
+        },
+        "guardrail_identifier": {
+          "type": "string",
+          "title": "Bedrock Guardrail Identifier",
+          "description": "Optional. Apply an [AWS Bedrock Guardrail](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails.html) to moderate prompts and completions. Provide the guardrail ID (e.g. `ff6ujrregl1q`). Leave blank to disable. **Not supported for models served by Bedrock Mantle** (including GPT-5.x, GPT-OSS, Gemma 4 and Grok) — the Mantle endpoint has no guardrail field, so the setting is ignored with a warning and no moderation is applied."
+        },
+        "guardrail_version": {
+          "type": "string",
+          "title": "Bedrock Guardrail Version",
+          "description": "Version of the guardrail to apply. Use `DRAFT` for the working draft or a numeric version like `1`. Required when `Bedrock Guardrail Identifier` is set."
+        },
+        "guardrail_trace": {
+          "type": "string",
+          "title": "Bedrock Guardrail Trace",
+          "enum": ["enabled", "disabled"],
+          "default": "disabled",
+          "description": "Enable to include guardrail trace info in the response (useful for debugging which rule was triggered)."
+        },
+        "max_tokens": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "default": 4096,
+          "title": "Maximum Output Tokens",
+          "description": "Maximum number of output tokens to limit LLM replies, the maximum possible differs from model to model."
+        },
+        "max_retries": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Max Retries",
+          "default": 5,
+          "description": "Maximum number of retries to attempt when a request fails."
+        },
+        "timeout": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Timeout",
+          "default": 900,
+          "description": "Timeout in seconds"
+        },
+        "enable_streaming": {
+          "type": "boolean",
+          "title": "Enable Streaming",
+          "default": true,
+          "description": "Stream the model's reply and assemble it in the platform. Keeps the connection alive on long replies so a provider read timeout is not hit. Turn it off only for an endpoint that cannot stream."
+        }
+      },
+      "dependencies": {
+        "auth_type": {
+          "oneOf": [
+            {
+              "properties": {
+                "auth_type": {
+                  "enum": ["access_keys"]
+                },
+                "aws_access_key_id": {
+                  "type": "string",
+                  "title": "AWS Access Key ID",
+                  "description": "Provide your AWS Access Key ID.",
+                  "format": "password"
+                },
+                "aws_secret_access_key": {
+                  "type": "string",
+                  "title": "AWS Secret Access Key",
+                  "description": "Provide your AWS Secret Access Key.",
+                  "format": "password"
+                }
+              },
+              "required": ["aws_access_key_id", "aws_secret_access_key"]
+            },
+            {
+              "properties": {
+                "auth_type": {
+                  "enum": ["iam_role"]
+                }
+              }
+            },
+            {
+              "properties": {
+                "auth_type": {
+                  "enum": ["bearer_token"]
+                },
+                "aws_bearer_token": {
+                  "type": "string",
+                  "title": "Bedrock API Key",
+                  "description": "Paste the Bedrock API key (bearer token) issued for your AWS account. See AWS docs on `AWS_BEARER_TOKEN_BEDROCK`.",
+                  "format": "password",
+                  "minLength": 1
+                }
+              },
+              "required": ["aws_bearer_token"]
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "enable_thinking": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "budget_tokens": {
+                "type": "number",
+                "minimum": 1024,
+                "default": 1024,
+                "title": "Thinking Budget Tokens (Claude only)",
+                "description": "Sets the max tokens for Claude's internal reasoning when extended thinking is enabled. Ignored by non-Claude models, which reason at a fixed effort instead."
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "enable_thinking": {
+                "const": false
+              }
+            }
+          },
+          "then": {
+            "properties": {}
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "guardrail_identifier": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": ["guardrail_identifier"]
+          },
+          "then": {
+            "required": ["guardrail_version"]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "llm1/custom_openai",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/llm1/static/custom_openai.json",
+    "schema": {
+      "title": "OpenAI Compatible",
+      "type": "object",
+      "required": ["adapter_name", "api_base"],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: compatible-gateway-1"
+        },
+        "api_key": {
+          "type": ["string", "null"],
+          "title": "API Key",
+          "format": "password",
+          "description": "API key for your OpenAI-compatible endpoint. Leave empty if the endpoint does not require one."
+        },
+        "model": {
+          "type": "string",
+          "title": "Model",
+          "description": "The model name expected by your OpenAI-compatible endpoint. Examples: gateway-model, gpt-4o-mini, openai/gpt-4o"
+        },
+        "api_base": {
+          "type": "string",
+          "format": "url",
+          "title": "API Base",
+          "description": "Base URL for the OpenAI-compatible endpoint. Examples: https://gateway.example.com/v1, https://llm.example.net/openai/v1"
+        },
+        "max_tokens": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Maximum Output Tokens",
+          "default": 4096,
+          "description": "Maximum number of output tokens to limit LLM replies. Leave it empty to use the provider default. Sent as `max_completion_tokens` when Enable Reasoning is on."
+        },
+        "max_retries": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Max Retries",
+          "default": 5,
+          "description": "The maximum number of times to retry a request if it fails."
+        },
+        "timeout": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Timeout",
+          "default": 900,
+          "description": "Timeout in seconds."
+        },
+        "enable_streaming": {
+          "type": "boolean",
+          "title": "Enable Streaming",
+          "default": true,
+          "description": "Stream the model's reply and assemble it in the platform. Keeps the connection alive on long replies so a provider read timeout is not hit. Turn it off only for an endpoint that cannot stream."
+        },
+        "enable_reasoning": {
+          "type": "boolean",
+          "title": "Enable Reasoning",
+          "default": false,
+          "description": "Auto-detected for OpenAI reasoning families (gpt-5, o1, o3, o4). Toggle on for gateway aliases that hide the underlying reasoning model behind a custom name. Drops `temperature` and sends `max_completion_tokens` and `reasoning_effort` via `extra_body` so the upstream API accepts them."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "enable_reasoning": {
+                "const": true
+              }
+            },
+            "required": ["enable_reasoning"]
+          },
+          "then": {
+            "properties": {
+              "reasoning_effort": {
+                "type": "string",
+                "enum": ["low", "medium", "high"],
+                "default": "medium",
+                "title": "Reasoning Effort",
+                "description": "Sets the reasoning strength when Enable Reasoning is on."
+              }
+            },
+            "required": ["reasoning_effort"]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "enable_reasoning": {
+                "const": false
+              }
+            },
+            "required": ["enable_reasoning"]
+          },
+          "then": {
+            "properties": {}
+          }
+        }
+      ]
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "llm1/gemini",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/llm1/static/gemini.json",
+    "schema": {
+      "title": "Gemini LLM",
+      "type": "object",
+      "required": ["adapter_name", "api_key", "model"],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: gemini-group-1"
+        },
+        "api_key": {
+          "type": "string",
+          "title": "API Key",
+          "default": "",
+          "description": "Google AI Studio API key",
+          "format": "password"
+        },
+        "model": {
+          "type": "string",
+          "title": "Model",
+          "default": "gemini-2.0-flash",
+          "description": "Supported: gemini-2.0-flash, gemini-2.5-pro, gemini-2.5-flash, gemini-1.5-pro, gemini-1.5-flash. The gemini/ prefix will be added automatically if omitted."
+        },
+        "temperature": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 2,
+          "title": "Temperature",
+          "default": 0.1,
+          "description": "Sampling temperature between 0 and 2"
+        },
+        "max_tokens": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "default": 8192,
+          "title": "Maximum Output Tokens",
+          "description": "Maximum number of output tokens to limit LLM replies, the maximum possible differs from model to model."
+        },
+        "timeout": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Timeout",
+          "default": 600,
+          "description": "Timeout in seconds"
+        },
+        "enable_streaming": {
+          "type": "boolean",
+          "title": "Enable Streaming",
+          "default": true,
+          "description": "Stream the model's reply and assemble it in the platform. Keeps the connection alive on long replies so a provider read timeout is not hit. Turn it off only for an endpoint that cannot stream."
+        },
+        "max_retries": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "default": 3,
+          "title": "Max Retries",
+          "description": "Maximum number of retries"
+        },
+        "enable_thinking": {
+          "type": "boolean",
+          "title": "Enable Thinking Mode",
+          "default": false,
+          "description": "Enable extended thinking for supported models. Thinking mode is only supported on: gemini-2.5-pro, gemini-2.5-flash. When enabled, temperature is forced to 1."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "enable_thinking": {
+                "const": true
+              }
+            },
+            "required": ["enable_thinking"]
+          },
+          "then": {
+            "required": ["budget_tokens"],
+            "properties": {
+              "budget_tokens": {
+                "type": "integer",
+                "minimum": 1024,
+                "default": 1024,
+                "title": "Budget Tokens",
+                "description": "Number of tokens allocated for the thinking process. Minimum: 1024."
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "llm1/minimax",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/llm1/static/minimax.json",
+    "schema": {
+      "title": "MiniMax",
+      "type": "object",
+      "required": ["adapter_name", "api_key", "model"],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: minimax-1"
+        },
+        "api_key": {
+          "type": "string",
+          "title": "API Key",
+          "format": "password",
+          "description": "Your MiniMax API key from [platform.minimax.io](https://platform.minimax.io)."
+        },
+        "model": {
+          "type": "string",
+          "title": "Model",
+          "default": "MiniMax-M3",
+          "examples": ["MiniMax-M3", "MiniMax-M2.7"],
+          "description": "The model name as listed in [MiniMax's model docs](https://platform.minimax.io/docs/api-reference/text-openai-api). Examples: MiniMax-M3, MiniMax-M2.7. See [MiniMax pricing](https://platform.minimax.io/docs/guides/pricing-paygo) for rates and context windows."
+        },
+        "api_base": {
+          "type": "string",
+          "format": "url",
+          "title": "API Base",
+          "default": "https://api.minimax.io/v1",
+          "description": "MiniMax endpoint. Pre-filled with the global OpenAI-compatible base. A base whose path ends in `/anthropic` is sent using the Anthropic-compatible protocol; any other base uses the OpenAI-compatible protocol. China accounts use the `api.minimaxi.com` host. See [MiniMax API docs](https://platform.minimax.io/docs/api-reference/text-openai-api)."
+        },
+        "service_tier": {
+          "type": "string",
+          "title": "Service Tier",
+          "enum": ["standard", "priority"],
+          "default": "standard",
+          "description": "Priority requests receive faster admission at a higher price. See [MiniMax pricing](https://platform.minimax.io/docs/guides/pricing-paygo). Note that cost tracking records standard-tier rates."
+        },
+        "max_tokens": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Maximum Output Tokens",
+          "default": 4096,
+          "description": "Maximum number of output tokens to limit LLM replies. Leave it empty to use the provider default."
+        },
+        "max_retries": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Max Retries",
+          "default": 5,
+          "description": "The maximum number of times to retry a request if it fails."
+        },
+        "timeout": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Timeout",
+          "default": 900,
+          "description": "Timeout in seconds."
+        },
+        "enable_streaming": {
+          "type": "boolean",
+          "title": "Enable Streaming",
+          "default": true,
+          "description": "Stream the model's reply and assemble it in the platform. Keeps the connection alive on long replies so a provider read timeout is not hit. Turn it off only for an endpoint that cannot stream."
+        },
+        "enable_thinking": {
+          "type": "boolean",
+          "title": "Enable Thinking",
+          "description": "Override the protocol default for MiniMax-M3: OpenAI-compatible requests default to adaptive thinking, while Anthropic-compatible requests default to disabled thinking. MiniMax-M2.x models always keep thinking enabled. See [MiniMax API docs](https://platform.minimax.io/docs/api-reference/text-openai-api)."
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "llm1/mistral",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/llm1/static/mistral.json",
+    "schema": {
+      "title": "Mistral AI LLM",
+      "type": "object",
+      "required": ["adapter_name", "api_key", "model"],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: mistral-group-1"
+        },
+        "model": {
+          "type": "string",
+          "title": "Model",
+          "default": "mistral-large-latest",
+          "description": "Provide the model name. Examples: mistral-large-latest, mistral-small-latest, magistral-medium-2506, magistral-small-2506"
+        },
+        "api_key": {
+          "type": "string",
+          "title": "API Key",
+          "format": "password",
+          "description": "API Key for Mistral AI LLM"
+        },
+        "max_retries": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Max Retries",
+          "default": 5,
+          "description": "Maximum number of retries to attempt when a request fails."
+        },
+        "max_tokens": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "default": 4096,
+          "title": "Maximum Output Tokens",
+          "description": "Maximum number of output tokens to limit LLM replies, the maximum possible differs from model to model."
+        },
+        "timeout": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Timeout",
+          "default": 900,
+          "description": "Timeout in seconds"
+        },
+        "enable_streaming": {
+          "type": "boolean",
+          "title": "Enable Streaming",
+          "default": true,
+          "description": "Stream the model's reply and assemble it in the platform. Keeps the connection alive on long replies so a provider read timeout is not hit. Turn it off only for an endpoint that cannot stream."
+        },
+        "enable_reasoning": {
+          "type": "boolean",
+          "title": "Enable Reasoning",
+          "default": false,
+          "description": "Enable reasoning capabilities for Magistral models (magistral-medium-2506, magistral-small-2506). Provides step-by-step reasoning for complex tasks."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "enable_reasoning": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "reasoning_effort": {
+                "type": "string",
+                "enum": ["low", "medium", "high"],
+                "default": "medium",
+                "title": "Reasoning Effort",
+                "description": "Controls the depth of reasoning. Higher values provide more thorough analysis but may increase latency and cost."
+              }
+            },
+            "required": ["reasoning_effort"]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "enable_reasoning": {
+                "const": false
+              }
+            }
+          },
+          "then": {
+            "properties": {}
+          }
+        }
+      ]
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "llm1/nvidia_build",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/llm1/static/nvidia_build.json",
+    "schema": {
+      "title": "NVIDIA Build",
+      "type": "object",
+      "required": ["adapter_name", "api_key", "model"],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: nvidia-build-1"
+        },
+        "api_key": {
+          "type": "string",
+          "title": "API Key",
+          "format": "password",
+          "description": "Your NVIDIA API key from [build.nvidia.com](https://build.nvidia.com)."
+        },
+        "model": {
+          "type": "string",
+          "title": "Model",
+          "description": "The model name as listed on [build.nvidia.com/models](https://build.nvidia.com/models). Examples: nvidia/nemotron-mini-4b-instruct, meta/llama-3.1-70b-instruct"
+        },
+        "api_base": {
+          "type": "string",
+          "format": "url",
+          "title": "API Base",
+          "default": "https://integrate.api.nvidia.com/v1",
+          "description": "NVIDIA Build endpoint. Pre-filled with the default; change only if NVIDIA moves the base URL."
+        },
+        "max_tokens": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Maximum Output Tokens",
+          "default": 4096,
+          "description": "Maximum number of output tokens to limit LLM replies. Leave it empty to use the provider default. Sent as `max_completion_tokens` when Enable Reasoning is on."
+        },
+        "max_retries": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Max Retries",
+          "default": 5,
+          "description": "The maximum number of times to retry a request if it fails."
+        },
+        "timeout": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Timeout",
+          "default": 900,
+          "description": "Timeout in seconds."
+        },
+        "enable_streaming": {
+          "type": "boolean",
+          "title": "Enable Streaming",
+          "default": true,
+          "description": "Stream the model's reply and assemble it in the platform. Keeps the connection alive on long replies so a provider read timeout is not hit. Turn it off only for an endpoint that cannot stream."
+        },
+        "enable_reasoning": {
+          "type": "boolean",
+          "title": "Enable Reasoning",
+          "default": false,
+          "description": "Toggle on for reasoning models to drop `temperature` and send `max_completion_tokens` and `reasoning_effort` via `extra_body` so the upstream API accepts them."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "enable_reasoning": {
+                "const": true
+              }
+            },
+            "required": ["enable_reasoning"]
+          },
+          "then": {
+            "properties": {
+              "reasoning_effort": {
+                "type": "string",
+                "enum": ["low", "medium", "high"],
+                "default": "medium",
+                "title": "Reasoning Effort",
+                "description": "Sets the reasoning strength when Enable Reasoning is on."
+              }
+            },
+            "required": ["reasoning_effort"]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "enable_reasoning": {
+                "const": false
+              }
+            },
+            "required": ["enable_reasoning"]
+          },
+          "then": {
+            "properties": {}
+          }
+        }
+      ]
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "llm1/ollama",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/llm1/static/ollama.json",
+    "schema": {
+      "title": "Ollama AI LLM",
+      "type": "object",
+      "required": ["adapter_name", "base_url", "model"],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this LLM adapter instance. Example: ollama-instance-1"
+        },
+        "model": {
+          "type": "string",
+          "title": "Model",
+          "default": "",
+          "description": "Provide the model name to be used. Example: llama3.1, llama3, mistral, deepseek-r1"
+        },
+        "base_url": {
+          "type": "string",
+          "title": "Base URL",
+          "default": "",
+          "description": "Provide the base URL where Ollama server is running. Example: http://host.docker.internal:11434 or http://localhost:11434"
+        },
+        "max_tokens": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Maximum Output Tokens",
+          "description": "Maximum number of output tokens to generate. Maps to Ollama's num_predict parameter."
+        },
+        "temperature": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 2,
+          "title": "Temperature",
+          "default": 0.7,
+          "description": "Controls randomness. Lower values make output more focused and deterministic (0-2)."
+        },
+        "context_window": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Context Window",
+          "default": 3900,
+          "description": "The maximum number of context tokens for the model."
+        },
+        "max_retries": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Max Retries",
+          "default": 3,
+          "description": "The maximum number of times to retry a request if it fails."
+        },
+        "enable_streaming": {
+          "type": "boolean",
+          "title": "Enable Streaming",
+          "default": true,
+          "description": "Stream the model's reply and assemble it in the platform. Keeps the connection alive on long replies so a provider read timeout is not hit. Turn it off only for an endpoint that cannot stream."
+        },
+        "request_timeout": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Request Timeout",
+          "default": 900,
+          "description": "Request timeout in seconds"
+        },
+        "json_mode": {
+          "type": "boolean",
+          "title": "JSON Mode",
+          "default": false,
+          "description": "Enable JSON mode to constrain output to valid JSON. Useful for structured data extraction."
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "llm1/openai",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/llm1/static/openai.json",
+    "schema": {
+      "title": "OpenAI LLM",
+      "type": "object",
+      "required": ["adapter_name", "api_key", "api_base"],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: openai-group-1"
+        },
+        "api_key": {
+          "type": "string",
+          "title": "API Key",
+          "format": "password",
+          "description": "Your OpenAI API key."
+        },
+        "model": {
+          "type": "string",
+          "title": "Model",
+          "default": "gpt-3.5-turbo",
+          "description": "The model to use for the API request. Refer to https://platform.openai.com/docs/models"
+        },
+        "api_base": {
+          "type": "string",
+          "format": "url",
+          "title": "API Base",
+          "default": "https://api.openai.com/v1",
+          "description": "Provide the OpenAI endpoint. Example: https://api.openai.com/v1"
+        },
+        "api_version": {
+          "type": "string",
+          "title": "API Version",
+          "default": "2023-05-15",
+          "description": "Provide the API version. Refer to the documentation provided by OpenAI. Example: 2023-05-15"
+        },
+        "max_tokens": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Maximum Output Tokens",
+          "default": 4096,
+          "description": "Maximum number of output tokens to limit LLM replies, leave it empty to use the maximum possible for the selected model."
+        },
+        "max_retries": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Max Retries",
+          "default": 5,
+          "description": "The maximum number of times to retry a request if it fails."
+        },
+        "timeout": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Timeout",
+          "default": 900,
+          "description": "Timeout in seconds"
+        },
+        "enable_streaming": {
+          "type": "boolean",
+          "title": "Enable Streaming",
+          "default": true,
+          "description": "Stream the model's reply and assemble it in the platform. Keeps the connection alive on long replies so a provider read timeout is not hit. Turn it off only for an endpoint that cannot stream."
+        },
+        "enable_reasoning": {
+          "type": "boolean",
+          "title": "Enable Reasoning",
+          "default": false,
+          "description": "Allow the model to apply extra reasoning for complex tasks. May slightly increase latency and cost, typically within 20–50% depending on the level selected. Only applicable for [O series models](https://platform.openai.com/docs/models#reasoning)."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "enable_reasoning": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "reasoning_effort": {
+                "type": "string",
+                "enum": ["low", "medium", "high"],
+                "default": "medium",
+                "title": "Reasoning Effort",
+                "description": "Sets the Reasoning Strength when Reasoning Effort is enabled"
+              }
+            },
+            "required": ["reasoning_effort"]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "enable_reasoning": {
+                "const": false
+              }
+            }
+          },
+          "then": {
+            "properties": {}
+          }
+        }
+      ]
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "llm1/openrouter",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/llm1/static/openrouter.json",
+    "schema": {
+      "title": "OpenRouter",
+      "type": "object",
+      "required": ["adapter_name", "api_key", "model"],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: openrouter-1"
+        },
+        "api_key": {
+          "type": "string",
+          "title": "API Key",
+          "format": "password",
+          "description": "Your OpenRouter API key from [openrouter.ai/keys](https://openrouter.ai/keys)."
+        },
+        "model": {
+          "type": "string",
+          "title": "Model",
+          "description": "The model slug as listed on [openrouter.ai/models](https://openrouter.ai/models). Examples: openai/gpt-4o, anthropic/claude-3.5-sonnet, meta-llama/llama-3.1-70b-instruct"
+        },
+        "api_base": {
+          "type": "string",
+          "format": "url",
+          "title": "API Base",
+          "default": "https://openrouter.ai/api/v1",
+          "description": "OpenRouter endpoint. Pre-filled with the default; change only if OpenRouter moves the base URL."
+        },
+        "max_tokens": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Maximum Output Tokens",
+          "default": 4096,
+          "description": "Maximum number of output tokens to limit LLM replies. Leave it empty to use the provider default."
+        },
+        "max_retries": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Max Retries",
+          "default": 5,
+          "description": "The maximum number of times to retry a request if it fails."
+        },
+        "timeout": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Timeout",
+          "default": 900,
+          "description": "Timeout in seconds."
+        },
+        "enable_streaming": {
+          "type": "boolean",
+          "title": "Enable Streaming",
+          "default": true,
+          "description": "Stream the model's reply and assemble it in the platform. Keeps the connection alive on long replies so a provider read timeout is not hit. Turn it off only for an endpoint that cannot stream."
+        },
+        "enable_reasoning": {
+          "type": "boolean",
+          "title": "Enable Reasoning",
+          "default": false,
+          "description": "Toggle on for reasoning models to send `reasoning_effort` to OpenRouter. See [OpenRouter reasoning docs](https://openrouter.ai/docs/use-cases/reasoning-tokens)."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "enable_reasoning": {
+                "const": true
+              }
+            },
+            "required": ["enable_reasoning"]
+          },
+          "then": {
+            "properties": {
+              "reasoning_effort": {
+                "type": "string",
+                "enum": ["low", "medium", "high"],
+                "default": "medium",
+                "title": "Reasoning Effort",
+                "description": "Sets the reasoning strength when Enable Reasoning is on."
+              }
+            },
+            "required": ["reasoning_effort"]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "enable_reasoning": {
+                "const": false
+              }
+            },
+            "required": ["enable_reasoning"]
+          },
+          "then": {
+            "properties": {}
+          }
+        }
+      ]
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "llm1/vertex_ai",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/llm1/static/vertex_ai.json",
+    "schema": {
+      "title": "Vertex AI LLM",
+      "type": "object",
+      "required": ["adapter_name", "project", "json_credentials", "model"],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: vertexai-group-1"
+        },
+        "json_credentials": {
+          "type": "string",
+          "title": "Credentials",
+          "default": "",
+          "description": "Refer [GCloud docs](https://developers.google.com/workspace/guides/create-credentials#create_credentials_for_a_service_account) on adding keys for service account."
+        },
+        "model": {
+          "type": "string",
+          "title": "Model",
+          "default": "",
+          "description": "Provide the name of the model you defined for Vertex AI"
+        },
+        "project": {
+          "type": "string",
+          "title": "Project",
+          "default": "",
+          "description": "Provide the name of the deployment or project you defined for Vertex AI"
+        },
+        "location": {
+          "type": "string",
+          "title": "Location",
+          "default": "global",
+          "description": "The Google Cloud region for the Vertex AI endpoint (e.g., us-central1, global). If left empty, defaults to us-central1."
+        },
+        "max_retries": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Max Retries",
+          "default": 5,
+          "description": "Maximum number of retries to attempt when a request fails."
+        },
+        "enable_streaming": {
+          "type": "boolean",
+          "title": "Enable Streaming",
+          "default": true,
+          "description": "Stream the model's reply and assemble it in the platform. Keeps the connection alive on long replies so a provider read timeout is not hit. Turn it off only for an endpoint that cannot stream."
+        },
+        "max_tokens": {
+          "type": "number",
+          "minimum": 0,
+          "multipleOf": 1,
+          "title": "Max output tokens",
+          "default": 4096,
+          "description": "Maximum number of output tokens to generate. This is limited by the maximum supported by the model and will vary from model to model"
+        },
+        "safety_settings": {
+          "type": "object",
+          "title": "Safety Settings",
+          "description": "Vertex AI's configurable safety filters",
+          "properties": {
+            "dangerous_content": {
+              "type": "string",
+              "title": "Dangerous Content",
+              "enum": [
+                "HARM_BLOCK_THRESHOLD_UNSPECIFIED",
+                "BLOCK_LOW_AND_ABOVE",
+                "BLOCK_MEDIUM_AND_ABOVE",
+                "BLOCK_ONLY_HIGH",
+                "BLOCK_NONE",
+                "OFF"
+              ],
+              "default": "BLOCK_ONLY_HIGH",
+              "description": "Settings for HARM_CATEGORY_DANGEROUS_CONTENT"
+            },
+            "hate_speech": {
+              "type": "string",
+              "title": "Hate Speech",
+              "enum": [
+                "HARM_BLOCK_THRESHOLD_UNSPECIFIED",
+                "BLOCK_LOW_AND_ABOVE",
+                "BLOCK_MEDIUM_AND_ABOVE",
+                "BLOCK_ONLY_HIGH",
+                "BLOCK_NONE",
+                "OFF"
+              ],
+              "default": "BLOCK_ONLY_HIGH",
+              "description": "Settings for HARM_CATEGORY_HATE_SPEECH"
+            },
+            "harassment": {
+              "type": "string",
+              "title": "Harassment",
+              "enum": [
+                "HARM_BLOCK_THRESHOLD_UNSPECIFIED",
+                "BLOCK_LOW_AND_ABOVE",
+                "BLOCK_MEDIUM_AND_ABOVE",
+                "BLOCK_ONLY_HIGH",
+                "BLOCK_NONE",
+                "OFF"
+              ],
+              "default": "BLOCK_ONLY_HIGH",
+              "description": "Settings for HARM_CATEGORY_HARASSMENT"
+            },
+            "sexual_content": {
+              "type": "string",
+              "title": "Sexual Content",
+              "enum": [
+                "HARM_BLOCK_THRESHOLD_UNSPECIFIED",
+                "BLOCK_LOW_AND_ABOVE",
+                "BLOCK_MEDIUM_AND_ABOVE",
+                "BLOCK_ONLY_HIGH",
+                "BLOCK_NONE",
+                "OFF"
+              ],
+              "default": "BLOCK_ONLY_HIGH",
+              "description": "Settings for HARM_CATEGORY_SEXUAL_CONTENT"
+            },
+            "other": {
+              "type": "string",
+              "title": "Other",
+              "enum": [
+                "HARM_BLOCK_THRESHOLD_UNSPECIFIED",
+                "BLOCK_LOW_AND_ABOVE",
+                "BLOCK_MEDIUM_AND_ABOVE",
+                "BLOCK_ONLY_HIGH",
+                "BLOCK_NONE",
+                "OFF"
+              ],
+              "default": "BLOCK_ONLY_HIGH",
+              "description": "Settings for HARM_CATEGORY_OTHER"
+            }
+          }
+        },
+        "enable_thinking": {
+          "type": "boolean",
+          "title": "Enable Extended Thinking",
+          "default": false,
+          "description": "Enhance reasoning for complex tasks with step-by-step transparency. Available for supported Gemini models."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "enable_thinking": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "budget_tokens": {
+                "type": "number",
+                "minimum": -1,
+                "default": 1024,
+                "title": "Thinking Budget Tokens",
+                "description": "Sets the max tokens for Gemini's internal reasoning when thinking is enabled. Use -1 for dynamic thinking budget (model determines optimal token allocation)."
+              }
+            },
+            "required": ["budget_tokens"]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "enable_thinking": {
+                "const": false
+              }
+            }
+          },
+          "then": {
+            "properties": {}
+          }
+        }
+      ]
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "ocr/google_document_ai",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/ocr/google_document_ai/src/static/json_schema.json",
+    "schema": {
+      "title": "Google Document AI OCR",
+      "type": "object",
+      "required": ["adapter_name", "url", "credentials"],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: google-document-ai-1"
+        },
+        "url": {
+          "type": "string",
+          "title": "URL",
+          "default": "",
+          "format": "uri",
+          "description": "The URL of the Google Document AI endpoint for the processor Example: https://{endpoint}/v1/projects/{project}/locations/{location}/processors/{processor}"
+        },
+        "credentials": {
+          "type": "string",
+          "title": "Google Service Account",
+          "deafult": "",
+          "description": "Service Account in JSON format"
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "vectordb/milvus",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/vectordb/milvus/src/static/json_schema.json",
+    "schema": {
+      "title": "Milvus Vector DB",
+      "type": "object",
+      "required": ["adapter_name", "uri"],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: milvus-vdb-1"
+        },
+        "uri": {
+          "type": "string",
+          "title": "URI",
+          "format": "uri",
+          "default": "localhost:19530",
+          "description": "Provide the URI of the Milvus server. Example: `https://<instance-id>.api.gcp-us-west1.zillizcloud.com`"
+        },
+        "token": {
+          "type": "string",
+          "title": "Token",
+          "default": "",
+          "format": "password",
+          "description": "Provide the token (API Key) of the Milvus server. Leave empty for local server"
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "vectordb/no_op",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/vectordb/no_op/src/static/json_schema.json",
+    "schema": {
+      "title": "No Op Vector DB",
+      "type": "object",
+      "required": ["adapter_name", "wait_time"],
+      "description": "No Op Vector DB does not perform any operation, its used to test the performance of the system in the absence of 3rd party induced latencies",
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this No Op adapter instance. Example: no-op-instance-1"
+        },
+        "wait_time": {
+          "type": "number",
+          "title": "Wait time (in seconds)",
+          "default": "0",
+          "description": "Provide the time to wait (in seconds) before returning the response. This will be used for any query or addition of nodes to vectordb"
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "vectordb/pinecone",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/vectordb/pinecone/src/static/json_schema.json",
+    "schema": {
+      "title": "Pinecone Vector DB",
+      "type": "object",
+      "required": ["adapter_name", "api_key", "spec"],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: pinecone-vdb-1"
+        },
+        "api_key": {
+          "type": "string",
+          "title": "API Key",
+          "format": "password",
+          "description": "Provide the API key for your Pinecone account"
+        },
+        "spec": {
+          "type": "string",
+          "title": "Specification",
+          "enum": ["pod", "serverless"],
+          "default": "serverless",
+          "description": "Configurations describing how the index should be deployed"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "spec": {
+                "const": "pod"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "environment": {
+                "type": "string",
+                "title": "Environment",
+                "default": "us-west1-gcp",
+                "description": "Provide the environment for your Pinecone account. Example us-west1-gcp-free"
+              },
+              "replicas": {
+                "type": "string",
+                "title": "Number of replicas",
+                "default": "1",
+                "description": "The number of replicas to deploy for the pod index.",
+                "readOnly": true
+              },
+              "shards": {
+                "type": "string",
+                "title": "Number of shards",
+                "default": "1",
+                "description": "The number of shards to use. Shards are used to expand the amount of vectors you can store beyond the capacity of a single pod.",
+                "readOnly": true
+              },
+              "pods": {
+                "type": "string",
+                "title": "Number of pods",
+                "default": "1",
+                "description": "Number of pods to deploy.",
+                "readOnly": true
+              },
+              "pod_type": {
+                "type": "string",
+                "title": "Pod type",
+                "default": "p1.x1",
+                "description": "This value combines pod type and pod size into a single string. This configuration is your main lever for vertical scaling.",
+                "readOnly": true
+              }
+            },
+            "required": ["environment"]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "spec": {
+                "const": "serverless"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "cloud": {
+                "type": "string",
+                "title": "Cloud",
+                "default": "aws",
+                "description": "Cloud provider"
+              },
+              "region": {
+                "type": "string",
+                "title": "Region",
+                "default": "us-west1-gcp",
+                "description": "Provide the AWS region for your Pinecone account. Example us-west1-gcp-free"
+              }
+            },
+            "required": ["cloud", "region"]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "vectordb/postgres",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/vectordb/postgres/src/static/json_schema.json",
+    "schema": {
+      "title": "Postgres Vector DB",
+      "type": "object",
+      "required": [
+        "adapter_name",
+        "database",
+        "host",
+        "port",
+        "user",
+        "password"
+      ],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: pg-vdb-1"
+        },
+        "database": {
+          "type": "string",
+          "title": "Database",
+          "description": "Provide a name for the database"
+        },
+        "host": {
+          "type": "string",
+          "title": "Host",
+          "description": "Hostname"
+        },
+        "port": {
+          "type": "integer",
+          "default": 5432,
+          "title": "Port"
+        },
+        "user": {
+          "type": "string",
+          "title": "User",
+          "description": "Username"
+        },
+        "password": {
+          "type": "string",
+          "title": "Password",
+          "format": "password",
+          "default": ""
+        },
+        "enable_ssl": {
+          "type": "boolean",
+          "title": "Enable SSL",
+          "description": "On selecting the checkbox, data encryption using SSL is enabled",
+          "default": true
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "vectordb/qdrant",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/vectordb/qdrant/src/static/json_schema.json",
+    "schema": {
+      "title": "Qdrant Vector DB",
+      "type": "object",
+      "required": ["adapter_name", "url"],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: qdrant-vdb-1"
+        },
+        "url": {
+          "type": "string",
+          "title": "URL",
+          "pattern": "(http|https)?[\\w\\d\\-\\.:]+"
+        },
+        "api_key": {
+          "type": "string",
+          "title": "API Key",
+          "default": "",
+          "format": "password"
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "vectordb/supabase",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/vectordb/supabase/src/static/json_schema.json",
+    "schema": {
+      "title": "Supabase Vector DB",
+      "type": "object",
+      "required": [
+        "adapter_name",
+        "database",
+        "host",
+        "port",
+        "user",
+        "password"
+      ],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: supabase-vdb-1"
+        },
+        "database": {
+          "type": "string",
+          "title": "Database",
+          "description": "Provide a name for the database"
+        },
+        "host": {
+          "type": "string",
+          "title": "Host",
+          "default": "",
+          "description": "Example: db.<instance-id>.supabase.co"
+        },
+        "port": {
+          "type": "integer",
+          "title": "Port",
+          "default": 5432
+        },
+        "user": {
+          "type": "string",
+          "title": "User"
+        },
+        "password": {
+          "type": "string",
+          "title": "Password",
+          "format": "password"
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "vectordb/weaviate",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/vectordb/weaviate/src/static/json_schema.json",
+    "schema": {
+      "title": "Weaviate Vector DB",
+      "type": "object",
+      "required": ["adapter_name", "url"],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: weaviate-vdb-1"
+        },
+        "url": {
+          "type": "string",
+          "title": "URL",
+          "default": "",
+          "format": "uri",
+          "description": "The URL of the Vector DB instance. Example: https://<your-instance>.weaviate.network"
+        },
+        "api_key": {
+          "type": "string",
+          "title": "Api Key",
+          "deafult": "",
+          "format": "password"
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "x2text/llama_parse",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/x2text/llama_parse/src/static/json_schema.json",
+    "schema": {
+      "title": "Llama Parse Text Extractor",
+      "type": "object",
+      "required": ["api_key"],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: llama-parse-1"
+        },
+        "api_key": {
+          "type": "string",
+          "title": "API Key",
+          "format": "password",
+          "default": "",
+          "description": "Provide the token (API Key) of the Llama Parse server"
+        },
+        "base_url": {
+          "type": "string",
+          "title": "Base URL",
+          "format": "uri",
+          "default": "https://api.cloud.llamaindex.ai",
+          "description": "Provide the Base URL of llama Parse server."
+        },
+        "result_type": {
+          "type": "string",
+          "title": "Result Type",
+          "enum": ["text", "markdown"],
+          "default": "text",
+          "description": "Choose the type of result - `markdown` or `text`."
+        },
+        "verbose": {
+          "type": "boolean",
+          "title": "Verbose",
+          "default": true,
+          "description": "If set, verbose result is included."
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "x2text/llm_whisperer_v2",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/x2text/llm_whisperer_v2/src/static/json_schema.json",
+    "schema": {
+      "title": "LLMWhisperer v2 Text Extractor",
+      "type": "object",
+      "required": ["adapter_name", "unstract_key", "url"],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "llm-whisperer-v2",
+          "description": "Provide a unique name for this adapter instance. Example: LLMWhisperer 1"
+        },
+        "url": {
+          "type": "string",
+          "title": "URL",
+          "format": "uri",
+          "default": "https://llmwhisperer-api.us-central.unstract.com",
+          "description": "Provide the base URL of the LLMWhisperer service based on your region, can be obtained from the [Unstract developer portal](https://us-central.unstract.com/landing?selectedProduct=llm-whisperer)."
+        },
+        "unstract_key": {
+          "type": "string",
+          "title": "LLMWhisperer Key",
+          "format": "password",
+          "description": "API key obtained from the [Unstract developer portal](https://us-central.unstract.com/landing?selectedProduct=llm-whisperer)"
+        },
+        "mode": {
+          "type": "string",
+          "title": "Mode",
+          "enum": ["native_text", "low_cost", "high_quality", "form", "table"],
+          "default": "form",
+          "description": "Processing mode to use, described in the [LLMWhisperer documentation](https://docs.unstract.com/llmwhisperer/llm_whisperer/apis/llm_whisperer_text_extraction_api/#modes)."
+        },
+        "output_mode": {
+          "type": "string",
+          "title": "Output Mode",
+          "enum": ["layout_preserving", "text", "image"],
+          "enumNames": ["Layout Preserving", "Text", "Image (PDF only)"],
+          "default": "layout_preserving"
+        },
+        "line_splitter_tolerance": {
+          "type": "number",
+          "title": "Line Splitter Tolerance",
+          "default": 0.4,
+          "description": "Factor to decide when to move text to the next line when it is above or below the baseline. The default value of 0.4 signifies 40% of the average character height"
+        },
+        "line_splitter_strategy": {
+          "type": "string",
+          "title": "Line Splitter Strategy",
+          "enum": ["left-priority", "mid-priority", "right-priority"],
+          "default": "left-priority",
+          "description": "An advanced option for customizing the line splitting process."
+        },
+        "horizontal_stretch_factor": {
+          "type": "number",
+          "title": "Horizontal Stretch Factor",
+          "default": 1,
+          "description": "Increase this value to stretch text horizontally, decrease to compress text horizontally. Useful when multi column text merge with each other."
+        },
+        "pages_to_extract": {
+          "type": "string",
+          "title": "Page number(s) or range to extract",
+          "default": "",
+          "pattern": "^(\\s*\\d+-\\d+|\\s*\\d+-|\\s*\\d+|^$)(,\\d+-\\d+|,\\d+-|,\\d+)*$",
+          "description": "Specify the range of pages to extract (e.g., 1-5, 7, 10-12, 50-). Leave it empty to extract all pages. Applies to text and image output modes; in image output mode only the selected pages are converted, billed and sent to the LLM."
+        },
+        "page_seperator": {
+          "type": "string",
+          "title": "Page separator",
+          "default": "<<<",
+          "description": "Specify a pattern to separate the pages in the document. This pattern will be inserted at the end of every page (e.g., `<<< {{page_no}} >>>`, `<<< >>>`). Omit `{{page_no}}` if you don't want to include the page number in the separator."
+        },
+        "mark_vertical_lines": {
+          "type": "boolean",
+          "title": "Mark vertical lines",
+          "default": false,
+          "description": "States whether to reproduce vertical lines in the document. Note: This parameter is not applicable if `mode` chosen is `native_text`."
+        },
+        "mark_horizontal_lines": {
+          "type": "boolean",
+          "title": "Mark horizontal lines",
+          "default": false,
+          "description": "States whether to reproduce horizontal lines in the document. Note: This parameter is not applicable if `mode` chosen is `native_text` and will not work if `mark_vertical_lines` is set to `false`."
+        },
+        "tag": {
+          "type": "string",
+          "title": "Tag",
+          "default": "default",
+          "description": "Auditing feature. Set a value which will be associated with the invocation of the adapter. This can be used for cross referencing in usage reports."
+        },
+        "use_webhook": {
+          "type": "string",
+          "title": "Webhook",
+          "default": "",
+          "description": "The webhook's name which will should be called after the conversion is complete. The name should have been registered earlier using the webhooks management endpoint"
+        },
+        "webhook_metadata": {
+          "type": "string",
+          "title": "Webhook Metadata",
+          "default": "",
+          "description": "Any metadata which should be sent to the webhook. This data is sent verbatim to the callback endpoint."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "anyOf": [
+              {
+                "properties": {
+                  "mode": {
+                    "const": "low_cost"
+                  }
+                }
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "median_filter_size": {
+                "type": "integer",
+                "title": "Median Filter Size",
+                "default": 0,
+                "description": "The size of the median filter to use for pre-processing the image during OCR based extraction. Useful to eliminate scanning artifacts and low quality JPEG artifacts. Default is 0 if the value is not explicitly set. Available only in the Enterprise version."
+              },
+              "gaussian_blur_radius": {
+                "type": "number",
+                "title": "Gaussian Blur Radius",
+                "default": 0,
+                "description": "The radius of the gaussian blur to use for pre-processing the image during OCR based extraction. Useful to eliminate noise from the image. Default is 0.0 if the value is not explicitly set. Available only in the Enterprise version."
+              }
+            },
+            "required": ["median_filter_size", "gaussian_blur_radius"]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "output_mode": {
+                "const": "image"
+              }
+            },
+            "required": ["output_mode"]
+          },
+          "then": {
+            "properties": {
+              "output_mode": {
+                "description": "**Image mode returns per-page images instead of text and accepts PDF input files only** — non-PDF inputs are rejected before processing."
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "output_mode": {
+                "description": "Output format, described in the [LLMWhisperer documentation](https://docs.unstract.com/llmwhisperer/llm_whisperer/apis/llm_whisperer_text_extraction_api/#output-modes)."
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "x2text/llm_whisperer_v2 (oss, image mode filtered)",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/x2text/llm_whisperer_v2/src/static/json_schema.json",
+    "schema": {
+      "title": "LLMWhisperer v2 Text Extractor",
+      "type": "object",
+      "required": ["adapter_name", "unstract_key", "url"],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "llm-whisperer-v2",
+          "description": "Provide a unique name for this adapter instance. Example: LLMWhisperer 1"
+        },
+        "url": {
+          "type": "string",
+          "title": "URL",
+          "format": "uri",
+          "default": "https://llmwhisperer-api.us-central.unstract.com",
+          "description": "Provide the base URL of the LLMWhisperer service based on your region, can be obtained from the [Unstract developer portal](https://us-central.unstract.com/landing?selectedProduct=llm-whisperer)."
+        },
+        "unstract_key": {
+          "type": "string",
+          "title": "LLMWhisperer Key",
+          "format": "password",
+          "description": "API key obtained from the [Unstract developer portal](https://us-central.unstract.com/landing?selectedProduct=llm-whisperer)"
+        },
+        "mode": {
+          "type": "string",
+          "title": "Mode",
+          "enum": ["native_text", "low_cost", "high_quality", "form", "table"],
+          "default": "form",
+          "description": "Processing mode to use, described in the [LLMWhisperer documentation](https://docs.unstract.com/llmwhisperer/llm_whisperer/apis/llm_whisperer_text_extraction_api/#modes)."
+        },
+        "output_mode": {
+          "type": "string",
+          "title": "Output Mode",
+          "enum": ["layout_preserving", "text"],
+          "enumNames": ["Layout Preserving", "Text"],
+          "default": "layout_preserving"
+        },
+        "line_splitter_tolerance": {
+          "type": "number",
+          "title": "Line Splitter Tolerance",
+          "default": 0.4,
+          "description": "Factor to decide when to move text to the next line when it is above or below the baseline. The default value of 0.4 signifies 40% of the average character height"
+        },
+        "line_splitter_strategy": {
+          "type": "string",
+          "title": "Line Splitter Strategy",
+          "enum": ["left-priority", "mid-priority", "right-priority"],
+          "default": "left-priority",
+          "description": "An advanced option for customizing the line splitting process."
+        },
+        "horizontal_stretch_factor": {
+          "type": "number",
+          "title": "Horizontal Stretch Factor",
+          "default": 1,
+          "description": "Increase this value to stretch text horizontally, decrease to compress text horizontally. Useful when multi column text merge with each other."
+        },
+        "pages_to_extract": {
+          "type": "string",
+          "title": "Page number(s) or range to extract",
+          "default": "",
+          "pattern": "^(\\s*\\d+-\\d+|\\s*\\d+-|\\s*\\d+|^$)(,\\d+-\\d+|,\\d+-|,\\d+)*$",
+          "description": "Specify the range of pages to extract (e.g., 1-5, 7, 10-12, 50-). Leave it empty to extract all pages. Applies to text and image output modes; in image output mode only the selected pages are converted, billed and sent to the LLM."
+        },
+        "page_seperator": {
+          "type": "string",
+          "title": "Page separator",
+          "default": "<<<",
+          "description": "Specify a pattern to separate the pages in the document. This pattern will be inserted at the end of every page (e.g., `<<< {{page_no}} >>>`, `<<< >>>`). Omit `{{page_no}}` if you don't want to include the page number in the separator."
+        },
+        "mark_vertical_lines": {
+          "type": "boolean",
+          "title": "Mark vertical lines",
+          "default": false,
+          "description": "States whether to reproduce vertical lines in the document. Note: This parameter is not applicable if `mode` chosen is `native_text`."
+        },
+        "mark_horizontal_lines": {
+          "type": "boolean",
+          "title": "Mark horizontal lines",
+          "default": false,
+          "description": "States whether to reproduce horizontal lines in the document. Note: This parameter is not applicable if `mode` chosen is `native_text` and will not work if `mark_vertical_lines` is set to `false`."
+        },
+        "tag": {
+          "type": "string",
+          "title": "Tag",
+          "default": "default",
+          "description": "Auditing feature. Set a value which will be associated with the invocation of the adapter. This can be used for cross referencing in usage reports."
+        },
+        "use_webhook": {
+          "type": "string",
+          "title": "Webhook",
+          "default": "",
+          "description": "The webhook's name which will should be called after the conversion is complete. The name should have been registered earlier using the webhooks management endpoint"
+        },
+        "webhook_metadata": {
+          "type": "string",
+          "title": "Webhook Metadata",
+          "default": "",
+          "description": "Any metadata which should be sent to the webhook. This data is sent verbatim to the callback endpoint."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "anyOf": [
+              {
+                "properties": {
+                  "mode": {
+                    "const": "low_cost"
+                  }
+                }
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "median_filter_size": {
+                "type": "integer",
+                "title": "Median Filter Size",
+                "default": 0,
+                "description": "The size of the median filter to use for pre-processing the image during OCR based extraction. Useful to eliminate scanning artifacts and low quality JPEG artifacts. Default is 0 if the value is not explicitly set. Available only in the Enterprise version."
+              },
+              "gaussian_blur_radius": {
+                "type": "number",
+                "title": "Gaussian Blur Radius",
+                "default": 0,
+                "description": "The radius of the gaussian blur to use for pre-processing the image during OCR based extraction. Useful to eliminate noise from the image. Default is 0.0 if the value is not explicitly set. Available only in the Enterprise version."
+              }
+            },
+            "required": ["median_filter_size", "gaussian_blur_radius"]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "x2text/no_op",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/x2text/no_op/src/static/json_schema.json",
+    "schema": {
+      "title": "No Op Text Extractor",
+      "type": "object",
+      "required": ["adapter_name", "wait_time"],
+      "description": "No Op Text Extractor does not perform any operation, its used to test the performance of the system in the absence of 3rd party induced latencies",
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this No Op adapter instance. Example: no-op-instance-1"
+        },
+        "wait_time": {
+          "type": "number",
+          "title": "Wait time  (in seconds)",
+          "default": "0",
+          "description": "Provide the time to wait (in seconds) before returning the response"
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "x2text/unstructured_community",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/x2text/unstructured_community/src/static/json_schema.json",
+    "schema": {
+      "title": "Unstructured IO Community Text Extractor",
+      "type": "object",
+      "required": ["adapter_name", "url"],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: Unstructured IO 1"
+        },
+        "url": {
+          "type": "string",
+          "title": "URL",
+          "format": "uri",
+          "default": "http://unstract-unstructured-io:8000/general/v0/general",
+          "description": "Provide the URL of Unstructured IO server."
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "adapter",
+    "id": "x2text/unstructured_enterprise",
+    "source": "unstract/sdk1/src/unstract/sdk1/adapters/x2text/unstructured_enterprise/src/static/json_schema.json",
+    "schema": {
+      "title": "Unstructured IO Enterprise Text Extractor",
+      "type": "object",
+      "required": ["adapter_name", "url", "api_key"],
+      "properties": {
+        "adapter_name": {
+          "type": "string",
+          "title": "Name",
+          "default": "",
+          "description": "Provide a unique name for this adapter instance. Example: Unstructured IO 1"
+        },
+        "url": {
+          "type": "string",
+          "title": "URL",
+          "format": "url",
+          "default": "https://api.unstructured.io/general/v0/general",
+          "description": "Provide the URL of Unstructured IO server."
+        },
+        "api_key": {
+          "type": "string",
+          "title": "API Key",
+          "format": "password",
+          "default": "",
+          "description": "Provide the token (API Key) of the Unstructured Enterprise IO server"
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "connector",
+    "id": "databases/bigquery",
+    "source": "unstract/connectors/src/unstract/connectors/databases/bigquery/static/json_schema.json",
+    "schema": {
+      "title": "BigQuery Database",
+      "type": "object",
+      "required": ["connectorName", "json_credentials"],
+      "properties": {
+        "connectorName": {
+          "type": "string",
+          "title": "Name of the connector",
+          "default": "Unstract's BigQuery connector"
+        },
+        "json_credentials": {
+          "type": "string",
+          "format": "password",
+          "title": "Credentials",
+          "default": "",
+          "description": "Refer [GCloud docs](https://developers.google.com/workspace/guides/create-credentials#create_credentials_for_a_service_account) on adding keys for service account"
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "connector",
+    "id": "databases/mariadb",
+    "source": "unstract/connectors/src/unstract/connectors/databases/mariadb/static/json_schema.json",
+    "schema": {
+      "title": "MariaDB Database",
+      "type": "object",
+      "required": [
+        "connectorName",
+        "host",
+        "port",
+        "database",
+        "user",
+        "password"
+      ],
+      "properties": {
+        "connectorName": {
+          "type": "string",
+          "title": "Name of the connector",
+          "default": "Unstract's MariaDB connector"
+        },
+        "host": {
+          "type": "string",
+          "title": "Host",
+          "default": "localhost"
+        },
+        "port": {
+          "type": "string",
+          "title": "Port",
+          "default": "3306"
+        },
+        "database": {
+          "type": "string",
+          "title": "Database",
+          "default": ""
+        },
+        "user": {
+          "type": "string",
+          "title": "User",
+          "default": "root"
+        },
+        "password": {
+          "type": "string",
+          "title": "Password",
+          "format": "password",
+          "default": ""
+        },
+        "sslEnabled": {
+          "type": "boolean",
+          "title": "Enable SSL",
+          "description": "Toggle TLS/SSL for the client connection. Enable if your server enforces TLS; disable if your environment requires plain connections.",
+          "default": false
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "connector",
+    "id": "databases/mssql",
+    "source": "unstract/connectors/src/unstract/connectors/databases/mssql/static/json_schema.json",
+    "schema": {
+      "title": "MSSQL Database",
+      "type": "object",
+      "required": [
+        "connectorName",
+        "server",
+        "port",
+        "database",
+        "user",
+        "password"
+      ],
+      "properties": {
+        "connectorName": {
+          "type": "string",
+          "title": "Name of the connector",
+          "default": "Unstract's MSSQL connector"
+        },
+        "server": {
+          "type": "string",
+          "title": "Server"
+        },
+        "port": {
+          "type": "string",
+          "title": "Port",
+          "default": "1433",
+          "description": "default port: 1433"
+        },
+        "database": {
+          "type": "string",
+          "title": "Database",
+          "default": ""
+        },
+        "user": {
+          "type": "string",
+          "title": "User"
+        },
+        "password": {
+          "type": "string",
+          "title": "Password",
+          "format": "password",
+          "default": ""
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "connector",
+    "id": "databases/mysql",
+    "source": "unstract/connectors/src/unstract/connectors/databases/mysql/static/json_schema.json",
+    "schema": {
+      "title": "MySQL Database",
+      "type": "object",
+      "required": [
+        "connectorName",
+        "host",
+        "port",
+        "database",
+        "user",
+        "password"
+      ],
+      "properties": {
+        "connectorName": {
+          "type": "string",
+          "title": "Name of the connector",
+          "default": "Unstract's MySQL connector"
+        },
+        "host": {
+          "type": "string",
+          "title": "Host",
+          "default": "localhost"
+        },
+        "port": {
+          "type": "string",
+          "title": "Port",
+          "default": "3306"
+        },
+        "database": {
+          "type": "string",
+          "title": "Database",
+          "default": ""
+        },
+        "user": {
+          "type": "string",
+          "title": "User",
+          "default": "root"
+        },
+        "password": {
+          "type": "string",
+          "title": "Password",
+          "format": "password",
+          "default": ""
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "connector",
+    "id": "databases/postgresql",
+    "source": "unstract/connectors/src/unstract/connectors/databases/postgresql/static/json_schema.json",
+    "schema": {
+      "title": "PostgreSQL Database",
+      "type": "object",
+      "allOf": [
+        {
+          "required": ["connectorName"],
+          "properties": {
+            "connectorName": {
+              "type": "string",
+              "title": "Name of the connector",
+              "default": "Unstract's PostgreSQL connector"
+            }
+          }
+        },
+        {
+          "oneOf": [
+            {
+              "title": "Postgres URL",
+              "properties": {
+                "connection_url": {
+                  "type": "string",
+                  "title": "Connection URL",
+                  "description": "postgresql://username:password@localhost:5432/mydatabase",
+                  "default": ""
+                }
+              },
+              "required": ["connection_url"]
+            },
+            {
+              "title": "Postgres Params",
+              "properties": {
+                "host": {
+                  "type": "string",
+                  "title": "Host"
+                },
+                "port": {
+                  "type": "string",
+                  "title": "Port",
+                  "default": "5432"
+                },
+                "database": {
+                  "type": "string",
+                  "title": "Database",
+                  "default": "postgres"
+                },
+                "schema": {
+                  "type": "string",
+                  "title": "Schema",
+                  "description": "Default schema: public (optional)",
+                  "placeholder": "Enter schema (optional)"
+                },
+                "user": {
+                  "type": "string",
+                  "title": "User",
+                  "default": "postgres"
+                },
+                "password": {
+                  "type": "string",
+                  "title": "Password",
+                  "format": "password",
+                  "default": ""
+                }
+              },
+              "required": ["host", "port", "database", "user", "password"]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "endpoint": "connector",
+    "id": "databases/redshift",
+    "source": "unstract/connectors/src/unstract/connectors/databases/redshift/static/json_schema.json",
+    "schema": {
+      "title": "Redshift Database",
+      "type": "object",
+      "required": [
+        "connectorName",
+        "host",
+        "port",
+        "database",
+        "user",
+        "password"
+      ],
+      "properties": {
+        "connectorName": {
+          "type": "string",
+          "title": "Name of the connector",
+          "default": "Unstract's Redshift connector"
+        },
+        "host": {
+          "type": "string",
+          "title": "Host",
+          "default": ""
+        },
+        "port": {
+          "type": "string",
+          "title": "Port",
+          "default": ""
+        },
+        "database": {
+          "type": "string",
+          "title": "Database",
+          "default": ""
+        },
+        "schema": {
+          "type": "string",
+          "title": "Schema",
+          "description": "Default schema: public (Optional)"
+        },
+        "user": {
+          "type": "string",
+          "title": "User",
+          "default": ""
+        },
+        "password": {
+          "type": "string",
+          "title": "Password",
+          "format": "password",
+          "default": ""
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "connector",
+    "id": "databases/snowflake",
+    "source": "unstract/connectors/src/unstract/connectors/databases/snowflake/static/json_schema.json",
+    "schema": {
+      "title": "Snowflake Data Warehouse",
+      "type": "object",
+      "required": [
+        "connectorName",
+        "user",
+        "password",
+        "account",
+        "database",
+        "schema",
+        "warehouse",
+        "role"
+      ],
+      "properties": {
+        "connectorName": {
+          "type": "string",
+          "title": "Name of the connector",
+          "default": "Unstract's Snowflake connector"
+        },
+        "user": {
+          "type": "string",
+          "title": "User",
+          "default": ""
+        },
+        "password": {
+          "type": "string",
+          "title": "Password",
+          "format": "password",
+          "default": ""
+        },
+        "account": {
+          "type": "string",
+          "title": "Account",
+          "default": "",
+          "description": "Do not include the snowflakecomputing.com domain name as part of your account identifier. Snowflake automatically appends the domain name to your account identifier to create the required connection."
+        },
+        "database": {
+          "type": "string",
+          "title": "Database",
+          "default": ""
+        },
+        "schema": {
+          "type": "string",
+          "title": "Schema",
+          "default": ""
+        },
+        "warehouse": {
+          "type": "string",
+          "title": "Warehouse",
+          "default": ""
+        },
+        "role": {
+          "type": "string",
+          "title": "Role",
+          "default": ""
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "connector",
+    "id": "filesystems/azure_cloud_storage",
+    "source": "unstract/connectors/src/unstract/connectors/filesystems/azure_cloud_storage/static/json_schema.json",
+    "schema": {
+      "title": "Azure Cloud Storage",
+      "type": "object",
+      "required": ["connectorName", "account_name", "access_key", "bucket"],
+      "properties": {
+        "connectorName": {
+          "type": "string",
+          "title": "Name of the connector",
+          "default": "Unstract's Azure cloud storage"
+        },
+        "account_name": {
+          "type": "string",
+          "title": "Account Name",
+          "description": "Account name of azure cloud storage"
+        },
+        "access_key": {
+          "type": "string",
+          "title": "Access Key",
+          "format": "password",
+          "description": "Access key of the corresponding account"
+        },
+        "bucket": {
+          "type": "string",
+          "title": "Bucket Name",
+          "description": "Name of the bucket to be restricted to."
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "connector",
+    "id": "filesystems/google_cloud_storage",
+    "source": "unstract/connectors/src/unstract/connectors/filesystems/google_cloud_storage/static/json_schema.json",
+    "schema": {
+      "title": "Google Cloud Storage",
+      "type": "object",
+      "required": ["connectorName", "json_credentials", "project_id"],
+      "properties": {
+        "connectorName": {
+          "type": "string",
+          "title": "Name of the connector",
+          "default": "Unstract's google cloud storage"
+        },
+        "json_credentials": {
+          "type": "string",
+          "title": "Credentials",
+          "format": "password",
+          "default": "",
+          "description": "Refer [GCloud docs](https://developers.google.com/workspace/guides/create-credentials#create_credentials_for_a_service_account) on adding keys for service account"
+        },
+        "project_id": {
+          "type": "string",
+          "title": "Project ID",
+          "description": "Name of the project ID."
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "connector",
+    "id": "filesystems/google_drive",
+    "source": "unstract/connectors/src/unstract/connectors/filesystems/google_drive/static/json_schema.json",
+    "schema": {
+      "title": "Google Drive",
+      "type": "object",
+      "required": ["connectorName"],
+      "properties": {
+        "connectorName": {
+          "type": "string",
+          "title": "Name of the connector",
+          "default": "Unstract's google drive"
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "connector",
+    "id": "filesystems/minio",
+    "source": "unstract/connectors/src/unstract/connectors/filesystems/minio/static/json_schema.json",
+    "schema": {
+      "title": "S3/Minio Compatible Data Source",
+      "description": "Amazon S3 or Amazon Simple Storage Service is a service offered by Amazon Web Services that provides object storage through a web service interface. This connector allows all S3 compatible services to be configured.",
+      "type": "object",
+      "required": ["connectorName", "endpoint_url", "region_name", "bucket"],
+      "properties": {
+        "connectorName": {
+          "type": "string",
+          "title": "Name of the connector",
+          "default": "Unstract's S3/Minio"
+        },
+        "key": {
+          "type": "string",
+          "title": "Key",
+          "default": "",
+          "description": "Access Key ID (leave blank to use IAM role / instance profile)"
+        },
+        "secret": {
+          "type": "string",
+          "title": "Secret",
+          "format": "password",
+          "description": "Secret Access Key (leave blank to use IAM role / instance profile)"
+        },
+        "endpoint_url": {
+          "type": "string",
+          "title": "Endpoint URL",
+          "default": "https://s3.amazonaws.com",
+          "description": "Endpoint URL (leave blank for default AWS S3)"
+        },
+        "region_name": {
+          "type": "string",
+          "title": "Region Name",
+          "default": "ap-south",
+          "description": "Region of the AWS S3 account (leave blank for Minio)"
+        },
+        "bucket": {
+          "type": "string",
+          "title": "Bucket Name",
+          "description": "Name of the bucket to be restricted to."
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "connector",
+    "id": "filesystems/sftp",
+    "source": "unstract/connectors/src/unstract/connectors/filesystems/sftp/static/json_schema.json",
+    "schema": {
+      "title": "SFTP",
+      "description": "A connector that allows for fetching data via SFTP",
+      "type": "object",
+      "required": [
+        "connectorName",
+        "host",
+        "port",
+        "username",
+        "password",
+        "user_dir"
+      ],
+      "properties": {
+        "connectorName": {
+          "type": "string",
+          "title": "Name of the connector",
+          "default": "Unstract's SFTP connector"
+        },
+        "host": {
+          "type": "string",
+          "title": "Host/IP",
+          "description": "The hostname or IP address of the SFTP server. Example: `sftp.example.com` or `192.168.1.10`."
+        },
+        "port": {
+          "type": "string",
+          "title": "Port",
+          "description": "The port number to connect to the SFTP server. Example: `22` (default SSH port).",
+          "default": "22"
+        },
+        "username": {
+          "type": "string",
+          "title": "Username",
+          "description": "The username used to authenticate with the SFTP server"
+        },
+        "password": {
+          "type": "string",
+          "title": "Password",
+          "description": "The password used to authenticate with the SFTP server",
+          "format": "password"
+        },
+        "user_dir": {
+          "type": "string",
+          "title": "User directory",
+          "description": "The directory that the user has access to"
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "connector",
+    "id": "filesystems/sharepoint",
+    "source": "unstract/connectors/src/unstract/connectors/filesystems/sharepoint/static/json_schema.json",
+    "schema": {
+      "title": "SharePoint / OneDrive",
+      "description": "Connect to SharePoint Online document libraries, OneDrive for Business, or OneDrive Personal. Supports Microsoft 365 work/school accounts and personal Microsoft accounts.",
+      "type": "object",
+      "required": ["connectorName"],
+      "properties": {
+        "connectorName": {
+          "type": "string",
+          "title": "Name of the connector",
+          "default": "SharePoint / OneDrive Connector",
+          "description": "A friendly name to identify this connector"
+        },
+        "site_url": {
+          "type": "string",
+          "title": "Site URL",
+          "description": "SharePoint site URL (e.g., https://contoso.sharepoint.com/sites/mysite). Leave empty for OneDrive Personal or OneDrive for Business root.",
+          "examples": [
+            "https://contoso.sharepoint.com/sites/mysite",
+            "https://contoso-my.sharepoint.com/personal/user_contoso_com"
+          ]
+        },
+        "drive_id": {
+          "type": "string",
+          "title": "Drive ID",
+          "format": "password",
+          "description": "Specific Drive/Document Library ID. Leave empty to use the default drive."
+        },
+        "auth_type": {
+          "type": "string",
+          "title": "Authentication Type",
+          "enum": ["oauth", "client_credentials"],
+          "enumNames": ["OAuth (Recommended)", "Client Credentials"],
+          "default": "oauth"
+        }
+      },
+      "dependencies": {
+        "auth_type": {
+          "oneOf": [
+            {
+              "properties": {
+                "auth_type": {
+                  "enum": ["oauth"]
+                }
+              }
+            },
+            {
+              "properties": {
+                "auth_type": {
+                  "enum": ["client_credentials"]
+                },
+                "client_id": {
+                  "type": "string",
+                  "title": "Client ID (Application ID)",
+                  "description": "The Application (client) ID from your Azure AD or Microsoft app registration."
+                },
+                "tenant_id": {
+                  "type": "string",
+                  "title": "Tenant ID",
+                  "format": "password",
+                  "description": "Azure AD Tenant ID (Directory ID). Required for Client Credentials authentication."
+                },
+                "client_secret": {
+                  "type": "string",
+                  "title": "Client Secret",
+                  "format": "password",
+                  "description": "Client secret from your app registration."
+                },
+                "user_email": {
+                  "type": "string",
+                  "title": "User Email",
+                  "format": "password",
+                  "description": "Required only to access OneDrive with Client Credentials (e.g., user@company.com). Leave empty when accessing a SharePoint site via Site URL.",
+                  "examples": [
+                    "user@company.onmicrosoft.com",
+                    "user@company.com"
+                  ]
+                }
+              },
+              "required": ["tenant_id", "client_id", "client_secret"]
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "connector",
+    "id": "filesystems/zs_dropbox",
+    "source": "unstract/connectors/src/unstract/connectors/filesystems/zs_dropbox/static/json_schema.json",
+    "schema": {
+      "title": "Dropbox",
+      "description": "Connect to your Dropbox storage. Please note that this is currently in `alpha` and is limited by the access token's short expiry time (4 hours). Does not support OAuth yet.",
+      "type": "object",
+      "required": ["connectorName", "token"],
+      "properties": {
+        "connectorName": {
+          "type": "string",
+          "title": "Name of the connector",
+          "default": "Unstract's Dropbox connector"
+        },
+        "token": {
+          "type": "string",
+          "title": "Access Token",
+          "format": "password",
+          "description": "The generated access token from your Dropbox App Console. [Here's](https://dropbox.tech/developers/generate-an-access-token-for-your-own-account) steps to generate one."
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "tool-settings",
+    "id": "classify",
+    "source": "unstract/tool-registry/tool_registry_config/public_tools.json",
+    "schema": {
+      "title": "Document classifier tool settings",
+      "description": "Classify documents based on their content",
+      "type": "object",
+      "required": ["classificationBins", "LLM-1", "X2TEXT-1"],
+      "properties": {
+        "classificationBins": {
+          "type": "array",
+          "title": "Classification bins",
+          "description": "Specify at least two unique classification bins. 'unknown' and '__unstract_failed' are reserved bins. 'unknown' indicates the LLM can't determine the classification and `__unstract_failed` indicates a tool run failure for the given file.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 2,
+          "uniqueItems": true
+        },
+        "useCache": {
+          "type": "boolean",
+          "title": "Cache and use cached results",
+          "default": true,
+          "description": "Use cached results"
+        },
+        "LLM-1": {
+          "adapterType": "LLM",
+          "type": "string",
+          "title": "Classifier LLM",
+          "description": "LLM to use for classification",
+          "enum": [
+            "5f2b8c8e-0000-4000-8000-000000000001",
+            "5f2b8c8e-0000-4000-8000-000000000002"
+          ],
+          "adapterIdKey": "llmAdapterId",
+          "enumNames": ["Team GPT", "Claude for extraction"]
+        },
+        "X2TEXT-1": {
+          "adapterType": "X2TEXT",
+          "type": "string",
+          "title": "Text Extraction Adapter",
+          "description": "Choose extractor adapter to extract text",
+          "enum": [
+            "5f2b8c8e-0000-4000-8000-000000000001",
+            "5f2b8c8e-0000-4000-8000-000000000002"
+          ],
+          "adapterIdKey": "textExtractorId",
+          "enumNames": ["Team GPT", "Claude for extraction"]
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "tool-settings",
+    "id": "text_extractor",
+    "source": "unstract/tool-registry/tool_registry_config/public_tools.json",
+    "schema": {
+      "title": "Text Extractor tool settings",
+      "description": "Text extraction from documents",
+      "type": "object",
+      "required": ["X2TEXT-1"],
+      "properties": {
+        "X2TEXT-1": {
+          "adapterType": "X2TEXT",
+          "type": "string",
+          "title": "Text Extraction Adapter",
+          "description": "Adapter to extract",
+          "enum": [
+            "5f2b8c8e-0000-4000-8000-000000000001",
+            "5f2b8c8e-0000-4000-8000-000000000002"
+          ],
+          "adapterIdKey": "extractorId",
+          "enumNames": ["Team GPT", "Claude for extraction"]
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "tool-settings",
+    "id": "prompt-studio-export",
+    "source": "backend/prompt_studio/prompt_studio_registry_v2/prompt_studio_registry_helper.py",
+    "schema": {
+      "title": "1b4a3c3e-0000-4000-8000-0000000000aa",
+      "description": "Extracts invoice fields",
+      "type": "object",
+      "required": ["challenge_llm"],
+      "properties": {
+        "challenge_llm": {
+          "type": "string",
+          "title": "Challenger LLM",
+          "adapterType": "LLM",
+          "description": "LLM to use for LLMChallenge",
+          "adapterIdKey": "challenge_llm_adapter_id",
+          "default": "5f2b8c8e-0000-4000-8000-000000000001",
+          "enum": [
+            "5f2b8c8e-0000-4000-8000-000000000001",
+            "5f2b8c8e-0000-4000-8000-000000000002"
+          ],
+          "enumNames": ["Team GPT", "Claude for extraction"]
+        },
+        "enable_challenge": {
+          "type": "boolean",
+          "title": "Enable LLMChallenge",
+          "default": false,
+          "description": "Enables LLMChallenge"
+        },
+        "summarize_as_source": {
+          "type": "boolean",
+          "title": "Enable SummarizedExtraction",
+          "default": false,
+          "description": "Enables SummarizedExtraction"
+        },
+        "single_pass_extraction_mode": {
+          "type": "boolean",
+          "title": "Enable SinglePass Extraction",
+          "default": false,
+          "description": "Enables SinglePass Extraction"
+        },
+        "enable_highlight": {
+          "type": "boolean",
+          "title": "Enable highlight",
+          "default": false,
+          "description": "Enables highlight"
+        },
+        "enable_word_confidence": {
+          "type": "boolean",
+          "title": "Enable word confidence",
+          "default": false,
+          "description": "Enables word-level confidence (depends on enable_highlight)"
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "workflow-endpoint",
+    "id": "dest/db",
+    "source": "backend/workflow_manager/endpoint_v2/static/dest/db.json",
+    "schema": {
+      "title": "DB Destination Settings",
+      "type": "object",
+      "required": ["table", "includeAgent", "includeTimestamp", "columnMode"],
+      "properties": {
+        "table": {
+          "type": "string",
+          "title": "Table",
+          "default": "",
+          "description": "Table to store the output. If your database supports schemas, use the format `schema.table`",
+          "minLength": 1
+        },
+        "includeAgent": {
+          "type": "boolean",
+          "title": "Include 'created_by' column",
+          "default": false,
+          "description": "Include the `created_by` in the output row"
+        },
+        "agentName": {
+          "type": "string",
+          "title": "Agent Name",
+          "enum": ["Unstract/DBWriter"],
+          "default": "Unstract/DBWriter",
+          "description": "Name of the agent to use as the `created_by` value"
+        },
+        "includeTimestamp": {
+          "type": "boolean",
+          "title": "Include 'created_at' column",
+          "default": false,
+          "description": "Include the 'created_at' in the output row"
+        },
+        "filePath": {
+          "type": "string",
+          "title": "File Path Column Name",
+          "default": "file_path",
+          "description": "Name of the column to store the absolute path to the file"
+        },
+        "executionId": {
+          "type": "string",
+          "title": "Execution ID Column Name",
+          "default": "execution_id",
+          "description": "Name of the column that stores the execution ID which identifies each individual run of a workflow"
+        },
+        "columnMode": {
+          "type": "string",
+          "title": "Select how you want to write the output",
+          "enum": ["Write JSON to a single column"],
+          "default": "Write JSON to a single column"
+        },
+        "singleColumnName": {
+          "type": "string",
+          "title": "Single Column Name",
+          "default": "data",
+          "description": "Name of the column to write the JSON to"
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "workflow-endpoint",
+    "id": "dest/file",
+    "source": "backend/workflow_manager/endpoint_v2/static/dest/file.json",
+    "schema": {
+      "title": "File Destination Settings",
+      "type": "object",
+      "required": ["outputFolder"],
+      "properties": {
+        "outputFolder": {
+          "type": "string",
+          "title": "Output folder",
+          "default": "output",
+          "description": "Folder to store the output",
+          "minLength": 1,
+          "maxLength": 100,
+          "format": "file-path"
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "workflow-endpoint",
+    "id": "src/api",
+    "source": "backend/workflow_manager/endpoint_v2/static/src/api.json",
+    "schema": {
+      "title": "API Source Settings",
+      "type": "object",
+      "required": [],
+      "properties": {
+        "fileExtensions": {
+          "type": "array",
+          "title": "File types to process",
+          "description": "Limit the file types to process. Leave it empty to process all files",
+          "items": {
+            "type": "string",
+            "enum": ["PDF documents", "Text documents", "Images"]
+          }
+        }
+      }
+    }
+  },
+  {
+    "endpoint": "workflow-endpoint",
+    "id": "src/file",
+    "source": "backend/workflow_manager/endpoint_v2/static/src/file.json",
+    "schema": {
+      "title": "File Source Settings",
+      "type": "object",
+      "ui:order": [
+        "folders",
+        "processSubDirectories",
+        "fileExtensions",
+        "maxFiles",
+        "fileProcessingOrder",
+        "fileReprocessingHandling",
+        "*"
+      ],
+      "required": [],
+      "properties": {
+        "folders": {
+          "type": "array",
+          "title": "Folders to process",
+          "description": "Folders in the connected filesystem to start processing files from. Leave it empty or pass '/' to specify the root folder. Separate inputs with ⏎ Enter.",
+          "items": {
+            "type": "string",
+            "title": "Folder Path"
+          },
+          "uniqueItems": true
+        },
+        "processSubDirectories": {
+          "type": "boolean",
+          "title": "Process sub-folders",
+          "default": true,
+          "description": "Process sub folders recursively"
+        },
+        "fileExtensions": {
+          "type": "array",
+          "title": "File types to process",
+          "description": "Limit the file types to process. Leave it empty to process all files",
+          "items": {
+            "type": "string",
+            "enum": ["PDF documents", "Text documents", "Images"]
+          }
+        },
+        "maxFiles": {
+          "type": "integer",
+          "title": "Max files to process",
+          "default": 100,
+          "minimum": 1,
+          "description": "The maximum number of files to process"
+        },
+        "fileReprocessingHandling": {
+          "type": "string",
+          "title": "File metadata deletion behavior",
+          "description": "File metadata will not be deleted until the expiration interval passes",
+          "default": "skip_duplicates",
+          "enum": ["skip_duplicates", "reprocess_after_interval"],
+          "enumNames": ["Never delete", "Delete after"]
+        },
+        "fileProcessingOrder": {
+          "type": "string",
+          "title": "File processing order",
+          "description": "Order in which files will be processed. This could add an overhead based on the number of files in the source. Ordering may not work as expected if the source has more than 40,000 files to consider",
+          "default": "unordered",
+          "enum": ["unordered", "oldest_first", "newest_first"],
+          "enumNames": [
+            "No specific order",
+            "Oldest first (FIFO)",
+            "Newest first (LIFO)"
+          ]
+        }
+      },
+      "dependencies": {
+        "fileReprocessingHandling": {
+          "oneOf": [
+            {
+              "properties": {
+                "fileReprocessingHandling": {
+                  "enum": ["skip_duplicates"]
+                }
+              }
+            },
+            {
+              "properties": {
+                "fileReprocessingHandling": {
+                  "enum": ["reprocess_after_interval"]
+                },
+                "reprocessInterval": {
+                  "type": "integer",
+                  "title": "Duration",
+                  "default": 30,
+                  "minimum": 1
+                },
+                "intervalUnit": {
+                  "type": "string",
+                  "title": "Duration Type",
+                  "default": "days",
+                  "enum": ["days", "months"],
+                  "enumNames": ["Days", "Months"]
+                }
+              },
+              "required": ["reprocessInterval", "intervalUnit"]
+            }
+          ]
+        }
+      }
+    }
+  }
+]
