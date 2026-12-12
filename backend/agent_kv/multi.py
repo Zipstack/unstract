@@ -173,8 +173,6 @@ def dispatch_child(child, *, parent) -> bool:
 
 
 class RolledUp(NamedTuple):
-    """A parent that a roll-up call terminalized, and whether its webhook was queued."""
-
     parent: AgentKVJob
     webhook_enqueued: bool
 

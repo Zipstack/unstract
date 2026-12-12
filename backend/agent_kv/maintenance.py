@@ -88,6 +88,30 @@ _WAITING_FOLLOWER_EXCLUDED = ~(
 _STUCK_JOB_ERROR = "Job timed out"
 
 
+def _fail_unclaimed_siblings(child) -> int:
+    """Fail the never-claimed siblings of an abandoned child. Returns how many."""
+    # `task_id` is in the guard as well: a sibling claimed since has a
+    # dispatch in flight and is no longer abandoned.
+    unclaimed = {**_NEVER_DISPATCHED, "task_id__isnull": True}
+    failed = 0
+    siblings = AgentKVJob.objects.filter(parent_id=child.parent_id, **unclaimed).exclude(
+        id=child.id
+    )
+    for sibling in siblings:
+        if AgentKVJob.mark_terminal(
+            sibling.id,
+            sibling.organization_id,
+            JobStatus.FAILED,
+            error=_NEVER_DISPATCHED_ERROR,
+            require=unclaimed,
+        ):
+            failed += 1
+            AgentKVConcurrencyLimiter.release(
+                str(sibling.organization_id), str(sibling.id)
+            )
+    return failed
+
+
 def run_sweep() -> dict:
     """Terminalize PENDING-never-dispatched AND stuck jobs (spec §5.4).
 
@@ -166,10 +190,10 @@ def run_sweep() -> dict:
     ).order_by("created_at")[:_MAINTENANCE_BATCH_LIMIT]
 
     swept = 0
-    # Children of an abandoned submit, told to their parent only after the
-    # whole batch is failed: telling the parent about one releases its
-    # siblings, which would dispatch the very children being swept.
-    abandoned_children = []
+    # Children told to their parent only after the whole batch is failed:
+    # telling the parent about one releases its siblings, which would
+    # dispatch the very children being swept.
+    swept_children = []
     for job in never_dispatched_candidates:
         # Per-job isolation is structural, not a try/except here:
         # mark_terminal is a guarded UPDATE that can't raise on a
@@ -202,8 +226,13 @@ def run_sweep() -> dict:
             # heard again about a job they were told was accepted.
             dispatch_terminal_webhook(job, "failed")
             if job.parent_id:
-                abandoned_children.append(job)
-    for job in abandoned_children:
+                swept_children.append(job)
+    for job in swept_children:
+        if job.task_id is None:
+            # An abandoned submit: no child was ever claimed. Its siblings
+            # may lie past this batch's limit, and the release below would
+            # dispatch them -- one extractor billed for a job already failed.
+            swept += _fail_unclaimed_siblings(job)
         multi.on_child_terminal(job)
 
     stuck_cutoff = now - timedelta(seconds=settings.AGENT_KV_STUCK_JOB_GRACE_SECONDS)

@@ -403,6 +403,31 @@ class TestFollowerRelease(MultiExtractorTestCase):
         assert parent.status == JobStatus.FAILED
         assert self.webhooks == [(parent.id, "failed")]
 
+    def test_an_abandoned_job_split_by_the_batch_limit_is_failed_whole(self):
+        """The sibling past the limit must not be released by the first's failure."""
+        parent, _ = self.parent_and_children(self.submit())
+        AgentKVJob.objects.filter(parent=parent).update(
+            status=JobStatus.PENDING,
+            task_id=None,
+            dispatched_at=None,
+            created_at="2000-01-01T00:00:00Z",
+        )
+        AgentKVJob.objects.filter(id=parent.id).update(
+            status=JobStatus.PENDING, dispatched_at=None
+        )
+
+        with mock.patch.object(maintenance, "_MAINTENANCE_BATCH_LIMIT", 1):
+            out = maintenance.run_sweep()
+
+        assert out["swept"] == 2
+        statuses = set(
+            AgentKVJob.objects.filter(parent=parent).values_list("status", flat=True)
+        )
+        assert statuses == {JobStatus.FAILED}
+        assert [n for n, _ in self.dispatched] == ["kv"]
+        parent.refresh_from_db()
+        assert parent.status == JobStatus.FAILED
+
 
 class TestRollUp(MultiExtractorTestCase):
     def _run_both(self, *, kv_ok=True, table_ok=True):
