@@ -70,6 +70,13 @@ def test_an_extractor_this_deployment_refuses_is_left_out():
     assert names == ["Submit document (table)"]
 
 
+# Pinned rather than read from the settings module. `base.py` defaults this to
+# `http://localhost:3000`, but `cloud.py` reads it with no default, so under
+# cloud settings it is None and both this test and `build_postman_collection`'s
+# own `urljoin` raise TypeError. A real cloud deployment always sets it (the
+# Stripe URLs are built from it), so the production read is sound and it is this
+# test that should not depend on which settings module loaded it.
+@override_settings(WEB_APP_ORIGIN_URL="http://localhost:3000")
 def test_every_request_targets_a_real_route_with_the_key():
     key = _key()
     collection = build_postman_collection(key).to_dict()
