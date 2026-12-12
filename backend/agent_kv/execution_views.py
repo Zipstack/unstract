@@ -363,7 +363,7 @@ def _dispatch_or_abandon(job, org_id: str, entry: dict, options: dict) -> str | 
     escape as an unhandled 500 with the slot still held.
     """
     try:
-        dispatch_job(
+        enqueued = dispatch_job(
             job,
             extractor=entry["name"],
             schema=entry["keys"],
@@ -376,6 +376,18 @@ def _dispatch_or_abandon(job, org_id: str, entry: dict, options: dict) -> str | 
     except Exception:
         logger.exception("agent-kv dispatch raised unexpectedly for job %s", job.id)
     else:
+        # `False` is a cancel that landed between `job.save()` and the enqueue.
+        # Deliberately NOT abandoned: the cancel owns that row and has already
+        # released the slot, having seen a never-dispatched row -- unlike the
+        # promoter, whose claim stamps `dispatched_at` first and so must
+        # release the slot itself. Abandoning here would overwrite the caller's
+        # cancel with a dispatch error it did not cause.
+        if not enqueued:
+            logger.info(
+                "agent-kv: job %s was terminalized before its enqueue; "
+                "nothing was dispatched or billed",
+                job.id,
+            )
         return None
     _abandon_job(job, org_id, _NOT_DISPATCHED, job_saved=True)
     return _NOT_DISPATCHED

@@ -170,7 +170,7 @@ def promote_for_organization(organization_id, budget: int = 1) -> int:
             continue
 
         try:
-            dispatch_job(
+            enqueued = dispatch_job(
                 job,
                 extractor=job.extractor,
                 schema=payload.get("schema"),
@@ -211,6 +211,24 @@ def promote_for_organization(organization_id, budget: int = 1) -> int:
                 error="Job could not be dispatched; nothing was billed.",
             ):
                 dispatch_terminal_webhook(job, "failed")
+            continue
+
+        if not enqueued:
+            # Already terminal, so nothing was enqueued and no finalize will
+            # ever come to release the slot. The cancel that terminalized it
+            # could not release either: this loop's own claim stamps
+            # `dispatched_at` before dispatching, and `_never_dispatched`
+            # reads that column, so the cancel correctly concluded a dispatch
+            # was in flight and left the release to a finalize that does not
+            # exist. Only this branch can free it before the 6h slot TTL.
+            AgentKVConcurrencyLimiter.release(org_id, str(job.id))
+            # NOT counted as a promotion: `promoted` is what the sweep reports
+            # and an operator reads as queue progress, and nothing moved.
+            logger.info(
+                "agent-kv: queued job %s was terminalized before dispatch; "
+                "slot released, not counted as promoted",
+                job.id,
+            )
             continue
 
         promoted += 1

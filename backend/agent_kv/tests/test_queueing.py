@@ -143,6 +143,35 @@ def test_a_lost_claim_gives_the_slot_straight_back(m_objects, m_limiter, m_dispa
 @mock.patch.object(queueing, "dispatch_job")
 @mock.patch.object(queueing, "AgentKVConcurrencyLimiter")
 @mock.patch.object(AgentKVJob, "objects")
+def test_a_job_terminalized_before_its_enqueue_gives_the_slot_back(
+    m_objects, m_limiter, m_dispatch
+):
+    """`dispatch_job` returning False is a cancel that won the race.
+
+    The claim above stamps `dispatched_at` BEFORE dispatching, and
+    `_never_dispatched` reads that column -- so the cancel concluded a
+    dispatch was in flight and left the release to a finalize. Nothing was
+    enqueued, so no finalize ever comes: this loop is the only thing that can
+    free the slot before the six-hour TTL.
+
+    Fails if the promoter treats a no-op return as a dispatch.
+    """
+    job = _queued_job()
+    qs = _wire_candidates(m_objects, [job])
+    qs.update.return_value = 1
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
+    m_dispatch.return_value = False
+
+    # Not counted: `promoted` is what the sweep reports as queue progress.
+    assert queueing.promote_for_organization(12, budget=1) == 0
+
+    assert m_dispatch.called
+    m_limiter.release.assert_called_once_with("12", str(job.id))
+
+
+@mock.patch.object(queueing, "dispatch_job")
+@mock.patch.object(queueing, "AgentKVConcurrencyLimiter")
+@mock.patch.object(AgentKVJob, "objects")
 def test_a_slot_another_promoter_holds_is_not_released(m_objects, m_limiter, m_dispatch):
     """The ZSET member is the job id and `ZADD` is idempotent on it, so a
     second promoter racing the same queued job adds no capacity. Releasing
