@@ -89,7 +89,6 @@ _STUCK_JOB_ERROR = "Job timed out"
 
 
 def _fail_unclaimed_siblings(child) -> int:
-    """Fail the never-claimed siblings of an abandoned child. Returns how many."""
     # `task_id` is in the guard as well: a sibling claimed since has a
     # dispatch in flight and is no longer abandoned.
     unclaimed = {**_NEVER_DISPATCHED, "task_id__isnull": True}
