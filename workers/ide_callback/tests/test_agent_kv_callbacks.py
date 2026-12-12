@@ -483,9 +483,7 @@ class TestWebhookFiring:
             return agent_kv_complete(result_dict, callback_kwargs)
 
     @patch(_PATCH_SEND_WEBHOOK)
-    def test_a_fresh_finalize_sends_nothing_from_here(
-        self, mock_send_webhook, cb_kwargs
-    ):
+    def test_a_fresh_finalize_sends_nothing_from_here(self, mock_send_webhook, cb_kwargs):
         """The terminal webhook is the BACKEND's to queue, not this worker's.
 
         It used to be sent right here, which tied the notification to the
@@ -541,7 +539,8 @@ class TestWebhookFiring:
         self, mock_send_webhook, cb_kwargs
     ):
         """A job with no `webhook_url` reports False, but so would a backend
-        that tried to queue one and could not. Both mean "still yours"."""
+        that tried to queue one and could not. Both mean "still yours".
+        """
         api = MagicMock()
         api.agent_kv_finalize.return_value = {
             "finalized": True,
@@ -649,9 +648,7 @@ class TestWebhookDeliveryResult:
             ).get()
 
     @patch(_PATCH_SEND_WEBHOOK, return_value=True)
-    def test_a_delivered_finalize_webhook_announces_the_backend_s_status(
-        self, mock_send
-    ):
+    def test_a_delivered_finalize_webhook_announces_the_backend_s_status(self, mock_send):
         """The status comes from the backend, which knows what it terminalized
         the row to -- this worker does not guess. `failed` proves it is read
         from the payload rather than defaulted to `completed`.
@@ -748,6 +745,28 @@ class TestTheResultAvailableFollowUp:
         mock_send.assert_called_once_with(
             "https://hook.example/x",
             {"job_id": "parent-1", "status": "cancelled", "result_available": True},
+            allow_insecure=False,
+        )
+
+    @patch(_PATCH_SEND_WEBHOOK, return_value=True)
+    def test_an_unqueued_parent_webhook_is_sent_under_the_parents_id(self, mock_send):
+        """The finalize completed a multi-extractor job whose webhook was not queued."""
+        from ide_callback import agent_kv_tasks as akt
+
+        akt._maybe_webhook(
+            {
+                "finalized": True,
+                "webhook_enqueued": False,
+                "webhook_url": "https://hook.example/x",
+                "webhook_job_id": "parent-1",
+                "status": "completed",
+            },
+            "child-1",
+        )
+
+        mock_send.assert_called_once_with(
+            "https://hook.example/x",
+            {"job_id": "parent-1", "status": "completed"},
             allow_insecure=False,
         )
 

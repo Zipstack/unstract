@@ -54,6 +54,7 @@ holds none.
 import logging
 import uuid
 from collections.abc import Iterable
+from typing import NamedTuple
 
 from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
@@ -171,30 +172,39 @@ def dispatch_child(child, *, parent) -> bool:
     return True
 
 
+class RolledUp(NamedTuple):
+    """A parent that a roll-up call terminalized, and whether its webhook was queued."""
+
+    parent: AgentKVJob
+    webhook_enqueued: bool
+
+
 def release_followers(parent_id, org_id) -> int:
     """Dispatch every child of ``parent_id`` that is still waiting. Returns how many.
 
     Called when the OCR leader has finished OCR or has finished outright, from
     the stage report, the finalize, and the sweep (which is the backstop for a
-    trigger that was lost). Idempotent: an already-claimed child is skipped by
-    ``dispatch_child``'s claim, and a terminal parent releases nothing.
+    trigger that was lost).
 
     Ends with a roll-up, because a follower whose dispatch failed is terminal
     now and may have been the last child the parent was waiting on.
     """
+    return _release_followers(parent_id, org_id)[0]
+
+
+def _release_followers(parent_id, org_id) -> tuple[int, RolledUp | None]:
     parent = (
         AgentKVJob.objects.filter(id=parent_id, organization_id=org_id)
         .exclude(status__in=list(AgentKVJob.TERMINAL))
         .first()
     )
     if parent is None:
-        return 0
+        return 0, None
     waiting = AgentKVJob.objects.filter(
         parent_id=parent.id, status=JobStatus.PENDING, task_id__isnull=True
     )
     released = sum(1 for child in waiting if dispatch_child(child, parent=parent))
-    roll_up(parent.id, org_id)
-    return released
+    return released, _roll_up(parent.id, org_id)
 
 
 def on_child_stage(child, stage: str, status: str) -> None:
@@ -207,17 +217,20 @@ def on_child_stage(child, stage: str, status: str) -> None:
         release_followers(child.parent_id, child.organization_id)
 
 
-def on_child_terminal(child) -> None:
+def on_child_terminal(child) -> RolledUp | None:
     """A child reached a terminal state. Release followers, then roll up.
 
     Followers are released whatever the child's outcome. A leader that failed
     after OCR left the document in the cache, and one that failed before it
     leaves the followers to OCR for themselves -- either way they can still
     produce their own results, which the parent serves.
+
+    Returns the parent when this call terminalized it, so a finalize can send
+    the parent's webhook itself if queuing it failed.
     """
     if child.parent_id is None:
-        return
-    release_followers(child.parent_id, child.organization_id)
+        return None
+    return _release_followers(child.parent_id, child.organization_id)[1]
 
 
 def park_review_text(child, text: str | None) -> None:
@@ -274,8 +287,13 @@ def summed_usage(children) -> dict | None:
     return total
 
 
-def _results(children) -> dict:
-    """``{extractor: result}`` for every child that carries a readable result."""
+def _results(children, *, strict: bool = False) -> dict:
+    """``{extractor: result}`` for every child that carries a readable result.
+
+    ``strict`` re-raises a read failure instead of leaving that extractor
+    out. A completed job uses it: its body claims every extractor's result,
+    so it must not be served, or pushed for review, with one missing.
+    """
     out: dict = {}
     for child in children:
         if not child.result_ref or child.files_purged:
@@ -283,6 +301,8 @@ def _results(children) -> dict:
         try:
             out[child.extractor] = read_result(child.result_ref)
         except Exception:
+            if strict:
+                raise
             logger.warning(
                 "agent-kv: could not read the %s result of job %s",
                 child.extractor,
@@ -293,7 +313,12 @@ def _results(children) -> dict:
 
 
 def roll_up(parent_id, org_id) -> bool:
-    """Terminalize the parent once every child is terminal. True if THIS call did.
+    """Terminalize the parent once every child is terminal. True if THIS call did."""
+    return _roll_up(parent_id, org_id) is not None
+
+
+def _roll_up(parent_id, org_id) -> RolledUp | None:
+    """Terminalize the parent once every child is terminal, if THIS call can.
 
     Safe to call any number of times from anywhere: a parent with a
     non-terminal child is left alone, and ``mark_terminal``'s guard lets
@@ -314,17 +339,17 @@ def roll_up(parent_id, org_id) -> bool:
         .first()
     )
     if parent is None or parent.status in AgentKVJob.TERMINAL:
-        return False
+        return None
     children = children_of(parent)
     if not children or any(c.status not in AgentKVJob.TERMINAL for c in children):
-        return False
+        return None
 
     status, error = _outcome(children)
     total = summed_usage(children)
     if not AgentKVJob.mark_terminal(
         parent.id, org_id, status, error=error, usage_summary=total
     ):
-        return False
+        return None
     parent.status = status
     parent.error = error
     parent.usage_summary = total
@@ -337,7 +362,7 @@ def roll_up(parent_id, org_id) -> bool:
             # Taken whatever the outcome, so a failed job leaves no parked text.
             review_text = take_review_text(str(org_id), str(parent.id))
             if status == JobStatus.COMPLETED:
-                results = _results(children)
+                results = _results(children, strict=True)
                 push_completed_job(
                     parent,
                     results,
@@ -349,8 +374,9 @@ def roll_up(parent_id, org_id) -> bool:
                 )
     except Exception:
         logger.exception("agent-kv: review push for job %s raised", parent.id)
+    webhook_enqueued = False
     try:
-        dispatch_terminal_webhook(parent, status.lower())
+        webhook_enqueued = dispatch_terminal_webhook(parent, status.lower())
     except Exception:
         logger.exception("agent-kv: terminal webhook for job %s raised", parent.id)
     try:
@@ -358,7 +384,7 @@ def roll_up(parent_id, org_id) -> bool:
             AgentKVJob.objects.filter(id=parent.id).update(input_ref="")
     except Exception:
         logger.exception("agent-kv: staged-input delete for job %s raised", parent.id)
-    return True
+    return RolledUp(parent, webhook_enqueued)
 
 
 def stale_parents():
@@ -515,7 +541,7 @@ def terminal_payload(parent) -> dict:
       with ``success`` true only when every extractor's did.
     """
     children = children_of(parent)
-    results = _results(children)
+    results = _results(children, strict=parent.status == JobStatus.COMPLETED)
     by_extractor = {
         c.extractor: c.usage_summary
         for c in children

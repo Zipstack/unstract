@@ -653,8 +653,7 @@ class SubmitView(APIView):
         # dispatch will see it. Discarding the return made the two paths agree
         # only by the accident of being the same dict object.
         #
-        # Every entry, not just the first: a multi-extractor submit names
-        # adapters per extractor, and each set is spent on its own run.
+        # Per extractor: each run spends its own adapter set.
         for entry in v["extractors"]:
             entry["adapters"] = _resolved_adapters(entry, agent_kv_key)
 

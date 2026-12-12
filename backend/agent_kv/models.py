@@ -303,7 +303,6 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
 
     @property
     def is_multi(self) -> bool:
-        """Whether this is the parent of a multi-extractor job."""
         return self.extractor == MULTI_EXTRACTOR_NAME
 
     @classmethod

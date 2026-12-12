@@ -181,7 +181,7 @@ def dispatch_job(
     ``task_id`` is supplied when the caller has already CLAIMED the dispatch
     with it (``agent_kv.multi.dispatch_child``): the claim is an UPDATE that
     sets ``task_id`` on a still-unclaimed row, so the id it wrote must be the
-    one the run carries. Omitted, a fresh one is minted, as it always was.
+    one the run carries. Omitted, a fresh task id is generated.
 
     ``include_review_text`` overrides the default of "this job names a review
     queue". A multi-extractor child names none -- its parent owns the push --

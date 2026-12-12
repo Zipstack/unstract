@@ -445,18 +445,23 @@ def _maybe_webhook(finalize_response: dict[str, Any], job_id: str) -> None:
     if finalize_response.get("finalized"):
         if finalize_response.get("webhook_enqueued"):
             return
+        # The job the webhook is about: the finalized one, or -- when this
+        # finalize completed a multi-extractor job whose own webhook could not
+        # be queued -- the parent job the caller submitted.
+        notify_id = finalize_response.get("webhook_job_id") or job_id
         logger.warning(
             "agent-kv: finalize for job %s did not queue a terminal webhook "
-            "(backend predates `webhook_enqueued`); sending it inline. This "
-            "delivery is lost if the finalize response does not survive",
+            "for job %s; sending it inline. This delivery is lost if the "
+            "finalize response does not survive",
             job_id,
+            notify_id,
         )
         status = finalize_response.get("status", "")
-        if not _send_webhook(url, job_id, status):
+        if not _send_webhook(url, notify_id, status):
             logger.error(
                 "agent-kv webhook not delivered for job %s (status=%s); the "
                 "caller was not notified and nothing will retry",
-                job_id,
+                notify_id,
                 status,
             )
         return

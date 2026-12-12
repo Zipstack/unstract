@@ -377,6 +377,32 @@ class TestFollowerRelease(MultiExtractorTestCase):
         assert out["swept"] == 1
         assert AgentKVJob.objects.get(id=children["table"].id).status == JobStatus.FAILED
 
+    def test_a_submit_that_died_before_dispatching_its_leader_is_swept_whole(self):
+        """No child was claimed, so nothing would ever release them."""
+        parent, children = self.parent_and_children(self.submit())
+        AgentKVJob.objects.filter(parent=parent).update(
+            status=JobStatus.PENDING,
+            task_id=None,
+            dispatched_at=None,
+            created_at="2000-01-01T00:00:00Z",
+        )
+        AgentKVJob.objects.filter(id=parent.id).update(
+            status=JobStatus.PENDING, dispatched_at=None
+        )
+
+        out = maintenance.run_sweep()
+
+        assert out["swept"] == 2
+        statuses = set(
+            AgentKVJob.objects.filter(parent=parent).values_list("status", flat=True)
+        )
+        assert statuses == {JobStatus.FAILED}
+        # Failing the leader did not release the follower it was sweeping.
+        assert [n for n, _ in self.dispatched] == ["kv"]
+        parent.refresh_from_db()
+        assert parent.status == JobStatus.FAILED
+        assert self.webhooks == [(parent.id, "failed")]
+
 
 class TestRollUp(MultiExtractorTestCase):
     def _run_both(self, *, kv_ok=True, table_ok=True):
@@ -450,6 +476,43 @@ class TestRollUp(MultiExtractorTestCase):
         assert body["extraction_salvaged"] is True
         assert body["extractors"] == {"kv": {"record": {"invoice_total": "10"}}}
         assert self.webhooks == [(parent.id, "failed")]
+
+    def test_an_unreadable_result_is_not_served_as_complete(self):
+        parent, _ = self._run_both()
+
+        def _read(ref):
+            if "table" in str(self.storage.results.get(ref)):
+                raise OSError("bucket unreachable")
+            return self.storage.results[ref]
+
+        with mock.patch.object(multi, "read_result", side_effect=_read):
+            out = self.result(parent.id)
+
+        assert out.status_code == 500
+
+    def test_a_parent_webhook_that_could_not_be_queued_goes_to_the_worker(self):
+        """The parent is terminal, so the worker's inline send is all that is left."""
+        resp = self.submit()
+        parent, children = self.parent_and_children(resp)
+        self.stage(children["kv"], "document_processing", "done")
+        self.finalize(children["kv"], result={"record": {}})
+
+        with mock.patch.object(multi, "dispatch_terminal_webhook", return_value=False):
+            out = self.finalize(children["table"], result={"tables": []})
+
+        assert out.data["finalized"] is True
+        assert out.data["webhook_enqueued"] is False
+        assert out.data["webhook_url"] == "https://hook.example/x"
+        assert out.data["webhook_job_id"] == str(parent.id)
+        assert out.data["status"] == "completed"
+
+    def test_a_queued_parent_webhook_leaves_the_worker_nothing_to_send(self):
+        parent, children = self._run_both()
+
+        out = self.finalize(children["table"], result={"tables": [[1]]})
+
+        assert self.webhooks == [(parent.id, "completed")]
+        assert out.data["webhook_url"] == ""
 
     def test_a_duplicate_finalize_does_not_notify_twice(self):
         parent, children = self._run_both()
@@ -575,6 +638,35 @@ class TestReviewPush(MultiExtractorTestCase):
         assert kwargs["extractor_label"] == "kv,table"
         # The text never reaches the stored, caller-readable result.
         assert all("_review_text" not in r for r in self.storage.results.values())
+
+    def test_an_unreadable_result_is_not_pushed_for_review(self):
+        resp = self.submit(hitl_queue_name="q1")
+        _, children = self.parent_and_children(resp)
+        self.stage(children["kv"], "document_processing", "done")
+
+        with (
+            mock.patch.object(multi, "push_completed_job") as m_push,
+            mock.patch.object(multi, "read_result", side_effect=OSError("gone")),
+        ):
+            self.finalize(children["kv"], result={"record": {}})
+            self.finalize(children["table"], result={"tables": []})
+
+        m_push.assert_not_called()
+
+    def test_the_ocr_text_is_parked_before_the_child_reads_completed(self):
+        """Otherwise the other child could finish in between and push without it."""
+        resp = self.submit(hitl_queue_name="q1")
+        _, children = self.parent_and_children(resp)
+        seen = []
+
+        def _park(org_id, job_id, text):
+            seen.append(AgentKVJob.objects.get(id=children["kv"].id).status)
+            self.storage.write_review_text(org_id, job_id, text)
+
+        with mock.patch.object(multi, "write_review_text", side_effect=_park):
+            self.finalize(children["kv"], result={"record": {}, "_review_text": "T"})
+
+        assert seen == [JobStatus.DISPATCHED]
 
     def test_a_failed_job_is_not_pushed_and_leaves_no_parked_text(self):
         resp = self.submit(hitl_queue_name="q1")

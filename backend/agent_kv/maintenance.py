@@ -25,7 +25,7 @@ import logging
 from datetime import timedelta
 
 from django.conf import settings
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
@@ -73,11 +73,17 @@ _NEVER_DISPATCHED_ERROR = "Job was never dispatched"
 #: Excludes the parent row of a multi-extractor job from phases 1 and 2.
 _NOT_A_PARENT = ~Q(extractor=MULTI_EXTRACTOR_NAME)
 #: Excludes a multi-extractor follower that is legitimately waiting for its
-#: OCR leader: unclaimed, with a parent that is still live.
+#: OCR leader: unclaimed, with a parent that is still live, in a job whose
+#: dispatch has begun (some child is claimed). When no child was ever claimed
+#: the submit died before dispatching its leader; nothing will release those
+#: children, so every one of them is abandoned.
 _WAITING_FOLLOWER_EXCLUDED = ~(
     Q(parent__isnull=False)
     & Q(task_id__isnull=True)
     & ~Q(parent__status__in=[JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED])
+    & Exists(
+        AgentKVJob.objects.filter(parent_id=OuterRef("parent_id"), task_id__isnull=False)
+    )
 )
 _STUCK_JOB_ERROR = "Job timed out"
 
@@ -160,6 +166,10 @@ def run_sweep() -> dict:
     ).order_by("created_at")[:_MAINTENANCE_BATCH_LIMIT]
 
     swept = 0
+    # Children of an abandoned submit, told to their parent only after the
+    # whole batch is failed: telling the parent about one releases its
+    # siblings, which would dispatch the very children being swept.
+    abandoned_children = []
     for job in never_dispatched_candidates:
         # Per-job isolation is structural, not a try/except here:
         # mark_terminal is a guarded UPDATE that can't raise on a
@@ -192,7 +202,9 @@ def run_sweep() -> dict:
             # heard again about a job they were told was accepted.
             dispatch_terminal_webhook(job, "failed")
             if job.parent_id:
-                multi.on_child_terminal(job)
+                abandoned_children.append(job)
+    for job in abandoned_children:
+        multi.on_child_terminal(job)
 
     stuck_cutoff = now - timedelta(seconds=settings.AGENT_KV_STUCK_JOB_GRACE_SECONDS)
     # `dispatched_at__lt` OR `dispatched_at IS NULL`, not just the former.
