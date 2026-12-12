@@ -1,0 +1,128 @@
+import {
+  skipToken,
+  type UseQueryResult,
+  useQuery,
+} from "@tanstack/react-query";
+import { QueryView } from "@v1/components/patterns/QueryView";
+import { InlineAlert, SkeletonText } from "@v1/components/ui/feedback";
+import { Drawer } from "@v1/components/ui/overlay";
+import { STATE_TEST_IDS } from "@v1/lib/testIds";
+import { type JSX, useRef } from "react";
+import type { ResourceDrawer } from "./types";
+
+export type ResourceDrawerHostProps<TRow> = Readonly<{
+  /** The row id from the URL. */
+  id: string;
+  noun: string;
+  drawer: ResourceDrawer<TRow>;
+  /** The rows the list holds; the row is looked up here first. */
+  rows: readonly TRow[] | undefined;
+  /** The list has loaded (or failed): a row it lacks is not coming. */
+  listSettled: boolean;
+  getRowId: (row: TRow) => string;
+  onClose: () => void;
+  /** Its delete is under way: keep the row shown and fetch nothing, as it is going. */
+  frozen: boolean;
+  /** The delete for this row, when the user may delete it. */
+  remove: (row: TRow) => (() => Promise<boolean>) | undefined;
+}>;
+
+const capitalise = (text: string) =>
+  text.charAt(0).toUpperCase() + text.slice(1);
+
+/**
+ * The detail drawer for the row named in the URL. A row on the page opens at
+ * once; one that is not (a deep link to another page) loads through the
+ * page's `rowQuery`, else the drawer says it was not found.
+ */
+export function ResourceDrawerHost<TRow>({
+  id,
+  noun,
+  drawer,
+  rows,
+  listSettled,
+  getRowId,
+  onClose,
+  frozen,
+  remove,
+}: ResourceDrawerHostProps<TRow>): JSX.Element {
+  const last = useRef<TRow | undefined>(undefined);
+  const listed = rows?.find((row) => getRowId(row) === id);
+  const fetchOwn =
+    !frozen && listed === undefined && drawer.rowQuery !== undefined;
+  const own = drawer.rowQuery?.(id);
+  // The page's options whole (select, retry, enabled…); only the fetch is gated.
+  const query = useQuery({
+    ...own,
+    queryKey: own?.queryKey ?? ["resource-list", "no-row-query", id],
+    queryFn: fetchOwn && own?.queryFn ? own.queryFn : skipToken,
+  });
+  const found = listed ?? (fetchOwn ? query.data : undefined);
+  const row =
+    frozen && last.current !== undefined && getRowId(last.current) === id
+      ? last.current
+      : found;
+  last.current = row;
+  const onOpenChange = (open: boolean) => {
+    if (!open) {
+      onClose();
+    }
+  };
+
+  const fallback = capitalise(noun);
+  // One drawer throughout, so a row that loads late fills it rather than replacing it.
+  return (
+    <Drawer
+      open
+      onOpenChange={onOpenChange}
+      title={row === undefined ? fallback : drawer.title(row)}
+      description={row === undefined ? undefined : drawer.description?.(row)}
+      badge={row === undefined ? undefined : drawer.badge?.(row)}
+      size={drawer.size}
+      actions={
+        row === undefined
+          ? undefined
+          : drawer.actions?.(row, { remove: remove(row), close: onClose })
+      }
+      data-testid="resource-drawer"
+    >
+      {row === undefined ? (
+        <Missing
+          loading={fetchOwn ? query : null}
+          settled={listSettled}
+          noun={fallback}
+        />
+      ) : (
+        drawer.content(row)
+      )}
+    </Drawer>
+  );
+}
+
+/** The drawer's body while it has no row: loading it, or not found. */
+function Missing({
+  loading,
+  settled,
+  noun,
+}: Readonly<{
+  /** The page's row query, while it is the one finding the row. */
+  loading: UseQueryResult | null;
+  settled: boolean;
+  noun: string;
+}>): JSX.Element {
+  if (loading) {
+    return <QueryView query={loading}>{() => null}</QueryView>;
+  }
+  if (!settled) {
+    return <SkeletonText data-testid={STATE_TEST_IDS.loading} />;
+  }
+  return (
+    <InlineAlert
+      kind="warning"
+      title={`${noun} not found`}
+      data-testid={STATE_TEST_IDS.error}
+    >
+      It may have been deleted, or the link is out of date.
+    </InlineAlert>
+  );
+}
