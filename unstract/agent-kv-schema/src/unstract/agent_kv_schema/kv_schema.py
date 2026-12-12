@@ -7,9 +7,13 @@ A node mixing object and scalar values is a compile-time error. Reserved attribu
 words cannot be used as child-node key names.
 """
 
+import contextvars
+import logging
 from typing import Any
 
 from .dataclasses import ArraySpec, KeySpec
+
+logger = logging.getLogger(__name__)
 
 RESERVED = {
     "description",
@@ -32,6 +36,228 @@ RESERVED_NODE = {
 # fast as a clean ValueError (-> SchemaError) instead of a RecursionError;
 # compile_schema always passes the real, much smaller cap from SchemaCaps.
 _DEFAULT_MAX_DEPTH = 100
+
+
+#: A single alias's length. Aliases reach the extraction prompt verbatim, so an
+#: unbounded one is an unbounded prompt insertion; descriptions have carried a
+#: cap for that reason since this compiled anything. Deliberately generous --
+#: an alias is a label as it appears on the page, and a few of those are long
+#: ("Total amount due including applicable taxes") -- and deliberately not the
+#: same number as `max_description_len`, because reusing a cap named for one
+#: field to bound another is how a later edit to either silently moves both.
+MAX_ALIAS_LEN = 100
+
+
+#: How many nodes may narrate in one compile, per level, before the rest are
+#: summarised in a single line.
+#:
+#: The per-node tally below bounds lines per NODE, which is what the
+#: one-line-per-entry defect needed. It does not bound the number of nodes, and
+#: nothing does until `_enforce_shape_caps` runs -- which is AFTER this walk, by
+#: necessity: the walk is what produces the specs those caps count. So a 256 KiB
+#: payload of 1,303 offending leaves emitted 2,606 WARNING records (~100 KB of
+#: message text) and was then refused for `max_leaves=200`. At 60 submits/min
+#: from one key inside its own quota that is ~156,000 warning lines a minute.
+#:
+#: Counted SEPARATELY per level -- see `_NarrationBudget`. One shared counter let
+#: the cheap INFO notice spend the actionable WARNING's allowance.
+_NARRATION_BUDGET = 25
+
+
+class _NarrationBudget:
+    """Per-compile, per-level budget for the lines this module narrates.
+
+    Bounds every per-node line this module narrates during one compile: the
+    per-leaf alias WARNINGS and the per-array `_key`/`_dedup` INFO notice.
+
+    **Two counters, not one.** The alias warnings are actionable -- an alias was
+    dropped or truncated and the caller's key set is not what they wrote -- while
+    the `_dedup` notice is a benign observation emitted for every `_key` array.
+    Sharing one counter let a schema whose first 25 arrays declared `_key`
+    suppress every alias warning that followed, so the submit returned 202 with
+    its aliases silently dropped. It also made `flush()` -- a WARNING -- fire for
+    a schema where nothing was wrong, telling the author to "fix the ones above"
+    when nothing above had been emitted at WARNING at all.
+
+    Held in a `ContextVar` rather than threaded through `_walk` ->
+    `_walk_array` -> `_append_leaf` -> `_parse_aliases`, and rather than kept
+    at module scope: a module-level counter is shared by concurrent compiles in
+    the same process, while a ContextVar is per-thread and per-task, so
+    concurrent compiles cannot see each other's budget.
+
+    It still has to be reset -- `_compile_both` does it in a `finally`. A
+    ContextVar is per-CONTEXT, not per-request, and sync Django reuses a worker
+    thread's context across requests, so a budget left set would leak a spent
+    one into the next compile on that thread and silently suppress its
+    warnings.
+    """
+
+    __slots__ = ("remaining", "suppressed", "notices_remaining")
+
+    def __init__(self) -> None:
+        self.remaining = _NARRATION_BUDGET
+        self.suppressed = 0
+        self.notices_remaining = _NARRATION_BUDGET
+
+    def take(self) -> bool:
+        """True while this node may emit an actionable WARNING."""
+        if self.remaining > 0:
+            self.remaining -= 1
+            return True
+        self.suppressed += 1
+        return False
+
+    def take_notice(self) -> bool:
+        """True while this node may emit a benign INFO notice.
+
+        Its own counter, so it cannot spend `take()`'s. Suppressed notices are
+        NOT counted into `flush()`: that line is a WARNING about work the author
+        has to do, and a dropped observation is not.
+        """
+        if self.notices_remaining > 0:
+            self.notices_remaining -= 1
+            return True
+        return False
+
+    def flush(self) -> None:
+        if self.suppressed:
+            logger.warning(
+                "agent-kv schema: %d further node(s) had something to report; "
+                "per-node detail suppressed after %d nodes. Fix the ones above "
+                "and re-submit to see the rest.",
+                self.suppressed,
+                _NARRATION_BUDGET,
+            )
+
+
+#: Unset outside a compile, which is what makes `_parse_aliases` usable on its
+#: own (the tests call it directly) -- no budget means no suppression.
+_narration_budget: "contextvars.ContextVar[_NarrationBudget | None]" = (
+    contextvars.ContextVar("agent_kv_narration_budget", default=None)
+)
+
+
+def _parse_aliases(raw: Any, path: str) -> list[str]:
+    """Validate and normalise a leaf's `aliases`.
+
+    Strict about the type, like `_dedup` above and `_constraints` in
+    `compile.py`, and for a sharper reason than tidiness: this used to be
+    `list(node.get("aliases", []))`, which
+
+    * turned the single most likely author mistake, `"aliases": "Vendor"`,
+      into SIX one-character aliases -- under the ten-alias cap, so it
+      compiled and submitted clean, and every one of them would now reach the
+      prompt;
+    * turned `"aliases": {"Vendor": 1}` into `["Vendor"]`, reading a key out
+      of a mapping nobody meant as a list; and
+    * raised `TypeError` on `"aliases": 5`, which `compile_schema` does not
+      catch (it maps `ValueError`), so a one-character typo in a submitted
+      schema was a 500 rather than a 400.
+
+    None of that mattered while nothing read the field. It matters now that
+    the prompt does.
+
+    Normalisation is whitespace-stripping and exact de-duplication, both for
+    the prompt's sake: a repeated alias is repeated instruction, and a
+    leading-space alias is a different string for no reason an author could
+    see.
+
+    **Two shapes that submitted clean are now refused, deliberately: a bare
+    string and a mapping.** `"aliases": "Vendor"` returned `202` on the merge
+    base -- `list("Vendor")` is six one-character aliases, under the ten-alias
+    cap -- so this is a real break for anyone who wrote it, and it is a `400`
+    rather than a silent repair because all six of those characters would now
+    reach the prompt. There is no reading of `"Vendor"` that is both safe and
+    obvious: one alias is a guess at intent, six is the bug. The author has to
+    see it. `"aliases": 5` went from a 500 to that same 400.
+
+    Everything else that compiled on the merge base still compiles. `["   "]`,
+    a 150-character alias and a non-string ENTRY all submitted fine there
+    because nothing read the field, so 400ing any of them would turn a working
+    pipeline into a hard failure on upgrade for a field whose type and length
+    were never published. Blanks and non-strings are dropped, over-long aliases
+    truncated, each with one warning per leaf, and the extraction still runs.
+    """
+    if not isinstance(raw, list):
+        raise ValueError(
+            f"'{path}' aliases must be a list of strings " f"(got {type(raw).__name__})"
+        )
+    # `seen` keeps first-occurrence ORDER, which the prompt depends on; the set
+    # answers membership. The list alone made this O(n^2) in a count the caller
+    # chooses: `max_aliases` is enforced after the whole schema is walked, so the
+    # only bound during the walk is AGENT_KV_MAX_SCHEMA_BYTES, and 256 KiB holds
+    # ~29k distinct aliases -- 2.3s of CPU before the 400, against ~2ms to parse
+    # the same JSON.
+    seen: list[str] = []
+    seen_set: set[str] = set()
+    # Tallied, not narrated. One line per OFFENDING ENTRY is unbounded by
+    # anything a caller cannot choose: `max_aliases` is applied to the
+    # survivors, so dropped blanks are counted by nothing, and tens of
+    # thousands of them fit inside AGENT_KV_MAX_SCHEMA_BYTES on a submit that
+    # is then accepted.
+    blanks = 0
+    truncated = 0
+    dropped_types: list[str] = []
+    for item in raw:
+        if not isinstance(item, str):
+            # `list([...])` kept this as-is on the merge base, so the schema
+            # submitted clean -- which makes it the compatibility case above,
+            # not one of the already-broken shapes. Dropped, not refused.
+            dropped_types.append(type(item).__name__)
+            continue
+        alias = item.strip()
+        if not alias:
+            # Nothing to insert into a prompt, and nothing the author can see
+            # the loss of. Dropped rather than refused: see the docstring.
+            blanks += 1
+            continue
+        if len(alias) > MAX_ALIAS_LEN:
+            truncated += 1
+            alias = alias[:MAX_ALIAS_LEN]
+        if alias not in seen_set:
+            seen_set.add(alias)
+            seen.append(alias)
+    # One decision per LEAF, so a leaf either narrates all of its problems or
+    # none of them -- a leaf that reported its blanks but not its truncations
+    # would read as having none.
+    budget = _narration_budget.get()
+    if (blanks or dropped_types or truncated) and budget is not None:
+        if not budget.take():
+            return seen
+    if blanks:
+        logger.warning("'%s': dropped %d blank alias(es)", path, blanks)
+    if dropped_types:
+        logger.warning(
+            "'%s': dropped %d non-string alias(es) (%s)",
+            path,
+            len(dropped_types),
+            ", ".join(sorted(set(dropped_types))),
+        )
+    if truncated:
+        logger.warning(
+            "'%s': truncated %d alias(es) to %d characters",
+            path,
+            truncated,
+            MAX_ALIAS_LEN,
+        )
+    return seen
+
+
+def _parse_key_column(raw: Any, path: str) -> str:
+    """Validate an array's `_key`.
+
+    `str(raw)` accepted anything, and the names it produced for a non-string
+    -- `"5"`, `"{'sku': 1}"` -- were then rejected by
+    `compile._reject_unknown_key_columns` with a message quoting that
+    rendering back at the author, which is a worse error than naming the real
+    problem. Row identity for `_dedup` reads this, so a value that is not a
+    column name is a schema error here.
+    """
+    if not isinstance(raw, str):
+        raise ValueError(
+            f"'{path}' _key must be a column name (got {type(raw).__name__})"
+        )
+    return raw.strip()
 
 
 def _parse_dedup(raw: Any, path: str) -> bool:
@@ -169,6 +395,39 @@ def _walk_array(
             max_depth=max_depth,
             depth=depth + 1,
         )
+    array_path = ".".join(path_parts)
+    key_column = _parse_key_column(node.get("_key", ""), array_path or "<root>")
+    # `_key` SILENTLY WIDENS what `_dedup` collapses. Without a key, two rows
+    # merge only when every column matches; with one, they merge when the key
+    # alone matches -- so declaring `_key` on an array that never asked for
+    # dedup starts discarding rows that differ in their other columns. `_dedup`
+    # defaults to true, so an author who declared `_key` only to name row
+    # identity gets the wider behaviour without having chosen it, and the
+    # evidence is rows that are missing rather than rows that are wrong. Say so
+    # once, at compile, where the schema is in front of whoever wrote it.
+    if key_column and "_dedup" not in node:
+        # Budgeted, like the alias warnings. `max_arrays` is enforced by
+        # `compile._enforce_shape_caps`, which runs AFTER this walk, so during
+        # the walk the only bound is AGENT_KV_MAX_SCHEMA_BYTES -- and 256 KiB
+        # holds 4,178 minimal `_key`-declaring arrays. Unbudgeted, one submit
+        # emitted 4,178 INFO records and then refused the schema anyway, so a
+        # request that is otherwise a cheap 400 wrote ~750 KB of log; at the
+        # per-key rate limit that is ~250,000 records a minute from one caller
+        # inside its own quota. Exactly what `_NarrationBudget` was built for.
+        #
+        # `take_notice`, NOT `take`: this is a benign observation and it must not
+        # spend the alias warnings' allowance. And the level is checked FIRST, so
+        # a deployment running at WARNING neither pays for these nor lets them
+        # consume a budget whose suppression it could never see.
+        budget = _narration_budget.get()
+        if logger.isEnabledFor(logging.INFO) and (budget is None or budget.take_notice()):
+            logger.info(
+                "agent-kv schema: array %r declares _key=%r with no explicit "
+                "_dedup, so rows sharing that key will be COLLAPSED (dedup "
+                'defaults to true). Set "_dedup": false to keep every row.',
+                array_path or "<root>",
+                key_column,
+            )
     for spec in item_specs:
         if spec.correct_from_custom_data:
             raise ValueError(
@@ -177,11 +436,11 @@ def _walk_array(
             )
     arrays.append(
         ArraySpec(
-            path=".".join(path_parts),
+            path=array_path,
             description=str(node.get("description", "")),
             item_specs=item_specs,
-            key_column=str(node.get("_key", "")),
-            dedup_rows=_parse_dedup(node.get("_dedup", True), ".".join(path_parts)),
+            key_column=key_column,
+            dedup_rows=_parse_dedup(node.get("_dedup", True), array_path),
         )
     )
 
@@ -212,7 +471,7 @@ def _append_leaf(
             enum_values=enum_values,
             regex_pattern=regex_pattern,
             required=bool(node.get("required", False)),
-            aliases=list(node.get("aliases", [])),
+            aliases=_parse_aliases(node.get("aliases", []), ".".join(path_parts)),
             multivalued=bool(node.get("multivalued", False)),
             correct_from_custom_data=_parse_correction(node, ".".join(path_parts)),
         )
@@ -220,6 +479,19 @@ def _append_leaf(
 
 
 def _compile_both(spec_json: dict[str, Any], max_depth: int = _DEFAULT_MAX_DEPTH):
+    budget = _NarrationBudget()
+    token = _narration_budget.set(budget)
+    try:
+        return _compile_both_inner(spec_json, max_depth)
+    finally:
+        # Flushed even when the walk raises: a schema refused for depth or for
+        # a bad format has still already logged whatever it logged, and the
+        # suppressed count is only meaningful next to those lines.
+        budget.flush()
+        _narration_budget.reset(token)
+
+
+def _compile_both_inner(spec_json: dict[str, Any], max_depth: int = _DEFAULT_MAX_DEPTH):
     if not isinstance(spec_json, dict):
         raise ValueError("Top-level key schema must be a JSON object")
     out: list[KeySpec] = []
@@ -243,6 +515,18 @@ def compile_arrays(
 ) -> list[ArraySpec]:
     """Compile the top-level/interior-nested array nodes to an ordered list of ArraySpecs."""
     return _compile_both(spec_json, max_depth)[1]
+
+
+def compile_all(
+    spec_json: dict[str, Any], max_depth: int = _DEFAULT_MAX_DEPTH
+) -> tuple[list[KeySpec], list[ArraySpec]]:
+    """Both halves from ONE walk.
+
+    `compile` and `compile_arrays` each run the full recursive walk and discard
+    the half they were not asked for, so calling both parses every leaf twice --
+    which doubled the alias warnings and the validation cost of every submit.
+    """
+    return _compile_both(spec_json, max_depth)
 
 
 def reassemble(

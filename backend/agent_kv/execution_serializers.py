@@ -8,9 +8,11 @@ import tempfile
 import magic
 import pdfplumber
 from django.conf import settings
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
-from agent_kv import custom_data
+from agent_kv import custom_data, presigned
 from agent_kv.constants import (
     EXTRACTOR_ROUTES,
     HITL_QUEUE_NAME_RE,
@@ -137,6 +139,13 @@ def enabled_extractors() -> tuple[str, ...]:
     test's `override_settings` -- is the thing that decides, not the order the
     module happened to be imported in.
     """
+    # The master stop, checked BEFORE the per-extractor table, because the table
+    # cannot express it: `table` is `_UNGATED` by decision, so no combination of
+    # per-extractor flags refuses everything. `settings/base.py`'s clamp warning
+    # names this setting as the way to stop agentic extraction, and that promise
+    # is only true if it is honoured here, ahead of `_UNGATED`.
+    if not settings.AGENT_KV_EXTRACTION_ENABLED:
+        return ()
     enabled = []
     for name in SUPPORTED_EXTRACTORS:
         # One lookup, and a MISSING entry refuses. An earlier version used
@@ -228,6 +237,154 @@ def _content_mime_type(f) -> str:
                 f.seek(0)
                 mime_type = _classify_path(spill.name)
     return resolve_inconclusive_mime_type(mime_type, sample)
+
+
+class UploadRefused(Exception):
+    """One document failed a §6.1 gate, carrying the caller-facing message.
+
+    Not a ``serializers.ValidationError``, because the SAME gates now run in
+    two places that owe the caller different things. A multipart upload is
+    present at validation time, so its refusal is a 400 keyed by field and
+    index. A document fetched from a presigned URL does not exist until the
+    view has taken a concurrency slot and downloaded it, by which point
+    earlier documents in the batch may already be dispatched and billed -- so
+    its refusal is that file's `error` in the 202 body.
+
+    Each side translates; neither owns a second copy of the rules.
+
+    ``field`` names the REQUEST field at fault when it is not the document:
+    "page_start 9 is past the end of a 2-page document" is a complaint about
+    the range, not about the file, and keying it under the upload would send
+    the caller looking at the wrong thing.
+    """
+
+    def __init__(self, message: str, *, field: str | None = None):
+        super().__init__(message)
+        self.message = message
+        self.field = field
+
+
+def validated_upload(f):
+    """Extension, size and content-type gate for one document (spec §6.1).
+
+    Lifted out of ``SubmitSerializer.validate_file`` so every path that can
+    produce a document -- the single `file` field, each element of `files`, and
+    each file fetched from `presigned_urls` -- runs the identical gate. Keeping
+    copies would have let them drift, and the drift would be invisible: a
+    15-file batch whose third file is a renamed `.exe` would reach staging.
+
+    The content type is read from the BYTES, never from the name or from a
+    server's `Content-Type` header, which is what makes this safe to run on a
+    file fetched from a URL.
+
+    Raises:
+        UploadRefused: the document fails one of the three gates.
+    """
+    name = (f.name or "").lower()
+    ext = "." + name.rsplit(".", 1)[-1] if "." in name else ""
+    if ext not in ALLOWED_EXTENSIONS:
+        raise UploadRefused(
+            f"Unsupported file type '{ext}'; allowed: {sorted(ALLOWED_EXTENSIONS)}"
+        )
+    max_bytes = settings.AGENT_KV_MAX_FILE_SIZE_MB * 1024 * 1024
+    if f.size > max_bytes:
+        raise UploadRefused(f"File exceeds {settings.AGENT_KV_MAX_FILE_SIZE_MB}MB limit")
+    mime_type = _content_mime_type(f)
+    if mime_type not in CONTENT_TYPES_BY_EXTENSION[ext]:
+        raise UploadRefused(
+            f"File content ({mime_type}) does not match its '{ext}' extension"
+        )
+    return f
+
+
+def page_counts(f, start: int, end: int | None) -> tuple[int | None, int | None]:
+    """``(pages_total, pages_selected)`` for one document, with §6.1 applied.
+
+    Per document, not per request: the page range is job-level but the counts
+    are not, so a batch pairing a 3-page PDF with a 300-page one must refuse
+    the second on its own count.
+
+    Both are None for Excel, which has no page concept pre-OCR (spec §6.1):
+    the size cap is already enforced and the engine enforces the post-OCR cap.
+
+    Raises:
+        UploadRefused: the document is over the page cap, unreadable, or the
+            requested range starts past its end.
+    """
+    ext = "." + (f.name or "").lower().rsplit(".", 1)[-1]
+    if ext not in PDF_LIKE:
+        return None, None
+    try:
+        with pdfplumber.open(f) as pdf:
+            pages_total = len(pdf.pages)
+    except Exception:
+        raise UploadRefused("Unreadable PDF") from None
+    finally:
+        f.seek(0)
+    if start > pages_total:
+        raise UploadRefused(
+            f"page_start {start} is past the end of a {pages_total}-page document",
+            field="page_start",
+        )
+    # The cap is on the DOCUMENT, not on the selected range, and the reason is
+    # billing rather than tidiness.
+    #
+    # This briefly compared `pages_selected` instead, on the premise that
+    # "pages 1-5 of a 400-page PDF is five pages of OCR". That premise is
+    # false. The engine renders EVERY page (`convert_pdf_to_images(
+    # file_content, dir)`) and OCRs the whole file -- `X2Text.process` takes
+    # `input_file_path` and no range at all -- and `load_pages(starting_page=,
+    # ending_page=)` filters afterwards, choosing only which rendered pages
+    # the agents look at. So pages 1-5 of a 400-page document costs 400 pages
+    # of OCR and is billed for 400.
+    #
+    # It also disagreed with the worker, which has always refused on
+    # `pages_total` (cloud `api_binding.py`). The caller got a 202, a
+    # concurrency slot and a staged upload, and then a failure -- the worst of
+    # both, since the refusal still arrived but only after the request looked
+    # accepted. Caught in review on #2317 / unstract-cloud#1828.
+    if pages_total > settings.AGENT_KV_MAX_PAGES:
+        raise UploadRefused(
+            f"Document has {pages_total} pages; max is "
+            f"{settings.AGENT_KV_MAX_PAGES} (§6.1). A page range does not "
+            "reduce this: the whole document is OCR'd and billed regardless "
+            "of page_start/page_end"
+        )
+    # `pages_selected` is the honest count of what will be EXTRACTED, which is
+    # what the status document reports.
+    last_page = pages_total if end is None else min(end, pages_total)
+    return pages_total, last_page - start + 1
+
+
+# Without this the field renders as `format: uri` -- right for a response,
+# wrong for a multipart request body, and the generated clients then emit
+# `str` for it. The direction-aware rule in drf-spectacular only emits
+# `binary` under `COMPONENT_SPLIT_REQUEST`, which this project does not set,
+# so the annotation is the only thing that produces it. `api_v2.serializers`
+# carries the same decorator on its own `UploadField`, for the same reason;
+# this class's docstring claimed the fix for years while the decorator was
+# missing, which nothing caught until these views reached the published spec.
+@extend_schema_field(OpenApiTypes.BINARY)
+class UploadField(serializers.FileField):
+    """A multipart upload, gated by ``validated_upload`` as it is read in.
+
+    The gate lives in the FIELD rather than in a ``validate_<name>`` method
+    because `files` is a ``ListField``: a list field's child runs per element,
+    so DRF keys each refusal by its index (``{"files": {"2": [...]}}``) with no
+    index bookkeeping here. A ``validate_files`` method would see the whole
+    list at once and have to construct that mapping by hand.
+
+    Named for the same reason ``api_v2.serializers.UploadField`` is: a bare
+    ``FileField`` renders as ``format: uri`` in the OpenAPI schema, which is
+    right for a response and wrong for a multipart request body, and the
+    generated clients then emit ``str`` for it.
+    """
+
+    def to_internal_value(self, data):
+        try:
+            return validated_upload(super().to_internal_value(data))
+        except UploadRefused as refusal:
+            raise serializers.ValidationError(refusal.message) from None
 
 
 def _never_selects_on_table(rules: dict) -> bool:
@@ -790,7 +947,68 @@ class SubmitSerializer(serializers.Serializer):
     level. There is deliberately no alias for the old flat shape.
     """
 
-    file = serializers.FileField()
+    #: Combined cap on `file`/`files`, matching the API-deployment endpoint's
+    #: ``ExecutionRequestSerializer.MAX_FILES_ALLOWED`` so a caller who sized a
+    #: batch for one endpoint does not have to resize it for the other.
+    MAX_FILES_ALLOWED = 32
+
+    # Two spellings of the same thing, exactly one of which may be used.
+    #
+    # `file` is the shape this endpoint shipped and documented, so it stays:
+    # removing it would 400 every caller written against the published API for
+    # a feature they never asked for. `files` is the batch form. Which one the
+    # request used also decides the RESPONSE shape (see `SubmitView.post`) --
+    # an old caller keeps the flat job body it parses today, and a `files`
+    # caller gets the batch body, whether it passed one file or thirty-two.
+    file = UploadField(required=False)
+    # `max_length` so the generated spec publishes `maxItems`. The prose said
+    # "up to 32" and the schema carried no bound at all, so a generated client
+    # happily built a 50-file request and learned the cap from a 400. It is an
+    # upper bound, not the whole rule -- the real cap is COMBINED with
+    # `presigned_urls` below, which no per-field constraint can express, so
+    # `validate` still owns that and still produces the message naming both.
+    files = serializers.ListField(
+        child=UploadField(),
+        required=False,
+        max_length=MAX_FILES_ALLOWED,
+        # The custom message is load-bearing, not cosmetic. A field-level
+        # `max_length` is checked BEFORE `validate`, so adding it made a 33-file
+        # upload answer DRF's generic "Ensure this field has no more than 32
+        # elements" instead of the message that names the combined rule -- the
+        # caller then halves `files`, keeps 20 presigned URLs, and is refused
+        # again for a reason they were never told. `validate` still owns the
+        # genuinely combined case and still reports the real total.
+        error_messages={
+            "max_length": (
+                "the maximum is {max_length} documents per request (uploads "
+                "and presigned URLs combined)"
+            )
+        },
+    )
+    # Documents the caller already has in their own S3 bucket. Combined with
+    # `files` against MAX_FILES_ALLOWED, because what the cap bounds is
+    # documents per request, not uploads per request.
+    #
+    # Only the URL is checked here. The DOCUMENT is checked after the view has
+    # taken a concurrency slot and fetched it -- it does not exist before
+    # then, and fetching at validation time would mean downloading up to 32
+    # documents before this request held any claim on the organisation's
+    # capacity. So a bad URL is a 400 and a bad document behind a good URL is
+    # that file's `error` in the 202.
+    presigned_urls = serializers.ListField(
+        child=serializers.CharField(max_length=2048, allow_blank=False),
+        required=False,
+        # Same upper bound, same caveat and same reason for the message as
+        # `files` above: published so a generated client sees one, while
+        # `validate` owns the combined rule.
+        max_length=MAX_FILES_ALLOWED,
+        error_messages={
+            "max_length": (
+                "the maximum is {max_length} documents per request (uploads "
+                "and presigned URLs combined)"
+            )
+        },
+    )
     extractors = serializers.CharField()  # JSON array string, or a file part
     # Job-level: the page range drives the shared OCR pass and the §6.1 page
     # cap, so it cannot differ between extractors reading the same document.
@@ -809,12 +1027,23 @@ class SubmitSerializer(serializers.Serializer):
     # Mirrors the documented `hitl_queue_name` on API deployments, same name and
     # same type, so a caller who knows that feature knows this one. Naming a
     # queue is the whole opt-in: absent means no review push.
+    # `allow_blank=True` because the field declares `default=""`: a generated
+    # client that materialises a declared default sends the empty string, and
+    # refusing it would 400 every submit that names no queue. `webhook_url`
+    # beside this one already does both.
     hitl_queue_name = serializers.CharField(
-        required=False, allow_blank=False, default="", max_length=50
+        required=False, allow_blank=True, default="", max_length=50
     )
     # Decides WHETHER a completed job is pushed. Absent means push every
     # completed job, which is the behaviour `hitl_queue_name` shipped with.
     hitl_rules = DepthGuardedJSONField(required=False, default=None, allow_null=True)
+    # Names a review PACKET instead of, or as well as, a queue. A packet push
+    # is unconditional -- it beats the queue name and any rules -- which is
+    # the precedence the API-deployment endpoint documents and enforces.
+    # Blank allowed for the same reason as `hitl_queue_name` above.
+    hitl_packet_id = serializers.CharField(
+        required=False, allow_blank=True, default="", max_length=16
+    )
     webhook_url = serializers.URLField(
         required=False, allow_blank=True, default="", max_length=1024
     )
@@ -854,6 +1083,17 @@ class SubmitSerializer(serializers.Serializer):
             )
         return value
 
+    def validate_presigned_urls(self, urls):
+        """Scheme, host and egress checks per URL, keyed by index."""
+        refusals = {
+            i: refusal
+            for i, refusal in ((i, presigned.url_refusal(u)) for i, u in enumerate(urls))
+            if refusal is not None
+        }
+        if refusals:
+            raise serializers.ValidationError(refusals)
+        return urls
+
     def validate_hitl_queue_name(self, value):
         """Refused when the feature is off, rather than accepted and dropped.
 
@@ -872,6 +1112,48 @@ class SubmitSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 "hitl_queue_name may contain only letters, digits, hyphens and "
                 "underscores, and must be 1-50 characters"
+            )
+        return value
+
+    def validate_hitl_packet_id(self, value):
+        """A packet's short id: letters, digits, hyphens and underscores.
+
+        Ported from `api_v2.serializers.validate_hitl_packet_id`, with three
+        differences:
+
+        * **The message tells the truth.** That one says "maximum 100
+          characters" while enforcing 16, so a caller shortening a 20-character
+          id to 100 gets the same refusal twice. The length is stated from the
+          field's own `max_length` rather than written out, so the two cannot
+          drift again.
+        * **Gated on `AGENT_KV_HITL_ENABLED`**, like the two fields above,
+          rather than on `apps.is_installed("pluggable_apps.manual_review_v2")`.
+          The flag is this endpoint's own switch and the installed-app check
+          would admit the field on a deployment that has the app but has not
+          enabled review -- where it would be accepted and never pushed.
+        * **No whitespace strip.** `CharField` trims first, so an
+          all-whitespace value arrives here as `""` and is read as "named
+          none" -- the same as omitting the field. The "cannot be empty or
+          whitespace only" branch there is unreachable here.
+
+        Not validated against the packets that actually exist: that lookup
+        belongs to the review app, happens at finalize, and a packet can be
+        created or closed between submit and then. A packet id this endpoint
+        cannot route to is a failed push recorded on the row, the same as any
+        other, rather than a 400 on a request that was well-formed when it
+        arrived.
+        """
+        if not value:
+            return value
+        if not settings.AGENT_KV_HITL_ENABLED:
+            raise serializers.ValidationError(
+                "human review is not available on this deployment"
+            )
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", value):
+            raise serializers.ValidationError(
+                "hitl_packet_id may contain only letters, digits, hyphens and "
+                f"underscores, and must be 1-{self.fields['hitl_packet_id'].max_length}"
+                " characters"
             )
         return value
 
@@ -946,32 +1228,33 @@ class SubmitSerializer(serializers.Serializer):
             )
         return value
 
-    #: Measured page count of the uploaded document. None for Excel, which has
-    #: no pre-OCR page concept. This is what metering and the status document
-    #: report, and it is NOT what the page cap is compared against.
-    pages_total = None
-    #: How many pages the request actually asks to process, after `page_start` /
-    #: `page_end` are applied. This is what the cap bounds. None for Excel.
-    pages_selected = None
-
-    def validate_file(self, f):
-        name = (f.name or "").lower()
-        ext = "." + name.rsplit(".", 1)[-1] if "." in name else ""
-        if ext not in ALLOWED_EXTENSIONS:
-            raise serializers.ValidationError(
-                f"Unsupported file type '{ext}'; allowed: {sorted(ALLOWED_EXTENSIONS)}"
-            )
-        max_bytes = settings.AGENT_KV_MAX_FILE_SIZE_MB * 1024 * 1024
-        if f.size > max_bytes:
-            raise serializers.ValidationError(
-                f"File exceeds {settings.AGENT_KV_MAX_FILE_SIZE_MB}MB limit"
-            )
-        mime_type = _content_mime_type(f)
-        if mime_type not in CONTENT_TYPES_BY_EXTENSION[ext]:
-            raise serializers.ValidationError(
-                f"File content ({mime_type}) does not match its '{ext}' extension"
-            )
-        return f
+    #: One entry per document the request asks for, in request order -- every
+    #: upload first, then every presigned URL. Each is a dict of:
+    #:
+    #: * ``upload`` -- the uploaded file, or None for a presigned URL, whose
+    #:   document does not exist until the view fetches it.
+    #: * ``url`` -- the presigned URL, or None for an upload.
+    #: * ``pages_total`` -- measured page count of the document. None for
+    #:   Excel, which has no pre-OCR page concept, and None for a presigned
+    #:   URL until the view has fetched and measured it. This is what metering
+    #:   and the status document report, and it is what `AGENT_KV_MAX_PAGES` is
+    #:   compared against -- the cap is on the DOCUMENT, not on the selected
+    #:   range; see `page_counts`.
+    #: * ``pages_selected`` -- how many pages the request actually asks to
+    #:   process, after `page_start` / `page_end`. None in the same two cases.
+    #:
+    #: A list rather than two scalars because the page range is job-level but
+    #: the counts are per document: files 1 and 2 of a batch can be a 3-page
+    #: and a 300-page PDF, and the second must be refused on its own count.
+    #: ``SubmitView`` iterates this to build each job row. ``None`` until
+    #: ``validate`` has run.
+    file_specs: list | None = None
+    #: Which document field the request used: "file" for the legacy single
+    #: upload, "files" for anything that is a batch (`files`, `presigned_urls`
+    #: or both). Decides both the error key for a per-document refusal and the
+    #: shape of the 202 body. Read by ``SubmitView``, so it is deliberately
+    #: not name-mangled or private.
+    uploads_field: str = "files"
 
     def validate_timeout(self, v):
         if v > settings.AGENT_KV_MAX_TIMEOUT_SECONDS:
@@ -1034,6 +1317,133 @@ class SubmitSerializer(serializers.Serializer):
             validated.append(data)
         return validated
 
+    def _upload_error(self, index: int, detail):
+        """``detail`` keyed by whichever field the caller actually used.
+
+        A legacy `file` request gets ``{"file": detail}`` -- the shape it has
+        always had, and the shape its callers' error handling is written
+        against. A `files` request gets ``{"files": {<index>: detail}}``, so
+        the one bad document out of thirty-two is identified rather than
+        leaving the caller to guess which upload the message is about.
+        """
+        if self.uploads_field == "file":
+            return {"file": detail}
+        return {"files": {index: detail}}
+
+    def _normalized_uploads(self, data) -> tuple[list, list]:
+        """``(uploads, urls)``, after deciding which document fields were used.
+
+        `file` is the legacy single-document form and combines with nothing:
+        `file` plus `files` would make `{"file": a, "files": [a]}` -- the
+        obvious shape mid-migration -- submit and bill the same document
+        twice, and `file` plus `presigned_urls` would be N+1 documents
+        answered with the flat single-job body, which has nowhere to report
+        the other N.
+
+        `files` and `presigned_urls` DO combine: they are two ways of handing
+        over a document, and the cap bounds documents per request rather than
+        uploads per request.
+        """
+        single = data.pop("file", None)
+        listed = data.pop("files", None)
+        urls = list(data.get("presigned_urls") or [])
+        if single is not None and (listed is not None or urls):
+            raise serializers.ValidationError(
+                {
+                    "file": (
+                        "`file` takes one document and combines with nothing: "
+                        "use `files` and/or `presigned_urls` for a batch"
+                    )
+                }
+            )
+        if single is not None:
+            self.uploads_field = "file"
+            uploads = [single]
+        else:
+            self.uploads_field = "files"
+            uploads = list(listed or [])
+        total = len(uploads) + len(urls)
+        if not total:
+            # Keyed on `file`, not `files`: `file` is the spelling this
+            # endpoint shipped with and the only one a pre-batch caller has
+            # ever sent, so reporting their forgotten upload under `files`
+            # named a field they do not use. A form-mapping client attaches
+            # the message to the input the caller can actually fix.
+            raise serializers.ValidationError(
+                {
+                    "file": (
+                        "at least one document is required: pass `file`, "
+                        "`files` or `presigned_urls`"
+                    )
+                }
+            )
+        if total > self.MAX_FILES_ALLOWED:
+            raise serializers.ValidationError(
+                {
+                    "files": (
+                        f"{total} documents were submitted; the maximum is "
+                        f"{self.MAX_FILES_ALLOWED} (uploads and presigned URLs "
+                        "combined)"
+                    )
+                }
+            )
+        if self.uploads_field == "files" and data.get("timeout"):
+            # Sync mode holds the request open until the job terminalizes, and
+            # with a per-organisation ceiling most of a batch is QUEUED rather
+            # than running -- so waiting inline for N documents reliably
+            # exceeds both AGENT_KV_MAX_TIMEOUT_SECONDS and whatever the proxy
+            # in front of this allows, and the caller is left with a dropped
+            # connection and no handle to the jobs that are now running and
+            # being billed. Refused at submit, where it costs nothing, rather
+            # than accepted and timed out.
+            #
+            # Keyed on the FIELD, not on `total > 1`. Anything that is not the
+            # legacy `file` part answers the BATCH body, and the batch body has
+            # no inline result to put a sync answer in -- so with `total == 1`
+            # the old condition let `files=@a.pdf timeout=60` validate, and the
+            # view then returned an immediate 202 and dropped the wait on the
+            # floor. That is the accepted-and-ignored failure this API refuses
+            # everywhere else, and the docs and this very message both read as
+            # though one document in `files` were supported.
+            raise serializers.ValidationError(
+                {
+                    "timeout": (
+                        "sync mode needs the `file` field: send the document as "
+                        "`file` with a timeout, or submit `files` with "
+                        "timeout=0 and poll the batch"
+                    )
+                }
+            )
+        # Normalized back onto `data` under one key, so `validated_data` has a
+        # single shape regardless of which spelling arrived.
+        # `self.uploads_field` is what remembers the difference.
+        data["files"] = uploads
+        return uploads, urls
+
+    def _file_spec(self, f, start: int, end: int | None, *, index: int) -> dict:
+        """One upload's entry in `file_specs`, with the §6.1 page cap applied.
+
+        The rules live in `page_counts`; this only decides whose 400 a refusal
+        becomes. A range complaint keys itself, a document complaint keys the
+        upload it is about.
+        """
+        try:
+            pages_total, pages_selected = page_counts(f, start, end)
+        except UploadRefused as refusal:
+            if refusal.field:
+                raise serializers.ValidationError(
+                    {refusal.field: refusal.message}
+                ) from None
+            raise serializers.ValidationError(
+                self._upload_error(index, refusal.message)
+            ) from None
+        return {
+            "upload": f,
+            "url": None,
+            "pages_total": pages_total,
+            "pages_selected": pages_selected,
+        }
+
     def validate(self, data):
         # Both rule checks below stay MERGED into this method rather than
         # being added as a second `validate`: Python keeps only the last
@@ -1047,6 +1457,23 @@ class SubmitSerializer(serializers.Serializer):
         # name is legitimate. `SubmitView.post` applies the check after
         # `hitl_config.resolve` has reconciled all three sources, which is the
         # only place that knows the answer.
+        # A packet push is unconditional, so rules sent WITH one would be
+        # accepted and never consulted. Refused, following exactly the split
+        # the "rules need a queue" check below already draws: a contradiction
+        # the CALLER wrote is their 400, while the same contradiction reached
+        # through standing configuration is resolved silently in
+        # `hitl_config.resolve` -- an administrator's rules must not start
+        # 400ing requests from someone who cannot see them.
+        if rules and data.get("hitl_packet_id"):
+            raise serializers.ValidationError(
+                {
+                    "hitl_rules": (
+                        "hitl_rules cannot be combined with hitl_packet_id: a "
+                        "packet push is unconditional, so the rules would "
+                        "never be consulted"
+                    )
+                }
+            )
         # Refused rather than silently ignored, the same answer
         # `enable_word_confidence` already gets for being kv-only.
         if rules and _never_selects_on_table(rules):
@@ -1066,59 +1493,16 @@ class SubmitSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 {"page_end": "page_end must be >= page_start"}
             )
-        f = data["file"]
-        ext = "." + f.name.lower().rsplit(".", 1)[-1]
-        if ext in PDF_LIKE:
-            try:
-                with pdfplumber.open(f) as pdf:
-                    self.pages_total = len(pdf.pages)
-            except Exception:
-                raise serializers.ValidationError({"file": "Unreadable PDF"})
-            finally:
-                f.seek(0)
-            if start > self.pages_total:
-                raise serializers.ValidationError(
-                    {
-                        "page_start": f"page_start {start} is past the end of a "
-                        f"{self.pages_total}-page document"
-                    }
-                )
-            # The cap is on the DOCUMENT, not on the selected range, and the
-            # reason is billing rather than tidiness.
-            #
-            # This briefly compared `pages_selected` instead, on the premise
-            # that "pages 1-5 of a 400-page PDF is five pages of OCR". That
-            # premise is false. The engine renders EVERY page
-            # (`convert_pdf_to_images(file_content, dir)`) and OCRs the whole
-            # file -- `X2Text.process` takes `input_file_path` and no range at
-            # all -- and `load_pages(starting_page=, ending_page=)` filters
-            # afterwards, choosing only which rendered pages the agents look
-            # at. So pages 1-5 of a 400-page document costs 400 pages of OCR
-            # and is billed for 400.
-            #
-            # It also disagreed with the worker, which has always refused on
-            # `pages_total` (cloud `api_binding.py`). The caller got a 202,
-            # a concurrency slot and a staged upload, and then a failure --
-            # the worst of both, since the refusal still arrived but only
-            # after the request looked accepted. Caught in review on #2317 /
-            # unstract-cloud#1828.
-            #
-            # `pages_selected` is still computed: it is the honest count of
-            # what will be EXTRACTED, and the message below uses it to explain
-            # why a small range was refused anyway.
-            last_page = self.pages_total if end is None else min(end, self.pages_total)
-            self.pages_selected = last_page - start + 1
-            if self.pages_total > settings.AGENT_KV_MAX_PAGES:
-                raise serializers.ValidationError(
-                    {
-                        "file": f"Document has {self.pages_total} pages; max is "
-                        f"{settings.AGENT_KV_MAX_PAGES} (§6.1). A page range does "
-                        "not reduce this: the whole document is OCR'd and billed "
-                        "regardless of page_start/page_end"
-                    }
-                )
-        # Excel: no page concept pre-OCR (spec §6.1); pages_total stays None,
-        # size cap already enforced; the engine enforces the post-OCR cap.
+        uploads, urls = self._normalized_uploads(data)
+        # Uploads first, then URLs, which is also the order the view accepts
+        # them in. The page counts for a URL stay None here: its document does
+        # not exist until the view has taken a slot and fetched it.
+        self.file_specs = [
+            self._file_spec(f, start, end, index=i) for i, f in enumerate(uploads)
+        ] + [
+            {"upload": None, "url": u, "pages_total": None, "pages_selected": None}
+            for u in urls
+        ]
         # Substitute `{{custom_data.*}}` in the instruction text, HERE rather
         # than in the engines. Both halves are in this one request, so a
         # missing key is a 400 before anything is staged, slotted or billed --

@@ -341,9 +341,174 @@ AGENT_KV_CACHE_TTL_DAYS = int(
     os.environ.get("AGENT_KV_CACHE_TTL_DAYS", AGENT_KV_RESULT_TTL_DAYS)
 )
 AGENT_KV_MAX_TIMEOUT_SECONDS = int(os.environ.get("AGENT_KV_MAX_TIMEOUT_SECONDS", 300))
-AGENT_KV_CONCURRENT_LIMIT = int(os.environ.get("AGENT_KV_CONCURRENT_LIMIT", 5))
+# The ceiling for an organisation with no `AgentKVOrganizationRateLimit` row.
+# A row overrides it, so this is the default rather than the limit.
+#
+# Floored at 1, because `0` means the opposite thing here than it does in the
+# platform ceiling below: the acquire script tests the per-org ceiling as
+# `ZCARD >= org_limit`, so `0` refuses the FIRST job of every organisation.
+# Before queueing that was an obvious 429 storm; with it, every submit returns
+# 202 and the whole backlog is failed an hour later. The row-level setter
+# already refuses `< 1` and says why; this is the same floor at the setting.
+_agent_kv_concurrent_limit_raw = os.environ.get("AGENT_KV_CONCURRENT_LIMIT")
+AGENT_KV_CONCURRENT_LIMIT = max(1, int(_agent_kv_concurrent_limit_raw or 5))
+if _agent_kv_concurrent_limit_raw and int(_agent_kv_concurrent_limit_raw) < 1:
+    # Said out loud, because `0` WAS a usable hard stop before queueing: the
+    # acquire script tested `ZCARD >= org_limit`, so it refused every submit.
+    # Clamping it silently makes an operator who stopped agentic work find it
+    # running again after an upgrade, one job at a time, spending LLM budget.
+    # The row-level setter refuses `< 1` loudly; this is the same mistake on
+    # the other path and it owes the same warning.
+    logging.getLogger(__name__).warning(
+        "AGENT_KV_CONCURRENT_LIMIT=%s is below the floor of 1 and has been "
+        "clamped to 1; agentic extraction is NOT stopped. Set "
+        "AGENT_KV_EXTRACTION_ENABLED=false to stop it. "
+        "(AGENT_KV_KV_EXTRACTOR_ENABLED gates only the `kv` extractor and is "
+        "already false by default, so it is not the stop you want here.)",
+        _agent_kv_concurrent_limit_raw,
+    )
+# Platform-wide in-flight ceiling across every organisation. 0 disables it.
+#
+# 0 by default because the sibling setting above is set in no values file and no
+# Terraform, so every deployment has only ever run its code default -- shipping
+# a non-zero number here would start QUEUEING work on installations whose chart
+# does not set it (a full ceiling no longer refuses a job -- see `queueing`),
+# which is bounded by AGENT_KV_MAX_QUEUE_WAIT_SECONDS and then fails it. Where
+# the chart sets it, the figure is derived from the worker pool that serves the
+# jobs.
+#
+# It is a GUARD against oversubscribing that pool, not a measured capacity.
+AGENT_KV_GLOBAL_CONCURRENT_LIMIT = int(
+    os.environ.get("AGENT_KV_GLOBAL_CONCURRENT_LIMIT", 0)
+)
+# How long a resolved per-organisation ceiling is cached. NOT refreshed on read:
+# a row edit takes at most this long to be felt, for every organisation. It used
+# to be read-refreshed, which made this bound unbounded for any organisation
+# submitting more often than the TTL -- so a direct row edit, or a
+# `queryset.update()` that bypasses the invalidation signal, persisted
+# indefinitely on a value that gates billable concurrency.
+#
+# Saving or deleting the row through the ORM invalidates immediately; the TTL is
+# the bound for a change made outside it.
+AGENT_KV_ORG_LIMIT_CACHE_TTL_SECONDS = int(
+    os.environ.get("AGENT_KV_ORG_LIMIT_CACHE_TTL_SECONDS", 600)
+)
 AGENT_KV_KEY_RATE_LIMIT_PER_MINUTE = int(
     os.environ.get("AGENT_KV_KEY_RATE_LIMIT_PER_MINUTE", 60)
+)
+# The two figures the queue's wait budget and its depth bound are BOTH
+# dimensioned against. Named here because the two must agree on them: a number
+# picked independently for one contradicts the other, which is how the depth
+# bound came to admit ~6x more work than the budget could drain. Neither is
+# importable into settings -- MAX_FILES_ALLOWED lives on the submit serializer
+# and EXECUTOR_TASK_TIME_LIMIT is a worker env var -- so they are restated here
+# once rather than inlined twice.
+# The derivation itself lives in `agent_kv.queue_bounds` -- arithmetic only, no
+# Django imports -- because `queueing.py` has to compute these same two bounds
+# for an organisation whose `AgentKVOrganizationRateLimit` row OVERRIDES the
+# ceiling below. Two copies of the formula is how the per-org case came to be
+# bounded by the installation default; see that module's docstring.
+from agent_kv import queue_bounds as _agent_kv_bounds  # noqa: E402
+
+# How long an accepted job may wait for a free concurrency slot before it is
+# failed. A queue needs a bound, or a batch submitted into a saturated
+# organisation sits until the result TTL reaps it with the caller told nothing.
+#
+# Derived from how long a full batch legitimately takes to DRAIN, not from an
+# unrelated knob. The queue advances one job per completion, so the tail of a
+# `MAX_FILES_ALLOWED`-file batch waits `ceil(MAX_FILES_ALLOWED / ceiling)`
+# extraction cycles. At the default ceiling of 5 and 32 files that is
+# `ceil(6.4)` = 7 cycles, each up to
+# `queue_bounds.WORST_CASE_EXTRACTION_SECONDS`.
+#
+# An hour -- the previous value, taken from AGENT_KV_SWEEP_GRACE_SECONDS --
+# failed the tail of the feature's own headline case whenever one document took
+# longer than ten minutes, while capacity was draining normally.
+#
+# DERIVED, not a literal: `7 * 3600` is only the right answer at the DEFAULT
+# ceiling of 5. A deployment setting AGENT_KV_CONCURRENT_LIMIT=2 needs
+# `ceil(32/2)` = 16 cycles, and the fixed 25200s then failed the tail of a full
+# batch while capacity drained normally -- the exact failure the value's own
+# comment says it exists to prevent. The ceiling is an input an operator changes
+# per deployment, so this has to move with it.
+#
+# This value is the INSTALLATION default only. An `AgentKVOrganizationRateLimit`
+# row lowers the ceiling for one tenant, and `queueing.py` re-derives both
+# bounds from that row rather than reading these -- otherwise a tenant pinned to
+# a ceiling of 1 is admitted by a depth bound computed for 5.
+AGENT_KV_MAX_QUEUE_WAIT_SECONDS = int(
+    os.environ.get(
+        "AGENT_KV_MAX_QUEUE_WAIT_SECONDS",
+        _agent_kv_bounds.wait_budget_seconds(AGENT_KV_CONCURRENT_LIMIT),
+    )
+)
+# How many jobs ONE organisation may have waiting for a slot.
+#
+# AGENT_KV_MAX_QUEUE_WAIT_SECONDS bounds how long one job waits; nothing
+# bounded how MANY. Acceptance is not free: `_accept_one_file` stages the
+# document to object storage before recording the dispatch payload, so a
+# backlog is committed storage plus a persisted schema per job for work that
+# may never run -- and the batch body reports 202 whatever the depth, so a
+# caller submitting in a loop gets no signal to stop.
+#
+# DERIVED FROM THE WAIT BUDGET, because the two answer the same question and a
+# number picked independently contradicts it. The queue advances one job per
+# completion, so in AGENT_KV_MAX_QUEUE_WAIT_SECONDS at most
+# `ceiling * (wait / EXECUTOR_TASK_TIME_LIMIT)` jobs can be promoted -- 35 at
+# the defaults. Admitting more than that is admitting work the budget will
+# fail: at 200, a caller submitting six 32-file batches got 202 for all 192 and
+# roughly 165 came back FAILED hours later, each having already committed its
+# document to object storage, while the system drained normally.
+#
+# 35 still never refuses one full 32-file batch for depth, which is the
+# documented maximum. The "six batches" figure the old default was justified by
+# was never derived from anything.
+#
+# A deployment whose extractions finish well inside EXECUTOR_TASK_TIME_LIMIT
+# drains faster than this and can raise it; that is what the env var is for.
+AGENT_KV_MAX_QUEUED_PER_ORG = int(
+    os.environ.get(
+        "AGENT_KV_MAX_QUEUED_PER_ORG",
+        _agent_kv_bounds.max_queued(
+            AGENT_KV_CONCURRENT_LIMIT,
+            wait_seconds=AGENT_KV_MAX_QUEUE_WAIT_SECONDS,
+        ),
+    )
+)
+
+#: Was each bound above set EXPLICITLY, rather than left to derive?
+#:
+#: Recorded here because this is the only place the environment is visible.
+#: `queueing._org_queue_bounds` has to tell a deliberate pin from an unset value
+#: so it knows which bounds to re-derive from a lowered per-org ceiling, and it
+#: inferred that by comparing the value against what the installation ceiling
+#: would derive. That comparison cannot distinguish the two: an operator who
+#: pinned a bound to exactly the figure the default happens to produce -- the
+#: likely case, since `sample.env` documents those very numbers (25200 and 35)
+#: and pinning starts by uncommenting them -- read as "not configured", and the
+#: value was then silently re-derived per organisation, which is the opposite of
+#: what pinning it asked for.
+#:
+#: These flags do not REPLACE that comparison, they precede it: `override_settings`
+#: and a value `cloud.py` assigns set no environment variable, so a bound changed
+#: by either is correctly `False` here and still detected by value. Explicit
+#: beats inferred; inferred still covers what explicit cannot see.
+AGENT_KV_MAX_QUEUE_WAIT_SECONDS_PINNED = "AGENT_KV_MAX_QUEUE_WAIT_SECONDS" in os.environ
+AGENT_KV_MAX_QUEUED_PER_ORG_PINNED = "AGENT_KV_MAX_QUEUED_PER_ORG" in os.environ
+# Does a full ceiling QUEUE the job (True) or refuse it with a 429 (False)?
+#
+# True is the feature: a 32-file batch against a ceiling of 5 would otherwise
+# have 27 files refused at the door. False restores the pre-queueing behaviour
+# and exists as the rollback lever, because rolling the CODE back is lossy --
+# the old `_NEVER_DISPATCHED` predicate has no `dispatch_payload__isnull`
+# clause, so the old sweep force-fails every already-queued job as "never
+# dispatched", sending an operator after a dispatch that never happened.
+#
+# Turning this off stops new jobs queueing; jobs already queued still drain,
+# which is why the rollback order in `docs/AGENT_KV_RATE_LIMITING.md` is
+# disable, drain, then deploy.
+AGENT_KV_QUEUEING_ENABLED = (
+    os.environ.get("AGENT_KV_QUEUEING_ENABLED", "true").lower() == "true"
 )
 # When Redis is unreachable, do requests proceed? Default False = fail CLOSED
 # (429). Both Agent-KV limiters used to fail open implicitly, inside an `except`
@@ -421,6 +586,18 @@ AGENT_KV_HIGHLIGHT_ENABLED = (
 AGENT_KV_HITL_ENABLED = os.environ.get("AGENT_KV_HITL_ENABLED", "false").lower() == "true"
 AGENT_KV_STRUCTURED_OUTPUT_ENABLED = (
     os.environ.get("AGENT_KV_STRUCTURED_OUTPUT_ENABLED", "false").lower() == "true"
+)
+
+# The one lever that stops ALL agentic extraction, whatever each extractor's own
+# gate says. It exists because the per-extractor flags do not add up to a stop:
+# `table` is deliberately `_UNGATED` in `_EXTRACTOR_ENABLE_FLAGS` and has no flag
+# of its own, so `AGENT_KV_KV_EXTRACTOR_ENABLED=false` leaves it extracting. The
+# clamp warning above points operators here, and before queueing the thing it
+# pointed at was `AGENT_KV_CONCURRENT_LIMIT=0`, which really did refuse every
+# submit -- so removing that stop without providing this one would take a lever
+# away from anyone who had used it.
+AGENT_KV_EXTRACTION_ENABLED = (
+    os.environ.get("AGENT_KV_EXTRACTION_ENABLED", "true").lower() == "true"
 )
 
 #: Whether this deployment ACCEPTS `kv` submits. False by default, and that
@@ -1249,6 +1426,15 @@ SPECTACULAR_SETTINGS = {
                     "cannot execute an API deployment."
                 ),
             },
+            "agentKvKey": {
+                "type": "http",
+                "scheme": "bearer",
+                "description": (
+                    "An Agent-KV API key, minted under Settings. It carries "
+                    "the organisation an extraction is billed to, and is the "
+                    "only credential the Agentic Extraction endpoints take."
+                ),
+            },
         }
     },
     # Without this the enum component is named after the field that holds it,
@@ -1274,6 +1460,14 @@ SPECTACULAR_SETTINGS = {
             "description": (
                 "Resolve what a platform API key is scoped to, so a client can "
                 "discover its organisation rather than being told it."
+            ),
+        },
+        {
+            "name": "agentic-extract",
+            "description": (
+                "Run agentic extraction over documents: submit one or a batch, "
+                "poll status, read the result and the execution log, and cancel "
+                "or delete a job."
             ),
         },
     ],

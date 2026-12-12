@@ -16,7 +16,11 @@ from django.urls import path
 from api_v2.api_deployment_views import APIDeploymentViewSet
 from backend import base_urls
 
-SPEC_URLCONFS = ("api_v2.execution_urls", "platform_api.whoami_urls")
+SPEC_URLCONFS = (
+    "api_v2.execution_urls",
+    "platform_api.whoami_urls",
+    "agent_kv.execution_urls",
+)
 
 urlpatterns = [
     entry

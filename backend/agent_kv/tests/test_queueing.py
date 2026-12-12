@@ -1,0 +1,1570 @@
+"""Server-side queueing: promotion, the atomic claim, and the queue bound.
+
+The ceiling used to REFUSE the sixth concurrent submit. It now accepts it and
+leaves it `PENDING` with its dispatch payload, and a promoter dispatches it
+when a slot frees. These pin the parts that are not obvious from reading it:
+that two promoters cannot dispatch one job twice, that a lost claim gives the
+slot back, that the queue is bounded, and that the sweep's never-dispatched
+phase no longer eats the queue.
+"""
+
+import os
+import uuid
+from datetime import timedelta
+from unittest import mock
+
+import django
+from django.apps import apps
+
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "backend.settings.test")
+if not apps.ready:
+    django.setup()
+
+from django.conf import settings  # noqa: E402
+from django.test import override_settings  # noqa: E402
+from django.utils import timezone  # noqa: E402
+
+import pytest  # noqa: E402
+
+from agent_kv import execution_views as ev  # noqa: E402
+from agent_kv import queue_bounds  # noqa: E402
+from agent_kv import maintenance, queueing  # noqa: E402
+from agent_kv.models import AgentKVJob, JobStatus  # noqa: E402
+from agent_kv.rate_limiter import SlotDecision  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _org_ceiling_from_settings():
+    """Resolve every organisation's ceiling to the installation default.
+
+    `queue_has_room` and `fail_expired_queued_jobs` now derive their bounds
+    from the ORGANISATION's ceiling, because an `AgentKVOrganizationRateLimit`
+    row may lower it -- so both read `_org_limit`, which queries that row.
+    These tests mock `AgentKVJob.objects` but have no database, so the
+    collaborator is declared here rather than left to hit one.
+
+    Declaring it at the default is what keeps the tests below testing what
+    they were written to test. The per-org behaviour this replaced them for
+    has its own tests, which set a DIFFERENT ceiling on purpose -- see
+    `test_the_bounds_follow_a_per_org_ceiling`.
+    """
+    with mock.patch(
+        "agent_kv.queueing._org_limit",
+        side_effect=lambda org_id, **kw: settings.AGENT_KV_CONCURRENT_LIMIT,
+    ) as m:
+        yield m
+
+
+def _queued_job(**kw):
+    j = mock.MagicMock()
+    j.id = kw.get("id", uuid.uuid4())
+    j.organization_id = kw.get("organization_id", 12)
+    j.extractor = "kv"
+    j.adapters = {"llm": "x"}
+    j.custom_data = None
+    j.dispatch_payload = kw.get(
+        "dispatch_payload", {"schema": {"keys": []}, "options": {"page_start": 1}}
+    )
+    # A REAL timestamp, not a MagicMock: `fail_expired_queued_jobs` compares it
+    # against this organisation's own budget, and a MagicMock comparison is
+    # truthy, so every job would read as still-waiting and the expiry tests
+    # would pass against a sweep that failed nothing. Default is far past any
+    # budget, which is what these fakes are for; pass `created_at` to place a
+    # job inside one.
+    j.created_at = kw.get(
+        "created_at", timezone.now() - timedelta(seconds=365 * 24 * 3600)
+    )
+    return j
+
+
+def _wire_candidates(m_objects, jobs):
+    """`filter(...).order_by(...)[:n]` -> the given jobs."""
+    qs = mock.MagicMock()
+    qs.order_by.return_value.__getitem__.return_value = list(jobs)
+    m_objects.filter.return_value = qs
+    return qs
+
+
+# ---------------------------------------------------------------------------
+# The atomic claim. Two promoters run concurrently in normal operation -- a
+# finalize-triggered one and a sweep tick -- and without the guarded UPDATE
+# both would dispatch the same job, paying twice to extract one document.
+# ---------------------------------------------------------------------------
+@mock.patch.object(queueing, "dispatch_job")
+@mock.patch.object(queueing, "AgentKVConcurrencyLimiter")
+@mock.patch.object(AgentKVJob, "objects")
+def test_promotion_claims_the_job_with_a_guarded_update(m_objects, m_limiter, m_dispatch):
+    job = _queued_job()
+    qs = _wire_candidates(m_objects, [job])
+    qs.update.return_value = 1
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
+
+    assert queueing.promote_for_organization(12, budget=1) == 1
+
+    # The claim re-states the queued predicate, so a row that stopped being
+    # queued between the select and here is not dispatched.
+    claim_kwargs = m_objects.filter.call_args_list[-1].kwargs
+    for key, value in queueing.QUEUED.items():
+        assert claim_kwargs[key] == value
+    assert claim_kwargs["id"] == job.id
+    # Claiming IS clearing the payload AND stamping the dispatch: that is what
+    # makes it one statement, and the stamp is what keeps the claimed row from
+    # matching `maintenance._NEVER_DISPATCHED` until `_record_dispatch` runs.
+    qs.update.assert_called_once()
+    claim = qs.update.call_args.kwargs
+    assert claim["dispatch_payload"] is None
+    assert claim["dispatched_at"] is not None
+    assert set(claim) == {"dispatch_payload", "dispatched_at"}
+    assert m_dispatch.called
+
+
+@mock.patch.object(queueing, "dispatch_job")
+@mock.patch.object(queueing, "AgentKVConcurrencyLimiter")
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_lost_claim_gives_the_slot_straight_back(m_objects, m_limiter, m_dispatch):
+    """Holding a slot for a job someone else took would shrink the
+    organisation's ceiling by one for the whole six-hour slot TTL.
+
+    The slot released here is OURS: `acquire_slot` granted it fresh, so the
+    claim was lost to a cancel rather than to another promoter. The
+    other-promoter case is `test_a_slot_another_promoter_holds_is_not_released`.
+    """
+    job = _queued_job()
+    qs = _wire_candidates(m_objects, [job])
+    qs.update.return_value = 0  # someone else claimed it
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
+
+    assert queueing.promote_for_organization(12, budget=1) == 0
+
+    assert not m_dispatch.called
+    m_limiter.release.assert_called_once_with("12", str(job.id))
+
+
+@mock.patch.object(queueing, "dispatch_job")
+@mock.patch.object(queueing, "AgentKVConcurrencyLimiter")
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_job_terminalized_before_its_enqueue_gives_the_slot_back(
+    m_objects, m_limiter, m_dispatch
+):
+    """`dispatch_job` returning False is a cancel that won the race.
+
+    The claim above stamps `dispatched_at` BEFORE dispatching, and
+    `_never_dispatched` reads that column -- so the cancel concluded a
+    dispatch was in flight and left the release to a finalize. Nothing was
+    enqueued, so no finalize ever comes: this loop is the only thing that can
+    free the slot before the six-hour TTL.
+
+    Fails if the promoter treats a no-op return as a dispatch.
+    """
+    job = _queued_job()
+    qs = _wire_candidates(m_objects, [job])
+    qs.update.return_value = 1
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
+    m_dispatch.return_value = False
+
+    # Not counted: `promoted` is what the sweep reports as queue progress.
+    assert queueing.promote_for_organization(12, budget=1) == 0
+
+    assert m_dispatch.called
+    m_limiter.release.assert_called_once_with("12", str(job.id))
+
+
+@mock.patch.object(queueing, "dispatch_job")
+@mock.patch.object(queueing, "AgentKVConcurrencyLimiter")
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_slot_another_promoter_holds_is_not_released(m_objects, m_limiter, m_dispatch):
+    """The ZSET member is the job id and `ZADD` is idempotent on it, so a
+    second promoter racing the same queued job adds no capacity. Releasing
+    then removes the WINNER's member: its job runs and bills holding no slot,
+    the organisation's count reads one low, and the next submit is admitted
+    over the ceiling. It compounds.
+    """
+    held, free = _queued_job(), _queued_job()
+    qs = _wire_candidates(m_objects, [held, free])
+    qs.update.return_value = 1
+    m_limiter.acquire_slot.side_effect = [
+        SlotDecision(acquired=False, limit_type="already_held"),
+        SlotDecision(acquired=True),
+    ]
+
+    # The second job IS promoted: another promoter holding the first says
+    # nothing about capacity, so this must not stop the loop the way a
+    # ceiling refusal does.
+    assert queueing.promote_for_organization(12, budget=2) == 1
+
+    assert not m_limiter.release.called
+    assert [c.args[0].id for c in m_dispatch.call_args_list] == [free.id]
+
+
+@mock.patch.object(queueing, "dispatch_job")
+@mock.patch.object(queueing, "AgentKVConcurrencyLimiter")
+@mock.patch.object(AgentKVJob, "objects")
+def test_promotion_stops_at_the_first_refusal(m_objects, m_limiter, m_dispatch):
+    """A refusal means there is no capacity, so the next job would be refused
+    for the same reason. Walking the rest of the queue would be one Redis
+    round trip per job for nothing.
+    """
+    jobs = [_queued_job(), _queued_job(), _queued_job()]
+    qs = _wire_candidates(m_objects, jobs)
+    qs.update.return_value = 1
+    m_limiter.acquire_slot.side_effect = [
+        SlotDecision(acquired=True),
+        SlotDecision(acquired=False, limit_type="organization", limit=1),
+        SlotDecision(acquired=True),
+    ]
+
+    assert queueing.promote_for_organization(12, budget=3) == 1
+    assert m_limiter.acquire_slot.call_count == 2
+    assert m_dispatch.call_count == 1
+
+
+@mock.patch.object(queueing, "dispatch_job")
+@mock.patch.object(queueing, "AgentKVConcurrencyLimiter")
+@mock.patch.object(AgentKVJob, "objects")
+def test_promotion_is_oldest_first(m_objects, m_limiter, m_dispatch):
+    """FIFO, so a caller's first file is not starved by their latest."""
+    qs = _wire_candidates(m_objects, [])
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
+
+    queueing.promote_for_organization(12, budget=1)
+
+    qs.order_by.assert_called_once_with("created_at")
+
+
+@mock.patch.object(AgentKVJob, "mark_terminal")
+@mock.patch.object(queueing, "dispatch_job", side_effect=RuntimeError("queue full"))
+@mock.patch.object(queueing, "AgentKVConcurrencyLimiter")
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_failed_promotion_terminalizes_and_releases(
+    m_objects, m_limiter, m_dispatch, m_mark
+):
+    """The payload is already cleared by the claim, so the job cannot be
+    promoted again -- which is right: a dispatch failure is terminal on the
+    submit path too. But the slot must come back.
+    """
+    job = _queued_job()
+    qs = _wire_candidates(m_objects, [job])
+    qs.update.return_value = 1
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
+
+    assert queueing.promote_for_organization(12, budget=1) == 0
+
+    assert m_mark.called
+    assert m_mark.call_args.args[2] == JobStatus.FAILED
+    m_limiter.release.assert_called_once_with("12", str(job.id))
+
+
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(queueing, "dispatch_terminal_webhook")
+@mock.patch.object(queueing, "dispatch_job", side_effect=RuntimeError("queue full"))
+@mock.patch.object(queueing, "AgentKVConcurrencyLimiter")
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_failed_promotion_sends_the_terminal_webhook(
+    m_objects, m_limiter, m_dispatch, m_hook, m_mark
+):
+    """This call terminalized the job, so this call owes the terminal POST.
+
+    The caller already holds a 202 for it and, if they are webhook-driven, is
+    not polling. The dispatch never reached a worker, so nothing downstream
+    will send it either -- the notification exists only here.
+    """
+    job = _queued_job()
+    qs = _wire_candidates(m_objects, [job])
+    qs.update.return_value = 1
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
+
+    assert queueing.promote_for_organization(12, budget=1) == 0
+
+    m_hook.assert_called_once_with(job, "failed")
+
+
+@mock.patch.object(
+    queueing, "promote_for_organization", side_effect=RuntimeError("redis gone")
+)
+def test_promote_after_release_never_raises(m_promote):
+    """It runs in finalize's `finally`. A failure to drain someone else's
+    backlog must not turn a completed job into an error the caller sees.
+    """
+    assert queueing.promote_after_release(12) == 0
+
+
+# ---------------------------------------------------------------------------
+# The queue bound. Without it a batch submitted into a saturated organisation
+# sits until the result TTL reaps it, with the caller told nothing.
+# ---------------------------------------------------------------------------
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(AgentKVJob, "objects")
+def test_expired_queued_jobs_are_failed_with_their_own_reason(m_objects, m_mark):
+    job = _queued_job()
+    _wire_candidates(m_objects, [job])
+    frozen = timezone.now()
+
+    with mock.patch.object(timezone, "now", return_value=frozen):
+        assert queueing.fail_expired_queued_jobs() == 1
+
+    # call_args_list[0], not call_args: `_drop_staged_input` calls
+    # `filter(id=...)` afterwards, so `call_args` is ITS kwargs and this
+    # assertion read a KeyError rather than the cutoff it names.
+    kwargs = m_objects.filter.call_args_list[0].kwargs
+    # The NARROWEST budget any organisation could have, not the installation
+    # setting: a rate-limit row lowering a tenant's ceiling RAISES that
+    # tenant's budget, so selecting on the installation value would fail jobs
+    # that were draining normally. Each candidate is re-checked against its
+    # own budget in the loop -- see `test_a_low_ceiling_org_is_not_expired_early`.
+    assert kwargs["created_at__lt"] == frozen - timedelta(
+        seconds=min(
+            settings.AGENT_KV_MAX_QUEUE_WAIT_SECONDS,
+            queue_bounds.wait_budget_seconds(queue_bounds.MAX_FILES_PER_SUBMIT),
+        )
+    )
+    for key, value in queueing.QUEUED.items():
+        assert kwargs[key] == value
+    # Its own message, not phase 1's "never dispatched" -- which would send an
+    # operator hunting for a lost dispatch that never happened.
+    assert m_mark.call_args.kwargs["error"] == queueing.QUEUE_TIMEOUT_ERROR
+    # Re-checked in the UPDATE: a job promoted between the select and the write
+    # must not be failed out from under its executor.
+    assert m_mark.call_args.kwargs["require"] == queueing.QUEUED
+
+
+# ---------------------------------------------------------------------------
+# The interaction that would have shipped broken.
+# ---------------------------------------------------------------------------
+def test_the_never_dispatched_sweep_does_not_select_queued_jobs():
+    """A queued row is PENDING with no `dispatched_at` -- identical to a job
+    whose dispatch was lost. Without the payload clause, phase 1 would
+    force-fail every queued job one grace period after it was accepted: the
+    queue would work for an hour and then start killing its own backlog.
+    """
+    assert maintenance._NEVER_DISPATCHED["dispatch_payload__isnull"] is True
+    assert queueing.QUEUED["dispatch_payload__isnull"] is False
+
+
+def test_the_two_predicates_cannot_both_match_a_row():
+    """Stuck and queued must be disjoint, or the two phases fight over a job."""
+    overlapping = [
+        k
+        for k in set(maintenance._NEVER_DISPATCHED) & set(queueing.QUEUED)
+        if maintenance._NEVER_DISPATCHED[k] != queueing.QUEUED[k]
+    ]
+    assert overlapping == ["dispatch_payload__isnull"]
+
+
+@mock.patch.object(queueing, "promote_all_organizations", return_value=0)
+@mock.patch.object(queueing, "fail_expired_queued_jobs", return_value=0)
+def test_the_sweep_expires_before_it_promotes(m_expire, m_promote):
+    """Otherwise a tick can promote a job it is about to fail for having waited
+    too long -- dispatching billable work and then terminalizing it.
+    """
+    order = []
+    m_expire.side_effect = lambda: order.append("expire") or 0
+    m_promote.side_effect = lambda: order.append("promote") or 0
+
+    with mock.patch.object(AgentKVJob, "objects") as m_objects:
+        qs = mock.MagicMock()
+        qs.order_by.return_value.__getitem__.return_value = []
+        qs.filter.return_value = qs
+        m_objects.filter.return_value = qs
+        maintenance.run_sweep()
+
+    assert order == ["expire", "promote"]
+
+
+def test_the_payload_holds_only_what_the_row_cannot_supply():
+    """`extractor`, `adapters` and `custom_data` are already columns. Storing
+    them here too would give one fact two sources.
+    """
+    payload = queueing.payload_for({"keys": []}, {"page_start": 1})
+    assert set(payload) == {"schema", "options"}
+
+
+def test_the_queue_wait_budget_admits_a_full_batch_draining_at_worst_case():
+    """The budget must exceed how long a legitimate full batch takes to drain.
+
+    The queue advances one job per completion, so the tail of a
+    `MAX_FILES_ALLOWED`-file batch waits `ceil(MAX_FILES_ALLOWED / ceiling)`
+    extraction cycles, and one agentic extraction is sanctioned up to
+    `EXECUTOR_TASK_TIME_LIMIT` (3600s, `workers/sample.env`) because it runs
+    LLM inference.
+
+    At the previous value -- one hour, inherited from
+    `AGENT_KV_SWEEP_GRACE_SECONDS`, an unrelated knob -- the tail of the
+    feature's own headline case was failed whenever a document took longer
+    than ten minutes, while capacity was draining normally.
+
+    Fails if `MAX_FILES_ALLOWED` or the extraction constant moves without the
+    other being considered.
+    """
+    import math
+
+    from django.conf import settings
+
+    from agent_kv.execution_serializers import SubmitSerializer
+
+    # THE LOAD-BEARING ASSERTION, and the only independent copy of the executor
+    # limit in the backend.
+    #
+    # Everything below it is an IDENTITY, which is why this line has to exist.
+    # `AGENT_KV_MAX_QUEUE_WAIT_SECONDS` is `wait_budget_seconds(ceiling)` =
+    # `ceil(32 / ceiling) * WORST_CASE_EXTRACTION_SECONDS`, so reading the
+    # constant for `per_extraction` below makes both sides `cycles * W` for
+    # every W -- and reading the ceiling from settings makes the ceiling axis an
+    # identity too. The inequality then holds at every value of both and pins
+    # neither. Only this line fails when the constant drifts from the executor
+    # limit it is supposed to track, which is the drift that silently shortens
+    # every tenant's budget below a real extraction's sanctioned runtime.
+    assert queue_bounds.WORST_CASE_EXTRACTION_SECONDS == 3600, (
+        "WORST_CASE_EXTRACTION_SECONDS must track EXECUTOR_TASK_TIME_LIMIT "
+        "(3600s, workers/sample.env). Lowering it shortens every queue wait "
+        "budget below what one sanctioned extraction may take, so the tail of a "
+        "full batch is FAILED and its documents deleted while capacity drains "
+        "normally."
+    )
+
+    per_extraction = queue_bounds.WORST_CASE_EXTRACTION_SECONDS
+    # The live cap is the serializer's, not `queue_bounds`' restatement of it:
+    # this fails at 48 and 64 files.
+    cycles = math.ceil(
+        SubmitSerializer.MAX_FILES_ALLOWED / settings.AGENT_KV_CONCURRENT_LIMIT
+    )
+
+    assert settings.AGENT_KV_MAX_QUEUE_WAIT_SECONDS >= cycles * per_extraction, (
+        f"a full batch can legitimately need {cycles * per_extraction}s to "
+        f"drain, but the budget is {settings.AGENT_KV_MAX_QUEUE_WAIT_SECONDS}s"
+    )
+    # The two constants must agree about the batch size as well -- `queue_bounds`
+    # restates `MAX_FILES_ALLOWED` because importing the serializer would import
+    # Django into the settings module.
+    assert queue_bounds.MAX_FILES_PER_SUBMIT == SubmitSerializer.MAX_FILES_ALLOWED
+
+
+@mock.patch.object(queueing, "promote_all_organizations", return_value=0)
+@mock.patch.object(queueing, "fail_expired_queued_jobs")
+def test_the_sweep_keeps_its_counts_when_a_late_phase_fails(m_expire, m_promote):
+    """`run_sweep`'s return value is the only record of what phases 1-3 did.
+
+    A transient failure in phase 4 or 5 propagating out of `run_sweep` makes
+    `SweepView` answer 500 and discards the dict -- so the rows phases 1-3
+    already terminalized and the slots they already released are counted and
+    then lost before any caller sees them. That is the "counted, then lost"
+    shape this function has been fixed for twice.
+
+    Fails if either `try/except` around the two late phases is removed.
+    """
+    m_expire.side_effect = RuntimeError("statement cancelled")
+
+    with mock.patch.object(AgentKVJob, "objects") as m_objects:
+        qs = mock.MagicMock()
+        qs.order_by.return_value.__getitem__.return_value = []
+        qs.filter.return_value = qs
+        m_objects.filter.return_value = qs
+        out = maintenance.run_sweep()
+
+    assert isinstance(out, dict)
+    # The failed phase reports zero rather than taking the rest with it.
+    assert out["queue_expired"] == 0
+    # And the earlier phases' counts survived.
+    for key in ("swept", "timed_out", "released"):
+        assert key in out
+
+
+def test_the_sweep_considers_organisations_oldest_queue_first():
+    """An unordered `LIMIT` is not a fair slice.
+
+    `promote_all_organizations` takes the first `_PROMOTE_ORG_LIMIT`
+    organisations with queued work. Without an ORDER BY, Postgres may return
+    any 100 of them and tends to return the same ones tick after tick, so
+    past 100 backlogged organisations the unlucky remainder is never promoted
+    and fails on the queue-wait budget while capacity sits free.
+
+    Two assertions, because either alone leaves the mutant alive: that the
+    production call chain orders, and that ordering that way reaches the SQL.
+    """
+    from django.db.models import Min
+
+    with mock.patch.object(AgentKVJob, "objects") as m_objects, mock.patch.object(
+        queueing, "promote_for_organization", return_value=0
+    ):
+        annotated = m_objects.filter.return_value.values.return_value.annotate
+        annotated.return_value.order_by.return_value.values_list.return_value.__getitem__.return_value = []
+        queueing.promote_all_organizations()
+
+    # What the production code actually asked the database for.
+    annotated.return_value.order_by.assert_called_once_with("oldest")
+    assert "organization_id" in m_objects.filter.return_value.values.call_args.args
+    assert set(annotated.call_args.kwargs) == {"oldest"}
+
+    # And that ordering that way is an ORDER BY on the aggregate, not on a
+    # column that happens to be named `oldest`.
+    sql = str(
+        AgentKVJob.objects.filter(**queueing.QUEUED)
+        .values("organization_id")
+        .annotate(oldest=Min("created_at"))
+        .order_by("oldest")
+        .query
+    ).upper()
+    assert "ORDER BY" in sql, "an unordered slice lets Postgres starve an org"
+    assert "MIN(" in sql, "ordered by the org's oldest queued job, not by id"
+
+
+def test_the_two_sweep_budgets_are_separate_constants():
+    """One constant for both read as "100 promotions per tick" while
+    permitting 100 organisations x 100 jobs. They are named apart so the real
+    bound on a tick is visible where it is set.
+    """
+    assert queueing._PROMOTE_ORG_LIMIT != queueing._PROMOTE_PER_ORG_LIMIT
+    assert not hasattr(queueing, "_PROMOTE_BATCH_LIMIT")
+
+
+@mock.patch.object(queueing, "dispatch_job")
+@mock.patch.object(queueing, "AgentKVConcurrencyLimiter")
+@mock.patch.object(AgentKVJob, "objects")
+def test_the_sweep_gives_each_organisation_the_per_org_budget(
+    m_objects, m_limiter, m_dispatch
+):
+    """Not the organisation budget -- passing the wrong one of the two is the
+    mistake splitting them was meant to prevent.
+    """
+    m_objects.filter.return_value.values.return_value.annotate.return_value.order_by.return_value.values_list.return_value.__getitem__.return_value = [
+        7
+    ]
+    with mock.patch.object(queueing, "promote_for_organization", return_value=0) as m_p:
+        queueing.promote_all_organizations()
+
+    assert m_p.call_args.kwargs["budget"] == queueing._PROMOTE_PER_ORG_LIMIT
+
+
+def test_a_terminal_transition_clears_the_dispatch_payload():
+    """The queue's work item is dead weight on a terminal row, and it is the
+    largest column on it -- the caller's whole extractor schema.
+
+    The queue's own claim (`update(dispatch_payload=None)`) covers a job that
+    gets promoted. A queued job that is CANCELLED or times out never runs it,
+    which is exactly the case that would keep the payload for the row's full
+    audit lifetime.
+    """
+    with mock.patch.object(AgentKVJob, "objects") as m_objects:
+        chain = m_objects.filter.return_value.exclude.return_value
+        chain.update.return_value = 1
+        AgentKVJob.mark_terminal(uuid.uuid4(), 12, JobStatus.CANCELLED)
+
+    assert chain.update.call_args.kwargs["dispatch_payload"] is None
+
+
+def _accept(accepted_any=False, spec=None, entry=None, **over):
+    """Run the single-document acceptance path with the slot decision stubbed.
+
+    Most callers exercise a refusal, which happens before the row is saved and
+    before anything is staged, so nothing here needs a database -- and for those
+    the default empty `spec` is never read. Pass `spec` to reach PAST that point
+    (an already-uploaded document and no presigned URL is the cheap way in);
+    stub `stage_input` and `save` as well, since those do touch the world, and
+    pass `entry` with a `keys` member for the queued branch, which reads it.
+    """
+    from agent_kv.models import AgentKVKey
+
+    # A real (unsaved) key: `AgentKVJob.api_key` is a FK and refuses a mock.
+    key = AgentKVKey(organization_id=12)
+    hitl = mock.MagicMock(queue_name="", rules=None, packet_id="", push_decision="")
+    v = {
+        "webhook_url": "",
+        "custom_data": None,
+        "tags": [],
+        "extractors": [{"adapters": {}, "name": "kv"}],
+    }
+    v.update(over)
+    return ev._accept_one_file(
+        agent_kv_key=key,
+        org_id="org1",
+        v=v,
+        entry=entry if entry is not None else {"adapters": {}, "name": "kv"},
+        options={},
+        hitl=hitl,
+        spec=spec if spec is not None else {},
+        batch_id=None,
+        accepted_any=accepted_any,
+    )
+
+
+def test_the_kill_switch_restores_the_pre_queueing_refusal(settings):
+    """`AGENT_KV_QUEUEING_ENABLED=False` must 429, not accept-then-fail.
+
+    This is the rollback lever, and it exists because rolling the CODE back is
+    lossy: the old `_NEVER_DISPATCHED` predicate has no
+    `dispatch_payload__isnull` clause, so the old sweep force-fails every
+    already-queued job as "never dispatched". The documented order is
+    disable, drain, deploy.
+
+    The alternatives are not levers: `AGENT_KV_MAX_QUEUE_WAIT_SECONDS=0` still
+    returns 202 `"queued": true` and fails the job at the next tick, and
+    raising `AGENT_KV_CONCURRENT_LIMIT` removes the ceiling rather than the
+    queue.
+    """
+    from agent_kv.exceptions import ConcurrencyLimited
+
+    settings.AGENT_KV_QUEUEING_ENABLED = False
+    refused = SlotDecision(acquired=False, limit_type="organization")
+
+    with mock.patch.object(
+        ev.AgentKVConcurrencyLimiter, "acquire_slot", return_value=refused
+    ):
+        with pytest.raises(ConcurrencyLimited) as exc:
+            _accept()
+
+    assert exc.value.status_code == 429
+    assert exc.value.detail.code == "org_concurrency_limit_exceeded"
+
+
+def test_the_platform_ceiling_gets_its_own_code(settings):
+    """The two ceilings need opposite client responses -- retry versus back
+    off -- and used to be distinguishable only by the message text.
+    """
+    from agent_kv.exceptions import ConcurrencyLimited
+
+    settings.AGENT_KV_QUEUEING_ENABLED = False
+    refused = SlotDecision(acquired=False, limit_type="platform")
+
+    with mock.patch.object(
+        ev.AgentKVConcurrencyLimiter, "acquire_slot", return_value=refused
+    ):
+        with pytest.raises(ConcurrencyLimited) as exc:
+            _accept()
+
+    assert exc.value.detail.code == "platform_concurrency_limit_exceeded"
+
+
+def test_a_refusal_mid_batch_does_not_429_the_whole_request(settings):
+    """A batch with an already-accepted file reports this file's error and
+    keeps the rest, exactly as the limiter-unavailable branch beside it does.
+    """
+    settings.AGENT_KV_QUEUEING_ENABLED = False
+    refused = SlotDecision(acquired=False, limit_type="organization")
+
+    with mock.patch.object(
+        ev.AgentKVConcurrencyLimiter, "acquire_slot", return_value=refused
+    ):
+        outcome = _accept(accepted_any=True)
+
+    assert outcome["queued"] is False
+    assert "concurrent job limit" in outcome["error"]
+
+
+def test_queueing_is_on_by_default():
+    """The switch is the rollback, not the feature's gate: a deployment that
+    sets nothing gets queueing.
+    """
+    assert settings.AGENT_KV_QUEUEING_ENABLED is True
+
+
+def test_the_queue_has_a_depth_bound_not_just_a_wait_bound(settings):
+    """`AGENT_KV_MAX_QUEUE_WAIT_SECONDS` bounds how LONG one job waits;
+    nothing bounded how MANY wait.
+
+    Accepting a job is not free: the document is staged to object storage and
+    the schema persisted on the row, for work that may never run. And the
+    batch body reports 202 whatever the backlog depth, so a caller submitting
+    in a loop got no signal to stop. This refusal is that signal.
+    """
+    settings.AGENT_KV_MAX_QUEUED_PER_ORG = 3
+
+    with mock.patch.object(queueing, "queue_depth", return_value=3):
+        assert queueing.queue_has_room(12) == (False, 3)
+    with mock.patch.object(queueing, "queue_depth", return_value=2):
+        assert queueing.queue_has_room(12) == (True, 3)
+
+
+def test_a_zero_depth_bound_disables_it(settings):
+    """Unlike the per-org CONCURRENCY ceiling, `0` here cannot mean "refuse
+    everything": a submit that gets a slot never joins the queue at all, so
+    there is no first-job case for `0` to break. It disables the bound, as it
+    does for the platform ceiling.
+    """
+    settings.AGENT_KV_MAX_QUEUED_PER_ORG = 0
+
+    with mock.patch.object(queueing, "queue_depth", return_value=10**6) as m_depth:
+        assert queueing.queue_has_room(12) == (True, 0)
+    # And it does not even ask: the count is a query that would change nothing.
+    assert not m_depth.called
+
+
+def test_the_depth_is_counted_per_organisation():
+    """The ceiling the queue waits on is per organisation, so one tenant's
+    backlog must not refuse another tenant's submit.
+    """
+    with mock.patch.object(AgentKVJob, "objects") as m_objects:
+        queueing.queue_depth(77)
+
+    assert m_objects.filter.call_args.kwargs["organization_id"] == 77
+    # And it counts only jobs that are actually WAITING.
+    for key, value in queueing.QUEUED.items():
+        assert m_objects.filter.call_args.kwargs[key] == value
+
+
+def test_a_full_queue_refuses_the_submit_rather_than_accepting_it(settings):
+    from agent_kv.exceptions import QueueFull
+
+    settings.AGENT_KV_QUEUEING_ENABLED = True
+    settings.AGENT_KV_MAX_QUEUED_PER_ORG = 3
+    queued = SlotDecision(acquired=False, limit_type="organization")
+
+    with mock.patch.object(
+        ev.AgentKVConcurrencyLimiter, "acquire_slot", return_value=queued
+    ), mock.patch.object(ev, "queue_has_room", return_value=(False, 3)):
+        with pytest.raises(QueueFull):
+            _accept()
+
+
+def test_a_full_queue_mid_batch_reports_the_file_and_keeps_the_rest(settings):
+    """Consistent with the two refusal branches beside it: a batch with an
+    already-accepted file is not turned into a whole-request 429.
+    """
+    settings.AGENT_KV_QUEUEING_ENABLED = True
+    queued = SlotDecision(acquired=False, limit_type="organization")
+
+    with mock.patch.object(
+        ev.AgentKVConcurrencyLimiter, "acquire_slot", return_value=queued
+    ), mock.patch.object(ev, "queue_has_room", return_value=(False, 3)):
+        outcome = _accept(accepted_any=True)
+
+    assert outcome["queued"] is False
+    assert "waiting for a concurrency slot" in outcome["error"]
+    # THE NUMBER, not just the sentence. `queue_has_room` is stubbed to return
+    # the bound 3, and the refusal must quote THAT -- the organisation's derived
+    # bound -- rather than `settings.AGENT_KV_MAX_QUEUED_PER_ORG`, which a
+    # rate-limit row may have moved away from and which would contradict the
+    # refusal the caller just received. Asserting only the fixed suffix passed
+    # identically against the installation default.
+    assert "3 jobs waiting" in outcome["error"]
+
+
+def test_a_job_that_gets_a_slot_is_not_charged_a_depth_query(settings):
+    """The check is on the about-to-queue path only. A submit that gets a slot
+    never joins the queue, so asking the database for a count would be a
+    SELECT on every submit that changes no outcome.
+    """
+    settings.AGENT_KV_QUEUEING_ENABLED = True
+    granted = SlotDecision(acquired=True)
+
+    with mock.patch.object(
+        ev.AgentKVConcurrencyLimiter, "acquire_slot", return_value=granted
+    ), mock.patch.object(ev, "queue_has_room") as m_room, mock.patch.object(
+        ev, "stage_input", side_effect=RuntimeError("stop before the database")
+    ):
+        # Staging is stubbed to fail, which the view handles itself; what this
+        # test is about is the call that must NOT have happened before it.
+        _accept()
+
+    assert not m_room.called
+
+
+@mock.patch.object(queueing, "delete_job_files", return_value=["input_ref"])
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_timed_out_job_has_its_document_dropped(m_objects, m_mark, m_delete):
+    """A job failed on the wait budget will never run, so its staged document
+    is dead weight the moment FAILED is written. `run_ttl_cleanup` would
+    otherwise hold it for the full AGENT_KV_RESULT_TTL_DAYS (7).
+    """
+    job = _queued_job()
+    m_objects.filter.return_value.order_by.return_value.__getitem__.return_value = [job]
+
+    assert queueing.fail_expired_queued_jobs() == 1
+
+    m_delete.assert_called_once_with(job)
+    # Blanked only because the delete was CONFIRMED.
+    assert m_objects.filter.return_value.update.call_args.kwargs["input_ref"] == ""
+
+
+@mock.patch.object(queueing, "delete_job_files", return_value=[])
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(AgentKVJob, "objects")
+def test_an_unconfirmed_delete_leaves_the_ref_alone(m_objects, m_mark, m_delete):
+    """TTL cleanup selects candidates by `input_ref > "" OR result_ref > ""`,
+    so blanking a ref whose delete FAILED drops the row out of the candidate
+    set permanently and leaves the object in the bucket with nothing pointing
+    at it.
+    """
+    job = _queued_job()
+    m_objects.filter.return_value.order_by.return_value.__getitem__.return_value = [job]
+
+    queueing.fail_expired_queued_jobs()
+
+    assert not m_objects.filter.return_value.update.called
+
+
+@mock.patch.object(queueing, "delete_job_files", side_effect=RuntimeError("bucket"))
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_storage_failure_does_not_stop_the_expiry_sweep(
+    m_objects, m_mark, m_delete, caplog
+):
+    """The job is still FAILED and the caller still learns why. TTL cleanup
+    is the backstop for the object, so this must not abort the phase and
+    leave later jobs queued forever.
+    """
+    import logging
+
+    jobs = [_queued_job(), _queued_job()]
+    m_objects.filter.return_value.order_by.return_value.__getitem__.return_value = jobs
+
+    with caplog.at_level(logging.ERROR, logger=queueing.logger.name):
+        assert queueing.fail_expired_queued_jobs() == 2
+
+    assert "TTL cleanup remains the backstop" in caplog.text
+
+
+def test_the_documented_429_codes_are_the_ones_the_code_raises():
+    """`docs/agent-kv-api.md` §13 tells clients which `code` to branch on,
+    and the whole point of splitting these was that they need opposite
+    responses -- retry soon, back off, or stop submitting. A table that drifts
+    from the exceptions sends a client to a branch that never fires.
+    """
+    import pathlib
+
+    from agent_kv import exceptions as exc
+
+    documented = (
+        pathlib.Path(__file__).resolve().parents[3] / "docs" / "agent-kv-api.md"
+    ).read_text()
+
+    for cls in (exc.KeyRateLimited, exc.LimiterUnavailable, exc.QueueFull):
+        assert cls.status_code == 429, cls.__name__
+        assert f"`{cls.default_code}`" in documented, (
+            f"{cls.__name__}.default_code={cls.default_code!r} is not in the "
+            f"behaviour-changes table"
+        )
+
+    # `ConcurrencyLimited` is raised with a per-ceiling code rather than its
+    # own default, so both forms are checked by name.
+    assert exc.ConcurrencyLimited.status_code == 429
+    # Full code strings. `"org_"` was satisfied by four unrelated `{org_id}`
+    # path templates in the same document -- and by the wrong row itself -- so
+    # it could not distinguish the row it was written to pin.
+    for code in ("org_concurrency_limit_exceeded", "platform_concurrency_limit_exceeded"):
+        assert code in documented
+
+
+def test_the_queue_depth_bound_agrees_with_the_wait_budget():
+    """The two bounds answer the same question, so they must use the same
+    arithmetic.
+
+    The queue advances one job per completion, so in
+    AGENT_KV_MAX_QUEUE_WAIT_SECONDS at most `ceiling * (wait / worst-case
+    extraction)` jobs can be promoted. A depth bound above that admits work the
+    budget then fails hours later -- each job having already committed its
+    document to object storage -- while the system drains normally. At 200
+    against a 25200s budget that was ~165 of 192 for a caller doing exactly
+    what the setting's own comment sanctioned.
+
+    Floored at one full submit, so the documented maximum is never refused for
+    depth.
+    """
+    from agent_kv.execution_serializers import SubmitSerializer
+
+    # Reading the constant makes this an IDENTITY on the extraction axis, same
+    # as the sibling test above -- the sibling carries the one assertion that
+    # actually pins the constant, and this test does not duplicate it.
+    worst_case_extraction_seconds = queue_bounds.WORST_CASE_EXTRACTION_SECONDS
+    drainable = settings.AGENT_KV_CONCURRENT_LIMIT * (
+        settings.AGENT_KV_MAX_QUEUE_WAIT_SECONDS // worst_case_extraction_seconds
+    )
+
+    assert settings.AGENT_KV_MAX_QUEUED_PER_ORG <= max(
+        SubmitSerializer.MAX_FILES_ALLOWED, drainable
+    )
+    assert settings.AGENT_KV_MAX_QUEUED_PER_ORG >= SubmitSerializer.MAX_FILES_ALLOWED
+
+
+def test_the_queue_index_covers_exactly_the_queue_predicate():
+    """`agent_kv_job_queued_idx` must stay identical to `queueing.QUEUED`.
+
+    A PARTIAL index whose predicate no longer matches the query is simply never
+    used -- the planner falls back to a scan, no error is raised, and nothing
+    reports it. The only symptom is that promotion gets slower as the backlog it
+    is draining grows, on the one table in this app that grows without bound. So
+    the drift has to be caught here.
+
+    Both halves are asserted: the index is not narrower than the query (which
+    would make it unusable) and not wider (which would make it carry rows the
+    promoter never looks at, on every write).
+    """
+    from agent_kv.models import AgentKVJob
+
+    index = next(
+        i for i in AgentKVJob._meta.indexes if i.name == "agent_kv_job_queued_idx"
+    )
+
+    # `Q(**QUEUED)` is what the promoter's `.filter(**QUEUED)` builds, so
+    # comparing the deconstructed children compares the two predicates
+    # themselves rather than two spellings of them.
+    from django.db.models import Q
+
+    assert set(index.condition.children) == set(Q(**queueing.QUEUED).children)
+
+    # And the ordering the promoter asks for is served by the index rather than
+    # sorted after the fact.
+    assert index.fields == ["organization", "created_at"]
+
+
+@mock.patch.object(queueing, "_drop_staged_input")
+@mock.patch.object(queueing, "dispatch_terminal_webhook")
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_queue_expiry_sends_the_terminal_webhook(m_objects, m_mark, m_hook, m_drop):
+    """Docs §8 promises ONE terminal POST per job, and a webhook-driven caller
+    does not poll.
+
+    This is the path with no caller watching: the job was accepted with a 202
+    and then failed by a sweep tick hours later. Without the POST it reaches
+    FAILED in silence and the caller's only remaining signal is the result TTL.
+    """
+    job = _queued_job()
+    _wire_candidates(m_objects, [job])
+
+    assert queueing.fail_expired_queued_jobs() == 1
+
+    m_hook.assert_called_once_with(job, "failed")
+
+
+@mock.patch.object(queueing, "_drop_staged_input")
+@mock.patch.object(queueing, "dispatch_terminal_webhook")
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=False)
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_job_promoted_mid_sweep_gets_no_expiry_webhook(
+    m_objects, m_mark, m_hook, m_drop
+):
+    """`require=QUEUED` lost the race, so this job is still running.
+
+    Telling its caller it FAILED would be a lie, and it is the terminal POST --
+    there is no second one to correct it.
+    """
+    _wire_candidates(m_objects, [_queued_job()])
+
+    assert queueing.fail_expired_queued_jobs() == 0
+
+    m_hook.assert_not_called()
+    m_drop.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# The per-org bounds. These vary the ROW's ceiling, not the setting -- which is
+# the whole point: the two invariant tests above read
+# `settings.AGENT_KV_CONCURRENT_LIMIT` on both sides, so they agree with the
+# code at every value of the SETTING and cannot see a row that overrides it.
+# That is how the queue came to admit 35 jobs to a tenant that could drain 7.
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "ceiling,expected_wait_cycles,expected_depth",
+    [
+        (1, 32, 32),  # 32 cycles to drain a full batch; depth floored at one batch
+        (2, 16, 32),
+        (5, 7, 35),  # the installation default, unchanged
+        (10, 4, 40),
+    ],
+)
+def test_the_bounds_follow_a_per_org_ceiling(
+    _org_ceiling_from_settings, ceiling, expected_wait_cycles, expected_depth
+):
+    """A row that lowers the ceiling must lengthen the budget and tighten depth.
+
+    Lowering a tenant's ceiling RAISES its wait budget -- fewer slots means a
+    longer legitimate drain -- and LOWERS what it may queue, because fewer
+    slots drain fewer jobs inside that budget. Reading the installation
+    settings gets the first relationship backwards and the second too loose at
+    the same time.
+    """
+    _org_ceiling_from_settings.side_effect = lambda org_id, **kw: ceiling
+    wait, depth = queueing._org_queue_bounds("org-with-a-row")
+    assert wait == expected_wait_cycles * queue_bounds.WORST_CASE_EXTRACTION_SECONDS
+    assert depth == expected_depth
+    # The relationship the finding turned on: what is admitted must not exceed
+    # what the budget can drain, at EVERY ceiling.
+    drainable = ceiling * (wait // queue_bounds.WORST_CASE_EXTRACTION_SECONDS)
+    assert depth <= max(queue_bounds.MAX_FILES_PER_SUBMIT, drainable)
+
+
+def test_a_pinned_setting_wins_over_the_per_org_derivation(_org_ceiling_from_settings):
+    """An explicitly configured value is the operator's decision, installation-wide.
+
+    Detected two ways: the `*_PINNED` flags `settings/base.py` records from
+    `os.environ`, then a comparison against what the installation ceiling would
+    derive -- for a value the flags cannot see, because `override_settings` and
+    a `cloud.py` assignment set no environment variable. Without the
+    comparison, `AGENT_KV_MAX_QUEUED_PER_ORG=0` ("disable the bound") assigned
+    in `cloud.py` would be re-derived straight back into force.
+    """
+    _org_ceiling_from_settings.side_effect = lambda org_id, **kw: 1
+    with override_settings(AGENT_KV_MAX_QUEUED_PER_ORG=0):
+        assert queueing._org_queue_bounds("x")[1] == 0
+
+
+def test_the_pinned_flag_is_honoured_at_exactly_the_derived_figure(
+    _org_ceiling_from_settings,
+):
+    """The flag is the ONLY thing that catches a pin at the derived default.
+
+    The comparison fallback cannot: a bound pinned to exactly the figure the
+    installation derives compares equal and reads as "not configured". That is
+    the LIKELY pin, because `sample.env` carries those numbers commented out
+    and pinning begins by uncommenting one.
+
+    Fails if either `getattr` in `_org_queue_bounds` is dropped -- the half the
+    comparison-only test above cannot reach.
+    """
+    _org_ceiling_from_settings.side_effect = lambda org_id, **kw: 1
+    derived_depth = queue_bounds.max_queued(settings.AGENT_KV_CONCURRENT_LIMIT)
+    # Unpinned, this same value is re-derived per organisation and comes back
+    # DIFFERENT -- which is what makes the assertion below discriminating.
+    with override_settings(AGENT_KV_MAX_QUEUED_PER_ORG=derived_depth):
+        assert queueing._org_queue_bounds("x")[1] != derived_depth
+    with override_settings(
+        AGENT_KV_MAX_QUEUED_PER_ORG=derived_depth,
+        AGENT_KV_MAX_QUEUED_PER_ORG_PINNED=True,
+    ):
+        assert queueing._org_queue_bounds("x")[1] == derived_depth
+
+
+def test_a_pinned_wait_is_raised_to_cover_the_depth_it_admits(
+    _org_ceiling_from_settings,
+):
+    """Admitting a depth the wait cannot drain is what destroys documents.
+
+    `max_queued` floors at one full submit so a documented-maximum batch is
+    never refused for depth -- and for a throttled tenant that floor exceeds
+    what a pinned wait can drain. Pinning the wait to its own documented
+    default, which is the action `sample.env` steers an operator into, admitted
+    32 against 7 drainable at a ceiling of 1, and `fail_expired_queued_jobs`
+    then wrote FAILED on the other 25 and DELETED their staged documents.
+
+    Fails if the drain invariant in `_org_queue_bounds` is removed.
+    """
+    _org_ceiling_from_settings.side_effect = lambda org_id, **kw: 1
+    with override_settings(AGENT_KV_MAX_QUEUE_WAIT_SECONDS=900):
+        wait, depth = queueing._org_queue_bounds("x")
+    # The pin is not honoured as-is, deliberately: it would admit `depth`
+    # against nothing drainable.
+    assert wait >= queue_bounds.drain_seconds(depth, 1), (
+        f"admitted {depth} jobs against a {wait}s budget, which drains "
+        f"{1 * (wait // queue_bounds.WORST_CASE_EXTRACTION_SECONDS)}"
+    )
+    assert wait > 900
+
+
+def test_a_wait_pinned_in_the_environment_still_gets_the_drain_invariant(
+    _org_ceiling_from_settings,
+):
+    """The state env pinning actually produces, which `override_settings` cannot.
+
+    `settings/base.py` derives the depth default from the wait IN FORCE, so
+    pinning only `AGENT_KV_MAX_QUEUE_WAIT_SECONDS` moves that default off
+    `max_queued(installation)` -- 32 rather than 35 at the installation
+    ceiling. Comparing the depth against that one figure read an unpinned depth
+    as pinned; both bounds then looked explicit, `_org_queue_bounds` returned
+    before the drain invariant, and a 32-file batch was admitted against 5
+    drainable at a ceiling of 5, leaving `fail_expired_queued_jobs` to write
+    FAILED on the tail and DELETE those documents.
+
+    The sibling test above cannot reach this state. `override_settings` sets no
+    environment variable, so `_PINNED` stays False and the depth stays at the
+    unpinned-derived 35 -- which still reads as derived, so the early return is
+    never taken there and the invariant runs whether or not it is detected.
+
+    Fails if `depth_is_derived` compares against only one derivation.
+    """
+    pinned_wait = 3600
+    installation = settings.AGENT_KV_CONCURRENT_LIMIT
+    # Exactly what `settings/base.py` computes once the environment pins the wait.
+    derived_depth = queue_bounds.max_queued(installation, wait_seconds=pinned_wait)
+    assert derived_depth != queue_bounds.max_queued(installation), (
+        "vacuous unless pinning the wait moves the depth default off the "
+        "installation derivation -- that divergence is the whole defect"
+    )
+
+    _org_ceiling_from_settings.side_effect = lambda org_id, **kw: 5
+    with override_settings(
+        AGENT_KV_MAX_QUEUE_WAIT_SECONDS=pinned_wait,
+        # Env pinning sets this; `override_settings` on its own does not, which
+        # is why the flag has to be stated here to reproduce a deployment.
+        AGENT_KV_MAX_QUEUE_WAIT_SECONDS_PINNED=True,
+        AGENT_KV_MAX_QUEUED_PER_ORG=derived_depth,
+        AGENT_KV_MAX_QUEUED_PER_ORG_PINNED=False,
+    ):
+        wait, depth = queueing._org_queue_bounds("x")
+
+    assert wait >= queue_bounds.drain_seconds(depth, 5), (
+        f"admitted {depth} jobs against a {wait}s budget, which drains "
+        f"{5 * (wait // queue_bounds.WORST_CASE_EXTRACTION_SECONDS)}"
+    )
+
+
+def test_the_bounds_follow_the_platform_ceiling_when_it_is_the_binding_one(
+    _org_ceiling_from_settings,
+):
+    """Both bounds are a statement about drain rate, so the platform cap counts.
+
+    Reading only the per-org ceiling budgeted every tenant as though it owned
+    that ceiling outright: with a platform limit of 2 and a tenant at 10, the
+    tenant was budgeted for 10 concurrent extractions while its real share was
+    at most 2, so the expiry failed a backlog that was draining as configured.
+
+    Fails if `_org_queue_bounds` stops consulting `_global_limit`.
+    """
+    _org_ceiling_from_settings.side_effect = lambda org_id, **kw: 10
+    with mock.patch("agent_kv.queueing._global_limit", return_value=0):
+        unbound = queueing._org_queue_bounds("x")[0]
+    with mock.patch("agent_kv.queueing._global_limit", return_value=2):
+        bound = queueing._org_queue_bounds("x")[0]
+    # Fewer effective slots means a LONGER legitimate drain, so the budget rises.
+    assert bound > unbound
+    assert bound == queue_bounds.wait_budget_seconds(2)
+
+
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_low_ceiling_org_is_not_expired_early(
+    m_objects, m_mark, _org_ceiling_from_settings
+):
+    """A job inside ITS OWN budget must survive the sweep.
+
+    At a row ceiling of 1 the budget is 32h. A job 8h old is well past the
+    installation's 7h budget and nowhere near its own, and failing it is the
+    exact defect: the caller is told "waited too long for a free concurrency
+    slot" while the queue drains precisely as designed, and its document has
+    already been committed to object storage.
+    """
+    _org_ceiling_from_settings.side_effect = lambda org_id, **kw: 1
+    frozen = timezone.now()
+    young = _queued_job(created_at=frozen - timedelta(hours=8))
+    old = _queued_job(created_at=frozen - timedelta(hours=40))
+    _wire_candidates(m_objects, [young, old])
+
+    with mock.patch.object(timezone, "now", return_value=frozen):
+        assert queueing.fail_expired_queued_jobs() == 1
+
+    failed_ids = {c.args[0] for c in m_mark.call_args_list}
+    assert failed_ids == {old.id}, "only the job past its OWN budget may fail"
+
+
+@mock.patch.object(queueing, "dispatch_job")
+@mock.patch.object(queueing, "AgentKVConcurrencyLimiter")
+@mock.patch.object(AgentKVJob, "objects")
+def test_the_claim_leaves_no_window_matching_the_never_dispatched_sweep(
+    m_objects, m_limiter, m_dispatch
+):
+    """The claimed row must not look like a job that was never dispatched.
+
+    `maintenance._NEVER_DISPATCHED` is PENDING + `dispatched_at` NULL +
+    `dispatch_payload` NULL. Clearing the payload alone produced exactly that
+    shape, and a promoted job has by construction already spent the sweep's
+    grace waiting in the queue -- so a tick landing between the claim and
+    `_record_dispatch` force-failed it as "Job was never dispatched" while its
+    executor was running and billing.
+    """
+    job = _queued_job()
+    qs = _wire_candidates(m_objects, [job])
+    qs.update.return_value = 1
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
+
+    queueing.promote_for_organization(12, budget=1)
+
+    claim = qs.update.call_args.kwargs
+    assert claim["dispatch_payload"] is None
+    assert claim.get("dispatched_at") is not None, (
+        "the claim must stamp dispatched_at, or the row matches "
+        "_NEVER_DISPATCHED until _record_dispatch runs"
+    )
+    # Proven against the real predicate rather than a restatement of it.
+    from agent_kv.maintenance import _NEVER_DISPATCHED
+
+    assert _NEVER_DISPATCHED["dispatched_at__isnull"] is True
+    assert claim["dispatched_at"] is not None
+
+
+# ---------------------------------------------------------------------------
+# The dispatch-failure path, driven end to end through `promote_for_organization`
+# against a row that actually EVALUATES the guarded UPDATE's filter.
+#
+# Every other test on this path patches `mark_terminal` to a fixed return value,
+# and that is why the defect below survived review and a 1,115-test suite: a
+# `MagicMock` auto-creates whatever it is asked for, so a mocked `mark_terminal`
+# returns truthy no matter what filter the caller composed. It can express "the
+# update matched" and "the update did not match", but not "the filter the caller
+# passed can never match the row the caller itself just wrote" -- which was
+# happening on EVERY dispatch failure, not under a race.
+#
+# Testing `mark_terminal` directly is not enough either: that pins the method's
+# semantics while leaving the call site free to pass anything. The fake below
+# therefore carries ONE mutable row from the claim into the terminalize, so the
+# contradiction between them is what the test observes.
+# ---------------------------------------------------------------------------
+class _Row:
+    """One row plus just enough queryset to evaluate filters against it."""
+
+    def __init__(self, **columns):
+        self.columns = columns
+        self.updates: list[dict] = []
+
+    def _matches(self, kwargs) -> bool:
+        for key, expected in kwargs.items():
+            if key.endswith("__isnull"):
+                actual = self.columns.get(key[: -len("__isnull")]) is None
+            else:
+                actual = self.columns.get(key)
+            if actual != expected:
+                return False
+        return True
+
+
+class _Qs:
+    """A queryset bound to one row, narrowing as filters are applied."""
+
+    def __init__(self, row, matched=True):
+        self.row = row
+        self.matched = matched
+
+    def filter(self, **kwargs):
+        return _Qs(self.row, self.matched and self.row._matches(kwargs))
+
+    def exclude(self, **kwargs):
+        matched = self.matched
+        for key, values in kwargs.items():
+            assert key.endswith("__in"), key
+            if self.row.columns.get(key[: -len("__in")]) in values:
+                matched = False
+        return _Qs(self.row, matched)
+
+    def update(self, **fields):
+        if not self.matched:
+            return 0
+        self.row.columns.update(fields)
+        self.row.updates.append(fields)
+        return 1
+
+
+def _wire_one_real_row(m_objects, job, row):
+    """Route `AgentKVJob.objects.filter(...)` by call shape onto one row.
+
+    Three callers, told apart by their kwargs: the candidate select (an org and
+    the QUEUED shape, no id), the claim (an id and the QUEUED shape), and
+    `mark_terminal` (an id and an organization_id).
+    """
+
+    def route(**kwargs):
+        if "id" not in kwargs:
+            qs = mock.MagicMock()
+            qs.order_by.return_value.__getitem__.return_value = [job]
+            return qs
+        return _Qs(row).filter(**kwargs)
+
+    m_objects.filter.side_effect = route
+
+
+@mock.patch.object(queueing, "dispatch_terminal_webhook")
+@mock.patch.object(queueing, "dispatch_job", side_effect=RuntimeError("broker down"))
+@mock.patch.object(queueing, "AgentKVConcurrencyLimiter")
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_failed_dispatch_terminalizes_the_job_it_just_claimed(
+    m_objects, m_limiter, m_dispatch, m_hook, settings
+):
+    """The job reaches FAILED and its caller is told, on the state the claim left.
+
+    The claim sets `dispatch_payload` NULL and stamps `dispatched_at`. Passing
+    `require=QUEUED` to the terminalize then asserts the inverse of BOTH --
+    `dispatched_at IS NULL` and `dispatch_payload IS NOT NULL` -- so the UPDATE
+    matched zero rows every time, the job was never failed, the `failed` webhook
+    was never sent, and the row it left (PENDING with a `dispatched_at`) is
+    selected by no sweep phase: phase 1 wants `dispatched_at IS NULL`, phase 3
+    wants CANCELLED, and `fail_expired_queued_jobs` wants a payload. The job and
+    its staged document stranded permanently, and `run_ttl_cleanup` reaps only
+    TERMINAL rows, so the document was never reclaimed either.
+    """
+    settings.AGENT_KV_EXTRACTION_ENABLED = True
+    settings.AGENT_KV_QUEUEING_ENABLED = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
+
+    job = _queued_job()
+    row = _Row(
+        id=job.id,
+        organization_id=job.organization_id,
+        status=JobStatus.PENDING,
+        dispatched_at=None,
+        dispatch_payload={"schema": {}},
+    )
+    _wire_one_real_row(m_objects, job, row)
+
+    assert queueing.promote_for_organization(job.organization_id, budget=1) == 0
+
+    # The claim landed, so the row is past the QUEUED shape...
+    assert row.columns["dispatched_at"] is not None
+    assert row.columns["dispatch_payload"] is None
+    # ...and the terminalize still matched it.
+    assert row.columns["status"] == JobStatus.FAILED
+    m_hook.assert_called_once_with(job, "failed")
+    m_limiter.release.assert_called()
+
+
+def test_the_queued_shape_is_unsatisfiable_once_the_claim_has_run():
+    """The guard for the test above -- it has to be able to FAIL.
+
+    A test asserting only the fixed behaviour would pass just as well against a
+    fake that ignored its filters. This pins that the fake really discriminates:
+    on the post-claim row, a `require=QUEUED` terminalize matches nothing. If
+    this ever returns True, the fake has stopped evaluating filters and the test
+    above has stopped testing anything.
+    """
+    row = _Row(
+        id=1,
+        organization_id=12,
+        status=JobStatus.PENDING,
+        dispatched_at=timezone.now(),
+        dispatch_payload=None,
+    )
+
+    with mock.patch.object(AgentKVJob, "objects") as m_objects:
+        m_objects.filter.side_effect = lambda **kw: _Qs(row).filter(**kw)
+        assert (
+            AgentKVJob.mark_terminal(
+                1, 12, JobStatus.FAILED, error="x", require=queueing.QUEUED
+            )
+            is False
+        )
+
+    assert row.updates == []
+
+
+@mock.patch.object(queueing, "dispatch_job")
+@mock.patch.object(queueing, "AgentKVConcurrencyLimiter")
+@mock.patch.object(AgentKVJob, "objects")
+def test_the_master_stop_stops_the_queued_backlog_too(
+    m_objects, m_limiter, m_dispatch, settings
+):
+    """`AGENT_KV_EXTRACTION_ENABLED=false` has to stop PROMOTION, not just submits.
+
+    Honoured only in `enabled_extractors()` -- i.e. at submit validation -- it
+    refused new work while up to `AGENT_KV_MAX_QUEUED_PER_ORG` already-queued
+    jobs PER ORGANISATION kept being promoted, dispatched and billed, one slot
+    at a time, for as long as they took to drain. An operator reaches for this
+    lever because spend is running away, so the backlog is exactly the state it
+    has to cover. Not dispatching is the whole assertion.
+    """
+    settings.AGENT_KV_EXTRACTION_ENABLED = False
+    settings.AGENT_KV_QUEUEING_ENABLED = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
+    _wire_candidates(m_objects, [_queued_job()])
+
+    assert queueing.promote_for_organization(12, budget=5) == 0
+
+    m_dispatch.assert_not_called()
+    # And no slot was taken: the stop is ahead of the claim, so a queued row is
+    # left exactly as it was and resumes when the flag goes back to true.
+    m_limiter.acquire_slot.assert_not_called()
+    m_objects.filter.assert_not_called()
+
+
+@mock.patch.object(queueing, "_drop_staged_input")
+@mock.patch.object(queueing, "dispatch_terminal_webhook")
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(AgentKVJob, "objects")
+def test_the_master_stop_stops_the_expiry_sweep_too(
+    m_objects, m_mark, m_hook, m_drop, settings
+):
+    """Freezing promotion while the expiry ran destroyed what the freeze preserved.
+
+    `promote_for_organization` returns 0 under the stop and leaves the rows
+    QUEUED with their payloads, which is what `sample.env` and the API
+    reference promise -- turn the flag back on and they resume. But this
+    phase's clock is `created_at` and it does not stop while the flag is off,
+    so the freeze held each row in place while its budget ran out underneath
+    it, and then this phase wrote FAILED and `_drop_staged_input` DELETED the
+    staged document. The operator reached for the lever to stop spend and it
+    destroyed the documents instead.
+
+    Fails if the flag check in `fail_expired_queued_jobs` is removed.
+    """
+    settings.AGENT_KV_EXTRACTION_ENABLED = False
+    _wire_candidates(m_objects, [_queued_job()])
+
+    assert queueing.fail_expired_queued_jobs() == 0
+
+    m_mark.assert_not_called()
+    m_hook.assert_not_called()
+    # The one that is irreversible.
+    m_drop.assert_not_called()
+
+
+@mock.patch.object(queueing, "dispatch_job", side_effect=RuntimeError("boom"))
+@mock.patch.object(queueing, "AgentKVConcurrencyLimiter")
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_dispatch_failure_releases_the_slot_even_if_the_status_write_raises(
+    m_objects, m_limiter, m_dispatch, settings
+):
+    """The release must not sit behind a write that can raise.
+
+    `mark_terminal` is a bare queryset UPDATE and raises on a database error --
+    a dropped connection or a cancelled statement, which is the company a
+    failed dispatch keeps. With the release after it the exception escaped
+    before it ran, and this function's callers swallow exceptions, so the
+    organisation silently held a slot against a job that will never run until
+    `SLOT_TTL_SECONDS` (6h). On a ceiling of 5 that is 20% of the tenant's
+    capacity, and occurrences correlate: a wobble that fails N dispatches
+    strands N slots.
+
+    The sibling guard on the claim failure 40 lines up already had this
+    ordering, and its comment states the rule.
+
+    Fails if the release is moved back below `mark_terminal`.
+    """
+    settings.AGENT_KV_EXTRACTION_ENABLED = True
+    settings.AGENT_KV_QUEUEING_ENABLED = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
+
+    job = _queued_job()
+    # A real row, so the CLAIM lands and the dispatch is actually reached --
+    # a bare `objects` mock makes `claimed != 1` and the loop skips past it.
+    row = _Row(
+        id=job.id,
+        organization_id=job.organization_id,
+        status=JobStatus.PENDING,
+        dispatched_at=None,
+        dispatch_payload={"schema": {}},
+    )
+    _wire_one_real_row(m_objects, job, row)
+
+    with mock.patch.object(
+        AgentKVJob, "mark_terminal", side_effect=RuntimeError("connection lost")
+    ):
+        with pytest.raises(RuntimeError):
+            queueing.promote_for_organization(job.organization_id, budget=1)
+
+    m_limiter.release.assert_called_once_with(str(job.organization_id), str(job.id))
+
+
+def test_a_newly_queued_job_is_promoted_once_immediately(settings):
+    """A job can land QUEUED with every slot already FREE, and no release coming.
+
+    The slot was refused back at `acquire_slot`, but the row that makes this job
+    visible to a promoter is written AFTER a presigned fetch (up to
+    `presigned._BATCH_DEADLINE_SECONDS`) and a staging write. Every in-flight
+    job for the organisation can finalize inside that interval, and each
+    `promote_after_release` then finds an empty queue -- so the row lands with
+    the organisation idle. Promotion is driven only by releases and the sweep,
+    and the sweep is not scheduled in this repo, so the job sat until its wait
+    budget failed it hours later with its document already staged.
+    """
+    settings.AGENT_KV_QUEUEING_ENABLED = True
+    queued = SlotDecision(acquired=False, limit_type="organization")
+
+    with mock.patch.object(
+        ev.AgentKVConcurrencyLimiter, "acquire_slot", return_value=queued
+    ), mock.patch.object(ev, "queue_has_room", return_value=(True, 35)), mock.patch.object(
+        ev, "stage_input", return_value="ref"
+    ), mock.patch.object(
+        ev.queueing, "payload_for", return_value={}
+    ), mock.patch.object(
+        ev.AgentKVJob, "save"
+    ), mock.patch.object(
+        ev, "promote_after_release"
+    ) as m_promote:
+        out = _accept(
+            spec={
+                "upload": mock.MagicMock(),
+                "url": "",
+                "pages_total": 1,
+                "pages_selected": 1,
+            },
+            entry={"adapters": {}, "name": "kv", "keys": {}},
+        )
+
+    assert out["queued"] is True
+    assert out["error"] is None
+    m_promote.assert_called_once()
+
+
+@mock.patch.object(queueing, "_drop_staged_input")
+@mock.patch.object(queueing, "dispatch_terminal_webhook")
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(AgentKVJob, "objects")
+def test_an_unresolvable_ceiling_leaves_a_queued_job_alone(
+    m_objects, m_mark, m_hook, m_drop
+):
+    """A lookup failure must not be allowed to FAIL a job and delete its document.
+
+    The fallback is the INSTALLATION ceiling, and a row that lowers a tenant's
+    ceiling RAISES its wait budget -- fewer slots means a longer legitimate
+    drain. So on a Redis or database hiccup a ceiling-1 tenant's 32h budget
+    silently became the default 7h, and jobs still draining normally inside it
+    were written FAILED with their documents deleted. There is no undo, and
+    nothing in the outcome showed that a fallback had been used.
+    """
+    _wire_candidates(m_objects, [_queued_job()])
+
+    # Driven through the REAL `_org_queue_bounds`, failing `_org_limit` only in
+    # STRICT mode. Stubbing `_org_queue_bounds` wholesale pinned the `except`
+    # and not the `strict=True` that makes an exception reachable at all, so
+    # deleting that kwarg left this test green: `_org_limit` defaults to
+    # non-strict, swallows the failure, and returns the installation ceiling --
+    # the silent fallback whose consequence this docstring describes.
+    def _ceiling(org_id, **kw):
+        if kw.get("strict"):
+            raise RuntimeError("redis down")
+        return settings.AGENT_KV_CONCURRENT_LIMIT
+
+    with mock.patch("agent_kv.queueing._org_limit", side_effect=_ceiling) as m_limit:
+        assert queueing.fail_expired_queued_jobs() == 0
+        # The call really did ask for strict, which is what makes the raise
+        # above reachable -- and is the half a wholesale stub cannot see.
+        assert m_limit.call_args.kwargs.get("strict") is True
+
+    m_mark.assert_not_called()
+    m_hook.assert_not_called()
+    m_drop.assert_not_called()
+
+
+@mock.patch.object(ev, "promote_after_release")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+def test_an_abandoned_submit_drains_the_queue_behind_it(m_limiter, m_promote):
+    """Every release in the module promotes after it; this one did not.
+
+    Promotion is driven by exactly two things: a release event and the sweep.
+    An organisation whose LAST in-flight job abandoned here was left holding
+    free capacity, a queued backlog, and no further release event to trigger a
+    promotion -- and `run_sweep` is not scheduled in this repo, so on a
+    self-hosted install that state is permanent, not merely delayed.
+
+    Fails if `promote_after_release` is removed from `_abandon_job`.
+    """
+    job = _queued_job()
+
+    ev._abandon_job(job, "12", "staging failed", job_saved=False)
+
+    m_limiter.release.assert_called_once_with("12", str(job.id))
+    m_promote.assert_called_once_with(job.organization_id)
+
+
+@mock.patch.object(ev, "promote_after_release")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+def test_an_abandoned_submit_still_drains_when_the_status_write_raises(
+    m_limiter, m_promote
+):
+    """The containment around `mark_terminal` is what keeps the rest reachable.
+
+    This runs on the submit error path, where a dropped connection is the
+    realistic failure, and it runs PER FILE of a batch. An escape here would
+    take the whole submit down to clean up one row -- losing the `job_id`s of
+    documents already staged, dispatched and billed -- and would skip the
+    promotion below it, which is the half the sweep does not reconcile.
+
+    Fails if the `try/except` around `mark_terminal` is removed, and fails if
+    the promotion is moved inside it.
+    """
+    job = _queued_job()
+
+    with mock.patch.object(
+        AgentKVJob, "mark_terminal", side_effect=RuntimeError("connection lost")
+    ):
+        # No `pytest.raises`: not raising IS the assertion.
+        ev._abandon_job(job, "12", "insert failed", job_saved=True)
+
+    m_limiter.release.assert_called_once_with("12", str(job.id))
+    # And the drain still happened, downstream of the contained failure.
+    m_promote.assert_called_once_with(job.organization_id)

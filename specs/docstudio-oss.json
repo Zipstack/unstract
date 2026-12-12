@@ -122,6 +122,114 @@
         ],
         "type": "object"
       },
+      "AgenticExtractAccepted": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/JobHandle"
+          },
+          {
+            "$ref": "#/components/schemas/BatchSubmitResponse"
+          }
+        ]
+      },
+      "AgenticExtractSubmit": {
+        "description": "The documents to extract from, and the extractor to run over them.\n\nSupply the documents as `file` (one), `files`, or `presigned_urls` (fetched\nfrom your own S3 bucket) -- `files` and `presigned_urls` combine, and `file`\ncombines with neither.\n\n**At most 32 documents per request in total, counting `files` and\n`presigned_urls` together.** The per-field `maxItems` below bounds each list\non its own; it cannot express the combined budget, which OpenAPI has no\nkeyword for, so 32 uploads plus 32 presigned URLs validates against this\nschema and is refused with a 400. Size against the total, not the fields.\n\n`extractors` is a JSON array, sent either inline as a string or as its\nown file part.",
+        "properties": {
+          "custom_data": {
+            "nullable": true
+          },
+          "extractors": {
+            "type": "string"
+          },
+          "file": {
+            "format": "binary",
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "format": "binary",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "hitl_packet_id": {
+            "default": "",
+            "maxLength": 16,
+            "type": "string"
+          },
+          "hitl_queue_name": {
+            "default": "",
+            "maxLength": 50,
+            "type": "string"
+          },
+          "hitl_rules": {
+            "nullable": true
+          },
+          "page_end": {
+            "minimum": 1,
+            "nullable": true,
+            "type": "integer"
+          },
+          "page_start": {
+            "default": 1,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "presigned_urls": {
+            "items": {
+              "maxLength": 2048,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "tags": {
+            "items": {
+              "maxLength": 64,
+              "type": "string"
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "timeout": {
+            "default": 0,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "webhook_url": {
+            "oneOf": [
+              {
+                "default": "",
+                "format": "uri",
+                "maxLength": 1024,
+                "type": "string"
+              },
+              {
+                "maxLength": 0,
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "required": [
+          "extractors"
+        ],
+        "type": "object"
+      },
+      "AgenticExtractSubmitFailed": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/SubmitFailed"
+          },
+          {
+            "$ref": "#/components/schemas/BatchSubmitResponse"
+          },
+          {
+            "$ref": "#/components/schemas/ErrorResponse"
+          }
+        ]
+      },
       "ApiKeyPermission": {
         "description": "* `read` - Read\n* `read_write` - Read/Write\n* `full_access` - Full Access",
         "enum": [
@@ -130,6 +238,108 @@
           "full_access"
         ],
         "type": "string"
+      },
+      "BatchJobHandle": {
+        "description": "One document's outcome inside a batch submit.\n\nEvery key is present on every item. A document that was rejected after\nthe batch had already begun carries its `error` and nulls the rest: by\nthen the earlier documents are staged, dispatched and being billed, so\nthere is nothing to roll back. A malformed *request* is still a 400 for\nthe whole batch, before anything is staged.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "error": {
+            "nullable": true,
+            "type": "string"
+          },
+          "job_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "queued": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string"
+          },
+          "status_url": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "created_at",
+          "error",
+          "job_id",
+          "queued",
+          "status",
+          "status_url"
+        ],
+        "type": "object"
+      },
+      "BatchStatusDocument": {
+        "description": "Every job one multi-document submit created.\n\nEach entry is the same document `GET /{job_id}` returns, not a reduced\nsummary: the point of a batch handle is that you kept one id instead of\nN, and a summary would send you back to N requests.",
+        "properties": {
+          "batch_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/StatusDocument"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "batch_id",
+          "jobs"
+        ],
+        "type": "object"
+      },
+      "BatchSubmitResponse": {
+        "description": "The handle for a multi-document submit.\n\n`submitted` counts the documents in the request and `accepted` those that\ngot a job, so `accepted < submitted` says to read the per-item `error`s.",
+        "properties": {
+          "accepted": {
+            "type": "integer"
+          },
+          "batch_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "batch_url": {
+            "type": "string"
+          },
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/BatchJobHandle"
+            },
+            "type": "array"
+          },
+          "submitted": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "accepted",
+          "batch_id",
+          "batch_url",
+          "jobs",
+          "submitted"
+        ],
+        "type": "object"
+      },
+      "CancelAccepted": {
+        "description": "The cancel was honoured.",
+        "properties": {
+          "status": {
+            "description": "Always `cancelled`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
       },
       "DeploymentErrorResponse": {
         "description": "The body of a rejected execute request.\n\nCarries `message.error` as well, so a client can read the failure from the\nkey an execution reports it in, whatever went wrong.",
@@ -326,6 +536,28 @@
         ],
         "type": "object"
       },
+      "ExtractorProgress": {
+        "description": "How far one extractor has got.\n\n`stages` carries the stage entries this extractor reports, oldest first;\nstage names are extractor-specific, so the entries are free-form apart\nfrom `name`.",
+        "properties": {
+          "stage": {
+            "description": "The stage currently running, or the last one.",
+            "nullable": true,
+            "type": "string"
+          },
+          "stages": {
+            "items": {
+              "additionalProperties": {},
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "stage",
+          "stages"
+        ],
+        "type": "object"
+      },
       "FileResult": {
         "description": "One input document's outcome.\n\nEvery key is present on every item; the ones that depend on the request\noptions or on the outcome are sent as `null` when they do not apply.",
         "properties": {
@@ -357,6 +589,111 @@
         },
         "required": [
           "file"
+        ],
+        "type": "object"
+      },
+      "JobHandle": {
+        "description": "An accepted job, and where to read it.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "job_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "queued": {
+            "description": "True when the job is waiting for a concurrency slot rather than being dispatched now. In this body a queued job reports `status` `pending` and a dispatched one `dispatched`; in the status document both read `pending` until work starts, so this field is the only way to tell them apart there -- see `AGENT_KV_RATE_LIMITING.md`.",
+            "type": "boolean"
+          },
+          "status": {
+            "description": "Lower-case job status.",
+            "type": "string"
+          },
+          "status_url": {
+            "description": "Path of this job's status endpoint, mount included.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "created_at",
+          "job_id",
+          "queued",
+          "status",
+          "status_url"
+        ],
+        "type": "object"
+      },
+      "JobStatusOnly": {
+        "description": "Just the job's state.\n\nWhat a refused cancel and a not-yet-terminal result read answer with, so\na caller learns why without a second request.",
+        "properties": {
+          "status": {
+            "description": "Lower-case job status.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
+      "LogLine": {
+        "description": "One line of a job's execution log.",
+        "properties": {
+          "level": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "seq": {
+            "description": "Pass the highest `seq` you have seen back as `after`.",
+            "type": "integer"
+          },
+          "stage": {
+            "nullable": true,
+            "type": "string"
+          },
+          "time": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "level",
+          "message",
+          "seq",
+          "stage",
+          "time"
+        ],
+        "type": "object"
+      },
+      "LogsResponse": {
+        "description": "A page of a job's log, oldest first.\n\n`next_after` is what to send as `after` on the next poll; it repeats the\n`after` you sent when the page is empty, so a loop can pass it straight\nback.",
+        "properties": {
+          "job_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "logs": {
+            "items": {
+              "$ref": "#/components/schemas/LogLine"
+            },
+            "type": "array"
+          },
+          "next_after": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "logs",
+          "next_after",
+          "status"
         ],
         "type": "object"
       },
@@ -404,6 +741,136 @@
         ],
         "type": "object"
       },
+      "ResultResponse": {
+        "description": "A terminal job's result.\n\n`success` describes the **job** and is the one key to branch on. A\ncancelled job whose extraction had already finished and been billed\ncarries `success: true` with `status: \"cancelled\"`; a job that failed at a\nlater stage having completed its extraction carries `success: false` with\n`extraction_salvaged: true`. See `docs/agent-kv-api.md` \u00a77.3.\n\nThe optional blocks respond to the three query flags, and the `hitl_*` and\n`custom_data` echoes live on the job row rather than in the stored result,\nso they survive a purge.",
+        "properties": {
+          "custom_data": {},
+          "error": {
+            "type": "string"
+          },
+          "extraction_salvaged": {
+            "description": "Present only when a failed job carried a completed, billed extraction anyway.",
+            "type": "boolean"
+          },
+          "extractors": {
+            "additionalProperties": {},
+            "description": "The extraction, keyed by extractor name. Absent on a plain failure or an ordinary cancel, where there is nothing to serve.",
+            "type": "object"
+          },
+          "hitl_push_decision": {
+            "type": "string"
+          },
+          "hitl_pushed": {
+            "type": "boolean"
+          },
+          "hitl_queue_class": {
+            "type": "string"
+          },
+          "hitl_queue_name": {
+            "type": "string"
+          },
+          "status": {
+            "description": "Lower-case terminal job status.",
+            "type": "string"
+          },
+          "success": {
+            "type": "boolean"
+          },
+          "usage_summary": {
+            "description": "`total` is the authoritative billing figure; `by_extractor` attributes it. Omitted when `include_metrics=false`."
+          }
+        },
+        "required": [
+          "status",
+          "success"
+        ],
+        "type": "object"
+      },
+      "StatusDocument": {
+        "description": "A job's state, as `GET /{job_id}` reports it.\n\nThe optional keys are omitted rather than nulled: a job that named no\nreview queue gets the document it would have got before review existed.\nSee `docs/agent-kv-api.md` \u00a74.",
+        "properties": {
+          "adapters": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The adapter this run spent, by role -- reported because you chose them and are paying for them.",
+            "type": "object"
+          },
+          "completed_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "custom_data": {
+            "description": "Echoed back, and absent when you sent none."
+          },
+          "error": {
+            "description": "Present when failed.",
+            "type": "string"
+          },
+          "extractors": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ExtractorProgress"
+            },
+            "description": "Keyed by extractor name.",
+            "type": "object"
+          },
+          "hitl_push_decision": {
+            "description": "Why the job was or was not pushed for review. **Read the text, not which fields are present** -- the prefixes are published in `docs/agent-kv-api.md` \u00a73d.",
+            "type": "string"
+          },
+          "hitl_pushed": {
+            "description": "Absent until a push was tried.",
+            "type": "boolean"
+          },
+          "hitl_queue_class": {
+            "description": "Present once a review push has landed; the read-back coordinate the approved-results endpoint takes.",
+            "type": "string"
+          },
+          "hitl_queue_name": {
+            "description": "The review queue that governed this job.",
+            "type": "string"
+          },
+          "job_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "pages_total": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "queued": {
+            "description": "True while the job is waiting for a concurrency slot. `status` is `pending` for a queued job and for one that has been dispatched but not started, so this is the only way to tell a progressing queue from a stuck job.",
+            "type": "boolean"
+          },
+          "started_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "status": {
+            "description": "Lower-case job status.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "adapters",
+          "completed_at",
+          "created_at",
+          "extractors",
+          "job_id",
+          "pages_total",
+          "queued",
+          "started_at",
+          "status"
+        ],
+        "type": "object"
+      },
       "StatusResponse": {
         "properties": {
           "message": {
@@ -418,6 +885,28 @@
           }
         },
         "required": [
+          "status"
+        ],
+        "type": "object"
+      },
+      "SubmitFailed": {
+        "description": "A single-document submit that was accepted and then could not be run.\n\nThe id is a handle for reading what happened, not something to retry\nagainst -- but **only where a row was written**. A failure raised before\nthe row is saved (a presigned fetch refused, a document that failed the\nextension, size or MIME gates) is reported in this shape with\n`job_saved=False`, so `GET /{job_id}` for it answers 404. The `error`\nfield is the whole explanation in that case, which is why it is required\nhere rather than being a pointer to the row.",
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "job_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "status": {
+            "description": "Always `failed`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "error",
+          "job_id",
           "status"
         ],
         "type": "object"
@@ -456,6 +945,11 @@
       }
     },
     "securitySchemes": {
+      "agentKvKey": {
+        "description": "An Agent-KV API key, minted under Settings. It carries the organisation an extraction is billed to, and is the only credential the Agentic Extraction endpoints take.",
+        "scheme": "bearer",
+        "type": "http"
+      },
       "deploymentKey": {
         "description": "A key that runs an API deployment: the deployment's own key, or a global API deployment key with access to it.",
         "scheme": "bearer",
@@ -474,6 +968,862 @@
   },
   "openapi": "3.0.3",
   "paths": {
+    "/api/v1/agentic-extract/": {
+      "post": {
+        "description": "Starts an extraction. Takes an Agent-KV API key, which carries the organisation the job is billed to.\n\nThe response is a handle, not a result: read the outcome from the status and result endpoints, or have it delivered by setting `webhook_url`. A `timeout` above zero waits for the result inline instead, for one document only.\n\nA batch is N independent jobs sharing one `batch_id` -- each keeps its own id, status, result, concurrency slot and billing. Jobs beyond the organisation's concurrency limit are queued server-side and promoted as slots free, so a batch larger than the limit is accepted rather than refused.",
+        "operationId": "agentic_extract_submit",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "include_extracted_text",
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_metadata",
+            "schema": {
+              "default": true,
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_metrics",
+            "schema": {
+              "default": true,
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/AgenticExtractSubmit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultResponse"
+                }
+              }
+            },
+            "description": "A `timeout` above zero, and the job finished inside it: the body is the result."
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgenticExtractAccepted"
+                }
+              }
+            },
+            "description": "Accepted. `file` answers the flat job handle; `files` and/or `presigned_urls` answer the batch handle."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request failed validation; nothing was started and nothing is billed. The document cap answers two `errors[].code` values, both with `attr: \"files\"`: `max_length` when one list alone exceeds 32, and `invalid` when the two together do. Branch on neither if you only need the reason -- `detail` names the combined rule in both cases."
+          },
+          "402": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The organisation's subscription does not admit this job."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "PermissionDenied": {
+                    "value": {
+                      "errors": [
+                        {
+                          "attr": null,
+                          "code": "permission_denied",
+                          "detail": "You do not have permission to perform this action."
+                        }
+                      ],
+                      "type": "client_error"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No usable Agent-KV API key was supplied -- absent, malformed, unknown, or revoked."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "NotFound": {
+                    "value": {
+                      "errors": [
+                        {
+                          "attr": null,
+                          "code": "not_found",
+                          "detail": "Not found."
+                        }
+                      ],
+                      "type": "client_error"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Only reachable with `timeout` set. A synchronous submit holds the request open, and answers 404 when the job's files were purged while it was still waiting: a concurrent `DELETE /{job_id}`, or a TTL sweep landing mid-wait. Both mark the job purged, and this reader owes the same answer `GET /{job_id}/result` gives a purged job rather than serving a result whose document is gone. Note it does NOT check the retention window -- an asynchronous submit never answers 404, and a `timeout` cannot outlive `AGENT_KV_RESULT_TTL_DAYS` at any sanctioned `AGENT_KV_MAX_TIMEOUT_SECONDS`."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "KeyRateLimit": {
+                    "summary": "Key rate limit",
+                    "value": {
+                      "errors": [
+                        {
+                          "attr": null,
+                          "code": "key_rate_limit_exceeded",
+                          "detail": "Rate limit exceeded. Try again later."
+                        }
+                      ],
+                      "type": "client_error"
+                    }
+                  },
+                  "QueueFull": {
+                    "summary": "Queue full",
+                    "value": {
+                      "errors": [
+                        {
+                          "attr": null,
+                          "code": "queue_full",
+                          "detail": "Too many jobs are already queued for this organization."
+                        }
+                      ],
+                      "type": "client_error"
+                    }
+                  },
+                  "Throttled": {
+                    "value": {
+                      "errors": [
+                        {
+                          "attr": null,
+                          "code": "throttled",
+                          "detail": "Request was throttled."
+                        }
+                      ],
+                      "type": "client_error"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request was refused rather than queued or left unmetered. `errors[0].code` distinguishes them: `key_rate_limit_exceeded` (the key's per-minute rate), `limiter_unavailable` (the limiter is unreachable), `queue_full` (the organisation is at its queue depth bound), and `org_concurrency_limit_exceeded` / `platform_concurrency_limit_exceeded` (a ceiling, with queueing disabled). `Retry-After` is sent on `key_rate_limit_exceeded` and `limiter_unavailable`, where the wait is known. The other three clear as jobs finish rather than after a fixed interval, so they carry no header and a caller should poll or back off. The generic `throttled` example alongside these is the error library's own placeholder for DRF throttling, which this project does not configure; no endpoint here emits that code, so do not branch on it."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "APIException": {
+                    "value": {
+                      "errors": [
+                        {
+                          "attr": null,
+                          "code": "error",
+                          "detail": "A server error occurred."
+                        }
+                      ],
+                      "type": "server_error"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/AgenticExtractSubmitFailed"
+                }
+              }
+            },
+            "description": "Accepted and then not runnable, or an unhandled server fault. A single-document submit carries the job that failed; a batch in which nothing was accepted carries the batch body with `accepted: 0`; an unexpected fault carries the standard error body."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The extraction engine is not available on this deployment. Every submit answers this on a build without the engine plugin, so it is the first response an OSS deployment returns."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The subscription could not be checked, so the request was not admitted. Distinct from 501: the engine may be present and the entitlement lookup is what failed."
+          }
+        },
+        "security": [
+          {
+            "agentKvKey": []
+          }
+        ],
+        "summary": "Submit one or more documents for agentic extraction",
+        "tags": [
+          "agentic-extract"
+        ]
+      }
+    },
+    "/api/v1/agentic-extract/batches/{batch_id}": {
+      "get": {
+        "description": "Reads the N jobs of one batch in submission order. Each entry is the same document the single-job status endpoint returns.",
+        "operationId": "agentic_extract_batch_status",
+        "parameters": [
+          {
+            "description": "The batch, as a multi-document submit returned it.",
+            "in": "path",
+            "name": "batch_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchStatusDocument"
+                }
+              }
+            },
+            "description": ""
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "PermissionDenied": {
+                    "value": {
+                      "errors": [
+                        {
+                          "attr": null,
+                          "code": "permission_denied",
+                          "detail": "You do not have permission to perform this action."
+                        }
+                      ],
+                      "type": "client_error"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No usable Agent-KV API key was supplied -- absent, malformed, unknown, or revoked."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "NotFound": {
+                    "value": {
+                      "errors": [
+                        {
+                          "attr": null,
+                          "code": "not_found",
+                          "detail": "Not found."
+                        }
+                      ],
+                      "type": "client_error"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such batch for this key's organisation -- unknown, or every job in it has passed its retention window."
+          },
+          "500": {
+            "description": "The request could not be served. The body is not guaranteed to be JSON."
+          }
+        },
+        "security": [
+          {
+            "agentKvKey": []
+          }
+        ],
+        "summary": "Read every job a multi-document submit created",
+        "tags": [
+          "agentic-extract"
+        ]
+      }
+    },
+    "/api/v1/agentic-extract/{job_id}": {
+      "delete": {
+        "description": "Destroys the staged document and the stored result, and cancels the job first if it is still running. Not reversible, and the result cannot be fetched afterwards.",
+        "operationId": "agentic_extract_delete",
+        "parameters": [
+          {
+            "description": "The job, as submit returned it.",
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The deletion is recorded and the files are gone. The job row survives as an audit trail, so its status endpoint keeps answering while its result and log endpoints 404."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "PermissionDenied": {
+                    "value": {
+                      "errors": [
+                        {
+                          "attr": null,
+                          "code": "permission_denied",
+                          "detail": "You do not have permission to perform this action."
+                        }
+                      ],
+                      "type": "client_error"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No usable Agent-KV API key was supplied -- absent, malformed, unknown, or revoked."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "NotFound": {
+                    "value": {
+                      "errors": [
+                        {
+                          "attr": null,
+                          "code": "not_found",
+                          "detail": "Not found."
+                        }
+                      ],
+                      "type": "client_error"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such job for this key's organisation -- unknown, or its retention window has passed."
+          },
+          "500": {
+            "description": "The request could not be served. The body is not guaranteed to be JSON."
+          }
+        },
+        "security": [
+          {
+            "agentKvKey": []
+          }
+        ],
+        "summary": "Delete a job's documents and result",
+        "tags": [
+          "agentic-extract"
+        ]
+      },
+      "get": {
+        "description": "Reads how far a job has got. Cheap and not rate-limited, so a poll loop is safe; `webhook_url` on submit is the alternative.",
+        "operationId": "agentic_extract_status",
+        "parameters": [
+          {
+            "description": "The job, as submit returned it.",
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusDocument"
+                }
+              }
+            },
+            "description": ""
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "PermissionDenied": {
+                    "value": {
+                      "errors": [
+                        {
+                          "attr": null,
+                          "code": "permission_denied",
+                          "detail": "You do not have permission to perform this action."
+                        }
+                      ],
+                      "type": "client_error"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No usable Agent-KV API key was supplied -- absent, malformed, unknown, or revoked."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "NotFound": {
+                    "value": {
+                      "errors": [
+                        {
+                          "attr": null,
+                          "code": "not_found",
+                          "detail": "Not found."
+                        }
+                      ],
+                      "type": "client_error"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such job for this key's organisation -- unknown, or its retention window has passed."
+          },
+          "500": {
+            "description": "The request could not be served. The body is not guaranteed to be JSON."
+          }
+        },
+        "security": [
+          {
+            "agentKvKey": []
+          }
+        ],
+        "summary": "Read an extraction job's status",
+        "tags": [
+          "agentic-extract"
+        ]
+      }
+    },
+    "/api/v1/agentic-extract/{job_id}/cancel": {
+      "post": {
+        "description": "Cancels a job that has not finished. A cancel that lands after the extraction has completed loses the race and answers 409 -- the work was done and billed, and the result is served as usual.",
+        "operationId": "agentic_extract_cancel",
+        "parameters": [
+          {
+            "description": "The job, as submit returned it.",
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelAccepted"
+                }
+              }
+            },
+            "description": ""
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "PermissionDenied": {
+                    "value": {
+                      "errors": [
+                        {
+                          "attr": null,
+                          "code": "permission_denied",
+                          "detail": "You do not have permission to perform this action."
+                        }
+                      ],
+                      "type": "client_error"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No usable Agent-KV API key was supplied -- absent, malformed, unknown, or revoked."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "NotFound": {
+                    "value": {
+                      "errors": [
+                        {
+                          "attr": null,
+                          "code": "not_found",
+                          "detail": "Not found."
+                        }
+                      ],
+                      "type": "client_error"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such job for this key's organisation -- unknown, or its retention window has passed."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobStatusOnly"
+                }
+              }
+            },
+            "description": "The job had already finished; the body carries the status it finished in."
+          },
+          "500": {
+            "description": "The request could not be served. The body is not guaranteed to be JSON."
+          }
+        },
+        "security": [
+          {
+            "agentKvKey": []
+          }
+        ],
+        "summary": "Cancel a running job",
+        "tags": [
+          "agentic-extract"
+        ]
+      }
+    },
+    "/api/v1/agentic-extract/{job_id}/logs": {
+      "get": {
+        "description": "Reads the job's log, oldest first. Served for as long as the result is: past the retention window, or after a delete, the log is gone with the files.",
+        "operationId": "agentic_extract_logs",
+        "parameters": [
+          {
+            "description": "The highest `seq` already seen, so a poll asks only for what is new. Default 0.",
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The job, as submit returned it.",
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Return this level and above, case-insensitive.",
+            "in": "query",
+            "name": "level",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Lines per page.",
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogsResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "A query parameter was malformed."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "PermissionDenied": {
+                    "value": {
+                      "errors": [
+                        {
+                          "attr": null,
+                          "code": "permission_denied",
+                          "detail": "You do not have permission to perform this action."
+                        }
+                      ],
+                      "type": "client_error"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No usable Agent-KV API key was supplied -- absent, malformed, unknown, or revoked."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "NotFound": {
+                    "value": {
+                      "errors": [
+                        {
+                          "attr": null,
+                          "code": "not_found",
+                          "detail": "Not found."
+                        }
+                      ],
+                      "type": "client_error"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such job for this key's organisation -- unknown, or its retention window has passed."
+          },
+          "500": {
+            "description": "The request could not be served. The body is not guaranteed to be JSON."
+          }
+        },
+        "security": [
+          {
+            "agentKvKey": []
+          }
+        ],
+        "summary": "Read a job's execution log",
+        "tags": [
+          "agentic-extract"
+        ]
+      }
+    },
+    "/api/v1/agentic-extract/{job_id}/result": {
+      "get": {
+        "description": "Reads a terminal job's result. Unlike the API-deployment endpoint this read is **not** one-shot: the result is served for as long as the job's retention window lasts, so a lost response can simply be re-fetched.\n\nA job that has not finished answers 409 carrying its current `status`, so a polling loop treats 409 as the normal reply and stops on 200.",
+        "operationId": "agentic_extract_result",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "include_extracted_text",
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_metadata",
+            "schema": {
+              "default": true,
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_metrics",
+            "schema": {
+              "default": true,
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "The job, as submit returned it.",
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "A shaping flag carried a value that is not a boolean. A misspelled value such as `?include_metadata=flase` is refused rather than read as `false`, so a typo cannot quietly delete the audit trail from the response."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "PermissionDenied": {
+                    "value": {
+                      "errors": [
+                        {
+                          "attr": null,
+                          "code": "permission_denied",
+                          "detail": "You do not have permission to perform this action."
+                        }
+                      ],
+                      "type": "client_error"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No usable Agent-KV API key was supplied -- absent, malformed, unknown, or revoked."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "NotFound": {
+                    "value": {
+                      "errors": [
+                        {
+                          "attr": null,
+                          "code": "not_found",
+                          "detail": "Not found."
+                        }
+                      ],
+                      "type": "client_error"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such job for this key's organisation -- unknown, or its retention window has passed."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobStatusOnly"
+                }
+              }
+            },
+            "description": "The job has not finished; the body carries its current `status`."
+          },
+          "500": {
+            "description": "The request could not be served. The body is not guaranteed to be JSON."
+          }
+        },
+        "security": [
+          {
+            "agentKvKey": []
+          }
+        ],
+        "summary": "Read a finished job's result",
+        "tags": [
+          "agentic-extract"
+        ]
+      }
+    },
     "/api/v1/unstract/whoami/": {
       "get": {
         "description": "Takes a platform API key and nothing else: the organisation is read from the key itself, so this route carries no organisation segment. Call it once and store `organization_id`; every other endpoint takes it as a path segment.\n\nAn API deployment key is rejected as unauthenticated.",
@@ -1142,6 +2492,10 @@
     {
       "description": "Resolve what a platform API key is scoped to, so a client can discover its organisation rather than being told it.",
       "name": "identity"
+    },
+    {
+      "description": "Run agentic extraction over documents: submit one or a batch, poll status, read the result and the execution log, and cancel or delete a job.",
+      "name": "agentic-extract"
     }
   ]
 }

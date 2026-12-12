@@ -19,7 +19,9 @@ from rest_framework.test import APIRequestFactory  # noqa: E402
 
 from agent_kv import execution_views as ev  # noqa: E402
 from agent_kv.hitl_config import ResolvedHitl  # noqa: E402
+from agent_kv.rate_limiter import SlotDecision
 from agent_kv.models import AgentKVJob, AgentKVKey, JobStatus  # noqa: E402
+from agent_kv.rate_limiter import RateDecision, SlotDecision  # noqa: E402
 from agent_kv.tests._factories import kv_key  # noqa: E402
 
 
@@ -53,6 +55,7 @@ def _authed_post(data=None):
 # still reads as "submit with this one thing changed".
 _JOB_LEVEL = {
     "file",
+    "files",
     "extractors",
     "page_start",
     "page_end",
@@ -62,6 +65,7 @@ _JOB_LEVEL = {
     "webhook_url",
     "hitl_queue_name",
     "hitl_rules",
+    "hitl_packet_id",
 }
 
 
@@ -92,7 +96,14 @@ def _valid_validated_data(**overrides):
     }
     options.update({k: overrides.pop(k) for k in list(overrides) if k not in _JOB_LEVEL})
     data = {
-        "file": SimpleUploadedFile("invoice.pdf", b"%PDF"),
+        # The normalized shape: `SubmitSerializer.validate` collapses `file`
+        # and `files` into this one key, and `uploads_field` below is what
+        # remembers which spelling the request used.
+        #
+        # A REAL `SimpleUploadedFile`, not `mock.Mock(name=...)`: `name=` is
+        # the mock's repr label, not a `.name` attribute, so `document_name`
+        # would read the mock's own repr into `input_name`.
+        "files": [SimpleUploadedFile("invoice.pdf", b"%PDF")],
         "extractors": [
             {"name": "table", "keys": keys, "adapters": adapters, "options": options}
         ],
@@ -104,16 +115,29 @@ def _valid_validated_data(**overrides):
         "webhook_url": "",
         "hitl_queue_name": "",
         "hitl_rules": None,
+        "hitl_packet_id": "",
     }
     data.update(overrides)
     return data
 
 
 def _mock_serializer(m_cls, **overrides):
+    """A stand-in for a validated `SubmitSerializer`, single-file by default.
+
+    `file_specs` and `uploads_field` are set EXPLICITLY rather than left as
+    auto-attributes. A `MagicMock`'s `__iter__` yields nothing, so an unset
+    `file_specs` makes `SubmitView` loop zero times, accept no job, and then
+    index an empty list -- a 500 that looks nothing like the thing under test.
+    """
+    uploads_field = overrides.pop("uploads_field", "file")
     instance = m_cls.return_value
     instance.is_valid.return_value = True
     instance.validated_data = _valid_validated_data(**overrides)
-    instance.pages_total = 3
+    instance.uploads_field = uploads_field
+    instance.file_specs = [
+        {"upload": f, "url": None, "pages_total": 3, "pages_selected": 3}
+        for f in instance.validated_data["files"]
+    ]
     return instance
 
 
@@ -207,7 +231,11 @@ def test_absent_plugin_501s_before_anything(m_keys, m_plugin):
 # ---------------------------------------------------------------------------
 # 429: per-key rate limit refusal.
 # ---------------------------------------------------------------------------
-@mock.patch.object(ev, "check_key_rate", return_value=False)
+@mock.patch.object(
+    ev,
+    "check_key_rate",
+    return_value=RateDecision(allowed=False, limit_type="key", retry_after=17),
+)
 @mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
 @mock.patch.object(AgentKVKey, "objects")
 def test_key_rate_limited_429s(m_keys, m_plugin, m_rate):
@@ -218,9 +246,84 @@ def test_key_rate_limited_429s(m_keys, m_plugin, m_rate):
 
 
 # ---------------------------------------------------------------------------
-# 429: concurrency-slot refusal. No job row must be persisted (save() never
-# called) and staging must never run.
+# A FULL ceiling no longer refuses -- it queues. The 429 that used to come back
+# here is why a multi-file submit would have been useless (a 32-file batch
+# against a ceiling of 5 would have had 27 files rejected at the door) and why
+# every client had to implement its own bounded pool.
+#
+# The limiter being UNUSABLE is a different case and still refuses, because
+# with Redis gone the promoter cannot acquire either: accepting the job would
+# hand the caller a 202 followed by a queue-timeout failure instead of a 429
+# they can act on.
 # ---------------------------------------------------------------------------
+@mock.patch.object(ev, "queue_has_room", return_value=(True, 35))
+@mock.patch.object(ev, "dispatch_job")
+@mock.patch.object(AgentKVJob, "save", autospec=True)
+@mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@mock.patch.object(ev, "SubmitSerializer")
+@mock.patch.object(ev, "check_key_rate", return_value=True)
+@mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
+@mock.patch.object(AgentKVKey, "objects")
+def test_a_full_ceiling_queues_the_job_instead_of_refusing_it(
+    m_keys, m_plugin, m_rate, m_serializer_cls, m_limiter, m_stage, m_save, m_dispatch
+, m_room):
+    m_keys.get.return_value = kv_key()
+    _mock_serializer(m_serializer_cls)
+    m_limiter.acquire_slot.return_value = SlotDecision(
+        acquired=False, limit_type="organization", limit=5
+    )
+    m_save.side_effect = _stamp_created_at
+
+    resp = ev.SubmitView.as_view()(_authed_post())
+
+    assert resp.status_code == 202
+    assert resp.data["queued"] is True
+    # Accepted: the file IS staged and the row IS persisted, because a promoter
+    # has to be able to dispatch it later.
+    assert m_stage.called
+    assert m_save.called
+    # ...but nothing is dispatched in this request.
+    assert not m_dispatch.called
+
+
+@mock.patch.object(ev, "queue_has_room", return_value=(True, 35))
+@mock.patch.object(ev, "dispatch_job")
+@mock.patch.object(AgentKVJob, "save", autospec=True)
+@mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@mock.patch.object(ev, "SubmitSerializer")
+@mock.patch.object(ev, "check_key_rate", return_value=True)
+@mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
+@mock.patch.object(AgentKVKey, "objects")
+def test_a_queued_job_persists_what_it_needs_to_be_dispatched_later(
+    m_keys, m_plugin, m_rate, m_serializer_cls, m_limiter, m_stage, m_save, m_dispatch
+, m_room):
+    """The schema and options exist only in this request. A queued row without
+    them could never be dispatched, and the job would sit until it timed out.
+    """
+    m_keys.get.return_value = kv_key()
+    _mock_serializer(m_serializer_cls)
+    m_limiter.acquire_slot.return_value = SlotDecision(
+        acquired=False, limit_type="organization", limit=5
+    )
+    saved = []
+    def _capture(job, *a, **kw):
+        saved.append(job.dispatch_payload)
+        _stamp_created_at(job, *a, **kw)
+    m_save.side_effect = _capture
+
+    ev.SubmitView.as_view()(_authed_post())
+
+    assert len(saved) == 1
+    payload = saved[0]
+    assert payload is not None
+    assert "schema" in payload and "options" in payload
+    # The page range rides in `options`, exactly as dispatch expects it.
+    assert "page_start" in payload["options"]
+    assert "page_end" in payload["options"]
+
+
 @mock.patch.object(AgentKVJob, "save")
 @mock.patch.object(ev, "stage_input")
 @mock.patch.object(ev, "AgentKVConcurrencyLimiter")
@@ -228,12 +331,14 @@ def test_key_rate_limited_429s(m_keys, m_plugin, m_rate):
 @mock.patch.object(ev, "check_key_rate", return_value=True)
 @mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
 @mock.patch.object(AgentKVKey, "objects")
-def test_concurrency_limited_429s_with_no_job_row(
+def test_an_unusable_limiter_still_429s_with_no_job_row(
     m_keys, m_plugin, m_rate, m_serializer_cls, m_limiter, m_stage, m_save
 ):
     m_keys.get.return_value = kv_key()
     _mock_serializer(m_serializer_cls)
-    m_limiter.check_and_acquire.return_value = False
+    m_limiter.acquire_slot.return_value = SlotDecision(
+        acquired=False, limit_type="unavailable"
+    )
 
     resp = ev.SubmitView.as_view()(_authed_post())
 
@@ -257,7 +362,7 @@ def test_stage_input_failure_releases_slot_and_500s_with_safe_body(
 ):
     m_keys.get.return_value = kv_key()
     _mock_serializer(m_serializer_cls)
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_stage.side_effect = OSError("object store unreachable: leaked-secret-bucket-key")
 
     with mock.patch.object(AgentKVJob, "mark_terminal") as m_mark_terminal:
@@ -302,7 +407,7 @@ def test_happy_path_returns_202_with_job_id_status_and_status_url(
 ):
     m_keys.get.return_value = kv_key()
     _mock_serializer(m_serializer_cls)
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_save.side_effect = _stamp_created_at
 
     def _side_effect(job, *, extractor, schema, options, adapters=None, custom_data=None):
@@ -323,7 +428,11 @@ def test_happy_path_returns_202_with_job_id_status_and_status_url(
     )
     assert resp.data["status"] == JobStatus.DISPATCHED.lower()
 
-    assert m_limiter.check_and_acquire.called
+    # `queued` is part of the 202 now: `pending` alone cannot tell "accepted,
+    # dispatching" from "waiting for a slot".
+    assert resp.data["queued"] is False
+
+    assert m_limiter.acquire_slot.called
     assert m_stage.called
     assert m_save.called
     assert m_save.call_args.args[0].input_name == "invoice.pdf"
@@ -369,7 +478,7 @@ def test_dispatch_job_called_with_expected_options_and_schema(
         page_start=2,
         page_end=5,
     )
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_save.side_effect = _stamp_created_at
 
     ev.SubmitView.as_view()(_authed_post())
@@ -418,7 +527,7 @@ def test_dispatch_failure_marks_job_failed_releases_slot_and_500s(
 ):
     m_keys.get.return_value = kv_key()
     _mock_serializer(m_serializer_cls)
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_dispatch.side_effect = ev.DispatchError("broker credentials: super-secret-token")
 
     resp = ev.SubmitView.as_view()(_authed_post())
@@ -466,7 +575,7 @@ def test_dispatch_job_raising_non_dispatch_error_is_still_caught_and_cleaned_up(
 ):
     m_keys.get.return_value = kv_key()
     _mock_serializer(m_serializer_cls)
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_dispatch.side_effect = RuntimeError("unexpected: leaked-secret-abc")
 
     resp = ev.SubmitView.as_view()(_authed_post())
@@ -511,7 +620,7 @@ def test_platform_key_lookup_failure_inside_real_dispatch_is_caught_end_to_end(
     # dispatch.py try (Fix 2a) plus the view's cleanup (Fix 2b) work together.
     m_keys.get.return_value = kv_key()
     _mock_serializer(m_serializer_cls)
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_save.side_effect = _stamp_created_at
     m_platform_key.side_effect = RuntimeError("platform db down: leaked-secret-xyz")
 
@@ -564,7 +673,7 @@ def test_timeout_zero_returns_immediately_without_polling(
 ):
     m_keys.get.return_value = kv_key()
     _mock_serializer(m_serializer_cls, timeout=0)
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_save.side_effect = _stamp_created_at
 
     with mock.patch.object(AgentKVJob, "refresh_from_db") as m_refresh:
@@ -606,7 +715,7 @@ def test_sync_wait_returns_200_with_failure_body_when_job_fails_mid_wait(
 ):
     m_keys.get.return_value = kv_key()
     _mock_serializer(m_serializer_cls, timeout=5)
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_save.side_effect = _stamp_created_at
 
     def _refresh_side_effect(job, *args, **kwargs):
@@ -627,6 +736,71 @@ def test_sync_wait_returns_200_with_failure_body_when_job_fails_mid_wait(
         # endpoint does, so it omits the echo for the same reason.
     }
     assert not m_sleep.called
+
+
+# ---------------------------------------------------------------------------
+# The sync-wait branch serves the same §7.3 body as the result endpoint, so the
+# response-shaping flags (§5b) have to be read off the SUBMIT request's query
+# string. Without this, the one caller who cannot poll -- they are holding the
+# submit open -- is the one caller who cannot ask for a smaller response.
+#
+# `test_result_shape.py` covers the shaping itself; this covers only that the
+# call site reads the request rather than passing None.
+# ---------------------------------------------------------------------------
+@mock.patch("agent_kv.execution_views.time.sleep")
+@mock.patch.object(ev, "dispatch_job")
+@mock.patch.object(AgentKVJob, "save", autospec=True)
+@mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@mock.patch.object(ev, "SubmitSerializer")
+@mock.patch.object(ev, "check_key_rate", return_value=True)
+@mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
+@mock.patch.object(AgentKVKey, "objects")
+def test_sync_wait_reads_the_shaping_flags_off_the_submit_query_string(
+    m_keys,
+    m_plugin,
+    m_rate,
+    m_serializer_cls,
+    m_limiter,
+    m_stage,
+    m_save,
+    m_dispatch,
+    m_sleep,
+):
+    m_keys.get.return_value = kv_key()
+    _mock_serializer(m_serializer_cls, timeout=5)
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
+    m_save.side_effect = _stamp_created_at
+
+    req = APIRequestFactory().post(
+        "/api/v1/agentic-extract/?include_metrics=false", {}, format="multipart"
+    )
+    req.META["HTTP_AUTHORIZATION"] = "Bearer 123e4567-e89b-12d3-a456-426614174001"
+
+    def _refresh_side_effect(job, *args, **kwargs):
+        job.status = JobStatus.COMPLETED
+        job.result_ref = "org/o/agent_kv/j/result.json"
+        job.usage_summary = {"pages": 3}
+
+    with (
+        mock.patch.object(
+            AgentKVJob,
+            "refresh_from_db",
+            autospec=True,
+            side_effect=_refresh_side_effect,
+        ),
+        mock.patch(
+            "agent_kv.execution_views_result.read_result",
+            return_value={"success": True, "record": {}},
+        ),
+    ):
+        resp = ev.SubmitView.as_view()(req)
+
+    assert resp.status_code == 200
+    # The body IS the result payload -- without this the assertion below would
+    # also pass on a 202 handshake, which carries no `usage_summary` either.
+    assert resp.data["extractors"] == {"table": {"success": True, "record": {}}}
+    assert "usage_summary" not in resp.data
 
 
 # ---------------------------------------------------------------------------
@@ -684,7 +858,7 @@ def test_subscription_denial_is_returned_verbatim_and_starts_no_work(
     assert resp.status_code == 402
     assert not m_save.called
     assert not m_stage.called
-    assert not m_limiter.check_and_acquire.called
+    assert not m_limiter.acquire_slot.called
 
 
 @mock.patch.object(ev, "AgentKVConcurrencyLimiter")
@@ -705,7 +879,11 @@ def test_subscription_gate_is_passed_the_org_slug_not_the_fk_pk(
     """
     m_keys.get.return_value = _key_with_org(slug="acme-slug", pk=42)
     _mock_serializer(m_serializer_cls)
-    m_limiter.check_and_acquire.return_value = False  # stop early; gate already ran
+    # "unavailable", not a full ceiling: a full ceiling QUEUES the job now,
+    # so it no longer stops the view early.
+    m_limiter.acquire_slot.return_value = SlotDecision(
+        acquired=False, limit_type="unavailable"
+    )
     gate = mock.Mock()
     gate.check.return_value = None
 
@@ -743,13 +921,15 @@ def test_plugin_without_a_service_class_is_refused(
     """
     m_keys.get.return_value = _key_with_org()
     _mock_serializer(m_serializer_cls)
-    m_limiter.check_and_acquire.return_value = False
+    m_limiter.acquire_slot.return_value = SlotDecision(
+        acquired=False, limit_type="unavailable"
+    )
 
     resp = ev.SubmitView.as_view()(_authed_post())
 
     assert resp.status_code == 503, resp.data
     # Refused BEFORE a slot was taken or anything was staged.
-    assert not m_limiter.check_and_acquire.called
+    assert not m_limiter.acquire_slot.called
 
 
 # ---------------------------------------------------------------------------
@@ -802,7 +982,7 @@ def test_real_serializer_through_real_view_reaches_dispatch_intact_for_table(
     `dispatch_job`, can catch that kind of drift.
     """
     m_keys.get.return_value = kv_key()
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_save.side_effect = _stamp_created_at
     schema = {"target_table": "Rent rolls"}
 
@@ -946,7 +1126,9 @@ def test_a_non_utf8_extractors_part_is_rejected(m_keys, m_plugin, m_rate):
 # ---------------------------------------------------------------------------
 @mock.patch.object(ev, "delete_job_files")
 @mock.patch.object(ev.AgentKVConcurrencyLimiter, "release")
-@mock.patch.object(ev.AgentKVConcurrencyLimiter, "check_and_acquire", return_value=True)
+@mock.patch.object(
+    ev.AgentKVConcurrencyLimiter, "acquire_slot", return_value=SlotDecision(acquired=True)
+)
 @mock.patch.object(AgentKVJob, "mark_terminal")
 @mock.patch.object(AgentKVJob, "save", side_effect=RuntimeError("db down"))
 @mock.patch.object(ev, "stage_input", return_value="org1/job/in.pdf")
@@ -1009,7 +1191,7 @@ def test_an_adapter_from_another_org_is_refused(
     """Parametrised across all three roles: one unguarded slot is enough."""
     key = kv_key()
     m_keys.get.return_value = key
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_save.side_effect = _stamp_created_at
 
     with _adapters_owned_by(key.organization_id, missing=[_TABLE_ADAPTERS[stolen_role]]):
@@ -1049,7 +1231,7 @@ def test_an_adapter_of_the_wrong_type_is_refused(
     """
     key = kv_key()
     m_keys.get.return_value = key
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_save.side_effect = _stamp_created_at
 
     with _adapters_owned_by(key.organization_id, types={"llm": "X2TEXT"}):
@@ -1092,7 +1274,7 @@ def test_an_exhausted_trial_adapter_is_refused_before_anything_is_billed(
     """
     key = kv_key()
     m_keys.get.return_value = key
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_save.side_effect = _stamp_created_at
 
     with _adapters_owned_by(key.organization_id, unusable=[_TABLE_ADAPTERS["llm"]]):
@@ -1133,7 +1315,7 @@ def test_a_deprecated_adapter_is_refused_at_submit(
     """
     key = kv_key()
     m_keys.get.return_value = key
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_save.side_effect = _stamp_created_at
 
     with _adapters_owned_by(key.organization_id, unavailable=[_TABLE_ADAPTERS["x2text"]]):
@@ -1242,22 +1424,77 @@ def test_submit_is_exempt_from_atomic_requests():
     )
 
 
-def test_the_other_agent_kv_routes_are_not_exempted():
-    """Scoped to submit. Status/result/cancel do no in-request waiting, so
-    they have no reason to opt out of a transaction the deployment may want.
+def test_exactly_the_routes_that_can_dispatch_are_exempted():
+    """The exemption tracks "can this view DISPATCH", not "is this submit".
+
+    It was scoped to submit when submit was the only view that reached a
+    worker in-request. Queueing changed that: status and cancel both call
+    `promote_after_release` when they free a slot, and promotion dispatches.
+    Dispatch inside an open transaction cannot work -- a worker cannot see an
+    uncommitted row, so it picks up nothing while the claim is already written.
+
+    Asserted in BOTH directions, because either half alone is satisfied by
+    exempting everything or nothing. `result` is the control: it only reads.
     """
     from django.urls import get_resolver, reverse
 
     resolver = get_resolver()
-    for name, kwargs in (
-        ("agent_kv_status", {"job_id": "00000000-0000-0000-0000-000000000001"}),
-        ("agent_kv_result", {"job_id": "00000000-0000-0000-0000-000000000001"}),
-        ("agent_kv_cancel", {"job_id": "00000000-0000-0000-0000-000000000001"}),
-    ):
-        match = resolver.resolve(reverse(name, kwargs=kwargs))
-        assert not getattr(
-            match.func, "_non_atomic_requests", set()
-        ), f"{name} is exempt from ATOMIC_REQUESTS but has no in-request wait"
+    job = {"job_id": "00000000-0000-0000-0000-000000000001"}
+
+    def exempt(name):
+        match = resolver.resolve(reverse(name, kwargs=job))
+        return bool(getattr(match.func, "_non_atomic_requests", set()))
+
+    # These promote, so they dispatch.
+    for name in ("agent_kv_status", "agent_kv_cancel"):
+        assert exempt(name), (
+            f"{name} calls promote_after_release, which dispatches, so it must "
+            f"not run inside ATOMIC_REQUESTS"
+        )
+    # This one does not, so it stays inside whatever transaction the
+    # deployment wants.
+    assert not exempt("agent_kv_result"), (
+        "agent_kv_result only reads; exempting it opts out of a transaction "
+        "the deployment may want for no reason"
+    )
+
+
+def test_the_internal_dispatching_routes_are_exempted_too():
+    """Finalize is the ORDINARY promotion path, and it is on a different
+    URLconf -- `backend.internal_base_urls`, not `ROOT_URLCONF` -- so the test
+    above cannot see it. Scoped to the public routes, the check passed while
+    the route that actually drains the queue stayed atomic.
+
+    Under `DJANGO_ATOMIC_REQUESTS=True` an unexempted finalize would stop the
+    queue draining at all: every completion would commit its release without
+    promoting anything, leaving the whole backlog to the sweep -- which is not
+    scheduled in this repo, so on a self-hosted install it would never drain.
+
+    `stage` is the control: it only records, so it must stay inside whatever
+    transaction the deployment wants.
+    """
+    from django.urls import get_resolver, reverse
+
+    resolver = get_resolver("backend.internal_base_urls")
+    job = {"job_id": "00000000-0000-0000-0000-000000000001"}
+
+    def exempt(name, **kwargs):
+        url = reverse(name, kwargs=kwargs or None, urlconf="backend.internal_base_urls")
+        match = resolver.resolve(url)
+        return bool(getattr(match.func, "_non_atomic_requests", set()))
+
+    assert exempt("agent_kv_internal_finalize", **job), (
+        "finalize promotes the queue, which dispatches, so it must not run "
+        "inside ATOMIC_REQUESTS -- this is the ordinary drain path"
+    )
+    assert exempt("agent_kv_internal_sweep"), (
+        "the sweep promotes, which dispatches, so it must not run inside "
+        "ATOMIC_REQUESTS"
+    )
+    assert not exempt("agent_kv_internal_stage", **job), (
+        "stage only records; exempting it opts out of a transaction the "
+        "deployment may want for no reason"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1290,7 +1527,7 @@ def test_hitl_rules_are_stamped_onto_the_job_row(
         hitl_rules=requested_rules,
         timeout=0,
     )
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_save.side_effect = _stamp_created_at
 
     # The view now stamps what `hitl_config.resolve` returns, not what the
@@ -1302,7 +1539,10 @@ def test_hitl_rules_are_stamped_onto_the_job_row(
         ev,
         "resolve_hitl",
         return_value=ResolvedHitl(
-            queue_name="from-config", rules=resolved_rules, ttl_hours=48
+            queue_name="from-config",
+            rules=resolved_rules,
+            ttl_hours=48,
+            packet_id="pkt_resolved",
         ),
     ) as m_resolve:
         resp = ev.SubmitView.as_view()(_authed_post())
@@ -1316,6 +1556,61 @@ def test_hitl_rules_are_stamped_onto_the_job_row(
     # `hitl_ttl_hours=hitl.ttl_hours` line left the suite green -- and that
     # line was also read by nothing, so the whole TTL chain was inert.
     assert saved.hitl_ttl_hours == 48
+    # The fourth, for the same reason: `push_completed_job` reads a falsy
+    # packet as "no packet", so a dropped stamp turns an unconditional packet
+    # push into an ordinary queue push, or into no push at all.
+    assert saved.hitl_packet_id == "pkt_resolved"
+    # And the REQUEST's value reaches the resolver, which is the only source
+    # of a packet id -- stamping `v["hitl_packet_id"]` on the row directly
+    # would look identical here while bypassing the resolver entirely.
+    assert m_resolve.call_args.kwargs["requested_packet_id"] == ""
+
+
+# ---------------------------------------------------------------------------
+# The whole packet path, unmocked resolver: request -> resolve -> row. The
+# test above stubs `resolve_hitl`, so it cannot see the request's packet id
+# being dropped on the way IN -- hardcoding `requested_packet_id=""` at the
+# call site passes it. This is the other half.
+# ---------------------------------------------------------------------------
+@mock.patch.object(ev, "dispatch_job")
+@mock.patch.object(AgentKVJob, "save", autospec=True)
+@mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@mock.patch.object(ev, "SubmitSerializer")
+@mock.patch.object(ev, "check_key_rate", return_value=True)
+@mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
+@mock.patch.object(AgentKVKey, "objects")
+def test_a_requested_packet_id_reaches_the_row_through_the_resolver(
+    m_keys,
+    m_plugin,
+    m_rate,
+    m_serializer_cls,
+    m_limiter,
+    m_stage,
+    m_save,
+    m_dispatch,
+    settings,
+):
+    from agent_kv import hitl_config
+
+    settings.AGENT_KV_HITL_ENABLED = True
+    m_keys.get.return_value = kv_key()
+    _mock_serializer(m_serializer_cls, hitl_packet_id="pkt_req", timeout=0)
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
+    m_save.side_effect = _stamp_created_at
+
+    # No standing configuration: the packet is request-only, so this is the
+    # whole source of it.
+    with mock.patch.object(hitl_config, "AgentKVHitlConfig") as rows:
+        rows.objects.filter.return_value = []
+        resp = ev.SubmitView.as_view()(_authed_post())
+
+    assert resp.status_code == 202
+    saved = m_save.call_args.args[0]
+    assert saved.hitl_packet_id == "pkt_req"
+    # A packet is a destination on its own: no queue was named and the submit
+    # was not refused for it.
+    assert saved.hitl_queue_name == ""
 
 
 # ---------------------------------------------------------------------------
@@ -1344,7 +1639,7 @@ def test_resolved_rules_with_no_queue_anywhere_are_refused(
     rules = {"rule_json": {"id": "r"}}
     m_keys.get.return_value = kv_key()
     _mock_serializer(m_serializer_cls, hitl_rules=rules, timeout=0)
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
 
     with mock.patch.object(
         ev,
@@ -1359,7 +1654,7 @@ def test_resolved_rules_with_no_queue_anywhere_are_refused(
     assert "hitl_rules" in str(resp.data)
     # Refused BEFORE the concurrency slot and the staged input, so the
     # rejected request costs nothing.
-    m_limiter.check_and_acquire.assert_not_called()
+    m_limiter.acquire_slot.assert_not_called()
     m_stage.assert_not_called()
     m_save.assert_not_called()
 
@@ -1384,7 +1679,7 @@ def test_an_INHERITED_queue_satisfies_rules_the_request_sent_alone(
     rules = {"rule_json": {"id": "r"}}
     m_keys.get.return_value = kv_key()
     _mock_serializer(m_serializer_cls, hitl_rules=rules, timeout=0)
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_save.side_effect = _stamp_created_at
 
     with mock.patch.object(
@@ -1425,7 +1720,7 @@ def test_CONFIG_conditions_on_a_table_job_are_refused_here_too(
     m_keys.get.return_value = kv_key()
     # The request carries NOTHING -- these rules exist only in configuration.
     _mock_serializer(m_serializer_cls, timeout=0)
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
 
     with mock.patch.object(
         ev,
@@ -1436,5 +1731,5 @@ def test_CONFIG_conditions_on_a_table_job_are_refused_here_too(
 
     assert resp.status_code == 400
     assert "hitl_rules" in str(resp.data)
-    m_limiter.check_and_acquire.assert_not_called()
+    m_limiter.acquire_slot.assert_not_called()
     m_save.assert_not_called()

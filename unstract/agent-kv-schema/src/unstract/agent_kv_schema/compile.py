@@ -309,11 +309,13 @@ def _reject_unusable_formats(key_specs, array_specs) -> None:
 def _reject_unknown_key_columns(array_specs) -> None:
     """Refuse an array's ``_key`` that names a column the array does not declare.
 
-    ``key_column`` selects row identity for scoring. A name with no matching
-    column is not an error anywhere downstream -- every row simply misses, and
-    the array silently falls back to positional identity. So a typo costs
-    accuracy on exactly the arrays the author cared enough about to key, and
-    reports nothing.
+    ``key_column`` is the row-identity input to `_dedup`: two rows agreeing on
+    it collapse. A name with no matching column is not an error anywhere
+    downstream -- every row misses, and dedup falls back to comparing every
+    cell -- so the cost of a typo is that rows which SHOULD collapse do not,
+    which is the opposite direction from what an earlier version of this
+    docstring claimed ("costs accuracy"). Refused here because nothing
+    downstream can report it.
     """
     for aspec in array_specs:
         if not aspec.key_column:
@@ -346,8 +348,9 @@ def compile_schema(spec: dict, caps: SchemaCaps | None = None) -> CompiledSchema
     # that bypass and to guarantee a clean SchemaError instead of an uncaught
     # RecursionError on a deeply-nested input.
     try:
-        key_specs = kv_schema.compile(spec, max_depth=caps.max_depth)
-        array_specs = kv_schema.compile_arrays(spec, max_depth=caps.max_depth)
+        # One walk, both halves: `compile` + `compile_arrays` walked the whole
+        # tree twice and parsed every leaf's aliases twice with it.
+        key_specs, array_specs = kv_schema.compile_all(spec, max_depth=caps.max_depth)
     except ValueError as e:
         raise SchemaError(str(e)) from e
 
@@ -404,6 +407,9 @@ def _enforce_leaf_caps(key_specs, array_specs, caps: SchemaCaps) -> None:
             raise SchemaError(
                 f"'{kspec.path}' regex exceeds max_regex_len={caps.max_regex_len}"
             )
+        # Counted AFTER `kv_schema._parse_aliases` has de-duplicated: the cap
+        # bounds how many distinct labels reach the prompt, and ten copies of
+        # one alias is one label.
         if len(kspec.aliases) > caps.max_aliases:
             raise SchemaError(f"'{kspec.path}' exceeds max_aliases={caps.max_aliases}")
         if len(kspec.effective_description) > caps.max_description_len:

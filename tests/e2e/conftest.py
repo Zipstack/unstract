@@ -33,6 +33,7 @@ LOGIN_PROVIDER_ENV = "UNSTRACT_E2E_LOGIN_PROVIDER"
 # these are the JSON status strings the HTTP API returns anyway.
 TERMINAL_EXECUTION_STATUSES = {"COMPLETED", "ERROR", "STOPPED"}
 
+
 class CsrfSession(requests.Session):
     """Stamps X-CSRFToken from its own cookies on unsafe methods.
 

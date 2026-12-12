@@ -173,7 +173,14 @@ def dispatch_job(
     options: dict,
     adapters: dict | None = None,
     custom_data: dict | None = None,
-) -> None:
+) -> bool:
+    """Enqueue the job. False means it was already terminal and nothing ran.
+
+    The two outcomes MUST stay distinguishable to the caller. While this
+    returned `None` for both, the promoter could not tell a dispatch from a
+    no-op: it counted the no-op as a promotion and left the concurrency slot
+    held, with no finalize coming to release it because nothing was enqueued.
+    """
     executor_name, operation = EXTRACTOR_ROUTES[extractor]
     org_id = str(job.organization_id)
     # Everything that can fail — platform-key lookup, context construction,
@@ -235,7 +242,9 @@ def dispatch_job(
                 # against. The measured count still rides along separately.
                 "max_pages": settings.AGENT_KV_MAX_PAGES,
                 "pages_total": job.pages_total,
-                INCLUDE_REVIEW_TEXT_PARAM: bool(job.hitl_queue_name),
+                INCLUDE_REVIEW_TEXT_PARAM: bool(
+                    job.hitl_queue_name or job.hitl_packet_id
+                ),
             },
         )
         # Last check before spending money. A cancel can land between the
@@ -254,7 +263,7 @@ def dispatch_job(
                 "agent-kv: job %s was terminalized before dispatch; not enqueueing",
                 job.id,
             )
-            return
+            return False
 
         cb_kwargs = {"callback_kwargs": {"job_id": str(job.id), "org_id": org_id}}
         _dispatcher().dispatch_with_callback(
@@ -300,6 +309,11 @@ def dispatch_job(
             "(task is queued; the sweep will reconcile)",
             job.id,
         )
+    # The task IS on the queue. Reached whether or not the bookkeeping landed,
+    # deliberately: losing the bookkeeping is recoverable by the sweep, while
+    # reporting a dispatch that happened as a no-op would have the caller
+    # release a slot the executor is about to use.
+    return True
 
 
 def _record_dispatch(job) -> None:

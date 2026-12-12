@@ -15,6 +15,7 @@ status at ``SubmitView``'s wait loop) -- and the expired/blank-``result_ref``
 building the right body once "terminal" is already a given.
 """
 
+from agent_kv import result_shape
 from agent_kv.models import JobStatus
 from agent_kv.storage import read_result
 
@@ -143,8 +144,8 @@ def _terminal_payload(job) -> dict:
     return {"success": False, "status": "cancelled"}
 
 
-def result_payload(job) -> dict:
-    """``_terminal_payload`` plus the caller's own inputs echoed back.
+def result_payload(job, shape=None) -> dict:
+    """``_terminal_payload``, shaped, plus the caller's own inputs echoed back.
 
     A wrapper rather than four edits inside that function: it has four exit
     points (completed, failed, the cancel that lost its race, and the cancel
@@ -152,15 +153,23 @@ def result_payload(job) -> dict:
     a client would have to know which terminal state it got before trusting
     the field.
 
+    ``shape`` says which optional parts of the result the caller asked for
+    (`agent_kv.result_shape`), and is applied to the TERMINAL payload only:
+    every echoed field below lives on the job row, is small, and is what a
+    purged job's response is made of, so none of them is worth a flag.
+    ``None`` means `ResultShape()` -- audit trail and usage summary in,
+    `extracted_text` out, which is what this endpoint returned before the
+    flags existed.
+
     `custom_data` is **omitted entirely for a job that sent none**, rather
     than echoed as `{}`. An earlier version echoed it unconditionally, which
     added a key to every cancelled and failed body that had never carried one
     -- caught by the two salvage tests that assert those bodies are
     byte-identical to before. A caller who sends no custom data must get the
     response they got before the field existed, which is the same rule the
-    highlight fields follow one layer down.
-
-    It survives a purge, because it lives on the job row rather than in the
+    highlight fields follow one layer down. It survives a purge, because it
+    lives on the job row rather than in the stored blob `files_purged`
+    destroys -- which is what keeps a purged job's response self-describing.
 
     `hitl_queue_name` appears when a queue GOVERNED the job -- named on the
     request or resolved from the key's configuration, which is why its
@@ -170,10 +179,10 @@ def result_payload(job) -> dict:
     job row, so both survive the same purge. `hitl_push_decision` joins them
     for a job that rules governed, and is the only place a caller can see
     that their rules declined this job rather than the push failing.
-    stored blob `files_purged` destroys -- which is what keeps a purged job's
-    response self-describing.
     """
-    payload = _terminal_payload(job)
+    payload = result_shape.apply(
+        _terminal_payload(job), shape or result_shape.ResultShape()
+    )
     if job.custom_data:
         payload["custom_data"] = job.custom_data
     if job.hitl_queue_name:

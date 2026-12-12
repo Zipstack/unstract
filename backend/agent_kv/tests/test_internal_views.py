@@ -1344,3 +1344,121 @@ def test_a_failure_finalize_stores_no_review_text(
     )
 
     assert stored == [{"record": {"a": 1}}]
+
+
+@mock.patch.object(iv.AgentKVConcurrencyLimiter, "release")
+@mock.patch.object(iv, "push_completed_job")
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(iv, "delete_input")
+@mock.patch.object(iv, "write_result", return_value="org/o/agent_kv/j/result.json")
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_packet_with_no_queue_still_gets_its_review_copy(
+    m_jobs, m_write, m_delete_input, m_mark_terminal, m_push, m_release
+):
+    """`hitl_packet_id` is a destination in its own right.
+
+    Gating the push on `hitl_queue_name` alone silently dropped every
+    packet-routed job: the submit accepted `hitl_packet_id`, the row recorded
+    it, and the reviewer's packet then stayed empty with nothing logged. A
+    packet is the HIGHEST-precedence HITL source, so this is the case most
+    likely to be used deliberately.
+    """
+    job = AgentKVJob(status=JobStatus.RUNNING, hitl_packet_id="pkt-0001")
+    m_jobs.filter.return_value.first.return_value = job
+
+    resp = iv.FinalizeView.as_view()(
+        _post("/x", {"org_id": "org1", "success": True, "result": {"record": {"a": 1}}}),
+        job_id=uuid.uuid4(),
+    )
+
+    assert resp.status_code == 200
+    m_push.assert_called_once_with(job, {"record": {"a": 1}}, review_text=None)
+
+
+@mock.patch.object(iv.AgentKVConcurrencyLimiter, "release")
+@mock.patch.object(iv, "push_completed_job")
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(iv, "delete_input")
+@mock.patch.object(iv, "write_result", return_value="org/o/agent_kv/j/result.json")
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_job_with_neither_hitl_opt_in_is_not_pushed(
+    m_jobs, m_write, m_delete_input, m_mark_terminal, m_push, m_release
+):
+    """The other half of the condition: no opt-in, no push.
+
+    `push_completed_job` guards this case itself, so the check here is about
+    not making the call at all -- a review copy for a caller who asked for none
+    is a disclosure, not a courtesy.
+    """
+    job = AgentKVJob(status=JobStatus.RUNNING)
+    m_jobs.filter.return_value.first.return_value = job
+
+    resp = iv.FinalizeView.as_view()(
+        _post("/x", {"org_id": "org1", "success": True, "result": {"record": {"a": 1}}}),
+        job_id=uuid.uuid4(),
+    )
+
+    assert resp.status_code == 200
+    m_push.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Finalize's promotion. On a deployment that has not hand-registered the sweep
+# -- and `workers/scheduler/agent_kv_tasks.py` records that there is no
+# pre-existing Beat/PG-scheduler row for it -- this call is the ONLY promoter,
+# so losing it means every queued job waits out the budget and is failed, each
+# having already committed its document to object storage.
+#
+# `docs/AGENT_KV_RATE_LIMITING.md` calls this trigger "what keeps queue latency
+# near zero" and the sweep the liveness guarantee; the guaranteed half is the
+# one that is off by default. The two tests of `promote_after_release` in
+# `test_job_views.py` patch the CANCEL call site, not this one.
+# ---------------------------------------------------------------------------
+@mock.patch.object(iv.queueing, "promote_after_release")
+@mock.patch.object(iv.AgentKVConcurrencyLimiter, "release")
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(iv, "delete_input")
+@mock.patch.object(iv, "write_result", return_value="org/o/agent_kv/j/result.json")
+@mock.patch.object(AgentKVJob, "objects")
+def test_finalize_promotes_the_queue_after_releasing_its_slot(
+    m_jobs, m_write, m_delete_input, m_mark_terminal, m_release, m_promote
+):
+    job = AgentKVJob(status=JobStatus.RUNNING)
+    m_jobs.filter.return_value.first.return_value = job
+
+    resp = iv.FinalizeView.as_view()(
+        _post("/x", {"org_id": "org1", "success": True, "result": {"record": {"a": 1}}}),
+        job_id=uuid.uuid4(),
+    )
+
+    assert resp.status_code == 200
+    m_release.assert_called_once()
+    m_promote.assert_called_once_with("org1")
+
+
+@mock.patch.object(iv.queueing, "promote_after_release")
+@mock.patch.object(iv.AgentKVConcurrencyLimiter, "release")
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(iv, "delete_input")
+@mock.patch.object(iv, "write_result", return_value="org/o/agent_kv/j/result.json")
+@mock.patch.object(AgentKVJob, "objects")
+def test_finalize_promotes_even_when_the_job_failed(
+    m_jobs, m_write, m_delete_input, m_mark_terminal, m_release, m_promote
+):
+    """A failure frees the slot too, so it must drain the queue as well.
+
+    Promoting only on success would leave a saturated organisation's queue
+    stalled behind whichever job failed -- the slot is released in the
+    `finally` precisely because the outcome does not change that.
+    """
+    job = AgentKVJob(status=JobStatus.RUNNING)
+    m_jobs.filter.return_value.first.return_value = job
+
+    resp = iv.FinalizeView.as_view()(
+        _post("/x", {"org_id": "org1", "success": False, "error": "boom"}),
+        job_id=uuid.uuid4(),
+    )
+
+    assert resp.status_code == 200
+    m_release.assert_called_once()
+    m_promote.assert_called_once_with("org1")
