@@ -16,6 +16,7 @@ import useRequestUrl from "../../../hooks/useRequestUrl";
 import { useAlertStore } from "../../../store/alert-store";
 import { LogsRefreshControls } from "../logs-refresh-controls/LogsRefreshControls";
 import "./AgentKvJobLogs.css";
+import { extractorLabel } from "./extractorLabel";
 
 const LEVELS = ["INFO", "WARN", "ERROR"];
 
@@ -187,6 +188,7 @@ const AgentKvJobLogs = () => {
           time: formattedDateTimeWithSeconds(line?.event_time),
           level: line?.level,
           stage: line?.stage,
+          extractor: line?.extractor,
           message: line?.message,
         })),
       );
@@ -358,6 +360,20 @@ const AgentKvJobLogs = () => {
       // honestly; carrying the previous line's stage down would be a guess.
       render: (_, record) => record?.stage || "-",
     },
+    // Only for a job that ran both extractors, whose log interleaves the
+    // lines of both runs. On a single-extractor job every row would repeat
+    // the extractor already shown in the header.
+    ...(job?.extractor === "multi"
+      ? [
+          {
+            title: "Extractor",
+            dataIndex: "extractor",
+            key: "extractor",
+            width: 100,
+            render: (_, record) => record?.extractor || "-",
+          },
+        ]
+      : []),
     {
       title: "Message",
       dataIndex: "message",
@@ -453,7 +469,9 @@ const AgentKvJobLogs = () => {
             </span>
             <span>
               <Typography.Text type="secondary">Extractor </Typography.Text>
-              <Typography.Text strong>{job?.extractor || "-"}</Typography.Text>
+              <Typography.Text strong>
+                {extractorLabel(job?.extractor)}
+              </Typography.Text>
             </span>
             <span>
               <Typography.Text type="secondary">Pages </Typography.Text>

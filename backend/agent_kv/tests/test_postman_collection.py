@@ -48,20 +48,40 @@ def test_every_sample_submit_is_accepted_once_its_adapters_are_filled_in():
     """Through the real submit gate, so a sample cannot drift into a 400."""
     collection = build_postman_collection(_key()).to_dict()
     submits = _submits(collection)
-    assert len(submits) == len(EXTRACTOR_ROUTES)
+    # One per extractor, plus the one running them all in a single job.
+    assert len(submits) == len(EXTRACTOR_ROUTES) + 1
 
     for item in submits:
-        raw = _extractors_field(item)
+        # Every text field the form carries, so a sample value of any of them
+        # that the serializer would refuse fails here.
+        data = {
+            f["key"]: f["value"]
+            for f in item["request"]["body"]["formdata"]
+            if f["type"] == "text"
+        }
         for variable in collection["variable"]:
-            raw = raw.replace("{{%s}}" % variable["key"], str(uuid.uuid4()))
+            data["extractors"] = data["extractors"].replace(
+                "{{%s}}" % variable["key"], str(uuid.uuid4())
+            )
         with open(os.path.join(FIXTURES, "two_page.pdf"), "rb") as f:
-            upload = SimpleUploadedFile("doc.pdf", f.read(), "application/pdf")
-        ser = SubmitSerializer(data={"file": upload, "extractors": raw, "timeout": "0"})
+            data["file"] = SimpleUploadedFile("doc.pdf", f.read(), "application/pdf")
+        ser = SubmitSerializer(data=data)
         assert ser.is_valid(), (item["name"], json.dumps(ser.errors))
+        assert ser.validated_data["extraction_priority"] == "text"
 
 
 def test_every_routed_extractor_has_a_sample():
     assert set(_SAMPLES) == set(EXTRACTOR_ROUTES)
+
+
+@override_settings(AGENT_KV_KV_EXTRACTOR_ENABLED=True)
+def test_the_combined_submit_names_every_extractor_once():
+    combined = _submits(build_postman_collection(_key()).to_dict())[-1]
+
+    entries = json.loads(_extractors_field(combined))
+
+    assert combined["name"] == "Submit document (kv and table in one job)"
+    assert sorted(e["name"] for e in entries) == sorted(EXTRACTOR_ROUTES)
 
 
 @override_settings(AGENT_KV_KV_EXTRACTOR_ENABLED=False)

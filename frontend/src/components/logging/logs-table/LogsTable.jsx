@@ -9,6 +9,7 @@ import { useNavigate } from "react-router-dom";
 import { logsStaticContent } from "../../../helpers/GetStaticData";
 import { useSessionStore } from "../../../store/session-store";
 import { EmptyState } from "../../widgets/empty-state/EmptyState";
+import { extractorLabel } from "../agent-kv-job-logs/extractorLabel";
 
 // Search filter dropdown component for execution ID column
 const SearchFilterDropdown = ({
@@ -100,7 +101,7 @@ const agentKvColumns = ({
     title: "Extractor",
     dataIndex: "extractor",
     key: "extractor",
-    render: (_, record) => record?.extractor || "-",
+    render: (_, record) => extractorLabel(record?.extractor),
   },
   {
     title: "Status",

@@ -264,8 +264,11 @@ key (cross-tenant reuse structurally impossible); fail-closed billing admission.
   result are keyed by extractor. Done before launch precisely because it could not be
   done after — see the deliberate divergence from APS v2's composition model recorded in
   §7.0. Both extractors (`kv` and `table`) are routed, and `extractors[].name` is the
-  selector; the format is in place for multi-extractor jobs, the fan-out execution is
-  not. Routed is not the same as accepted -- `kv` is additionally gated on
+  selector. A submit may name both: it becomes one parent job, which the caller
+  sees, plus one ordinary child job per extractor (`backend/agent_kv/multi.py`).
+  Only the child for the OCR leader (`kv`) is dispatched at submit; the others
+  wait for its `document_processing` stage. Executors, the callback worker and
+  the internal API are unchanged: each is handed a child's id. Routed is not the same as accepted -- `kv` is additionally gated on
   `AGENT_KV_KV_EXTRACTOR_ENABLED`, which the chart sets alongside the queue subscription.
 - **Not yet validated:** a real **Kubernetes** deploy. The chart, the NetworkPolicy-based
   sandbox containment, the minimal Secret, and the sandbox result-backend wiring are

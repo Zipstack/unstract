@@ -173,7 +173,14 @@ def result_payload(job) -> dict:
     stored blob `files_purged` destroys -- which is what keeps a purged job's
     response self-describing.
     """
-    payload = _terminal_payload(job)
+    if job.is_multi:
+        # Lazy: `multi` imports the review push, which this module's callers
+        # do not otherwise load.
+        from agent_kv.multi import terminal_payload
+
+        payload = terminal_payload(job)
+    else:
+        payload = _terminal_payload(job)
     if job.custom_data:
         payload["custom_data"] = job.custom_data
     if job.hitl_queue_name:

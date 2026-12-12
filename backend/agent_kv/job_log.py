@@ -89,9 +89,30 @@ def append(job: AgentKVJob, lines) -> int:
     return len(rows)
 
 
+def lines_of(job: AgentKVJob):
+    """The log rows that belong to `job`, as a queryset.
+
+    For the parent of a multi-extractor job that is its children's lines: the
+    parent runs nothing and writes none. `seq` is the row id, unique across
+    every job, so one cursor pages the merged log the same way it pages one.
+    """
+    if job.is_multi:
+        return AgentKVJobLog.objects.filter(job__parent_id=job.id)
+    return AgentKVJobLog.objects.filter(job=job)
+
+
 def read(job: AgentKVJob, *, after: int, min_level: str | None, limit: int) -> list:
-    """The job's lines with `seq` above `after`, oldest first."""
-    rows = AgentKVJobLog.objects.filter(job=job, id__gt=after)
+    """The job's lines with `seq` above `after`, oldest first.
+
+    A multi-extractor job's lines also carry `extractor`, since they come from
+    several runs interleaved. A single-extractor job's do not: its one
+    extractor is already in the status document, and its lines keep the shape
+    they have always had.
+    """
+    multi = job.is_multi
+    rows = lines_of(job).filter(id__gt=after)
+    if multi:
+        rows = rows.select_related("job")
     if min_level is not None:
         floor = AgentKVJobLog.LEVEL_ORDER[min_level]
         rows = rows.filter(
@@ -99,13 +120,16 @@ def read(job: AgentKVJob, *, after: int, min_level: str | None, limit: int) -> l
                 lvl for lvl, rank in AgentKVJobLog.LEVEL_ORDER.items() if rank >= floor
             ]
         )
-    return [
-        {
+    out = []
+    for row in rows.order_by("id")[:limit]:
+        line = {
             "seq": row.id,
             "time": row.event_time.isoformat(),
             "level": row.level,
             "stage": row.stage,
             "message": row.message,
         }
-        for row in rows.order_by("id")[:limit]
-    ]
+        if multi:
+            line["extractor"] = row.job.extractor
+        out.append(line)
+    return out

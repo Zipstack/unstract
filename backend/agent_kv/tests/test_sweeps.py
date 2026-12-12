@@ -29,6 +29,7 @@ from datetime import timedelta
 from unittest import mock
 
 import django
+import pytest
 from django.apps import apps
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "backend.settings.test")
@@ -48,6 +49,22 @@ from agent_kv import internal_views as iv  # noqa: E402
 from agent_kv import maintenance  # noqa: E402
 from agent_kv.models import AgentKVJob, JobStatus  # noqa: E402
 from agent_kv.rate_limiter import SLOT_TTL_SECONDS  # noqa: E402
+
+
+#: The two multi-extractor phases, idle: these tests are about the
+#: single-extractor phases, whose query shapes they pin through a mocked
+#: manager the multi phases would otherwise consume. Those phases have their
+#: own tests in `test_multi_extractor.py`.
+_NO_MULTI = {"followers_dispatched": 0, "rolled_up": 0}
+
+
+@pytest.fixture(autouse=True)
+def _idle_multi_phases():
+    with (
+        mock.patch.object(maintenance.multi, "sweep_waiting_followers", return_value=0),
+        mock.patch.object(maintenance.multi, "sweep_stale_parents", return_value=0),
+    ):
+        yield
 
 
 def _post(path, body=None):
@@ -110,7 +127,7 @@ def test_sweep_queries_pending_older_than_grace_and_undispatched(
         resp = iv.SweepView.as_view()(_post("/x"))
 
     assert resp.status_code == 200
-    assert resp.data == {"swept": 0, "timed_out": 0, "released": 0}
+    assert resp.data == {"swept": 0, "timed_out": 0, "released": 0, **_NO_MULTI}
     filter_kwargs = m_objects.filter.call_args_list[0].kwargs
     assert filter_kwargs["status"] == JobStatus.PENDING
     assert filter_kwargs["dispatched_at__isnull"] is True
@@ -189,7 +206,7 @@ def test_sweep_count_reflects_guard_outcomes_not_candidate_count(
     resp = iv.SweepView.as_view()(_post("/x"))
 
     assert resp.status_code == 200
-    assert resp.data == {"swept": 1, "timed_out": 0, "released": 0}
+    assert resp.data == {"swept": 1, "timed_out": 0, "released": 0, **_NO_MULTI}
     m_release.assert_called_once_with("org1", str(won_job.id))
 
 
@@ -204,7 +221,7 @@ def test_sweep_with_no_candidates_is_a_pure_noop(m_objects, m_mark_terminal, m_r
     resp = iv.SweepView.as_view()(_post("/x"))
 
     assert resp.status_code == 200
-    assert resp.data == {"swept": 0, "timed_out": 0, "released": 0}
+    assert resp.data == {"swept": 0, "timed_out": 0, "released": 0, **_NO_MULTI}
     assert not m_mark_terminal.called
     assert not m_release.called
 
@@ -230,7 +247,7 @@ def test_stuck_sweep_queries_dispatched_and_running_older_than_stuck_grace(
         resp = iv.SweepView.as_view()(_post("/x"))
 
     assert resp.status_code == 200
-    assert resp.data == {"swept": 0, "timed_out": 0, "released": 0}
+    assert resp.data == {"swept": 0, "timed_out": 0, "released": 0, **_NO_MULTI}
     filter_kwargs = m_objects.filter.call_args_list[1].kwargs
     assert set(filter_kwargs["status__in"]) == {JobStatus.DISPATCHED, JobStatus.RUNNING}
     cutoff = frozen_now - timedelta(seconds=settings.AGENT_KV_STUCK_JOB_GRACE_SECONDS)
@@ -272,7 +289,7 @@ def test_stuck_sweep_terminalizes_each_candidate_as_failed_timed_out(
     resp = iv.SweepView.as_view()(_post("/x"))
 
     assert resp.status_code == 200
-    assert resp.data == {"swept": 0, "timed_out": 1, "released": 0}
+    assert resp.data == {"swept": 0, "timed_out": 1, "released": 0, **_NO_MULTI}
     m_mark_terminal.assert_called_once_with(
         job.id, "org1", JobStatus.FAILED, error="Job timed out"
     )
@@ -311,7 +328,7 @@ def test_stuck_sweep_count_reflects_guard_outcomes_not_candidate_count(
     resp = iv.SweepView.as_view()(_post("/x"))
 
     assert resp.status_code == 200
-    assert resp.data == {"swept": 0, "timed_out": 1, "released": 0}
+    assert resp.data == {"swept": 0, "timed_out": 1, "released": 0, **_NO_MULTI}
     m_release.assert_called_once_with("org1", str(won_job.id))
 
 
@@ -333,7 +350,7 @@ def test_sweep_reports_both_phase_counts_independently(
     resp = iv.SweepView.as_view()(_post("/x"))
 
     assert resp.status_code == 200
-    assert resp.data == {"swept": 1, "timed_out": 1, "released": 0}
+    assert resp.data == {"swept": 1, "timed_out": 1, "released": 0, **_NO_MULTI}
 
 
 # ---------------------------------------------------------------------------
@@ -1197,6 +1214,9 @@ def _job(**kw):
     j.id = uuid.uuid4()
     j.organization_id = uuid.uuid4()
     j.webhook_url = kw.get("webhook_url", "https://hook.example/x")
+    # A top-level job. Left to MagicMock, `parent_id` is truthy and the sweep
+    # would treat every candidate as a multi-extractor child.
+    j.parent_id = None
     return j
 
 

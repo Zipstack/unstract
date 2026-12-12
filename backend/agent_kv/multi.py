@@ -1,0 +1,591 @@
+"""Multi-extractor jobs: one caller-visible PARENT, one CHILD job per extractor.
+
+A submit naming more than one extractor (`kv` and `table` today) is accepted as
+a parent row plus one child row per extractor. The design rule is that **a child
+is an ordinary single-extractor job**: its own id, staged input, executor run,
+stage reports, execution log, finalize, result file, concurrency slot and TTL,
+all through the code that already runs a single-extractor job. That is why the
+executors, the callback worker and the internal API needed no change -- they
+are given a child's id and cannot tell it from any other job.
+
+What makes a child a child is only that:
+
+* the caller never addresses it -- every public lookup filters
+  ``parent__isnull=True``, so a child id is a 404 on the public API;
+* it owns no webhook and no review push (``webhook_url`` and
+  ``hitl_queue_name`` are blank on the row); and
+* its terminal transition is reported here (``on_child_terminal``), so the
+  parent can roll up.
+
+The parent runs nothing. It carries what describes the REQUEST -- webhook,
+review queue and rules, `custom_data`, tags, page count -- and its status is
+derived from its children by ``roll_up``, which terminalizes it through the
+same guarded ``mark_terminal`` every other terminal transition uses, once
+every child is terminal:
+
+* every child COMPLETED -> COMPLETED;
+* anything else -> FAILED, naming each extractor that did not complete. The
+  results of the children that DID complete are still served, under
+  ``extraction_salvaged``, the same additive shape a single-extractor failure
+  with a salvaged extraction already has.
+
+**OCR is run once.** The extractors read the same document, so only the OCR
+LEADER (the first of ``OCR_LEADER_ORDER`` in the job) is dispatched at submit.
+The others -- followers -- are dispatched when the leader reports
+``document_processing`` done, or when it terminalizes without doing so, and
+find the document in the org-scoped OCR cache the leader wrote. Every submit
+naming several extractors must therefore name one `x2text` adapter for all of
+them (`SubmitSerializer.validate`): the cache key includes the adapter's
+settings, so two adapters would OCR twice whatever the ordering did.
+
+A follower's dispatch happens in a request other than the submit, so what it
+needs is stored on its row (``dispatch_spec``), and the dispatch is CLAIMED
+first -- an UPDATE setting ``task_id`` on a still-unclaimed PENDING row -- so
+two triggers racing (a stage report and the sweep, say) cannot both enqueue it
+and bill the extraction twice.
+
+**Concurrency.** Each child takes its own slot, because each is an executor
+run: a two-extractor job counts twice against ``AGENT_KV_CONCURRENT_LIMIT``.
+That is also what lets every existing release path (finalize's ``finally``,
+the sweep, cancel-before-dispatch) work for children unchanged. The parent
+holds none.
+"""
+
+import logging
+import uuid
+from collections.abc import Iterable
+from typing import NamedTuple
+
+from django.db.models import Exists, OuterRef, Q
+from django.utils import timezone
+
+from agent_kv.constants import (
+    MULTI_EXTRACTOR_NAME,
+    OCR_LEADER_ORDER,
+    OCR_STAGE_NAME,
+    STAGE_NAMES_BY_EXTRACTOR,
+    V1_EXTRACTOR_NAME,
+)
+from agent_kv.dispatch import dispatch_job, dispatch_terminal_webhook
+from agent_kv.hitl import push_completed_job
+from agent_kv.models import AgentKVJob, JobStatus
+from agent_kv.rate_limiter import AgentKVConcurrencyLimiter
+from agent_kv.storage import (
+    delete_input,
+    delete_job_files,
+    read_result,
+    take_review_text,
+    write_review_text,
+)
+
+logger = logging.getLogger(__name__)
+
+#: Shown for a child whose dispatch could not be enqueued. Same words the
+#: single-extractor submit uses, because the claim is the same: the run never
+#: started, so nothing was spent on it.
+DISPATCH_FAILED_ERROR = "Job could not be dispatched; nothing was billed."
+
+#: The usage figures that sum across extractors. `agents` is deliberately not
+#: among them: it is a per-extractor breakdown, and `by_extractor` already
+#: carries each child's own.
+_SUMMED_USAGE_KEYS = ("pages", "input_tokens", "output_tokens", "total_cost")
+
+
+def leader_of(names: Iterable[str]) -> str:
+    """The extractor that runs the shared OCR pass for a job naming ``names``."""
+    names = list(names)
+    for name in OCR_LEADER_ORDER:
+        if name in names:
+            return name
+    return names[0]
+
+
+def children_of(parent) -> list:
+    """The parent's children, in a stable order (by extractor name)."""
+    return list(AgentKVJob.objects.filter(parent_id=parent.id).order_by("extractor"))
+
+
+# --------------------------------------------------------------------------
+# Dispatch
+# --------------------------------------------------------------------------
+
+
+def dispatch_child(child, *, parent) -> bool:
+    """Claim and dispatch one child. True only when THIS call enqueued it.
+
+    The claim is what makes this safe to call from more than one place: an
+    UPDATE that writes a fresh ``task_id`` onto the row only while it is still
+    PENDING with none. Whoever's UPDATE matches owns the dispatch; everyone
+    else gets False and does nothing.
+
+    A dispatch that fails terminalizes the child as FAILED and releases its
+    slot, exactly as a failed single-extractor submit does. It does NOT roll
+    the parent up -- the caller decides that, because at submit a failed
+    leader fails the whole job while a failed follower is just one extractor
+    that did not run.
+    """
+    claim = uuid.uuid4()
+    claimed = AgentKVJob.objects.filter(
+        id=child.id, status=JobStatus.PENDING, task_id__isnull=True
+    ).update(task_id=claim)
+    if not claimed:
+        return False
+
+    spec = child.dispatch_spec or {}
+    try:
+        dispatch_job(
+            child,
+            extractor=child.extractor,
+            schema=spec.get("schema"),
+            options=spec.get("options") or {},
+            adapters=child.adapters or {},
+            custom_data=child.custom_data,
+            task_id=claim,
+            # The parent owns the review push, and only `kv` returns the OCR
+            # text it needs; asking every child is harmless, since an
+            # executor that does not produce it ignores the param.
+            include_review_text=bool(parent.hitl_queue_name),
+        )
+    except Exception:
+        logger.exception(
+            "agent-kv: dispatch of %s child %s of job %s failed",
+            child.extractor,
+            child.id,
+            parent.id,
+        )
+        if AgentKVJob.mark_terminal(
+            child.id,
+            child.organization_id,
+            JobStatus.FAILED,
+            error=DISPATCH_FAILED_ERROR,
+        ):
+            AgentKVConcurrencyLimiter.release(str(child.organization_id), str(child.id))
+        return False
+
+    # The parent is DISPATCHED from its first child's dispatch on. Guarded on
+    # PENDING so a parent that has already moved on -- RUNNING, or terminal --
+    # is left as the winning writer left it.
+    now = timezone.now()
+    AgentKVJob.objects.filter(id=parent.id, status=JobStatus.PENDING).update(
+        status=JobStatus.DISPATCHED, dispatched_at=now
+    )
+    return True
+
+
+class RolledUp(NamedTuple):
+    parent: AgentKVJob
+    webhook_enqueued: bool
+
+
+def release_followers(parent_id, org_id) -> int:
+    """Dispatch every child of ``parent_id`` that is still waiting. Returns how many.
+
+    Called when the OCR leader has finished OCR or has finished outright, from
+    the stage report, the finalize, and the sweep (which is the backstop for a
+    trigger that was lost).
+
+    Ends with a roll-up, because a follower whose dispatch failed is terminal
+    now and may have been the last child the parent was waiting on.
+    """
+    return _release_followers(parent_id, org_id)[0]
+
+
+def _release_followers(parent_id, org_id) -> tuple[int, RolledUp | None]:
+    parent = (
+        AgentKVJob.objects.filter(id=parent_id, organization_id=org_id)
+        .exclude(status__in=list(AgentKVJob.TERMINAL))
+        .first()
+    )
+    if parent is None:
+        return 0, None
+    waiting = AgentKVJob.objects.filter(
+        parent_id=parent.id, status=JobStatus.PENDING, task_id__isnull=True
+    )
+    released = sum(1 for child in waiting if dispatch_child(child, parent=parent))
+    return released, _roll_up(parent.id, org_id)
+
+
+def on_child_stage(child, stage: str, status: str) -> None:
+    """A child reported progress: promote the parent, and release on OCR done."""
+    AgentKVJob.objects.filter(
+        id=child.parent_id,
+        status__in=[JobStatus.PENDING, JobStatus.DISPATCHED],
+    ).update(status=JobStatus.RUNNING)
+    if stage == OCR_STAGE_NAME and status == "done":
+        release_followers(child.parent_id, child.organization_id)
+
+
+def on_child_terminal(child) -> RolledUp | None:
+    """A child reached a terminal state. Release followers, then roll up.
+
+    Followers are released whatever the child's outcome. A leader that failed
+    after OCR left the document in the cache, and one that failed before it
+    leaves the followers to OCR for themselves -- either way they can still
+    produce their own results, which the parent serves.
+
+    Returns the parent when this call terminalized it, so a finalize can send
+    the parent's webhook itself if queuing it failed.
+    """
+    if child.parent_id is None:
+        return None
+    return _release_followers(child.parent_id, child.organization_id)[1]
+
+
+def park_review_text(child, text: str | None) -> None:
+    """Keep a child's OCR text for its parent's review push, if it will have one."""
+    if not text or child.parent_id is None:
+        return
+    parent = AgentKVJob.objects.filter(id=child.parent_id).only("hitl_queue_name").first()
+    if parent is None or not parent.hitl_queue_name:
+        return
+    try:
+        write_review_text(str(child.organization_id), str(child.parent_id), text)
+    except Exception:
+        logger.warning(
+            "agent-kv: could not park the OCR text of job %s for its review "
+            "record; it will open without Raw View",
+            child.parent_id,
+            exc_info=True,
+        )
+
+
+# --------------------------------------------------------------------------
+# Roll-up
+# --------------------------------------------------------------------------
+
+
+def _outcome(children) -> tuple[str, str]:
+    if all(c.status == JobStatus.COMPLETED for c in children):
+        return JobStatus.COMPLETED, ""
+    errors = [
+        f"{c.extractor}: {c.error or c.status.lower()}"
+        for c in children
+        if c.status != JobStatus.COMPLETED
+    ]
+    return JobStatus.FAILED, "; ".join(errors)
+
+
+def summed_usage(children) -> dict | None:
+    """The job's total across its children, or None when none reported any.
+
+    Pages are summed too, and that is correct for what each child reports:
+    a child reports the pages IT sent to OCR. Today each extractor OCRs on its
+    own and is billed for it, so the sum is what was billed. Once a follower
+    reads the leader's cached OCR it must report the pages it actually OCR'd
+    -- zero on a cache hit -- and the sum stays the billing figure.
+    """
+    usages = [c.usage_summary for c in children if isinstance(c.usage_summary, dict)]
+    if not usages:
+        return None
+    total: dict = {}
+    for key in _SUMMED_USAGE_KEYS:
+        values = [u[key] for u in usages if isinstance(u.get(key), (int, float))]
+        if values:
+            total[key] = sum(values)
+    return total
+
+
+def _results(children, *, strict: bool = False) -> dict:
+    """``{extractor: result}`` for every child that carries a readable result.
+
+    ``strict`` re-raises a read failure instead of leaving that extractor
+    out. A completed job uses it: its body claims every extractor's result,
+    so it must not be served, or pushed for review, with one missing.
+    """
+    out: dict = {}
+    for child in children:
+        if not child.result_ref or child.files_purged:
+            continue
+        try:
+            out[child.extractor] = read_result(child.result_ref)
+        except Exception:
+            if strict:
+                raise
+            logger.warning(
+                "agent-kv: could not read the %s result of job %s",
+                child.extractor,
+                child.parent_id,
+                exc_info=True,
+            )
+    return out
+
+
+def roll_up(parent_id, org_id) -> bool:
+    """Terminalize the parent once every child is terminal. True if THIS call did."""
+    return _roll_up(parent_id, org_id) is not None
+
+
+def _roll_up(parent_id, org_id) -> RolledUp | None:
+    """Terminalize the parent once every child is terminal, if THIS call can.
+
+    Safe to call any number of times from anywhere: a parent with a
+    non-terminal child is left alone, and ``mark_terminal``'s guard lets
+    exactly one caller win when several children finish at once. The winner
+    does everything the single-extractor finalize does for a job it
+    terminalized -- review push, terminal webhook, staged-input delete -- and
+    only the winner does.
+
+    The race between two children finishing together is closed by ordering,
+    not by a lock: each child's terminal UPDATE is committed before its
+    finalize calls this, so whichever of the two reads second sees both
+    terminal. Under ``ATOMIC_REQUESTS`` that would not hold, and the sweep's
+    reconcile phase (``maintenance.run_sweep``) is the backstop for it.
+    """
+    parent = (
+        AgentKVJob.objects.select_related("organization")
+        .filter(id=parent_id, organization_id=org_id)
+        .first()
+    )
+    if parent is None or parent.status in AgentKVJob.TERMINAL:
+        return None
+    children = children_of(parent)
+    if not children or any(c.status not in AgentKVJob.TERMINAL for c in children):
+        return None
+
+    status, error = _outcome(children)
+    total = summed_usage(children)
+    if not AgentKVJob.mark_terminal(
+        parent.id, org_id, status, error=error, usage_summary=total
+    ):
+        return None
+    parent.status = status
+    parent.error = error
+    parent.usage_summary = total
+
+    # Each step below is isolated: the parent is terminal and every child's
+    # result is stored, so a failure in one notification must not cost the
+    # others.
+    try:
+        if parent.hitl_queue_name:
+            # Taken whatever the outcome, so a failed job leaves no parked text.
+            review_text = take_review_text(str(org_id), str(parent.id))
+            if status == JobStatus.COMPLETED:
+                results = _results(children, strict=True)
+                push_completed_job(
+                    parent,
+                    results,
+                    review_text=review_text,
+                    # `conditions` address `kv`'s per-key audit entries, which
+                    # is the only result they can match.
+                    rules_result=results.get(V1_EXTRACTOR_NAME),
+                    extractor_label=",".join(c.extractor for c in children),
+                )
+    except Exception:
+        logger.exception("agent-kv: review push for job %s raised", parent.id)
+    webhook_enqueued = False
+    try:
+        webhook_enqueued = dispatch_terminal_webhook(parent, status.lower())
+    except Exception:
+        logger.exception("agent-kv: terminal webhook for job %s raised", parent.id)
+    try:
+        if delete_input(parent):
+            AgentKVJob.objects.filter(id=parent.id).update(input_ref="")
+    except Exception:
+        logger.exception("agent-kv: staged-input delete for job %s raised", parent.id)
+    return RolledUp(parent, webhook_enqueued)
+
+
+def stale_parents():
+    """Non-terminal parents whose children are all terminal: missed roll-ups."""
+    live_child = AgentKVJob.objects.filter(parent_id=OuterRef("pk")).exclude(
+        status__in=list(AgentKVJob.TERMINAL)
+    )
+    any_child = AgentKVJob.objects.filter(parent_id=OuterRef("pk"))
+    return (
+        AgentKVJob.objects.filter(extractor=MULTI_EXTRACTOR_NAME)
+        .exclude(status__in=list(AgentKVJob.TERMINAL))
+        .filter(Exists(any_child))
+        .filter(~Exists(live_child))
+    )
+
+
+def waiting_followers():
+    """Undispatched children whose leader has finished OCR or finished outright."""
+    progressed_sibling = AgentKVJob.objects.filter(
+        parent_id=OuterRef("parent_id")
+    ).filter(
+        Q(status__in=list(AgentKVJob.TERMINAL))
+        | Q(**{f"stages__{OCR_STAGE_NAME}__status": "done"})
+    )
+    return (
+        AgentKVJob.objects.filter(
+            parent__isnull=False, status=JobStatus.PENDING, task_id__isnull=True
+        )
+        .exclude(parent__status__in=list(AgentKVJob.TERMINAL))
+        .filter(Exists(progressed_sibling))
+    )
+
+
+def sweep_waiting_followers(limit: int) -> int:
+    """Sweep phase 0: dispatch followers whose release trigger was lost."""
+    ready = (
+        waiting_followers().values_list("parent_id", "organization_id").distinct()[:limit]
+    )
+    return sum(release_followers(parent_id, org_id) for parent_id, org_id in ready)
+
+
+def sweep_stale_parents(limit: int) -> int:
+    """Sweep reconcile phase: roll up parents whose roll-up was lost."""
+    rolled = 0
+    for parent in stale_parents().order_by("created_at")[:limit]:
+        if roll_up(parent.id, parent.organization_id):
+            rolled += 1
+    return rolled
+
+
+# --------------------------------------------------------------------------
+# Cancel and purge
+# --------------------------------------------------------------------------
+
+
+def _never_dispatched(job_id) -> bool:
+    """No executor can exist for this child: see ``execution_views._never_dispatched``."""
+    return not (
+        AgentKVJob.objects.filter(id=job_id)
+        .exclude(dispatched_at__isnull=True, stage="")
+        .exists()
+    )
+
+
+def cancel_children(parent) -> int:
+    """Cancel every non-terminal child of a parent that was just cancelled.
+
+    Per child, exactly what cancelling a single-extractor job does: the
+    guarded terminal write, and a slot release only for a child no executor
+    can be running. A follower that was never dispatched is the common case
+    here, and its slot would otherwise be held until the sweep.
+
+    No child webhook: children have none. The parent's cancel sent the one.
+    """
+    cancelled = 0
+    for child in AgentKVJob.objects.filter(parent_id=parent.id).exclude(
+        status__in=list(AgentKVJob.TERMINAL)
+    ):
+        if AgentKVJob.mark_terminal(child.id, child.organization_id, JobStatus.CANCELLED):
+            cancelled += 1
+            if _never_dispatched(child.id):
+                AgentKVConcurrencyLimiter.release(
+                    str(child.organization_id), str(child.id)
+                )
+    return cancelled
+
+
+def purge_children(parent) -> None:
+    """Destroy every child's files, with the same guarantees a DELETE gives one job.
+
+    ``mark_files_purged`` first and unconditionally (it records intent and
+    re-reads the row under lock), then delete, then blank only the refs whose
+    files are confirmed gone so TTL cleanup can retry the rest.
+    """
+    for child in AgentKVJob.objects.filter(parent_id=parent.id):
+        purged = AgentKVJob.mark_files_purged(child.id, child.organization_id) or child
+        cleared = delete_job_files(purged)
+        if cleared:
+            AgentKVJob.objects.filter(id=child.id).update(**dict.fromkeys(cleared, ""))
+
+
+# --------------------------------------------------------------------------
+# What the public API returns for a parent
+# --------------------------------------------------------------------------
+
+
+def status_extractors(children) -> dict:
+    """The status document's ``extractors`` block for a parent.
+
+    The single-extractor block plus three keys a multi-extractor caller needs
+    and a single-extractor one already has at the top level: the extractor's
+    own ``status``, its ``adapters``, and its ``error`` when it failed.
+    """
+    block: dict = {}
+    for child in children:
+        stages_json = child.stages or {}
+        names = STAGE_NAMES_BY_EXTRACTOR.get(child.extractor, [])
+        entry = {
+            "status": child.status.lower(),
+            "stage": child.stage,
+            "stages": [
+                {"name": name, **stages_json[name]}
+                for name in names
+                if name in stages_json
+            ],
+            "adapters": child.adapters or {},
+        }
+        if child.status == JobStatus.FAILED and child.error:
+            entry["error"] = child.error
+        block[child.extractor] = entry
+    return block
+
+
+def result_gone(parent, children) -> bool:
+    """Whether a terminal parent has nothing left to serve (``JobResultView``'s 404)."""
+    if parent.status != JobStatus.COMPLETED:
+        return False
+    return any(not c.result_ref or c.files_purged for c in children)
+
+
+def terminal_payload(parent) -> dict:
+    """The result body for a terminal parent.
+
+    Same top-level contract as a single-extractor job -- ``success`` and
+    ``status`` always present, results keyed by extractor, ``usage_summary``
+    with ``total`` and ``by_extractor`` -- so a client that handles one shape
+    handles both. What a multi-extractor job adds:
+
+    * a FAILED body carries ``extractor_errors``, naming which extractor did
+      not complete and why, and still carries the results of those that did,
+      under ``extraction_salvaged: true`` (the single-extractor salvage
+      marker, for the same reason: they were run and billed);
+    * a CANCELLED body serves whatever results finished before the cancel,
+      with ``success`` true only when every extractor's did.
+    """
+    children = children_of(parent)
+    results = _results(children, strict=parent.status == JobStatus.COMPLETED)
+    by_extractor = {
+        c.extractor: c.usage_summary
+        for c in children
+        if c.extractor in results and isinstance(c.usage_summary, dict)
+    }
+
+    if parent.status == JobStatus.COMPLETED:
+        return {
+            "success": True,
+            "status": JobStatus.COMPLETED.lower(),
+            "extractors": results,
+            "usage_summary": {
+                "total": parent.usage_summary or {},
+                "by_extractor": by_extractor,
+            },
+        }
+
+    if parent.status == JobStatus.FAILED:
+        body: dict = {
+            "success": False,
+            "status": "failed",
+            "error": parent.error or "Job failed",
+            "extractor_errors": {
+                c.extractor: c.error or c.status.lower()
+                for c in children
+                if c.status != JobStatus.COMPLETED
+            },
+        }
+        if results:
+            body["extraction_salvaged"] = True
+            body["extractors"] = results
+        return body
+
+    # CANCELLED
+    if not results:
+        return {"success": False, "status": "cancelled"}
+    complete = len(results) == len(children)
+    body = {
+        "success": complete,
+        "status": "cancelled",
+        "extractors": results,
+        "usage_summary": {
+            "total": summed_usage([c for c in children if c.extractor in results]) or {},
+            "by_extractor": by_extractor,
+        },
+    }
+    if not complete:
+        body["extraction_salvaged"] = True
+    return body

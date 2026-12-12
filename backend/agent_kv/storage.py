@@ -178,6 +178,47 @@ def _reap_job_dir(job) -> None:
         logger.info("agent-kv cleanup: reaped unreferenced leftovers under %s", job_dir)
 
 
+def _review_text_ref(org_id: str, job_id: str) -> str:
+    return f"{_base(org_id, job_id)}/review_text.txt"
+
+
+def write_review_text(org_id: str, job_id: str, text: str) -> None:
+    """Park a multi-extractor job's OCR text until its review push runs.
+
+    Only `kv` returns the OCR text, and the parent pushes only once EVERY child
+    is terminal, which may be long after the `kv` child's finalize is gone. So
+    the text is written under the PARENT's own directory, where nothing serves
+    it to the API caller, and `delete_job_files` reaps it with that directory.
+    """
+    _fs().write(
+        path=_review_text_ref(org_id, job_id), mode="w", data=text, encoding="utf-8"
+    )
+
+
+def take_review_text(org_id: str, job_id: str) -> str | None:
+    """Read the parked OCR text and delete it. ``None`` when there is none.
+
+    Never raises: a review record without Raw View can still be reviewed, so a
+    storage fault here must not cost the push.
+    """
+    ref = _review_text_ref(org_id, job_id)
+    try:
+        if not _fs().exists(ref):
+            return None
+        text = _fs().read(path=ref, mode="r", encoding="utf-8")
+    except Exception:
+        logger.warning(
+            "agent-kv: could not read parked review text %s", ref, exc_info=True
+        )
+        return None
+    try:
+        _fs().rm(path=ref)
+    except Exception:
+        # Reaped with the parent's directory by TTL cleanup or DELETE.
+        logger.warning("agent-kv: could not remove parked review text %s", ref)
+    return text or None
+
+
 def delete_result_file(result_ref: str) -> None:
     """Best-effort delete of a result file that was just written but never
     got a ref persisted onto the job row.

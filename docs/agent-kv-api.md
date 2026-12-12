@@ -228,6 +228,7 @@ The request is **extractor-scoped**: a per-extractor schema and its knobs live i
 | `file` | yes | One document per job (D12). |
 | `extractors` | yes | JSON array (file part or inline JSON string), one entry per extractor. Compiled synchronously; invalid ⇒ 400, nothing billed. |
 | `page_start`, `page_end` | no | 1-based inclusive range. **Job-level, not per-extractor**: the range drives the shared OCR pass and the page cap, so it cannot differ between extractors reading the same document. |
+| `extraction_priority` | no | `text` (default) or `image`: which source is authoritative for values. `text` reads values from the OCR text and uses the page image for layout; `image` reads them from the page image and uses the OCR text as a cross-reference. **Job-level, not per-extractor**: every extractor in the job runs with it, and inside an extractor's `options` it is a 400. See [§3g](#3g-extraction_priority--ocr-text-or-page-image). |
 | `timeout` | no | Omitted or `0` = pure async (immediate 202). `1–300`: the view polls the job row up to the deadline and returns the result inline if the job completes, else 202 with the job id. |
 | `tags` | no | Echoed through. |
 | `custom_data` | no | A JSON **object**, capped at `AGENT_KV_MAX_CUSTOM_DATA_BYTES` (20 KB). Echoed in the status document and in the terminal result (omitted entirely when you sent none), **and** substituted into instruction text as `{{custom_data.<path>}}` — see §3b. Arrays and scalars are a 400: a dotted path has no key to address on them. |
@@ -239,7 +240,7 @@ The request is **extractor-scoped**: a per-extractor schema and its knobs live i
 
 | Field | Required | Notes |
 |---|---|---|
-| `name` | yes | **Which engine runs: `table` or `kv`.** This is the whole selector — one endpoint, one parameter, two extractors. `table` is agentic table extraction; `kv` is agentic key-value extraction. Anything else ⇒ 400 naming the value. More than one entry ⇒ 400 — the format is in place for multi-extractor jobs, the execution is not built yet. |
+| `name` | yes | **Which engine runs: `table` or `kv`.** This is the whole selector — one endpoint, one parameter, two extractors. `table` is agentic table extraction; `kv` is agentic key-value extraction. Anything else ⇒ 400 naming the value. **Name both to run both on one document** — one entry each, a repeated name ⇒ 400; see [§3f](#3f-running-kv-and-table-in-one-job). |
 | `keys` | yes | This extractor's own request, in that extractor's own grammar. For `table`, `{"target_table": "<the table to extract>"}` — the engine's one required extraction parameter. For `kv`, the key schema in **§4** — a nested object, not a fixed field set. |
 | `adapters` | yes | The platform adapter instances this extraction runs on: `{"llm": "<uuid>", "lite_llm": "<uuid>", "x2text": "<uuid>"}`. All three required, for **both** extractors — `kv` was env-credentialed until the adapter migration and is not any more. See **§3a** below. |
 | `options` | no | This extractor's own knobs (below). An unrecognised option ⇒ 400, so a knob aimed at the wrong extractor fails loudly instead of being silently dropped. |
@@ -348,7 +349,7 @@ choice and LLM spend sit on your account**, per job.
 | `instructions` | Free-text extraction guidance handed to the engine. |
 | `json_structure` | Free-text description of the row structure to return. |
 | `enable_header_mapping` | Default **off**. **Changes the result shape** — see [§5](#5-result--get-apiv1agentic-extractjob_idresult). |
-| `enable_highlight` | Default **off**. Adds `output.highlight_data`, one coordinate structure mirroring `output.tables` — see [§5a](#5a-highlight-and-confidence-data). Same LLMWhisperer requirement and the same `AGENT_KV_HIGHLIGHT_ENABLED` gate as `kv`. **Free here too**, for the same reason: the OCR call already requests the line metadata, and the engine's LLM-based row-to-line validator is an IDE-only stage this API never constructs. **Nothing returned for spreadsheet inputs** — the engine's workbook path requests no highlights, so `highlight_data` is absent even with the option on. |
+| `enable_highlight` | Default **off**. Adds `output.highlight_data`, one coordinate structure mirroring `output.tables` — see [§5a](#5a-highlight-and-confidence-data). Same LLMWhisperer requirement and the same `AGENT_KV_HIGHLIGHT_ENABLED` gate as `kv`. **Free here too with `text` priority**, for the same reason: the OCR call already requests the line metadata, and rows cite their own lines. **With `image` priority it costs one `lite_llm` call per page**: rows read from the image cite no lines, so the engine's row-to-line validator runs to match them (§3g). **Nothing returned for spreadsheet inputs** — the engine's workbook path requests no highlights, so `highlight_data` is absent even with the option on. |
 | ~~`enable_word_confidence`~~ | **Not supported on `table`** — sending it is a 400 naming the field, not a silent ignore. Per-word confidence is attached using a value's line numbers; `kv` carries them on each key, table rows do not. Use `kv` if you need it. |
 | `correct_number_separators` | Default **off**. Re-reads thousands/decimal separators in numeric cells. |
 | `number_format` | `US` (default) \| `EU`. Which convention `correct_number_separators` assumes. |
@@ -774,6 +775,96 @@ governed this job" rather than "you sent no rules". "I sent nothing, so I get
 nothing" is no longer true.
 
 
+### 3f. Running `kv` and `table` in one job
+
+Send one `extractors` entry per extractor and you get **one job**: one `job_id`,
+one status document, one result, one webhook, one review record.
+
+```json
+[
+  {"name": "kv",    "keys": {"invoice_total": {"description": "Invoice total"}},
+   "adapters": {"llm": "<uuid>", "lite_llm": "<uuid>", "x2text": "<ocr-uuid>"}},
+  {"name": "table", "keys": {"target_table": "Line items"},
+   "adapters": {"llm": "<uuid>", "lite_llm": "<uuid>", "x2text": "<ocr-uuid>"}}
+]
+```
+
+- **Both entries must name the same `x2text` adapter**, or the submit is a 400.
+  The document is OCR'd once and the OCR result is shared between the two
+  extractors. The `llm` and `lite_llm` adapters may differ.
+- **The extractors run independently** and are not combined: `kv` does not see the
+  tables and `table` does not see the key values. Each extractor's output sits in its
+  own block of the result.
+- **`table` starts once `kv` has finished OCR.** `kv` runs the OCR pass and `table`
+  begins when that pass is done, so it can read the same OCR output. Until then its
+  block of the status document reads `pending`.
+- **Each extractor counts once against the organization's concurrent job
+  limit** (§12), so a job running both takes two of its slots.
+- **Outcome.** The job is `completed` only when both extractors complete. If one
+  fails, the job is `failed`, but the extractor that succeeded still returns its
+  result (§5).
+- **Cancel and DELETE** apply to the whole job. If an extractor finishes just
+  after the cancel, its result is kept (§6). The `result_available` follow-up
+  webhook carries the job's `job_id`, and is sent once for each extractor whose
+  result was kept.
+- **Review** (§3c–§3e): one record per job, holding both results keyed by
+  extractor. Rules are evaluated against the `kv` result, the only one
+  `conditions` can match.
+- **Usage**: `usage_summary.total` adds up both extractors, and `by_extractor` lists
+  each one separately. The document's pages are billed once, by `kv`: `table` reads
+  the OCR text `kv` produced and reports `pages: 0`. If `kv` fails before finishing
+  OCR, `table` runs its own OCR and reports its own pages.
+- **Logs** (§4a) combine both extractors' lines, each carrying an `extractor` field.
+- **`extraction_priority`** (§3g) is job-level, so both extractors run with the same one.
+
+### 3g. `extraction_priority` — OCR text or page image
+
+Both extractors read every page twice: as OCR text and as a page image. This
+field decides which of the two is the authority for values, for the whole job.
+
+| Value | Values come from | The other source is for | Use it for |
+|---|---|---|---|
+| `text` (default) | the OCR text, copied exactly | the page image: layout, which value belongs to which field, row and column alignment, checkbox marks | typed and printed documents the OCR reads well |
+| `image` | the page image, read by the vision model | the OCR text: a cross-reference, and the line numbers highlights point at | handwriting, rotated text, dense grids and other pages the OCR misreads |
+
+What changes with `image`:
+
+- **`kv`**: extraction, QA and the challenger all treat the image as the
+  authority. QA's grounding check, which is what stops a value the document does
+  not contain, still runs. A value found in the OCR text passes it as before. A
+  value the OCR text does not contain passes only if a vision check confirms the
+  page images show it, so the values the OCR misread are kept and invented ones
+  are still caught. The vision check uses the `lite_llm` adapter and asks about
+  the pending values together, not one call per value. It is billed like any
+  other LLM call.
+- **`table`**: table detection and extraction read the image; extraction gets
+  no OCR text at all. A further vision pass (on the `lite_llm` adapter) checks
+  the extracted cells against the image. It fixes misreads and fills cells the
+  extraction left empty. It does not apply a change that swaps a cell for a
+  different value (usually a neighbouring row's), breaks a row's arithmetic (a
+  quantity that no longer gives quantity × price = total), or only changes
+  spacing. A row it finds is not a row at all is removed. The `rentroll_v2`
+  engine has its own fixed mix of text and image checks and ignores this field.
+- **The OCR still runs, and is billed the same.** It supplies the
+  cross-reference and the line numbers for highlights. In a job running both
+  extractors it is still done once (§3f).
+- **Spreadsheets have no page image**, so a `.xlsx`/`.xls` job runs with `text`
+  priority whatever this field says. `kv`'s job log (§4a) says so.
+- **`kv` highlights are best effort.** They point at the OCR lines holding the field.
+  Where the OCR misread a value, the highlight is where the field is, not where
+  the OCR found the value's characters, and on a page the OCR could not read at
+  all a value may have no highlight.
+- **`table` highlights cost one `lite_llm` call per page.** Rows read from the
+  image cite no OCR lines of their own, so with `enable_highlight` on, an extra
+  pass matches each row to its OCR lines. With `text` priority, `table`
+  highlights stay free (§3).
+- **Expect more LLM cost and time** than with `text`: image-read values, the
+  vision check and the `table` cell pass are all extra model work. On a clean
+  two-page invoice with highlights on, `table` cost about 40% more (about $0.12
+  against $0.085) and the job took 5 to 15 seconds longer.
+- **Use `image` for documents the OCR reads badly.** On a document it reads well,
+  `text` gives the same values for more money.
+
 ## 4. Status — `GET /api/v1/agentic-extract/{job_id}`
 
 Verbose, agent-centric, stage-level (`backend/agent_kv/execution_views.py::_status_document`).
@@ -846,6 +937,17 @@ it survives the same purge.
 
 `hitl_push_decision` appears **only** for a job that carried `hitl_rules`, and
 its text says which way the decision went — see the table in §3d.
+
+**A job running two extractors (§3f)** has the same document, with two
+differences:
+
+- Each block under `extractors` also carries the extractor's own `status`, its
+  `adapters`, and an `error` if that extractor failed. The extractors run
+  independently, so one can be `completed` while the other is still `running`.
+- There is no top-level `adapters`, because the two extractors may use different
+  language models.
+
+The top-level `status` is the job's.
 
 `status` is lowercased (`pending`, `dispatched`, `running`, `completed`, `failed`,
 `cancelled`); `error` is included (only) when `status == "failed"`. `adapters`,
@@ -1139,6 +1241,26 @@ under `kv_qa_reextract`, `kv_challenger_reextract` and
 `kv_array_challenger_reextract`, not under `kv_extractor`.
 Note the **failed** and **cancelled** payloads above are NOT extractor-keyed: a
 failure belongs to the job, not to one extractor.
+
+**A job running two extractors (§3f)** returns the same shape, with `extractors`
+holding one block per extractor. If one of them failed:
+
+```json
+{
+  "success": false,
+  "status": "failed",
+  "error": "table: <why>",
+  "extractor_errors": {"table": "<why>"},
+  "extraction_salvaged": true,
+  "extractors": {"kv": {"record": {"...": "..."}}}
+}
+```
+
+`extractor_errors` names each extractor that did not complete. The extractor that
+did complete is still returned, under `extraction_salvaged: true`, as with a
+salvaged extraction on a single-extractor failure: it ran and was billed. A
+cancelled job returns whatever finished before the cancel, with `success: true`
+only if both extractors finished.
 
 ### 5a. Highlight and confidence data
 
@@ -1862,7 +1984,8 @@ beyond `docker compose up`:
      jobs never dispatched within `AGENT_KV_SWEEP_GRACE_SECONDS` (default 1 hour)
      **and** `DISPATCHED`/`RUNNING` jobs stuck past `AGENT_KV_STUCK_JOB_GRACE_SECONDS`
      (default 6 hours) — two independent phases per call, response
-     `{"swept": N, "timed_out": M}`. Suggested cadence: every few minutes.
+     `{"swept": N, "timed_out": M, "released": N, "followers_dispatched": N,
+     "rolled_up": N}`. Suggested cadence: every few minutes.
    - `agent_kv.ttl_cleanup` → `POST /internal/v1/agent-kv/ttl-cleanup/` — deletes
      staged input/result files past `expires_at`. Suggested cadence: hourly or daily
      (retention is measured in days).
@@ -2313,7 +2436,7 @@ with the default shown:
 | `AGENT_KV_MAX_SCHEMA_BYTES` | `262144` | Byte cap on the raw `keys` JSON document (256 KiB). |
 | `AGENT_KV_RESULT_TTL_DAYS` | `7` | Result retention window (and a cancelled job's input, which rides the same TTL — a completed/failed job's input is deleted immediately at finalize instead), stamped at submit time (see [§6](#9-retention-and-ttl)). |
 | `AGENT_KV_MAX_TIMEOUT_SECONDS` | `300` | Upper bound on the submit `timeout` (synchronous-wait) field. |
-| `AGENT_KV_CONCURRENT_LIMIT` | `5` | Per-organization concurrent in-flight job cap (own Redis namespace). Fails **closed** (429) when Redis is unreachable — see `AGENT_KV_LIMITER_FAIL_OPEN`. |
+| `AGENT_KV_CONCURRENT_LIMIT` | `5` | Per-organization concurrent in-flight job cap (own Redis namespace). Fails **closed** (429) when Redis is unreachable — see `AGENT_KV_LIMITER_FAIL_OPEN`. Counted per extractor run, so a job running both extractors (§3f) takes two. |
 | `AGENT_KV_KEY_RATE_LIMIT_PER_MINUTE` | `60` | Per-key request rate limit (submit + validate). Fails **closed** (429) when Redis is unreachable — see `AGENT_KV_LIMITER_FAIL_OPEN`. |
 | `AGENT_KV_LIMITER_FAIL_OPEN` | `false` | What both limiters above do when Redis is unreachable. Default `false` = fail **closed**: the request is refused with a 429. Set `true` to restore the old fail-open behaviour, where an unreachable Redis removed the concurrency ceiling **and** the per-key rate ceiling at once while the API went on accepting billable work — a state that cannot be observed from the outside. A 429 is recoverable by the caller; an unbounded fan-out is not. |
 | `AGENT_KV_SWEEP_GRACE_SECONDS` | `3600` | Age (from `created_at`) before a never-dispatched `PENDING` job is eligible for the sweep. |

@@ -16,7 +16,7 @@ from django.db.models.expressions import CombinedExpression
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from agent_kv import job_log
+from agent_kv import job_log, multi
 from agent_kv.dispatch import dispatch_terminal_webhook
 from agent_kv.hitl import pop_review_text, push_completed_job
 from agent_kv.maintenance import run_sweep, run_ttl_cleanup
@@ -199,7 +199,21 @@ class StageReportView(APIView):
         # Re-guarded at update time: job_qs still excludes TERMINAL, so if
         # the job raced to terminal between the read above and this
         # UPDATE's WHERE clause, this becomes a silent no-op too.
-        job_qs.update(**updates)
+        updated = job_qs.update(**updates)
+        if updated and job.parent_id:
+            # A multi-extractor child: the parent follows it to RUNNING, and
+            # the OCR leader finishing `document_processing` is what releases
+            # the other extractors (`agent_kv.multi`). Isolated, because the
+            # executor reads this response for its cancel signal, and a fault
+            # in the parent's bookkeeping must not turn a stored report into
+            # a 500 it retries.
+            try:
+                multi.on_child_stage(job, stage, status_value)
+            except Exception:
+                logger.exception(
+                    "agent-kv: parent bookkeeping for stage report of job %s raised",
+                    job_id,
+                )
         return Response({"ok": True})
 
 
@@ -327,6 +341,14 @@ class FinalizeView(APIView):
         result = body.get("result") or {}
         review_text = pop_review_text(result, job_id)
         result_ref = write_result(org_id, str(job_id), result)
+        if job.parent_id and not job.hitl_queue_name:
+            # A multi-extractor child owns no review push; its parent does,
+            # once every child is done. Only `kv` returns the OCR text the
+            # record needs, so it is parked for the parent -- BEFORE the child
+            # reads as completed, or the other child could finish in between
+            # and push the record without it. A finalize that then loses the
+            # guard leaves text the parent's roll-up or purge removes.
+            multi.park_review_text(job, review_text)
         finalized = AgentKVJob.mark_terminal(
             job_id,
             org_id,
@@ -504,6 +526,28 @@ class FinalizeView(APIView):
         return _attach_or_discard(job_id, org_id, result_ref, body.get("usage_summary"))
 
     @staticmethod
+    def _report_to_parent(job) -> "multi.RolledUp | None":
+        """Tell a multi-extractor parent that one of its children is done.
+
+        Returns the parent when this call terminalized it (see
+        ``multi.on_child_terminal``).
+
+        Isolated for the same reason the review push is: the child is
+        terminal and its result stored, so nothing here may fail the finalize
+        -- the callback worker would retry it, and the retry would find the
+        child terminal and do nothing, leaving the parent to the sweep.
+        """
+        try:
+            return multi.on_child_terminal(job)
+        except Exception:
+            logger.exception(
+                "agent-kv: rolling up the parent of job %s raised; the sweep "
+                "will reconcile it",
+                job.id,
+            )
+            return None
+
+    @staticmethod
     def _drop_staged_input(job, job_id, org_id: str) -> None:
         """Delete the staged input now the run is over (spec D10).
 
@@ -540,6 +584,7 @@ class FinalizeView(APIView):
         finalized = False
         result_attached = False
         webhook_enqueued = False
+        rolled_up = None
         try:
             if job is not None and job.status not in AgentKVJob.TERMINAL:
                 handler = self._complete if success else self._fail
@@ -562,6 +607,8 @@ class FinalizeView(APIView):
                     # failure would leave neither side sending.
                     webhook_enqueued = dispatch_terminal_webhook(job, job.status.lower())
                     self._drop_staged_input(job, job_id, org_id)
+                    if job.parent_id:
+                        rolled_up = self._report_to_parent(job)
             elif job is not None and success and job.status == JobStatus.CANCELLED:
                 # The job was already CANCELLED when this request read it, and
                 # the executor still reported success with a full output --
@@ -584,11 +631,39 @@ class FinalizeView(APIView):
                 org_id,
             )
 
+        # Who the caller knows this job as. A child of a multi-extractor job
+        # has no webhook of its own and an id the caller has never seen, so
+        # the one notification a child's finalize can still owe -- the
+        # `result_available` follow-up for a result kept after a cancel -- is
+        # addressed to the PARENT. Every other child finalize reports no
+        # webhook: the parent's terminal notification belongs to its roll-up.
+        #
+        # The other: this finalize rolled the parent up and could not queue
+        # the parent's terminal webhook. Nothing else would send it -- the
+        # parent is terminal, so the sweep skips it -- so the worker's inline
+        # fallback is handed the parent's notification instead.
+        notify = job
+        notify_status = job.status.lower() if job else ""
+        if job is not None and job.parent_id and result_attached:
+            notify = (
+                AgentKVJob.objects.filter(id=job.parent_id)
+                .only("id", "webhook_url")
+                .first()
+            ) or job
+        elif rolled_up is not None and not rolled_up.webhook_enqueued:
+            notify = rolled_up.parent
+            notify_status = rolled_up.parent.status.lower()
+
         return Response(
             {
                 "finalized": finalized,
-                "webhook_url": job.webhook_url if job else "",
-                "status": job.status.lower() if job else "",
+                "webhook_url": notify.webhook_url if notify else "",
+                # The id the webhook is about. The finalized job's own id
+                # except in the case above. Absent from older backends, which
+                # the worker reads as "the job I finalized".
+                "webhook_job_id": str(notify.id) if notify else "",
+                # The status of the job the webhook is about.
+                "status": notify_status,
                 # Lets the callback worker tell "already terminal" (ordinary)
                 # from "no such job" (a wiring fault) -- they were byte-identical.
                 "reason": "ok" if job else "unknown_job",
