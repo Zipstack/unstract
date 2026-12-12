@@ -349,7 +349,7 @@ choice and LLM spend sit on your account**, per job.
 | `instructions` | Free-text extraction guidance handed to the engine. |
 | `json_structure` | Free-text description of the row structure to return. |
 | `enable_header_mapping` | Default **off**. **Changes the result shape** — see [§5](#5-result--get-apiv1agentic-extractjob_idresult). |
-| `enable_highlight` | Default **off**. Adds `output.highlight_data`, one coordinate structure mirroring `output.tables` — see [§5a](#5a-highlight-and-confidence-data). Same LLMWhisperer requirement and the same `AGENT_KV_HIGHLIGHT_ENABLED` gate as `kv`. **Free here too**, for the same reason: the OCR call already requests the line metadata, and the engine's LLM-based row-to-line validator is an IDE-only stage this API never constructs. **Nothing returned for spreadsheet inputs** — the engine's workbook path requests no highlights, so `highlight_data` is absent even with the option on. |
+| `enable_highlight` | Default **off**. Adds `output.highlight_data`, one coordinate structure mirroring `output.tables` — see [§5a](#5a-highlight-and-confidence-data). Same LLMWhisperer requirement and the same `AGENT_KV_HIGHLIGHT_ENABLED` gate as `kv`. **Free here too with `text` priority**, for the same reason: the OCR call already requests the line metadata, and rows cite their own lines. **With `image` priority it costs one `lite_llm` call per page**: rows read from the image cite no lines, so the engine's row-to-line validator runs to match them (§3g). **Nothing returned for spreadsheet inputs** — the engine's workbook path requests no highlights, so `highlight_data` is absent even with the option on. |
 | ~~`enable_word_confidence`~~ | **Not supported on `table`** — sending it is a 400 naming the field, not a silent ignore. Per-word confidence is attached using a value's line numbers; `kv` carries them on each key, table rows do not. Use `kv` if you need it. |
 | `correct_number_separators` | Default **off**. Re-reads thousands/decimal separators in numeric cells. |
 | `number_format` | `US` (default) \| `EU`. Which convention `correct_number_separators` assumes. |
@@ -838,9 +838,13 @@ What changes with `image`:
   the pending values together, not one call per value. It is billed like any
   other LLM call.
 - **`table`**: table detection and extraction read the image; extraction gets
-  no OCR text at all. A further vision pass checks the extracted cells against
-  the image. The `rentroll_v2` engine has its own fixed mix of text and image
-  checks and ignores this field.
+  no OCR text at all. A further vision pass (on the `lite_llm` adapter) checks
+  the extracted cells against the image. It fixes misreads and fills cells the
+  extraction left empty. It does not apply a change that swaps a cell for a
+  different value (usually a neighbouring row's), breaks a row's arithmetic (a
+  quantity that no longer gives quantity × price = total), or only changes
+  spacing. A row it finds is not a row at all is removed. The `rentroll_v2`
+  engine has its own fixed mix of text and image checks and ignores this field.
 - **The OCR still runs, and is billed the same.** It supplies the
   cross-reference and the line numbers for highlights. In a job running both
   extractors it is still done once (§3f).
@@ -850,12 +854,16 @@ What changes with `image`:
   Where the OCR misread a value, the highlight is where the field is, not where
   the OCR found the value's characters, and on a page the OCR could not read at
   all a value may have no highlight.
+- **`table` highlights cost one `lite_llm` call per page.** Rows read from the
+  image cite no OCR lines of their own, so with `enable_highlight` on, an extra
+  pass matches each row to its OCR lines. With `text` priority, `table`
+  highlights stay free (§3).
 - **Expect more LLM cost and time** than with `text`: image-read values, the
-  vision check and the `table` cell pass are all extra model work.
-- **Use `image` only for documents the OCR reads badly.** On a document it reads
-  well, `text` is the more accurate choice. On a clean two-page invoice, `table`'s
-  cell pass changed five quantities that the OCR text had right, and most `table`
-  rows read from the image carried no line citation, so no highlight.
+  vision check and the `table` cell pass are all extra model work. On a clean
+  two-page invoice with highlights on, `table` cost about 40% more (about $0.12
+  against $0.085) and the job took 5 to 15 seconds longer.
+- **Use `image` for documents the OCR reads badly.** On a document it reads well,
+  `text` gives the same values for more money.
 
 ## 4. Status — `GET /api/v1/agentic-extract/{job_id}`
 

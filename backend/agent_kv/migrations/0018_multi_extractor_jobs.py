@@ -4,6 +4,10 @@ Additive only. `parent` and `dispatch_spec` are nullable, and every existing row
 is a top-level single-extractor job, which is exactly what NULL in both means,
 so there is nothing to backfill. The `extractor` choices change is model state
 only (Django emits no DDL for `choices`; see 0005).
+
+`parent` is added WITHOUT the FK's implicit index (`db_index=False`). That index
+would be a plain CREATE INDEX inside this transaction, blocking writes to
+`agent_kv_job` for as long as it takes to build. 0019 builds it CONCURRENTLY.
 """
 
 import django.db.models.deletion
@@ -25,6 +29,7 @@ class Migration(migrations.Migration):
                 on_delete=django.db.models.deletion.CASCADE,
                 related_name="children",
                 to="agent_kv.agentkvjob",
+                db_index=False,
             ),
         ),
         migrations.AddField(

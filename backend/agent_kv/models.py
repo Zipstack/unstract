@@ -248,12 +248,16 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
     # lookup filters `parent__isnull=True` -- and that it owns no webhook and
     # no review push; the parent does, once every child is terminal
     # (`agent_kv.multi.roll_up`).
+    # Indexed by `agent_kv_job_parent_idx` in Meta, built CONCURRENTLY by
+    # migration 0019, not by the FK's implicit index: that one is a plain
+    # CREATE INDEX, which blocks writes to this table while it builds.
     parent = models.ForeignKey(
         "self",
         on_delete=models.CASCADE,
         null=True,
         blank=True,
         related_name="children",
+        db_index=False,
     )
     # What a child needs to be dispatched LATER, by a request other than the
     # submit that accepted it: `{"schema": ..., "options": ...}`, both already
@@ -292,6 +296,9 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
                 fields=["api_key", "status", "completed_at"],
                 name="agent_kv_job_key_status_done",
             ),
+            # A multi-extractor parent's children (`job.children`), read on
+            # every roll-up, and the CASCADE when a parent is deleted.
+            models.Index(fields=["parent"], name="agent_kv_job_parent_idx"),
         ]
 
     @property
