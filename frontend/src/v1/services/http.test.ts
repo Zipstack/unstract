@@ -133,6 +133,70 @@ describe("failures", () => {
   });
 });
 
+describe("download failures (a Blob body)", () => {
+  const blob = { responseType: "blob" } as const;
+
+  it("read a JSON error envelope back, so its type and fields count", async () => {
+    mockApi(
+      mock.get(URL, () =>
+        HttpResponse.json(
+          {
+            type: "validation_error",
+            errors: [
+              { code: "invalid", detail: "Unknown action", attr: "action" },
+            ],
+          },
+          { status: 400 },
+        ),
+      ),
+    );
+    const error = await http.get(URL, blob).catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      kind: "validation",
+      status: 400,
+      fieldErrors: { action: ["Unknown action"] },
+    });
+  });
+
+  it("read a 413's detail as its message", async () => {
+    mockApi(
+      mock.get(URL, () =>
+        HttpResponse.json(
+          {
+            type: "client_error",
+            errors: [{ code: "export_too_large", detail: "Too many rows." }],
+          },
+          { status: 413 },
+        ),
+      ),
+    );
+    const error = await http.get(URL, blob).catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      kind: "client",
+      status: 413,
+      message: "Too many rows.",
+    });
+  });
+
+  it("keep a body that is not JSON, or that does not parse, as it came", async () => {
+    mockApi(
+      mock.get(URL, () => HttpResponse.text("boom", { status: 500 })),
+      mock.get(`${URL}broken/`, () =>
+        HttpResponse.text("{not json", {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+    const text = await http.get(URL, blob).catch((e: unknown) => e);
+    expect(text).toMatchObject({ kind: "server", status: 500 });
+    const broken = await http
+      .get(`${URL}broken/`, blob)
+      .catch((e: unknown) => e);
+    expect(broken).toMatchObject({ kind: "client", status: 400 });
+  });
+});
+
 describe("401", () => {
   it("expires the session once for concurrent 401s, and rejects each", async () => {
     mockApi(

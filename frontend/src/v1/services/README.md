@@ -67,9 +67,11 @@ rejects with axios's `CanceledError` instead; check `isCancelled()` first
 `organizations.ts` turns a 412 on the list and a 403 on set into an
 `OrganizationError` for the switcher, with the `ApiError` as its `cause` and
 its `requestId`.
-A download (`responseType: "blob"`) gets its error body as a Blob, which is not
-read: its 401 is session expiry and its 402 `subscription`. The first v1
-download service makes `http.ts` parse JSON Blob errors, with a test.
+A download (`responseType: "blob"`, e.g. `audit.ts`'s export) gets its error
+body as a Blob. `http.ts` reads a JSON one back into the envelope before
+mapping it, so a download's 400 or 413 is classified like any other request.
+A Blob that is not JSON is not read: its untyped 401 is session expiry and its
+402 `subscription`.
 
 | Kind | When |
 | --- | --- |

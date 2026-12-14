@@ -1,6 +1,7 @@
 import axios, {
   type AxiosInstance,
   type InternalAxiosRequestConfig,
+  isAxiosError,
   isCancel,
 } from "axios";
 import { currentOrganizationId, expireSession } from "./context";
@@ -78,6 +79,26 @@ function addHeaders(
   return config;
 }
 
+/*
+ * A download (`responseType: "blob"`) gets its error body as a Blob. A JSON
+ * one is read back into an object, so a 400 or 413 keeps its envelope; any
+ * other Blob, or one that does not parse, is left as it came.
+ */
+async function readBlobBody(error: unknown): Promise<void> {
+  if (!isAxiosError(error)) {
+    return;
+  }
+  const data: unknown = error.response?.data;
+  if (!(data instanceof Blob) || !data.type.includes("json")) {
+    return;
+  }
+  try {
+    (error.response as { data: unknown }).data = JSON.parse(await data.text());
+  } catch {
+    // Not JSON after all: the error keeps its Blob and its status.
+  }
+}
+
 export type HttpClientOptions = Readonly<{
   /** False for a call whose 401 means "signed out" rather than an expired session. Default true. */
   expiresSession?: boolean;
@@ -90,10 +111,11 @@ export function createHttpClient({
   const client = axios.create();
   let expired = false;
   client.interceptors.request.use(addHeaders);
-  client.interceptors.response.use(undefined, (error: unknown) => {
+  client.interceptors.response.use(undefined, async (error: unknown) => {
     if (isCancel(error)) {
       return Promise.reject(error);
     }
+    await readBlobBody(error);
     const apiError = toApiError(error);
     // Once per page load, so concurrent 401s redirect once; the handler leaves the page.
     if (expiresSession && apiError.kind === "unauthenticated" && !expired) {
