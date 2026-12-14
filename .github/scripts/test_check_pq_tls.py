@@ -13,6 +13,8 @@ class Versions(unittest.TestCase):
         self.assertTrue(c.at_least("3.0", "2.9.11"))
         self.assertTrue(c.at_least("1.83.0", "1.83"))
         self.assertTrue(c.at_least("1.83.0.post1", "1.83"))
+        self.assertTrue(c.at_least("1.83.0+cu118", "1.83"))
+        self.assertFalse(c.at_least("1.83.0rc1+cu118", "1.83"))
         self.assertFalse(c.at_least("2.9.10", "2.9.11"))
         self.assertFalse(c.at_least("2.9", "2.9.11"))
         self.assertFalse(c.at_least("1.82.99", "1.83"))
@@ -71,6 +73,14 @@ class Dockerfiles(unittest.TestCase):
         bad = "ARG IMAGE=python:3.12-slim\nFROM $IMAGE\n"
         self.assertEqual(self.check(good), [])
         self.assertEqual(len(self.check(bad)), 1)
+
+    def test_only_args_before_the_first_from_feed_from(self):
+        # Docker expands FROM from global ARGs; one declared inside a stage doesn't.
+        text = (
+            "ARG TAG=3.12-slim-trixie\nFROM python:${TAG}\n"
+            "ARG TAG=3.12-slim\nFROM python:${TAG}\n"
+        )
+        self.assertEqual(self.check(text), [])
 
     def test_arg_without_default_cannot_be_verified(self):
         findings = self.check("ARG BASE\nFROM ${BASE}\n")

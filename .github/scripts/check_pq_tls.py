@@ -68,17 +68,20 @@ class Finding:
 
 # --- versions ---------------------------------------------------------------
 
-_RELEASE = re.compile(r"^v?(\d+(?:\.\d+)*)(.*)$")
+_RELEASE = re.compile(r"v?(\d+(?:\.\d+)*)")
 _PRE = re.compile(r"(a|b|c|rc|alpha|beta|pre|preview|dev)\d*", re.IGNORECASE)
 
 
 def _release(version: str) -> tuple[tuple[int, ...], bool] | None:
     """(release segment, is_prerelease), or None when it is not a version."""
-    match = _RELEASE.match(version.strip())
+    version = version.strip()
+    match = _RELEASE.match(version)
     if not match:
         return None
     parts = tuple(int(p) for p in match.group(1).split("."))
-    return parts, bool(_PRE.search(match.group(2)))
+    # A local label (`+cu118`) is not part of the version's ordering.
+    suffix = version[match.end() :].split("+", 1)[0]
+    return parts, bool(_PRE.search(suffix))
 
 
 def at_least(version: str, floor: str) -> bool:
@@ -155,25 +158,15 @@ def _logical_lines(text: str) -> Iterator[tuple[int, str]]:
         yield start, " ".join(buf)
 
 
-_ARG_REF = re.compile(
-    r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::?[-+][^}]*)?\}|\$([A-Za-z_][A-Za-z0-9_]*)"
-)
+_ARG_REF = re.compile(r"\$\{([A-Za-z_]\w*)(?::?[-+][^}]*)?\}|\$([A-Za-z_]\w*)", re.ASCII)
 
 
 def _substitute(image: str, args: dict[str, str]) -> str | None:
     """Expand $VAR / ${VAR} from global ARG defaults; None if one has none."""
-    missing = False
-
-    def repl(match: re.Match[str]) -> str:
-        nonlocal missing
-        name = match.group(1) or match.group(2)
-        if name not in args:
-            missing = True
-            return ""
-        return args[name]
-
-    expanded = _ARG_REF.sub(repl, image)
-    return None if missing else expanded
+    names = [m.group(1) or m.group(2) for m in _ARG_REF.finditer(image)]
+    if any(name not in args for name in names):
+        return None
+    return _ARG_REF.sub(lambda m: args[m.group(1) or m.group(2)], image)
 
 
 def split_image(image: str) -> tuple[str, str | None]:
@@ -209,6 +202,32 @@ def _base_image_problem(raw_image: str, image: str | None) -> str | None:
     )
 
 
+def _arg_defaults(rest: str) -> dict[str, str]:
+    """`ARG A=1 B` -> {"A": "1"}: only declarations that carry a default."""
+    defaults = {}
+    for decl in rest.split():
+        name, eq, default = decl.partition("=")
+        if eq:
+            defaults[name] = default.strip("\"'")
+    return defaults
+
+
+def _from_problem(rest: str, args: dict[str, str], stages: set[str]) -> str | None:
+    """Check one FROM instruction; records its stage name in `stages`."""
+    words = [w for w in rest.split() if not w.startswith("--")]
+    if not words:
+        return None
+    image = _substitute(words[0], args)
+    problem = None
+    # A stage name only counts from the next FROM on: `FROM python AS python`
+    # still pulls the python image.
+    if image is None or image.lower() not in stages | {"scratch"}:
+        problem = _base_image_problem(words[0], image)
+    if len(words) >= 3 and words[1].upper() == "AS":
+        stages.add(words[2].lower())
+    return problem
+
+
 def check_dockerfile(path: str, text: str) -> list[Finding]:
     """Findings for every python base image not on an allowed Debian release."""
     findings: list[Finding] = []
@@ -219,26 +238,12 @@ def check_dockerfile(path: str, text: str) -> list[Finding]:
         keyword, _, rest = instruction.partition(" ")
         keyword = keyword.upper()
         if keyword == "ARG" and not seen_from:
-            for decl in rest.split():
-                name, eq, default = decl.partition("=")
-                if eq:
-                    global_args[name] = default.strip("\"'")
-            continue
-        if keyword != "FROM":
-            continue
-        seen_from = True
-        words = [w for w in rest.split() if not w.startswith("--")]
-        if not words:
-            continue
-        image = _substitute(words[0], global_args)
-        # A stage name only counts from the next FROM on: `FROM python AS python`
-        # still pulls the python image.
-        if image is None or image.lower() not in stages | {"scratch"}:
-            problem = _base_image_problem(words[0], image)
+            global_args.update(_arg_defaults(rest))
+        elif keyword == "FROM":
+            seen_from = True
+            problem = _from_problem(rest, global_args, stages)
             if problem:
                 findings.append(Finding(path, line, problem))
-        if len(words) >= 3 and words[1].upper() == "AS":
-            stages.add(words[2].lower())
     return findings
 
 
