@@ -55,6 +55,21 @@ check_dependencies() {
     esac
     exit 1
   fi
+  # Docker Engine before 28.0 on Linux lets hosts on the same network reach
+  # ports published on 127.0.0.1 (moby/moby#49325). Warn, never fail: the
+  # version string is not always numeric, and an old engine still runs.
+  if [ "$(uname -s)" = "Linux" ]; then
+    docker_server_version=$(docker version --format '{{.Server.Version}}' 2>/dev/null || true)
+    docker_server_major=${docker_server_version%%.*}
+    case "$docker_server_major" in
+      ''|*[!0-9]*) ;;
+      *)
+        if [ "$docker_server_major" -lt 28 ]; then
+          echo -e "$yellow_text""Docker Engine $docker_server_version is older than 28.0: hosts on your network can reach the ports Unstract publishes on 127.0.0.1. Upgrade Docker, or see 'Published ports are local-only' in docker/README.md.""$default_text"
+        fi
+        ;;
+    esac
+  fi
   # For 'docker compose' vs 'docker-compose', see https://stackoverflow.com/a/66526176.
   docker compose >/dev/null 2>&1
   if [ $? -eq 0 ]; then
