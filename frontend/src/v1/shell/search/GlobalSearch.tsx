@@ -1,4 +1,5 @@
 import { type JSX, useState } from "react";
+import { useLocation } from "react-router-dom";
 import {
   GlobalSearchPanel,
   type GlobalSearchPanelProps,
@@ -18,15 +19,22 @@ export type GlobalSearchProps = Omit<
 /**
  * Global search, ready for the top bar's `search` slot: the trigger, the
  * panel and the ⌘K / Ctrl+K and "/" shortcuts. Mount it once, in the shell,
- * passing the registry's `resolveUrl` from app/api.ts:
+ * passing the registry's `resolveUrl` from app/api.ts, as RouteGate does:
  *
- *   <TopBar search={<GlobalSearch resolveUrl={resolveUrl} />} … />
+ *   <AppShell search={<GlobalSearch resolveUrl={resolveUrl} />} … />
  */
 export function GlobalSearch({
   triggerClassName,
   ...panel
 }: GlobalSearchProps): JSX.Element {
   const [open, setOpen] = useState(false);
+  // The shell outlives its pages, so a new path closes the panel.
+  const { pathname } = useLocation();
+  const [openedOn, setOpenedOn] = useState(pathname);
+  if (pathname !== openedOn) {
+    setOpenedOn(pathname);
+    setOpen(false);
+  }
   useGlobalSearchShortcut(() => setOpen(true));
   return (
     <>
