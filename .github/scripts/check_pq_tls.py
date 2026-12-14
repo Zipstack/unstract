@@ -206,7 +206,8 @@ def _substitute(image: str, args: dict[str, str]) -> str | None:
         parts += [image[end : match.start()], value]
         end = match.end()
     result = "".join(parts) + image[end:]
-    if "$" in result or not result:
+    # A `$`, `{` or `}` left over means a reference was not fully expanded.
+    if not result or any(ch in result for ch in "${}"):
         return None
     return result
 
@@ -227,8 +228,8 @@ def _base_image_problem(raw_image: str, image: str | None) -> str | None:
         return (
             f"cannot verify base image '{raw_image}': it cannot be expanded "
             "from the ARG defaults declared before the first FROM. Give each "
-            "ARG it uses a default there, and use only $VAR, ${VAR}, "
-            "${VAR:-x} or ${VAR:+x} forms."
+            "ARG it uses a default there, and use only $VAR, ${VAR}, ${VAR-x}, "
+            "${VAR:-x}, ${VAR+x} or ${VAR:+x} forms."
         )
     name, tag = split_image(image)
     if name.rsplit("/", 1)[-1].lower() != "python":
@@ -414,7 +415,7 @@ def check_tree(root: Path) -> tuple[list[Finding], int]:
         else:
             continue
         try:
-            # utf-8-sig: a byte-order mark would otherwise hide the first line.
+            # utf-8-sig: tolerate a byte-order mark.
             text = (root / rel).read_text(encoding="utf-8-sig")
         except FileNotFoundError:
             if (root / rel).is_symlink():

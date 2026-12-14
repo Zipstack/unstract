@@ -89,6 +89,7 @@ class Dockerfiles(unittest.TestCase):
             "ARG U\nFROM python:${T:-3.12-slim-trixie-${U}}\n",
             "ARG U\nFROM python:${T:-3.12-slim-trixie-$U}\n",
             "FROM ${B:+python:3.12-slim}\n",
+            "ARG T=3.12-slim\nFROM python:${T:-${U}-trixie-x}\n",
         ):
             with self.subTest(text=text):
                 findings = self.check(text)
