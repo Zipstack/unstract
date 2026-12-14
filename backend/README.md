@@ -126,9 +126,11 @@ migration has to leave the previous release working. CI checks this in
 key constraint that goes with what is removed: the column's for a `ForeignKey`, the
 table's for a model, and the join table's for a `ManyToManyField` (or a model with one).
 Use one `RunSQL("ALTER TABLE <t> DROP CONSTRAINT <fk>")` per constraint; Django names it
-with a hash, so read the name with `\d <t>` in `psql`. The check reports each as
-`drop-unique`, because it cannot tell a foreign key from a unique constraint: waive
-each, saying it is a foreign key. Without the drop, the new release no longer cascades
+with a hash, so read the name with `\d <t>` in `psql`. Put
+`RunSQL("SET LOCAL lock_timeout = '5s'")` first, so the drop fails and can be retried
+instead of queueing behind a long query and blocking every query on the table. The check
+reports each drop as `drop-unique`, because it cannot tell a foreign key from a unique
+constraint: waive each, saying it is a foreign key. Without the drop, the new release no longer cascades
 to those rows, so its delete of a parent row fails on the constraint. Release 2 drops
 the column or table with `RunSQL`.
 
@@ -194,6 +196,10 @@ two-release change may ship in the release right after the first. A self-hosted
 install that skips releases should upgrade in a maintenance window, with nothing of
 the old release still running, and back up the database first: rolling back across
 more than one release means restoring that backup, not only the previous image.
+
+The same holds for an environment that deploys every other release line: during its
+rollout, the pods still serving are two releases old, so the second step of a
+two-release change can briefly break them. That is accepted for test environments.
 
 Run the check from the repository root: `tox -e groups -- unit-backend --no-coverage`.
 That runs the whole backend unit group. The check is the
