@@ -1,5 +1,5 @@
 # Use a specific version of Python slim image
-FROM python:3.12.16-slim-trixie AS base
+FROM python:3.12-slim-trixie AS base
 
 LABEL maintainer="Zipstack Inc." \
     description="Runner Service Container"
