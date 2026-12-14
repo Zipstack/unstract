@@ -26,6 +26,7 @@ jobs:
   trailer:
     if: github.event.label.name == 'release-branch-only' && github.event.pull_request.state == 'open' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    environment: release-bot
     timeout-minutes: 20
     env:
       HEAD_REF: ${{ github.event.pull_request.head.ref }}
