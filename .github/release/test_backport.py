@@ -2870,7 +2870,7 @@ class FailureAlert(unittest.TestCase):
         here = os.path.dirname(os.path.abspath(__file__))
         with open(os.path.join(here, "..", "actions", "slack-alert", "action.yml")) as f:
             text = f.read()
-        post = text.split("uses: slackapi/slack-github-action@v3.0.1", 1)[1]
+        post = text.split("uses: slackapi/slack-github-action@", 1)[1]
         self.assertIn("continue-on-error: true", post)
         self.assertIn("webhook-type: incoming-webhook", post)
         # the one labelled link, short when the caller names it

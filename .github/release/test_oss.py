@@ -3858,6 +3858,7 @@ class TakeRcVersion(Workflow):
                     **os.environ,
                     "GITHUB_OUTPUT": out,
                     "NEEDS": json.dumps(needs),
+                    "JOB": "success",
                     **env,
                 },
                 check=True,
@@ -3897,6 +3898,18 @@ class TakeRcVersion(Workflow):
         self.assertEqual(
             text({"line": ok, "build": {"result": "cancelled"}}, **built),
             "❌ Take RC › build cancelled for release/0.190 (v0.190.2-rc.1)",
+        )
+        self.assertEqual(  # a failed run still names the security fix
+            text(
+                {"line": ok, "build": {"result": "failure"}},
+                **built,
+                REASON="Auto RC for security #2177",
+            ),
+            "❌ Take RC › build failed for release/0.190 (v0.190.2-rc.1) — Auto RC for security #2177",
+        )
+        self.assertEqual(  # this job failed though its needs passed
+            text({"line": ok, "build": ok}, **built, JOB="failure"),
+            "❌ Take RC › summary failed for release/0.190 (v0.190.2-rc.1)",
         )
         self.assertEqual(  # the reason is dispatch-form text too
             text({"line": ok}, **built, REASON="<!channel> hi\nnext=x"),
