@@ -2,6 +2,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import check_pq_tls as c
 
@@ -73,7 +74,35 @@ class Dockerfiles(unittest.TestCase):
         good = "ARG PY=3.12\nFROM python:${PY}-slim-trixie\n"
         bad = "ARG IMAGE=python:3.12-slim\nFROM $IMAGE\n"
         self.assertEqual(self.check(good), [])
-        self.assertEqual(len(self.check(bad)), 1)
+        self.assertEqual(
+            self.check("ARG IMAGE=python:3.12-slim-trixie\nFROM $IMAGE\n"), []
+        )
+        findings = self.check(bad)
+        self.assertEqual(len(findings), 1)
+        self.assertIn("not on an allowed Debian release", findings[0].message)
+
+    def test_unexpandable_forms_are_refused(self):
+        for text in (
+            "ARG B\nFROM ${B:?set it}\n",
+            "ARG B=python:3.12-slim-trixie\nFROM ${B%x}\n",
+            "ARG T=3.12-slim-trixie-bookworm\nFROM python:${T%-trixie-bookworm}\n",
+            "ARG U\nFROM python:${T:-3.12-slim-trixie-${U}}\n",
+            "ARG U\nFROM python:${T:-3.12-slim-trixie-$U}\n",
+            "FROM ${B:+python:3.12-slim}\n",
+        ):
+            with self.subTest(text=text):
+                findings = self.check(text)
+                self.assertEqual(len(findings), 1)
+                self.assertIn("cannot verify", findings[0].message)
+
+    def test_byte_order_mark_does_not_hide_the_first_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Dockerfile").write_bytes(b"\xef\xbb\xbfFROM python:3.12-slim\n")
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            findings, _ = c.check_tree(root)
+            self.assertEqual([f.line for f in findings], [1])
 
     def test_only_args_before_the_first_from_feed_from(self):
         # Docker expands FROM from global ARGs; one declared inside a stage doesn't.
@@ -252,10 +281,10 @@ class Pyprojects(unittest.TestCase):
 
 class Annotations(unittest.TestCase):
     def test_message_and_path_are_escaped(self):
-        finding = c.Finding("a,b:c.Dockerfile", 3, "100% bad\nnext\rline")
+        finding = c.Finding("a,b:c.Dockerfile", 3, "100%: bad,\nnext\rline")
         self.assertEqual(
             finding.annotation(),
-            "::error file=a%2Cb%3Ac.Dockerfile,line=3::100%25 bad%0Anext%0Dline",
+            "::error file=a%2Cb%3Ac.Dockerfile,line=3::100%25: bad,%0Anext%0Dline",
         )
 
 
@@ -266,6 +295,23 @@ class Tree(unittest.TestCase):
             with self.assertRaises(c.CheckError):
                 c.check_tree(Path(tmp))
             self.assertEqual(c.main(["--root", tmp]), 2)
+
+    def test_git_missing_is_an_error(self):
+        with mock.patch.object(c.subprocess, "run", side_effect=OSError("no git")):
+            with self.assertRaisesRegex(c.CheckError, "cannot run git"):
+                c.tracked_files(Path("."))
+
+    def test_dangling_symlink_is_a_finding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "pyproject.toml").write_text("[project]\nname='x'\n")
+            (root / "Dockerfile").symlink_to("missing")
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            findings, checked = c.check_tree(root)
+            self.assertEqual([f.path for f in findings], ["Dockerfile"])
+            self.assertIn("does not resolve", findings[0].message)
+            self.assertEqual(checked, 1)
 
     def test_nothing_to_check_is_an_error(self):
         with tempfile.TemporaryDirectory() as tmp:

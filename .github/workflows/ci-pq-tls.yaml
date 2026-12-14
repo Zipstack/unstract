@@ -9,8 +9,7 @@ name: Post-quantum TLS readiness
 # reports no check run, so a required check would wait forever.
 # main only: older release lines predate these floors.
 #
-# Land this workflow only once main meets every rule; on a main that does not,
-# it fails every pull request until the dependency and base image bumps merge.
+# It fails every pull request while main itself breaks a rule.
 on:
   push:
     branches: [main]

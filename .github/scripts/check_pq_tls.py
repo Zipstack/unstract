@@ -15,8 +15,9 @@ Two rules, checked over every file git tracks under the repository root:
    `pyproject.toml`: its lower bound must be the floor or higher.
 
 Standard library only, so CI runs it with any Python 3.11+.
-Exit status: 0 when clean, 1 when anything is refused, 2 when the check could
-not run (not a git work tree, or no Dockerfile, uv.lock or pyproject.toml).
+Exit status: 0 when clean; 1 when anything is refused or a tracked file cannot
+be read; 2 when the check could not run at all (git is missing or failed, or
+there is no Dockerfile, uv.lock or pyproject.toml to check).
 """
 
 from __future__ import annotations
@@ -191,7 +192,12 @@ def _expand(match: re.Match[str], args: dict[str, str]) -> str | None:
 
 
 def _substitute(image: str, args: dict[str, str]) -> str | None:
-    """Expand ARG references from global ARG defaults; None if one has none."""
+    """Expand ARG references from global ARG defaults.
+
+    None when the image cannot be fully expanded from the file: an ARG with no
+    default, a form this parser does not handle (`${A:?}`, `${A%x}`, a nested
+    reference), or an image that expands to nothing.
+    """
     parts, end = [], 0
     for match in _ARG_REF.finditer(image):
         value = _expand(match, args)
@@ -199,7 +205,10 @@ def _substitute(image: str, args: dict[str, str]) -> str | None:
             return None
         parts += [image[end : match.start()], value]
         end = match.end()
-    return "".join(parts) + image[end:]
+    result = "".join(parts) + image[end:]
+    if "$" in result or not result:
+        return None
+    return result
 
 
 def split_image(image: str) -> tuple[str, str | None]:
@@ -216,9 +225,10 @@ def _base_image_problem(raw_image: str, image: str | None) -> str | None:
     """Why a non-stage FROM image is refused, or None when it is fine."""
     if image is None:
         return (
-            f"cannot verify base image '{raw_image}': it uses a build argument "
-            "with no default. Give the ARG a default before the first FROM so "
-            "the base image can be checked."
+            f"cannot verify base image '{raw_image}': it cannot be expanded "
+            "from the ARG defaults declared before the first FROM. Give each "
+            "ARG it uses a default there, and use only $VAR, ${VAR}, "
+            "${VAR:-x} or ${VAR:+x} forms."
         )
     name, tag = split_image(image)
     if name.rsplit("/", 1)[-1].lower() != "python":
@@ -231,7 +241,7 @@ def _base_image_problem(raw_image: str, image: str | None) -> str | None:
         f"base image '{image}' is not on an allowed Debian release: only "
         f"{allowed} tags are allowed. Use a tag such as python:3.12-slim-trixie: "
         "other releases may ship an OpenSSL without hybrid post-quantum TLS, "
-        "and a tag with no release name floats."
+        "and a tag with no release name does not say which one it is."
     )
 
 
@@ -264,8 +274,9 @@ def _from_problem(rest: str, args: dict[str, str], stages: set[str]) -> str | No
 def check_dockerfile(path: str, text: str) -> list[Finding]:
     """Findings for every python base image not on an allowed Debian release.
 
-    A FROM that uses an ARG with no default is refused too, whatever image it
-    names: the base it pulls cannot be known from the file.
+    A FROM whose image cannot be fully expanded from the file's global ARG
+    defaults is refused too, whatever image it names: the base it pulls
+    cannot be known.
     """
     findings: list[Finding] = []
     global_args: dict[str, str] = {}
@@ -403,9 +414,12 @@ def check_tree(root: Path) -> tuple[list[Finding], int]:
         else:
             continue
         try:
-            text = (root / rel).read_text(encoding="utf-8")
+            # utf-8-sig: a byte-order mark would otherwise hide the first line.
+            text = (root / rel).read_text(encoding="utf-8-sig")
         except FileNotFoundError:
-            continue  # tracked but deleted in the work tree
+            if (root / rel).is_symlink():
+                findings.append(Finding(rel, 1, "tracked symlink does not resolve"))
+            continue  # otherwise tracked but deleted in the work tree
         except (OSError, UnicodeDecodeError) as exc:
             findings.append(Finding(rel, 1, f"cannot read file: {exc}"))
             continue
