@@ -72,6 +72,28 @@ describe("useGlobalSearchShortcut", () => {
     expect(onOpen).not.toHaveBeenCalled();
   });
 
+  // A modal Radix layer sets pointer-events: none on body while it is open.
+  it("stands down while a modal dialog or menu is open", () => {
+    stubPlatform("Win32");
+    const onOpen = vi.fn();
+    render(<Probe onOpen={onOpen} />);
+    document.body.style.pointerEvents = "none";
+    try {
+      fireEvent.keyDown(document.body, { key: "/" });
+      fireEvent.keyDown(document.body, {
+        key: "k",
+        code: "KeyK",
+        ctrlKey: true,
+      });
+      expect(onOpen).not.toHaveBeenCalled();
+    } finally {
+      document.body.style.pointerEvents = "";
+    }
+    fireEvent.keyDown(document.body, { key: "/" });
+    fireEvent.keyDown(document.body, { key: "k", code: "KeyK", ctrlKey: true });
+    expect(onOpen).toHaveBeenCalledTimes(2);
+  });
+
   it("leaves the rail's Ctrl/⌘+B alone", () => {
     stubPlatform("Win32");
     const onOpen = vi.fn();

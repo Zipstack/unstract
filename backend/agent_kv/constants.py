@@ -93,6 +93,26 @@ EXTRACTOR_ROUTES = {
     TABLE_EXTRACTOR_NAME: (TABLE_EXECUTOR_NAME, OPERATION_TABLE_EXTRACT_API),
 }
 
+#: What a multi-extractor job's own row records as its `extractor`.
+#:
+#: A submit naming more than one extractor becomes a PARENT row the caller
+#: addresses, plus one ordinary single-extractor CHILD row per extractor (see
+#: `agent_kv.multi`). The children run the existing lifecycle unchanged; the
+#: parent runs nothing, so no route exists for this name and none should.
+MULTI_EXTRACTOR_NAME = "multi"
+
+#: Which extractor runs the shared OCR pass when a job names several.
+#:
+#: The first one present in this order is dispatched at submit; the others wait
+#: until it has finished `document_processing` (or has finished outright), so
+#: that the document is OCR'd once and the followers read it from the
+#: org-scoped document cache instead of paying for the same pages again. `kv`
+#: leads because its engine is the one that writes that cache.
+OCR_LEADER_ORDER = (V1_EXTRACTOR_NAME, TABLE_EXTRACTOR_NAME)
+
+#: The leader's stage whose completion releases the followers.
+OCR_STAGE_NAME = "document_processing"
+
 #: The table engine reports one coarse stage: it has no node-level progress
 #: hooks (the IDE path gets `stream_log` only), so inventing finer stages here
 #: would describe progress the executor cannot actually report.
