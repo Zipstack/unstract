@@ -253,6 +253,7 @@ describe("patterns", () => {
     ["/:o/A", "/:o/a", true],
     ["/:orgName/flows/:id", "/llm-whisperer/:orgName/v1-demo", false],
     ["/:o/a", "/llm-whisperer/a", false],
+    ["/:o", "/llm-whisperer", false],
     ["/:o/a", "/LLM-Whisperer/a", false],
     ["/x/:o/a", "/x/llm-whisperer/a", true],
     ["/*", "/llm-whisperer/:o/a", true],

@@ -572,7 +572,10 @@ describe("RouteGate shell", () => {
       report,
     );
     topBar.throws = true;
-    const { user } = renderGate("authenticated", { wrap, shell: DOCUMENT_STUDIO });
+    const { user } = renderGate("authenticated", {
+      wrap,
+      shell: DOCUMENT_STUDIO,
+    });
     const fallback = await boundaryFallback();
     expect(screen.getByText(/entitled:/)).toContainElement(fallback);
     expect(report).not.toHaveBeenCalled();
@@ -595,7 +598,11 @@ describe("RouteGate shell", () => {
       { "route.entitlement": passThrough("entitled") },
       report,
     );
-    renderGate("authenticated", { wrap, shell: DOCUMENT_STUDIO, page: <Broken /> });
+    renderGate("authenticated", {
+      wrap,
+      shell: DOCUMENT_STUDIO,
+      page: <Broken />,
+    });
     const fallback = await boundaryFallback();
     const { banner, rail, main } = shellParts();
     expect(main).toContainElement(fallback);
