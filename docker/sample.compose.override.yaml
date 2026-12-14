@@ -24,6 +24,7 @@ services:
       - ../frontend/.env
     develop:
       watch:
+        # Deletes outside src/ don't sync (the image runs non-root); rebuild.
         - action: sync
           path: ../frontend/
           target: /app
