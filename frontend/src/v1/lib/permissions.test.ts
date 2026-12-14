@@ -2,11 +2,13 @@ import { makeSession, toV1Session } from "@v1/test";
 import { describe, expect, it } from "vitest";
 import {
   type Capability,
+  canChangeCapabilities,
   canCreate,
   canDelete,
   canDeleteWorkflowOrDeployment,
   canEdit,
   canManageSharing,
+  canUse,
   isAdmin,
   isOwner,
 } from "./permissions";
@@ -62,4 +64,20 @@ it("canDeleteWorkflowOrDeployment also needs the organisation's delete capabilit
   expect(canDeleteWorkflowOrDeployment(member, { is_owner: false }, open)).toBe(
     false,
   );
+});
+
+it("canUse: admins always; members when opened; admins only until the settings load or when they fail", () => {
+  const opened = [{ key: "create_connectors", allowed_for_me: true }] as const;
+  const closed = [{ key: "create_connectors", allowed_for_me: false }] as const;
+  expect(canUse(admin, undefined, "create_connectors")).toBe(true);
+  expect(canUse(admin, closed, "create_connectors")).toBe(true);
+  expect(canUse(member, undefined, "create_connectors")).toBe(false);
+  expect(canUse(member, closed, "create_connectors")).toBe(false);
+  expect(canUse(member, opened, "create_connectors")).toBe(true);
+  expect(canUse(member, opened, "manage_members")).toBe(false);
+});
+
+it("canChangeCapabilities: admins only", () => {
+  expect(canChangeCapabilities(admin)).toBe(true);
+  expect(canChangeCapabilities(member)).toBe(false);
 });

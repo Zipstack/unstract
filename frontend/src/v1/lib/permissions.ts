@@ -84,3 +84,21 @@ export function canDeleteWorkflowOrDeployment(
     allows(capabilities, "delete_workflows_and_deployments")
   );
 }
+
+/**
+ * Whether the user may take an action `key` governs: admins always, members
+ * when the organisation opened it to them. Until the settings load, or when
+ * they fail to, that is admins only, the backend's default.
+ */
+export function canUse(
+  session: Session,
+  capabilities: Capabilities,
+  key: CapabilityKey,
+): boolean {
+  return isAdmin(session) || allows(capabilities, key);
+}
+
+/** Changing who may use each capability: organisation admins only. */
+export function canChangeCapabilities(session: Session): boolean {
+  return isAdmin(session);
+}
