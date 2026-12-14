@@ -1,4 +1,3 @@
-# Use Python 3.12 slim (Debian trixie) for minimal size
 FROM python:3.12-slim-trixie  AS base
 
 LABEL maintainer="Zipstack Inc." \
