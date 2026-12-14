@@ -1,3 +1,5 @@
+import contextlib
+import io
 import subprocess
 import tempfile
 import unittest
@@ -162,10 +164,15 @@ class Dockerfiles(unittest.TestCase):
         # Stage names match case-insensitively, as Docker does.
         text = "FROM python:3.12-slim-trixie AS python\nFROM PYTHON\n"
         self.assertEqual(self.check(text), [])
+        # The AS keyword is case-insensitive too.
+        text = "FROM python:3.12-slim-trixie as python\nFROM python\n"
+        self.assertEqual(self.check(text), [])
 
     def test_comment_inside_a_continued_instruction(self):
         findings = self.check("FROM \\\n# the base\n  python:3.12-slim\n")
         self.assertEqual([f.line for f in findings], [1])
+        text = "FROM \\\n# the base\n  python:3.12-slim-trixie\n"
+        self.assertEqual(self.check(text), [])
 
     def test_blank_line_inside_a_continued_instruction(self):
         findings = self.check("FROM \\\n\n  python:3.12-slim\nRUN true\n")
@@ -174,6 +181,16 @@ class Dockerfiles(unittest.TestCase):
     def test_continued_from_line(self):
         findings = self.check("FROM \\\n  python:3.12-slim \\\n  AS base\n")
         self.assertEqual([f.line for f in findings], [1])
+
+    def test_continuation_at_end_of_file(self):
+        findings = self.check("FROM \\\n  python:3.12-slim \\\n")
+        self.assertEqual([f.line for f in findings], [1])
+
+    def test_quoted_arg_default_is_unquoted(self):
+        for quote in ('"', "'"):
+            with self.subTest(quote=quote):
+                text = f"ARG T={quote}3.12-slim-trixie{quote}\nFROM python:${{T}}\n"
+                self.assertEqual(self.check(text), [])
 
     def test_dockerfile_names(self):
         for path in (
@@ -240,6 +257,7 @@ class Pyprojects(unittest.TestCase):
     def test_floors_met(self):
         for dep in (
             "psycopg2-binary==2.9.13",
+            "psycopg2-binary===2.9.13",
             "psycopg2-binary>=2.9.11",
             "psycopg2-binary>=2.9.11,<3",
             "psycopg2_binary~=2.9.11",
@@ -367,7 +385,10 @@ class Tree(unittest.TestCase):
             findings, checked = c.check_tree(root)
             self.assertEqual([f.path for f in findings], ["docker/app.Dockerfile"])
             self.assertEqual(checked, 2)
-            self.assertEqual(c.main(["--root", str(root)]), 1)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(c.main(["--root", str(root)]), 1)
+            self.assertIn("::error file=docker/app.Dockerfile,line=1::", out.getvalue())
 
 
 if __name__ == "__main__":
