@@ -28,7 +28,7 @@ cp sample.env .env           # then apply the "Local Development Overrides" bloc
 ./run-worker.sh pg           # every PG-queue role + the reaper, in the background
 ```
 
-Set `LOG_TRANSPORT=redis` in `.env`; the code default is `celery`. The log-stream consumer is not a `run-worker.sh` role, so run `worker-log-stream-consumer` from compose to see execution logs.
+Execution logs go to Redis by default (`LOG_TRANSPORT=redis`). The log-stream consumer is not a `run-worker.sh` role, so run `worker-log-stream-consumer` from compose to see execution logs.
 
 ### Environment Configuration
 
@@ -37,7 +37,8 @@ Set `LOG_TRANSPORT=redis` in `.env`; the code default is `celery`. The log-strea
 - `INTERNAL_API_BASE_URL`: Backend internal API URL
 - `INTERNAL_SERVICE_API_KEY`: Authentication key
 - `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_SCHEMA`: The backend's PostgreSQL database, which also holds the task queue (`pg_queue_message`)
-- `LOG_TRANSPORT=redis`: Publish execution logs to Redis. With any other value, logs go through the `CELERY_BROKER_*` settings, and `run-worker.sh` requires `CELERY_BROKER_BASE_URL`
+
+**Optional:** `LOG_TRANSPORT` (default `redis`). With any other value, execution logs go through the `CELERY_BROKER_*` settings, and `run-worker.sh` requires `CELERY_BROKER_BASE_URL`.
 
 **Per consumer:** the `WORKER_PG_QUEUE_CONSUMER_*` variables (queue list, concurrency, health port, timeouts). See [`queue_backend/pg_queue/README.md`](queue_backend/pg_queue/README.md) for every variable and its default.
 

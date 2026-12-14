@@ -7,7 +7,7 @@ Contains the backend services for Document Studio written with Django and DRF.
 1. Postgres (also holds the task queue)
 1. Redis
 
-Set `LOG_TRANSPORT=redis` in `backend/.env` when running outside Docker. The code default is `celery`, which publishes execution logs through the `CELERY_BROKER_*` settings instead of Redis.
+Execution logs go to Redis by default (`LOG_TRANSPORT=redis`). `LOG_TRANSPORT=celery` publishes them through the `CELERY_BROKER_*` settings instead.
 
 ## Getting started
 
@@ -105,7 +105,7 @@ Now you can login with the new credentials.
 
 ETL, Task and API Deployment executions, webhook notifications and scheduled jobs run asynchronously in the workers under [`workers/`](../workers/README.md), not in the backend process. The backend enqueues work onto PostgreSQL-backed queues (`pg_queue_message`), and `pg-queue-consumer` workers claim it with `SELECT ... FOR UPDATE SKIP LOCKED`. No task goes through a message broker.
 
-Execution logs take a different path: with `LOG_TRANSPORT=redis`, which the compose stack sets on the backend, the runner and every worker service except `worker-sandbox`, they are published to Redis and drained by `worker-log-stream-consumer`.
+Execution logs take a different path: they are published to Redis (`LOG_TRANSPORT=redis`, the default) and drained by `worker-log-stream-consumer`.
 
 ### Queues
 

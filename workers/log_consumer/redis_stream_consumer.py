@@ -8,8 +8,8 @@ emits over Socket.IO, and the log-history scheduler still drains that to
 provide, so the log consumer no longer needs a Celery deployment.
 
 **Why a reliable-queue pattern rather than a bare BLPOP.** The Celery consumer runs with
-``task_acks_late=True`` (``shared/infrastructure/config/worker_config.py:545``, and
-``backend/celery_config.py:63``), so a worker that dies mid-task gets the message
+``task_acks_late=True`` (``shared/infrastructure/config/worker_config.py``, and
+``backend/celery_config.py``), so a worker that dies mid-task gets the message
 redelivered. ``BLPOP`` deletes on read, which would silently make crashes lossy — a real
 regression, not a no-op. ``BLMOVE`` instead parks the envelope on a per-pod *processing*
 list and removes it only after the handler returns, and startup re-queues whatever the
