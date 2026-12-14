@@ -287,9 +287,9 @@ check_internal_service_api_keys() {
 
 repeat_internal_service_api_key_warning() {
   # EXIT trap: repeat the warning after all other output when the script exits
-  # with status 0, or once the services are up (a later step such as release
-  # notes may still exit non-zero). After an earlier failure it is not
-  # repeated, so it cannot read as that failure's cause.
+  # with status 0, or once the services are up even if a later step fails.
+  # After an earlier failure it is not repeated, so it cannot read as that
+  # failure's cause.
   if { [ "$1" -eq 0 ] || [ "$services_started" = true ]; } &&
     [ -n "$internal_service_api_key_warning" ]; then
     echo -e "\n$internal_service_api_key_warning" >&2
@@ -432,17 +432,20 @@ for name, svc in sorted(services.items()):
 '
 
 check_override_ports() {
-  local f override="" config clashes
+  local f override="" config clashes config_err
   for f in compose.override.yaml compose.override.yml docker-compose.override.yaml docker-compose.override.yml; do
     if [ -e "$f" ]; then override="$f"; break; fi
   done
   [ -n "$override" ] || return 0
-  if ! config=$(VERSION=$opt_version $docker_compose_cmd config --format json 2>/dev/null) ||
+  config_err=$(mktemp)
+  if ! config=$(VERSION=$opt_version $docker_compose_cmd config --format json 2>"$config_err") ||
     ! clashes=$(printf '%s' "$config" | python3 -c "$find_double_published_ports_py"); then
-    echo -e "$yellow_text""Could not check docker/$override for ports published twice.""$default_text"
+    echo -e "$yellow_text""Could not check docker/$override for ports published twice: $(head -n1 "$config_err")""$default_text"
+    rm -f "$config_err"
     echo -e "$yellow_text""If a container fails to start on a port, see \"Published ports are local-only\" in docker/README.md.""$default_text"
     return 0
   fi
+  rm -f "$config_err"
   [ -n "$clashes" ] || return 0
   echo -e "$red_text""docker/$override publishes these ports on all interfaces as well as on 127.0.0.1:""$default_text"
   echo "$clashes" | sed 's/^/    /'
@@ -457,9 +460,11 @@ run_services() {
   pushd "$script_dir/docker" 1>/dev/null
 
   # Show release notes on version update if applicable. Printed before the
-  # start so a failed `up` cannot hide an ACTION the notes ask for.
+  # start so a failed `up` cannot hide an ACTION the notes ask for, and never
+  # fatal: the script exits non-zero for a non-semver version such as main.
   if [ "$opt_update" = true ]; then
-    python3 "$script_dir/docker/scripts/release-notes/print_release_notes.py" "$current_version" "$target_branch"
+    python3 "$script_dir/docker/scripts/release-notes/print_release_notes.py" "$current_version" "$target_branch" ||
+      echo -e "$yellow_text""Could not show release notes; see docker/scripts/release-notes/release_notes.json.""$default_text"
   fi
 
   check_override_ports
