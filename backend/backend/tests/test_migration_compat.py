@@ -862,6 +862,90 @@ class RuleTests(SimpleTestCase):
         )
         self.assertEqual(_lint(nested), [("0", "state-drop-foreign-key")])
 
+    def test_a_state_only_change_of_to_field_must_drop_the_foreign_key(self) -> None:
+        """The constraint still references owner.id; the new release writes alt."""
+        alt = migrations.AddField(
+            "owner", "alt", models.CharField(max_length=8, unique=True, null=True)
+        )
+
+        def to(**to_field):
+            return migrations.SeparateDatabaseAndState(
+                state_operations=[
+                    migrations.AlterField(
+                        "widget",
+                        "owner",
+                        models.ForeignKey(
+                            "probe.Owner", models.CASCADE, null=True, **to_field
+                        ),
+                    )
+                ]
+            )
+
+        self.assertEqual(
+            _lint(to(to_field="alt"), released=_released(alt)),
+            [("0", "state-drop-foreign-key")],
+        )
+        # Naming the primary key changes nothing.
+        self.assertEqual(_lint(to(to_field="id"), released=_released(alt)), [])
+
+    def test_a_nested_wrapper_is_checked_as_the_database_sees_it(self) -> None:
+        drop = migrations.RunSQL("ALTER TABLE widget DROP COLUMN code")
+        self.assertEqual(
+            _lint(
+                migrations.SeparateDatabaseAndState(
+                    database_operations=[
+                        migrations.SeparateDatabaseAndState(database_operations=[drop])
+                    ]
+                )
+            ),
+            [("0.db.0.db.0", "drop-column")],
+        )
+        owner = migrations.RemoveField("widget", "owner")
+        # Its state_operations reach no database: the key stays.
+        self.assertEqual(
+            _lint(
+                migrations.SeparateDatabaseAndState(
+                    database_operations=[
+                        migrations.SeparateDatabaseAndState(state_operations=[owner])
+                    ],
+                    state_operations=[owner],
+                )
+            ),
+            [("0", "state-drop-foreign-key")],
+        )
+        # A RunSQL inside it changes its state only: the key stays.
+        inner_sql = migrations.RunSQL(
+            "ALTER TABLE widget ALTER COLUMN owner_id DROP NOT NULL",
+            state_operations=[migrations.RemoveField("widget", "owner")],
+        )
+        self.assertEqual(
+            _lint(
+                migrations.SeparateDatabaseAndState(
+                    database_operations=[
+                        migrations.SeparateDatabaseAndState(
+                            database_operations=[inner_sql], state_operations=[owner]
+                        )
+                    ],
+                    state_operations=[owner],
+                )
+            ),
+            [("0", "state-drop-foreign-key")],
+        )
+        # Its database_operations do: Django drops the column and its key.
+        self.assertEqual(
+            _lint(
+                migrations.SeparateDatabaseAndState(
+                    database_operations=[
+                        migrations.SeparateDatabaseAndState(
+                            database_operations=[owner], state_operations=[owner]
+                        )
+                    ],
+                    state_operations=[owner],
+                )
+            ),
+            [("0.db.0.db.0", "drop-column")],
+        )
+
     def test_a_state_only_removal_must_drop_the_foreign_key(self) -> None:
         def state_only(state_operation, *sql):
             return migrations.SeparateDatabaseAndState(
@@ -1908,6 +1992,13 @@ class RuleTests(SimpleTestCase):
         )
         self.assertEqual(_lint(migrations.RunSQL(drop), again, atomic=False), [])
         self.assertEqual(_sql("CREATE INDEX CONCURRENTLY ON widget (name)"), [])
+        # A released migration built that name, maybe as a unique index: the drop
+        # removes it, whatever is built after.
+        uq = migrations.RunSQL("CREATE UNIQUE INDEX w_idx ON widget (code)")
+        self.assertEqual(
+            _lint(migrations.RunSQL([drop, build]), atomic=False, released=_released(uq)),
+            [("0", "drop-unique")],
+        )
         # Built under another name: not that pattern.
         other = "CREATE INDEX CONCURRENTLY w_other ON widget (name)"
         self.assertEqual(
@@ -2062,6 +2153,11 @@ class RuleTests(SimpleTestCase):
     def test_an_apostrophe_in_a_quoted_name_does_not_start_a_string(self) -> None:
         statement = """ALTER TABLE widget ADD COLUMN "it's" integer, DROP COLUMN note, ADD COLUMN "x'y" integer"""
         self.assertEqual(_sql(statement), [("0", "drop-column")])
+        # Nor does a bracket in one open a list.
+        for name in ('"extra("', '"a)b"'):
+            with self.subTest(name):
+                statement = f"ALTER TABLE widget ADD COLUMN {name} text, DROP COLUMN code"
+                self.assertEqual(_sql(statement), [("0", "drop-column")])
         # A quote inside a string is still part of the string.
         self.assertEqual(
             _sql(

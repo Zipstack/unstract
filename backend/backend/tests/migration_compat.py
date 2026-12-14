@@ -577,9 +577,14 @@ def _read_only_block(statement: str) -> bool:
 
 
 def _split_actions(rest: str) -> list[str]:
-    """Split the comma-separated actions of one ALTER TABLE, ignoring commas in ()."""
-    actions, depth, start = [], 0, 0
+    """Split the comma-separated actions of one ALTER TABLE, ignoring commas in () and
+    brackets in a "quoted" name.
+    """
+    actions, depth, start, quoted = [], 0, 0, False
     for i, char in enumerate(rest):
+        quoted ^= char == '"'
+        if quoted:
+            continue
         depth += (char == "(") - (char == ")")
         if char == "," and depth == 0:
             actions.append(rest[start:i].strip())
@@ -699,16 +704,36 @@ def _table_of(state: ProjectState, key: Key) -> str | None:
     return _table(model_state) if model_state is not None else None
 
 
+def _points_at(state: ProjectState, f, key: Key):
+    """What a relation field points at: the table and column for a ForeignKey (a
+    change of to_field is a new target), the table for a many-to-many.
+    """
+    target_key = _target(f, key)
+    table = _table_of(state, target_key)
+    if f.many_to_many:
+        return table
+    to_name = _referenced_field(state, f, key)
+    target = state.models.get(target_key)
+    to_field = target.fields.get(to_name) if target else None
+    return table, _norm(_bound(to_field, to_name).column if to_field else to_name)
+
+
 def _foreign_keys(state: ProjectState) -> dict[tuple[str, str], tuple]:
-    """(table, constraint name) -> (column, the table it references, (model, field),
-    the table the field points at), for every foreign key constraint Django creates
+    """(table, constraint name) -> (column, what it references (the table, and the
+    column for a ForeignKey's own key), (model, field), what the field points at
+    (``_points_at``)), for every foreign key constraint Django creates
     for the models of ``state``, the auto-created many-to-many tables included. The
     model and field are those that declare it.
     """
     keys: dict[tuple[str, str], tuple] = {}
 
     def add(
-        owner: tuple, table: str, column: str, target_key: Key, to_name: str
+        owner: tuple,
+        table: str,
+        column: str,
+        target_key: Key,
+        to_name: str,
+        by_column: bool = False,
     ) -> None:
         target = state.models.get(target_key)
         to_field = target.fields.get(to_name) if target else None
@@ -716,7 +741,8 @@ def _foreign_keys(state: ProjectState) -> dict[tuple[str, str], tuple]:
             return  # a target outside the state: nothing to name the constraint by
         to_column = _bound(to_field, to_name).column
         name = _fk_name(table, column, _db_table(target), to_column)
-        keys[(_norm(table), name)] = (_norm(column), _table(target), *owner)
+        points_at = (_table(target), _norm(to_column)) if by_column else _table(target)
+        keys[(_norm(table), name)] = (_norm(column), points_at, *owner)
 
     for key, model_state in state.models.items():
         if not _has_table(model_state):
@@ -733,11 +759,12 @@ def _foreign_keys(state: ProjectState) -> dict[tuple[str, str], tuple]:
             target_key = _target(f, key)
             if not f.many_to_many:
                 add(
-                    ((key, field_name), _table_of(state, target_key)),
+                    ((key, field_name), _points_at(state, f, key)),
                     _db_table(model_state),
                     _bound(f, field_name).column,
                     target_key,
                     _referenced_field(state, f, key),
+                    by_column=True,
                 )
             elif f.remote_field.through is None:
                 through = f.db_table or truncate_name(
@@ -760,15 +787,16 @@ def _foreign_keys(state: ProjectState) -> dict[tuple[str, str], tuple]:
     return keys
 
 
-def _relations(state: ProjectState) -> dict[tuple, str | None]:
+def _relations(state: ProjectState) -> dict[tuple, object]:
     """What the models of ``state`` declare as a relation, with or without a
-    constraint, and the table it points at: (table, column) for each column, the
-    auto-created many-to-many tables included, and (model, field) for each field. A
-    relation is kept when either still points at the same table, so a state-only
+    constraint, and what it points at (``_points_at``): (table, column) for each
+    column, the auto-created many-to-many tables included, and (model, field) for
+    each field. A relation is kept when either still points at the same target, so
+    a state-only
     change of the table name, or a model that adopts the table (or the table it
     points at), keeps it.
     """
-    relations: dict[tuple, str | None] = {}
+    relations: dict[tuple, object] = {}
     for key, model_state in state.models.items():
         if not _has_table(model_state):
             continue
@@ -776,7 +804,7 @@ def _relations(state: ProjectState) -> dict[tuple, str | None]:
             if f.remote_field is None:
                 continue
             target = _target(f, key)
-            points_at = _table_of(state, target)
+            points_at = _points_at(state, f, key)
             relations[(key, name)] = points_at
             if not f.many_to_many:
                 relations[(_table(model_state), _column(f, name))] = points_at
@@ -802,17 +830,10 @@ def _dropped_columns(operations) -> set[tuple[str, str]]:
 # ── The walk ───────────────────────────────────────────────────────────────────────
 
 
-_STATE_WITHOUT_SCHEMA = (
-    migrations.RunSQL,
-    migrations.RunPython,
-    migrations.SeparateDatabaseAndState,
-)
-
-
 class _Linter:
     """Checks each operation of the new migrations against the state, then applies it."""
 
-    def __init__(self, state: ProjectState):
+    def __init__(self, state: ProjectState, released_indexes: Collection[str] = ()):
         self.state = state  # running state; mutated as operations are applied
         self.schema = released_schema(state)  # the previous release's tables and columns
         # Auto-created many-to-many tables of the previous release, with the columns
@@ -837,6 +858,9 @@ class _Linter:
         self.new_models: set[Key] = set()
         self.new_fields: set[tuple[Key, str]] = set()
         self.new_sql_tables: set[str] = set()  # CREATE TABLE in RunSQL
+        # Indexes that released migrations built: one may be unique, so building it
+        # again in this release does not make its drop harmless.
+        self.released_indexes = set(released_indexes)
         # Indexes that this release builds in the database, in the migration being
         # checked or an earlier new one. A state-only AddIndex is not one: it can
         # name an index that exists already.
@@ -943,15 +967,9 @@ class _Linter:
             # copy of the state through them; the real state changes through
             # state_operations.
             real, self.state = self.state, self.state.clone()
-            # A nested RunSQL, RunPython or SeparateDatabaseAndState changes the
-            # private state without its schema change: keys it removes stay.
-            kept_in_database = set()
-            for j, db_op in enumerate(op.database_operations):
-                nested = isinstance(db_op, _STATE_WITHOUT_SCHEMA)
-                before = set(_foreign_keys(self.state)) if nested else set()
-                self._check_and_apply(app_label, db_op, f"{path}.db.{j}")
-                if nested:
-                    kept_in_database |= before - set(_foreign_keys(self.state))
+            kept_in_database = self._database_operations(
+                app_label, op.database_operations, path
+            )
             # Constraints a Django operation in database_operations drops (an
             # AlterField or RemoveField that runs in the database too).
             in_database = set(_foreign_keys(self.state)) | kept_in_database
@@ -970,6 +988,35 @@ class _Linter:
         else:
             self._check_and_apply(app_label, op, path)
             self._track(app_label, op)
+
+    def _database_operations(self, app_label: str, operations, path: str) -> set:
+        """Check the operations that reach the database, a nested
+        SeparateDatabaseAndState's included, against the private state, and apply
+        them to it. Returns the foreign keys that left the private state with no
+        schema change that drops them: through the state_operations of a nested
+        RunSQL, RunPython or SeparateDatabaseAndState.
+        """
+        kept: set[tuple[str, str]] = set()
+        for j, db_op in enumerate(operations):
+            db_path = f"{path}.db.{j}"
+            before = set(_foreign_keys(self.state))
+            if isinstance(db_op, migrations.SeparateDatabaseAndState):
+                if not _from_django(db_op):
+                    self._report_project_class(db_op, db_path)
+                outer, self.state = self.state, self.state.clone()
+                inner_kept = self._database_operations(
+                    app_label, db_op.database_operations, db_path
+                )
+                dropped = before - set(_foreign_keys(self.state)) - inner_kept
+                self.state = outer
+                for state_op in db_op.state_operations:
+                    state_op.state_forwards(app_label, self.state)
+                kept |= before - set(_foreign_keys(self.state)) - dropped
+            else:
+                self._check_and_apply(app_label, db_op, db_path)
+                if isinstance(db_op, (migrations.RunSQL, migrations.RunPython)):
+                    kept |= before - set(_foreign_keys(self.state))
+        return kept
 
     def _check_and_apply(self, app_label: str, op, path: str) -> None:
         if isinstance(op, migrations.RemoveField):
@@ -1009,7 +1056,7 @@ class _Linter:
             f"{table}.{column} ({name})"
             for (table, name), (column, target, owner, owner_target) in before.items()
             # A relation is kept when it is still declared (missing: None is a
-            # target too) and points at the same table.
+            # target too) and points at the same target.
             if kept.get((table, column), _MISSING) != target
             and kept.get(owner, _MISSING) != owner_target
             and (table, column) not in dropped
@@ -1468,13 +1515,15 @@ class _Linter:
         """DROP INDEX names no table and does not say whether the index is unique. It
         is harmless for an index that this release builds: one it built earlier, or
         one that the same migration builds after the drop (DROP INDEX IF EXISTS
-        before CREATE INDEX CONCURRENTLY clears a build that was interrupted).
+        before CREATE INDEX CONCURRENTLY clears a build that was interrupted). Not
+        for a name a released migration built: the drop removes that index.
         """
         if name is None:
             self._report(path, "raw-sql", detail)
             return
         index = _norm(name.group(1))
-        if index not in self.new_indexes and index not in self.released_plain_indexes:
+        built_here = index in self.new_indexes and index not in self.released_indexes
+        if not built_here and index not in self.released_plain_indexes:
             self._report(
                 path,
                 "drop-unique",
@@ -1649,8 +1698,10 @@ def lint(
     released ones, which means it depends on a migration that is not released.
     """
     state = ProjectState(real_apps=set(real_apps))
+    released_indexes: set[str] = set()
     for migration in plan:
         if (migration.app_label, migration.name) in released:
+            released_indexes |= _built_indexes(migration.operations)
             try:
                 migration.mutate_state(state, preserve=False)
             except Exception as error:  # noqa: BLE001 - reported as one clear message
@@ -1659,7 +1710,7 @@ def lint(
                     f"not apply on top of the other released migrations ({error!r}). "
                     "A baseline has to list everything its migrations depend on."
                 ) from error
-    linter = _Linter(state)
+    linter = _Linter(state, released_indexes)
     for migration in plan:
         key = (migration.app_label, migration.name)
         if key in released:
