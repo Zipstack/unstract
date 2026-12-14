@@ -135,12 +135,13 @@ keeps the database name with `db_column` instead):
 1. N adds the new column, writes both and backfills.
 2. N+1 keeps writing both, copies again every row that differs and switches reads to
    the new column. Pods of N-1 changed old values during N's rollout, so a copy of only
-   `WHERE new IS NULL` misses rows; a copy of every row rewrites and locks the whole
-   table. Use `UPDATE <t> SET new = old WHERE new IS DISTINCT FROM old`, and for a type
-   change compare and copy the converted value
+   `WHERE new IS NULL` misses rows; a copy of every row rewrites every row and holds a
+   lock on each until it commits. Use
+   `UPDATE <t> SET new = old WHERE new IS DISTINCT FROM old`, and for a type change
+   compare and copy the converted value
    (`SET new = old::bigint WHERE new IS DISTINCT FROM old::bigint`), so that the
-   statement compiles and a loop over primary-key ranges ends. On a large table run it
-   in batches, in a migration with `atomic = False`.
+   statement compiles and a batch loop that repeats until no row changes ends. On a
+   large table run it in batches, in a migration with `atomic = False`.
 3. N+2 stops writing the old column and starts the two-release drop above.
 4. N+3 drops the old column.
 
@@ -160,10 +161,10 @@ as `pg_queue`'s, is released like any other migration.
 
 If a finding is a deliberate, safe exception, say so in the migration. `op` is the
 position in `operations` that the failure message prints, and one entry clears one
-finding. A waiver needs only the PR's ordinary approval: of the check's files, only
-`migration_baseline.txt` and the check itself need a code owner's. `drop-column`,
-`drop-table`, `rename-column`, `rename-table`, `state-drop-not-null` and
-`unclassified-drop` cannot be waived, whatever the reason:
+finding. A waiver needs only the PR's ordinary approval; a line added to
+`migration_baseline.txt` needs a code owner's. `drop-column`, `drop-table`,
+`rename-column`, `rename-table`, `state-drop-not-null` and `unclassified-drop` cannot be
+waived, whatever the reason:
 
 ```python
 class Migration(migrations.Migration):
@@ -176,8 +177,9 @@ class Migration(migrations.Migration):
 One break the check does not look for, so look for it yourself: a new table with a
 `ForeignKey` to an existing table. The previous release does not know the new table, so
 when it deletes a row the new table points at, nothing cascades and the delete fails on
-the constraint. If the previous release deletes rows of that table, declare the key with
-`db_constraint=False`.
+the constraint. Choose as for a `ForeignKey` added to an existing table (above): keep the
+constraint, or declare the key with `db_constraint=False`, and say which and why in the
+PR description.
 
 The check compares new migrations only against the newest release branch. A migration
 backported to an older release line that is still maintained is not checked against

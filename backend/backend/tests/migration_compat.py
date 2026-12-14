@@ -177,9 +177,11 @@ RULES: dict[str, tuple[str, str]] = {
         "In database_operations of the same SeparateDatabaseAndState, drop each "
         "constraint named above with its own RunSQL('ALTER TABLE <table> DROP "
         "CONSTRAINT <fk>'), and waive the drop-unique finding each gets, saying it is "
-        "a foreign key. The guard expects the name Django generates; if \\d <table> "
-        "in psql shows another one, or an earlier migration dropped it, drop that one "
-        "and waive this finding with its name.",
+        "a foreign key. The guard expects the name Django generates: if \\d <table> "
+        "in psql shows another name, drop that one; if an earlier migration already "
+        "dropped it, add nothing. If a later migration of this release declares the "
+        "relation again (a model moved to another app), keep the constraint. In those "
+        "cases waive this finding, naming the constraint and why.",
     ),
     "state-drop-not-null": (
         "The field leaves the model but its column stays NOT NULL with no database "
@@ -678,15 +680,21 @@ def _pk_name(model_state) -> str:
     return next((n for n, f in model_state.fields.items() if f.primary_key), "id")
 
 
-def _foreign_keys(state: ProjectState) -> dict[tuple[str, str], tuple[str, Key, str]]:
-    """(table, constraint name) -> (column, model, field), for every foreign key
-    constraint Django creates for the models of ``state``, the auto-created
-    many-to-many tables included. The model and field are those that declare it.
+def _table_of(state: ProjectState, key: Key) -> str | None:
+    model_state = state.models.get(key)
+    return _table(model_state) if model_state is not None else None
+
+
+def _foreign_keys(state: ProjectState) -> dict[tuple[str, str], tuple]:
+    """(table, constraint name) -> (column, the table it references, (model, field),
+    the table the field points at), for every foreign key constraint Django creates
+    for the models of ``state``, the auto-created many-to-many tables included. The
+    model and field are those that declare it.
     """
-    keys: dict[tuple[str, str], tuple[str, Key, str]] = {}
+    keys: dict[tuple[str, str], tuple] = {}
 
     def add(
-        owner: tuple[Key, str], table: str, column: str, target_key: Key, to_name: str
+        owner: tuple, table: str, column: str, target_key: Key, to_name: str
     ) -> None:
         target = state.models.get(target_key)
         to_field = target.fields.get(to_name) if target else None
@@ -694,7 +702,7 @@ def _foreign_keys(state: ProjectState) -> dict[tuple[str, str], tuple[str, Key, 
             return  # a target outside the state: nothing to name the constraint by
         to_column = _bound(to_field, to_name).column
         name = _fk_name(table, column, _db_table(target), to_column)
-        keys[(_norm(table), name)] = (_norm(column), *owner)
+        keys[(_norm(table), name)] = (_norm(column), _table(target), *owner)
 
     for key, model_state in state.models.items():
         if not _has_table(model_state):
@@ -711,7 +719,7 @@ def _foreign_keys(state: ProjectState) -> dict[tuple[str, str], tuple[str, Key, 
             target_key = _target(f, key)
             if not f.many_to_many:
                 add(
-                    (key, field_name),
+                    ((key, field_name), _table_of(state, target_key)),
                     _db_table(model_state),
                     _bound(f, field_name).column,
                     target_key,
@@ -724,13 +732,12 @@ def _foreign_keys(state: ProjectState) -> dict[tuple[str, str], tuple[str, Key, 
                 source, target = key[1], target_key[1]
                 if source == target:
                     source, target = f"from_{source}", f"to_{target}"
-                add(
-                    (key, field_name), through, f"{source}_id", key, _pk_name(model_state)
-                )
+                owner = ((key, field_name), _table_of(state, target_key))
+                add(owner, through, f"{source}_id", key, _pk_name(model_state))
                 target_state = state.models.get(target_key)
                 if target_state is not None:
                     add(
-                        (key, field_name),
+                        owner,
                         through,
                         f"{target}_id",
                         target_key,
@@ -739,24 +746,32 @@ def _foreign_keys(state: ProjectState) -> dict[tuple[str, str], tuple[str, Key, 
     return keys
 
 
-def _relations(state: ProjectState) -> set[tuple]:
+def _relations(state: ProjectState) -> dict[tuple, str | None]:
     """What the models of ``state`` declare as a relation, with or without a
-    constraint: (table, column) for each column, the auto-created many-to-many tables
-    included, and (model, field) for each field. A relation is kept when either is,
-    so a state-only change of the table name or of the model's app keeps it.
+    constraint, and the table it points at: (table, column) for each column, the
+    auto-created many-to-many tables included, and (model, field) for each field. A
+    relation is kept when either still points at the same table, so a state-only
+    change of the table name, or a model that adopts the table (or the table it
+    points at), keeps it.
     """
-    relations: set[tuple] = set()
+    relations: dict[tuple, str | None] = {}
     for key, model_state in state.models.items():
         if not _has_table(model_state):
             continue
         for name, f in model_state.fields.items():
             if f.remote_field is None:
                 continue
-            relations.add((key, name))
+            target = _target(f, key)
+            points_at = _table_of(state, target)
+            relations[(key, name)] = points_at
             if not f.many_to_many:
-                relations.add((_table(model_state), _column(f, name)))
+                relations[(_table(model_state), _column(f, name))] = points_at
             elif through := _auto_m2m_table(model_state, f, name):
-                relations |= {(through, c) for c in _auto_m2m_columns(key, f) - {"id"}}
+                source, other = key[1], target[1]
+                if source == other:
+                    source, other = f"from_{source}", f"to_{other}"
+                relations[(through, f"{source}_id")] = _table(model_state)
+                relations[(through, f"{other}_id")] = points_at
     return relations
 
 
@@ -809,6 +824,7 @@ class _Linter:
         self._migration = None
         self._kept: set[tuple[str, str]] = set()  # in the migration being checked
         self._kept_so_far: set[tuple[str, str]] = set()  # in it or an earlier new one
+        self._operations_so_far: list = []  # of the new migrations, in order
 
     # -- helpers --
     def _report(
@@ -890,7 +906,10 @@ class _Linter:
     def migration(self, migration) -> None:
         self._migration = migration
         self._kept = kept_defaults(migration.operations)
-        self._kept_so_far |= self._kept
+        # Read in order across migrations: a later SET NOT NULL takes back an earlier
+        # DROP NOT NULL, and a later DROP DEFAULT an earlier default.
+        self._operations_so_far += migration.operations
+        self._kept_so_far = kept_defaults(self._operations_so_far)
         self.new_indexes |= _built_indexes(migration.operations)
         for i, op in enumerate(migration.operations):
             self._operation(migration.app_label, op, str(i))
@@ -946,9 +965,9 @@ class _Linter:
         removed = _dropped_constraints(database_operations)
         left = sorted(
             f"{table}.{column} ({name})"
-            for (table, name), (column, model, field_name) in before.items()
-            if (table, column) not in kept
-            and (model, field_name) not in kept
+            for (table, name), (column, target, owner, owner_target) in before.items()
+            if kept.get((table, column)) != target
+            and kept.get(owner) != owner_target
             and (table, column) not in dropped
             and (table, name) not in removed
         )
@@ -1516,12 +1535,16 @@ class _Linter:
             if model_field is not None or m2m:
                 self._report(path, "alter-column-type", detail, table)
         elif _SETS_DEFAULT.match(change):
-            if model_field is None and not m2m and self._unique_in_state(table, column):
+            # A function call (gen_random_uuid(), nextval(...)) may differ per row.
+            constant = not re.search(r"\w\s*\(", _without_literals(change))
+            new_column = model_field is None and not m2m
+            if constant and new_column and self._unique_in_state(table, column):
                 self._report(
                     path,
                     "add-unique",
                     f"{detail} (a unique column of this release: the previous release "
-                    "does not write it, so each of its INSERTs gets this same value)",
+                    "does not write it, so each of its INSERTs gets this same constant "
+                    "default)",
                 )
         elif not _DROPS_NOT_NULL.match(change):
             # DROP DEFAULT and a NULL default included: an INSERT that omits the

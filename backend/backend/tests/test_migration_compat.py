@@ -763,6 +763,75 @@ class RuleTests(SimpleTestCase):
             {(table, name.strip('"')) for table, name in expected},
         )
 
+    def test_constraint_names_for_other_kinds_of_relation(self) -> None:
+        """to_field, a many-to-many to the same model, and one with a through model."""
+        released = _migration(
+            "0001_initial",
+            [
+                migrations.CreateModel(
+                    "Owner",
+                    [
+                        ("key", models.CharField(max_length=8, primary_key=True)),
+                        ("code", models.CharField(max_length=8, unique=True)),
+                    ],
+                ),
+                migrations.CreateModel(
+                    "Node",
+                    [
+                        ("id", models.BigAutoField(primary_key=True)),
+                        (
+                            "owner",
+                            models.ForeignKey(
+                                "probe.Owner", models.CASCADE, to_field="code"
+                            ),
+                        ),
+                        ("peers", models.ManyToManyField("probe.Node")),
+                    ],
+                ),
+                migrations.CreateModel(
+                    "Link",
+                    [
+                        ("id", models.BigAutoField(primary_key=True)),
+                        ("node", models.ForeignKey("probe.Node", models.CASCADE)),
+                        ("owner", models.ForeignKey("probe.Owner", models.CASCADE)),
+                    ],
+                ),
+                migrations.AddField(
+                    "owner",
+                    "nodes",
+                    models.ManyToManyField("probe.Node", through="probe.Link"),
+                ),
+            ],
+        )
+        state = ProjectState()
+        released.mutate_state(state, preserve=False)
+        editor = connection.SchemaEditorClass(connection)
+        suffix = "_fk_%(to_table)s_%(to_column)s"
+        node = state.apps.get_model("probe", "node")
+        peers = node._meta.get_field("peers").remote_field.through
+        made = set()
+        for model in (node, peers, state.apps.get_model("probe", "link")):
+            for f in model._meta.concrete_fields:
+                if f.remote_field is not None:
+                    name = str(editor._fk_constraint_name(model, f, suffix)).strip('"')
+                    made.add((model._meta.db_table, name))
+        # Node.owner, the two keys of probe_node_peers, Link.node and Link.owner;
+        # none for the through model's relation itself.
+        self.assertEqual(len(made), 5)
+        self.assertEqual(set(compat._foreign_keys(state)), made)
+
+    def test_a_state_only_change_of_target_must_drop_the_foreign_key(self) -> None:
+        retarget = migrations.SeparateDatabaseAndState(
+            state_operations=[
+                migrations.AlterField(
+                    "widget",
+                    "owner",
+                    models.ForeignKey("probe.Tag", models.CASCADE, null=True),
+                )
+            ]
+        )
+        self.assertEqual(_lint(retarget), [("0", "state-drop-foreign-key")])
+
     def test_a_state_only_removal_must_drop_the_foreign_key(self) -> None:
         def state_only(state_operation, *sql):
             return migrations.SeparateDatabaseAndState(
@@ -913,6 +982,19 @@ class RuleTests(SimpleTestCase):
         )
         # A later DROP NOT NULL wins again.
         self.assertEqual(_lint(ADD_ACTIVE, restore, drop), [])
+        # Across migrations of one release too.
+        findings = compat.lint(
+            [
+                _released(),
+                _migration("0002_active", [ADD_ACTIVE, drop]),
+                _migration("0003_required", [restore]),
+            ],
+            RELEASED,
+        )
+        self.assertEqual(
+            [(f.migration, f.op, f.rule) for f in findings],
+            [("0003_required", "0", "add-not-null")],
+        )
 
     def test_on_delete_set_default_is_not_a_column_default(self) -> None:
         for action in ("ON DELETE SET DEFAULT", "on update set default"):
@@ -948,6 +1030,35 @@ class RuleTests(SimpleTestCase):
             "widget", "slug", models.CharField(max_length=8, null=True)
         )
         self.assertEqual(_lint(plain, default), [])
+        # A default that may differ per row gives no two INSERTs the same value.
+        for per_row in ("gen_random_uuid()", "nextval('widget_slug_seq')"):
+            with self.subTest(per_row):
+                set_per_row = migrations.RunSQL(
+                    f"ALTER TABLE widget ALTER COLUMN slug SET DEFAULT {per_row}"
+                )
+                self.assertEqual(
+                    _lint(unique, set_per_row), [("0", "implicit-index")]
+                )
+        # A constant cast is still one value.
+        cast = migrations.RunSQL(
+            "ALTER TABLE widget ALTER COLUMN slug SET DEFAULT 'x'::varchar"
+        )
+        self.assertEqual(
+            _lint(unique, cast), [("0", "implicit-index"), ("1", "add-unique")]
+        )
+        # A column the previous release already declares unique: it writes it.
+        released = _released(
+            migrations.AddField(
+                "widget", "sku", models.CharField(max_length=8, null=True, unique=True)
+            )
+        )
+        self.assertEqual(
+            _lint(
+                migrations.RunSQL("ALTER TABLE widget ALTER COLUMN sku SET DEFAULT 'x'"),
+                released=released,
+            ),
+            [],
+        )
         self.assertEqual(
             _lint(
                 unique,
