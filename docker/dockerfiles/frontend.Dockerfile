@@ -35,10 +35,10 @@ ENV PORT=80
 EXPOSE 80
 
 # /app stays root-owned and read-only to the bun user (1000), except src/,
-# which the cloud DevSpace loop syncs into, and Vite's cache. The user is
+# which a live-update sync writes into, and Vite's cache. The user is
 # numeric so a runAsNonRoot pod can verify it. Port 80 as non-root needs
 # net.ipv4.ip_unprivileged_port_start=0: Docker sets it outside --network
-# host; the unstract-cloud dev pod sets it on Kubernetes.
+# host; on Kubernetes the pod must set it.
 RUN chown -R 1000:1000 /app/src \
     && mkdir -p /app/node_modules/.vite \
     && chown 1000:1000 /app/node_modules/.vite
