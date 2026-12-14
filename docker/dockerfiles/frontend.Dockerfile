@@ -34,21 +34,11 @@ ENV VITE_DISTRIBUTION=${VITE_DISTRIBUTION}
 ENV PORT=80
 EXPOSE 80
 
-# Run the dev server as the base image's unprivileged `bun` user (uid/gid
-# 1000), not root. A dev server that can be reached can be made to run code,
-# and as root that code could rewrite anything in the image. /app stays owned
-# by root and read-only to `bun`, except:
-#   - src/: the cloud DevSpace live-update loop syncs source into it as `bun`.
-#   - node_modules/.vite: Vite's dependency cache.
-# The user is numeric so that a pod with runAsNonRoot can verify it; the
-# kubelet refuses to start a container whose image user is a name.
-# Port 80 as non-root needs net.ipv4.ip_unprivileged_port_start=0. Docker sets
-# it in containers that have their own network namespace (not --network host).
-# On Kubernetes the pod must set it; the unstract-cloud chart does for its
-# dev-server pod.
-# Local `docker compose watch` (sample.compose.override.yaml) syncs all of
-# frontend/ and chowns what it copies to `bun`, but deletes as `bun`, so
-# deleting a file outside src/ does not reach the container. Rebuild for that.
+# /app stays root-owned and read-only to the bun user (1000), except src/,
+# which the cloud DevSpace loop syncs into, and Vite's cache. The user is
+# numeric so a runAsNonRoot pod can verify it. Port 80 as non-root needs
+# net.ipv4.ip_unprivileged_port_start=0: Docker sets it outside --network
+# host; the unstract-cloud dev pod sets it on Kubernetes.
 RUN chown -R 1000:1000 /app/src \
     && mkdir -p /app/node_modules/.vite \
     && chown 1000:1000 /app/node_modules/.vite
