@@ -62,12 +62,15 @@ function OAuthPanel({
   state,
   onStart,
   signedIn,
+  disabled,
 }: Readonly<{
   backend: string;
   state: OAuthState;
   onStart: () => void;
   /** The saved connector carries an account already. */
   signedIn: boolean;
+  /** A test or save is running: it carries the current account, and a save closes the dialog. */
+  disabled: boolean;
 }>): JSX.Element {
   const provider = PROVIDER_LABELS[backend] ?? "the provider";
   if (state.status === "blocked") {
@@ -75,7 +78,7 @@ function OAuthPanel({
       <InlineAlert kind="warning" title="The sign-in window was blocked">
         Allow pop-ups for this site in your browser, then{" "}
         <Link asChild>
-          <button type="button" onClick={onStart}>
+          <button type="button" onClick={onStart} disabled={disabled}>
             try again
           </button>
         </Link>
@@ -95,7 +98,7 @@ function OAuthPanel({
       {state.status === "failed" && (
         <InlineAlert
           title="Sign-in failed"
-          onRetry={onStart}
+          onRetry={disabled ? undefined : onStart}
           retryLabel="Try again"
         >
           {state.message}
@@ -111,6 +114,7 @@ function OAuthPanel({
           variant={signedIn ? "outline" : "primary"}
           onClick={onStart}
           loading={state.status === "pending"}
+          disabled={disabled}
         >
           Sign in with {provider}
         </Button>
@@ -358,6 +362,7 @@ function ConfigureForm({
               oauth.start();
             }}
             signedIn={storedTokens}
+            disabled={busy}
           />
         )}
         <SchemaForm

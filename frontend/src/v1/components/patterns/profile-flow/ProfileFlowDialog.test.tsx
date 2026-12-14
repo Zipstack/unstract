@@ -686,6 +686,28 @@ describe("ProfileFlowDialog: connectors", () => {
     ]);
   });
 
+  it("offers no new sign-in while a save runs", async () => {
+    connectorApi();
+    let release: (() => void) | undefined;
+    mockApi(
+      http.patch(path("/connector/c1/"), async () => {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return HttpResponse.json(gdriveDetail);
+      }),
+    );
+    const { user, onSaved } = renderDialog({ target: CONNECTOR, editId: "c1" });
+    await screen.findByLabelText("Name of the connector *");
+    const signIn = screen.getByRole("button", { name: "Sign in with Google" });
+    expect(signIn).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(release).toBeDefined());
+    expect(signIn).toBeDisabled();
+    release?.();
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+  });
+
   it("signs in first when an edited connector has no stored tokens", async () => {
     connectorApi();
     mockApi(
