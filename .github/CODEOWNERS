@@ -2,7 +2,7 @@
 
 # GitHub Actions surface: workflow definitions and release scripts run with
 # elevated credentials; changes need a devops review — and so does this file,
-# which defines that gate. (Context: post-HashiCorp-breach hardening, Dec 2026.)
+# which defines that gate.
 # NOTE: GitHub silently ignores these rules unless @Zipstack/devops has write
 # access on this repo.
 /.github/workflows/  @Zipstack/devops
