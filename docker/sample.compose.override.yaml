@@ -24,6 +24,9 @@ services:
       - ../frontend/.env
     develop:
       watch:
+        # The dev image runs as a non-root user that can write only src/.
+        # Deleting a file outside src/ (public/, index.html, config) is not
+        # synced; rebuild the image after such a delete.
         - action: sync
           path: ../frontend/
           target: /app

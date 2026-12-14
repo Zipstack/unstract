@@ -34,19 +34,25 @@ ENV VITE_DISTRIBUTION=${VITE_DISTRIBUTION}
 ENV PORT=80
 EXPOSE 80
 
-# Run the dev server as the image's unprivileged `bun` user, not root. A dev
-# server that can be reached can be made to run code, and as root that code
-# could rewrite anything in the image. Everything stays owned by root and
-# read-only to `bun`, except what the dev server or a sync must write:
-#   - src/: the live-update loop syncs source into it.
-#   - node_modules/.vite and .vite-temp: Vite's dependency cache and the
-#     bundled config it writes on start.
-# Binding port 80 as non-root needs net.ipv4.ip_unprivileged_port_start=0.
-# Docker sets that in every container; on Kubernetes the pod sets it.
-RUN chown -R bun:bun /app/src \
-    && mkdir -p /app/node_modules/.vite /app/node_modules/.vite-temp \
-    && chown bun:bun /app/node_modules/.vite /app/node_modules/.vite-temp
-USER bun
+# Run the dev server as the base image's unprivileged `bun` user (uid/gid
+# 1000), not root. A dev server that can be reached can be made to run code,
+# and as root that code could rewrite anything in the image. /app stays owned
+# by root and read-only to `bun`, except:
+#   - src/: the cloud DevSpace live-update loop syncs source into it as `bun`.
+#   - node_modules/.vite: Vite's dependency cache.
+# The user is numeric so that a pod with runAsNonRoot can verify it; the
+# kubelet refuses to start a container whose image user is a name.
+# Port 80 as non-root needs net.ipv4.ip_unprivileged_port_start=0. Docker sets
+# it in containers that have their own network namespace (not --network host).
+# On Kubernetes the pod must set it; the unstract-cloud chart does for its
+# dev-server pod.
+# Local `docker compose watch` (sample.compose.override.yaml) syncs all of
+# frontend/ and chowns what it copies to `bun`, but deletes as `bun`, so
+# deleting a file outside src/ does not reach the container. Rebuild for that.
+RUN chown -R 1000:1000 /app/src \
+    && mkdir -p /app/node_modules/.vite \
+    && chown 1000:1000 /app/node_modules/.vite
+USER 1000:1000
 
 # Run the environment config script before starting the
 # dev server, as the node alpine base image does not
