@@ -1,3 +1,4 @@
+import { Chip } from "@v1/components/ui/display";
 import { fieldControlClass, fieldFrameVariants } from "@v1/components/ui/form";
 import { cn } from "@v1/lib/cn";
 import { mergeRefs } from "@v1/lib/merge-refs";
@@ -11,7 +12,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { Chip } from "./Chip";
 import type { SelectOption } from "./options";
 import {
   ChevronButton,

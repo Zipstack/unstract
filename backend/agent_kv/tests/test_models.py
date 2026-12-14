@@ -104,7 +104,7 @@ def test_mark_terminal_accepts_every_terminal_status(m_objects, good_status):
 
 def test_extractor_declares_its_choices():
     field = AgentKVJob._meta.get_field("extractor")
-    assert {value for value, _ in field.choices} == {"kv", "table"}
+    assert {value for value, _ in field.choices} == {"kv", "table", "multi"}
 
 
 def test_extractor_has_no_default():

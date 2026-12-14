@@ -8,7 +8,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
- * The log viewer for one Agentic Extraction job.
+ * The log viewer for one SuperExtract job.
  *
  * What these pin is the pair of URLs and the two "nothing to show" cases. The
  * URLs matter because there are TWO log surfaces for the same data: the public
@@ -344,6 +344,42 @@ describe("AgentKvJobLogs", () => {
         "The table extractor does not write an execution log",
       ),
     ).toBeInTheDocument();
+  });
+
+  it("names a job that ran both extractors and which run wrote each line", async () => {
+    reply({
+      job: kvJob("RUNNING", "multi"),
+      lines: [
+        {
+          seq: 1,
+          event_time: "2026-12-07T05:12:31.020Z",
+          level: "INFO",
+          stage: "document_processing",
+          extractor: "kv",
+          message: "Extraction started",
+        },
+      ],
+    });
+    render(<AgentKvJobLogs />);
+
+    expect(await screen.findByText("kv + table")).toBeInTheDocument();
+    expect(await screen.findByText("Extraction started")).toBeInTheDocument();
+    expect(
+      screen.getByRole("columnheader", { name: "Extractor" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "kv" })).toBeInTheDocument();
+  });
+
+  it("shows no per-line extractor column for a single-extractor job", async () => {
+    reply({ job: kvJob("COMPLETED") });
+    render(<AgentKvJobLogs />);
+
+    expect(
+      await screen.findByText("No log lines for this job"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("columnheader", { name: "Extractor" }),
+    ).toBeNull();
   });
 
   it("reports an empty kv log as empty", async () => {

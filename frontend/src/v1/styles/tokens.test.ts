@@ -187,3 +187,33 @@ it("code and diff text colours meet WCAG AA (4.5:1) on every surface they sit on
     }
   }
 });
+
+// StatusChip, RunHistoryBar, Badge, Avatar and StatTile put foreground text on
+// these fills, or on the page and card behind them.
+it("foreground text on the status and badge fills meets WCAG AA (4.5:1) in every mode", () => {
+  const value = (name: string, mode: (typeof THEME_MODES)[number]) =>
+    TOKENS.find((t) => t.name === name)?.values[mode] as string;
+  for (const mode of THEME_MODES) {
+    const fills: Record<string, string> = {
+      input: value("input", mode),
+      "primary-muted": value("primary-muted", mode),
+      background: value("background", mode),
+      card: value("card", mode),
+    };
+    for (const tone of ["success", "warning", "destructive"]) {
+      // `bg-<tone>/10`, on the page and on a card.
+      for (const base of ["background", "card"]) {
+        fills[`${tone}/10 on ${base}`] = over(
+          `${value(tone, mode)}1a`,
+          value(base, mode),
+        );
+      }
+    }
+    for (const [fill, colour] of Object.entries(fills)) {
+      expect(
+        contrast(value("foreground", mode), colour),
+        `foreground on ${fill} in ${mode}`,
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+  }
+});

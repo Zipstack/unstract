@@ -417,7 +417,7 @@ services:
     depends_on:
       - db
       - redis
-      - rabbitmq   # still dispatches the tool-execution RPC to the Celery executor (until the executor/tool-RPC moves to PG)
+      - rabbitmq   # unused: nothing publishes to it; remove together with the rabbitmq service
     environment:
       - ENVIRONMENT=development
       - APPLICATION_NAME=unstract-worker-pg-fileproc
@@ -458,7 +458,7 @@ services:
     depends_on:
       - db
       - redis
-      - rabbitmq   # may dispatch Celery notifications when not PG-routed (until notifications move to PG)
+      - rabbitmq   # unused: nothing publishes to it; remove together with the rabbitmq service
     environment:
       - ENVIRONMENT=development
       - APPLICATION_NAME=unstract-worker-pg-callback
@@ -497,7 +497,7 @@ services:
     depends_on:
       - db
       - redis
-      - rabbitmq   # the trigger dispatches async_execute_bin (Celery path when not PG-routed)
+      - rabbitmq   # unused: nothing publishes to it; remove together with the rabbitmq service
     environment:
       - ENVIRONMENT=development
       - APPLICATION_NAME=unstract-worker-pg-scheduler
@@ -663,10 +663,10 @@ services:
   # IDE callback consumer (③c) — drains the ``ide_callback`` queue the executor
   # self-chains onto for async/callback dispatch (Prompt Studio run/index/extract,
   # lookups). Registers the ide_callback worker's tasks (ide_prompt_complete,
-  # ide_index_complete, extraction_complete, …). Idle (receives no work) until
-  # dispatch_with_callback routes to PG (i.e. the gating flag is on); the Celery
-  # ``worker-ide-callback`` still serves the Celery path. No broker dependency:
-  # these callbacks only do API writes + ws emits, never an onward Celery dispatch.
+  # ide_index_complete, extraction_complete, …). The only IDE-callback consumer:
+  # dispatch_with_callback always enqueues to PG, so scaling this to zero strands
+  # every Prompt Studio result. No broker dependency: these callbacks only do API
+  # writes + ws emits, never an onward dispatch.
   # Lightweight, so a modest concurrency suffices; scale via replicas (SKIP LOCKED).
   worker-pg-ide-callback:
     image: unstract/worker-unified:${VERSION}
