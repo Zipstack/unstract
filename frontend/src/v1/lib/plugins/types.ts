@@ -25,6 +25,7 @@ export const SLOT_IDS = [
   "dashboard.attention-items",
   "route.entitlement",
   "route.platform-admin",
+  "page.lw-account",
 ] as const;
 export type SlotId = (typeof SLOT_IDS)[number];
 
