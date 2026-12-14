@@ -106,7 +106,9 @@ migration has to leave the previous release working. CI checks this in
 - removes a relation from the models only, or points it at another table (a state-only
   `RemoveField` of a `ForeignKey` or `ManyToManyField`, `DeleteModel` of a model with
   one, or an `AlterField` that changes the target), and leaves its foreign key
-  constraint in the database (`state-drop-foreign-key`).
+  constraint in the database (`state-drop-foreign-key`). To point a relation at another
+  table, run the `AlterField` in `database_operations` too, so Django swaps the
+  constraint (reported as `add-constraint`).
 - builds an index on an existing table without `AddIndexConcurrently` (which needs
   `atomic = False`).
 - runs `RunPython`, or SQL the check does not recognise, without saying why the previous

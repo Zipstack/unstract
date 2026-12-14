@@ -174,8 +174,11 @@ RULES: dict[str, tuple[str, str]] = {
         "key constraint stays in the database. This breaks the NEW release: it no "
         "longer cascades to these rows "
         "or sets them NULL, so its delete of a parent row they point at fails at "
-        "commit.",
-        "In database_operations of the same SeparateDatabaseAndState, drop each "
+        "commit; after a retarget, its writes of ids from the new table fail too.",
+        "To point a relation at another table, run the AlterField in "
+        "database_operations as well: Django drops the old key and adds the new one "
+        "(reported as add-constraint). Otherwise, in database_operations of the same "
+        "SeparateDatabaseAndState, drop each "
         "constraint named above with its own RunSQL('ALTER TABLE <table> DROP "
         "CONSTRAINT <fk>'), and waive the drop-unique finding each gets, saying it is "
         "a foreign key. The guard expects the name Django generates: if \\d <table> "
@@ -799,6 +802,13 @@ def _dropped_columns(operations) -> set[tuple[str, str]]:
 # ── The walk ───────────────────────────────────────────────────────────────────────
 
 
+_STATE_WITHOUT_SCHEMA = (
+    migrations.RunSQL,
+    migrations.RunPython,
+    migrations.SeparateDatabaseAndState,
+)
+
+
 class _Linter:
     """Checks each operation of the new migrations against the state, then applies it."""
 
@@ -933,11 +943,18 @@ class _Linter:
             # copy of the state through them; the real state changes through
             # state_operations.
             real, self.state = self.state, self.state.clone()
+            # A nested RunSQL, RunPython or SeparateDatabaseAndState changes the
+            # private state without its schema change: keys it removes stay.
+            kept_in_database = set()
             for j, db_op in enumerate(op.database_operations):
+                nested = isinstance(db_op, _STATE_WITHOUT_SCHEMA)
+                before = set(_foreign_keys(self.state)) if nested else set()
                 self._check_and_apply(app_label, db_op, f"{path}.db.{j}")
+                if nested:
+                    kept_in_database |= before - set(_foreign_keys(self.state))
             # Constraints a Django operation in database_operations drops (an
             # AlterField or RemoveField that runs in the database too).
-            in_database = _foreign_keys(self.state)
+            in_database = set(_foreign_keys(self.state)) | kept_in_database
             self.state = real
             self._state_only(
                 app_label,

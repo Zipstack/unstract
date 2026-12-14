@@ -850,6 +850,17 @@ class RuleTests(SimpleTestCase):
             database_operations=[to_tag], state_operations=[to_tag]
         )
         self.assertEqual(_lint(both), [("0.db.0", "add-constraint")])
+        # A nested RunSQL's state_operations reach no database: its SQL keeps the key.
+        nested = migrations.SeparateDatabaseAndState(
+            database_operations=[
+                migrations.RunSQL(
+                    "ALTER TABLE widget ALTER COLUMN owner_id DROP NOT NULL",
+                    state_operations=[migrations.RemoveField("widget", "owner")],
+                )
+            ],
+            state_operations=[migrations.RemoveField("widget", "owner")],
+        )
+        self.assertEqual(_lint(nested), [("0", "state-drop-foreign-key")])
 
     def test_a_state_only_removal_must_drop_the_foreign_key(self) -> None:
         def state_only(state_operation, *sql):
