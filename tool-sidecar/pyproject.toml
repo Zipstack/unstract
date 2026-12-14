@@ -22,6 +22,11 @@ deploy = [
     "opentelemetry-exporter-otlp",
 ]
 
+[tool.uv]
+# grpcio comes in through the OTLP exporter. 1.83+ offers the hybrid
+# post-quantum TLS key exchange (X25519MLKEM768).
+constraint-dependencies = ["grpcio>=1.83.0"]
+
 [tool.uv.sources]
 unstract-core = { path = "../unstract/core", editable = true }
 
