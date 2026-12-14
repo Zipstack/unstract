@@ -34,6 +34,20 @@ ENV VITE_DISTRIBUTION=${VITE_DISTRIBUTION}
 ENV PORT=80
 EXPOSE 80
 
+# Run the dev server as the image's unprivileged `bun` user, not root. A dev
+# server that can be reached can be made to run code, and as root that code
+# could rewrite anything in the image. Everything stays owned by root and
+# read-only to `bun`, except what the dev server or a sync must write:
+#   - src/: the live-update loop syncs source into it.
+#   - node_modules/.vite and .vite-temp: Vite's dependency cache and the
+#     bundled config it writes on start.
+# Binding port 80 as non-root needs net.ipv4.ip_unprivileged_port_start=0.
+# Docker sets that in every container; on Kubernetes the pod sets it.
+RUN chown -R bun:bun /app/src \
+    && mkdir -p /app/node_modules/.vite /app/node_modules/.vite-temp \
+    && chown bun:bun /app/node_modules/.vite /app/node_modules/.vite-temp
+USER bun
+
 # Run the environment config script before starting the
 # dev server, as the node alpine base image does not
 # auto-run /docker-entrypoint.d/*.
