@@ -280,7 +280,7 @@ check_internal_service_api_keys() {
     internal_service_api_key_warning="$red_text""WARNING: INTERNAL_SERVICE_API_KEY must be set to the same value in backend/.env and workers/.env, but it differs or is empty, so some or all worker calls to the backend will fail. Set the same new random value in both, $rerun_hint.""$default_text"
     echo -e "$internal_service_api_key_warning" >&2
   elif [ "$backend_key" == "dev-internal-key-123" ] || [ "$workers_key" == "dev-internal-key-123" ]; then
-    internal_service_api_key_warning="$yellow_text""WARNING: INTERNAL_SERVICE_API_KEY is the public sample value. Set the same new random value in backend/.env and workers/.env, $rerun_hint.""$default_text"
+    internal_service_api_key_warning="$yellow_text""WARNING: INTERNAL_SERVICE_API_KEY is the old public sample value. Set the same new random value in backend/.env and workers/.env, $rerun_hint.""$default_text"
     echo -e "$internal_service_api_key_warning" >&2
   fi
 }
