@@ -50,7 +50,7 @@ uv run sample_script.py
 #### Running commands
 
 - If you plan to run the django server locally, make sure the dependent services are up (either locally or through docker compose)
-- Copy `sample.env` into `.env` and update the necessary variables. Set `INTERNAL_SERVICE_API_KEY` to the same random value here and in `workers/.env` (generate one with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`); it is empty in `sample.env` and the backend refuses internal calls until it is set. For eg:
+- Copy `sample.env` into `.env` and update the necessary variables. For eg:
 
 ```bash
 DJANGO_SETTINGS_MODULE='backend.settings.dev'

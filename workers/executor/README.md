@@ -54,7 +54,6 @@ Defined in `docker/docker-compose.yaml` as `worker-executor-v2`. Uses the unifie
 ```bash
 cd workers
 cp sample.env .env
-# Edit .env: change Docker hostnames to localhost, and set INTERNAL_SERVICE_API_KEY
-# to the value in backend/.env
+# Edit .env: change Docker hostnames to localhost
 ./run-worker.sh executor
 ```

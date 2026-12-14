@@ -54,7 +54,7 @@ cp sample.env .env
 
 # Or use environment variables
 export INTERNAL_API_BASE_URL="http://localhost:8000/internal"
-export INTERNAL_SERVICE_API_KEY="<same value as INTERNAL_SERVICE_API_KEY in backend/.env>"
+export INTERNAL_SERVICE_API_KEY="internal-celery-worker-key-123"
 export CELERY_BROKER_URL="redis://localhost:6379/0"
 ```
 
