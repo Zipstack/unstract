@@ -444,6 +444,75 @@ it("stops at a failed step, says what was saved and shows the access as it is no
   ).not.toBeInTheDocument();
 });
 
+it("keeps the draft when the read after a partly saved Apply fails, until Retry reads it", async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  const calls: Call[] = [];
+  let reads = 0;
+  let readFails = false;
+  const promotedAccess: RawAccess = {
+    ...accessFixture,
+    co_owners: [
+      ...accessFixture.co_owners,
+      { id: 3, email: "linus@example.com" },
+    ],
+  };
+  mockApi(
+    http.get(path("/adapter/users/r-1/"), () => {
+      reads += 1;
+      if (readFails) {
+        return HttpResponse.json({ detail: "Unavailable" }, { status: 503 });
+      }
+      return HttpResponse.json(reads > 1 ? promotedAccess : accessFixture);
+    }),
+    http.post(path("/adapter/r-1/share/"), () =>
+      HttpResponse.json({ detail: "Forbidden" }, { status: 403 }),
+    ),
+    ...adapterHandlers(calls),
+  );
+  const { user } = renderV1(<Harness />);
+  const dialog = await openDialog();
+  await user.click(
+    within(dialog).getByRole("button", {
+      name: "Access for linus@example.com",
+    }),
+  );
+  await user.click(screen.getByRole("menuitem", { name: "Make co-owner" }));
+  await user.click(
+    within(dialog).getByRole("switch", {
+      name: "Share with everyone in Example Org",
+    }),
+  );
+  readFails = true;
+  await user.click(within(dialog).getByRole("button", { name: "Apply" }));
+
+  const alert = await within(dialog).findByRole("alert");
+  expect(alert).toHaveTextContent("1 of 2 changes were saved");
+  expect(alert).toHaveTextContent(
+    "The access list could not be read again, so it may be out of date.",
+  );
+  expect(alert).not.toHaveTextContent("The list shows the access as it is now");
+  // The draft is kept: the list it would reset to predates the Apply.
+  expect(
+    within(dialog).getByRole("switch", {
+      name: "Share with everyone in Example Org",
+    }),
+  ).toBeChecked();
+
+  readFails = false;
+  await user.click(within(alert).getByRole("button", { name: "Retry" }));
+  await waitFor(() =>
+    expect(rowNames(dialog)).toContain("linuslinus@example.comCo-owner"),
+  );
+  expect(
+    within(dialog).getByRole("switch", {
+      name: "Share with everyone in Example Org",
+    }),
+  ).not.toBeChecked();
+  expect(within(dialog).getByRole("alert")).toHaveTextContent(
+    "The list shows the access as it is now.",
+  );
+});
+
 it("says nothing was saved when the first step fails", async () => {
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
   mockApi(
