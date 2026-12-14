@@ -70,9 +70,10 @@ export function ShareAccessDialog({
   // Remounting the form after a partly saved Apply drops the draft, so the
   // refetched list shows what was saved instead of the user's leftovers.
   const [formKey, setFormKey] = useState(0);
-  // The read after a partly saved Apply failed: the list predates the Apply,
-  // so the draft is kept until a Retry reads it.
+  // The re-read after a partly saved Apply failed; the cached list predates the Apply.
   const [refreshFailed, setRefreshFailed] = useState(false);
+  // Edits made while Retry reads would be lost when its success remounts the form.
+  const [retrying, setRetrying] = useState(false);
 
   const handleOpenChange = (next: boolean) => {
     if (!next) {
@@ -80,6 +81,17 @@ export function ShareAccessDialog({
       setRefreshFailed(false);
     }
     onOpenChange(next);
+  };
+
+  const retryRead = () => {
+    setRetrying(true);
+    void queries.access.refetch().then((result) => {
+      setRetrying(false);
+      if (result.isSuccess) {
+        setRefreshFailed(false);
+        setFormKey((k) => k + 1);
+      }
+    });
   };
 
   return (
@@ -104,24 +116,18 @@ export function ShareAccessDialog({
             allowOrgShare={allowOrgShare}
             canEdit={canEdit}
             applying={apply.isPending}
+            locked={retrying}
             error={
               apply.error ? (
                 <ApplyFailed
                   error={apply.error}
                   refreshFailed={refreshFailed}
-                  onRetry={() => {
-                    void queries.access.refetch().then((result) => {
-                      if (result.isSuccess) {
-                        setRefreshFailed(false);
-                        setFormKey((k) => k + 1);
-                      }
-                    });
-                  }}
+                  onRetry={retrying ? undefined : retryRead}
                 />
               ) : null
             }
             onStartOver={() => {
-              if (!apply.isPending) {
+              if (!apply.isPending && !retrying) {
                 apply.reset();
                 setRefreshFailed(false);
               }
@@ -144,6 +150,7 @@ export function ShareAccessDialog({
                   if (read?.status === "error") {
                     setRefreshFailed(true);
                   } else {
+                    setRefreshFailed(false);
                     setFormKey((k) => k + 1);
                   }
                 },
@@ -191,7 +198,8 @@ function ApplyFailed({
 }: Readonly<{
   error: ShareApplyError;
   refreshFailed: boolean;
-  onRetry: () => void;
+  /** Undefined while a Retry runs. */
+  onRetry?: () => void;
 }>): JSX.Element {
   const notSent = error.total - error.applied;
   const saved = `${error.applied} of ${error.total} changes were saved; the other ${notSent} were not.`;

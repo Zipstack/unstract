@@ -46,6 +46,8 @@ export type ShareAccessFormProps = Readonly<{
   /** False shows the access list only, with a Close button. */
   canEdit: boolean;
   applying?: boolean;
+  /** Locks every control without Apply's spinner, e.g. while the list is read again. */
+  locked?: boolean;
   /** Shown at the top of the body, e.g. why the last Apply stopped. */
   error?: ReactNode;
   onApply: (steps: readonly ApplyStep[]) => void;
@@ -69,6 +71,7 @@ export function ShareAccessForm({
   allowOrgShare = true,
   canEdit,
   applying = false,
+  locked = false,
   error,
   onApply,
   onStartOver,
@@ -101,6 +104,7 @@ export function ShareAccessForm({
   const withPicked = stagedDraft(draft, picked);
   const steps = planChanges(access, withPicked, selfId);
   const listId = useId();
+  const frozen = applying || locked;
 
   const excludeUsers = useMemo(
     () =>
@@ -160,7 +164,7 @@ export function ShareAccessForm({
             title="Someone else changed this access"
             // Not while Apply runs: its requests keep going either way.
             onRetry={
-              applying
+              frozen
                 ? undefined
                 : () => {
                     startOver();
@@ -179,7 +183,7 @@ export function ShareAccessForm({
             description={orgShareDescription}
             checked={draft.sharedToOrg}
             onCheckedChange={(on) => setDraft((d) => setOrgShare(d, on))}
-            disabled={!canEdit || applying}
+            disabled={!canEdit || frozen}
           />
         ) : null}
         {canEdit && !draft.sharedToOrg ? (
@@ -195,13 +199,13 @@ export function ShareAccessForm({
                 excludeGroups={excludeGroups}
                 value={picked}
                 onValueChange={setPicked}
-                disabled={applying}
+                disabled={frozen}
               />
             </Field>
             <Button
               size="md"
               onClick={addPicked}
-              disabled={applying || picked.length === 0}
+              disabled={frozen || picked.length === 0}
             >
               Add
             </Button>
@@ -223,7 +227,7 @@ export function ShareAccessForm({
                 key={row.key}
                 row={row}
                 actions={canEdit ? actionsFor(row) : []}
-                disabled={applying}
+                disabled={frozen}
               />
             ))}
           </ul>
@@ -243,7 +247,7 @@ export function ShareAccessForm({
             <Button
               size="lg"
               loading={applying}
-              disabled={steps.length === 0}
+              disabled={locked || steps.length === 0}
               onClick={() => onApply(steps)}
             >
               Apply

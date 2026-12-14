@@ -80,7 +80,8 @@ shareable resource adds one there: backend URLs live only in `services/`.
   reads the access list again. If some were saved, the dialog shows what the
   backend holds; if none were, your changes stay for another try. If that
   read fails, your changes stay too, the error says the list may be out of
-  date, and its Retry reads the list again.
+  date, and its Retry reads the list again, locking every control until the
+  read ends.
   After you give up your own ownership the list is not read again (you may
   no longer see it); the dialog closes.
 - **States.** A skeleton while the access list, members and groups load; a

@@ -513,6 +513,106 @@ it("keeps the draft when the read after a partly saved Apply fails, until Retry 
   );
 });
 
+/**
+ * Promotes Linus and shares org-wide; the share call is refused, so each
+ * Apply saves 1 of 2. `read` answers the access list after the first read.
+ */
+async function stagePartlySavedApply(read: () => Promise<Response>) {
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  let reads = 0;
+  mockApi(
+    http.get(path("/adapter/users/r-1/"), () => {
+      reads += 1;
+      return reads > 1 ? read() : HttpResponse.json(accessFixture);
+    }),
+    http.post(path("/adapter/r-1/share/"), () =>
+      HttpResponse.json({ detail: "Forbidden" }, { status: 403 }),
+    ),
+    ...adapterHandlers([]),
+  );
+  const { user } = renderV1(<Harness />);
+  const dialog = await openDialog();
+  await user.click(
+    within(dialog).getByRole("button", {
+      name: "Access for linus@example.com",
+    }),
+  );
+  await user.click(screen.getByRole("menuitem", { name: "Make co-owner" }));
+  await user.click(
+    within(dialog).getByRole("switch", {
+      name: "Share with everyone in Example Org",
+    }),
+  );
+  return { user, dialog };
+}
+
+const promotedAccess: RawAccess = {
+  ...accessFixture,
+  co_owners: [
+    ...accessFixture.co_owners,
+    { id: 3, email: "linus@example.com" },
+  ],
+};
+const unavailable = () =>
+  HttpResponse.json({ detail: "Unavailable" }, { status: 503 });
+
+it("locks the form while Retry reads the list again", async () => {
+  let mode: "fail" | "slow" = "fail";
+  let release: (() => void) | undefined;
+  const { user, dialog } = await stagePartlySavedApply(async () => {
+    if (mode === "fail") {
+      return unavailable();
+    }
+    await new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return HttpResponse.json(promotedAccess);
+  });
+  await user.click(within(dialog).getByRole("button", { name: "Apply" }));
+  const alert = await within(dialog).findByRole("alert");
+  await within(alert).findByText(/could not be read again/);
+
+  mode = "slow";
+  await user.click(within(alert).getByRole("button", { name: "Retry" }));
+  const toggle = within(dialog).getByRole("switch", {
+    name: "Share with everyone in Example Org",
+  });
+  await waitFor(() => expect(toggle).toBeDisabled());
+  expect(
+    within(alert).queryByRole("button", { name: "Retry" }),
+  ).not.toBeInTheDocument();
+  expect(within(dialog).getByRole("button", { name: "Apply" })).toBeDisabled();
+
+  await waitFor(() => expect(release).toBeDefined());
+  release?.();
+  await waitFor(() =>
+    expect(rowNames(dialog)).toContain("linuslinus@example.comCo-owner"),
+  );
+  expect(
+    within(dialog).getByRole("switch", {
+      name: "Share with everyone in Example Org",
+    }),
+  ).toBeEnabled();
+});
+
+it("drops the out-of-date warning once a later Apply's read succeeds", async () => {
+  let readFails = true;
+  const { user, dialog } = await stagePartlySavedApply(async () =>
+    readFails ? unavailable() : HttpResponse.json(promotedAccess),
+  );
+  await user.click(within(dialog).getByRole("button", { name: "Apply" }));
+  await within(dialog).findByText(/could not be read again/);
+
+  readFails = false;
+  await user.click(within(dialog).getByRole("button", { name: "Apply" }));
+  await waitFor(() =>
+    expect(rowNames(dialog)).toContain("linuslinus@example.comCo-owner"),
+  );
+  const alert = within(dialog).getByRole("alert");
+  expect(alert).toHaveTextContent("The list shows the access as it is now.");
+  expect(alert).not.toHaveTextContent("could not be read again");
+});
+
 it("says nothing was saved when the first step fails", async () => {
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
   mockApi(
