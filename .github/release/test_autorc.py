@@ -396,6 +396,10 @@ class Run(unittest.TestCase):
         self.assertEqual(len(self.dispatched), 1)  # the second line still goes
         self.assertIn("  check or dispatch failed: gh: 502", summary)
         self.assertEqual(len(alerts), 1)
+        self.assertRegex(
+            alerts[0],
+            r"^can't check release/\S+ for security .+ — check or dispatch failed: gh: 502$",
+        )
 
     def test_take_rc_ended_during_checks_skips(self):
         self.repos.fix(CLOUD, "a", picked=self.now - dt.timedelta(hours=1))

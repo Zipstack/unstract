@@ -8,6 +8,7 @@ both repos and dispatch workflows in GITHUB_REPOSITORY.
 
 An on-prem Take RC of the line since the fix was picked holds it, even one that failed: that one waits for a person.
 A held or blocked line is only noted in the run summary; a check that cannot run, or a failed dispatch, is an error.
+Trade-off: a line held by a failed Take RC gets no repeat alert; that Take RC's own failure post is the signal.
 """
 
 import argparse

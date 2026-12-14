@@ -647,14 +647,14 @@ def state_check(state, others=(), slug=None, now=None):
     for b in lines:
         for sha, cls, pr, title in held(slug, REPO, b, cache=cache):
             if cls == UNCLASSIFIABLE:
-                bad.append((sha, pr, cls, b))
+                bad.append((sha, pr, cls, b, ""))
                 errors.append(
                     f"{sha[:7]} ({pr}, {title}) cannot be classed for {b}: fix its PR title or labels, or record a decline"
                 )
             elif backport_head(b, sha) in in_pr:
                 continue  # the conflict PR's own age decides
             elif overdue(sha, now):
-                bad.append((sha, pr, cls, b))
+                bad.append((sha, pr, cls, b, ""))
                 errors.append(
                     f"{sha[:7]} ({cls}, PR {pr}) needed in {b} and not picked: "
                     f"dispatch Backport with commits={sha[:12]}, or record a decline"
@@ -673,14 +673,14 @@ def state_check(state, others=(), slug=None, now=None):
         print(f"::error::{e}")
     if errors and os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-            f.write(state_alert(slug, bad, stale, [p for r, p in prs if r == slug]))
+            f.write(state_alert(slug, bad, stale))
     return 1 if errors else 0
 
 
-def state_alert(slug, bad, stale, open_prs):
-    """GITHUB_OUTPUT lines for the State run's Slack alert: its first problem and what to do next."""
+def state_alert(slug, bad, stale):
+    """GITHUB_OUTPUT lines for the State run's Slack alert: a fix needed, else a stale conflict PR, and what to do next."""
     if bad:
-        return pick_alert(bad, open_prs, len(stale))
+        return pick_alert(bad, len(stale))
     repo, p = stale[0]
     name = f"PR #{p['number']}" if repo == slug else f"{repo}#{p['number']}"
     failed = f"{name} conflicts on {p['baseRefName']} since {p['createdAt'][:10]}"
@@ -1050,20 +1050,26 @@ def conflict_alert(slug, rows, slack_ids):
     return "\n".join(out)
 
 
-def pick_alert(bad, open_prs, more=0):
+def pick_alert(bad, more=0):
     """GITHUB_OUTPUT lines for the Slack alert: the first fix a run failed or left undone, and what to do next.
 
-    bad: (sha, PR, class, branch) rows; open_prs: conflict_prs() of this repo; more: other problems to count.
+    bad: (sha, PR, class, branch, result) rows, result empty for a fix left undone; more: other problems to count.
     """
-    sha, pr, cls, b = bad[0]
-    failed = f"{pr if pr.startswith('#') else sha[:7]} needed in {b}"
+    sha, pr, cls, b, res = bad[0]
+    failed = f"{pr if pr.startswith('#') else sha[:7]} " + (
+        f"needed in {b}" if b != "-" else "failed"
+    )
+    if "not a target" in res:
+        failed = f"{b} is not a target"
     if len(bad) - 1 + more:
         failed += f" (+{len(bad) - 1 + more} more)"
-    held_by = next((p for p in open_prs if p["baseRefName"] == b), None)
-    if held_by:  # a line's later picks wait on its open conflict PR
-        nxt = f"resolve <{held_by['url']}|PR #{held_by['number']}> (skill: release)"
-    elif cls in (UNCLASSIFIABLE, "error") or b == "-":
+    # A dispatch fails these the same way again.
+    if cls in (UNCLASSIFIABLE, "error") or b == "-":
         nxt = "fix its PR title or labels, or record a decline (skill: label-pr)"
+    elif "older than" in res:
+        nxt = f"relabel {pr} patch/{rm.line(b)} (skill: label-pr)"
+    elif "not a target" in res:
+        nxt = f"drop {rm.line(b)} from lines"
     else:
         nxt = f"dispatch Backport with commits={sha[:12]} lines={rm.line(b)}, or record a decline (skill: release)"
     return f"failed={failed}\nnext={nxt}\n"
@@ -1452,15 +1458,14 @@ def main():
 
     now = datetime.datetime.now(datetime.UTC)
     days = lambda iso: (now - rm.ts(iso)).days
-    open_prs = conflict_prs(slug)
     conflicts = sorted(
-        (p["number"], p["baseRefName"], days(p["createdAt"])) for p in open_prs
+        (p["number"], p["baseRefName"], days(p["createdAt"])) for p in conflict_prs(slug)
     )
-    bad = [r[:4] for r in rows if r[4].startswith("failed")]
-    bad += [(sha, pr, cls, b) for sha, pr, b, cls in left]
+    bad = [r[:5] for r in rows if r[4].startswith("failed")]
+    bad += [(sha, pr, cls, b, "") for sha, pr, b, cls in left]
     if bad and os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-            f.write(pick_alert(bad, open_prs))
+            f.write(pick_alert(bad))
     pending = pending_block(conflicts)
     if a.rescan:
         head = push_title(

@@ -2474,6 +2474,18 @@ class MainLeftUndone(unittest.TestCase):
                 f"next=dispatch Backport with commits={self.a[:12]} lines=0.191, or record a decline (skill: release)\n",
             )
 
+    def test_a_failed_row_keeps_its_reason(self):
+        older = [
+            (self.a, "#7", "rc", "release/0.191", "failed: older than patch/rc", "-")
+        ]
+        with tempfile.NamedTemporaryFile("r", suffix=".out") as f:
+            with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": f.name}):
+                self.main(owed={}, rows=older)
+            self.assertEqual(
+                f.read(),
+                "failed=#7 needed in release/0.191\nnext=relabel #7 patch/0.191 (skill: label-pr)\n",
+            )
+
     def test_untouched_within_grace_passes(self):
         # merged while this dispatch ran: its own push's rescan picks it
         self.assertEqual(self.main(old=False)[0], 0)
@@ -3125,37 +3137,41 @@ class WorkflowSteps(unittest.TestCase):
 
 class PickAlert(unittest.TestCase):
     a, b = "a" * 40, "b" * 40
-    PR = "https://github.com/o/r/pull/9"
 
     def test_first_fix_and_its_next_step(self):
         bad = [
-            (self.a, "#7", "0.191", "release/0.191"),
-            (self.b, "#8", "0.190", "release/0.190"),
+            (self.a, "#7", "0.191", "release/0.191", "failed: cherry-pick"),
+            (self.b, "#8", "0.190", "release/0.190", ""),
         ]
         self.assertEqual(
-            bp.pick_alert(bad, []),
+            bp.pick_alert(bad),
             "failed=#7 needed in release/0.191 (+1 more)\n"
             f"next=dispatch Backport with commits={self.a[:12]} lines=0.191, or record a decline (skill: release)\n",
         )
 
-    def test_an_open_conflict_pr_on_the_line_comes_first(self):
-        bad = [(self.a, "#7", "0.191", "release/0.191")]
-        other = {"number": 8, "url": "x", "baseRefName": "release/0.190"}
-        held = {"number": 9, "url": self.PR, "baseRefName": "release/0.191"}
-        self.assertIn("\nnext=dispatch Backport", bp.pick_alert(bad, [other]))
+    def test_a_dispatch_that_would_fail_again_is_not_advised(self):
+        older = (self.a, "#7", "0.190", "release/0.186", "failed: older than patch/0.190")
         self.assertTrue(
-            bp.pick_alert(bad, [other, held]).endswith(
-                f"\nnext=resolve <{self.PR}|PR #9> (skill: release)\n"
+            bp.pick_alert([older]).endswith(
+                "\nnext=relabel #7 patch/0.186 (skill: label-pr)\n"
             )
+        )
+        stray = ("-" * 7, "-", "-", "release/0.150", "failed: not a target")
+        self.assertEqual(
+            bp.pick_alert([stray]),
+            "failed=release/0.150 is not a target\nnext=drop 0.150 from lines\n",
         )
 
     def test_a_fix_that_cannot_be_classed_names_its_labels(self):
         fix = "next=fix its PR title or labels, or record a decline (skill: label-pr)\n"
         self.assertEqual(
-            bp.pick_alert([(self.b, "no PR", bp.UNCLASSIFIABLE, "release/0.191")], []),
+            bp.pick_alert([(self.b, "no PR", bp.UNCLASSIFIABLE, "release/0.191", "")]),
             f"failed=bbbbbbb needed in release/0.191\n{fix}",
         )
-        self.assertTrue(bp.pick_alert([(self.a, "#7", "error", "-")], []).endswith(fix))
+        self.assertEqual(
+            bp.pick_alert([(self.a, "#7", "error", "-", "failed: no PR found")]),
+            f"failed=#7 failed\n{fix}",
+        )
 
 
 if __name__ == "__main__":

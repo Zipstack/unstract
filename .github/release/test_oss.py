@@ -3894,6 +3894,14 @@ class TakeRcVersion(Workflow):
             text({"line": {"result": "failure"}}, INVALID="false"),
             "❌ Take RC › line failed",
         )
+        self.assertEqual(
+            text({"line": ok, "build": {"result": "cancelled"}}, **built),
+            "❌ Take RC › build cancelled for release/0.190 (v0.190.2-rc.1)",
+        )
+        self.assertEqual(  # the reason is dispatch-form text too
+            text({"line": ok}, **built, REASON="<!channel> hi\nnext=x"),
+            "🧪 RC v0.190.2-rc.1 built for release/0.190 (not deployed) — !channel hinext=x",
+        )
 
     def test_summary_says_where_the_rc_deployed(self):
         def summary(build, env, deployed_from, **extra):
