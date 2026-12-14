@@ -1,1 +1,7 @@
 /unstract/sdk1/src/unstract/sdk1/utils/image_limits/limits.json @Zipstack/unstract-maintainers @praveen-formido
+
+# GitHub Actions surface: workflow definitions, release scripts and composite
+# actions run with elevated credentials; changes need a devops review.
+# (Context: post-HashiCorp-breach hardening, Dec 2026.)
+/.github/workflows/  @Zipstack/devops
+/.github/release/    @Zipstack/devops
