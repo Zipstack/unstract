@@ -97,14 +97,21 @@ RULES: dict[str, tuple[str, str]] = {
         "column in SELECT and INSERT, so every query that release runs on this model "
         "fails with 'column does not exist'.",
         "Release 1: remove the field from the model with a state-only RemoveField "
-        "(SeparateDatabaseAndState; add DROP NOT NULL if the column is NOT NULL). "
-        "Release 2: drop the column with RunSQL.",
+        "(SeparateDatabaseAndState). In its database_operations, add DROP NOT NULL if "
+        "the column is NOT NULL, and for a ForeignKey drop its foreign key constraint "
+        "(RunSQL('ALTER TABLE <table> DROP CONSTRAINT <fk>'); read the name with \\d "
+        "<table> in psql) and waive the drop-unique finding that statement gets, saying "
+        "it is a foreign key. Release 2: drop the column with RunSQL.",
     ),
     "drop-table": (
         "The previous release's models still use the table, so its queries fail with "
         "'relation does not exist'.",
         "Release 1: delete the model with a state-only DeleteModel (or state-only "
-        "RemoveField for a ManyToManyField). Release 2: drop the table with RunSQL.",
+        "RemoveField for a ManyToManyField). In its database_operations, drop every "
+        "foreign key constraint of the table, and of the many-to-many join tables it "
+        "removes, with one RunSQL('ALTER TABLE <table> DROP CONSTRAINT <fk>') each "
+        "(read the names with \\d <table> in psql), and waive the drop-unique finding "
+        "each gets, saying it is a foreign key. Release 2: drop the table with RunSQL.",
     ),
     "rename-column": (
         "The previous release still reads and writes the old column name, so its "
@@ -112,8 +119,12 @@ RULES: dict[str, tuple[str, str]] = {
         "Rename only in Python and keep the database name with db_column=<old name>. "
         "For the join column of an auto-created many-to-many table, first give the "
         "relation an explicit through model that keeps the column names (state-only "
-        "SeparateDatabaseAndState). To really rename: add the new column, write both, "
-        "backfill, switch reads, and drop the old column a release later.",
+        "SeparateDatabaseAndState). To really rename, over four releases: N adds the "
+        "new column, writes both and backfills; N+1 keeps writing both, backfills "
+        "every row again (SET new = old, not only WHERE new IS NULL: pods of N-1 "
+        "changed old values during N's rollout) and switches reads; N+2 stops writing "
+        "the old column and starts the two-release drop (state-only RemoveField with "
+        "DROP NOT NULL); N+3 drops the old column.",
     ),
     "rename-table": (
         "The previous release still queries the old table name (for RenameModel also "
@@ -128,8 +139,12 @@ RULES: dict[str, tuple[str, str]] = {
     "alter-column-type": (
         "The previous release reads and writes the old type, and most type changes "
         "rewrite the table under an ACCESS EXCLUSIVE lock.",
-        "Add a new column with the new type, write both, backfill, switch reads, and "
-        "drop the old column a release later. Widening a varchar is allowed as is.",
+        "Over four releases: N adds a column with the new type, writes both and "
+        "backfills; N+1 keeps writing both, backfills every row again (SET new = old, "
+        "not only WHERE new IS NULL: pods of N-1 changed old values during N's "
+        "rollout) and switches reads; N+2 stops writing the old column and starts the "
+        "two-release drop (state-only RemoveField with DROP NOT NULL); N+3 drops the "
+        "old column. Widening a varchar is allowed as is.",
     ),
     "add-unique": (
         "The previous release can still write duplicates and gets an IntegrityError it "
@@ -154,6 +169,18 @@ RULES: dict[str, tuple[str, str]] = {
         "that stopped writing violating rows. If the table is in SHARED_TABLES "
         "(backend/backend/tests/migration_compat.py), the waiver should also say what "
         "the other service writes; this finding does not say the table is shared.",
+    ),
+    "state-drop-foreign-key": (
+        "The relation leaves the model but its foreign key constraint stays in the "
+        "database. This breaks the NEW release: it no longer cascades to these rows "
+        "or sets them NULL, so its delete of a parent row they point at fails at "
+        "commit.",
+        "In database_operations of the same SeparateDatabaseAndState, drop each "
+        "constraint named above with its own RunSQL('ALTER TABLE <table> DROP "
+        "CONSTRAINT <fk>'), and waive the drop-unique finding each gets, saying it is "
+        "a foreign key. The guard expects the name Django generates; if \\d <table> "
+        "in psql shows another one, or an earlier migration dropped it, drop that one "
+        "and waive this finding with its name.",
     ),
     "state-drop-not-null": (
         "The field leaves the model but its column stays NOT NULL with no database "
@@ -211,9 +238,12 @@ RULES: dict[str, tuple[str, str]] = {
         "table wait while it runs.",
         "On a small table, waive it and state the row count. On a large table add the "
         "field with db_index=False and build the index with AddIndexConcurrently. A "
-        "ForeignKey is still reported: waive it with the row count, or, with "
-        "db_index=False, set db_constraint=False if the database need not enforce the "
-        "relation. A unique column always needs the waiver.",
+        "unique column always needs the waiver. A ForeignKey also stops the previous "
+        "release, which does not know the column, from deleting a parent row that a "
+        "new row points at. Keep the constraint if that release rarely deletes those "
+        "parent rows and only a user does it; otherwise set db_constraint=False. "
+        "Either way the waiver (or the PR description, if nothing is reported) says "
+        "which was chosen and why.",
     ),
     "data-migration": (
         "The data change runs while the previous release is serving. The guard cannot "
@@ -476,6 +506,7 @@ _NULL_VALUE = r"[\s(]*(?:CAST\s*\([\s(]*)?NULL\b"
 # What lets an INSERT that omits the column succeed. A NULL default does not.
 _SETS_DEFAULT = re.compile(rf"SET\s+DEFAULT\b(?!{_NULL_VALUE})", re.I)
 _DROPS_NOT_NULL = re.compile(r"DROP\s+NOT\s+NULL\b", re.I)
+_SETS_NOT_NULL = re.compile(r"SET\s+NOT\s+NULL\b", re.I)
 _REMOVES_DEFAULT = re.compile(
     rf"DROP\s+DEFAULT\b|SET\s+DEFAULT\b(?={_NULL_VALUE})", re.I
 )
@@ -593,6 +624,8 @@ def kept_defaults(operations, after: str | None = None) -> set[tuple[str, str]]:
             with_default.discard(pair)  # a later statement took the default away
         elif _DROPS_NOT_NULL.match(change):
             nullable.add(pair)
+        elif _SETS_NOT_NULL.match(change):
+            nullable.discard(pair)  # a later statement made it NOT NULL again
     return with_default | nullable
 
 
@@ -608,6 +641,124 @@ def _built_indexes(operations) -> set[str]:
                 if index and index.group(3):
                     built.add(_norm(index.group(3)))
     return built
+
+
+_DROP_CONSTRAINT = re.compile(
+    rf"DROP\s+CONSTRAINT\s+(?:IF\s+EXISTS\s+)?({_ID})(?:\s+(?:CASCADE|RESTRICT))?",
+    re.I,
+)
+
+
+def _dropped_constraints(operations) -> set[tuple[str, str]]:
+    """(table, constraint) pairs dropped by RunSQL in these operations."""
+    dropped = set()
+    for table, action in _alter_table_actions(operations):
+        drop = _DROP_CONSTRAINT.fullmatch(action)
+        if drop:
+            dropped.add((table, _norm(drop.group(1))))
+    return dropped
+
+
+def _db_table(model_state) -> str:
+    """The table name as Django passes it to the schema editor: case kept."""
+    name = model_state.options.get("db_table") or truncate_name(
+        f"{model_state.app_label}_{model_state.name_lower}", 63
+    )
+    return name.strip('"')
+
+
+def _fk_name(table: str, column: str, to_table: str, to_column: str) -> str:
+    """The name Django gives the foreign key constraint of table.column."""
+    editor = connection.SchemaEditorClass(connection)
+    return _norm(
+        editor._create_index_name(table, [column], suffix=f"_fk_{to_table}_{to_column}")
+    )
+
+
+def _pk_name(model_state) -> str:
+    return next((n for n, f in model_state.fields.items() if f.primary_key), "id")
+
+
+def _foreign_keys(state: ProjectState) -> dict[tuple[str, str], tuple[str, Key, str]]:
+    """(table, constraint name) -> (column, model, field), for every foreign key
+    constraint Django creates for the models of ``state``, the auto-created
+    many-to-many tables included. The model and field are those that declare it.
+    """
+    keys: dict[tuple[str, str], tuple[str, Key, str]] = {}
+
+    def add(
+        owner: tuple[Key, str], table: str, column: str, target_key: Key, to_name: str
+    ) -> None:
+        target = state.models.get(target_key)
+        to_field = target.fields.get(to_name) if target else None
+        if to_field is None:
+            return  # a target outside the state: nothing to name the constraint by
+        to_column = _bound(to_field, to_name).column
+        name = _fk_name(table, column, _db_table(target), to_column)
+        keys[(_norm(table), name)] = (_norm(column), *owner)
+
+    for key, model_state in state.models.items():
+        if not _has_table(model_state):
+            continue
+        for field_name, f in model_state.fields.items():
+            if f.remote_field is None:
+                continue
+            # A ManyToManyField keeps db_constraint on its remote_field.
+            constrained = getattr(f, "db_constraint", None)
+            if constrained is None:
+                constrained = getattr(f.remote_field, "db_constraint", True)
+            if not constrained:
+                continue
+            target_key = _target(f, key)
+            if not f.many_to_many:
+                add(
+                    (key, field_name),
+                    _db_table(model_state),
+                    _bound(f, field_name).column,
+                    target_key,
+                    _referenced_field(state, f, key),
+                )
+            elif f.remote_field.through is None:
+                through = f.db_table or truncate_name(
+                    f"{_db_table(model_state)}_{field_name}", 63
+                )
+                source, target = key[1], target_key[1]
+                if source == target:
+                    source, target = f"from_{source}", f"to_{target}"
+                add(
+                    (key, field_name), through, f"{source}_id", key, _pk_name(model_state)
+                )
+                target_state = state.models.get(target_key)
+                if target_state is not None:
+                    add(
+                        (key, field_name),
+                        through,
+                        f"{target}_id",
+                        target_key,
+                        _pk_name(target_state),
+                    )
+    return keys
+
+
+def _relations(state: ProjectState) -> set[tuple]:
+    """What the models of ``state`` declare as a relation, with or without a
+    constraint: (table, column) for each column, the auto-created many-to-many tables
+    included, and (model, field) for each field. A relation is kept when either is,
+    so a state-only change of the table name or of the model's app keeps it.
+    """
+    relations: set[tuple] = set()
+    for key, model_state in state.models.items():
+        if not _has_table(model_state):
+            continue
+        for name, f in model_state.fields.items():
+            if f.remote_field is None:
+                continue
+            relations.add((key, name))
+            if not f.many_to_many:
+                relations.add((_table(model_state), _column(f, name)))
+            elif through := _auto_m2m_table(model_state, f, name):
+                relations |= {(through, c) for c in _auto_m2m_columns(key, f) - {"id"}}
+    return relations
 
 
 def _dropped_columns(operations) -> set[tuple[str, str]]:
@@ -727,6 +878,15 @@ class _Linter:
                 return True
         return False
 
+    def _unique_in_state(self, table: str, column: str) -> bool:
+        """True when a model in the state declares table.column unique."""
+        return any(
+            f.unique and not f.many_to_many and _column(f, name) == column
+            for model_state in self.state.models.values()
+            if _has_table(model_state) and _table(model_state) == table
+            for name, f in model_state.fields.items()
+        )
+
     # -- entry points --
     def migration(self, migration) -> None:
         self._migration = migration
@@ -778,10 +938,28 @@ class _Linter:
         self, app_label: str, operations, path: str, database_operations
     ) -> None:
         dropped = _dropped_columns(database_operations)
+        before = _foreign_keys(self.state)
         for op in operations:
             self._check_state_only(app_label, op, path, dropped)
             self._track(app_label, op)
             op.state_forwards(app_label, self.state)
+        kept = _relations(self.state)
+        removed = _dropped_constraints(database_operations)
+        left = sorted(
+            f"{table}.{column} ({name})"
+            for (table, name), (column, model, field_name) in before.items()
+            if (table, column) not in kept
+            and (model, field_name) not in kept
+            and (table, column) not in dropped
+            and (table, name) not in removed
+        )
+        if left:
+            self._report(
+                path,
+                "state-drop-foreign-key",
+                "state_operations remove the relation, but its foreign key constraint "
+                f"stays: {', '.join(left)}",
+            )
 
     def _track(self, app_label: str, op) -> None:
         """Remember what this operation creates, through renames, until it is removed."""
@@ -1288,7 +1466,11 @@ class _Linter:
             definition = re.sub(r'"[^"]*"', " ", add.group(2))
             # A primary key is NOT NULL too, without saying so.
             not_null = re.search(r"\b(NOT\s+NULL|PRIMARY\s+KEY)\b", definition, re.I)
-            default = re.search(rf"\bDEFAULT\b(?!{_NULL_VALUE})", definition, re.I)
+            # ON DELETE SET DEFAULT is a referential action, not a column default.
+            actions = re.sub(
+                r"\bON\s+(DELETE|UPDATE)\s+SET\s+DEFAULT\b", " ", definition, flags=re.I
+            )
+            default = re.search(rf"\bDEFAULT\b(?!{_NULL_VALUE})", actions, re.I)
             kept = (table, _norm(add.group(1))) in self._kept
             if released is None:
                 return  # a table of this release
@@ -1319,7 +1501,7 @@ class _Linter:
         # A column Django created in a released auto-created many-to-many table: used by
         # the previous release, and NOT NULL.
         m2m = column in self.released_m2m.get(table, ())
-        if re.match(r"SET\s+NOT\s+NULL\b", change, re.I):
+        if _SETS_NOT_NULL.match(change):
             if model_field is None and not m2m:
                 # A column added in this release: the same hazard as add-not-null.
                 if (table, column) not in self._kept_so_far:
@@ -1334,7 +1516,15 @@ class _Linter:
         elif re.match(r"(SET\s+DATA\s+)?TYPE\b", change, re.I):
             if model_field is not None or m2m:
                 self._report(path, "alter-column-type", detail, table)
-        elif not (_SETS_DEFAULT.match(change) or _DROPS_NOT_NULL.match(change)):
+        elif _SETS_DEFAULT.match(change):
+            if model_field is None and not m2m and self._unique_in_state(table, column):
+                self._report(
+                    path,
+                    "add-unique",
+                    f"{detail} (a unique column of this release: the previous release "
+                    "does not write it, so each of its INSERTs gets this same value)",
+                )
+        elif not _DROPS_NOT_NULL.match(change):
             # DROP DEFAULT and a NULL default included: an INSERT that omits the
             # column may rely on the default.
             if _REMOVES_DEFAULT.match(change):

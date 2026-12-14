@@ -57,8 +57,9 @@ from django.contrib.postgres.operations import (  # noqa: E402
     AddConstraintNotValid,
     AddIndexConcurrently,
 )
-from django.db import migrations, models  # noqa: E402
+from django.db import connection, migrations, models  # noqa: E402
 from django.db.migrations.graph import MigrationGraph  # noqa: E402
+from django.db.migrations.state import ProjectState  # noqa: E402
 from django.test import SimpleTestCase  # noqa: E402
 
 from backend.tests import migration_compat as compat  # noqa: E402
@@ -730,6 +731,232 @@ class RuleTests(SimpleTestCase):
             RELEASED | {("probe", "0002_forget_code")},
         )
         self.assertEqual([(f.op, f.rule) for f in findings], [("0", "contract-drop")])
+
+    # -- state-drop-foreign-key --
+    OWNER_FK = "widget_owner_id_71ab62f1_fk_owner_id"
+    TAGS_FKS = (
+        "widget_tags_widget_id_dd8fad2f_fk_widget_id",
+        "widget_tags_tag_id_85d16790_fk_probe_tag_id",
+    )
+
+    def test_the_constraint_names_are_the_ones_django_creates(self) -> None:
+        state = ProjectState()
+        _released().mutate_state(state, preserve=False)
+        widget = state.apps.get_model("probe", "widget")
+        through = widget._meta.get_field("tags").remote_field.through
+        editor = connection.SchemaEditorClass(connection)
+        suffix = "_fk_%(to_table)s_%(to_column)s"
+        made = {
+            (model._meta.db_table, str(editor._fk_constraint_name(model, f, suffix)))
+            for model, f in (
+                (widget, widget._meta.get_field("owner")),
+                (through, through._meta.get_field("widget")),
+                (through, through._meta.get_field("tag")),
+            )
+        }
+        expected = {("widget", f'"{self.OWNER_FK}"')} | {
+            ("widget_tags", f'"{name}"') for name in self.TAGS_FKS
+        }
+        self.assertEqual(made, expected)
+        self.assertEqual(
+            set(compat._foreign_keys(state)),
+            {(table, name.strip('"')) for table, name in expected},
+        )
+
+    def test_a_state_only_removal_must_drop_the_foreign_key(self) -> None:
+        def state_only(state_operation, *sql):
+            return migrations.SeparateDatabaseAndState(
+                state_operations=[state_operation],
+                database_operations=[migrations.RunSQL(s) for s in sql],
+            )
+
+        owner = migrations.RemoveField("widget", "owner")
+        drop_owner = f"ALTER TABLE widget DROP CONSTRAINT {self.OWNER_FK}"
+        self.assertEqual(_lint(state_only(owner)), [("0", "state-drop-foreign-key")])
+        self.assertEqual(
+            _lint(state_only(owner, drop_owner)), [("0.db.0", "drop-unique")]
+        )
+        self.assertEqual(
+            _lint(
+                state_only(
+                    owner,
+                    f'ALTER TABLE "widget" DROP CONSTRAINT IF EXISTS "{self.OWNER_FK}"',
+                )
+            ),
+            [("0.db.0", "drop-unique")],
+        )
+        self.assertEqual(
+            _lint(state_only(owner, "ALTER TABLE widget DROP CONSTRAINT other_fk")),
+            [("0.db.0", "drop-unique"), ("0", "state-drop-foreign-key")],
+        )
+        # Through RunSQL(state_operations=...), the same split in one operation.
+        self.assertEqual(
+            _lint(migrations.RunSQL(migrations.RunSQL.noop, state_operations=[owner])),
+            [("0", "state-drop-foreign-key")],
+        )
+        # The join table of a many-to-many has a key to each side.
+        tags = migrations.RemoveField("widget", "tags")
+        drop_tags = [
+            f"ALTER TABLE widget_tags DROP CONSTRAINT {n}" for n in self.TAGS_FKS
+        ]
+        self.assertEqual(_lint(state_only(tags)), [("0", "state-drop-foreign-key")])
+        self.assertEqual(
+            _lint(state_only(tags, drop_tags[0])),
+            [("0.db.0", "drop-unique"), ("0", "state-drop-foreign-key")],
+        )
+        self.assertEqual(
+            _lint(state_only(tags, *drop_tags)),
+            [("0.db.0", "drop-unique"), ("0.db.1", "drop-unique")],
+        )
+        # A model takes its keys and those of its join tables with it.
+        widget = migrations.DeleteModel("Widget")
+        [finding] = compat.lint(
+            [_released(), _migration("0002_new", [state_only(widget)])], RELEASED
+        )
+        self.assertEqual((finding.op, finding.rule), ("0", "state-drop-foreign-key"))
+        for name in (self.OWNER_FK, *self.TAGS_FKS):
+            self.assertIn(name, finding.detail)
+        self.assertEqual(
+            _lint(state_only(widget, drop_owner, *drop_tags)),
+            [
+                ("0.db.0", "drop-unique"),
+                ("0.db.1", "drop-unique"),
+                ("0.db.2", "drop-unique"),
+            ],
+        )
+        # A DROP COLUMN takes the constraint with it (and is its own finding).
+        self.assertEqual(
+            _lint(state_only(owner, "ALTER TABLE widget DROP COLUMN owner_id")),
+            [("0.db.0", "drop-column")],
+        )
+        # The waiver clears it, for a constraint dropped under another name.
+        waiver = [{"op": "0", "rule": "state-drop-foreign-key", "reason": REASON}]
+        self.assertEqual(_lint(state_only(owner), backward_compat_waivers=waiver), [])
+
+    def test_a_relation_the_models_keep_needs_no_dropped_key(self) -> None:
+        loose = migrations.AlterField(
+            "widget",
+            "owner",
+            models.ForeignKey(
+                "probe.Owner", models.CASCADE, null=True, db_constraint=False
+            ),
+        )
+        # The model still knows the relation and cascades in Python.
+        self.assertEqual(
+            _lint(migrations.SeparateDatabaseAndState(state_operations=[loose])), []
+        )
+        # A key without a constraint leaves none behind.
+        released = _released(loose)
+        self.assertEqual(
+            _lint(
+                migrations.SeparateDatabaseAndState(
+                    state_operations=[migrations.RemoveField("widget", "owner")]
+                ),
+                released=released,
+            ),
+            [],
+        )
+        # A state-only table rename keeps the relation of the model.
+        rename = migrations.SeparateDatabaseAndState(
+            state_operations=[migrations.AlterModelTable("widget", "gizmo")]
+        )
+        self.assertEqual(_lint(rename), [])
+        # Nor does a many-to-many without one.
+        loose_tags = migrations.AddField(
+            "widget",
+            "loose_tags",
+            models.ManyToManyField("probe.Tag", db_constraint=False, related_name="+"),
+        )
+        self.assertEqual(
+            _lint(
+                migrations.SeparateDatabaseAndState(
+                    state_operations=[migrations.RemoveField("widget", "loose_tags")]
+                ),
+                released=_released(loose_tags),
+            ),
+            [],
+        )
+        # Another model that adopts the table keeps the relation of its column.
+        leaf = [
+            ("id", models.BigAutoField(primary_key=True)),
+            ("owner", models.ForeignKey("probe.Owner", models.CASCADE, null=True)),
+        ]
+        released = _released(
+            migrations.CreateModel("Leaf", leaf, options={"db_table": "leaf"})
+        )
+        delete = migrations.DeleteModel("Leaf")
+        adopt = migrations.CreateModel("Twig", leaf, options={"db_table": "leaf"})
+        self.assertEqual(
+            _lint(
+                migrations.SeparateDatabaseAndState(state_operations=[delete, adopt]),
+                released=released,
+            ),
+            [],
+        )
+        self.assertEqual(
+            _lint(
+                migrations.SeparateDatabaseAndState(state_operations=[delete]),
+                released=released,
+            ),
+            [("0", "state-drop-foreign-key")],
+        )
+
+    def test_set_not_null_takes_back_an_earlier_drop_not_null(self) -> None:
+        drop = migrations.RunSQL('ALTER TABLE widget ALTER COLUMN "active" DROP NOT NULL')
+        restore = migrations.RunSQL(
+            'ALTER TABLE widget ALTER COLUMN "active" SET NOT NULL'
+        )
+        self.assertEqual(_lint(ADD_ACTIVE, drop), [])
+        self.assertEqual(
+            _lint(ADD_ACTIVE, drop, restore),
+            [("0", "add-not-null"), ("2", "add-not-null")],
+        )
+        # A later DROP NOT NULL wins again.
+        self.assertEqual(_lint(ADD_ACTIVE, restore, drop), [])
+
+    def test_on_delete_set_default_is_not_a_column_default(self) -> None:
+        for action in ("ON DELETE SET DEFAULT", "on update set default"):
+            with self.subTest(action):
+                self.assertEqual(
+                    _sql(
+                        "ALTER TABLE widget ADD COLUMN acct bigint NOT NULL "
+                        f"REFERENCES owner(id) {action}"
+                    ),
+                    [("0", "add-not-null")],
+                )
+        self.assertEqual(
+            _sql(
+                "ALTER TABLE widget ADD COLUMN acct bigint NOT NULL DEFAULT 1 "
+                "REFERENCES owner(id) ON DELETE SET DEFAULT"
+            ),
+            [],
+        )
+
+    def test_a_default_on_a_nullable_unique_column_of_this_release(self) -> None:
+        unique = migrations.AddField(
+            "widget", "slug", models.CharField(max_length=8, null=True, unique=True)
+        )
+        default = migrations.RunSQL(
+            "ALTER TABLE widget ALTER COLUMN slug SET DEFAULT 'x'"
+        )
+        self.assertEqual(_lint(unique), [("0", "implicit-index")])
+        self.assertEqual(
+            _lint(unique, default), [("0", "implicit-index"), ("1", "add-unique")]
+        )
+        # Not unique, or a NULL default: nothing to collide.
+        plain = migrations.AddField(
+            "widget", "slug", models.CharField(max_length=8, null=True)
+        )
+        self.assertEqual(_lint(plain, default), [])
+        self.assertEqual(
+            _lint(
+                unique,
+                migrations.RunSQL(
+                    "ALTER TABLE widget ALTER COLUMN slug SET DEFAULT NULL"
+                ),
+            ),
+            [("0", "implicit-index"), ("1", "raw-sql")],
+        )
 
     def test_state_only_removal_through_runsql_state_operations(self) -> None:
         forgot = migrations.RunSQL(
@@ -1446,7 +1673,11 @@ class RuleTests(SimpleTestCase):
             ),
         ):
             with self.subTest(label):
-                self.assertEqual(_lint(detach, operation), [("1", finding)])
+                # The detach also leaves the foreign key constraint behind.
+                self.assertEqual(
+                    _lint(detach, operation),
+                    [("0", "state-drop-foreign-key"), ("1", finding)],
+                )
         # A state-only RemoveField taken back later in the release.
         forget = migrations.SeparateDatabaseAndState(
             state_operations=[migrations.RemoveField("widget", "note")]
@@ -2496,7 +2727,7 @@ class NewMigrationReportTests(SimpleTestCase):
             self.assertTrue(problem.endswith("\n    nested/app/migrations/0002_more.py"))
 
     def test_every_rule_has_a_message(self) -> None:
-        self.assertEqual(len(compat.RULES), 19)
+        self.assertEqual(len(compat.RULES), 20)
         for rule, texts in compat.RULES.items():
             with self.subTest(rule):
                 rendered = compat.Finding("app", "0002_x", "0", rule, "detail").render()
@@ -2763,7 +2994,13 @@ class BaselineScriptTests(SimpleTestCase):
 
     def _run(self, *argv: str) -> tuple[int, str]:
         output = io.StringIO()
-        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+        # The script's git runs without the developer's global and system config.
+        isolated = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        with (
+            mock.patch.dict(os.environ, isolated),
+            contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(output),
+        ):
             try:
                 code = baseline_script.main(list(argv))
             except SystemExit as stopped:

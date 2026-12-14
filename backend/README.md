@@ -92,9 +92,9 @@ migration has to leave the previous release working. CI checks this in
 
 - drops or renames a column or table, changes a column type, makes a column NOT NULL,
   or adds a unique, check or foreign-key constraint, on a table an earlier release
-  created. Split the change over two releases: first stop using the old shape, then
-  remove it. A drop or rename of something the previous release still uses cannot be
-  waived: only what the failure message's "Do instead" says clears it (for a rename,
+  created. Split the change over releases (recipes below): first stop using the old
+  shape, then remove it. A drop or rename of something the previous release still uses
+  cannot be waived: only what the failure message's "Do instead" says clears it (for a rename,
   keeping the old database name is enough). Except for NOT NULL, the second step is still
   reported; clear it with a waiver naming the release that stopped using the old shape
   (the failure message shows the waiver to add). On a table another service also uses (`SHARED_TABLES` in
@@ -103,6 +103,9 @@ migration has to leave the previous release working. CI checks this in
   `DROP INDEX` is not: it names no table). A new constraint there is not reported for
   it either, so its waiver should say what that service writes.
 - removes a unique constraint without saying which `ON CONFLICT` users were checked.
+- removes a relation from the models only (a state-only `RemoveField` of a `ForeignKey`
+  or `ManyToManyField`, or `DeleteModel` of a model with one) and leaves its foreign
+  key constraint in the database (`state-drop-foreign-key`).
 - builds an index on an existing table without `AddIndexConcurrently` (which needs
   `atomic = False`).
 - runs `RunPython`, or SQL the check does not recognise, without saying why the previous
@@ -114,6 +117,35 @@ migration has to leave the previous release working. CI checks this in
   statement still reported as `unclassified-drop` once split has no way through but a
   change to the check.
 
+**Dropping a column or table.** Release 1 removes it from the models only: a state-only
+`RemoveField` or `DeleteModel` in a `SeparateDatabaseAndState`. In the same
+`database_operations`, add `DROP NOT NULL` for a NOT NULL column, and drop every foreign
+key constraint that goes with what is removed: the column's for a `ForeignKey`, the
+table's for a model, and the join table's for a `ManyToManyField` (or a model with one).
+Use one `RunSQL("ALTER TABLE <t> DROP CONSTRAINT <fk>")` per constraint; Django names it
+with a hash, so read the name with `\d <t>` in `psql`. The check reports each as
+`drop-unique`, because it cannot tell a foreign key from a unique constraint: waive
+each, saying it is a foreign key. Without the drop, the new release no longer cascades
+to those rows, so its delete of a parent row fails on the constraint. Release 2 drops
+the column or table with `RunSQL`.
+
+**Renaming a column or changing its type** takes four releases (a rename only in Python
+keeps the database name with `db_column` instead):
+
+1. N adds the new column, writes both and backfills.
+2. N+1 keeps writing both, backfills every row again (`SET new = old`, not only
+   `WHERE new IS NULL`: pods of N-1 changed old values during N's rollout) and switches
+   reads to the new column.
+3. N+2 stops writing the old column and starts the two-release drop above.
+4. N+3 drops the old column.
+
+**Adding a `ForeignKey` to an existing table.** The previous release does not know the
+column, so its delete of a parent row that a new row points at fails on the constraint.
+Keep the constraint when that release rarely deletes those parent rows and only a user
+does it; otherwise declare the key with `db_constraint=False`. Either way the
+`implicit-index` waiver (or the PR description, if nothing is reported) says which was
+chosen and why.
+
 "New" means not listed in `backend/tests/migration_baseline.txt`, which holds the
 migrations on the newest release branch. A table created by a new migration is exempt.
 Do not edit a migration that is listed there; add a new one. A new squash (a migration
@@ -123,8 +155,10 @@ as `pg_queue`'s, is released like any other migration.
 
 If a finding is a deliberate, safe exception, say so in the migration. `op` is the
 position in `operations` that the failure message prints, and one entry clears one
-finding. `drop-column`, `drop-table`, `rename-column`, `rename-table`,
-`state-drop-not-null` and `unclassified-drop` cannot be waived, whatever the reason:
+finding. A waiver needs only the PR's ordinary approval: of the check's files, only
+`migration_baseline.txt` and the check itself need a code owner's. `drop-column`,
+`drop-table`, `rename-column`, `rename-table`, `state-drop-not-null` and
+`unclassified-drop` cannot be waived, whatever the reason:
 
 ```python
 class Migration(migrations.Migration):
@@ -139,6 +173,10 @@ One break the check does not look for, so look for it yourself: a new table with
 when it deletes a row the new table points at, nothing cascades and the delete fails on
 the constraint. If the previous release deletes rows of that table, declare the key with
 `db_constraint=False`.
+
+The check compares new migrations only against the newest release branch. A migration
+backported to an older release line that is still maintained is not checked against
+that line's schema: check it by hand against that line's models.
 
 The check protects one release step: an upgrade from a release to the next one. It
 does not make an upgrade that skips releases safe, because the second step of a
