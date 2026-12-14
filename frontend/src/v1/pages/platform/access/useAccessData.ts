@@ -13,7 +13,7 @@ import { memberQueries } from "@v1/services/members";
 import { useCallback, useMemo } from "react";
 import { accessDistribution } from "./distribution";
 import { buildRows, groupsByUser, type MemberRow } from "./model";
-import { type AccessRules, accessRules } from "./permissions";
+import { type AccessRules, accessRules } from "./rules";
 
 /** The rules for the signed-in user; capabilities still loading count as not granted. */
 export function useAccessRules(): AccessRules {

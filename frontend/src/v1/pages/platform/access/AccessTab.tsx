@@ -17,8 +17,11 @@ export type AccessSegment = "members" | "groups" | "permissions";
 export const VIEW_PARAM = "view";
 
 export type AccessTabProps = Readonly<{
-  /** The Permissions segment's content (P3-T12); left out, the segment is not offered. */
-  permissions?: ReactNode;
+  /**
+   * The Permissions segment (P3-T12), given the segment switch to place as it
+   * likes, as MembersView and GroupsView do. Left out, the segment is not offered.
+   */
+  permissions?: (segments: ReactNode) => ReactNode;
 }>;
 
 function readSegment(
@@ -90,12 +93,7 @@ export function AccessTab({ permissions }: AccessTabProps): JSX.Element {
           onAssignMembers={() => go("members", { group: NO_GROUP })}
         />
       ) : null}
-      {segment === "permissions" ? (
-        <div className="ui:flex ui:flex-col ui:gap-4">
-          <div>{segments}</div>
-          {permissions}
-        </div>
-      ) : null}
+      {segment === "permissions" && permissions ? permissions(segments) : null}
     </div>
   );
 }

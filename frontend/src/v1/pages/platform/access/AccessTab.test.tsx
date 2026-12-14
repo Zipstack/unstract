@@ -20,7 +20,7 @@ import {
 } from "@v1/test/fixtures/access";
 import { useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AccessTab } from "./AccessTab";
+import { AccessTab, type AccessTabProps } from "./AccessTab";
 
 const build = vi.hoisted(() => ({ distribution: "cloud" as string }));
 vi.mock("./distribution", () => ({
@@ -49,7 +49,10 @@ function Location() {
 }
 
 function setup(
-  options: AccessFixture & { route?: string } = {},
+  options: AccessFixture & {
+    route?: string;
+    permissions?: AccessTabProps["permissions"];
+  } = {},
   session = DEFAULT_SESSION,
 ) {
   const seen: string[] = [];
@@ -57,7 +60,7 @@ function setup(
   mockApi(...accessHandlers(session, { ...options, seen, reads }));
   const view = renderV1(
     <>
-      <AccessTab />
+      <AccessTab permissions={options.permissions} />
       <Location />
       <ConfirmHost />
       <Toaster />
@@ -675,5 +678,33 @@ describe("Segments", () => {
     await user.click(await screen.findByRole("radio", { name: "Groups 2" }));
     expect(await table("Groups")).toBeVisible();
     expect(location()).toBe("?view=groups");
+  });
+
+  it("offers Permissions only with a slot, and hands it the switch to place", async () => {
+    const { user } = setup({
+      permissions: (segments) => (
+        <section data-testid="permissions-slot">
+          <h2>Who can do what</h2>
+          {segments}
+        </section>
+      ),
+    });
+    await user.click(await screen.findByRole("radio", { name: "Permissions" }));
+    expect(location()).toBe("?view=permissions");
+    const slot = await screen.findByTestId("permissions-slot");
+    // The switch sits inside the slot, below its headline.
+    expect(
+      within(slot).getByRole("radio", { name: "Permissions" }),
+    ).toBeChecked();
+    expect(screen.queryByRole("table", { name: "Members" })).toBeNull();
+    await user.click(within(slot).getByRole("radio", { name: /^Members/ }));
+    expect(await table()).toBeVisible();
+    expect(location()).toBe("");
+  });
+
+  it("falls back to Members for ?view=permissions without a slot", async () => {
+    setup({ route: "/?view=permissions" });
+    expect(await table()).toBeVisible();
+    expect(screen.queryByRole("radio", { name: "Permissions" })).toBeNull();
   });
 });

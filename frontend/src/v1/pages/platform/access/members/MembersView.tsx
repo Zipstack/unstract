@@ -26,7 +26,6 @@ import {
   sentText,
   statusText,
 } from "@v1/pages/platform/access/model";
-import type { AccessRules } from "@v1/pages/platform/access/permissions";
 import {
   memberProducts,
   PRODUCT_NAMES,
@@ -38,6 +37,7 @@ import {
   isAdminRole,
   roleName,
 } from "@v1/pages/platform/access/roles";
+import type { AccessRules } from "@v1/pages/platform/access/rules";
 import { ReadOnlyBanner } from "@v1/pages/platform/access/seams/ReadOnlyBanner";
 import type { AccessData } from "@v1/pages/platform/access/useAccessData";
 import { roleQueries } from "@v1/services/roles";

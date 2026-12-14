@@ -19,7 +19,7 @@ import {
   groupsBanner,
   plural,
 } from "@v1/pages/platform/access/model";
-import type { AccessRules } from "@v1/pages/platform/access/permissions";
+import type { AccessRules } from "@v1/pages/platform/access/rules";
 import type { OrgMember } from "@v1/pages/platform/access/seams/sharePattern";
 import type { AccessData } from "@v1/pages/platform/access/useAccessData";
 import { type Group, groupQueries } from "@v1/services/groups";
