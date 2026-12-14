@@ -16,6 +16,9 @@ VERSION=dev docker compose -f docker-compose.build.yaml --profile optional build
 ## Docker Run
 
 **NOTE**: First copy `sample.*.env` files to `*.env` and update as required.
+`./run-platform.sh -e` does this for you. If you copy them by hand, set
+`INTERNAL_SERVICE_API_KEY` to the same random value in `backend/.env` and
+`workers/.env`; the samples leave it empty.
 
 ```bash
 # Up all services

@@ -264,7 +264,7 @@ check_internal_service_api_keys() {
   # existing key is never rotated here. A file it cannot read stops the run,
   # since docker compose could not read it either. An empty key counts as a
   # mismatch: an empty backend key rejects every internal call, and an empty
-  # workers key falls back to the sample value (worker_config.py).
+  # workers key falls back to the old public value (worker_config.py).
   local backend_env="$script_dir/backend/.env" workers_env="$script_dir/workers/.env"
   local backend_key="" workers_key=""
   local rerun_hint="then re-run $script_dir/run-platform.sh with the same options"
