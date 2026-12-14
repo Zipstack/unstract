@@ -95,7 +95,7 @@ jobs:
         with:
           webhook-type: incoming-webhook
           payload: |
-            { "text": ${{ toJSON(steps.pick.outputs.conflicts) }} }
+            { "text": ${{ toJSON(format('{0} · <{1}/{2}/actions/runs/{3}|Backport run>', steps.pick.outputs.conflicts, github.server_url, github.repository, github.run_id)) }} }
         env:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
 

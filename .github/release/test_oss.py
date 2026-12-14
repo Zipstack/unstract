@@ -3355,7 +3355,7 @@ class PendingPicksWorkflow(Workflow):
         self.blocked(r, "::error::pending picks")
         self.assertRegex(
             r.stdout,
-            rf"::error::[0-9a-f]{{7}} \(1.7, PR {re.escape(oss.OSS)}#9\) owed on release/1\.7, not yet picked",
+            rf"::error::[0-9a-f]{{7}} \(1.7, PR {re.escape(oss.OSS)}#9\) needed in release/1\.7, not yet picked",
         )
         self.assertNotRegex(
             r.stdout, r"\(1.7, PR #9\)"
@@ -3393,7 +3393,7 @@ class PendingPicksWorkflow(Workflow):
         self.blocked(r, "::error::pending picks")
         self.assertRegex(
             r.stdout,
-            r"::error::[0-9a-f]{7} \(1.7, PR #9\) owed on release/1\.7, not yet picked",
+            r"::error::[0-9a-f]{7} \(1.7, PR #9\) needed in release/1\.7, not yet picked",
         )
         self.assertNotIn(
             f"oss-token api repos/{oss.OSS}/", self.read("gh.log")
@@ -3415,7 +3415,7 @@ class PendingPicksWorkflow(Workflow):
         self.assertEqual(
             len(
                 re.findall(
-                    r"::error::[0-9a-f]{7} \(1.7, PR #9\) owed on release/1\.7, not yet picked",
+                    r"::error::[0-9a-f]{7} \(1.7, PR #9\) needed in release/1\.7, not yet picked",
                     r.stdout,
                 )
             ),
@@ -3423,7 +3423,7 @@ class PendingPicksWorkflow(Workflow):
         )
         self.assertRegex(
             r.stdout,
-            rf"::error::[0-9a-f]{{7}} \(1.7, PR {re.escape(oss.OSS)}#9\) owed on release/1\.7, not yet picked",
+            rf"::error::[0-9a-f]{{7}} \(1.7, PR {re.escape(oss.OSS)}#9\) needed in release/1\.7, not yet picked",
         )
         take = self.run_step(
             inline("take-rc-build.yaml", "Plan checks"),
@@ -3598,7 +3598,7 @@ class LateTargetWorkflow(Workflow):
         # A fix whose label covers the released line holds its Promote; one labelled for a newer line does not.
         r = promote()
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("(1.7, PR #5) owed on release/1.7, not yet picked", r.stdout)
+        self.assertIn("(1.7, PR #5) needed in release/1.7, not yet picked", r.stdout)
         self.label("backport/1.8")
         r = promote()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -3846,6 +3846,55 @@ class TakeRcVersion(Workflow):
         self.assertNotIn("QA tests", text)
         self.assertEqual(summary("skipped")[0], 0)
 
+    def test_the_one_slack_line(self):
+        ok = {"result": "success"}
+
+        def text(needs, **env):
+            out = os.path.join(self.d, "out")
+            open(out, "w").close()
+            subprocess.run(
+                ["bash", "-e", "-c", step("take-rc-build.yaml", "Slack text")],
+                env={
+                    **os.environ,
+                    "GITHUB_OUTPUT": out,
+                    "NEEDS": json.dumps(needs),
+                    **env,
+                },
+                check=True,
+            )
+            with open(out) as fh:
+                return fh.read().removeprefix("headline=").removesuffix("\n")
+
+        built = {"LINE": "release/0.190", "TAG": "v0.190.2-rc.1"}
+        self.assertEqual(
+            text(
+                {"line": ok, "build": ok},
+                **built,
+                BUILD="cloud on-prem",
+                DEPLOYED_FROM="v0.190.2-rc.0",
+                ENVIRONMENT="integration",
+                REASON="Auto RC for security #2177",
+            ),
+            "🧪 RC v0.190.2-rc.1 built for release/0.190 (cloud + on-prem, deployed to "
+            "integration) — Auto RC for security #2177",
+        )
+        self.assertEqual(
+            text({"line": ok, "build": {"result": "failure"}}, **built),
+            "❌ Take RC › build failed for release/0.190 (v0.190.2-rc.1)",
+        )
+        self.assertEqual(  # dispatch-form text: no Slack markup, one short line
+            text(
+                {"line": {"result": "failure"}},
+                INVALID="true",
+                RAW_LINE="<!here> 0.19&\n" + "9" * 60,
+            ),
+            "❌ Take RC: invalid line input '!here 0.19" + "9" * 30 + "'",
+        )
+        self.assertEqual(
+            text({"line": {"result": "failure"}}, INVALID="false"),
+            "❌ Take RC › line failed",
+        )
+
     def test_summary_says_where_the_rc_deployed(self):
         def summary(build, env, deployed_from, **extra):
             out = os.path.join(self.d, "summary")
@@ -3913,13 +3962,13 @@ class TakeRcVersion(Workflow):
         with open(os.path.join(HERE, "..", "workflows", "build-push.yaml")) as fh:
             build_push = fh.read()
         maps = re.findall(r"fromJSON\('(\{.*?\})'\)\[inputs\.environment\]", build_push)
-        self.assertEqual(len(maps), 3)
+        self.assertEqual(len(maps), 2)  # the standalone build posts no ArgoCD link
         with open(os.path.join(HERE, "..", "workflows", "take-rc-build.yaml")) as fh:
             maps += re.findall(
                 r"fromJSON\('(\{.*?\})'\)\[needs\.take-rc\.outputs\.environment\]",
                 fh.read(),
             )
-        self.assertEqual(len(maps), 4)
+        self.assertEqual(len(maps), 3)
         for m in maps:  # every map keys the environments relstate names, to the same apps
             self.assertEqual(json.loads(m), apps)
         self.assertEqual(set(apps), set(rs.LINE_ENVS))
@@ -4116,7 +4165,12 @@ class InputSteps(unittest.TestCase):
     def test_raw_input_feeds_only_its_check(self):
         # Every job reads the normalised output; the raw input is left to the names a run shows.
         for wf, raw, uses in (
-            ("take-rc-build.yaml", "inputs.line", ("run-name:", "group:", "LINE:")),
+            # RAW_LINE: the alert quotes an input that failed its check.
+            (
+                "take-rc-build.yaml",
+                "inputs.line",
+                ("run-name:", "group:", "LINE:", "RAW_LINE:"),
+            ),
             ("promote.yaml", "inputs.rc", ("run-name:", "RC:")),
             ("publish.yaml", "inputs.version", ("run-name:", "VERSION:")),
         ):
@@ -4247,21 +4301,25 @@ class InputSteps(unittest.TestCase):
     def test_the_alert_names_the_cut_it_followed(self):
         with open(os.path.join(HERE, "..", "workflows", "retire.yaml")) as fh:
             alert = fh.read().split("      - name: Alert Slack\n", 1)[1]
-        text = re.search(r'"text": \$\{\{ toJSON\((.*)\) \}\},', alert).group(1)
-        ctx = {
-            "github.event_name": "workflow_run",
-            "github.workflow": "Retire release branches",
-            "github.ref_name": "main",
-            "github.event.workflow_run.html_url": "https://example.test/runs/7",
-        }
+        headline = re.search(r'headline: "(.*)"\n', alert).group(1)
+
+        def render(**ctx):
+            parts = re.split(r"\$\{\{ (.*?) \}\}", headline)
+            for k in range(1, len(parts), 2):  # gh_expr reads only inputs and github
+                expr = parts[k].replace("env.LINE", "inputs.line")
+                expr = expr.replace("steps.derive.outputs.retire", "inputs.retire")
+                parts[k] = gh_expr(expr, **ctx)
+            return "".join(parts)
+
+        ctx = {"github.event_name": "workflow_run", "inputs.retire": "release/0.180"}
         self.assertEqual(
-            gh_expr(text, **ctx),
-            "❌ Retire release branches failed on main"
-            " (the automatic run after Cut https://example.test/runs/7)",
+            render(**ctx), "❌ Retire › retire failed for release/0.180 (after Cut)"
         )
-        ctx["github.event_name"] = "workflow_dispatch"
+        ctx = {"github.event_name": "workflow_dispatch", "inputs.line": "0.181"}
+        self.assertEqual(render(**ctx), "❌ Retire › retire failed for release/0.181")
         self.assertEqual(
-            gh_expr(text, **ctx), "❌ Retire release branches failed on main"
+            render(**{"github.event_name": "workflow_dispatch"}),
+            "❌ Retire › retire failed for lines past end of support",
         )
 
     def test_retire_run_name(self):

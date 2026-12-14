@@ -256,21 +256,17 @@ class Run(unittest.TestCase):
             return ""
         raise AssertionError(args)
 
-    def run_(self, st=None, now=None, dry_run=False):
+    def run_(self, st=None, dry_run=False):
         summary, alerts = [], []
         autorc.run(
             st or state(),
             CLOUD,
             self.repos.dirs[OSS],
-            now or self.now,
             summary,
             alerts,
             dry_run,
         )
         return summary, alerts
-
-    def late(self):
-        return self.now + autorc.bp.CONFLICT_GRACE + dt.timedelta(minutes=5)
 
     def test_burst_gives_one_dispatch(self):
         _, a = self.repos.fix(CLOUD, "a")
@@ -286,7 +282,7 @@ class Run(unittest.TestCase):
             "cloud=false",
             "on-prem=true",
             "environment=none",
-            f"reason=Auto RC: security fixes {a}, {b}",
+            f"reason=Auto RC for security {a}, {b}",
         ):
             self.assertIn(want, d)
         self.assertEqual((alerts, len(summary)), ([], 1))
@@ -349,10 +345,6 @@ class Run(unittest.TestCase):
                 summary, alerts = self.run_()
                 self.assertEqual((self.dispatched, alerts), ([], []), wf)
                 self.assertIn(f"https://x/{wf}", summary[1])
-                _, alerts = self.run_(
-                    now=self.late()
-                )  # a run that never ends still alerts
-                self.assertEqual(len(alerts), 1, wf)
         done = dict(
             unfinished("backport.yaml")[1], status="completed", conclusion="success"
         )
@@ -385,8 +377,6 @@ class Run(unittest.TestCase):
         summary, alerts = self.run_()
         self.assertEqual((self.dispatched, alerts), ([], []))
         self.assertIn("  unfinished release runs https://x/take-rc-build.yaml", summary)
-        self.api_calls = 0
-        self.assertEqual(len(self.run_(now=self.late())[1]), 1)
 
     def test_failed_dispatch_alerts_and_goes_on(self):
         self.repos.fix(CLOUD, "a")
@@ -476,7 +466,7 @@ class Run(unittest.TestCase):
         self.run_()
         self.assertEqual(len(self.dispatched), 1)
 
-    def test_blocked_line_skips_and_alerts_past_grace(self):
+    def test_blocked_line_is_a_summary_note_not_an_alert(self):
         _, ref = self.repos.fix(CLOUD, "a")
         for field, value in (
             ("conflicts", ["Zipstack/unstract#7"]),
@@ -488,14 +478,16 @@ class Run(unittest.TestCase):
             summary, alerts = self.run_()
             self.assertEqual((self.dispatched, alerts), ([], []), field)
             self.assertIn(f"release/0.186: skipped, blocked ({ref})", summary)
-            _, alerts = self.run_(now=self.late())
-            self.assertEqual(len(alerts), 1, field)
-            self.assertIn(ref, alerts[0])
-        self.gate = [RuntimeError("no git tag")]  # a check that cannot run alerts at once
+        self.gate = [RuntimeError("no git tag")]  # a check that cannot run alerts
         summary, alerts = self.run_()
         self.assertEqual(self.dispatched, [])
         self.assertIn("  convergence gate did not run: no git tag", summary)
-        self.assertEqual(len(alerts), 1)
+        self.assertEqual(
+            alerts,
+            [
+                f"can't check release/0.186 for security {ref} — convergence gate did not run: no git tag"
+            ],
+        )
         self.assertEqual(
             git(".", "tag", "-l", "autorc-probe"), ""
         )  # the probe tag is gone
@@ -517,20 +509,8 @@ class Run(unittest.TestCase):
             summary, alerts = self.run_()
         self.assertEqual(self.dispatched, [])
         self.assertIn("  cannot list open backport conflict PRs: gh down", summary)
-        self.assertIn("  cannot list owed fixes: Zipstack/unstract: gh down", summary)
-        self.assertEqual(len(alerts), 1)  # at once, not after the grace
-
-    def test_grace_runs_from_the_oldest_pick(self):
-        self.conflicts = ["Zipstack/unstract#7"]
-        week = self.now - dt.timedelta(days=7)
-        # Merged on main a week ago, picked an hour ago: the clock starts at the pick.
-        self.repos.fix(CLOUD, "a", merged=week, picked=self.now - dt.timedelta(hours=1))
-        self.assertEqual(self.run_()[1], [])
-        # A second pick does not restart the clock of the first.
-        st = state()
-        self.repos.fix(CLOUD, "b", picked=self.now)
-        late = self.now + autorc.bp.CONFLICT_GRACE - dt.timedelta(minutes=30)
-        self.assertEqual(len(self.run_(st, now=late)[1]), 1)
+        self.assertIn("  cannot list needed fixes: Zipstack/unstract: gh down", summary)
+        self.assertEqual(len(alerts), 1)
 
     def test_line_whose_picks_cannot_be_listed_alerts_alone(self):
         self.repos.fix(CLOUD, "a")
@@ -540,16 +520,19 @@ class Run(unittest.TestCase):
         self.assertEqual(len(self.dispatched), 1)  # release/0.186 still goes
         self.assertIn("release/0.187: skipped, cannot list its picks", summary)
         self.assertEqual(len(alerts), 1)
-        self.assertIn("release/0.187", alerts[0])
+        self.assertTrue(  # no PR is known for a line whose picks cannot be listed
+            alerts[0].startswith(
+                "can't check release/0.187 — cannot list security fixes picked onto it: "
+            ),
+            alerts[0],
+        )
 
 
 class Main(unittest.TestCase):
     def test_alerts_exit_1_as_errors(self):
         for alerts, code in (([], 0), (["x: blocked"], 1)):
 
-            def fake(
-                state, slug, oss_repo, now, summary, alerts_, dry_run, alerts=alerts
-            ):
+            def fake(state, slug, oss_repo, summary, alerts_, dry_run, alerts=alerts):
                 summary.append("s")
                 alerts_.extend(alerts)
 
@@ -569,7 +552,7 @@ class Main(unittest.TestCase):
             )
 
     def test_crash_keeps_summary_and_alerts(self):
-        def fake(state, slug, oss_repo, now, summary, alerts, dry_run):
+        def fake(state, slug, oss_repo, summary, alerts, dry_run):
             summary.append("s")
             alerts.append("a")
             raise RuntimeError("boom")

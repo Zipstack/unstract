@@ -7,8 +7,7 @@ Run from a full cloud clone with origin/release/* heads, with OSS_REPO a full OS
 both repos and dispatch workflows in GITHUB_REPOSITORY.
 
 An on-prem Take RC of the line since the fix was picked holds it, even one that failed: that one waits for a person.
-A blocked line is an alert once its oldest pick waits longer than backport.CONFLICT_GRACE; a check that cannot run is
-an alert at once.
+A held or blocked line is only noted in the run summary; a check that cannot run, or a failed dispatch, is an error.
 """
 
 import argparse
@@ -231,7 +230,7 @@ def blockers(state, slug, branch, oss_repo):
         [(slug, ".", {}), (oss.OSS, oss_repo, {})], branch
     )
     blocks += rows
-    errors += [f"cannot list owed fixes: {f}" for f in failed]
+    errors += [f"cannot list needed fixes: {f}" for f in failed]
     try:
         if not converges(state, branch, oss_repo):
             blocks.append("convergence gate: MISSING picks (see the run log)")
@@ -258,7 +257,7 @@ def dispatch(slug, branch, fixes):
         "-f",
         "environment=none",
         "-f",
-        f"reason=Auto RC: security fixes {fixes}",
+        f"reason=Auto RC for security {fixes}",
         retry=False,  # a dispatch may land although gh failed; the next run checks again
     )
 
@@ -274,12 +273,14 @@ def held(runs, branch, oldest):
     return []
 
 
-def run(state, slug, oss_repo, now, summary, alerts, dry_run=False):
+def run(state, slug, oss_repo, summary, alerts, dry_run=False):
     """Append to summary and alerts as each line is decided, so a crash keeps what was done."""
     rows, failed = pending(state, slug, oss_repo)
     for branch, e in failed:
         summary.append(f"{branch}: skipped, cannot list its picks")
-        alerts.append(f"{branch}: cannot list security fixes picked onto it: {e}")
+        alerts.append(
+            f"can't check {branch} — cannot list security fixes picked onto it: {e}"
+        )
     if not rows:
         if not failed:
             summary.append("No security fix awaits an on-prem RC.")
@@ -303,10 +304,9 @@ def run(state, slug, oss_repo, now, summary, alerts, dry_run=False):
         if why or errors:
             summary.append(f"{branch}: skipped, blocked ({fixes})")
             summary.extend(f"  {w}" for w in why + errors)
-            waited = now - dt.datetime.fromtimestamp(oldest, dt.UTC)
-            if errors or waited > bp.CONFLICT_GRACE:
+            if errors:
                 alerts.append(
-                    f"{branch}: security fixes {fixes} wait for an on-prem RC, blocked: {'; '.join(why + errors)}"
+                    f"can't check {branch} for security {fixes} — {'; '.join(errors)}"
                 )
             continue
         summary.append(
@@ -327,7 +327,6 @@ def main(argv=None):
             state,
             os.environ["GITHUB_REPOSITORY"],
             os.environ["OSS_REPO"],
-            dt.datetime.now(dt.UTC),
             summary,
             alerts,
             a.dry_run,
