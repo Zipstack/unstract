@@ -15,6 +15,7 @@ import {
   type RailGroup,
   type UrlResolver,
 } from "./destinations";
+import { underModalLayer } from "./modalLayer";
 import { PlatformFlyout } from "./PlatformFlyout";
 import { RailItem } from "./RailItem";
 import { SIDEBAR_ICON_BUTTON_CLASS } from "./sidebar";
@@ -40,15 +41,6 @@ function isEditable(target: EventTarget | null): boolean {
       target.closest('[contenteditable]:not([contenteditable="false"])') !==
         null)
   );
-}
-
-/**
- * True while a modal Radix layer is open: a modal dialog, or a modal menu
- * such as the Platform flyout or the account menu. Each sets
- * `pointer-events: none` on body until it closes, so one check covers both.
- */
-function underModalLayer(): boolean {
-  return document.body.style.pointerEvents === "none";
 }
 
 /**
