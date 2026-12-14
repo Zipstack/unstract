@@ -13,8 +13,9 @@ there is exactly one implementation shared by both invocation paths:
   cloud deployment.
 
 Both callers get the identical dict shape back (``{"swept": N, "timed_out":
-M}`` / ``{"cleaned": N, "retained": N, "cache_deleted": N, "cache_failed":
-N}``), and both entrypoints are equally safe to call
+M, "released": N, "followers_dispatched": N, "rolled_up": N}`` /
+``{"cleaned": N, "retained": N, "cache_deleted": N, "cache_failed": N}``), and
+both entrypoints are equally safe to call
 more often than needed, or concurrently with each other -- everything below
 is either a guarded UPDATE (``AgentKVJob.mark_terminal``) or a targeted
 single-row write, never a queryset-wide one.
@@ -24,10 +25,12 @@ import logging
 from datetime import timedelta
 
 from django.conf import settings
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
+from agent_kv import multi
+from agent_kv.constants import MULTI_EXTRACTOR_NAME
 from agent_kv.dispatch import dispatch_terminal_webhook
 from agent_kv.models import AgentKVJob, JobStatus
 from agent_kv.rate_limiter import SLOT_TTL_SECONDS, AgentKVConcurrencyLimiter
@@ -67,7 +70,45 @@ _NEVER_DISPATCHED = {
     "dispatched_at__isnull": True,
 }
 _NEVER_DISPATCHED_ERROR = "Job was never dispatched"
+#: Excludes the parent row of a multi-extractor job from phases 1 and 2.
+_NOT_A_PARENT = ~Q(extractor=MULTI_EXTRACTOR_NAME)
+#: Excludes a multi-extractor follower that is legitimately waiting for its
+#: OCR leader: unclaimed, with a parent that is still live, in a job whose
+#: dispatch has begun (some child is claimed). When no child was ever claimed
+#: the submit died before dispatching its leader; nothing will release those
+#: children, so every one of them is abandoned.
+_WAITING_FOLLOWER_EXCLUDED = ~(
+    Q(parent__isnull=False)
+    & Q(task_id__isnull=True)
+    & ~Q(parent__status__in=[JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED])
+    & Exists(
+        AgentKVJob.objects.filter(parent_id=OuterRef("parent_id"), task_id__isnull=False)
+    )
+)
 _STUCK_JOB_ERROR = "Job timed out"
+
+
+def _fail_unclaimed_siblings(child) -> int:
+    # `task_id` is in the guard as well: a sibling claimed since has a
+    # dispatch in flight and is no longer abandoned.
+    unclaimed = {**_NEVER_DISPATCHED, "task_id__isnull": True}
+    failed = 0
+    siblings = AgentKVJob.objects.filter(parent_id=child.parent_id, **unclaimed).exclude(
+        id=child.id
+    )
+    for sibling in siblings:
+        if AgentKVJob.mark_terminal(
+            sibling.id,
+            sibling.organization_id,
+            JobStatus.FAILED,
+            error=_NEVER_DISPATCHED_ERROR,
+            require=unclaimed,
+        ):
+            failed += 1
+            AgentKVConcurrencyLimiter.release(
+                str(sibling.organization_id), str(sibling.id)
+            )
+    return failed
 
 
 def run_sweep() -> dict:
@@ -117,15 +158,41 @@ def run_sweep() -> dict:
     """
     now = timezone.now()
 
+    # Phase 0 -- multi-extractor followers whose trigger was lost. A follower
+    # is dispatched when its OCR leader reports `document_processing` done or
+    # terminalizes; both triggers are best-effort, so this is what guarantees
+    # a follower whose leader has moved on is never left waiting. Runs first
+    # so phase 1 below never mistakes a releasable follower for an abandoned
+    # submit. `release_followers` claims each dispatch, so racing a live
+    # trigger cannot enqueue a follower twice.
+    followers_dispatched = multi.sweep_waiting_followers(_MAINTENANCE_BATCH_LIMIT)
+
     never_dispatched_cutoff = now - timedelta(
         seconds=settings.AGENT_KV_SWEEP_GRACE_SECONDS
     )
     never_dispatched_candidates = AgentKVJob.objects.filter(
+        # A multi-extractor parent is never dispatched itself -- its children
+        # are -- and its terminal state is its children's to decide
+        # (`multi.roll_up`), so neither phase 1 nor phase 2 may fail it.
+        _NOT_A_PARENT,
+        # A follower still waiting on a live parent is not abandoned: it is
+        # waiting for its leader's OCR, and phase 0 dispatches it the moment
+        # that leader moves on. Once the parent is terminal it is fair game.
+        #
+        # UNCLAIMED followers only. A claimed one (`task_id` set) whose
+        # dispatch never landed is exactly what this phase exists for: its
+        # claim keeps phase 0 from retrying it, so nothing else would ever
+        # terminalize it, and its parent would wait forever.
+        _WAITING_FOLLOWER_EXCLUDED,
         created_at__lt=never_dispatched_cutoff,
         **_NEVER_DISPATCHED,
     ).order_by("created_at")[:_MAINTENANCE_BATCH_LIMIT]
 
     swept = 0
+    # Children told to their parent only after the whole batch is failed:
+    # telling the parent about one releases its siblings, which would
+    # dispatch the very children being swept.
+    swept_children = []
     for job in never_dispatched_candidates:
         # Per-job isolation is structural, not a try/except here:
         # mark_terminal is a guarded UPDATE that can't raise on a
@@ -157,6 +224,15 @@ def run_sweep() -> dict:
             # False`, and correctly decline to send. The caller simply never
             # heard again about a job they were told was accepted.
             dispatch_terminal_webhook(job, "failed")
+            if job.parent_id:
+                swept_children.append(job)
+    for job in swept_children:
+        if job.task_id is None:
+            # An abandoned submit: no child was ever claimed. Its siblings
+            # may lie past this batch's limit, and the release below would
+            # dispatch them -- one extractor billed for a job already failed.
+            swept += _fail_unclaimed_siblings(job)
+        multi.on_child_terminal(job)
 
     stuck_cutoff = now - timedelta(seconds=settings.AGENT_KV_STUCK_JOB_GRACE_SECONDS)
     # `dispatched_at__lt` OR `dispatched_at IS NULL`, not just the former.
@@ -171,6 +247,7 @@ def run_sweep() -> dict:
     # has.
     stuck_candidates = (
         AgentKVJob.objects.filter(
+            _NOT_A_PARENT,
             status__in=[JobStatus.DISPATCHED, JobStatus.RUNNING],
         )
         .filter(
@@ -202,6 +279,15 @@ def run_sweep() -> dict:
             # owes the notification. Best-effort, like every other enqueue
             # site -- a queue failure must not abort the rest of the batch.
             dispatch_terminal_webhook(job, "failed")
+            if job.parent_id:
+                multi.on_child_terminal(job)
+
+    # Phase 2b -- multi-extractor parents whose children are all terminal but
+    # which are not. Every child's terminal transition rolls its parent up, so
+    # this finds only a roll-up that was lost: a finalize that died between
+    # the child's terminal write and the roll-up, or two children finishing
+    # together inside transactions that each read the other as still running.
+    rolled_up = multi.sweep_stale_parents(_MAINTENANCE_BATCH_LIMIT)
 
     # Phase 3: release slots still held by jobs that were CANCELLED after being
     # dispatched.
@@ -333,7 +419,20 @@ def run_sweep() -> dict:
     # that frees it. Without this key, "the cap is being hit and the sweep is
     # recovering slots" and "the cap is being hit and nothing is recovering
     # anything" produce identical output.
-    return {"swept": swept, "timed_out": timed_out, "released": released}
+    if followers_dispatched or rolled_up:
+        logger.warning(
+            "agent-kv sweep dispatched %s multi-extractor follower(s) and rolled "
+            "up %s parent(s) whose trigger was lost",
+            followers_dispatched,
+            rolled_up,
+        )
+    return {
+        "swept": swept,
+        "timed_out": timed_out,
+        "released": released,
+        "followers_dispatched": followers_dispatched,
+        "rolled_up": rolled_up,
+    }
 
 
 def run_ttl_cleanup() -> dict:

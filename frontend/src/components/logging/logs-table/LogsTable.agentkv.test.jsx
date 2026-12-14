@@ -79,6 +79,24 @@ describe("LogsTable on the SuperExtract tab", () => {
     expect(screen.queryByText("Execution Name")).toBeNull();
   });
 
+  it("names a job that ran both extractors", () => {
+    renderTable({
+      tableData: [
+        {
+          key: "job-3",
+          executedAt: "7 Dec 2026",
+          executionId: "job-3",
+          status: "RUNNING",
+          extractor: "multi",
+          pagesTotal: 4,
+          executionTime: null,
+        },
+      ],
+    });
+    expect(screen.getByText("kv + table")).toBeInTheDocument();
+    expect(screen.queryByText("multi")).toBeNull();
+  });
+
   it("renders a zero page count rather than hiding it behind a dash", () => {
     /** `?? "-"`, not `|| "-"`: zero pages is a fact, not a missing value. */
     renderTable({
