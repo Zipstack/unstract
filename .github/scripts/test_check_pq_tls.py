@@ -55,6 +55,14 @@ class Dockerfiles(unittest.TestCase):
                 self.assertEqual(findings[0].line, 3)
                 self.assertIn("only -trixie tags are allowed", findings[0].message)
 
+    def test_tab_after_the_keyword(self):
+        self.assertEqual(len(self.check("FROM\tpython:3.12-slim\n")), 1)
+        self.assertEqual(self.check("ARG\tT=3.12-slim-trixie\nFROM\tpython:${T}\n"), [])
+
+    def test_quoted_image_message_names_the_quotes(self):
+        findings = self.check('FROM "python:3.12-slim"\n')
+        self.assertIn("without quotes or escapes", findings[0].message)
+
     def test_trixie_must_be_a_tag_token(self):
         self.assertEqual(len(self.check("FROM python:3.12-slim-nottrixie\n")), 1)
 

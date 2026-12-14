@@ -228,10 +228,10 @@ def _base_image_problem(raw_image: str, image: str | None) -> str | None:
     """Why a non-stage FROM image is refused, or None when it is fine."""
     if image is None:
         return (
-            f"cannot verify base image '{raw_image}': it cannot be expanded "
-            "from the ARG defaults declared before the first FROM. Give each "
-            "ARG it uses a default there, and use only $VAR, ${VAR}, ${VAR-x}, "
-            "${VAR:-x}, ${VAR+x} or ${VAR:+x} forms."
+            f"cannot verify base image '{raw_image}': it does not expand to a "
+            "plain image reference. Write it without quotes or escapes, give "
+            "each ARG it uses a default before the first FROM, and use only "
+            "$VAR, ${VAR}, ${VAR-x}, ${VAR:-x}, ${VAR+x} or ${VAR:+x} forms."
         )
     name, tag = split_image(image)
     if name.rsplit("/", 1)[-1].lower() != "python":
@@ -286,7 +286,8 @@ def check_dockerfile(path: str, text: str) -> list[Finding]:
     stages: set[str] = set()
     seen_from = False
     for line, instruction in _logical_lines(text):
-        keyword, _, rest = instruction.partition(" ")
+        # Docker splits the keyword off at any whitespace, a tab included.
+        keyword, _, rest = instruction.replace("\t", " ").partition(" ")
         keyword = keyword.upper()
         if keyword == "ARG" and not seen_from:
             global_args.update(_arg_defaults(rest))
