@@ -1,10 +1,17 @@
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, ClassVar
 
+from unstract.core.network.destination import DestinationKind
 from unstract.sdk1.adapters.base1 import BaseAdapter, VertexAILLMParameters
 from unstract.sdk1.adapters.enums import AdapterTypes
 
 
 class VertexAILLMAdapter(VertexAILLMParameters, BaseAdapter):
+    DESTINATIONS: ClassVar[Mapping[str, DestinationKind]] = {
+        "json_credentials": DestinationKind.GCP_CREDENTIALS,
+        "location": DestinationKind.HOST_FRAGMENT,
+    }
+
     @staticmethod
     def get_id() -> str:
         return "vertexai|78fa17a5-a619-47d4-ac6e-3fc1698fdb55"

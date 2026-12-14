@@ -1,10 +1,16 @@
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, ClassVar
 
+from unstract.core.network.destination import DestinationKind
 from unstract.sdk1.adapters.base1 import AWSBedrockLLMParameters, BaseAdapter
 from unstract.sdk1.adapters.enums import AdapterTypes
 
 
 class AWSBedrockLLMAdapter(AWSBedrockLLMParameters, BaseAdapter):
+    DESTINATIONS: ClassVar[Mapping[str, DestinationKind]] = {
+        "region_name": DestinationKind.HOST_FRAGMENT,
+    }
+
     @staticmethod
     def get_id() -> str:
         return "bedrock|8d18571f-5e96-4505-bd28-ad0379c64064"

@@ -28,8 +28,13 @@ from queue_backend.pg_queue.executor_rpc import (
 )
 from shared.enums.task_enums import TaskName
 from shared.infrastructure.context import StateStore
+from shared.utils.manual_review_factory import (
+    AUTO_ENABLE_HIGHLIGHT,
+    HIGHLIGHT_AUTO_ENABLED_MESSAGE,
+    HIGHLIGHT_IMAGE_MODE_MESSAGE,
+)
 
-from unstract.sdk1.constants import ToolEnv, UsageKwargs
+from unstract.sdk1.constants import LogLevel, ToolEnv, UsageKwargs
 from unstract.sdk1.execution.context import ExecutionContext
 from unstract.sdk1.execution.result import ExecutionResult
 
@@ -38,6 +43,17 @@ logger = logging.getLogger(__name__)
 # Timeout for executor worker calls (seconds).
 # Reads from EXECUTOR_RESULT_TIMEOUT env, defaults to 3600.
 EXECUTOR_TIMEOUT = int(os.environ.get("EXECUTOR_RESULT_TIMEOUT", 3600))
+# Below this many seconds of budget left, look-ups are not dispatched.
+LOOKUP_MIN_TIMEOUT = 30
+# The executor stops starting look-ups this many seconds before the wait ends.
+# The margin must cover the look-up still running at that deadline as well as
+# the reply's trip back: if that call runs past it, the reply misses the wait
+# and the whole run is dropped, finished look-ups included.
+LOOKUP_REPLY_MARGIN = 10
+# Agentic look-ups ride the cloud ``lookup_test`` executor as a second
+# operation (see the lookup_enrichment plugin).
+AGENTIC_LOOKUP_EXECUTOR = "lookup_test"
+AGENTIC_LOOKUP_OPERATION = "agentic_lookup_enrich"
 
 
 # NOTE: `_fairness_headers()` lived here and was passed as `headers=` to every
@@ -107,6 +123,18 @@ class _SK:
 # -----------------------------------------------------------------------
 # Standalone helper functions (extracted from StructureTool methods)
 # -----------------------------------------------------------------------
+
+
+def _image_mode_llm_ids(outputs: list[dict[str, Any]]) -> list[str]:
+    """Distinct LLM adapter ids of the prompts run here.
+
+    Only these LLMs receive page images: each image-mode prompt is answered
+    by its own LLM. The tool-level LLM (``tool_settings["llm"]``) is not
+    included: in image mode it only summarizes text (single-pass is
+    rejected, challenge and evaluation are skipped), so its image limits
+    must not restrict the document.
+    """
+    return sorted({str(o.get(_SK.LLM)) for o in outputs if o.get(_SK.LLM)})
 
 
 def _apply_profile_overrides(tool_metadata: dict, profile_data: dict) -> list[str]:
@@ -318,6 +346,7 @@ def _execute_structure_tool_impl(params: dict) -> dict:
 
     # ---- Step 1: Setup ----
     from executor.executor_tool_shim import ExecutorToolShim
+    from executor.executors.constants import IndexingConstants as IKeys
 
     # Workflow IDs on the pre-dispatch shim let X2Text/platform helper logs
     # reach the workflow logs UI before the executor dispatch happens.
@@ -367,6 +396,29 @@ def _execute_structure_tool_impl(params: dict) -> dict:
 
     # ---- Step 3: Profile overrides ----
     _handle_profile_overrides(exec_metadata, platform_helper, tool_metadata)
+
+    # Confidence needs highlight. Override a copy to keep the saved setting.
+    if params.get(AUTO_ENABLE_HIGHLIGHT):
+        from executor.executors.vlm_image_answer import detect_image_mode_config
+
+        # LLMWhisperer rejects highlight in image output mode.
+        image_mode = detect_image_mode_config(
+            output={
+                _SK.X2TEXT_ADAPTER: tool_metadata[_SK.TOOL_SETTINGS].get(
+                    _SK.X2TEXT_ADAPTER
+                )
+            },
+            shim=shim,
+            usage_kwargs={"execution_id": execution_id},
+        )
+        if image_mode is None:
+            tool_instance_metadata = {
+                **tool_instance_metadata,
+                _SK.ENABLE_HIGHLIGHT: True,
+            }
+            shim.stream_log(HIGHLIGHT_AUTO_ENABLED_MESSAGE)
+        else:
+            shim.stream_log(HIGHLIGHT_IMAGE_MODE_MESSAGE, level=LogLevel.WARN)
 
     # ---- Extract settings from tool_metadata ----
     settings = tool_instance_metadata
@@ -455,6 +507,9 @@ def _execute_structure_tool_impl(params: dict) -> dict:
         _SK.FILE_HASH: file_hash,
         _SK.FILE_NAME: file_name,
         _SK.FILE_PATH: extracted_input_file,
+        # Never rewritten (unlike FILE_PATH, which summarize/smart-table
+        # overrides mutate) — the page-image reader keys on this.
+        "extract_file_path": extracted_input_file,
         _SK.EXECUTION_SOURCE: _SK.TOOL,
         _SK.CUSTOM_DATA: custom_data,
         "PLATFORM_SERVICE_API_KEY": platform_service_api_key,
@@ -462,6 +517,10 @@ def _execute_structure_tool_impl(params: dict) -> dict:
 
     extract_params = {
         "x2text_instance_id": tool_settings[_SK.X2TEXT_ADAPTER],
+        # Every LLM that will read an image-mode document's pages, so the
+        # extraction checks their image-request limits before the billed
+        # conversion.
+        IKeys.LLM_INSTANCE_IDS: _image_mode_llm_ids(outputs),
         "file_path": input_file_path,
         "enable_highlight": is_highlight_enabled,
         "output_file_path": str(execution_run_data_folder / _SK.EXTRACT),
@@ -515,6 +574,9 @@ def _execute_structure_tool_impl(params: dict) -> dict:
     # PDF written alongside INFILE by the source connector.
     agentic_source_path = str(execution_run_data_folder / "SOURCE")
     agentic_results: dict[str, Any] = {}
+    agentic_raw_data: dict[str, Any] = {}
+    agentic_highlight_data: dict[str, Any] = {}
+    agentic_page_image_paths: dict[int, str] = {}
     agentic_metrics: dict[str, Any] = {}
     for at_output in agentic_table_outputs:
         at_settings = at_output.get("agentic_table_settings") or {}
@@ -539,9 +601,19 @@ def _execute_structure_tool_impl(params: dict) -> dict:
             "PLATFORM_SERVICE_API_KEY": platform_service_api_key,
             "group_key": at_settings.get("group_key", ""),
             "enable_header_mapping": at_settings.get("enable_header_mapping", False),
+            "extraction_priority": at_settings.get("extraction_priority"),
+            # Which engine runs the extraction ("default" or "rentroll_v2"); absent on
+            # tools exported before the setting existed, which keeps the default engine.
+            "extraction_engine": at_settings.get("extraction_engine"),
+            "enable_raw_extraction": at_settings.get("enable_raw_extraction", False),
+            "persist_page_images": at_settings.get("persist_page_images", False),
             # Set on the output at export by prompt_studio_registry_helper.py
             # when a lookup is assigned; None otherwise.
             "lookup_config": at_output.get("lookup_config"),
+            # Gate 1: honour the same enable_highlight toggle as the legacy
+            # pipeline. Without this the executor defaults to True, wasting
+            # Agent 3.5 highlight-validation LLM calls when highlights are off.
+            "enable_highlight": is_highlight_enabled,
         }
         at_ctx = ExecutionContext(
             executor_name="agentic_table",
@@ -563,6 +635,15 @@ def _execute_structure_tool_impl(params: dict) -> dict:
             return at_result.to_dict()
         at_output_data = at_result.data.get("output", {}) or {}
         agentic_results[at_output[_SK.NAME]] = at_output_data.get("tables", [])
+        raw_data = at_output_data.get("_raw_data")
+        if raw_data is not None:
+            agentic_raw_data[at_output[_SK.NAME]] = raw_data
+        hl_data = at_output_data.get("_highlight_data")
+        if hl_data is not None:
+            agentic_highlight_data[at_output[_SK.NAME]] = hl_data
+        pip_data = at_output_data.get("page_image_paths")
+        if pip_data:
+            agentic_page_image_paths.update(pip_data)
         # The executor runs its own X2Text, so its metrics carry an extraction
         # duration the legacy pipeline's timer never sees. Same result shape the
         # non-agentic table plugin uses (LegacyExecutor._run_table_extraction).
@@ -615,14 +696,32 @@ def _execute_structure_tool_impl(params: dict) -> dict:
         structured_output = pipeline_result.data
         if agentic_results:
             structured_output.setdefault("output", {}).update(agentic_results)
+        if agentic_raw_data:
+            structured_output.setdefault("output", {})["_raw_data"] = agentic_raw_data
+        if agentic_highlight_data:
+            structured_output.setdefault("metadata", {}).setdefault(
+                "highlight_data", {}
+            ).update(agentic_highlight_data)
+        if agentic_page_image_paths:
+            structured_output.setdefault("output", {})["_page_image_paths"] = (
+                agentic_page_image_paths
+            )
         _merge_agentic_metrics(structured_output, agentic_metrics)
     else:
         # All-agentic case: skip the legacy pipeline entirely. The metrics
         # dict is still populated, so an agentic-only deployment reports the
         # same _file.text_extraction the legacy path does.
+        agentic_output: dict[str, Any] = dict(agentic_results)
+        if agentic_raw_data:
+            agentic_output["_raw_data"] = agentic_raw_data
+        if agentic_page_image_paths:
+            agentic_output["_page_image_paths"] = agentic_page_image_paths
+        metadata_dict: dict[str, Any] = {"agentic_only": True}
+        if agentic_highlight_data:
+            metadata_dict["highlight_data"] = agentic_highlight_data
         structured_output = {
-            "output": agentic_results,
-            "metadata": {"agentic_only": True},
+            "output": agentic_output,
+            "metadata": metadata_dict,
         }
         _merge_agentic_metrics(structured_output, agentic_metrics)
         pipeline_elapsed = 0.0
@@ -832,6 +931,22 @@ def _run_agentic_extraction(
         return agentic_result.to_dict()
 
     structured_output = agentic_result.data
+    lookup_links = tool_metadata.get("lookup_links") or []
+    if lookup_links:
+        # The look-ups share the extraction's wait budget, so a file never
+        # waits on the executor for more than one EXECUTOR_TIMEOUT.
+        lookup_timeout = int(EXECUTOR_TIMEOUT - (time.monotonic() - start_time))
+        structured_output = _apply_agentic_lookups(
+            structured_output=structured_output,
+            lookup_links=lookup_links,
+            dispatcher=dispatcher,
+            timeout=lookup_timeout,
+            platform_api_key=platform_service_api_key,
+            file_execution_id=file_execution_id,
+            execution_id=execution_id,
+            organization_id=organization_id,
+            shim=shim,
+        )
     elapsed = time.monotonic() - start_time
 
     # Write output files (matches regular pipeline path)
@@ -853,6 +968,234 @@ def _run_agentic_extraction(
     _write_tool_result(fs, execution_data_dir, structured_output, elapsed)
 
     return ExecutionResult(success=True, data=structured_output).to_dict()
+
+
+def _apply_agentic_lookups(
+    structured_output: dict,
+    lookup_links: list[dict],
+    dispatcher: PgExecutionDispatcher,
+    timeout: int,
+    platform_api_key: str,
+    file_execution_id: str,
+    execution_id: str,
+    organization_id: str,
+    shim: Any = None,
+) -> dict:
+    """Run the project's exported look-ups on the agentic output.
+
+    The exported project carries ``lookup_links`` (one entry per linked schema
+    field). Each look-up rewrites its field's value; fields it could not
+    resolve keep what was extracted. A run that fails, is not dispatched, or
+    replies without ``enriched`` does not fail the file: it keeps the whole
+    extracted output and records a ``failed`` entry per link so the caller can
+    tell.
+
+    What ran is recorded under ``metadata.lookups``, which reaches the caller
+    wherever the destination delivers result metadata.
+
+    The look-up dispatch waits up to ``timeout``: what the extraction left of
+    its ``EXECUTOR_TIMEOUT``. The executor gets a ``deadline``
+    ``LOOKUP_REPLY_MARGIN`` seconds before the wait ends, after which it starts
+    no look-up and replies with what finished. The deadline limits only when
+    a look-up starts: one already running at the deadline finishes, and if
+    the reply then arrives after the wait, the whole run is dropped and every
+    finished look-up is lost though billed. Below
+    ``LOOKUP_MIN_TIMEOUT`` too little would finish, so the run is not
+    dispatched.
+    """
+    output = structured_output.get("output")
+    if not isinstance(output, (dict, list)):
+        return _lookups_failed(
+            structured_output,
+            lookup_links,
+            "The extracted output is not a JSON object or list.",
+            shim=shim,
+            file_execution_id=file_execution_id,
+        )
+    if timeout < LOOKUP_MIN_TIMEOUT:
+        return _lookups_failed(
+            structured_output,
+            lookup_links,
+            "Too little time was left for the look-ups.",
+            shim=shim,
+            file_execution_id=file_execution_id,
+        )
+    lookup_ctx = ExecutionContext(
+        executor_name=AGENTIC_LOOKUP_EXECUTOR,
+        operation=AGENTIC_LOOKUP_OPERATION,
+        run_id=file_execution_id,
+        execution_source="tool",
+        organization_id=organization_id,
+        request_id=file_execution_id,
+        log_events_id=StateStore.get("LOG_EVENTS_ID") or "",
+        execution_id=execution_id,
+        file_execution_id=file_execution_id,
+        executor_params={
+            "data": output,
+            "links": lookup_links,
+            "platform_api_key": platform_api_key,
+            # Wall-clock time, read on the executor's host.
+            "deadline": time.time() + timeout - LOOKUP_REPLY_MARGIN,
+        },
+    )
+    try:
+        lookup_result = dispatcher.dispatch(lookup_ctx, timeout=timeout)
+    except Exception:
+        # Keep extracted values if dispatch unexpectedly raises.
+        logger.exception(
+            "Look-ups failed for file execution %s (execution %s)",
+            file_execution_id,
+            execution_id,
+        )
+        return _lookups_failed(
+            structured_output,
+            lookup_links,
+            "The look-up run could not be dispatched.",
+            shim=shim,
+            file_execution_id=file_execution_id,
+        )
+    if not lookup_result.success:
+        # The dispatcher's error is internal text (exception names, reply
+        # keys): it goes to the worker log, and the user gets a fixed reason.
+        logger.warning(
+            "Look-up run for file execution %s returned an error: %s",
+            file_execution_id,
+            lookup_result.error,
+        )
+        return _lookups_failed(
+            structured_output,
+            lookup_links,
+            _run_failure_reason(lookup_result.error),
+            shim=shim,
+            file_execution_id=file_execution_id,
+        )
+    data = lookup_result.data or {}
+    if "enriched" not in data:
+        return _lookups_failed(
+            structured_output,
+            lookup_links,
+            "The look-up run returned no enriched output.",
+            shim=shim,
+            file_execution_id=file_execution_id,
+        )
+    metadata = dict(structured_output.get("metadata") or {})
+    metadata["lookups"] = [
+        {
+            "field_path": result.get("field_path"),
+            "status": _lookup_status(result),
+            "original": result.get("original"),
+            "enriched": result.get("enriched"),
+            "error": result.get("error"),
+        }
+        for result in data.get("results") or []
+    ]
+    if shim is not None:
+        updated = sum(
+            entry["status"] in ("enriched", "partial") for entry in metadata["lookups"]
+        )
+        shim.stream_log(
+            f"Look-ups updated {updated} of {len(metadata['lookups'])} linked fields."
+        )
+    # A look-up that found no match did not fail: only entries carrying an
+    # error are reported.
+    failed = {
+        entry["field_path"]: entry["error"]
+        for entry in metadata["lookups"]
+        if entry["error"]
+    }
+    if failed:
+        logger.warning(
+            "Look-ups failed for file execution %s: %s", file_execution_id, failed
+        )
+        if shim is not None:
+            shim.stream_log(
+                "Look-ups failed for some values, which keep what was extracted: "
+                + ", ".join(str(path) for path in failed),
+                level=LogLevel.WARN,
+            )
+    return {**structured_output, "output": data["enriched"], "metadata": metadata}
+
+
+def _run_failure_reason(error: str | None) -> str:
+    """The user-facing reason for a look-up run the dispatcher reported failed."""
+    # The dispatcher's own wording: an executor that raised TimeoutError
+    # crashed, it did not time out.
+    if (error or "").startswith("TimeoutError: executor reply not received"):
+        return "The look-up run timed out."
+    return "The look-up run failed."
+
+
+def _lookups_failed(
+    structured_output: dict,
+    lookup_links: list[dict],
+    reason: str,
+    *,
+    shim: Any,
+    file_execution_id: str,
+) -> dict:
+    """Keep the extracted output and say, per link, that its look-up failed.
+
+    Every early exit of ``_apply_agentic_lookups`` goes through here, so a run
+    that never happened is not mistaken for one with nothing to enrich.
+    """
+    logger.warning(
+        "Look-ups failed for file execution %s, keeping extracted output: %s",
+        file_execution_id,
+        reason,
+    )
+    if shim is not None:
+        shim.stream_log(
+            f"Look-ups failed, keeping the extracted values: {reason}",
+            level=LogLevel.WARN,
+        )
+    metadata = dict(structured_output.get("metadata") or {})
+    metadata["lookups"] = [
+        {
+            "field_path": link.get("field_path"),
+            "status": "failed",
+            "original": None,
+            "enriched": None,
+            "error": reason,
+        }
+        for link in lookup_links
+    ]
+    return {**structured_output, "metadata": metadata}
+
+
+def _lookup_status(result: dict) -> str:
+    """One word per look-up: what happened to the field.
+
+    ``enriched`` (value replaced), ``no_match`` (nothing matched; extracted
+    value kept), ``failed`` (look-up errored or was not run; extracted value
+    kept) or ``skipped`` (no value to look up). A per-row field with some rows enriched
+    and some not is ``partial``. Blank rows have nothing to look up, so they
+    count toward neither.
+
+    Agentic Studio shows the same statuses from its own copy of this rule
+    (``overlay`` in the cloud ``agentic_studio_v1`` look-up service), so a
+    change here is made there too.
+    """
+    from executor.executors.lookup_enrichment import is_blank
+
+    meta = result.get("meta") or {}
+    if result.get("per_row"):
+        originals = result.get("original") or []
+        enriched = result.get("enriched") or []
+        rows = [
+            value
+            for original, value in zip(originals, enriched, strict=False)
+            if not is_blank(original)
+        ]
+        done = sum(1 for value in rows if value is not None)
+        if rows and done == len(rows):
+            return "enriched"
+        if done:
+            return "partial"
+    elif result.get("enriched") is not None:
+        return "enriched"
+    if result.get("error"):
+        return "failed"
+    return "no_match" if meta.get("no_match") else "skipped"
 
 
 def _write_pipeline_outputs(

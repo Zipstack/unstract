@@ -1,10 +1,16 @@
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, ClassVar
 
+from unstract.core.network.destination import DestinationKind
 from unstract.sdk1.adapters.base1 import BaseAdapter, OpenAILLMParameters
 from unstract.sdk1.adapters.enums import AdapterTypes
 
 
 class OpenAILLMAdapter(OpenAILLMParameters, BaseAdapter):
+    DESTINATIONS: ClassVar[Mapping[str, DestinationKind]] = {
+        "api_base": DestinationKind.URL,
+    }
+
     @staticmethod
     def get_id() -> str:
         return "openai|502ecf49-e47c-445c-9907-6d4b90c5cd17"

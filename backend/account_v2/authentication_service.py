@@ -3,7 +3,7 @@ import uuid
 from typing import Any
 
 from django.conf import settings
-from django.contrib.auth import authenticate, login, logout
+from django.contrib.auth import authenticate, login
 from django.contrib.auth.hashers import make_password
 from django.http import HttpRequest
 from django.shortcuts import redirect, render
@@ -15,7 +15,7 @@ from utils.user_context import UserContext
 
 from account_v2.authentication_helper import AuthenticationHelper
 from account_v2.constants import DefaultOrg, ErrorMessage, UserLoginTemplate
-from account_v2.custom_exceptions import Forbidden, MethodNotImplemented
+from account_v2.custom_exceptions import MethodNotImplemented
 from account_v2.dto import (
     CallbackData,
     MemberData,
@@ -282,9 +282,8 @@ class AuthenticationService:
         role_ids: list[str],
         request: Request,
     ) -> list[str]:
-        if admin.role == UserRole.ADMIN.value:
-            return role_ids
-        raise Forbidden
+        # Authorised by AuthenticationController.authorize_role_change.
+        return role_ids
 
     def remove_organization_user_role(
         self,
@@ -294,9 +293,20 @@ class AuthenticationService:
         role_ids: list[str],
         request: Request,
     ) -> list[str]:
-        if admin.role == UserRole.ADMIN.value:
-            return role_ids
-        raise Forbidden
+        # Authorised by AuthenticationController.authorize_role_change.
+        return role_ids
+
+    def is_member_invite_role(self, role: str | None) -> bool:
+        """Whether a non-admin may invite with ``role`` (when the org lets
+        members manage members). Plugins with their own role names override.
+        """
+        return role is None or role == UserRole.USER.value
+
+    def is_member_assignable_role(self, role: str | None) -> bool:
+        """Whether a non-admin may grant ``role`` to someone else.
+        Never an admin role; plugins with more roles override.
+        """
+        return role == UserRole.USER.value
 
     def get_organization_by_org_id(self, id: str) -> OrganizationData:
         organizationData: OrganizationData = OrganizationData(
@@ -324,7 +334,7 @@ class AuthenticationService:
             return True
 
         except Exception as e:
-            logger.error(f"Failed to set default user: {str(e)}")
+            logger.exception(f"Failed to set default user: {str(e)}")
             return False
 
     def _get_or_create_user(self, organization: Organization | None) -> User:
@@ -447,7 +457,12 @@ class AuthenticationService:
         return f"{name} organization"
 
     def user_logout(self, request: HttpRequest) -> Response:
-        """Log out the user.
+        """Where the browser goes once signed out.
+
+        Does not end the session: `AuthenticationController.user_logout` flushes
+        it after this, having read the organization from it, and sign out
+        everywhere ends it through `SessionTracker.revoke_all`. Ending it here
+        would leave sign out everywhere with no user to sign out.
 
         Args:
             request (HttpRequest): The HTTP request object.
@@ -455,7 +470,6 @@ class AuthenticationService:
         Returns:
             Response: The redirect response to the web app origin URL.
         """
-        logout(request)
         return redirect(settings.WEB_APP_ORIGIN_URL)
 
     def get_organization_members_by_org_id(

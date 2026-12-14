@@ -1,10 +1,10 @@
-# Unstract Frontend
+# Unstract Document Studio Frontend
 
 [![Vite](https://img.shields.io/badge/Vite-7.x-646CFF?logo=vite&logoColor=white)](https://vite.dev/)
 [![Bun](https://img.shields.io/badge/Bun-1.x-000000?logo=bun&logoColor=white)](https://bun.sh/)
 [![Biome](https://img.shields.io/badge/Biome-2.x-60A5FA?logo=biome&logoColor=white)](https://biomejs.dev/)
 
-The Unstract frontend is built with React 18 and uses [Vite](https://vite.dev) as the build tool for fast development and optimized production builds.
+The Document Studio frontend is built with React 18 and uses [Vite](https://vite.dev) as the build tool for fast development and optimized production builds.
 
 **Migration Note:** This project was migrated from Create React App to Vite 6 on 2025-10-19, and upgraded to Vite 7 on 2026-02-04. See [VITE_MIGRATION.md](docs/VITE_MIGRATION.md) for details.
 
@@ -131,7 +131,7 @@ The project uses [Biome](https://biomejs.dev/) for linting and formatting - a fa
 - `bun run lint:all` - Run all Biome checks with auto-fix on all files
 - `bun run lint:changed` - Run Biome checks only on changed files
 
-**Configuration:** Biome is configured via `biome.json` in the frontend directory.
+**Configuration:** Biome is configured via `biome.json` in the frontend directory. Rules with existing violations run as warnings until they are cleaned up — see [docs/biome-rule-ratchet.md](docs/biome-rule-ratchet.md).
 
 **Note:** Make sure to run `bun install` first to install the required dependencies.
 

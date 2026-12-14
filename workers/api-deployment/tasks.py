@@ -22,6 +22,11 @@ from shared.infrastructure.logging.helpers import log_file_info
 from shared.infrastructure.logging.workflow_logger import WorkerWorkflowLogger
 from shared.patterns.retry.utils import retry
 from shared.processing.files import FileProcessingUtils
+from shared.utils.manual_review_factory import (
+    AUTO_ENABLE_HIGHLIGHT,
+    get_manual_review_workflow_util,
+    has_confidence_rules,
+)
 from shared.workflow.execution import WorkerExecutionContext, WorkflowOrchestrationUtils
 from shared.workflow.execution.tool_validation import validate_workflow_tool_instances
 from worker import app
@@ -218,7 +223,52 @@ def _unified_api_execution(
         converted_files = FileProcessingUtils.convert_file_hash_data(hash_values_of_files)
 
         if not converted_files:
-            logger.warning("No valid files to process after conversion")
+            # An empty result means either nothing was dispatched or every file
+            # failed to convert; only the first is a success.
+            if hash_values_of_files:
+                error_message = (
+                    f"None of the {len(hash_values_of_files)} dispatched files could "
+                    "be converted for processing"
+                )
+                logger.error(error_message)
+                api_client.update_workflow_execution_status(
+                    execution_id=execution_id,
+                    status=ExecutionStatus.ERROR.value,
+                    error_message=error_message,
+                    total_files=len(hash_values_of_files),
+                    successful_files=0,
+                    failed_files=len(hash_values_of_files),
+                )
+                if pipeline_id:
+                    api_client.update_pipeline_status(
+                        pipeline_id=pipeline_id,
+                        status=PipelineStatus.FAILURE.value,
+                    )
+                return {
+                    "execution_id": execution_id,
+                    "status": "ERROR",
+                    # "error", matching this function's other ERROR returns.
+                    "error": error_message,
+                    "files_processed": 0,
+                }
+
+            logger.warning("No files dispatched for this execution")
+            # Without this write the row keeps its dispatch status and the caller
+            # polls forever.
+            api_client.update_workflow_execution_status(
+                execution_id=execution_id,
+                status=ExecutionStatus.COMPLETED.value,
+                total_files=0,
+                # Explicit, because NULL counters on a terminal row read as a
+                # clean success.
+                successful_files=0,
+                failed_files=0,
+            )
+            if pipeline_id:
+                api_client.update_pipeline_status(
+                    pipeline_id=pipeline_id,
+                    status=PipelineStatus.SUCCESS.value,
+                )
             return {
                 "execution_id": execution_id,
                 "status": "COMPLETED",
@@ -620,6 +670,15 @@ def _run_workflow_api(
         total_files=total_files,
     )
 
+    # A hitl_packet_id request skips rule evaluation, so highlight would go unused.
+    auto_enable_highlight = (
+        bool(kwargs.get("hitl_queue_name"))
+        and not kwargs.get("hitl_packet_id")
+        and has_confidence_rules(
+            get_manual_review_workflow_util(api_client, schema_name), workflow_id, "API"
+        )
+    )
+
     # Create batch tasks following the exact Django pattern
     batch_tasks = []
     execution_mode_str = (
@@ -642,6 +701,8 @@ def _run_workflow_api(
             total_files=total_files,
             **kwargs,
         )
+        if auto_enable_highlight:
+            file_data.manual_review_config[AUTO_ENABLE_HIGHLIGHT] = True
 
         # Calculate manual review decisions for this specific batch
         if file_data.manual_review_config.get("review_required", False):
@@ -1135,9 +1196,8 @@ def api_deployment_status_check(
                 from shared.infrastructure.context import StateStore
 
                 StateStore.set("LOG_EVENTS_ID", execution_log_id)
-                logger.info(
-                    f"Set LOG_EVENTS_ID for WebSocket messaging: {execution_log_id}"
-                )
+                # The id may be a session's live-log channel: not logged.
+                logger.info("Set LOG_EVENTS_ID for WebSocket messaging")
             else:
                 logger.warning(
                     f"No execution_log_id found for execution {execution_id}, WebSocket logs may not be delivered"

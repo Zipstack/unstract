@@ -114,7 +114,7 @@ function Users() {
           direction="horizontal"
           className="action-items"
           onClick={() =>
-            navigate(`/${sessionDetails?.orgName}/users/edit`, {
+            navigate("edit", {
               state: record,
             })
           }
@@ -184,7 +184,7 @@ function Users() {
       : baseColumns;
 
   const handleInviteUsers = () => {
-    navigate(`/${sessionDetails?.orgName}/users/invite`);
+    navigate("invite");
 
     try {
       setPostHogCustomEvent("intent_add_user", {

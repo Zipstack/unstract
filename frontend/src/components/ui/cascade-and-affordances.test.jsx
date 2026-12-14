@@ -484,4 +484,59 @@ describe("cascade and affordance guards", () => {
       );
     });
   });
+
+  /*
+   * The side nav overflows on any short window — BUILD, MANAGE and SETTINGS do
+   * not fit together — and it used to suppress the app's global scrollbar with
+   * `scrollbar-width: none` and a `display: none` pseudo-element. The list
+   * still scrolled, so no geometry was wrong and jsdom sees nothing; what was
+   * missing was the cue. The sections below MANAGE read as absent and SETTINGS
+   * was reported missing. index.css's own scrollbar rules record the same
+   * lesson twice, so the guard is against re-suppressing it here.
+   */
+  describe("the side nav keeps the app's scrollbar affordance", () => {
+    const css = fs.readFileSync(
+      path.join(
+        process.cwd(),
+        "src/components/navigations/side-nav-bar/SideNavBar.css",
+      ),
+      "utf8",
+    );
+
+    /*
+     * The comments in that file quote both declarations to explain the
+     * history, and five of its rule bodies carry a comment inline, so the
+     * assertions run against the stylesheet with comments stripped. Matching
+     * the prose would fail loudly rather than pass wrongly, but it would still
+     * be a failure nobody could act on.
+     */
+    const declarations = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    const bodies = [...declarations.matchAll(/\{([^}]*)\}/g)].map((m) => m[1]);
+
+    // Anchored at a line start: the collapsed-rail rule's selector ENDS with
+    // this class, so an unanchored pattern matches that one instead and passes
+    // while the wrapper itself says `hidden`.
+    it("leaves the scrolling wrapper scrollable", () => {
+      expect(declarations).toMatch(
+        /^\.sidebar-content-wrapper\s*\{[^}]*overflow-y:\s*auto/m,
+      );
+    });
+
+    it("does not set scrollbar-width: none on any sidebar rule", () => {
+      expect(
+        bodies.filter((b) => /scrollbar-width:\s*none/.test(b)),
+        "hiding the scrollbar leaves the nav scrollable with no cue that it is",
+      ).toEqual([]);
+    });
+
+    it("does not hide the scrollbar with a ::-webkit-scrollbar rule", () => {
+      const hidden = [
+        ...declarations.matchAll(/::-webkit-scrollbar[^{]*\{([^}]*)\}/g),
+      ].filter((m) => /display:\s*none/.test(m[1]));
+      expect(
+        hidden.map((m) => m[0]),
+        "same defect as scrollbar-width: none, by the other spelling",
+      ).toEqual([]);
+    });
+  });
 });

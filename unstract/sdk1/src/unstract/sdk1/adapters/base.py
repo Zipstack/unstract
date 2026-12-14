@@ -1,13 +1,31 @@
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
+from typing import ClassVar
 
+from unstract.core.network.destination import Declaration
 from unstract.sdk1.adapters.constants import AdapterDocs
+from unstract.sdk1.adapters.destinations import guarded_init
 from unstract.sdk1.adapters.enums import AdapterTypes
 
 logger = logging.getLogger(__name__)
 
 
 class Adapter(ABC):
+    # Settings that name a host this adapter connects to, and in what form.
+    # Checked by the destination guard before __init__ runs.
+    DESTINATIONS: ClassVar[Mapping[str, Declaration]] = {}
+    # Schema fields that look like destinations but are not dialled, with why.
+    NON_DESTINATION_FIELDS: ClassVar[Mapping[str, str]] = {}
+
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        """Wrap the subclass's own ``__init__`` with the destination check."""
+        super().__init_subclass__(**kwargs)
+        # Wrap each class's own __init__, so the check runs before any
+        # constructor can open a connection (Qdrant connects in __init__).
+        if "__init__" in cls.__dict__:
+            cls.__init__ = guarded_init(cls.__dict__["__init__"])  # type: ignore[method-assign]
+
     def __init__(self, name: str) -> None:
         """Initialize the adapter with a name.
 

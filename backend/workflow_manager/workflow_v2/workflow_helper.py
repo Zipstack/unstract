@@ -3,6 +3,7 @@ import logging
 import os
 import time
 import traceback
+from dataclasses import dataclass
 from typing import Any
 
 from account_v2.constants import Common
@@ -11,7 +12,7 @@ from celery import chord, current_task
 from celery.result import AsyncResult
 from configuration.enums import ConfigKey
 from configuration.models import Configuration
-from django.db import IntegrityError
+from django.db import IntegrityError, connections
 from pg_queue.producer import DEFAULT_PRIORITY as PG_DEFAULT_PRIORITY
 from pg_queue.producer import enqueue_task as pg_enqueue_task
 from pipeline_v2.models import Pipeline
@@ -21,7 +22,7 @@ from rest_framework import serializers
 from tool_instance_v2.constants import ToolInstanceKey
 from tool_instance_v2.models import ToolInstance
 from tool_instance_v2.tool_instance_helper import ToolInstanceHelper
-from utils.cache_service import CacheService
+from utils.cache_service import CACHE_UNAVAILABLE_ERRORS, CacheService
 from utils.constants import Account, CeleryQueue, FileProcessingQueue
 from utils.local_context import StateStore
 from utils.user_context import UserContext
@@ -38,7 +39,6 @@ from workflow_manager.endpoint_v2.dto import FileHash
 from workflow_manager.endpoint_v2.models import WorkflowEndpoint
 from workflow_manager.endpoint_v2.result_cache_utils import ResultCacheUtils
 from workflow_manager.endpoint_v2.source import SourceConnector
-from workflow_manager.execution.dto import ExecutionCache
 from workflow_manager.execution.execution_cache_utils import ExecutionCacheUtils
 from workflow_manager.utils.pipeline_utils import PipelineUtils
 from workflow_manager.utils.workflow_log import WorkflowLog
@@ -81,6 +81,13 @@ EXECUTION_EXCLUDED_PARAMS = {
     # Named through the constant so the shim's removal checklist finds this site.
     LEGACY_TRANSPORT_KEY,
 }
+
+
+@dataclass
+class SyncWaitCache:
+    """Whether one sync wait still reads the execution cache (UN-4706)."""
+
+    use_cache: bool = True
 
 
 class WorkflowHelper:
@@ -283,7 +290,9 @@ class WorkflowHelper:
                     execution_id=str(workflow_execution.id),
                 )
             except Exception as e:
-                logger.error(f"Error in subscription usage plugin failure handler: {e}")
+                logger.exception(
+                    f"Error in subscription usage plugin failure handler: {e}"
+                )
 
         logger.error(
             f"Execution {workflow_execution.id} failed: {str(error)}", exc_info=True
@@ -420,7 +429,7 @@ class WorkflowHelper:
             task_result = ResultCacheUtils.get_api_results(
                 workflow_id=str(execution.workflow.id), execution_id=execution_id
             )
-            cls._set_result_acknowledge(execution)
+            cls.set_result_acknowledge(execution)
 
         result_response = ExecutionResponse(
             workflow_id=str(execution.workflow.id),
@@ -432,7 +441,7 @@ class WorkflowHelper:
         return result_response
 
     @staticmethod
-    def _set_result_acknowledge(execution: WorkflowExecution) -> None:
+    def set_result_acknowledge(execution: WorkflowExecution) -> None:
         """Mark the result as acknowledged and update the database.
 
         This method is called once the task has completed and its result is forgotten.
@@ -465,27 +474,95 @@ class WorkflowHelper:
 
     @classmethod
     def _get_execution_status(
-        cls, workflow_id: str, execution_id: str
+        cls,
+        workflow_id: str,
+        execution_id: str,
+        wait: SyncWaitCache | None = None,
     ) -> ExecutionStatus:
-        execution_cache = ExecutionCacheUtils.get_execution(
-            workflow_id=workflow_id, execution_id=execution_id
-        )
+        # The cache only spares the DB a read per poll, so a Redis outage reads
+        # the row instead of failing a sync wait the workflow may still finish
+        # (UN-4706). Against an unresponsive node each failed read costs a
+        # socket timeout the wait's 2s-per-poll budget does not count, so once
+        # one fails, the rest of that wait (``wait``) reads only the row.
+        execution_cache = None
+        if wait is None or wait.use_cache:
+            try:
+                execution_cache = ExecutionCacheUtils.get_execution(
+                    workflow_id=workflow_id, execution_id=execution_id
+                )
+            except CACHE_UNAVAILABLE_ERRORS:
+                if wait is not None:
+                    wait.use_cache = False
+                logger.warning(
+                    "Execution cache unavailable; reading the status of "
+                    "execution %s from the DB%s",
+                    execution_id,
+                    " for the rest of this wait" if wait is not None else "",
+                    exc_info=True,
+                )
         if not execution_cache:
+            # Read-only on a miss. Writing a rebuilt entry back could replace a
+            # status a worker wrote (or an acknowledgement deleted) after this
+            # read; the worker's next save() recreates the entry itself. The
+            # cost: until then every 2 s poll reconnects (the wait loop releases
+            # the connection before each sleep) and does one primary-key read,
+            # for as long as the caller's timeout allows (API deployments cap it
+            # at 300 s; the workflow page uses INSTANT_WF_POLLING_TIMEOUT).
             execution_model: WorkflowExecution = WorkflowExecution.objects.get(
                 id=execution_id
             )
-            execution_cache = ExecutionCache(
-                workflow_id=workflow_id,
-                execution_id=execution_id,
-                status=ExecutionStatus(execution_model.status),
-                total_files=execution_model.total_files,
-                completed_files=execution_model.completed_files,
-                failed_files=execution_model.failed_files,
-            )
-            ExecutionCacheUtils.create_execution(
-                execution=execution_cache,
-            )
+            return ExecutionStatus(execution_model.status)
         return execution_cache.status
+
+    @staticmethod
+    def _release_db_connection(*, quiet: bool = False) -> None:
+        """Hand the request's DB connections back before a long sleep-poll.
+
+        Django holds a connection for the whole request, and behind pgbouncer's
+        session pool that pins a server connection for as long as the sync wait
+        runs — up to the API timeout, doing nothing. The next ORM call
+        reconnects lazily (and ``custom_db`` re-applies ``search_path``).
+
+        Uses Django's own expiry check rather than a hard close, so it closes
+        exactly what ``close_old_connections`` would: with no ``CONN_MAX_AGE``
+        (today) every connection, and with persistent connections only expired
+        ones. Unlike ``close_old_connections`` it never touches a connection
+        with work in flight — an atomic block (e.g. ``ATOMIC_REQUESTS``) or
+        autocommit turned off — since closing would discard that work.
+
+        Args:
+            quiet (bool): Log a skipped or failed release at DEBUG instead of
+                WARNING. Callers pass it after the first poll, so one wait logs
+                once rather than every 2 s.
+        """
+        level = logging.DEBUG if quiet else logging.WARNING
+        for conn in connections.all(initialized_only=True):
+            # `.autocommit`, not get_autocommit(): that one ensure_connection()s,
+            # i.e. would open a connection only to close it.
+            if conn.connection is None:
+                continue
+            if conn.in_atomic_block or not conn.autocommit:
+                # WARNING on a wait's first poll: this undoes the release (e.g.
+                # under ATOMIC_REQUESTS), and a capped session pool would then
+                # starve. Later polls of the same wait log at DEBUG.
+                logger.log(
+                    level,
+                    f"Keeping DB connection '{conn.alias}' through the sync wait: "
+                    "a transaction is open, so it stays pinned for the whole wait",
+                )
+                continue
+            # Never let the release abort the wait it is there to serve: a raise
+            # here would land in the post-dispatch handler and return EXECUTING
+            # without waiting (the UN-3602 failure mode).
+            try:
+                conn.close_if_unusable_or_obsolete()
+            except Exception:
+                logger.log(
+                    level,
+                    f"Could not release DB connection '{conn.alias}' before the "
+                    "sync wait; continuing with it held",
+                    exc_info=True,
+                )
 
     @staticmethod
     def _dispatch_orchestrator_task(
@@ -688,12 +765,20 @@ class WorkflowHelper:
 
             execution_status = workflow_execution.status
             if timeout > -1:
+                first_poll = True
+                wait_cache = SyncWaitCache()
                 while not ExecutionStatus.is_completed(execution_status) and timeout > 0:
+                    # Before every sleep, not just the first: a cache miss in
+                    # _get_execution_status reads the row and reopens one.
+                    cls._release_db_connection(quiet=not first_poll)
+                    first_poll = False
                     time.sleep(2)
                     timeout -= 2
 
                     execution_status = cls._get_execution_status(
-                        workflow_id=workflow_id, execution_id=execution_id
+                        workflow_id=workflow_id,
+                        execution_id=execution_id,
+                        wait=wait_cache,
                     )
             if ExecutionStatus.is_completed(execution_status):
                 # Fetch the object agian to get the latest status.
@@ -701,7 +786,7 @@ class WorkflowHelper:
                 task_result = ResultCacheUtils.get_api_results(
                     workflow_id=workflow_id, execution_id=execution_id
                 )
-                cls._set_result_acknowledge(workflow_execution)
+                cls.set_result_acknowledge(workflow_execution)
             else:
                 task_result = None
             return ExecutionResponse(
@@ -726,7 +811,9 @@ class WorkflowHelper:
                 return ExecutionResponse(
                     workflow_id, execution_id, ExecutionStatus.EXECUTING.value
                 )
-            WorkflowExecutionServiceHelper.update_execution_err(execution_id, str(error))
+            marked = WorkflowExecutionServiceHelper.update_execution_err(
+                execution_id, str(error)
+            )
             logger.exception(
                 f"Error while enqueuing async job for WF '{workflow_id}', "
                 f"execution '{execution_id}'"
@@ -734,7 +821,8 @@ class WorkflowHelper:
             return ExecutionResponse(
                 workflow_id,
                 execution_id,
-                ExecutionStatus.ERROR.value,
+                # An aborted run stays STOPPED.
+                marked.status if marked else ExecutionStatus.ERROR.value,
                 error=str(error),
             )
 
@@ -989,12 +1077,16 @@ class WorkflowHelper:
         workflow_id = result.workflow_id
         execution_id = result.execution_id
         if timeout > 0:
+            first_poll = True
+            wait_cache = SyncWaitCache()
             while not ExecutionStatus.is_completed(execution_status) and timeout > 0:
+                cls._release_db_connection(quiet=not first_poll)
+                first_poll = False
                 time.sleep(2)
                 timeout -= 2
 
                 execution_status = cls._get_execution_status(
-                    workflow_id=workflow_id, execution_id=execution_id
+                    workflow_id=workflow_id, execution_id=execution_id, wait=wait_cache
                 )
         result.execution_status = execution_status
         return result
@@ -1120,7 +1212,7 @@ class WorkflowHelper:
             response["status"] = 200
             return response
         except Exception as exc:
-            logger.error(f"Error occurred while clearing file marker : {exc}")
+            logger.exception(f"Error occurred while clearing file marker : {exc}")
             response["message"] = WorkflowMessages.FILE_MARKER_CLEAR_FAILED
             response["status"] = 400
             return response

@@ -15,6 +15,7 @@ from datetime import date, datetime
 from typing import Any
 
 from celery import current_app as app
+from ide_callback.run_event_fields import error_details, inline_outputs
 from queue_backend import worker_task
 from shared.clients.prompt_studio_client import PromptStudioAPIClient
 
@@ -115,7 +116,24 @@ def _get_task_error(
         if res.result:
             return str(res.result)
     except Exception:
-        pass
+        # Was a bare `pass`, the same defect fixed in the Agent-KV twin
+        # (`agent_kv_tasks.py::_error_link`) -- carried over here because the
+        # cause and the cost are identical, not because this PR owns the IDE
+        # path.
+        #
+        # The common case is a kombu deserialization failure: the executor
+        # raised an exception class that is not importable in this image, so
+        # the result backend HAS the error and this process cannot read it. The
+        # execution is then finalized with the generic `default` -- the exact
+        # useless message this lookup exists to avoid -- and silently, leaving
+        # the real cause unrecoverable even from logs.
+        logger.warning(
+            "Could not read the executor error from the result backend for "
+            "task %s; finalizing with the generic message %r",
+            failed_task_id,
+            default,
+            exc_info=True,
+        )
     return default
 
 
@@ -404,6 +422,8 @@ def ide_prompt_complete(
                     "prompt_ids": prompt_ids,
                     "document_id": document_id,
                     "profile_manager_id": profile_manager_id,
+                    "run_id": run_id,
+                    "error_details": error_details(result_dict.get("metadata")),
                 },
                 status="failed",
                 error=error_msg,
@@ -435,7 +455,7 @@ def ide_prompt_complete(
         )
 
         # Persist outputs via internal API
-        resp = api.update_prompt_output(
+        output_response = api.update_prompt_output(
             run_id=run_id,
             prompt_ids=prompt_ids,
             outputs=outputs,
@@ -445,8 +465,6 @@ def ide_prompt_complete(
             profile_manager_id=profile_manager_id,
             organization_id=org_id,
         )
-        response = resp.get("data", []) if resp.get("success") else []
-
         _track_subscription_usage(org_id, run_id)
 
         # Fire HubSpot event if applicable
@@ -474,9 +492,13 @@ def ide_prompt_complete(
                 "document_id": document_id,
                 "profile_manager_id": profile_manager_id,
                 "elapsed": int(time.time() - dispatch_time) if dispatch_time else 0,
+                "run_id": run_id,
+                "outputs": inline_outputs(output_response),
             },
             status="completed",
-            result=response,
+            # result stays omitted so v0 keeps refetching via promptOutputApi.
+            # The persisted rows go in outputs when under the size cap in
+            # run_event_fields.py; outputs None means the client refetches.
         )
         # Return minimal status to avoid logging sensitive extracted data
         return {"status": "completed", "operation": operation}
@@ -493,6 +515,8 @@ def ide_prompt_complete(
                 "prompt_ids": prompt_ids,
                 "document_id": document_id,
                 "profile_manager_id": profile_manager_id,
+                "run_id": run_id,
+                "error_details": error_details(),
             },
             status="failed",
             error=str(e),
@@ -532,6 +556,8 @@ def ide_prompt_error(
                 "prompt_ids": cb.get("prompt_ids", []),
                 "document_id": cb.get("document_id", ""),
                 "profile_manager_id": cb.get("profile_manager_id"),
+                "run_id": cb.get("run_id", ""),
+                "error_details": error_details(),
             },
             status="failed",
             error=error_msg,
@@ -693,3 +719,19 @@ def extraction_error(
                 source,
                 file_id,
             )
+
+
+# ------------------------------------------------------------------
+# Agent-KV terminal callbacks (spec §5.3)
+#
+# ``workers/worker.py``'s ``load_worker_tasks()`` registers this worker
+# type's tasks by loading THIS file directly (by path, under the bare
+# module name ``"tasks"``) rather than importing the ``ide_callback``
+# package -- so ``agent_kv_complete``/``agent_kv_error`` only bind to the
+# Celery app if something imports them as a side effect of importing this
+# module. Import at the bottom (not the top) to avoid a circular import:
+# ``agent_kv_tasks`` doesn't currently import back from here, but keeping
+# task-module imports last matches this file's own load-bearing position
+# in the worker boot sequence.
+# ------------------------------------------------------------------
+from ide_callback import agent_kv_tasks  # noqa: E402, F401

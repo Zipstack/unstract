@@ -15,11 +15,16 @@ from unstract.connectors.databases.sql_safety import (
 )
 from unstract.connectors.databases.unstract_db import UnstractDB
 from unstract.connectors.exceptions import ConnectorError
+from unstract.core.network.destination import DestinationKind
 
 logger = logging.getLogger(__name__)
 
 
 class SnowflakeDB(UnstractDB):
+    DESTINATIONS = {
+        "account": DestinationKind.HOST_FRAGMENT,
+    }
+
     def __init__(self, settings: dict[str, Any]):
         super().__init__("Snowflake")
 

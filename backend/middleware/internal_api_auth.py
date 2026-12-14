@@ -3,6 +3,7 @@ Handles service-to-service authentication for internal APIs.
 """
 
 import logging
+import secrets
 from typing import Any
 
 from django.conf import settings
@@ -128,15 +129,21 @@ class InternalAPIAuthMiddleware(MiddlewareMixin):
                 "detail": "INTERNAL_SERVICE_API_KEY setting missing",
             }
 
-        if api_key != internal_api_key:
+        if not secrets.compare_digest(
+            api_key.encode("utf-8"), internal_api_key.encode("utf-8")
+        ):
             # Enhanced logging for key mismatch debugging
             key_comparison = {
                 "provided_key_length": len(api_key),
                 "expected_key_length": len(internal_api_key),
-                "keys_match": api_key == internal_api_key,
+                # Always False here; never re-compare the secret outside compare_digest.
+                "keys_match": False,
                 "provided_key_prefix": api_key[:8] + "..."
                 if len(api_key) > 8
                 else api_key,
+                # Logs the first 8 characters of the real key. Pre-existing and
+                # kept as-is under UN-4700 by request; removal is an open decision:
+                # https://github.com/Zipstack/unstract/pull/2550#discussion_r4753156991
                 "expected_key_prefix": internal_api_key[:8] + "..."
                 if len(internal_api_key) > 8
                 else internal_api_key,
@@ -170,6 +177,7 @@ class InternalAPIAuthMiddleware(MiddlewareMixin):
 
             # Enhanced organization context validation
             from utils.organization_utils import resolve_organization
+            from utils.user_context import UserContext
 
             try:
                 organization = resolve_organization(org_id, raise_on_not_found=False)
@@ -183,8 +191,9 @@ class InternalAPIAuthMiddleware(MiddlewareMixin):
                         "name": organization.display_name,
                         "validated": True,
                     }
-                    # Store the organization_id string field in StateStore for UserContext compatibility
-                    StateStore.set(Account.ORGANIZATION_ID, organization.organization_id)
+                    # Store the organization_id string field in StateStore for UserContext compatibility,
+                    # then cache the row already loaded above: saves the request's first org lookup.
+                    UserContext.set_organization(organization)
 
                     logger.debug(
                         f"Organization context validated and set: {organization.display_name} (org_id: {organization.organization_id}, pk: {organization.id})"
@@ -217,7 +226,7 @@ class InternalAPIAuthMiddleware(MiddlewareMixin):
                 }
 
         except Exception as e:
-            logger.error(f"Unexpected error setting organization context: {str(e)}")
+            logger.exception(f"Unexpected error setting organization context: {str(e)}")
             return {
                 "warning": f"Failed to set organization context: {str(e)}",
                 "context_set": False,

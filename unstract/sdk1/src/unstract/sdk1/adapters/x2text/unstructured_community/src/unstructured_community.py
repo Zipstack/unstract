@@ -1,7 +1,9 @@
 import logging
 import os
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, ClassVar
 
+from unstract.core.network.destination import DestinationKind
 from unstract.sdk1.adapters.x2text.dto import TextExtractionResult
 from unstract.sdk1.adapters.x2text.helper import UnstructuredHelper
 from unstract.sdk1.adapters.x2text.x2text_adapter import X2TextAdapter
@@ -11,6 +13,10 @@ logger = logging.getLogger(__name__)
 
 
 class UnstructuredCommunity(X2TextAdapter):
+    DESTINATIONS: ClassVar[Mapping[str, DestinationKind]] = {
+        "url": DestinationKind.URL,
+    }
+
     def __init__(self, settings: dict[str, Any]) -> None:
         """Initialize the UnstructuredCommunity text extraction adapter.
 

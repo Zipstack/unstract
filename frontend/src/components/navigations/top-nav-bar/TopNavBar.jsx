@@ -1,5 +1,13 @@
 import axios from "axios";
-import { LogIn, LogOut, Settings, User, UserRoundCog } from "lucide-react";
+import {
+  ChevronDown,
+  LogIn,
+  LogOut,
+  MonitorSmartphone,
+  Settings,
+  User,
+  UserRoundCog,
+} from "lucide-react";
 import PropTypes from "prop-types";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -8,14 +16,14 @@ import { Col, Row, Space } from "@/components/ui/shims/antd-layout";
 import { Alert, Image } from "@/components/ui/shims/antd-leaves";
 import { Dropdown } from "@/components/ui/shims/antd-overlays";
 import { Typography } from "@/components/ui/shims/antd-typography";
-
-import { UnstractBlackLogo, UnstractLogo } from "../../../assets/index.js";
+import documentStudioMark from "../../../assets/document-studio.svg";
 import {
   getBaseUrl,
   homePagePath,
   onboardCompleted,
   THEME,
 } from "../../../helpers/GetStaticData.js";
+import { switchOrgViaLogin } from "../../../helpers/orgSwitchLogin.js";
 import useLogout from "../../../hooks/useLogout.js";
 import "../../../layouts/page-layout/PageLayout.css";
 import { useSessionStore } from "../../../store/session-store.js";
@@ -23,7 +31,9 @@ import "./TopNavBar.css";
 import config from "../../../config";
 import { useExceptionHandler } from "../../../hooks/useExceptionHandler.jsx";
 import { useAlertStore } from "../../../store/alert-store.js";
-import { ConfirmModal } from "../../widgets/confirm-modal/ConfirmModal.jsx";
+import { openConfirm } from "../../widgets/confirm-modal/confirmStore.js";
+
+const SIGN_OUT_EVERYWHERE_TIMEOUT_MS = 30_000;
 
 let TrialDaysInfo;
 try {
@@ -68,9 +78,10 @@ try {
 
 /*
  * `Logo` is injected rather than hardcoded: the top bar is a light surface in
- * light mode and a dark one under `.dark`, and each product ships two marks
- * (white ink / dark ink) instead of one recolourable SVG -- the brand accent
- * dots are baked in, so a blanket `fill` override would flatten them.
+ * light mode and a dark one under `.dark`, and the API Hub and LLMWhisperer
+ * marks ship in two inks (white / dark) instead of one recolourable SVG -- the
+ * brand accent dots are baked in, so a blanket `fill` override would flatten
+ * them.
  */
 const CustomLogo = ({ onClick, className, Logo }) => {
   // Use Ant Design Image and config.logoUrl
@@ -88,8 +99,8 @@ const CustomLogo = ({ onClick, className, Logo }) => {
           background: "transparent",
         }}
         onError={() => {
-          // If image fails to load, component will re-render and use UnstractLogo
-          // since we'll set config.logoUrl to null
+          // If the image fails to load, the component re-renders with the
+          // product logo, since config.logoUrl is set to null
           if (config.logoUrl) {
             // Only modify if it's not already null to avoid infinite re-renders
             config.logoUrl = null;
@@ -100,6 +111,22 @@ const CustomLogo = ({ onClick, className, Logo }) => {
   }
   return <Logo className={className} onClick={onClick} />;
 };
+
+// The same mark works in both themes, so it needs no theme pick.
+const DocumentStudioLogo = ({ onClick, className }) => (
+  <button
+    type="button"
+    className={`${className} document-studio-logo`}
+    onClick={onClick}
+  >
+    <img
+      src={documentStudioMark}
+      alt=""
+      className="document-studio-logo-mark"
+    />
+    <span className="document-studio-logo-name">Unstract Document Studio</span>
+  </button>
+);
 // `APIHubLogo`/`WhispererLogo` are the WHITE-ink marks (named for the dark bar
 // they were drawn for); `APIHubDarkLogo`/`LlmWhispererLogo` are the dark-ink
 // ones. Both are pulled so the bar can pick by theme.
@@ -180,13 +207,15 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
   const isAPIHub = effectiveProduct === "verticals";
   const isStaff = sessionDetails?.isStaff || sessionDetails?.is_staff;
   const isOpenSource = orgName === "mock_org";
+  const currentOrgName = isOpenSource
+    ? null
+    : allOrganization?.find((org) => org?.id === orgId)?.display_name;
 
   // `.topNav` is `--card`: white in light mode, near-black under `.dark`.
   // `sessionDetails.currentTheme` is the app's single source of truth for the
   // theme (App.jsx only mirrors it onto next-themes), so the mark follows it.
   // In OSS the two plugin logos are undefined either way; the render guards.
   const isDarkTheme = sessionDetails?.currentTheme === THEME.DARK;
-  const ProductLogo = isDarkTheme ? UnstractLogo : UnstractBlackLogo;
   const APIHubBarLogo = isDarkTheme ? APIHubLogo : APIHubDarkLogo;
   const WhispererBarLogo = isDarkTheme ? WhispererLogo : WhispererDarkLogo;
 
@@ -224,6 +253,11 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
 
   // Switch organization
   const handleContinue = useCallback(async (selectedOrg) => {
+    // Read at click time: this callback is created once.
+    if (useSessionStore.getState().sessionDetails?.orgSwitchViaLogin) {
+      switchOrgViaLogin(selectedOrg);
+      return;
+    }
     const requestOptions = {
       method: "POST",
       url: `/api/v1/organization/${selectedOrg}/set`,
@@ -240,31 +274,68 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
     }
   }, []);
 
+  // CASA 2.2.2: ends every session on the server, this one included, then
+  // leaves for the identity provider's logout.
+  const signOutEverywhere = useCallback(() => {
+    void openConfirm({
+      title: "Sign out of all devices?",
+      content: "This signs you out everywhere, including this browser.",
+      okText: "Sign out everywhere",
+      cancelText: "Cancel",
+      danger: true,
+      onOk: async () => {
+        const { orgId: currentOrgId, csrfToken } =
+          useSessionStore.getState().sessionDetails ?? {};
+        try {
+          const response = await axios({
+            method: "POST",
+            url: `/api/v1/unstract/${currentOrgId}/users/sessions/revoke-all/`,
+            headers: { "X-CSRFToken": csrfToken },
+            // A stalled request must end in the error below, not a dead menu.
+            timeout: SIGN_OUT_EVERYWHERE_TIMEOUT_MS,
+          });
+          // The session is already gone, so with no provider logout to open
+          // the browser goes to the landing page, not the GET logout.
+          logout(response?.data?.redirect_url, "/landing");
+        } catch (err) {
+          // Nothing confirms the other devices were signed out: stay and say so.
+          setAlertDetails(
+            handleException(
+              err,
+              "Could not sign out of all devices. Try again.",
+            ),
+          );
+        }
+      },
+    });
+  }, [logout, setAlertDetails, handleException]);
+
   // Prepare org list for switching
   const cascadeOptions = useMemo(() => {
     return allOrganization?.map((org) => {
+      const isCurrentOrg = org?.id === sessionDetails?.orgId;
       return {
         key: org?.id,
-        label:
-          org?.id === sessionDetails?.orgId ? (
-            <div
-              onClick={() =>
-                setAlertDetails({
-                  type: "error",
-                  content: `You are already in ${org?.display_name}`,
-                })
-              }
-            >
-              {org?.display_name}
-            </div>
-          ) : (
-            <ConfirmModal
-              handleConfirm={() => handleContinue(org?.id)}
-              content={`Want to switch to ${org?.display_name}?`}
-            >
-              <div>{org?.display_name}</div>
-            </ConfirmModal>
-          ),
+        /*
+         * Both actions sit on the menu item, not inside its label: the item is
+         * what the keyboard focuses, and Radix turns Enter/Space on it into a
+         * click on the item itself, which never reaches a descendant's handler.
+         */
+        onClick: isCurrentOrg
+          ? () =>
+              setAlertDetails({
+                type: "error",
+                content: `You are already in ${org?.display_name}`,
+              })
+          : () =>
+              openConfirm({
+                title: "Are you sure?",
+                content: `Want to switch to ${org?.display_name}?`,
+                okText: "Confirm",
+                cancelText: "Cancel",
+                onOk: () => handleContinue(org?.id),
+              }),
+        label: org?.display_name,
       };
     });
   }, [allOrganization, handleContinue]);
@@ -311,7 +382,16 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
             }}
             placement="left"
           >
-            <div className="ant-dropdown-trigger">
+            {/*
+             * The org list opens on pointerdown; the click that follows would
+             * otherwise select this row of the parent menu, which closes that
+             * menu and unmounts the org list with it.
+             */}
+            <div
+              className="ant-dropdown-trigger switch-org-trigger"
+              onClick={(event) => event.stopPropagation()}
+              onKeyDown={(event) => event.stopPropagation()}
+            >
               <UserRoundCog /> Switch Org
             </div>
           </Dropdown>
@@ -354,6 +434,21 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
           </Button>
         ),
       },
+      // On the item, not the Button: Radix turns Enter/Space into a click on
+      // the item itself, which never reaches the Button's own handler.
+      isLoggedIn && {
+        key: "9",
+        onClick: signOutEverywhere,
+        label: (
+          <Button
+            icon={<MonitorSmartphone />}
+            className="logout-button"
+            type="text"
+          >
+            Sign out of all devices
+          </Button>
+        ),
+      },
     ].filter(Boolean);
   }, [
     isUnstract,
@@ -363,6 +458,8 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
     orgName,
     orgId,
     shouldDisableRouting,
+    isLoggedIn,
+    signOutEverywhere,
   ]);
 
   // Function to get the initials from the user name
@@ -375,12 +472,16 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
   }, []);
 
   return (
-    <Row align="middle" className="topNav">
+    /* wrap={false} and flex sizing keep the three groups on one row. */
+    <Row align="middle" className="topNav" wrap={false}>
       <Col span={6} className="platform-switch-container">
-        {isUnstract ? (
+        {/* The cloud product switcher carries its own product mark. */}
+        {PlatformDropdown ? (
+          <PlatformDropdown />
+        ) : isUnstract ? (
           <CustomLogo
             className="topbar-logo cursor-pointer"
-            Logo={ProductLogo}
+            Logo={DocumentStudioLogo}
             onClick={() =>
               navigate(`/${sessionDetails?.orgName}/${homePagePath}`)
             }
@@ -396,13 +497,12 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
             <span className="page-heading">{reviewPageHeader}</span>
           </span>
         )}
-        {PlatformDropdown && <PlatformDropdown />}
       </Col>
 
       {isSimpleLayout ? (
-        <Col span={14} />
+        <Col flex="1 1 0" />
       ) : (
-        <Col span={14} className="top-nav-alert-col">
+        <Col flex="1 1 0" className="top-nav-alert-col">
           {isUnstract && showOnboardBanner && (
             <Alert
               type="error"
@@ -412,7 +512,7 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
                     Your setup process is incomplete. Now, that&apos;s a bummer!
                   </span>
                   <a href={onBoardUrl} className="top-nav-alert-link">
-                    Complete it to start using Unstract
+                    Complete it to start using Document Studio
                   </a>
                 </>
               }
@@ -422,9 +522,9 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
         </Col>
       )}
 
-      <Col span={4}>
+      <Col flex="none">
         <Row justify="end" align="middle">
-          <Space>
+          <Space size={6}>
             {topNavBarOptions}
             {isUnstract && TrialDaysInfo && <TrialDaysInfo />}
             <Dropdown
@@ -433,20 +533,35 @@ function TopNavBar({ isSimpleLayout, topNavBarOptions }) {
               arrow
               className="top-navbar-dp"
             >
-              <div className="top-navbar-dp">
-                {sessionDetails?.picture ? (
-                  <Image
-                    className="navbar-img"
-                    height="100%"
-                    width="100%"
-                    preview={false}
-                    src={sessionDetails?.picture}
-                  />
-                ) : (
-                  <Typography.Text className="initials">
-                    {getInitials(sessionDetails?.name)}
+              <div
+                className="top-navbar-avatar-menu"
+                data-testid="top-navbar-avatar-menu"
+              >
+                {currentOrgName && (
+                  <Typography.Text
+                    className="top-navbar-org-name"
+                    data-testid="top-navbar-org-name"
+                    title={currentOrgName}
+                  >
+                    {currentOrgName}
                   </Typography.Text>
                 )}
+                <div className="top-navbar-dp">
+                  {sessionDetails?.picture ? (
+                    <Image
+                      className="navbar-img"
+                      height="100%"
+                      width="100%"
+                      preview={false}
+                      src={sessionDetails?.picture}
+                    />
+                  ) : (
+                    <Typography.Text className="initials">
+                      {getInitials(sessionDetails?.name)}
+                    </Typography.Text>
+                  )}
+                </div>
+                <ChevronDown className="top-navbar-avatar-chevron" />
               </div>
             </Dropdown>
           </Space>
@@ -465,6 +580,11 @@ CustomLogo.propTypes = {
   onClick: PropTypes.func.isRequired,
   className: PropTypes.string.isRequired,
   Logo: PropTypes.elementType.isRequired,
+};
+
+DocumentStudioLogo.propTypes = {
+  onClick: PropTypes.func.isRequired,
+  className: PropTypes.string.isRequired,
 };
 
 export { TopNavBar };

@@ -1,8 +1,11 @@
+import { followRefusalLogout } from "@v1";
 import axios from "axios";
 import Cookies from "js-cookie";
 import { useNavigate } from "react-router-dom";
 import { listFlags } from "../helpers/FeatureFlagsData.js";
 import { getSessionData } from "../helpers/GetSessionData";
+import { usableAdapters } from "../helpers/GetStaticData";
+import { isOrgSwitchViaLogin } from "../helpers/orgSwitchLogin.js";
 import { useExceptionHandler } from "../hooks/useExceptionHandler.jsx";
 import { useAlertStore } from "../store/alert-store";
 import { useSessionStore } from "../store/session-store";
@@ -148,7 +151,7 @@ function useSessionValid() {
         const getAdapterDetails = await axios(requestOptions);
         const adapterTypes = [
           ...new Set(
-            getAdapterDetails?.data?.map((obj) =>
+            usableAdapters(getAdapterDetails?.data).map((obj) =>
               obj.adapter_type.toLowerCase(),
             ),
           ),
@@ -169,6 +172,8 @@ function useSessionValid() {
       userAndOrgDetails["provider"] = userSessionData.provider;
       userAndOrgDetails["disable_sso_idp_authorization"] =
         userSessionData.disable_sso_idp_authorization;
+      userAndOrgDetails["orgSwitchViaLogin"] =
+        isOrgSwitchViaLogin(userSessionData);
     } catch (err) {
       // TODO: Throw popup error message
       // REVIEW: Add condition to check for trial period status
@@ -180,8 +185,8 @@ function useSessionValid() {
         const response = JSON.parse(err.request.response);
         const domainName = response.domain;
         const code = response.code;
+        await followRefusalLogout(response);
         window.location.href = `/error?code=${code}&domain=${domainName}`;
-        // May be need a logout button there or auto logout
       }
       setAlertDetails(handleException(err));
     } finally {

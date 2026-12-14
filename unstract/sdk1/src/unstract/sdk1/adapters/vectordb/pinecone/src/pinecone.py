@@ -1,5 +1,7 @@
 import logging
 import os
+from collections.abc import Mapping
+from typing import ClassVar
 
 from llama_index.core.schema import BaseNode
 from llama_index.core.vector_stores.types import BasePydanticVectorStore
@@ -30,6 +32,13 @@ class Constants:
 
 
 class Pinecone(VectorDBAdapter):
+    NON_DESTINATION_FIELDS: ClassVar[Mapping[str, str]] = {
+        "region": (
+            "Passed to Pinecone's API as the serverless index region; the "
+            "SDK does not build a hostname from it."
+        ),
+    }
+
     def __init__(self, settings: dict[str, object]) -> None:
         """Initialize the Pinecone vector database adapter.
 

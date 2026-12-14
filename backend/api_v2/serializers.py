@@ -11,6 +11,9 @@ from drf_spectacular.utils import extend_schema_field, extend_schema_serializer
 from permissions.permission import mutable_workflows_for
 from pipeline_v2.models import Pipeline
 from prompt_studio.prompt_profile_manager_v2.models import ProfileManager
+from prompt_studio.vlm_utils import (
+    validate_workflow_for_deployment as validate_workflow_vlm_for_deployment,
+)
 from rest_framework import serializers
 from rest_framework.serializers import (
     BooleanField,
@@ -33,7 +36,10 @@ from tenant_account_v2.sharing_helpers import (
 from utils.input_sanitizer import validate_name_field
 from utils.serializer.integrity_error_mixin import IntegrityErrorMixin
 from workflow_manager.endpoint_v2.models import WorkflowEndpoint
-from workflow_manager.workflow_v2.exceptions import ExecutionDoesNotExistError
+from workflow_manager.workflow_v2.list_aggregate_serializers import (
+    FailingRowSerializer,
+    ListAggregateSerializer,
+)
 from workflow_manager.workflow_v2.models.execution import WorkflowExecution
 from workflow_manager.workflow_v2.models.workflow import Workflow
 
@@ -182,6 +188,11 @@ class APIDeploymentSerializer(IntegrityErrorMixin, AuditSerializer):
             raise ValidationError(
                 "Destination endpoint must have a connector configured for non-API and non-manual review connections before creating an API deployment."
             )
+
+        # Image-output-mode profiles need a vision-capable LLM at run time;
+        # block deployment creation on a definitive mismatch (cloud-only
+        # check — no-op in OSS, where image mode is gated off entirely).
+        validate_workflow_vlm_for_deployment(workflow)
 
         return workflow
 
@@ -474,7 +485,11 @@ class ExecutionRequestSerializer(TagParamsSerializer):
         # Get context from serializer
         api = self.context.get("api")
         api_key = self.context.get("api_key")
-        is_global_key = self.context.get("is_global_key", False)
+        # One source of truth: the authorising global key itself, so the
+        # member-key check below cannot be skipped by a caller that marks the
+        # request global without passing the key.
+        global_key = self.context.get("global_key")
+        is_global_key = global_key is not None
 
         if not api or not api_key:
             raise ValidationError("Unable to validate LLM profile ownership")
@@ -485,8 +500,10 @@ class ExecutionRequestSerializer(TagParamsSerializer):
         except ProfileManager.DoesNotExist:
             raise ValidationError("Profile not found")
 
-        # Global API Keys are org-level (not tied to a single user), so the
-        # per-user ownership check below does not apply. We must still confirm
+        # A Global API Key an admin created is org-level, so the per-user
+        # ownership check below does not apply to it; one a member created
+        # (UN-4399) may only use profiles its creator owns, as a deployment's
+        # own key does, checked after the org check. We must still confirm
         # the profile belongs to the same organization as the deployment,
         # otherwise a caller could reference another org's profile by UUID.
         # ``ProfileManager.objects`` is not org-scoped by default, so this
@@ -506,6 +523,11 @@ class ExecutionRequestSerializer(TagParamsSerializer):
             if profile_org_id != api.organization_id:
                 # Generic error avoids confirming another org's profile exists.
                 raise ValidationError("Profile not found")
+            if (
+                global_key.created_by_member
+                and profile.created_by_id != global_key.created_by_id
+            ):
+                raise ValidationError("You can only use profiles that you own")
             return value
 
         # Get the specific API key being used
@@ -528,22 +550,18 @@ class ExecutionQuerySerializer(Serializer):
     include_extracted_text = BooleanField(default=False)
 
     def validate_execution_id(self, value):
-        """Trim spaces, validate UUID format, and check if execution_id exists."""
+        """Trim spaces and validate UUID format.
+
+        Existence is left to the caller's deployment-scoped lookup; checking it
+        here would leak whether another tenant's execution id exists.
+        """
         value = value.strip()
 
-        # Validate UUID format
         try:
             uuid_obj = uuid.UUID(value)
         except ValueError:
             raise ValidationError(
                 f"Invalid execution_id '{value}'. Must be a valid UUID."
-            )
-
-        # Check if UUID exists in the database
-        exists = WorkflowExecution.objects.filter(id=uuid_obj).exists()
-        if not exists:
-            raise ExecutionDoesNotExistError(
-                f"Execution with ID '{value}' does not exist."
             )
 
         return str(uuid_obj)
@@ -624,6 +642,18 @@ class APIDeploymentListSerializer(ModelSerializer):
     def get_last_5_run_statuses(self, instance) -> list[dict]:
         """Fetch the last 5 execution statuses with timestamps for this API deployment."""
         return WorkflowExecution.get_last_run_statuses(instance.id, limit=5)
+
+
+class FailingDeploymentSerializer(FailingRowSerializer):
+    """An active API deployment whose last five finished runs all ended in error."""
+
+    name = CharField(source="row.display_name")
+
+
+class DeploymentAggregateSerializer(ListAggregateSerializer):
+    """API deployments per status, and the ones failing."""
+
+    failing = FailingDeploymentSerializer(many=True)
 
 
 class APIKeyListSerializer(ModelSerializer):
