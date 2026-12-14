@@ -176,7 +176,7 @@ class AgentKVHitlConfigSerializer(serializers.ModelSerializer):
         """
         if value != AgentKVHitlConfig.SYNC_WITH_QUEUE:
             raise serializers.ValidationError(
-                "approved results from an Agent-KV key are read back from the "
+                "approved results from a SuperExtract API key are read back from the "
                 "review queue; this API has no destination connector to send "
                 "them to"
             )

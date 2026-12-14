@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 /**
- * The Agentic Extraction tab's column set and empty state.
+ * The SuperExtract tab's column set and empty state.
  *
  * The empty state is the reason this file exists. `logsStaticContent` has an
  * entry for each of the four execution tabs and none for AGENT_KV, and the
@@ -41,11 +41,11 @@ function renderTable(props = {}) {
   );
 }
 
-describe("LogsTable on the Agentic Extraction tab", () => {
+describe("LogsTable on the SuperExtract tab", () => {
   it("renders an empty tab instead of throwing on the missing static entry", () => {
     renderTable();
     expect(
-      screen.getByText("No Agentic Extraction jobs in the selected range"),
+      screen.getByText("No SuperExtract jobs in the selected range"),
     ).toBeInTheDocument();
   });
 
@@ -77,6 +77,24 @@ describe("LogsTable on the Agentic Extraction tab", () => {
     // A job is one document, so these would print 0/0 in every row.
     expect(screen.queryByText("Files Processed")).toBeNull();
     expect(screen.queryByText("Execution Name")).toBeNull();
+  });
+
+  it("names a job that ran both extractors", () => {
+    renderTable({
+      tableData: [
+        {
+          key: "job-3",
+          executedAt: "7 Dec 2026",
+          executionId: "job-3",
+          status: "RUNNING",
+          extractor: "multi",
+          pagesTotal: 4,
+          executionTime: null,
+        },
+      ],
+    });
+    expect(screen.getByText("kv + table")).toBeInTheDocument();
+    expect(screen.queryByText("multi")).toBeNull();
   });
 
   it("renders a zero page count rather than hiding it behind a dash", () => {
@@ -122,7 +140,7 @@ describe("LogsTable on the Agentic Extraction tab", () => {
     expect(screen.queryByText("extraction")).toBeNull();
   });
 
-  it("drills down to the Agentic Extraction route, not the active tab's name", () => {
+  it("drills down to the SuperExtract route, not the active tab's name", () => {
     renderTable({
       tableData: [
         {
