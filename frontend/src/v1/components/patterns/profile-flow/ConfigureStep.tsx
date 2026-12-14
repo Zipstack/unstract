@@ -69,7 +69,7 @@ function OAuthPanel({
   onStart: () => void;
   /** The saved connector carries an account already. */
   signedIn: boolean;
-  /** A test or save is running: it carries the current account, and a save closes the dialog. */
+  /** True while the in-flight request carries the current account. */
   disabled: boolean;
 }>): JSX.Element {
   const provider = PROVIDER_LABELS[backend] ?? "the provider";
