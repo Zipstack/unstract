@@ -57,14 +57,15 @@ def test_nvidia_llm_prefixes_model_via_custom_openai() -> None:
 
 def test_atlascloud_llm_prefixes_model_via_custom_openai() -> None:
     # Atlas Cloud's own model ids are already `vendor/model` (e.g.
-    # `openai/gpt-4.1-mini`), unlike LiteLLM's own provider prefixes, so it
-    # goes through the same generic `custom_openai/` routing as NVIDIA Build
-    # rather than a native LiteLLM provider prefix like OpenRouter's.
+    # `deepseek-ai/deepseek-v4-flash`), unlike LiteLLM's own provider
+    # prefixes, so it goes through the same generic `custom_openai/` routing
+    # as NVIDIA Build rather than a native LiteLLM provider prefix like
+    # OpenRouter's.
     validated = AtlasCloudLLMParameters.validate(
-        {"model": "openai/gpt-4.1-mini", "api_key": "k"}
+        {"model": "deepseek-ai/deepseek-v4-flash", "api_key": "k"}
     )
 
-    assert validated["model"] == "custom_openai/openai/gpt-4.1-mini"
+    assert validated["model"] == "custom_openai/deepseek-ai/deepseek-v4-flash"
     assert validated["api_base"] == _ATLASCLOUD_API_BASE
 
 

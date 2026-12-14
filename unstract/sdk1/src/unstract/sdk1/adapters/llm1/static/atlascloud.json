@@ -22,7 +22,7 @@
     "model": {
       "type": "string",
       "title": "Model",
-      "description": "The `vendor/model` id as listed on [atlascloud.ai](https://www.atlascloud.ai/). Examples: openai/gpt-4.1-mini, anthropic/claude-sonnet-4.6, deepseek-ai/deepseek-v3.2"
+      "description": "The `vendor/model` id as listed on [atlascloud.ai](https://www.atlascloud.ai/). Examples: deepseek-ai/deepseek-v4-flash, anthropic/claude-sonnet-4.6, qwen/qwen3.6-plus"
     },
     "api_base": {
       "type": "string",
@@ -54,6 +54,12 @@
       "title": "Timeout",
       "default": 900,
       "description": "Timeout in seconds."
+    },
+    "enable_streaming": {
+      "type": "boolean",
+      "title": "Enable Streaming",
+      "default": true,
+      "description": "Stream the model's reply and assemble it in the platform. Keeps the connection alive on long replies so a provider read timeout is not hit. Turn it off only for an endpoint that cannot stream."
     },
     "enable_reasoning": {
       "type": "boolean",

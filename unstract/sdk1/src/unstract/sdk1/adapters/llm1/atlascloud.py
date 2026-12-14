@@ -1,5 +1,7 @@
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, ClassVar
 
+from unstract.core.network.destination import DestinationKind
 from unstract.sdk1.adapters.base1 import AtlasCloudLLMParameters, BaseAdapter
 from unstract.sdk1.adapters.enums import AdapterTypes
 
@@ -10,6 +12,10 @@ DESCRIPTION = (
 
 
 class AtlasCloudLLMAdapter(AtlasCloudLLMParameters, BaseAdapter):
+    DESTINATIONS: ClassVar[Mapping[str, DestinationKind]] = {
+        "api_base": DestinationKind.URL,
+    }
+
     @staticmethod
     def get_id() -> str:
         return "atlascloud|713f36cf-3045-4c7b-8bee-f0f33517f1e5"
