@@ -15,7 +15,8 @@ Two rules, checked over every file git tracks under the repository root:
    `pyproject.toml`: its lower bound must be the floor or higher.
 
 Standard library only, so CI runs it with any Python 3.11+.
-Exit status: 0 when clean, 1 when anything is refused.
+Exit status: 0 when clean, 1 when anything is refused, 2 when the check could
+not run (not a git work tree, or no Dockerfile, uv.lock or pyproject.toml).
 """
 
 from __future__ import annotations
@@ -63,7 +64,16 @@ class Finding:
 
     def annotation(self) -> str:
         """The `::error` workflow command for this finding."""
-        return f"::error file={self.path},line={self.line}::{self.message}"
+        path = _escape(self.path, property_value=True)
+        return f"::error file={path},line={self.line}::{_escape(self.message)}"
+
+
+def _escape(value: str, property_value: bool = False) -> str:
+    """Escape a workflow-command message or property value."""
+    value = value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    if property_value:
+        value = value.replace(":", "%3A").replace(",", "%2C")
+    return value
 
 
 # --- versions ---------------------------------------------------------------
@@ -85,7 +95,7 @@ def _release(version: str) -> tuple[tuple[int, ...], bool] | None:
 
 
 def at_least(version: str, floor: str) -> bool:
-    """True when `version` is `floor` or a later final release.
+    """True when `version` is `floor` or a later release.
 
     A pre-release of the floor itself (1.83.0rc1) is below it, as in PEP 440.
     A string that does not parse as a version is not at least anything.
@@ -109,23 +119,24 @@ def normalise(name: str) -> str:
 # --- files ------------------------------------------------------------------
 
 
+class CheckError(Exception):
+    """The check could not run, so its silence would prove nothing."""
+
+
 def tracked_files(root: Path) -> list[str]:
-    """Paths git tracks under root, relative to it; a plain walk outside git."""
+    """Paths git tracks under root, relative to it."""
     try:
-        out = subprocess.run(
+        result = subprocess.run(
             ["git", "-C", str(root), "ls-files", "-z"],
-            check=True,
+            check=False,
             capture_output=True,
-        ).stdout
-        return sorted(p for p in out.decode().split("\0") if p)
-    except (OSError, subprocess.CalledProcessError):
-        skip = {".git", "node_modules", ".venv", "__pycache__"}
-        found = []
-        for dirpath, dirnames, filenames in os.walk(root):
-            dirnames[:] = [d for d in dirnames if d not in skip]
-            for name in filenames:
-                found.append(os.path.relpath(os.path.join(dirpath, name), root))
-        return sorted(found)
+        )
+    except OSError as exc:
+        raise CheckError(f"cannot run git: {exc}") from exc
+    if result.returncode != 0:
+        stderr = result.stderr.decode(errors="replace").strip()
+        raise CheckError(f"git ls-files failed in {root}: {stderr}")
+    return sorted(p for p in result.stdout.decode().split("\0") if p)
 
 
 def is_dockerfile(path: str) -> bool:
@@ -138,14 +149,16 @@ def is_dockerfile(path: str) -> bool:
 
 
 def _logical_lines(text: str) -> Iterator[tuple[int, str]]:
-    """Instructions with backslash continuations joined, comments dropped."""
+    """Instructions with backslash continuations joined, comments dropped.
+
+    Blank and comment lines are skipped everywhere, including inside a
+    continued instruction, as Docker does.
+    """
     start, buf = 0, []
     for number, raw in enumerate(text.splitlines(), 1):
         stripped = raw.strip()
-        if not buf and (not stripped or stripped.startswith("#")):
+        if not stripped or stripped.startswith("#"):
             continue
-        if buf and stripped.startswith("#"):
-            continue  # a comment inside a continued instruction
         if not buf:
             start = number
         if stripped.endswith("\\"):
@@ -158,15 +171,35 @@ def _logical_lines(text: str) -> Iterator[tuple[int, str]]:
         yield start, " ".join(buf)
 
 
-_ARG_REF = re.compile(r"\$\{([A-Za-z_]\w*)(?::?[-+][^}]*)?\}|\$([A-Za-z_]\w*)", re.ASCII)
+_ARG_REF = re.compile(
+    r"\$\{([A-Za-z_]\w*)(?:(:?[-+])([^}]*))?\}|\$([A-Za-z_]\w*)", re.ASCII
+)
+
+
+def _expand(match: re.Match[str], args: dict[str, str]) -> str | None:
+    """One $VAR / ${VAR} / ${VAR:-word} / ${VAR:+word}; None if unknowable."""
+    name = match.group(1) or match.group(4)
+    op, word = match.group(2), match.group(3)
+    value = args.get(name)
+    if not op:
+        return value
+    # `:-` / `:+` treat an empty value as unset; `-` / `+` do not.
+    is_set = value is not None and (value != "" or not op.startswith(":"))
+    if op.endswith("-"):
+        return value if is_set else word
+    return word if is_set else ""
 
 
 def _substitute(image: str, args: dict[str, str]) -> str | None:
-    """Expand $VAR / ${VAR} from global ARG defaults; None if one has none."""
-    names = [m.group(1) or m.group(2) for m in _ARG_REF.finditer(image)]
-    if any(name not in args for name in names):
-        return None
-    return _ARG_REF.sub(lambda m: args[m.group(1) or m.group(2)], image)
+    """Expand ARG references from global ARG defaults; None if one has none."""
+    parts, end = [], 0
+    for match in _ARG_REF.finditer(image):
+        value = _expand(match, args)
+        if value is None:
+            return None
+        parts += [image[end : match.start()], value]
+        end = match.end()
+    return "".join(parts) + image[end:]
 
 
 def split_image(image: str) -> tuple[str, str | None]:
@@ -195,10 +228,10 @@ def _base_image_problem(raw_image: str, image: str | None) -> str | None:
         return None
     allowed = ", ".join(f"-{r}" for r in ALLOWED_DEBIAN_RELEASES)
     return (
-        f"base image '{image}' is not on an allowed Debian release ({allowed}). "
-        "Use a tag such as python:3.12-slim-trixie: older releases ship an "
-        "OpenSSL without hybrid post-quantum TLS, and a tag with no release "
-        "name floats."
+        f"base image '{image}' is not on an allowed Debian release: only "
+        f"{allowed} tags are allowed. Use a tag such as python:3.12-slim-trixie: "
+        "other releases may ship an OpenSSL without hybrid post-quantum TLS, "
+        "and a tag with no release name floats."
     )
 
 
@@ -229,7 +262,11 @@ def _from_problem(rest: str, args: dict[str, str], stages: set[str]) -> str | No
 
 
 def check_dockerfile(path: str, text: str) -> list[Finding]:
-    """Findings for every python base image not on an allowed Debian release."""
+    """Findings for every python base image not on an allowed Debian release.
+
+    A FROM that uses an ARG with no default is refused too, whatever image it
+    names: the base it pulls cannot be known from the file.
+    """
     findings: list[Finding] = []
     global_args: dict[str, str] = {}
     stages: set[str] = set()
@@ -289,14 +326,13 @@ _CLAUSE = re.compile(r"^\s*(~=|===|==|!=|<=|>=|<|>)\s*([^\s,]+)\s*$")
 
 def requirement_floor_ok(spec: str, floor: str) -> bool:
     """True when a requirement's specifier excludes every version below floor."""
-    # A direct URL (`name @ https://...`) has no clause and so no floor.
     spec = spec.split(";", 1)[0].strip().strip("()").strip()
     if not spec:
         return False
     for clause in spec.split(","):
         match = _CLAUSE.match(clause)
         if not match:
-            continue
+            continue  # e.g. a direct URL (`name @ https://...`): no floor
         op, version = match.groups()
         if op in LOWER_BOUND_OPS and at_least(version.rstrip(".*"), floor):
             return True
@@ -349,9 +385,13 @@ def check_pyproject(path: str, text: str) -> list[Finding]:
 # --- driver -----------------------------------------------------------------
 
 
-def check_tree(root: Path) -> list[Finding]:
-    """Run every rule over the files git tracks under root."""
+def check_tree(root: Path) -> tuple[list[Finding], int]:
+    """Run every rule over the files git tracks under root.
+
+    Returns the findings and how many files were checked.
+    """
     findings: list[Finding] = []
+    checked = 0
     for rel in tracked_files(root):
         name = os.path.basename(rel)
         if is_dockerfile(rel):
@@ -364,10 +404,14 @@ def check_tree(root: Path) -> list[Finding]:
             continue
         try:
             text = (root / rel).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            continue  # tracked but deleted in the worktree, or not text
+        except FileNotFoundError:
+            continue  # tracked but deleted in the work tree
+        except (OSError, UnicodeDecodeError) as exc:
+            findings.append(Finding(rel, 1, f"cannot read file: {exc}"))
+            continue
+        checked += 1
         findings.extend(checker(rel, text))
-    return findings
+    return findings, checked
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -375,13 +419,23 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="repository root")
     args = parser.parse_args(argv)
-    findings = check_tree(args.root.resolve())
+    try:
+        findings, checked = check_tree(args.root.resolve())
+    except CheckError as exc:
+        print(f"::error::{_escape(str(exc))}")
+        return 2
     for finding in findings:
         print(finding.annotation())
     if findings:
         print(f"{len(findings)} problem(s) found.", file=sys.stderr)
         return 1
-    print("Python base images and TLS-bundling dependency floors are all OK.")
+    if checked == 0:
+        print("::error::no Dockerfile, uv.lock or pyproject.toml found to check")
+        return 2
+    print(
+        f"Checked {checked} file(s): Python base images and TLS-bundling "
+        "dependency floors are all OK."
+    )
     return 0
 
 

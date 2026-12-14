@@ -46,12 +46,13 @@ class Dockerfiles(unittest.TestCase):
             "python",
             "registry.example.com:5000/mirror/python:3.12-slim",
             "registry.example.com:5000/python",
+            "python:3.12-slim@sha256:" + "a" * 64,
         ):
             with self.subTest(image=image):
                 findings = self.check(f"# base\n\nFROM {image}\nRUN true\n")
                 self.assertEqual(len(findings), 1)
                 self.assertEqual(findings[0].line, 3)
-                self.assertIn("trixie", findings[0].message)
+                self.assertIn("only -trixie tags are allowed", findings[0].message)
 
     def test_trixie_must_be_a_tag_token(self):
         self.assertEqual(len(self.check("FROM python:3.12-slim-nottrixie\n")), 1)
@@ -82,6 +83,30 @@ class Dockerfiles(unittest.TestCase):
         )
         self.assertEqual(self.check(text), [])
 
+    def test_arg_default_forms(self):
+        ok = "FROM python:3.12-slim-trixie\n"
+        for text in (
+            "ARG T\nFROM python:${T:-3.12-slim-trixie}\n",
+            "ARG T=\nFROM python:${T:-3.12-slim-trixie}\n",
+            "ARG T=3.12-slim-trixie\nFROM python:${T:-3.12-slim}\n",
+            "ARG T=3.12-slim-trixie\nFROM python:${T-3.12-slim}\n",
+            "FROM python:${T-3.12-slim-trixie}\n",
+            "ARG T=x\nFROM python:3.12-slim${T:+-trixie}\n",
+            "ARG T=\nFROM python:3.12-slim-trixie${T:+-x}\n",
+            "ARG T=\nFROM python:3.12-slim-${T+trixie}\n",
+            ok,
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.check(text), [])
+        for text in (
+            "ARG T=\nFROM python:${T-3.12-slim-trixie}\n",
+            "ARG T=3.12-slim\nFROM python:${T:-3.12-slim-trixie}\n",
+            "ARG T=\nFROM python:3.12-slim${T:+-trixie}\n",
+            "FROM python:3.12-slim${T+-trixie}\n",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(len(self.check(text)), 1)
+
     def test_arg_without_default_cannot_be_verified(self):
         findings = self.check("ARG BASE\nFROM ${BASE}\n")
         self.assertEqual(len(findings), 1)
@@ -92,9 +117,16 @@ class Dockerfiles(unittest.TestCase):
         self.assertEqual(self.check(text), [])
         # ...but only from the next FROM on: this one still pulls python.
         self.assertEqual(len(self.check("FROM python AS python\n")), 1)
+        # Stage names match case-insensitively, as Docker does.
+        text = "FROM python:3.12-slim-trixie AS python\nFROM PYTHON\n"
+        self.assertEqual(self.check(text), [])
 
     def test_comment_inside_a_continued_instruction(self):
         findings = self.check("FROM \\\n# the base\n  python:3.12-slim\n")
+        self.assertEqual([f.line for f in findings], [1])
+
+    def test_blank_line_inside_a_continued_instruction(self):
+        findings = self.check("FROM \\\n\n  python:3.12-slim\nRUN true\n")
         self.assertEqual([f.line for f in findings], [1])
 
     def test_continued_from_line(self):
@@ -172,6 +204,7 @@ class Pyprojects(unittest.TestCase):
             "grpcio>=1.83.0",
             "grpcio[protobuf]>=1.83 ; python_version >= '3.11'",
             "requests>=1",
+            "grpcio>1.83",
         ):
             with self.subTest(dep=dep):
                 self.assertEqual(self.check([dep]), [])
@@ -179,6 +212,9 @@ class Pyprojects(unittest.TestCase):
     def test_floors_missed(self):
         for dep in (
             "psycopg2-binary==2.9.9",
+            "psycopg2_binary==2.9.9",
+            "Grpcio>=1.60",
+            "grpcio>1.82",
             "psycopg2-binary~=2.9",
             "psycopg2-binary",
             "psycopg2-binary<3",
@@ -200,8 +236,56 @@ class Pyprojects(unittest.TestCase):
         )
         self.assertEqual(len(self.check([], extra)), 3)
 
+    def test_uv_dev_and_constraint_lists_are_checked(self):
+        extra = (
+            "[tool.uv]\ndev-dependencies = ['grpcio>=1.0']\n"
+            "constraint-dependencies = ['psycopg2-binary<3']\n"
+        )
+        findings = self.check([], extra)
+        self.assertEqual([f.line for f in findings], [6, 7])
+
+    def test_unparseable_pyproject_is_reported(self):
+        findings = c.check_pyproject("pyproject.toml", "[project\n")
+        self.assertEqual(len(findings), 1)
+        self.assertIn("cannot parse", findings[0].message)
+
+
+class Annotations(unittest.TestCase):
+    def test_message_and_path_are_escaped(self):
+        finding = c.Finding("a,b:c.Dockerfile", 3, "100% bad\nnext\rline")
+        self.assertEqual(
+            finding.annotation(),
+            "::error file=a%2Cb%3Ac.Dockerfile,line=3::100%25 bad%0Anext%0Dline",
+        )
+
 
 class Tree(unittest.TestCase):
+    def test_not_a_git_tree_is_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "Dockerfile").write_text("FROM python:3.12-slim\n")
+            with self.assertRaises(c.CheckError):
+                c.check_tree(Path(tmp))
+            self.assertEqual(c.main(["--root", tmp]), 2)
+
+    def test_nothing_to_check_is_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "README.md").write_text("x\n")
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            self.assertEqual(c.check_tree(root), ([], 0))
+            self.assertEqual(c.main(["--root", str(root)]), 2)
+
+    def test_unreadable_file_is_a_finding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Dockerfile").write_bytes(b"FROM \xff\n")
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            findings, _ = c.check_tree(root)
+            self.assertEqual(len(findings), 1)
+            self.assertIn("cannot read", findings[0].message)
+
     def test_check_tree_and_main(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -215,13 +299,15 @@ class Tree(unittest.TestCase):
             )
             subprocess.run(["git", "init", "-q", str(root)], check=True)
             subprocess.run(["git", "-C", str(root), "add", "."], check=True)
-            self.assertEqual(c.check_tree(root), [])
+            self.assertEqual(c.check_tree(root), ([], 3))
             self.assertEqual(c.main(["--root", str(root)]), 0)
 
             (root / "docker" / "app.Dockerfile").write_text("FROM python:3.12.9-slim\n")
             (root / "untracked.Dockerfile").write_text("FROM python:3.11\n")
-            findings = c.check_tree(root)
+            (root / "uv.lock").unlink()  # tracked but deleted: skipped
+            findings, checked = c.check_tree(root)
             self.assertEqual([f.path for f in findings], ["docker/app.Dockerfile"])
+            self.assertEqual(checked, 2)
             self.assertEqual(c.main(["--root", str(root)]), 1)
 
 

@@ -8,6 +8,9 @@ name: Post-quantum TLS readiness
 # No `paths` filter: the check takes seconds, and an untriggered workflow
 # reports no check run, so a required check would wait forever.
 # main only: older release lines predate these floors.
+#
+# Land this workflow only once main meets every rule; on a main that does not,
+# it fails every pull request until the dependency and base image bumps merge.
 on:
   push:
     branches: [main]
