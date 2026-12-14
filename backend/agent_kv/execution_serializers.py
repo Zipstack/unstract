@@ -69,6 +69,23 @@ MIME_SAMPLE_BYTES = 8192
 # classified again from a path, where libmagic sees the whole container.
 WRAPPER_MIME_TYPES = INCONCLUSIVE_MIME_TYPES | {"application/CDFV2"}
 EXTRACTION_MODES = ("whole-doc", "per-page")
+#: Which source is authoritative for values, for the whole job: the OCR text
+#: ("text", the default) or the page image ("image"). The names are the ones
+#: the table engine and Prompt Studio already use for the same choice.
+EXTRACTION_PRIORITIES = ("text", "image")
+
+
+def _refuse_job_level_option(unknown: set) -> None:
+    """A clear error for a job-wide field sent inside one extractor's options."""
+    if "extraction_priority" in unknown:
+        raise serializers.ValidationError(
+            {
+                "extraction_priority": (
+                    "is job-wide: send it as a top-level submit field, not "
+                    "inside an extractor's options"
+                )
+            }
+        )
 
 
 # Derived, not repeated: the result and status documents key their payloads by
@@ -401,6 +418,7 @@ class KVOptionsSerializer(serializers.Serializer):
         # would be discarded and the job would run with a silently different
         # configuration than the caller asked for. Reject instead.
         unknown = set(self.initial_data) - set(self.fields)
+        _refuse_job_level_option(unknown)
         if unknown:
             raise serializers.ValidationError(
                 f"unknown options for extractor 'kv': {sorted(unknown)}"
@@ -490,6 +508,7 @@ class TableOptionsSerializer(serializers.Serializer):
         # explicitly so a caller who sent it to the wrong extractor is told
         # that, rather than reading "unknown option" for a field they can see
         # documented. See the class docstring for why `table` cannot serve it.
+        _refuse_job_level_option(unknown)
         if "enable_word_confidence" in unknown:
             raise serializers.ValidationError(
                 {
@@ -799,6 +818,12 @@ class SubmitSerializer(serializers.Serializer):
         required=False, default=None, allow_null=True, min_value=1
     )
     timeout = serializers.IntegerField(required=False, default=0, min_value=0)
+    # Job-level for the same reason as the page range: in a job running `kv`
+    # and `table` both read one document, and they must agree on whether its
+    # OCR text or its page images are the authority for values.
+    extraction_priority = serializers.ChoiceField(
+        choices=EXTRACTION_PRIORITIES, required=False, default="text"
+    )
     tags = serializers.ListField(
         child=serializers.CharField(max_length=64),
         required=False,
@@ -1006,13 +1031,13 @@ class SubmitSerializer(serializers.Serializer):
             raise serializers.ValidationError("extractors is nested too deeply to parse")
         if not isinstance(entries, list) or not entries:
             raise serializers.ValidationError("extractors must be a non-empty JSON array")
-        if len(entries) > 1:
-            # The FORMAT is being fixed before launch; the fan-out execution is
-            # not built (one executor exists, and page images are not shared).
-            # Refusing loudly beats accepting a request we would silently run
-            # single-extractor.
+        if len(entries) > len(SUPPORTED_EXTRACTORS):
+            # Checked before the per-entry validation, so a payload of a
+            # thousand entries costs one length check rather than a thousand
+            # schema compiles. Duplicates are refused below, after names are
+            # trimmed, so this bound is exact: one entry per extractor.
             raise serializers.ValidationError(
-                "multiple extractors are not supported yet; pass exactly one"
+                f"at most {len(SUPPORTED_EXTRACTORS)} extractors per job, " "one of each"
             )
 
         validated = []
@@ -1032,6 +1057,16 @@ class SubmitSerializer(serializers.Serializer):
                     {f"extractors[{i}]": e.detail}
                 ) from None
             validated.append(data)
+
+        # One entry per extractor. Results and stages are keyed by extractor
+        # name, so a second entry of the same name would have nowhere to go --
+        # and running the same engine twice on one document is two requests.
+        names = [entry["name"] for entry in validated]
+        duplicated = sorted({name for name in names if names.count(name) > 1})
+        if duplicated:
+            raise serializers.ValidationError(
+                f"each extractor may appear once per job; repeated: {duplicated}"
+            )
         return validated
 
     def validate(self, data):
@@ -1061,6 +1096,7 @@ class SubmitSerializer(serializers.Serializer):
                         )
                     }
                 )
+        self._check_shared_ocr_adapter(data)
         start, end = data.get("page_start", 1), data.get("page_end")
         if end is not None and end < start:
             raise serializers.ValidationError(
@@ -1170,6 +1206,35 @@ class SubmitSerializer(serializers.Serializer):
             data["extractors"] = resolved
 
         return data
+
+    @staticmethod
+    def _check_shared_ocr_adapter(data) -> None:
+        """400 when the extractors of one job name different `x2text` adapters.
+
+        A multi-extractor job OCRs its document once and the other extractors
+        read that pass from the document cache (`agent_kv.multi`). The cache is
+        keyed on the adapter's settings, so a second adapter would OCR -- and
+        bill -- the document a second time whatever the ordering did, which is
+        the cost the shared pass exists to remove. Two adapters is also two
+        OCR results of one document, and a reviewer comparing the two
+        extractors' output would be comparing different text.
+
+        The language models may differ freely: they are per-extractor work.
+        """
+        entries = data.get("extractors") or []
+        if len(entries) < 2:
+            return
+        x2text = {(e.get("adapters") or {}).get("x2text") for e in entries}
+        if len(x2text) > 1:
+            raise serializers.ValidationError(
+                {
+                    "extractors": (
+                        "every extractor in one job must name the same x2text "
+                        "adapter: the document is OCR'd once and the result is "
+                        "shared between them"
+                    )
+                }
+            )
 
     @staticmethod
     def _check_corrections(data) -> None:
