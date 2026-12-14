@@ -37,7 +37,6 @@ export function readAsDataUrl(file: File): Promise<string> {
   });
 }
 
-/** One file, picked with a button and kept as a data URL. */
 export function FileInput({
   value,
   onValue,
