@@ -103,9 +103,10 @@ migration has to leave the previous release working. CI checks this in
   `DROP INDEX` is not: it names no table). A new constraint there is not reported for
   it either, so its waiver should say what that service writes.
 - removes a unique constraint without saying which `ON CONFLICT` users were checked.
-- removes a relation from the models only (a state-only `RemoveField` of a `ForeignKey`
-  or `ManyToManyField`, or `DeleteModel` of a model with one) and leaves its foreign
-  key constraint in the database (`state-drop-foreign-key`).
+- removes a relation from the models only, or points it at another table (a state-only
+  `RemoveField` of a `ForeignKey` or `ManyToManyField`, `DeleteModel` of a model with
+  one, or an `AlterField` that changes the target), and leaves its foreign key
+  constraint in the database (`state-drop-foreign-key`).
 - builds an index on an existing table without `AddIndexConcurrently` (which needs
   `atomic = False`).
 - runs `RunPython`, or SQL the check does not recognise, without saying why the previous

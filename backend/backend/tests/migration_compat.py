@@ -170,8 +170,9 @@ RULES: dict[str, tuple[str, str]] = {
         "the other service writes; this finding does not say the table is shared.",
     ),
     "state-drop-foreign-key": (
-        "The relation leaves the model but its foreign key constraint stays in the "
-        "database. This breaks the NEW release: it no longer cascades to these rows "
+        "The relation leaves the model (or points at another table) but its foreign "
+        "key constraint stays in the database. This breaks the NEW release: it no "
+        "longer cascades to these rows "
         "or sets them NULL, so its delete of a parent row they point at fails at "
         "commit.",
         "In database_operations of the same SeparateDatabaseAndState, drop each "
@@ -508,6 +509,13 @@ _NULL_VALUE = r"[\s(]*(?:CAST\s*\([\s(]*)?NULL\b"
 _SETS_DEFAULT = re.compile(rf"SET\s+DEFAULT\b(?!{_NULL_VALUE})", re.I)
 _DROPS_NOT_NULL = re.compile(r"DROP\s+NOT\s+NULL\b", re.I)
 _SETS_NOT_NULL = re.compile(r"SET\s+NOT\s+NULL\b", re.I)
+# Defaults that give each row its own value. Any other default, CAST('x' AS text) or
+# now() included, can give two INSERTs the same value.
+_PER_ROW_DEFAULT = re.compile(
+    r"\b(gen_random_uuid|uuid_generate_v\w+|nextval|random|clock_timestamp|timeofday)"
+    r"\s*\(",
+    re.I,
+)
 _REMOVES_DEFAULT = re.compile(
     rf"DROP\s+DEFAULT\b|SET\s+DEFAULT\b(?={_NULL_VALUE})", re.I
 )
@@ -678,6 +686,9 @@ def _fk_name(table: str, column: str, to_table: str, to_column: str) -> str:
 
 def _pk_name(model_state) -> str:
     return next((n for n, f in model_state.fields.items() if f.primary_key), "id")
+
+
+_MISSING = object()
 
 
 def _table_of(state: ProjectState, key: Key) -> str | None:
@@ -924,8 +935,17 @@ class _Linter:
             real, self.state = self.state, self.state.clone()
             for j, db_op in enumerate(op.database_operations):
                 self._check_and_apply(app_label, db_op, f"{path}.db.{j}")
+            # Constraints a Django operation in database_operations drops (an
+            # AlterField or RemoveField that runs in the database too).
+            in_database = _foreign_keys(self.state)
             self.state = real
-            self._state_only(app_label, op.state_operations, path, op.database_operations)
+            self._state_only(
+                app_label,
+                op.state_operations,
+                path,
+                op.database_operations,
+                set(_foreign_keys(real)) - set(in_database),
+            )
         elif isinstance(op, migrations.RunSQL):
             # RunSQL(sql, state_operations=[...]) is the same split in one operation.
             self._check(app_label, op, path)
@@ -953,7 +973,12 @@ class _Linter:
         op.state_forwards(app_label, self.state)
 
     def _state_only(
-        self, app_label: str, operations, path: str, database_operations
+        self,
+        app_label: str,
+        operations,
+        path: str,
+        database_operations,
+        dropped_by_django: Collection[tuple[str, str]] = (),
     ) -> None:
         dropped = _dropped_columns(database_operations)
         before = _foreign_keys(self.state)
@@ -966,17 +991,20 @@ class _Linter:
         left = sorted(
             f"{table}.{column} ({name})"
             for (table, name), (column, target, owner, owner_target) in before.items()
-            if kept.get((table, column)) != target
-            and kept.get(owner) != owner_target
+            # A relation is kept when it is still declared (missing: None is a
+            # target too) and points at the same table.
+            if kept.get((table, column), _MISSING) != target
+            and kept.get(owner, _MISSING) != owner_target
             and (table, column) not in dropped
             and (table, name) not in removed
+            and (table, name) not in dropped_by_django
         )
         if left:
             self._report(
                 path,
                 "state-drop-foreign-key",
-                "state_operations remove the relation, but its foreign key constraint "
-                f"stays: {', '.join(left)}",
+                "state_operations remove the relation or point it at another table, but "
+                f"its foreign key constraint stays: {', '.join(left)}",
             )
 
     def _track(self, app_label: str, op) -> None:
@@ -1535,15 +1563,14 @@ class _Linter:
             if model_field is not None or m2m:
                 self._report(path, "alter-column-type", detail, table)
         elif _SETS_DEFAULT.match(change):
-            # A function call (gen_random_uuid(), nextval(...)) may differ per row.
-            constant = not re.search(r"\w\s*\(", _without_literals(change))
             new_column = model_field is None and not m2m
-            if constant and new_column and self._unique_in_state(table, column):
+            per_row = _PER_ROW_DEFAULT.search(_without_literals(change))
+            if new_column and not per_row and self._unique_in_state(table, column):
                 self._report(
                     path,
                     "add-unique",
                     f"{detail} (a unique column of this release: the previous release "
-                    "does not write it, so each of its INSERTs gets this same constant "
+                    "does not write it, so its INSERTs can get the same value from this "
                     "default)",
                 )
         elif not _DROPS_NOT_NULL.match(change):

@@ -831,6 +831,25 @@ class RuleTests(SimpleTestCase):
             ]
         )
         self.assertEqual(_lint(retarget), [("0", "state-drop-foreign-key")])
+        # A many-to-many to a model outside the state still leaves its own side's key.
+        ext = migrations.AddField(
+            "widget", "ext", models.ManyToManyField("other.Thing", related_name="+")
+        )
+        self.assertEqual(
+            _lint(
+                migrations.SeparateDatabaseAndState(
+                    state_operations=[migrations.RemoveField("widget", "ext")]
+                ),
+                released=_released(ext),
+            ),
+            [("0", "state-drop-foreign-key")],
+        )
+        # Run in the database too, Django drops the old constraint itself.
+        to_tag = retarget.state_operations[0]
+        both = migrations.SeparateDatabaseAndState(
+            database_operations=[to_tag], state_operations=[to_tag]
+        )
+        self.assertEqual(_lint(both), [("0.db.0", "add-constraint")])
 
     def test_a_state_only_removal_must_drop_the_foreign_key(self) -> None:
         def state_only(state_operation, *sql):
@@ -1039,13 +1058,23 @@ class RuleTests(SimpleTestCase):
                 self.assertEqual(
                     _lint(unique, set_per_row), [("0", "implicit-index")]
                 )
-        # A constant cast is still one value.
-        cast = migrations.RunSQL(
-            "ALTER TABLE widget ALTER COLUMN slug SET DEFAULT 'x'::varchar"
-        )
-        self.assertEqual(
-            _lint(unique, cast), [("0", "implicit-index"), ("1", "add-unique")]
-        )
+        # A constant in any spelling is still one value, and so is now() within
+        # one transaction.
+        for constant in (
+            "'x'::varchar",
+            "'x'::varchar(8)",
+            "CAST('x' AS varchar)",
+            "('x')",
+            "now()",
+        ):
+            with self.subTest(constant):
+                set_constant = migrations.RunSQL(
+                    f"ALTER TABLE widget ALTER COLUMN slug SET DEFAULT {constant}"
+                )
+                self.assertEqual(
+                    _lint(unique, set_constant),
+                    [("0", "implicit-index"), ("1", "add-unique")],
+                )
         # A column the previous release already declares unique: it writes it.
         released = _released(
             migrations.AddField(
