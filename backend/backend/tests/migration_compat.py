@@ -120,11 +120,10 @@ RULES: dict[str, tuple[str, str]] = {
         "For the join column of an auto-created many-to-many table, first give the "
         "relation an explicit through model that keeps the column names (state-only "
         "SeparateDatabaseAndState). To really rename, over four releases: N adds the "
-        "new column, writes both and backfills; N+1 keeps writing both, backfills "
-        "every row again (SET new = old, not only WHERE new IS NULL: pods of N-1 "
-        "changed old values during N's rollout) and switches reads; N+2 stops writing "
-        "the old column and starts the two-release drop (state-only RemoveField with "
-        "DROP NOT NULL); N+3 drops the old column.",
+        "new column, writes both and backfills; N+1 keeps writing both, copies again "
+        "every row where new IS DISTINCT FROM old and switches reads; N+2 stops writing the old column "
+        "and starts the two-release drop; N+3 drops it. Details: backend/README.md, "
+        "\"Renaming a column or changing its type\".",
     ),
     "rename-table": (
         "The previous release still queries the old table name (for RenameModel also "
@@ -140,11 +139,11 @@ RULES: dict[str, tuple[str, str]] = {
         "The previous release reads and writes the old type, and most type changes "
         "rewrite the table under an ACCESS EXCLUSIVE lock.",
         "Over four releases: N adds a column with the new type, writes both and "
-        "backfills; N+1 keeps writing both, backfills every row again (SET new = old, "
-        "not only WHERE new IS NULL: pods of N-1 changed old values during N's "
-        "rollout) and switches reads; N+2 stops writing the old column and starts the "
-        "two-release drop (state-only RemoveField with DROP NOT NULL); N+3 drops the "
-        "old column. Widening a varchar is allowed as is.",
+        "backfills; N+1 keeps writing both, copies again every row where new IS "
+        "DISTINCT FROM <conversion>(old) and switches reads; N+2 stops writing the old column and "
+        "starts the two-release drop; N+3 drops it. Details: backend/README.md, "
+        "\"Renaming a column or changing its type\". Widening a varchar is allowed "
+        "as is.",
     ),
     "add-unique": (
         "The previous release can still write duplicates and gets an IntegrityError it "

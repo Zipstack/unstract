@@ -133,9 +133,14 @@ the column or table with `RunSQL`.
 keeps the database name with `db_column` instead):
 
 1. N adds the new column, writes both and backfills.
-2. N+1 keeps writing both, backfills every row again (`SET new = old`, not only
-   `WHERE new IS NULL`: pods of N-1 changed old values during N's rollout) and switches
-   reads to the new column.
+2. N+1 keeps writing both, copies again every row that differs and switches reads to
+   the new column. Pods of N-1 changed old values during N's rollout, so a copy of only
+   `WHERE new IS NULL` misses rows; a copy of every row rewrites and locks the whole
+   table. Use `UPDATE <t> SET new = old WHERE new IS DISTINCT FROM old`, and for a type
+   change compare and copy the converted value
+   (`SET new = old::bigint WHERE new IS DISTINCT FROM old::bigint`), so that the
+   statement compiles and a loop over primary-key ranges ends. On a large table run it
+   in batches, in a migration with `atomic = False`.
 3. N+2 stops writing the old column and starts the two-release drop above.
 4. N+3 drops the old column.
 
