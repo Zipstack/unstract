@@ -13,7 +13,7 @@ classifiers = [
 ]
 
 dependencies = [
-    "Authlib==1.9.11", # For Auth plugins
+    "Authlib==1.9.11", # For Auth plugins; weaviate-client 4.25+ needs Authlib 1.7.1+
     "boto3==1.43.106", # For Unstract-cloud-storage
     "celery[amqp]>=5.3.4", # For Celery
     "cron-descriptor==1.4.0", # For cron string description
