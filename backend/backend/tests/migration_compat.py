@@ -718,22 +718,27 @@ def _points_at(state: ProjectState, f, key: Key):
     return table, _norm(_bound(to_field, to_name).column if to_field else to_name)
 
 
+def _pk_target(state: ProjectState, key: Key) -> tuple | None:
+    """(table, primary key column) of a model, as ``_points_at`` gives a ForeignKey
+    to it; None for a model outside the state.
+    """
+    model_state = state.models.get(key)
+    if model_state is None:
+        return None
+    name = _pk_name(model_state)
+    return _table(model_state), _norm(_bound(model_state.fields[name], name).column)
+
+
 def _foreign_keys(state: ProjectState) -> dict[tuple[str, str], tuple]:
-    """(table, constraint name) -> (column, what it references (the table, and the
-    column for a ForeignKey's own key), (model, field), what the field points at
-    (``_points_at``)), for every foreign key constraint Django creates
-    for the models of ``state``, the auto-created many-to-many tables included. The
-    model and field are those that declare it.
+    """(table, constraint name) -> (column, the (table, column) it references,
+    (model, field), what the field points at (``_points_at``)), for every foreign key
+    constraint Django creates for the models of ``state``, the auto-created
+    many-to-many tables included. The model and field are those that declare it.
     """
     keys: dict[tuple[str, str], tuple] = {}
 
     def add(
-        owner: tuple,
-        table: str,
-        column: str,
-        target_key: Key,
-        to_name: str,
-        by_column: bool = False,
+        owner: tuple, table: str, column: str, target_key: Key, to_name: str
     ) -> None:
         target = state.models.get(target_key)
         to_field = target.fields.get(to_name) if target else None
@@ -741,8 +746,8 @@ def _foreign_keys(state: ProjectState) -> dict[tuple[str, str], tuple]:
             return  # a target outside the state: nothing to name the constraint by
         to_column = _bound(to_field, to_name).column
         name = _fk_name(table, column, _db_table(target), to_column)
-        points_at = (_table(target), _norm(to_column)) if by_column else _table(target)
-        keys[(_norm(table), name)] = (_norm(column), points_at, *owner)
+        references = (_table(target), _norm(to_column))
+        keys[(_norm(table), name)] = (_norm(column), references, *owner)
 
     for key, model_state in state.models.items():
         if not _has_table(model_state):
@@ -764,7 +769,6 @@ def _foreign_keys(state: ProjectState) -> dict[tuple[str, str], tuple]:
                     _bound(f, field_name).column,
                     target_key,
                     _referenced_field(state, f, key),
-                    by_column=True,
                 )
             elif f.remote_field.through is None:
                 through = f.db_table or truncate_name(
@@ -812,8 +816,10 @@ def _relations(state: ProjectState) -> dict[tuple, object]:
                 source, other = key[1], target[1]
                 if source == other:
                     source, other = f"from_{source}", f"to_{other}"
-                relations[(through, f"{source}_id")] = _table(model_state)
-                relations[(through, f"{other}_id")] = points_at
+                # Each join column references a primary key, as a ForeignKey of an
+                # explicit through model does, so the two compare equal.
+                relations[(through, f"{source}_id")] = _pk_target(state, key)
+                relations[(through, f"{other}_id")] = _pk_target(state, target)
     return relations
 
 

@@ -633,6 +633,33 @@ class RuleTests(SimpleTestCase):
         self.assertEqual(_lint(adopt, add), [("1", "add-not-null")])
         # The table now belongs to the through model, not to the field.
         self.assertEqual(_lint(adopt, migrations.RemoveField("widget", "tags")), [])
+        # Adopted under another field name: the through model keeps both keys.
+        renamed = migrations.SeparateDatabaseAndState(
+            state_operations=[
+                migrations.CreateModel(
+                    "WidgetTag", through, options={"db_table": "widget_tags"}
+                ),
+                migrations.RemoveField("widget", "tags"),
+                migrations.AddField(
+                    "widget",
+                    "labels",
+                    models.ManyToManyField("probe.Tag", through="probe.WidgetTag"),
+                ),
+            ]
+        )
+        self.assertEqual(_lint(renamed), [])
+        # A many-to-many renamed with its table pinned keeps both keys too.
+        pinned = migrations.SeparateDatabaseAndState(
+            state_operations=[
+                migrations.AlterField(
+                    "widget",
+                    "tags",
+                    models.ManyToManyField("probe.Tag", db_table="widget_tags"),
+                ),
+                migrations.RenameField("widget", "tags", "labels"),
+            ]
+        )
+        self.assertEqual(_lint(pinned), [])
         # Django's own how-to renames the table instead. Old pods lose it at once;
         # the column added afterwards is on a table they never see.
         rename = migrations.SeparateDatabaseAndState(
