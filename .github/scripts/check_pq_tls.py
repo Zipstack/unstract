@@ -1,0 +1,384 @@
+#!/usr/bin/env python3
+"""Fail when an image or a dependency would drop hybrid post-quantum TLS.
+
+Two rules, checked over every file git tracks under the repository root:
+
+1. A Dockerfile stage built `FROM python:<tag>` must use a tag on a Debian
+   release in ALLOWED_DEBIAN_RELEASES (for example `3.12-slim-trixie`). Debian
+   trixie ships OpenSSL 3.5, whose default TLS client offers the hybrid
+   X25519MLKEM768 key exchange; bookworm ships OpenSSL 3.0, which does not. A
+   tag with no release name, such as `3.12-slim`, floats to whatever release
+   Docker Hub picks next, so it is refused too.
+2. Packages that bundle their own TLS library must stay at or above the release
+   that first offers the hybrid group (FLOORS). Every resolved version in a
+   `uv.lock` is checked, and so is every direct requirement in a
+   `pyproject.toml`: its lower bound must be the floor or higher.
+
+Standard library only, so CI runs it with any Python 3.11+.
+Exit status: 0 when clean, 1 when anything is refused.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+# Append a codename here once its Debian release is the base of the official
+# python images and ships OpenSSL 3.5 or later.
+ALLOWED_DEBIAN_RELEASES = ("trixie",)
+
+# Package name (PEP 503 normalised) -> (lowest allowed version, why).
+FLOORS = {
+    "psycopg2-binary": (
+        "2.9.11",
+        "first release whose bundled libpq/OpenSSL offers hybrid post-quantum TLS",
+    ),
+    "grpcio": (
+        "1.83",
+        "first release whose bundled BoringSSL offers hybrid post-quantum TLS",
+    ),
+}
+
+DOCKERFILE_NAME = re.compile(r"(^|\.)dockerfile($|\.)", re.IGNORECASE)
+LOWER_BOUND_OPS = {">=", ">", "==", "===", "~="}
+
+
+@dataclass(frozen=True)
+class Finding:
+    """One refused line, reported as a GitHub Actions error annotation."""
+
+    path: str
+    line: int
+    message: str
+
+    def annotation(self) -> str:
+        """The `::error` workflow command for this finding."""
+        return f"::error file={self.path},line={self.line}::{self.message}"
+
+
+# --- versions ---------------------------------------------------------------
+
+_RELEASE = re.compile(r"^v?(\d+(?:\.\d+)*)(.*)$")
+_PRE = re.compile(r"(a|b|c|rc|alpha|beta|pre|preview|dev)\d*", re.IGNORECASE)
+
+
+def _release(version: str) -> tuple[tuple[int, ...], bool] | None:
+    """(release segment, is_prerelease), or None when it is not a version."""
+    match = _RELEASE.match(version.strip())
+    if not match:
+        return None
+    parts = tuple(int(p) for p in match.group(1).split("."))
+    return parts, bool(_PRE.search(match.group(2)))
+
+
+def at_least(version: str, floor: str) -> bool:
+    """True when `version` is `floor` or a later final release.
+
+    A pre-release of the floor itself (1.83.0rc1) is below it, as in PEP 440.
+    A string that does not parse as a version is not at least anything.
+    """
+    have, want = _release(version), _release(floor)
+    if have is None or want is None:
+        return False
+    width = max(len(have[0]), len(want[0]))
+    a = have[0] + (0,) * (width - len(have[0]))
+    b = want[0] + (0,) * (width - len(want[0]))
+    if a != b:
+        return a > b
+    return not have[1]
+
+
+def normalise(name: str) -> str:
+    """PEP 503 normalised project name."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+# --- files ------------------------------------------------------------------
+
+
+def tracked_files(root: Path) -> list[str]:
+    """Paths git tracks under root, relative to it; a plain walk outside git."""
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z"],
+            check=True,
+            capture_output=True,
+        ).stdout
+        return sorted(p for p in out.decode().split("\0") if p)
+    except (OSError, subprocess.CalledProcessError):
+        skip = {".git", "node_modules", ".venv", "__pycache__"}
+        found = []
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if d not in skip]
+            for name in filenames:
+                found.append(os.path.relpath(os.path.join(dirpath, name), root))
+        return sorted(found)
+
+
+def is_dockerfile(path: str) -> bool:
+    """True for Dockerfile, *.Dockerfile and Dockerfile.* (not .dockerignore)."""
+    name = os.path.basename(path)
+    return bool(DOCKERFILE_NAME.search(name)) and not name.endswith(".dockerignore")
+
+
+# --- rule 1: Dockerfile base images -----------------------------------------
+
+
+def _logical_lines(text: str) -> Iterator[tuple[int, str]]:
+    """Instructions with backslash continuations joined, comments dropped."""
+    start, buf = 0, []
+    for number, raw in enumerate(text.splitlines(), 1):
+        stripped = raw.strip()
+        if not buf and (not stripped or stripped.startswith("#")):
+            continue
+        if buf and stripped.startswith("#"):
+            continue  # a comment inside a continued instruction
+        if not buf:
+            start = number
+        if stripped.endswith("\\"):
+            buf.append(stripped[:-1])
+            continue
+        buf.append(stripped)
+        yield start, " ".join(buf)
+        buf = []
+    if buf:
+        yield start, " ".join(buf)
+
+
+_ARG_REF = re.compile(
+    r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::?[-+][^}]*)?\}|\$([A-Za-z_][A-Za-z0-9_]*)"
+)
+
+
+def _substitute(image: str, args: dict[str, str]) -> str | None:
+    """Expand $VAR / ${VAR} from global ARG defaults; None if one has none."""
+    missing = False
+
+    def repl(match: re.Match[str]) -> str:
+        nonlocal missing
+        name = match.group(1) or match.group(2)
+        if name not in args:
+            missing = True
+            return ""
+        return args[name]
+
+    expanded = _ARG_REF.sub(repl, image)
+    return None if missing else expanded
+
+
+def split_image(image: str) -> tuple[str, str | None]:
+    """('registry/path/name', tag or None) with any @digest removed."""
+    image = image.split("@", 1)[0]
+    slash = image.rfind("/")
+    colon = image.rfind(":")
+    if colon > slash:
+        return image[:colon], image[colon + 1 :]
+    return image, None
+
+
+def _base_image_problem(raw_image: str, image: str | None) -> str | None:
+    """Why a non-stage FROM image is refused, or None when it is fine."""
+    if image is None:
+        return (
+            f"cannot verify base image '{raw_image}': it uses a build argument "
+            "with no default. Give the ARG a default before the first FROM so "
+            "the base image can be checked."
+        )
+    name, tag = split_image(image)
+    if name.rsplit("/", 1)[-1].lower() != "python":
+        return None
+    tokens = (tag or "").lower().split("-")
+    if any(release in tokens for release in ALLOWED_DEBIAN_RELEASES):
+        return None
+    allowed = ", ".join(f"-{r}" for r in ALLOWED_DEBIAN_RELEASES)
+    return (
+        f"base image '{image}' is not on an allowed Debian release ({allowed}). "
+        "Use a tag such as python:3.12-slim-trixie: older releases ship an "
+        "OpenSSL without hybrid post-quantum TLS, and a tag with no release "
+        "name floats."
+    )
+
+
+def check_dockerfile(path: str, text: str) -> list[Finding]:
+    """Findings for every python base image not on an allowed Debian release."""
+    findings: list[Finding] = []
+    global_args: dict[str, str] = {}
+    stages: set[str] = set()
+    seen_from = False
+    for line, instruction in _logical_lines(text):
+        keyword, _, rest = instruction.partition(" ")
+        keyword = keyword.upper()
+        if keyword == "ARG" and not seen_from:
+            for decl in rest.split():
+                name, eq, default = decl.partition("=")
+                if eq:
+                    global_args[name] = default.strip("\"'")
+            continue
+        if keyword != "FROM":
+            continue
+        seen_from = True
+        words = [w for w in rest.split() if not w.startswith("--")]
+        if not words:
+            continue
+        image = _substitute(words[0], global_args)
+        # A stage name only counts from the next FROM on: `FROM python AS python`
+        # still pulls the python image.
+        if image is None or image.lower() not in stages | {"scratch"}:
+            problem = _base_image_problem(words[0], image)
+            if problem:
+                findings.append(Finding(path, line, problem))
+        if len(words) >= 3 and words[1].upper() == "AS":
+            stages.add(words[2].lower())
+    return findings
+
+
+# --- rule 2: dependency floors ----------------------------------------------
+
+
+def _line_of(text: str, needle: str) -> int:
+    index = text.find(needle)
+    return text.count("\n", 0, index) + 1 if index >= 0 else 1
+
+
+def check_uv_lock(path: str, text: str) -> list[Finding]:
+    """Findings for every locked FLOORS package below its floor."""
+    findings: list[Finding] = []
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        return [Finding(path, 1, f"cannot parse lock file: {exc}")]
+    for package in data.get("package", []):
+        name = normalise(str(package.get("name", "")))
+        if name not in FLOORS:
+            continue
+        floor, why = FLOORS[name]
+        version = str(package.get("version", ""))
+        if not at_least(version, floor):
+            needle = f'name = "{package.get("name")}"\nversion = "{version}"'
+            findings.append(
+                Finding(
+                    path,
+                    _line_of(text, needle),
+                    f"{name} {version} is locked; it must be {floor} or later "
+                    f"({why}). Relock with `uv lock --upgrade-package {name}`.",
+                )
+            )
+    return findings
+
+
+_REQ = re.compile(
+    r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*(.*)$", re.DOTALL
+)
+_CLAUSE = re.compile(r"^\s*(~=|===|==|!=|<=|>=|<|>)\s*([^\s,]+)\s*$")
+
+
+def requirement_floor_ok(spec: str, floor: str) -> bool:
+    """True when a requirement's specifier excludes every version below floor."""
+    # A direct URL (`name @ https://...`) has no clause and so no floor.
+    spec = spec.split(";", 1)[0].strip().strip("()").strip()
+    if not spec:
+        return False
+    for clause in spec.split(","):
+        match = _CLAUSE.match(clause)
+        if not match:
+            continue
+        op, version = match.groups()
+        if op in LOWER_BOUND_OPS and at_least(version.rstrip(".*"), floor):
+            return True
+    return False
+
+
+def _requirements(data: dict) -> Iterator[str]:
+    project = data.get("project", {})
+    yield from project.get("dependencies", [])
+    for group in project.get("optional-dependencies", {}).values():
+        yield from group
+    for group in data.get("dependency-groups", {}).values():
+        yield from (item for item in group if isinstance(item, str))
+    uv = data.get("tool", {}).get("uv", {})
+    uv_lists = ("dev-dependencies", "constraint-dependencies", "override-dependencies")
+    for key in uv_lists:
+        yield from uv.get(key, [])
+
+
+def check_pyproject(path: str, text: str) -> list[Finding]:
+    """Findings for every direct FLOORS requirement that allows a lower version."""
+    findings: list[Finding] = []
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        return [Finding(path, 1, f"cannot parse pyproject.toml: {exc}")]
+    for requirement in _requirements(data):
+        if not isinstance(requirement, str):
+            continue
+        match = _REQ.match(requirement)
+        if not match:
+            continue
+        name = normalise(match.group(1))
+        if name not in FLOORS:
+            continue
+        floor, why = FLOORS[name]
+        if not requirement_floor_ok(match.group(2), floor):
+            findings.append(
+                Finding(
+                    path,
+                    _line_of(text, requirement),
+                    f"requirement '{requirement}' allows {name} below {floor} "
+                    f"({why}). Declare it as '{name}>={floor}' or a pin at or "
+                    "above it.",
+                )
+            )
+    return findings
+
+
+# --- driver -----------------------------------------------------------------
+
+
+def check_tree(root: Path) -> list[Finding]:
+    """Run every rule over the files git tracks under root."""
+    findings: list[Finding] = []
+    for rel in tracked_files(root):
+        name = os.path.basename(rel)
+        if is_dockerfile(rel):
+            checker = check_dockerfile
+        elif name == "uv.lock":
+            checker = check_uv_lock
+        elif name == "pyproject.toml":
+            checker = check_pyproject
+        else:
+            continue
+        try:
+            text = (root / rel).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue  # tracked but deleted in the worktree, or not text
+        findings.extend(checker(rel, text))
+    return findings
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Print findings as annotations; return the process exit status."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--root", type=Path, default=Path.cwd(), help="repository root")
+    args = parser.parse_args(argv)
+    findings = check_tree(args.root.resolve())
+    for finding in findings:
+        print(finding.annotation())
+    if findings:
+        print(f"{len(findings)} problem(s) found.", file=sys.stderr)
+        return 1
+    print("Python base images and TLS-bundling dependency floors are all OK.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

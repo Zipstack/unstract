@@ -1,0 +1,219 @@
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import check_pq_tls as c
+
+
+class Versions(unittest.TestCase):
+    def test_at_least(self):
+        self.assertTrue(c.at_least("2.9.11", "2.9.11"))
+        self.assertTrue(c.at_least("2.9.13", "2.9.11"))
+        self.assertTrue(c.at_least("3.0", "2.9.11"))
+        self.assertTrue(c.at_least("1.83.0", "1.83"))
+        self.assertTrue(c.at_least("1.83.0.post1", "1.83"))
+        self.assertFalse(c.at_least("2.9.10", "2.9.11"))
+        self.assertFalse(c.at_least("2.9", "2.9.11"))
+        self.assertFalse(c.at_least("1.82.99", "1.83"))
+        self.assertFalse(c.at_least("1.83.0rc1", "1.83"))
+        self.assertFalse(c.at_least("not-a-version", "1.83"))
+
+
+class Dockerfiles(unittest.TestCase):
+    def check(self, text):
+        return c.check_dockerfile("Dockerfile", text)
+
+    def test_trixie_passes(self):
+        for image in (
+            "python:3.12-slim-trixie",
+            "python:3.12.16-slim-trixie",
+            "python:3.13-trixie",
+            "docker.io/library/python:3.12-slim-trixie@sha256:" + "a" * 64,
+            "--platform=linux/amd64 python:3.12-slim-trixie",
+        ):
+            with self.subTest(image=image):
+                self.assertEqual(self.check(f"FROM {image} AS base\n"), [])
+
+    def test_other_releases_fail(self):
+        for image in (
+            "python:3.12.9-slim",
+            "python:3.12-slim",
+            "python:3.12-slim-bookworm",
+            "python:3.12-alpine",
+            "python",
+            "registry.example.com:5000/mirror/python:3.12-slim",
+            "registry.example.com:5000/python",
+        ):
+            with self.subTest(image=image):
+                findings = self.check(f"# base\n\nFROM {image}\nRUN true\n")
+                self.assertEqual(len(findings), 1)
+                self.assertEqual(findings[0].line, 3)
+                self.assertIn("trixie", findings[0].message)
+
+    def test_trixie_must_be_a_tag_token(self):
+        self.assertEqual(len(self.check("FROM python:3.12-slim-nottrixie\n")), 1)
+
+    def test_stages_scratch_and_non_python_images_are_ignored(self):
+        text = (
+            "FROM python:3.12-slim-trixie AS base\n"
+            "FROM base AS production\n"
+            "FROM BASE AS other\n"
+            "FROM nginx:1.30-alpine\n"
+            "FROM oven/bun:1-alpine\n"
+            "FROM scratch\n"
+            "FROM ghcr.io/example/python-tools:1.0\n"
+        )
+        self.assertEqual(self.check(text), [])
+
+    def test_global_arg_defaults_are_expanded(self):
+        good = "ARG PY=3.12\nFROM python:${PY}-slim-trixie\n"
+        bad = "ARG IMAGE=python:3.12-slim\nFROM $IMAGE\n"
+        self.assertEqual(self.check(good), [])
+        self.assertEqual(len(self.check(bad)), 1)
+
+    def test_arg_without_default_cannot_be_verified(self):
+        findings = self.check("ARG BASE\nFROM ${BASE}\n")
+        self.assertEqual(len(findings), 1)
+        self.assertIn("cannot verify", findings[0].message)
+
+    def test_a_stage_named_python_is_a_stage(self):
+        text = "FROM python:3.12-slim-trixie AS python\nFROM python\n"
+        self.assertEqual(self.check(text), [])
+        # ...but only from the next FROM on: this one still pulls python.
+        self.assertEqual(len(self.check("FROM python AS python\n")), 1)
+
+    def test_comment_inside_a_continued_instruction(self):
+        findings = self.check("FROM \\\n# the base\n  python:3.12-slim\n")
+        self.assertEqual([f.line for f in findings], [1])
+
+    def test_continued_from_line(self):
+        findings = self.check("FROM \\\n  python:3.12-slim \\\n  AS base\n")
+        self.assertEqual([f.line for f in findings], [1])
+
+    def test_dockerfile_names(self):
+        for path in (
+            "Dockerfile",
+            "tools/x/Dockerfile",
+            "docker/backend.Dockerfile",
+            "Dockerfile.dev",
+        ):
+            self.assertTrue(c.is_dockerfile(path), path)
+        for path in (
+            "docker/backend.Dockerfile.dockerignore",
+            "dockerfile_utils.py",
+            "README.md",
+        ):
+            self.assertFalse(c.is_dockerfile(path), path)
+
+
+LOCK = """version = 1
+revision = 1
+
+[[package]]
+name = "grpcio"
+version = "{grpc}"
+source = {{ registry = "https://pypi.org/simple" }}
+
+[[package]]
+name = "psycopg2-binary"
+version = "{pg}"
+source = {{ registry = "https://pypi.org/simple" }}
+
+[[package]]
+name = "requests"
+version = "2.0.0"
+source = {{ registry = "https://pypi.org/simple" }}
+"""
+
+
+class Locks(unittest.TestCase):
+    def test_at_floor_passes(self):
+        self.assertEqual(
+            c.check_uv_lock("uv.lock", LOCK.format(grpc="1.83.0", pg="2.9.11")), []
+        )
+
+    def test_below_floor_fails_with_line(self):
+        findings = c.check_uv_lock("uv.lock", LOCK.format(grpc="1.78.0", pg="2.9.9"))
+        self.assertEqual([f.line for f in findings], [5, 10])
+        self.assertIn("grpcio 1.78.0", findings[0].message)
+        self.assertIn("psycopg2-binary 2.9.9", findings[1].message)
+
+    def test_unparseable_lock_is_reported(self):
+        self.assertEqual(len(c.check_uv_lock("uv.lock", "[[package]\n")), 1)
+
+
+class Pyprojects(unittest.TestCase):
+    def check(self, deps, extra=""):
+        text = (
+            "[project]\nname = 'x'\ndependencies = [\n"
+            + "".join(f'  "{d}",\n' for d in deps)
+            + "]\n"
+            + extra
+        )
+        return c.check_pyproject("pyproject.toml", text)
+
+    def test_floors_met(self):
+        for dep in (
+            "psycopg2-binary==2.9.13",
+            "psycopg2-binary>=2.9.11",
+            "psycopg2-binary>=2.9.11,<3",
+            "psycopg2_binary~=2.9.11",
+            "grpcio>=1.83.0",
+            "grpcio[protobuf]>=1.83 ; python_version >= '3.11'",
+            "requests>=1",
+        ):
+            with self.subTest(dep=dep):
+                self.assertEqual(self.check([dep]), [])
+
+    def test_floors_missed(self):
+        for dep in (
+            "psycopg2-binary==2.9.9",
+            "psycopg2-binary~=2.9",
+            "psycopg2-binary",
+            "psycopg2-binary<3",
+            "psycopg2-binary==2.9.*",
+            "grpcio>=1.60.0",
+            "grpcio!=1.83.0",
+            "grpcio @ https://example.com/grpcio.whl",
+        ):
+            with self.subTest(dep=dep):
+                findings = self.check([dep])
+                self.assertEqual(len(findings), 1)
+                self.assertEqual(findings[0].line, 4)
+
+    def test_groups_and_uv_tables_are_checked(self):
+        extra = (
+            "[project.optional-dependencies]\npg = ['psycopg2-binary==2.9.9']\n"
+            "[dependency-groups]\ndev = ['grpcio>=1.0', {include-group = 'pg'}]\n"
+            "[tool.uv]\noverride-dependencies = ['grpcio==1.70']\n"
+        )
+        self.assertEqual(len(self.check([], extra)), 3)
+
+
+class Tree(unittest.TestCase):
+    def test_check_tree_and_main(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "docker").mkdir()
+            (root / "docker" / "app.Dockerfile").write_text(
+                "FROM python:3.12-slim-trixie\n"
+            )
+            (root / "uv.lock").write_text(LOCK.format(grpc="1.83.0", pg="2.9.13"))
+            (root / "pyproject.toml").write_text(
+                "[project]\nname='x'\ndependencies=['grpcio>=1.83']\n"
+            )
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            self.assertEqual(c.check_tree(root), [])
+            self.assertEqual(c.main(["--root", str(root)]), 0)
+
+            (root / "docker" / "app.Dockerfile").write_text("FROM python:3.12.9-slim\n")
+            (root / "untracked.Dockerfile").write_text("FROM python:3.11\n")
+            findings = c.check_tree(root)
+            self.assertEqual([f.path for f in findings], ["docker/app.Dockerfile"])
+            self.assertEqual(c.main(["--root", str(root)]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
