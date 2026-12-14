@@ -34,10 +34,7 @@ COPY --from=ghcr.io/astral-sh/uv:0.6.14 /uv /uvx /bin/
 # Create non-root user early to avoid ownership issues.
 #
 # UID/GID pinned to 999 EXPLICITLY. `useradd -r` without `-u` takes the next
-# free system id descending from 999, which on this base
-# (python:3.12-slim-trixie) is 999 today -- verified by running the two
-# commands below in it without `-g`/`-u` -- so this pin changes nothing now.
-# What it buys is determinism: a future base image that ships one more
+# free system id descending from 999, so a base image that ships one more
 # system user would silently shift this to 998, and any manifest or volume
 # ownership assuming 999 would break on a rebuild with no code change.
 #
