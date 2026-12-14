@@ -542,7 +542,13 @@ class ReleaseBranchCiStep(unittest.TestCase):
         r = subprocess.run(
             ["bash", "-e", "-c", script],
             cwd=self.repo,
-            env={**os.environ, "BRANCH": "release/1.0", "RBO_LABEL": label},
+            env={
+                **os.environ,
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "BRANCH": "release/1.0",
+                "RBO_LABEL": label,
+            },
             capture_output=True,
             text=True,
         )

@@ -63,8 +63,9 @@ jobs:
       # Accepted limits: unlike relmgr, a revert of a pick that also carries the trailer is checked here; a commit
       # that relmgr passes on the bot's author email alone is not (relmgr's trust assumption, with review as the
       # backstop); a commit after the first in a backport/X.Y/<sha7> PR carries neither line and relmgr judges only
-      # the first, so review is its backstop; and a migration that one trailer commit adds and a later one removes
-      # still fails.
+      # the first, so review is its backstop; a migration that one trailer commit adds and a later one removes
+      # still fails; and a made-up `(cherry picked from commit <sha>)` line exempts a commit, because this step
+      # trusts the line and relmgr checks only that the SHA is on main, so review is its backstop.
       - name: No migration in a release-branch-only PR
         if: github.event_name == 'pull_request'
         env:
