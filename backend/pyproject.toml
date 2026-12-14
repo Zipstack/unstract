@@ -30,7 +30,7 @@ dependencies = [
     # Pinned: its rendering is the committed spec, so an upgrade rewrites the
     # contract published clients are generated from.
     "drf-spectacular==0.30.0",
-    "psycopg2-binary==2.9.9",
+    "psycopg2-binary==2.9.13",
     "prometheus-client>=0.17.0,<1.0.0", # Platform /metrics exporter
     "python-dotenv==1.2.2",
     "python-magic==0.4.27", # For file upload/download
