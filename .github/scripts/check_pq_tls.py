@@ -191,12 +191,17 @@ def _expand(match: re.Match[str], args: dict[str, str]) -> str | None:
     return word if is_set else ""
 
 
+# Every character an image reference (registry, path, tag, digest) can hold.
+_IMAGE_REF = re.compile(r"[A-Za-z0-9._/:@-]+")
+
+
 def _substitute(image: str, args: dict[str, str]) -> str | None:
     """Expand ARG references from global ARG defaults.
 
-    None when the image cannot be fully expanded from the file: an ARG with no
+    None when the result is not a plain image reference: an ARG with no
     default, a form this parser does not handle (`${A:?}`, `${A%x}`, a nested
-    reference), or an image that expands to nothing.
+    reference), quotes or escapes (which Docker strips and this does not), or
+    an image that expands to nothing.
     """
     parts, end = [], 0
     for match in _ARG_REF.finditer(image):
@@ -206,10 +211,7 @@ def _substitute(image: str, args: dict[str, str]) -> str | None:
         parts += [image[end : match.start()], value]
         end = match.end()
     result = "".join(parts) + image[end:]
-    # A `$`, `{` or `}` left over means a reference was not fully expanded.
-    if not result or any(ch in result for ch in "${}"):
-        return None
-    return result
+    return result if _IMAGE_REF.fullmatch(result) else None
 
 
 def split_image(image: str) -> tuple[str, str | None]:
