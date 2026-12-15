@@ -39,6 +39,9 @@ run-name: "Create Release (${{ github.event.inputs.version_bump }}${{ github.eve
 jobs:
   create-release:
     runs-on: ubuntu-latest
+    # Deployment-branch policy is main + release/*. The vX.Y.Z-hotfix dispatch
+    # mode is dead (hotfixes go through release lines) and fails here by design.
+    environment: release-bot
     permissions:
       contents: write
       # 'auto' version_bump classifies merged PR titles via `gh pr list`, which
