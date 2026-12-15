@@ -181,7 +181,45 @@ describe("summary", () => {
       state: "running",
       documentCount: 4,
       completedCount: 2,
-      startedAt: 200,
+      startedAt: 50,
+    });
+  });
+
+  it("keeps the run's first start when its earliest documents finish", () => {
+    const store = createPromptRunStore();
+    const documentIds = Array.from({ length: 6 }, (_, i) => `doc-${i}`);
+    store.getState().enqueue(
+      documentIds.map((documentId) => ({
+        runId: `run-${documentId}`,
+        toolId: "tool-1",
+        documentId,
+        profileId: "profile-1",
+        promptIds: ["p1"],
+      })),
+    );
+    // Five go out at once; the sixth waits for a slot.
+    store.getState().take(1_000);
+    store.getState().release();
+    store.getState().take(9_000);
+    for (const documentId of documentIds.slice(0, 5)) {
+      store.getState().completed(
+        {
+          toolId: "tool-1",
+          runId: `run-${documentId}`,
+          promptIds: ["p1"],
+          documentId,
+          profileId: "profile-1",
+          singlePass: false,
+        },
+        3,
+        12_000,
+      );
+    }
+    expect(summarizePromptRun(store.getState().entries, "p1")).toEqual({
+      state: "running",
+      documentCount: 6,
+      completedCount: 5,
+      startedAt: 1_000,
     });
   });
 

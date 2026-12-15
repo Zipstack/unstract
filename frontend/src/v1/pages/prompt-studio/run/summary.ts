@@ -48,7 +48,7 @@ export function summarizePromptRun(
   const documentCount = documents.length;
   const inFlight = mine.filter((e) => isInFlight(e.status));
   if (inFlight.length > 0) {
-    const starts = inFlight.flatMap((e) =>
+    const starts = mine.flatMap((e) =>
       e.startedAt === null ? [] : [e.startedAt],
     );
     return {
