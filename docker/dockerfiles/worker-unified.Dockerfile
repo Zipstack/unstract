@@ -1,5 +1,5 @@
 # Unified Worker Dockerfile - Optimized for fast builds
-FROM python:3.12.9-slim AS base
+FROM python:3.12-slim-trixie AS base
 
 LABEL maintainer="Zipstack Inc." \
     description="Unified Worker Container for All Worker Types"
@@ -34,12 +34,9 @@ COPY --from=ghcr.io/astral-sh/uv:0.6.14 /uv /uvx /bin/
 # Create non-root user early to avoid ownership issues.
 #
 # UID/GID pinned to 999 EXPLICITLY. `useradd -r` without `-u` takes the next
-# free system id descending from 999, which on this base (python:3.12.9-slim)
-# is 999 today -- verified by running the same two commands in it -- so this
-# pin changes nothing now. What it buys is determinism: a future base image
-# that ships one more system user would silently shift this to 998, and any
-# manifest or volume ownership assuming 999 would break on a rebuild with no
-# code change.
+# free system id descending from 999, so a base image that ships one more
+# system user would silently shift this to 998, and any manifest or volume
+# ownership assuming 999 would break on a rebuild with no code change.
 #
 # It is also what lets a pod set a numeric `runAsUser` at all. The sandbox
 # worker (templates/worker-sandbox) does, so that `runAsNonRoot: true` does not
