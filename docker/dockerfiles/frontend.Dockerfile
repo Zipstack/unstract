@@ -14,7 +14,10 @@ FROM base AS development
 ARG BUILD_CONTEXT_PATH
 
 # Copy only package files for dependency caching
+# vendor/ holds dependencies installed from a local tarball (SheetJS: npm's
+# `xlsx` stops at 0.18.5), so it is needed before the install.
 COPY ${BUILD_CONTEXT_PATH}/package.json ${BUILD_CONTEXT_PATH}/bun.lock ./
+COPY ${BUILD_CONTEXT_PATH}/vendor ./vendor
 RUN bun install --frozen-lockfile --ignore-scripts
 
 # Copy the rest of the application files
@@ -56,7 +59,10 @@ ARG BUILD_CONTEXT_PATH
 ENV VITE_BACKEND_URL=""
 
 # Copy package files and install dependencies
+# vendor/ holds dependencies installed from a local tarball (SheetJS: npm's
+# `xlsx` stops at 0.18.5), so it is needed before the install.
 COPY ${BUILD_CONTEXT_PATH}/package.json ${BUILD_CONTEXT_PATH}/bun.lock ./
+COPY ${BUILD_CONTEXT_PATH}/vendor ./vendor
 RUN bun install --frozen-lockfile --ignore-scripts
 
 # Copy the rest of the application files
