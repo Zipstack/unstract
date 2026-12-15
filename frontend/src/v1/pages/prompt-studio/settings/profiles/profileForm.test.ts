@@ -71,20 +71,13 @@ describe("profileFormSchema", () => {
     });
   });
 
-  it("keeps the chunk overlap below the chunk size", () => {
+  it("accepts an overlap at or above the chunk size, as v0 does", () => {
+    // An existing profile with overlap >= size must still save.
     expect(
       errorsOf({ ...valid, chunk_size: "512", chunk_overlap: "512" }),
-    ).toEqual({
-      chunk_overlap: "Chunk overlap must be smaller than the chunk size",
-    });
-    expect(
-      errorsOf({ ...valid, chunk_size: "512", chunk_overlap: "511" }),
     ).toEqual({});
-  });
-
-  it("ignores the overlap when chunk size is 0 (no chunking)", () => {
     expect(
-      errorsOf({ ...valid, chunk_size: "0", chunk_overlap: "200" }),
+      errorsOf({ ...valid, chunk_size: "512", chunk_overlap: "900" }),
     ).toEqual({});
   });
 

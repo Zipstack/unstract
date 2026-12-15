@@ -31,40 +31,29 @@ const required = (message: string) => z.string().trim().min(1, message);
  */
 export function profileFormSchema(takenNames: readonly string[]) {
   const taken = new Set(takenNames.map((n) => n.trim()));
-  return z
-    .object({
-      profile_name: required("Enter a name").refine(
-        (name) => !taken.has(name),
-        "A profile with this name already exists",
-      ),
-      llm: required("Select an LLM"),
-      embedding_model: required("Select an embedding model"),
-      vector_store: required("Select a vector database"),
-      x2text: required("Select a text extractor"),
-      chunk_size: wholeNumber(0),
-      chunk_overlap: wholeNumber(0),
-      reindex: z.boolean(),
-      retrieval_strategy: z.enum(RETRIEVAL_STRATEGIES),
-      // Blank means "not set", which the backend stores as null.
-      similarity_top_k: z
-        .string()
-        .trim()
-        .refine((v) => v === "" || (WHOLE.test(v) && Number(v) >= 1), {
-          message: "Enter a whole number, 1 or more",
-        })
-        .transform((v) => (v === "" ? null : Number(v))),
-      section: z.string().transform((s) => s || null),
-    })
-    .superRefine((v, ctx) => {
-      // Chunk size 0 sends the whole document, so overlap does not apply.
-      if (v.chunk_size > 0 && v.chunk_overlap >= v.chunk_size) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["chunk_overlap"],
-          message: "Chunk overlap must be smaller than the chunk size",
-        });
-      }
-    });
+  return z.object({
+    profile_name: required("Enter a name").refine(
+      (name) => !taken.has(name),
+      "A profile with this name already exists",
+    ),
+    llm: required("Select an LLM"),
+    embedding_model: required("Select an embedding model"),
+    vector_store: required("Select a vector database"),
+    x2text: required("Select a text extractor"),
+    chunk_size: wholeNumber(0),
+    chunk_overlap: wholeNumber(0),
+    reindex: z.boolean(),
+    retrieval_strategy: z.enum(RETRIEVAL_STRATEGIES),
+    // Blank means "not set", which the backend stores as null.
+    similarity_top_k: z
+      .string()
+      .trim()
+      .refine((v) => v === "" || (WHOLE.test(v) && Number(v) >= 1), {
+        message: "Enter a whole number, 1 or more",
+      })
+      .transform((v) => (v === "" ? null : Number(v))),
+    section: z.string().transform((s) => s || null),
+  });
 }
 
 export type ProfileFormSchema = ReturnType<typeof profileFormSchema>;

@@ -170,7 +170,7 @@ it("deletes a profile after confirming, and not without", async () => {
   expect(deleted).toEqual([second.profile_id]);
 });
 
-it("adds a profile, checking chunk overlap against chunk size first", async () => {
+it("adds a profile, saving an overlap equal to the chunk size as v0 does", async () => {
   const setRows = serveProfiles();
   let sent: Record<string, unknown> | undefined;
   mockApi(
@@ -202,15 +202,7 @@ it("adds a profile, checking chunk overlap against chunk size first", async () =
   await user.clear(overlap);
   await user.type(overlap, "1024");
   await user.click(screen.getByLabelText("Reindex on save"));
-  await user.click(screen.getByRole("button", { name: "Save profile" }));
-  expect(
-    await screen.findByText(
-      "Chunk overlap must be smaller than the chunk size",
-    ),
-  ).toBeVisible();
-  expect(sent).toBeUndefined();
-  await user.clear(overlap);
-  await user.type(overlap, "128");
+  // Overlap equal to the size saves, as in v0.
   await user.click(screen.getByRole("button", { name: "Save profile" }));
   await screen.findByRole("cell", { name: "prod" });
   expect(sent).toEqual({
@@ -220,7 +212,7 @@ it("adds a profile, checking chunk overlap against chunk size first", async () =
     vector_store: ADAPTER_IDS.vectorDb,
     x2text: ADAPTER_IDS.x2text,
     chunk_size: 1024,
-    chunk_overlap: 128,
+    chunk_overlap: 1024,
     reindex: true,
     retrieval_strategy: "simple",
     similarity_top_k: 3,
