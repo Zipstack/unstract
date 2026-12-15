@@ -97,6 +97,8 @@ def test_dispatch_success_stamps_job(m_objects, m_disp, m_key):
     assert ctx.executor_params["pages_total"] == 3
     # No review queue, so no OCR text is asked for.
     assert ctx.executor_params["include_review_text"] is False
+    # Runs alone, so it reports its own pages.
+    assert ctx.executor_params["pages_counted_by_leader"] is False
 
     kw = m_disp.return_value.dispatch_with_callback.call_args.kwargs
     assert kw["on_success"].task == "agent_kv_complete"
@@ -546,3 +548,23 @@ def test_a_job_with_a_review_queue_asks_for_the_review_text(m_objects, m_disp, m
 
     ctx = m_disp.return_value.dispatch_with_callback.call_args.args[0]
     assert ctx.executor_params["include_review_text"] is True
+
+
+@mock.patch.object(dispatch, "_platform_api_key", return_value="pk")
+@mock.patch.object(dispatch, "_dispatcher")
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_follower_is_told_its_leader_counted_the_pages(m_objects, m_disp, m_key):
+    """The literal is the name the cloud table executor reads
+    (`ParamKeys.PAGES_COUNTED_BY_LEADER`); a drift bills the document twice.
+    """
+    _not_cancelled(m_objects)
+    dispatch.dispatch_job(
+        _job(),
+        extractor=TABLE_EXTRACTOR_NAME,
+        schema={},
+        options={},
+        pages_counted_by_leader=True,
+    )
+
+    ctx = m_disp.return_value.dispatch_with_callback.call_args.args[0]
+    assert ctx.executor_params["pages_counted_by_leader"] is True

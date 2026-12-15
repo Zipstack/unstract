@@ -170,3 +170,9 @@ HITL_QUEUE_TYPE_API = "api"
 #: rollout or a rollback, a backend that predates this param stores the text.
 INCLUDE_REVIEW_TEXT_PARAM = "include_review_text"
 REVIEW_TEXT_KEY = "_review_text"
+
+#: Executor param telling a multi-extractor follower that another extractor of
+#: the same job has finished the shared OCR, and so reports the document's
+#: pages. The follower reports 0 when it reads that OCR from the cache. The
+#: cloud table executor reads it by this name.
+PAGES_COUNTED_BY_LEADER_PARAM = "pages_counted_by_leader"

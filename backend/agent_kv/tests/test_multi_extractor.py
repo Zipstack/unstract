@@ -344,6 +344,30 @@ class TestFollowerRelease(MultiExtractorTestCase):
 
         assert [n for n, _ in self.dispatched] == ["kv", "table"]
 
+    def _pages_counted_by_leader(self):
+        return {name: kw["pages_counted_by_leader"] for name, kw in self.dispatched}
+
+    def test_a_follower_of_finished_ocr_is_told_its_pages_are_counted(self):
+        _, children = self.parent_and_children(self.submit())
+
+        self.stage(children["kv"], "document_processing", "done")
+
+        assert self._pages_counted_by_leader() == {"kv": False, "table": True}
+
+    def test_a_completed_leader_counts_the_pages_without_a_stage_report(self):
+        _, children = self.parent_and_children(self.submit())
+
+        self.finalize(children["kv"], result={"record": {}})
+
+        assert self._pages_counted_by_leader() == {"kv": False, "table": True}
+
+    def test_a_leader_that_failed_before_ocr_leaves_the_pages_to_the_follower(self):
+        _, children = self.parent_and_children(self.submit())
+
+        self.finalize(children["kv"], success=False, error="engine crashed")
+
+        assert self._pages_counted_by_leader() == {"kv": False, "table": False}
+
     def test_the_sweep_releases_a_follower_whose_trigger_was_lost(self):
         _, children = self.parent_and_children(self.submit())
         AgentKVJob.objects.filter(id=children["kv"].id).update(

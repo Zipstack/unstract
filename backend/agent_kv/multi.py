@@ -90,6 +90,9 @@ DISPATCH_FAILED_ERROR = "Job could not be dispatched; nothing was billed."
 #: carries each child's own.
 _SUMMED_USAGE_KEYS = ("pages", "input_tokens", "output_tokens", "total_cost")
 
+#: A child that reported the shared OCR pass finished.
+OCR_DONE = Q(**{f"stages__{OCR_STAGE_NAME}__status": "done"})
+
 
 def leader_of(names: Iterable[str]) -> str:
     """The extractor that runs the shared OCR pass for a job naming ``names``."""
@@ -108,6 +111,21 @@ def children_of(parent) -> list:
 # --------------------------------------------------------------------------
 # Dispatch
 # --------------------------------------------------------------------------
+
+
+def _ocr_done_by_sibling(child) -> bool:
+    """Whether another extractor of this job finished the shared OCR.
+
+    COMPLETED counts too: a completed leader ran OCR even if its stage report
+    was lost. A leader that failed before finishing OCR does not, so the
+    follower then reports its own pages.
+    """
+    return (
+        AgentKVJob.objects.filter(parent_id=child.parent_id)
+        .exclude(id=child.id)
+        .filter(Q(status=JobStatus.COMPLETED) | OCR_DONE)
+        .exists()
+    )
 
 
 def dispatch_child(child, *, parent) -> bool:
@@ -145,6 +163,7 @@ def dispatch_child(child, *, parent) -> bool:
             # text it needs; asking every child is harmless, since an
             # executor that does not produce it ignores the param.
             include_review_text=bool(parent.hitl_queue_name),
+            pages_counted_by_leader=_ocr_done_by_sibling(child),
         )
     except Exception:
         logger.exception(
@@ -268,11 +287,8 @@ def _outcome(children) -> tuple[str, str]:
 def summed_usage(children) -> dict | None:
     """The job's total across its children, or None when none reported any.
 
-    Pages are summed too, and that is correct for what each child reports:
-    a child reports the pages IT sent to OCR. Today each extractor OCRs on its
-    own and is billed for it, so the sum is what was billed. Once a follower
-    reads the leader's cached OCR it must report the pages it actually OCR'd
-    -- zero on a cache hit -- and the sum stays the billing figure.
+    Pages are summed too. A follower that reads the leader's OCR from the
+    cache reports 0 (``_ocr_done_by_sibling``), so the document counts once.
     """
     usages = [c.usage_summary for c in children if isinstance(c.usage_summary, dict)]
     if not usages:
@@ -403,10 +419,7 @@ def waiting_followers():
     """Undispatched children whose leader has finished OCR or finished outright."""
     progressed_sibling = AgentKVJob.objects.filter(
         parent_id=OuterRef("parent_id")
-    ).filter(
-        Q(status__in=list(AgentKVJob.TERMINAL))
-        | Q(**{f"stages__{OCR_STAGE_NAME}__status": "done"})
-    )
+    ).filter(Q(status__in=list(AgentKVJob.TERMINAL)) | OCR_DONE)
     return (
         AgentKVJob.objects.filter(
             parent__isnull=False, status=JobStatus.PENDING, task_id__isnull=True
