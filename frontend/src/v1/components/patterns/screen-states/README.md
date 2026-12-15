@@ -53,9 +53,10 @@ five-state helper looks for `loading`, `empty`, `error` and `noPermission`;
   above: the empty pattern with an error glyph, the plain cause, and Retry as
   the primary action. `QueryView` always renders an `ErrorState`, so a page
   whose only content is one read renders `ErrorPanel` itself on the first
-  failure rather than using `QueryView`. Two exceptions keep their inline
-  error: a `DataTable` list (below), and the session load in `RouteGate`,
-  which draws before the shell. Both are announced at once (`role="alert"`). A failed
+  failure rather than using `QueryView`. A `DataTable` list (below) and a
+  route gate, which stands in for the page before it draws (`RouteGate` and
+  the entitlement gates), keep their inline error. Every error form is
+  announced at once (`role="alert"`). A failed
   refresh keeps the data on screen; `QueryView` does that, and the query
   client toasts it.
 - **Write the cause in plain language** ("We couldn't load your projects"),

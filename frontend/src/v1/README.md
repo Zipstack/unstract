@@ -98,8 +98,8 @@ is convention.
   inside a card; `Spinner` sits only in buttons and running text. An error on
   part of a screen, including any `QueryView`, is an `ErrorState` above the
   content, with Retry; a page with nothing else to show whose first load
-  fails is an `ErrorPanel`, except a `DataTable` list and the session load in
-  `RouteGate`.
+  fails is an `ErrorPanel`, except a `DataTable` list and a route gate that
+  stands in for the page.
 
 ## Charts
 
