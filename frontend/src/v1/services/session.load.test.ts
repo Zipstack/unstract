@@ -145,12 +145,13 @@ describe("loadSession", () => {
     ["the organisation list", "/api/v1/organization"],
     ["the profile", "/api/v1/unstract/:org/users/profile/"],
   ])("reports access removed when %s answers 403", async (_step, path) => {
-    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     mockApi(
       http.get(path, () => HttpResponse.json({}, { status: 403 })),
       ...sessionHandlers(DEFAULT_SESSION),
     );
     expect(await loadSession()).toEqual({ kind: "access-removed" });
+    expect(warn).toHaveBeenCalled();
   });
 
   it("rejects with the organisation-mismatch 403, not access removed, so the gate offers a reload", async () => {

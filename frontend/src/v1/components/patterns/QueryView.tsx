@@ -15,7 +15,8 @@ export type QueryViewProps<T> = Readonly<{
 
 /**
  * Renders a query's states: a skeleton while loading, an ErrorState with
- * Retry when the first fetch failed (a 401 keeps the skeleton), and
+ * Retry when the first fetch failed (a 401 keeps the skeleton; a 403 as
+ * screen-states/README.md states), and
  * `children(data)` otherwise (a failed refresh keeps the data; app/query.ts
  * toasts it).
  */
@@ -54,7 +55,13 @@ function FirstFetchError({
   const error = toApiError(query.error);
   const staleOrganization = isOrganizationMismatch(error);
   if (error.kind === "forbidden" && !staleOrganization) {
-    return <NoPermission heading="h2" title="You don't have access to this" />;
+    return (
+      <NoPermission
+        heading="h2"
+        title="You don't have access to this"
+        description={error.message}
+      />
+    );
   }
   return (
     <ErrorState

@@ -128,6 +128,10 @@ it("shows NoPermission, with no alert or Retry, when the first fetch is forbidde
   expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(
     "You don't have access to this",
   );
+  // The backend's reason: an ownership refusal is not one an admin can grant.
+  expect(
+    screen.getByText("You do not have permission to perform this action."),
+  ).toBeInTheDocument();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
 });
