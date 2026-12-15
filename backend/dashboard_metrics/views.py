@@ -23,7 +23,7 @@ from drf_standardized_errors.openapi_serializers import (
 from permissions.permission import IsOrganizationMember
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -54,6 +54,7 @@ from .serializers import (
 )
 from .services import MetricsQueryService
 from .superextract import recent_jobs, usage_breakdown
+from .tasks import DASHBOARD_HOURLY_METRICS_RETENTION_DAYS
 
 logger = logging.getLogger(__name__)
 
@@ -721,6 +722,9 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
 
         # Auto-select source based on date range
         source = self._select_source({"start_date": start_date, "end_date": end_date})
+        hourly_kept = timedelta(days=DASHBOARD_HOURLY_METRICS_RETENTION_DAYS)
+        if source == "hourly" and start_date < timezone.now() - hourly_kept:
+            source = "daily"
         ts_field = self._get_timestamp_field(source)
         queryset = self._get_source_queryset(source).filter(
             **{
@@ -798,14 +802,22 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
     def superextract(self, request: Request) -> Response:
         """SuperExtract jobs, pages and cost by extractor, API key and day.
 
+        Over 90 days, ``daily_trend`` has one entry per month.
+
         Query Parameters:
-            start_date, end_date: As for ``overview``
+            start_date, end_date: As for ``overview``, but 400 when malformed
             refresh: If "true", bypass cache
 
         Returns:
             200: Totals, ``by_extractor``, ``by_api_key`` and ``daily_trend``
         """
         self._get_organization()
+        for name in ("start_date", "end_date"):
+            value = request.query_params.get(name)
+            try:
+                datetime.fromisoformat((value or "2026-01-01").replace("Z", "+00:00"))
+            except ValueError as e:
+                raise ValidationError({name: "Not an ISO 8601 date."}) from e
         start_date, end_date, source, queryset = self._overview_metrics(request)
         return Response(
             {

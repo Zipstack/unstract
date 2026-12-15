@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 from collections import defaultdict
 from collections.abc import Iterable
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from account_v2.models import Organization
@@ -38,6 +38,7 @@ from django.db.models import (
 from django.db.models.fields.json import KeyTextTransform, KeyTransform
 from django.db.models.functions import Cast, Coalesce, TruncDay, TruncHour, TruncMonth
 from django.db.models.lookups import Exact
+from django.utils import timezone
 
 from dashboard_metrics.models import (
     EventMetricsDaily,
@@ -74,7 +75,7 @@ def _usage_value(key: str) -> Coalesce:
 
     A kv+table job cancelled midway has no summary of its own, and its result
     endpoint adds up the extractors that finished. The fallback does the same.
-    A value that is not a number counts as missing, as in ``multi.summed_usage``.
+    A value that is not a number counts as missing.
     """
     json_type = Func(
         KeyTransform(key, "usage_summary"),
@@ -167,7 +168,7 @@ def collect(
                     MetricType.HISTOGRAM if metric_name in _SUMMED else MetricType.COUNTER
                 ),
                 "value": row[field],
-                "count": row["jobs"],
+                "count": row["jobs"] if metric_name in _SUMMED else row[field],
             }
     return aggregated
 
@@ -218,17 +219,21 @@ def drop_stale(
 def rebuild_months(org_id: str, months: set[date]) -> list[EventMetricsMonthly]:
     """Clear these months' monthly rows and return their replacements, unsaved.
 
-    The only writer of these metrics' monthly rows: the fleet-wide rollup skips
-    them, because it never lowers or deletes one.
+    The fleet-wide rollup skips these metrics, because it never lowers or
+    deletes a monthly row.
     """
     if not months:
         return []
     EventMetricsMonthly._base_manager.filter(
         organization_id=org_id, month__in=months, metric_name__in=METRIC_FIELDS
     ).delete()
+    after_last = (max(months) + timedelta(days=31)).replace(day=1)
     rows = (
         EventMetricsDaily._base_manager.filter(
-            organization_id=org_id, metric_name__in=METRIC_FIELDS
+            organization_id=org_id,
+            metric_name__in=METRIC_FIELDS,
+            date__gte=min(months),
+            date__lt=after_last,
         )
         .annotate(month=TruncMonth("date"))
         .filter(month__in=months)
@@ -336,6 +341,8 @@ def recent_jobs(org_id: str, limit: int) -> list[dict[str, Any]]:
             "created_at",
             "dispatched_at",
             "completed_at",
+            "files_purged",
+            "expires_at",
         )[:limit]
     )
     return [_activity_row(job) for job in jobs]
@@ -343,12 +350,14 @@ def recent_jobs(org_id: str, limit: int) -> list[dict[str, Any]]:
 
 def _activity_row(job: AgentKVJob) -> dict[str, Any]:
     ran = job.dispatched_at and job.completed_at
+    # The job's own endpoints return 404 from then on.
+    gone = job.files_purged or (job.expires_at and job.expires_at < timezone.now())
     return {
         "id": str(job.id),
         "execution_id": str(job.id),
         "type": "superextract",
         # Empty on jobs stored before the column existed.
-        "file_name": job.input_name or f"Job {job.id}",
+        "file_name": (not gone and job.input_name) or f"Job {job.id}",
         "status": job.status,
         "workflow_name": "",
         "created_at": job.created_at.isoformat(),

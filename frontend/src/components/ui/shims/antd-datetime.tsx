@@ -97,6 +97,11 @@ interface RangePickerProps
   onChange?: (value: RangeValue, dateStrings: [string, string]) => void;
   /** Fired once the range is complete, as antd does. */
   onOk?: (value: RangeValue) => void;
+  /**
+   * Fired when the user opens or closes the calendar. A call-site that passes it
+   * resets `value` on close, so an unfinished pick is dropped here as well.
+   */
+  onOpenChange?: (open: boolean) => void;
   showTime?: boolean;
   disabled?: boolean;
   /** Quick-select shortcuts shown beside the calendar. */
@@ -323,6 +328,7 @@ const RangePicker = React.forwardRef<HTMLDivElement, RangePickerProps>(
       value,
       onChange,
       onOk,
+      onOpenChange,
       showTime,
       disabled,
       presets,
@@ -452,6 +458,16 @@ const RangePicker = React.forwardRef<HTMLDivElement, RangePickerProps>(
       setOpen(false);
     };
 
+    const handleOpenChange = (next: boolean) => {
+      setOpen(next);
+      if (onOpenChange) {
+        if (!next) {
+          setAnchor(null);
+        }
+        onOpenChange(next);
+      }
+    };
+
     const label =
       start || end
         ? `${toInputValue(start, type) || "…"}  →  ${toInputValue(end, type) || "…"}`
@@ -463,7 +479,7 @@ const RangePicker = React.forwardRef<HTMLDivElement, RangePickerProps>(
         className={cn("inline-flex items-center", className)}
         {...props}
       >
-        <Popover open={open} onOpenChange={setOpen}>
+        <Popover open={open} onOpenChange={handleOpenChange}>
           <PopoverTrigger asChild>
             <button
               type="button"

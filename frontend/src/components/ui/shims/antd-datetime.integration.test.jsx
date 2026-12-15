@@ -43,6 +43,34 @@ describe("MetricsDashboard integration shape", () => {
   });
 });
 
+describe("an unfinished pick", () => {
+  it("is dropped on close when the call-site listens for it", async () => {
+    const onChange = vi.fn();
+    const onOpenChange = vi.fn();
+    render(
+      <RangePicker
+        value={[dayjs("2026-03-01"), dayjs("2026-03-31")]}
+        onChange={onChange}
+        onOpenChange={onOpenChange}
+        allowClear={false}
+      />,
+    );
+    const pick = async (day) => {
+      const cells = await screen.findAllByText(day, { selector: "button" });
+      fireEvent.click(cells[0]);
+    };
+    fireEvent.click(screen.getByRole("button"));
+    await pick("10");
+    fireEvent.keyDown(document.activeElement, { key: "Escape" });
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
+
+    fireEvent.click(screen.getByRole("button"));
+    await pick("12");
+    // A new start, not the end of the range begun before closing.
+    expect(onChange.mock.calls.at(-1)[0][1]).toBeNull();
+  });
+});
+
 /**
  * jsdom has no layout engine, so it cannot catch "the popover ran off the
  * bottom of the screen". What it CAN pin is the cause: `sm:` variants track

@@ -228,6 +228,14 @@ The dashboard reads from **pre-aggregated tables** (`event_metrics_hourly`, `eve
 - **Their monthly rows are replaced too**, by the sum of the daily rows, for every month
   a run recounts. The fleet-wide rollup skips them. `backfill_metrics` recounts whole
   months, even when the range covers only part of one.
+- **History needs one backfill after the first deploy**, because scheduled runs reach
+  back days, not weeks. This runs none of the other metrics' queries:
+  `python manage.py backfill_metrics --start-date=2026-10-01 --superextract-only`
+- **After a rollback**, the previous UI shows these rows as unnamed tiles. Deleting
+  `metric_name LIKE 'superextract_%'` from the three tables is safe: the same backfill
+  restores them after rolling forward.
+- `/summary/` computes its average, minimum and maximum per stored row, so per tag
+  here, and `/series/` returns one series per tag.
 - `/live-summary/` and `/live-series/` do not include these metrics.
 
 ### Metric Types: Counter vs Histogram
@@ -425,8 +433,8 @@ The `aggregate_metrics_from_sources` task:
    a monthly row the daily tier no longer produces is left in place. A total that is
    too low is recoverable with `backfill_metrics`; a deleted one is not, because the daily
    rows that would rebuild it are exactly what is missing. `backfill_metrics` never lowers
-   a stored value, so a total that is too high needs a manual correction. None of this
-   applies to [SuperExtract](#superextract-un-4772)
+   a stored value, so a total that is too high needs a manual correction.
+   [SuperExtract](#superextract-un-4772) rows are replaced instead, lower values included
 5. **Uses `_base_manager`** to bypass Django's organization filter in Celery context
 
 ```python
@@ -641,7 +649,7 @@ Base URL: `/api/v1/unstract/<org_id>/metrics/`
 | Endpoint | Method | Description | Data Source |
 |----------|--------|-------------|-------------|
 | `/overview/` | GET | Last 7 days summary + daily trend | `EventMetricsHourly` |
-| `/superextract/` | GET | SuperExtract usage by extractor, API key and day | Auto-selected table |
+| `/superextract/` | GET | SuperExtract usage by extractor, API key and day (month over 90 days) | Auto-selected table |
 | `/summary/` | GET | Summary stats for date range | Auto-selected table |
 | `/series/` | GET | Time series for date range | Auto-selected table |
 | `/live-summary/` | GET | Summary from source tables | Source tables directly |
@@ -1164,6 +1172,7 @@ caveats that do not fit one line):
   --skip-hourly     Skip the HOUR source queries, not just their upsert
   --skip-daily      Leave the daily tier short; the rollup then freezes the month
   --skip-monthly    Largely a no-op inside the rollup window, and for SuperExtract
+  --superextract-only  Recount only SuperExtract, for organizations with jobs
 ```
 
 It never lowers a stored `metric_value`, except on SuperExtract rows. HITL TTL cleanup expires approved reviews and

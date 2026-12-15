@@ -168,9 +168,22 @@ function MetricsDashboard() {
   const handleDateChange = useCallback((dates) => {
     setPickedRange(dates);
     if (dates?.[0] && dates[1]) {
-      setDateRange(dates);
+      // A picked day arrives as its midnight; the range includes all of it.
+      const now = dayjs();
+      const end = dates[1].endOf("day");
+      setDateRange([dates[0], end.isAfter(now) ? now : end]);
     }
   }, []);
+
+  // Closing the calendar after one click drops that click.
+  const handlePickerOpenChange = useCallback(
+    (open) => {
+      if (!open) {
+        setPickedRange(dateRange);
+      }
+    },
+    [dateRange],
+  );
 
   // Handle refresh
   const handleRefresh = useCallback(() => {
@@ -179,12 +192,10 @@ function MetricsDashboard() {
     refetchActivity();
     refetchSubscription();
     deploymentRefetchRef.current?.();
-    if (superExtractRefetchRef.current) {
-      superExtractRefetchRef.current();
-    } else {
-      // The tab is closed: load it fresh the next time it opens.
-      superExtractStaleRef.current = true;
-    }
+    // Stays set until a fresh reply arrives, so a tab that is closed now, or
+    // left before the reply, does not come back with cached figures.
+    superExtractStaleRef.current = true;
+    superExtractRefetchRef.current?.();
   }, [refetchOverview, refetchChart, refetchActivity, refetchSubscription]);
 
   // Check if all data sources are empty (no activity at all)
@@ -328,10 +339,20 @@ function MetricsDashboard() {
         <div className="metrics-dashboard-container">
           {PlanBanner && subscriptionData && <PlanBanner />}
 
-          {(overviewError || chartError) && (
+          {overviewError && (
             <Alert
               message="Error loading metrics"
-              description={overviewError || chartError}
+              description={overviewError}
+              type="error"
+              showIcon
+              closable
+              className="metrics-error"
+            />
+          )}
+          {chartError && (
+            <Alert
+              message="Error loading the 30-day charts"
+              description={chartError}
               type="error"
               showIcon
               closable
@@ -349,6 +370,7 @@ function MetricsDashboard() {
                   <RangePicker
                     value={pickedRange}
                     onChange={handleDateChange}
+                    onOpenChange={handlePickerOpenChange}
                     disabledDate={(current) => current && current > dayjs()}
                     allowClear={false}
                     size="middle"

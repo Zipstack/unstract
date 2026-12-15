@@ -43,7 +43,7 @@ urlpatterns = format_suffix_patterns(
             metrics_workflow_token_usage,
             name="metrics-workflow-token-usage",
         ),
-        # SuperExtract usage by extractor, API key and day
+        # SuperExtract usage
         path("superextract/", metrics_superextract, name="metrics-superextract"),
         # Dashboard attention feed and failure attribution (PB-T14)
         path("attention/", metrics_attention, name="metrics-attention"),

@@ -93,13 +93,15 @@ function useMetricsOverview(startDate = null, endDate = null) {
 const LOADING = { data: null, loading: true, error: "" };
 
 /**
- * Hook for fetching SuperExtract usage by extractor, API key and day.
+ * Hook for fetching SuperExtract usage by extractor, API key and day (or
+ * month, over 90 days).
  *
  * Takes the same dates as useMetricsOverview, so both cover the same range.
  *
  * @param {string} startDate - Start date (ISO 8601)
  * @param {string} endDate - End date (ISO 8601)
- * @param {Object} staleRef - Set to true to make the next load skip the caches
+ * @param {Object} staleRef - While true, loads skip the caches; a fresh reply
+ *   sets it to false
  * @return {Object} { data, loading, error, refetch }
  */
 function useSuperExtractUsage(startDate, endDate, staleRef = null) {
@@ -139,8 +141,11 @@ function useSuperExtractUsage(startDate, endDate, staleRef = null) {
         const { data } = await axiosPrivate.get(
           `/api/v1/unstract/${orgId}/metrics/superextract/?${params}`,
         );
-        setCache("superextract", cacheParams, data);
         if (request === latest.current) {
+          setCache("superextract", cacheParams, data);
+          if (skipCache && staleRef) {
+            staleRef.current = false;
+          }
           setState({ range, data, loading: false, error: "" });
         }
       } catch (err) {
@@ -154,15 +159,11 @@ function useSuperExtractUsage(startDate, endDate, staleRef = null) {
         }
       }
     },
-    [axiosPrivate, orgId, startDate, endDate, range],
+    [axiosPrivate, orgId, startDate, endDate, range, staleRef],
   );
 
   useEffect(() => {
-    const stale = Boolean(staleRef?.current);
-    if (stale) {
-      staleRef.current = false;
-    }
-    fetchUsage(stale);
+    fetchUsage(Boolean(staleRef?.current));
   }, [fetchUsage, staleRef]);
 
   const refetch = useCallback(() => fetchUsage(true), [fetchUsage]);

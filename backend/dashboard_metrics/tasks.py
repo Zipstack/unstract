@@ -298,6 +298,8 @@ def _months_missing_days(month_start: date) -> list[str]:
         # lets today's row cancel exactly one missing earlier day, which hides the
         # single-missing-day case entirely once the day's first run has landed.
         EventMetricsDaily._base_manager.filter(date__gte=month_start, date__lte=yesterday)
+        # A backfill can store these for days it does not store any other metric.
+        .exclude(metric_name__in=superextract.METRIC_FIELDS)
         .annotate(month=TruncMonth("date"))
         .values("month")
         .annotate(days=Count("date", distinct=True))
@@ -367,7 +369,7 @@ def _rollup_monthly_from_daily(month_start: date, skip: set | None = None) -> in
         # re-inserted every run. Latent — but this reads the column, not a loop var.
         EventMetricsDaily._base_manager.filter(date__gte=month_start)
         .exclude(organization_id__isnull=True)
-        # superextract.rebuild_months writes these.
+        # aggregate_superextract writes these.
         .exclude(metric_name__in=superextract.METRIC_FIELDS)
         .annotate(month=TruncMonth("date"))
         .values("organization_id", "month", "metric_name", "project", "tag")
@@ -1162,7 +1164,7 @@ def _roll_up_monthly(monthly_start: date, stats: dict[str, Any]) -> None:
     )
 
     try:
-        stats["monthly"]["upserted"] = _rollup_monthly_from_daily(
+        stats["monthly"]["upserted"] += _rollup_monthly_from_daily(
             monthly_start, skip=set(lowered_pairs)
         )
     except SoftTimeLimitExceeded:

@@ -31,6 +31,28 @@ vi.mock("../navigations/tool-nav-bar/ToolNavBar", () => ({
   ToolNavBar: () => null,
 }));
 
+// jsdom has no layout, so recharts draws nothing. List what each bar plots.
+vi.mock("recharts", async () => {
+  const { Children } = await import("react");
+  const BarChart = ({ data, children }) => (
+    <ul>
+      {Children.toArray(children)
+        .flatMap((child) => (Array.isArray(child) ? child : [child]))
+        .filter(({ props }) => props.stackId === "usage")
+        .map(({ props }) => (
+          <li key={props.dataKey} data-testid="plotted">
+            {props.name}: {data.map((row) => row[props.dataKey]).join(",")}
+          </li>
+        ))}
+    </ul>
+  );
+  return {
+    ...(await vi.importActual("recharts")),
+    BarChart,
+    ResponsiveContainer: ({ children }) => children,
+  };
+});
+
 // Stands in for the calendar, to pick dates directly.
 let picker;
 vi.mock("@/components/ui/shims/antd-datetime", () => ({
@@ -69,31 +91,59 @@ const row = (values) => ({
   cost: 0,
   ...values,
 });
+const USED_TOTALS = {
+  jobs: 13,
+  completed: 10,
+  failed: 2,
+  cancelled: 1,
+  pages: 120,
+  cost: 3.45678,
+};
 const USAGE = {
   source: "daily",
   start_date: "2026-11-16T00:00:00+00:00",
   end_date: "2026-11-19T00:00:00+00:00",
-  totals: row({ jobs: 13, completed: 10, failed: 2, cancelled: 1 }),
+  totals: row(USED_TOTALS),
   by_extractor: [
-    { extractor: "multi", ...row({ jobs: 8, completed: 8, pages: 80 }) },
-    { extractor: "kv", ...row({ jobs: 5, completed: 2, failed: 2 }) },
+    {
+      extractor: "multi",
+      ...row({ jobs: 6, completed: 6, pages: 80, cost: 3 }),
+    },
+    {
+      extractor: "kv",
+      ...row({
+        jobs: 7,
+        completed: 4,
+        failed: 2,
+        cancelled: 1,
+        pages: 40,
+        cost: 0.45678,
+      }),
+    },
   ],
   by_api_key: [
     {
       api_key_id: "k1",
       api_key_name: "Billing key",
-      ...row({ jobs: 9, completed: 9, cost: 1.23456 }),
+      ...row({ jobs: 9, completed: 9, pages: 100, cost: 3.25678 }),
     },
     {
       api_key_id: null,
       api_key_name: null,
-      ...row({ jobs: 4, completed: 1, failed: 2, cancelled: 1 }),
+      ...row({
+        jobs: 4,
+        completed: 1,
+        failed: 2,
+        cancelled: 1,
+        pages: 20,
+        cost: 0.2,
+      }),
     },
   ],
-  daily_trend: [
-    { date: "2026-11-17T00:00:00+00:00", ...row({ jobs: 13, completed: 10 }) },
-  ],
+  daily_trend: [{ date: "2026-11-17T00:00:00+00:00", ...row(USED_TOTALS) }],
 };
+
+const COLUMNS = ["Jobs", "Completed", "Failed", "Cancelled", "Pages", "Cost"];
 
 const tile = (label) => screen.getByText(label).closest(".summary-card");
 
@@ -159,12 +209,21 @@ describe("SuperExtract tab", () => {
     get.mockResolvedValue({ data: USAGE });
     renderTab();
 
-    const multi = (await screen.findByText("kv + table")).closest("tr");
-    expect(multi).toHaveTextContent("80");
-    expect(screen.getByText("Billing key").closest("tr")).toHaveTextContent(
-      "$1.2346",
-    );
-    expect(screen.getByText("Deleted keys")).toBeInTheDocument();
+    await screen.findByText("Billing key");
+    const cells = (testId) =>
+      within(screen.getByTestId(testId))
+        .getAllByRole("row")
+        .map((tr) => [...tr.children].map((cell) => cell.textContent));
+    expect(cells("superextract-by-extractor")).toEqual([
+      ["Extractor", ...COLUMNS],
+      ["kv + table", "6", "6", "0", "0", "80", "$3.0000"],
+      ["kv", "7", "4", "2", "1", "40", "$0.4568"],
+    ]);
+    expect(cells("superextract-by-api-key")).toEqual([
+      ["API Key", ...COLUMNS],
+      ["Billing key", "9", "9", "0", "0", "100", "$3.2568"],
+      ["Deleted keys", "4", "1", "2", "1", "20", "$0.2000"],
+    ]);
     expect(
       screen.getByText(
         "Do not add these figures to Pages Processed and LLM Usage Cost",
@@ -173,6 +232,30 @@ describe("SuperExtract tab", () => {
     expect(get).toHaveBeenCalledWith(
       "/api/v1/unstract/org_test/metrics/superextract/?start_date=2026-11-16T00%3A00%3A00%2B00%3A00&end_date=2026-11-19T00%3A00%3A00%2B00%3A00",
     );
+  });
+
+  it("plots the selected measure", async () => {
+    get.mockResolvedValue({ data: USAGE });
+    renderTab();
+    await screen.findByText("Billing key");
+    const plotted = () =>
+      screen.getAllByTestId("plotted").map((bar) => bar.textContent);
+    const select = (name) =>
+      fireEvent.click(
+        within(screen.getByTestId("superextract-trend-measure")).getByText(
+          name,
+        ),
+      );
+
+    expect(plotted()).toEqual([
+      "Completed: 0,10,0,0",
+      "Failed: 0,2,0,0",
+      "Cancelled: 0,1,0,0",
+    ]);
+    select("Pages");
+    expect(plotted()).toEqual(["Pages: 0,120,0,0"]);
+    select("Cost");
+    expect(plotted()).toEqual(["Cost: 0,3.45678,0,0"]);
   });
 
   it("shows an empty state for a range without jobs", async () => {
@@ -269,11 +352,14 @@ describe("SuperExtract tab", () => {
     });
   });
 
-  it("ignores a slower response for a range no longer selected", async () => {
-    let resolveFirst;
+  it.each([
+    ["reply", "resolve", { data: { ...USAGE, totals: row({}) } }],
+    ["failure", "reject", new Error("late")],
+  ])("ignores a slower %s for a range no longer selected", async (_, how, value) => {
+    let first;
     get.mockReturnValueOnce(
-      new Promise((resolve) => {
-        resolveFirst = resolve;
+      new Promise((resolve, reject) => {
+        first = { resolve, reject };
       }),
     );
     const { rerender } = renderTab();
@@ -287,8 +373,10 @@ describe("SuperExtract tab", () => {
     );
     await screen.findByText("Billing key");
 
-    resolveFirst({ data: { ...USAGE, totals: row({}) } });
-    await new Promise((resolve) => setTimeout(resolve));
+    await act(async () => {
+      first[how](value);
+      await new Promise((resolve) => setTimeout(resolve));
+    });
     expect(screen.getByText("Billing key")).toBeInTheDocument();
   });
 });
@@ -461,6 +549,80 @@ describe("Dashboard", () => {
     await openTab();
     expect(requests("/metrics/superextract/")).toHaveLength(1);
     expect(requests("/metrics/superextract/")[0]).toContain("refresh=true");
+
+    // Only until the fresh reply: later loads use the caches again.
+    await pick(daysAgo(7), daysAgo(0));
+    expect(requests("/metrics/superextract/")).toHaveLength(2);
+    expect(requests("/metrics/superextract/")[1]).not.toContain("refresh");
+  });
+
+  it.each([
+    ["is still running", () => new Promise(() => {})],
+    ["failed", () => Promise.reject(new Error("boom"))],
+  ])("does not go back to cached figures when a refresh %s", async (_, reply) => {
+    respond(USED);
+    renderDashboard();
+    await openTab();
+
+    const answer = get.getMockImplementation();
+    get.mockImplementation((url) =>
+      url.includes("/metrics/superextract/") ? reply() : answer(url),
+    );
+    await refresh();
+    const overview = screen.getByRole("tab", { name: /Overview/ });
+    fireEvent.mouseDown(overview, { button: 0 });
+    fireEvent.click(overview);
+    get.mockClear();
+    get.mockImplementation(answer);
+
+    await openTab();
+    expect(requests("/metrics/superextract/")).toHaveLength(1);
+    expect(requests("/metrics/superextract/")[0]).toContain("refresh=true");
+  });
+
+  it("includes all of the last picked day", async () => {
+    respond(USED);
+    renderDashboard();
+    await openTab();
+    get.mockClear();
+
+    const day = (n) => daysAgo(n).startOf("day");
+    await pick(day(5), day(3));
+    await pick(day(5), day(0));
+    const ends = requests("/metrics/superextract/").map((url) =>
+      dayjs(new URL(url, "http://x").searchParams.get("end_date")),
+    );
+    expect(ends[0].isSame(day(3).endOf("day"), "second")).toBe(true);
+    // Today ends now.
+    expect(Math.abs(ends[1].diff(dayjs(), "minute"))).toBe(0);
+  });
+
+  it("drops an unfinished pick when the calendar closes", async () => {
+    respond(USED);
+    renderDashboard();
+    await openTab();
+    const complete = picker.value;
+
+    await pick(daysAgo(7), null);
+    expect(picker.value[1]).toBeNull();
+    await act(async () => picker.onOpenChange(false));
+    expect(picker.value).toEqual(complete);
+  });
+
+  it("shows a new overview error after the charts' was closed", async () => {
+    get.mockRejectedValue(new Error("boom"));
+    renderDashboard();
+    const charts = await screen.findByText("Error loading the 30-day charts");
+    const overviewError = () => screen.queryByText("Error loading metrics");
+    expect(overviewError()).toBeInTheDocument();
+    for (const title of [charts, overviewError()]) {
+      const alert = title.closest("[role=alert], .metrics-error");
+      fireEvent.click(within(alert).getByRole("button"));
+    }
+    expect(overviewError()).not.toBeInTheDocument();
+
+    await pick(daysAgo(7), daysAgo(0));
+    expect(overviewError()).toBeInTheDocument();
   });
 
   it("says when the 30-day data cannot be loaded", async () => {

@@ -16,6 +16,7 @@ from django.db import DatabaseError, connection
 from django.db.models import Sum
 from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
+from django.urls import resolve
 from permissions.tests.base import CoOwnerOrgTestMixin
 from rest_framework.test import APIRequestFactory, force_authenticate
 from utils.user_context import UserContext
@@ -75,11 +76,15 @@ class _Base(CoOwnerOrgTestMixin, TestCase):
         return job
 
     def _multi(self, *, kv: dict | None, table: dict | None, **fields) -> AgentKVJob:
-        """A kv+table job as ``multi.roll_up`` leaves it, children included."""
+        """A kv+table job and its runs; a run without a summary did not finish."""
         parent = self._job(extractor="multi", **fields)
         for extractor, summary in (("kv", kv), ("table", table)):
             self._job(
-                extractor=extractor, summary=summary, parent=parent, at=parent.created_at
+                extractor=extractor,
+                status=JobStatus.COMPLETED if summary else parent.status,
+                summary=summary,
+                parent=parent,
+                at=parent.created_at,
             )
         return parent
 
@@ -88,13 +93,19 @@ class _Base(CoOwnerOrgTestMixin, TestCase):
         self.assertEqual(result["errors"], 0)
         return result
 
-    def _get(self, action: str, **params):
+    def _request(self, action: str, **params):
         params.setdefault("refresh", "true")
         request = APIRequestFactory().get(f"/metrics/{action}/", params)
         force_authenticate(request, user=self.owner)
-        response = DashboardMetricsViewSet.as_view({"get": action})(request)
+        return DashboardMetricsViewSet.as_view({"get": action})(request)
+
+    def _get(self, action: str, **params):
+        response = self._request(action, **params)
         self.assertEqual(response.status_code, 200, response.data)
         return response.data
+
+    def _stored(self, model) -> set[str]:
+        return set(model.objects.values_list("metric_name", flat=True))
 
     def _usage(self, days: int = 30) -> dict:
         return self._get(
@@ -180,6 +191,21 @@ class TotalsTests(_Base):
             ).exists()
         )
 
+    def test_the_row_count_is_the_jobs_behind_the_value(self) -> None:
+        self._job(summary=usage(3, 0.5))
+        self._job(summary=usage(3, 0.5))
+        self._job(status=JobStatus.FAILED)
+        self._aggregate()
+        self.assertEqual(
+            dict(EventMetricsDaily.objects.values_list("metric_name", "metric_count")),
+            {
+                "superextract_jobs_completed": 2,
+                "superextract_jobs_failed": 1,
+                "superextract_pages": 3,
+                "superextract_cost": 3,
+            },
+        )
+
     def test_no_jobs_stores_nothing_and_returns_empty(self) -> None:
         self._aggregate()
         self.assertFalse(EventMetricsDaily.objects.exists())
@@ -222,6 +248,30 @@ class BreakdownTests(_Base):
             ],
             [("2026-11-17", 1, 0, 1), ("2026-11-18", 1, 1, 2)],
         )
+
+
+class RangeTests(_Base):
+    def test_a_short_range_past_the_hourly_retention_reads_daily(self) -> None:
+        self._job(summary=usage(2, 0.2), at=NOW - timedelta(days=33))
+        call_command("backfill_metrics", days=62, skip_hourly=True)
+        data = self._get(
+            "superextract",
+            start_date=(NOW - timedelta(days=35)).isoformat(),
+            end_date=(NOW - timedelta(days=31)).isoformat(),
+        )
+        self.assertEqual((data["source"], data["totals"]["pages"]), ("daily", 2))
+
+    def test_a_malformed_date_is_refused(self) -> None:
+        for name in ("start_date", "end_date"):
+            with self.subTest(name=name):
+                # What an unencoded "+" in the offset arrives as.
+                params = {name: "2026-11-01T00:00:00 05:30"}
+                response = self._request("superextract", **params)
+                self.assertEqual(response.status_code, 400)
+
+    def test_the_route_resolves(self) -> None:
+        match = resolve("/superextract/", urlconf="dashboard_metrics.urls")
+        self.assertEqual(match.url_name, "metrics-superextract")
 
 
 class OrganizationIsolationTests(_Base):
@@ -283,6 +333,28 @@ class RecountTests(_Base):
         totals = self._usage()["totals"]
         self.assertEqual((totals["cancelled"], totals["pages"]), (1, 4))
 
+    def test_each_scheduled_tier_writes_its_own_tables(self) -> None:
+        self._job(summary=usage(1, 0.1))
+        tables = (EventMetricsHourly, EventMetricsDaily, EventMetricsMonthly)
+        for tier, written in (
+            ("hourly", (True, False, False)),
+            ("daily_monthly", (False, True, True)),
+        ):
+            with self.subTest(tier=tier):
+                for model in tables:
+                    model.objects.all().delete()
+                result = self._aggregate(tier=tier)
+                self.assertEqual(
+                    tuple("superextract_pages" in self._stored(m) for m in tables),
+                    written,
+                )
+                self.assertEqual(
+                    tuple(
+                        result[t]["upserted"] > 0 for t in ("hourly", "daily", "monthly")
+                    ),
+                    written,
+                )
+
     def test_one_organizations_failure_is_reported_not_raised(self) -> None:
         self._job(summary=usage(1, 0.1))
         with mock.patch.object(superextract, "collect", side_effect=DatabaseError):
@@ -321,13 +393,22 @@ class RecountTests(_Base):
             self._aggregate()
         self.assertEqual(self._usage()["totals"]["pages"], 3)
 
-    def test_the_lock_is_taken_before_the_jobs_are_read(self) -> None:
+    def test_the_lock_is_the_first_thing_in_the_transaction(self) -> None:
         with CaptureQueriesContext(connection) as queries:
-            tasks.aggregate_superextract(
-                str(self.org.id), hourly_start=NOW, daily_start=NOW
-            )
-        sql = [q["sql"] for q in queries if "SAVEPOINT" not in q["sql"]]
-        self.assertIn("pg_advisory_xact_lock", sql[0])
+            tasks.aggregate_superextract(str(self.org.id), hourly_start=NOW, daily_start=NOW)
+        first, second = (q["sql"] for q in queries.captured_queries[:2])
+        self.assertTrue(first.startswith("SAVEPOINT"), first)
+        self.assertIn("pg_advisory_xact_lock", second)
+
+    def test_the_end_time_is_read_after_waiting_for_the_lock(self) -> None:
+        self._job(summary=usage(2, 0.2), at=NOW + timedelta(minutes=10))
+
+        def wait(org_id):
+            self.now.return_value = NOW + timedelta(minutes=15)
+
+        with mock.patch.object(superextract, "lock_rows", side_effect=wait):
+            tasks.aggregate_superextract(str(self.org.id), hourly_start=NOW, daily_start=NOW)
+        self.assertEqual(self._usage()["totals"]["pages"], 2)
 
 
 class MonthlyOwnershipTests(_Base):
@@ -356,6 +437,27 @@ class MonthlyOwnershipTests(_Base):
         stored.delete()
         self._aggregate()
         self.assertFalse(EventMetricsMonthly.objects.exists())
+
+    def test_they_do_not_hide_a_missing_day(self) -> None:
+        """A backfill stores them for days it stores no other metric for."""
+        for day in range(1, 18):
+            self._row(
+                EventMetricsDaily,
+                1,
+                date=NOW.date().replace(day=day),
+                metric_name="superextract_cost" if day == 5 else "llm_usage",
+            )
+        self.assertEqual(
+            tasks._months_missing_days(NOW.date().replace(day=1)),
+            ["2026-11 (16/17 days)"],
+        )
+
+    def test_the_backfill_of_other_metrics_leaves_them_alone(self) -> None:
+        self._row(EventMetricsDaily, 4, date=self.MONTH)
+        key = (str(self.org.id), self.MONTH.isoformat(), "llm_usage", "default", "")
+        self.assertEqual(
+            backfill_metrics.Command._monthly_from_daily(str(self.org.id), {key: {}}), {}
+        )
 
     def test_a_rebuild_keeps_other_metrics_and_organizations(self) -> None:
         other = Organization.objects.create(
@@ -438,6 +540,52 @@ class BackfillTests(_Base):
                     "backfill_metrics", skip_hourly=True, skip_monthly=True, **window
                 )
                 self.assertEqual(self._usage(120)["totals"]["pages"], 3)
+
+    def test_a_past_range_keeps_the_rows_after_it(self) -> None:
+        self._job(summary=usage(2, 0.2))
+        self._job(summary=usage(1, 0.1), at=datetime(2026, 10, 10, 9, tzinfo=UTC))
+        self._job(summary=usage(1, 0.1), at=datetime(2026, 10, 20, 9, tzinfo=UTC))
+        call_command("backfill_metrics", days=62)
+        # Wrong on purpose: an hourly recount past the range would correct it.
+        later = EventMetricsHourly.objects.filter(
+            metric_name="superextract_pages", timestamp__date="2026-10-20"
+        )
+        later.update(metric_value=9)
+        call_command(
+            "backfill_metrics",
+            start_date="2026-10-09",
+            end_date="2026-10-12",
+            skip_monthly=True,
+        )
+        self.assertEqual(later.get().metric_value, 9)
+        for days, pages in ((7, 2), (60, 4), (120, 4)):
+            with self.subTest(days=days):
+                self.assertEqual(self._usage(days)["totals"]["pages"], pages)
+
+    def test_superextract_only_runs_nothing_else(self) -> None:
+        Organization.objects.create(
+            name="org-b", display_name="Org B", organization_id="org-b"
+        )
+        self._job(summary=usage(2, 0.2), at=NOW - timedelta(days=40))
+        recount = mock.patch.object(
+            backfill_metrics,
+            "aggregate_superextract",
+            side_effect=tasks.aggregate_superextract,
+        )
+        with (
+            mock.patch.object(backfill_metrics.Command, "_collect_metrics") as others,
+            recount as recounted,
+        ):
+            options = {"start_date": "2026-10-09", "superextract_only": True}
+            call_command("backfill_metrics", dry_run=True, **options)
+            recounted.assert_not_called()
+            call_command("backfill_metrics", **options)
+        others.assert_not_called()
+        self.assertEqual(
+            {call.args[0] for call in recounted.call_args_list}, {str(self.org.id)}
+        )
+        self.assertEqual(self._usage(60)["totals"]["pages"], 2)
+        self.assertEqual(self._usage(120)["totals"]["pages"], 2)
 
     def test_backfill_counts_jobs_created_since_it_started(self) -> None:
         self._job(summary=usage(1, 0.1))
@@ -524,6 +672,15 @@ class RecentActivityTests(_Base):
         )
         self.assertEqual(rows[2]["status"], "RUNNING")
         self.assertEqual(rows[2]["file_name"], f"Job {running.pk}")
+
+        for gone in (
+            {"files_purged": True},
+            {"files_purged": False, "expires_at": NOW - timedelta(minutes=1)},
+        ):
+            with self.subTest(fields=sorted(gone)):
+                AgentKVJob.objects.filter(pk=done.pk).update(**gone)
+                row = self._get("recent_activity")["activity"][1]
+                self.assertEqual(row["file_name"], f"Job {done.pk}")
 
         # Cancelled midway: the parent has no summary, its finished run does.
         self._multi(status=JobStatus.CANCELLED, kv=usage(5, 0.4), table=None, at=NOW)
