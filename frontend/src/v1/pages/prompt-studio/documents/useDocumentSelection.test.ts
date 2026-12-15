@@ -1,4 +1,5 @@
 import { act, waitFor } from "@testing-library/react";
+import { type NotifyInput, setNotifier } from "@v1/lib/notify";
 import { setOrganizationId } from "@v1/services/context";
 import {
   apiPath,
@@ -11,7 +12,7 @@ import {
 } from "@v1/test";
 import { TOOL_ID } from "@v1/test/fixtures/promptDocuments";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { useDocumentSelection } from "./useDocumentSelection";
+import { SAVE_TIMED_OUT, useDocumentSelection } from "./useDocumentSelection";
 
 const TOOL = apiPath(DEFAULT_SESSION, `/prompt-studio/${TOOL_ID}/`);
 
@@ -257,10 +258,31 @@ it("gives up on a save that never answers, so the next choice is saved", async (
       return HttpResponse.json({});
     }),
   );
-  const { result } = renderHookV1(() => useDocumentSelection(TOOL_ID, "a", 50));
-  act(() => result.current.select("b"));
-  await waitFor(() => expect(hung).toBe(true));
-  act(() => result.current.select("c"));
-  await waitFor(() => expect(saved).toEqual([{ output: "c" }]));
-  expect(result.current.selectedId).toBe("c");
+  const shown: NotifyInput[] = [];
+  const unregister = setNotifier({
+    show: (input) => {
+      shown.push(input);
+      return String(shown.length);
+    },
+    dismiss: () => undefined,
+  });
+  try {
+    const { result } = renderHookV1(() =>
+      useDocumentSelection(TOOL_ID, "a", 50),
+    );
+    act(() => result.current.select("b"));
+    await waitFor(() => expect(hung).toBe(true));
+    // The timed-out save says so: the server may still store b.
+    await waitFor(() =>
+      expect(shown).toEqual([
+        expect.objectContaining({ kind: "error", title: SAVE_TIMED_OUT }),
+      ]),
+    );
+    expect(result.current.selectedId).toBe("a");
+    act(() => result.current.select("c"));
+    await waitFor(() => expect(saved).toEqual([{ output: "c" }]));
+    expect(result.current.selectedId).toBe("c");
+  } finally {
+    unregister();
+  }
 });

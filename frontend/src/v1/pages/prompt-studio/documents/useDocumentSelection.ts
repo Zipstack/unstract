@@ -1,4 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
+import { notify } from "@v1/lib/notify";
 import {
   type DocumentRef,
   selectToolDocument,
@@ -51,6 +52,12 @@ const fresh = (toolId: string, saved: string | null): Shown => ({
  */
 export const SELECT_SAVE_TIMEOUT_MS = 30_000;
 
+/**
+ * A timed-out save is a cancel to the mutation cache, which reports nothing,
+ * so the hook says it: the server may still store the choice.
+ */
+export const SAVE_TIMED_OUT = "Saving the selected document timed out";
+
 export function useDocumentSelection(
   toolId: string,
   savedId: string | null,
@@ -81,10 +88,11 @@ export function useDocumentSelection(
   }
   const queue = useRef<Promise<void>>(Promise.resolve());
   const { mutateAsync } = useMutation({
-    mutationFn: (params: DocumentRef) =>
-      selectToolDocument(params, {
-        signal: AbortSignal.timeout(saveTimeoutMs),
-      }),
+    mutationFn: ({
+      signal,
+      ...params
+    }: DocumentRef & Readonly<{ signal: AbortSignal }>) =>
+      selectToolDocument(params, { signal }),
   });
 
   const show = useCallback((documentId: string | null) => {
@@ -99,19 +107,23 @@ export function useDocumentSelection(
           return;
         }
         const { epoch } = held.current;
+        const signal = AbortSignal.timeout(saveTimeoutMs);
         try {
-          await mutateAsync({ toolId, documentId: documentId ?? "" });
+          await mutateAsync({ toolId, documentId: documentId ?? "", signal });
           if (held.current.epoch === epoch) {
             held.current = { ...held.current, id: documentId };
           }
         } catch {
+          if (signal.aborted) {
+            notify({ kind: "error", title: SAVE_TIMED_OUT });
+          }
           if (shown.current === documentId) {
             show(held.current.id);
           }
         }
       });
     },
-    [mutateAsync, show, toolId],
+    [mutateAsync, saveTimeoutMs, show, toolId],
   );
 
   const select = useCallback(
