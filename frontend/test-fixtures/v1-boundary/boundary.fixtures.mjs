@@ -199,6 +199,7 @@ const CASES = parseTable(`
   v1-browser-confirm             | lint:v1         | No browser alert(), confirm() or prompt()
   v1-browser-alert-bare          | lint:v1         | No browser alert(), confirm() or prompt()
   v1-confirm-imported-ok         | lint:v1         | -
+  v1-confirm-callback-ok         | lint:v1         | -
   v1-portal-no-container         | lint:v1         | Pass container={getPortalContainer()}
   v1-portal-document-body        | lint:v1         | Pass container={getPortalContainer()}
   v1-portal-reactdom-namespace   | lint:v1         | Pass container={getPortalContainer()}

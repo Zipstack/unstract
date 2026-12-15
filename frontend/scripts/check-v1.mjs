@@ -754,12 +754,37 @@ function isBuiltClassName(attr) {
  * call in another. Use @babel/traverse scopes if that ever matters. */
 function boundNames(ast) {
   const names = new Set();
-  const addId = (id) => id?.type === "Identifier" && names.add(id.name);
+  const addId = (id) => {
+    switch (id?.type) {
+      case "Identifier":
+        names.add(id.name);
+        break;
+      case "ObjectPattern":
+        for (const prop of id.properties) {
+          addId(prop.type === "RestElement" ? prop.argument : prop.value);
+        }
+        break;
+      case "ArrayPattern":
+        id.elements.forEach(addId);
+        break;
+      case "AssignmentPattern":
+        addId(id.left);
+        break;
+      case "RestElement":
+        addId(id.argument);
+        break;
+      case "TSParameterProperty":
+        addId(id.parameter);
+        break;
+    }
+  };
   for (const node of nodes(ast.program)) {
     if (node.type.startsWith("Import") && node.type.endsWith("Specifier")) {
       names.add(node.local.name);
     } else if (node.type === "VariableDeclarator") {
       addId(node.id);
+    } else if (node.type === "CatchClause") {
+      addId(node.param);
     } else if (
       node.type.includes("Function") ||
       node.type === "ClassDeclaration"
