@@ -164,7 +164,6 @@ class Dockerfiles(unittest.TestCase):
         # Stage names match case-insensitively, as Docker does.
         text = "FROM python:3.12-slim-trixie AS python\nFROM PYTHON\n"
         self.assertEqual(self.check(text), [])
-        # The AS keyword is case-insensitive too.
         text = "FROM python:3.12-slim-trixie as python\nFROM python\n"
         self.assertEqual(self.check(text), [])
 
@@ -181,6 +180,17 @@ class Dockerfiles(unittest.TestCase):
     def test_continued_from_line(self):
         findings = self.check("FROM \\\n  python:3.12-slim \\\n  AS base\n")
         self.assertEqual([f.line for f in findings], [1])
+
+    def test_continuation_joins_without_a_space(self):
+        # Docker reads this image as python:3.12-slim-bookworm.
+        findings = self.check("FROM pyth\\\non:3.12-slim-bookworm\n")
+        self.assertEqual([f.line for f in findings], [1])
+        self.assertIn("python:3.12-slim-bookworm", findings[0].message)
+        self.assertEqual(self.check("FROM python:3.12-slim-\\\ntrixie\n"), [])
+        # Same at end of file, and an indented instruction still counts.
+        findings = self.check("FROM pyth\\\non:3.12-slim-bookworm \\\n")
+        self.assertIn("python:3.12-slim-bookworm", findings[0].message)
+        self.assertEqual(len(self.check("  FROM python:3.12-slim\n")), 1)
 
     def test_continuation_at_end_of_file(self):
         findings = self.check("FROM \\\n  python:3.12-slim \\\n")

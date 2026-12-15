@@ -155,7 +155,10 @@ def _logical_lines(text: str) -> Iterator[tuple[int, str]]:
     """Instructions with backslash continuations joined, comments dropped.
 
     Blank and comment lines are skipped everywhere, including inside a
-    continued instruction, as Docker does.
+    continued instruction, as Docker does. Docker and pip both drop the
+    line-continuation backslash and the newline without adding a space, so a
+    line split inside an image name still names that image; the pieces are
+    joined the same way.
     """
     start, buf = 0, []
     for number, raw in enumerate(text.splitlines(), 1):
@@ -164,14 +167,15 @@ def _logical_lines(text: str) -> Iterator[tuple[int, str]]:
             continue
         if not buf:
             start = number
-        if stripped.endswith("\\"):
-            buf.append(stripped[:-1])
+        piece = raw.rstrip()
+        if piece.endswith("\\"):
+            buf.append(piece[:-1])
             continue
-        buf.append(stripped)
-        yield start, " ".join(buf)
+        buf.append(piece)
+        yield start, "".join(buf).strip()
         buf = []
     if buf:
-        yield start, " ".join(buf)
+        yield start, "".join(buf).strip()
 
 
 _ARG_REF = re.compile(
