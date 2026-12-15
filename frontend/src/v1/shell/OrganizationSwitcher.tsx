@@ -1,7 +1,7 @@
 import { ErrorState } from "@v1/components/patterns/screen-states";
 import { InlineCode } from "@v1/components/ui/code";
 import { Avatar, Badge } from "@v1/components/ui/display";
-// biome-ignore-start lint/style/noRestrictedImports: the switch dialog's error is a failed action, not a screen state, and the popover's organisation rows are too small for the kit's page-sized skeletons.
+// biome-ignore-start lint/style/noRestrictedImports: the switch dialog's error is a failed action, not a screen state, and the kit has no skeleton for the popover's avatar rows.
 import {
   InlineAlert,
   Skeleton,
