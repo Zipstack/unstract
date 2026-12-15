@@ -1161,6 +1161,9 @@ class SubmitView(APIView):
                 v=v,
                 hitl=hitl,
                 spec=serializer.file_specs[0],
+                # The flags this request parsed, so a multi-extractor sync
+                # submit shapes its body the way a single-extractor one does.
+                shape=shape,
             )
 
         # Unpack the single extractor entry into the FROZEN OSS<->cloud
@@ -1247,7 +1250,9 @@ def _entry_options(entry: dict, v: dict) -> dict:
     return options
 
 
-def _accept_multi(*, agent_kv_key, org_id: str, v: dict, hitl, spec: dict) -> Response:
+def _accept_multi(
+    *, agent_kv_key, org_id: str, v: dict, hitl, spec: dict, shape=None
+) -> Response:
     """Accept a submit naming several extractors: a parent plus a child each.
 
     See ``agent_kv.multi`` for the model. In order, and with the same "nothing
@@ -1435,18 +1440,22 @@ def _accept_multi(*, agent_kv_key, org_id: str, v: dict, hitl, spec: dict) -> Re
         )
     parent.refresh_from_db()
 
-    inline = _sync_wait_response(parent, v["timeout"])
+    # `shape` passed, not left at its default. The flags are parsed off the
+    # request (and can still 400), and dropping them here meant a caller who
+    # asked for `include_extracted_text=true` got a body without it and one
+    # who asked for `include_metrics=false` still got `usage_summary`. They
+    # are published as submit parameters with no note that they apply to a
+    # single extractor only; the single-extractor path passes them.
+    inline = _sync_wait_response(parent, v["timeout"], shape=shape)
     if inline is not None:
         return inline
-    return Response(
-        {
-            "job_id": str(parent.id),
-            "status": parent.status.lower(),
-            "status_url": f"/{settings.AGENT_KV_PATH_PREFIX}/{parent.id}",
-            "created_at": parent.created_at.isoformat(),
-        },
-        status=202,
-    )
+    # `_job_handle`, not a hand-built body. The published 202 is a `oneOf`
+    # over `JobHandle` and `BatchSubmitResponse` with no discriminator, and
+    # `JobHandle.required` includes `queued` -- which this body omitted, so it
+    # matched neither branch of the spec the client's transport is GENERATED
+    # from. `queued=False` is the truth here: the multi path never queues, it
+    # takes the leader's slot at submit or is refused.
+    return Response(_job_handle(parent, queued=False), status=202)
 
 
 class ValidateView(APIView):

@@ -129,6 +129,27 @@ class ExtractorProgress(serializers.Serializer):
         allow_null=True, help_text="The stage currently running, or the last one."
     )
     stages = serializers.ListField(child=serializers.DictField())
+    # All three are MULTI-ONLY, so all three are optional. The
+    # single-extractor status document's entry carries `stage` and `stages`
+    # and nothing else (`_status_document`), so declaring these required
+    # would trade one spec violation for another -- every poll of an ordinary
+    # single-extractor job would then be missing a required property.
+    status = serializers.CharField(
+        required=False, help_text="Lower-case status of THIS extractor."
+    )
+    adapters = serializers.DictField(
+        child=serializers.CharField(),
+        required=False,
+        help_text="The adapters this extractor spent, by role. Per extractor "
+        "rather than per job: a multi-extractor job's language models may "
+        "differ between its extractors, so there is no top-level `adapters` "
+        "on its status document and this is where the information lives.",
+    )
+    error = serializers.CharField(
+        required=False,
+        help_text="Present only when this extractor failed. The job-level "
+        "`error` says the job failed; this says which extractor did.",
+    )
 
 
 class StatusDocument(serializers.Serializer):
@@ -146,8 +167,17 @@ class StatusDocument(serializers.Serializer):
     )
     adapters = serializers.DictField(
         child=serializers.CharField(),
+        # OPTIONAL, because a multi-extractor job does not have one. Its
+        # extractors may run different language models, so the adapters are
+        # reported per extractor inside `extractors` instead -- see
+        # `_multi_status_document`, which is `_job_level_fields` plus
+        # `extractors` and nothing else. Declared required, every poll of a
+        # multi-extractor job returned a document missing a required
+        # property, against a spec the client's transport is generated from.
+        required=False,
         help_text="The adapter this run spent, by role -- reported because you "
-        "chose them and are paying for them.",
+        "chose them and are paying for them. Omitted for a multi-extractor "
+        "job, whose extractors may differ: see `extractors[*].adapters`.",
     )
     created_at = serializers.DateTimeField(allow_null=True)
     started_at = serializers.DateTimeField(allow_null=True)
@@ -226,6 +256,13 @@ class ResultResponse(serializers.Serializer):
         "extraction anyway.",
     )
     error = serializers.CharField(required=False)
+    extractor_errors = serializers.DictField(
+        child=serializers.CharField(),
+        required=False,
+        help_text="Which extractor failed, and why, keyed by extractor name. "
+        "Present on a multi-extractor job's FAILED body, where the job-level "
+        "`error` cannot say which of them it was.",
+    )
     custom_data = serializers.JSONField(required=False)
     hitl_queue_name = serializers.CharField(required=False)
     hitl_queue_class = serializers.CharField(required=False)
@@ -243,6 +280,12 @@ class LogLine(serializers.Serializer):
     level = serializers.CharField()
     stage = serializers.CharField(allow_null=True)
     message = serializers.CharField()
+    extractor = serializers.CharField(
+        required=False,
+        help_text="Which extractor emitted this line. Present on a "
+        "multi-extractor job, whose log interleaves its extractors' lines "
+        "and is otherwise impossible to attribute.",
+    )
 
 
 class LogsResponse(serializers.Serializer):

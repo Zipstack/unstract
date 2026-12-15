@@ -555,6 +555,17 @@
       "ExtractorProgress": {
         "description": "How far one extractor has got.\n\n`stages` carries the stage entries this extractor reports, oldest first;\nstage names are extractor-specific, so the entries are free-form apart\nfrom `name`.",
         "properties": {
+          "adapters": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The adapters this extractor spent, by role. Per extractor rather than per job: a multi-extractor job's language models may differ between its extractors, so there is no top-level `adapters` on its status document and this is where the information lives.",
+            "type": "object"
+          },
+          "error": {
+            "description": "Present only when this extractor failed. The job-level `error` says the job failed; this says which extractor did.",
+            "type": "string"
+          },
           "stage": {
             "description": "The stage currently running, or the last one.",
             "nullable": true,
@@ -566,6 +577,10 @@
               "type": "object"
             },
             "type": "array"
+          },
+          "status": {
+            "description": "Lower-case status of THIS extractor.",
+            "type": "string"
           }
         },
         "required": [
@@ -657,6 +672,10 @@
       "LogLine": {
         "description": "One line of a job's execution log.",
         "properties": {
+          "extractor": {
+            "description": "Which extractor emitted this line. Present on a multi-extractor job, whose log interleaves its extractors' lines and is otherwise impossible to attribute.",
+            "type": "string"
+          },
           "level": {
             "type": "string"
           },
@@ -768,6 +787,13 @@
             "description": "Present only when a failed job carried a completed, billed extraction anyway.",
             "type": "boolean"
           },
+          "extractor_errors": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Which extractor failed, and why, keyed by extractor name. Present on a multi-extractor job's FAILED body, where the job-level `error` cannot say which of them it was.",
+            "type": "object"
+          },
           "extractors": {
             "additionalProperties": {},
             "description": "The extraction, keyed by extractor name. Absent on a plain failure or an ordinary cancel, where there is nothing to serve.",
@@ -809,7 +835,7 @@
             "additionalProperties": {
               "type": "string"
             },
-            "description": "The adapter this run spent, by role -- reported because you chose them and are paying for them.",
+            "description": "The adapter this run spent, by role -- reported because you chose them and are paying for them. Omitted for a multi-extractor job, whose extractors may differ: see `extractors[*].adapters`.",
             "type": "object"
           },
           "completed_at": {
@@ -875,7 +901,6 @@
           }
         },
         "required": [
-          "adapters",
           "completed_at",
           "created_at",
           "extractors",

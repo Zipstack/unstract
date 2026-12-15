@@ -184,7 +184,9 @@ class MultiExtractorTestCase(TestCase):
 
     # -- drivers --------------------------------------------------------------
 
-    def submit(self, **over):
+    def submit(self, *, query="", **over):
+        """`query` puts response-shaping flags on the submit URL, where the
+        endpoint publishes them."""
         with mock.patch.object(ev, "SubmitSerializer") as m_cls:
             v = _validated(**over)
             m_cls.return_value.is_valid.return_value = True
@@ -201,7 +203,10 @@ class MultiExtractorTestCase(TestCase):
                 }
             ]
             req = APIRequestFactory().post(
-                "/api/v1/agentic-extract/", {}, format="multipart"
+                f"/api/v1/agentic-extract/?{query}" if query else
+                "/api/v1/agentic-extract/",
+                {},
+                format="multipart",
             )
             req.META["HTTP_AUTHORIZATION"] = f"Bearer {self.key.key}"
             return ev.SubmitView.as_view()(req)
@@ -378,6 +383,73 @@ class TestFollowerRelease(MultiExtractorTestCase):
         assert [c.args[1] for c in m_acquire.call_args_list] == [
             str(children["table"].id)
         ]
+
+    def test_the_multi_submit_and_status_satisfy_the_published_schemas(self):
+        """Nothing in this suite read the spec, which is how four of these drifted.
+
+        The 202 was hand-built as `{job_id, status, status_url, created_at}`
+        while `JobHandle.required` includes `queued` -- and the published 202
+        is a `oneOf` over `JobHandle` and `BatchSubmitResponse` with NO
+        discriminator, so a body missing `queued` matches neither branch of
+        the spec the client's transport is generated from.
+
+        The status document had the mirror-image fault: `StatusDocument`
+        declared `adapters` required, and a multi-extractor job deliberately
+        has none at the top level because its extractors may run different
+        language models. Every poll returned a document missing a required
+        property.
+
+        Checked against the serializers the spec is GENERATED from, not
+        against the committed JSON, so this cannot pass by someone
+        regenerating the file.
+        """
+        from agent_kv import openapi_schema as oas
+
+        def _required(schema):
+            return {n for n, f in schema().fields.items() if f.required}
+
+        resp = self.submit()
+        assert resp.status_code == 202
+        missing = _required(oas.JobHandle) - set(resp.data)
+        assert not missing, f"202 body is missing {missing}"
+
+        parent, _ = self.parent_and_children(resp)
+        doc = self.status(parent.id)
+        assert doc.status_code == 200
+        missing = _required(oas.StatusDocument) - set(doc.data)
+        assert not missing, f"status document is missing {missing}"
+        # The reason `adapters` cannot be required: this document has none,
+        # and the per-extractor ones are where that information lives.
+        assert "adapters" not in doc.data
+        assert all("adapters" in e for e in doc.data["extractors"].values())
+
+    def test_a_multi_sync_submit_honours_the_response_shaping_flags(self):
+        """Parsed, able to 400 the caller, and then dropped.
+
+        `_sync_wait_response` was called with `shape` left at its `None`
+        default, so a caller who asked for `include_extracted_text=true` got a
+        body without it and one who asked for `include_metrics=false` still
+        got `usage_summary`. They are published as submit parameters with no
+        note that they apply to a single extractor only, and the
+        single-extractor path passes them.
+
+        Asserted on what reaches `_sync_wait_response`, because the flags are
+        applied inside it and reaching a terminal parent from here would test
+        `result_shape.apply` rather than the wiring that was broken.
+        """
+        from agent_kv import result_shape
+
+        with mock.patch.object(
+            ev, "_sync_wait_response", return_value=None
+        ) as m_sync:
+            self.submit(query="include_extracted_text=true&include_metrics=false")
+
+        _, kwargs = m_sync.call_args
+        shape = kwargs["shape"]
+        assert shape is not None, "the flags were parsed and then dropped"
+        assert shape == result_shape.ResultShape(
+            include_extracted_text=True, include_metrics=False
+        )
 
     def test_the_master_stop_stops_follower_dispatch(self):
         """`sample.env` promises nothing further is dispatched or billed.
