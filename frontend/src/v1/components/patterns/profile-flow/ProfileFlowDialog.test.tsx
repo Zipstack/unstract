@@ -943,6 +943,28 @@ describe("ProfileFlowDialog: review fixes", () => {
     ]);
   });
 
+  it("closes its sign-in window when the dialog goes, and a reopened one ignores that window", async () => {
+    connectorApi();
+    const { popup } = fakePopup();
+    const first = renderDialog({ target: CONNECTOR, providerId: GDRIVE_ID });
+    await first.user.click(
+      await screen.findByRole("button", { name: "Sign in with Google" }),
+    );
+    await waitFor(() => expect(popup.location.href).toContain("oauth-key="));
+    first.unmount();
+    expect(popup.close).toHaveBeenCalled();
+
+    renderDialog({ target: CONNECTOR, providerId: GDRIVE_ID });
+    await screen.findByRole("button", { name: "Sign in with Google" });
+    // The old window's outcome arrives with no sign-in under way.
+    signalOAuth("success");
+    expect(screen.queryByText("Signed in with Google")).not.toBeInTheDocument();
+    expect(screen.queryByText("Sign-in failed")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Save connector" }),
+    ).toBeDisabled();
+  });
+
   it("frees the sign-in when its window closes without an outcome", async () => {
     connectorApi();
     const { popup } = fakePopup();
