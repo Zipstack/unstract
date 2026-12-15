@@ -462,6 +462,26 @@ class TestDelivery(KeyNotificationTestCase):
                 resolve(f"{base}/{path}").func.cls is AgentKVKeyNotificationViewSet
             )
 
+    @override_settings(INTERNAL_SERVICE_API_KEY="service-key")
+    def test_the_target_needs_the_service_key(self):
+        row = self.buffer(self.create())
+        self.flush()
+
+        def post(**headers):
+            return self.client.post(
+                "/internal/v1/webhook/buffer/target/",
+                {"buffer_row_ids": [str(row.id)], "organization_id": self.org.id},
+                content_type="application/json",
+                **headers,
+            )
+
+        for headers in ({}, {"HTTP_AUTHORIZATION": "Bearer wrong"}):
+            out = post(**headers)
+            assert out.status_code == 401
+            assert TOKEN not in out.content.decode()
+        out = post(HTTP_AUTHORIZATION="Bearer service-key")
+        assert out.json()["headers"]["Authorization"] == f"Bearer {TOKEN}"
+
     def test_two_notifications_on_one_url_are_not_sent_together(self):
         for name in ("one", "two"):
             self.buffer(self.create(name=name))

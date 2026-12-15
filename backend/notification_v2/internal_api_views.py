@@ -493,7 +493,7 @@ def _log_undelivered(ids: list[Any]) -> None:
     log_undelivered(ids)
 
 
-@csrf_exempt  # Safe: Internal API with Bearer token auth, service-to-service only
+@csrf_exempt  # NOSONAR - Internal API with Bearer token auth, service-to-service only
 @require_http_methods(["POST"])
 def get_buffer_target(request: HttpRequest) -> JsonResponse:
     """The URL and headers for one batch owned by a SuperExtract API key.
