@@ -74,6 +74,18 @@ export function ShareAccessDialog({
   const [refreshFailed, setRefreshFailed] = useState(false);
   // Edits made while Retry reads would be lost when its success remounts the form.
   const [retrying, setRetrying] = useState(false);
+  // A draft belongs to one resource: a new target starts a fresh form, so
+  // Apply never sends one resource's edits to another.
+  const target = `${session.organization.id}:${adapter.resource}:${resourceId}`;
+  const [shownTarget, setShownTarget] = useState(target);
+  if (shownTarget !== target) {
+    setShownTarget(target);
+    setRefreshFailed(false);
+    setRetrying(false);
+  }
+  // The resource the last Apply went to: its error is not this one's.
+  const [appliedTarget, setAppliedTarget] = useState<string | null>(null);
+  const applyError = appliedTarget === target ? apply.error : null;
 
   const handleOpenChange = (next: boolean) => {
     if (!next) {
@@ -106,7 +118,7 @@ export function ShareAccessDialog({
         />
         {queries.access.data && queries.members.data && queries.groups.data ? (
           <ShareAccessForm
-            key={formKey}
+            key={`${target}:${formKey}`}
             access={queries.access.data}
             members={queries.members.data}
             groups={queries.groups.data}
@@ -118,9 +130,9 @@ export function ShareAccessDialog({
             applying={apply.isPending}
             locked={retrying}
             error={
-              apply.error ? (
+              applyError ? (
                 <ApplyFailed
-                  error={apply.error}
+                  error={applyError}
                   refreshFailed={refreshFailed}
                   onRetry={retrying ? undefined : retryRead}
                 />
@@ -132,7 +144,8 @@ export function ShareAccessDialog({
                 setRefreshFailed(false);
               }
             }}
-            onApply={(steps) =>
+            onApply={(steps) => {
+              setAppliedTarget(target);
               apply.mutate(steps, {
                 onSuccess: () => {
                   toast.success("Sharing updated");
@@ -154,8 +167,8 @@ export function ShareAccessDialog({
                     setFormKey((k) => k + 1);
                   }
                 },
-              })
-            }
+              });
+            }}
           />
         ) : (
           <DialogBody>

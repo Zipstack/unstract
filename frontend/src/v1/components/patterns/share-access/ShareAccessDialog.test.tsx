@@ -613,6 +613,33 @@ it("drops the out-of-date warning once a later Apply's read succeeds", async () 
   expect(alert).not.toHaveTextContent("could not be read again");
 });
 
+it("starts a fresh draft when the dialog moves to another resource", async () => {
+  const calls: Call[] = [];
+  mockApi(
+    ...adapterHandlers(calls),
+    ...resourceHandlers(
+      "/adapter/r-2/",
+      "/adapter/users/r-2/",
+      accessFixture,
+      calls,
+    ),
+  );
+  const switchName = { name: "Share with everyone in Example Org" };
+  // r-2's list is read first, so it is cached when the dialog returns to it.
+  const { user, rerender } = renderV1(<Harness resourceId="r-2" />);
+  await openDialog();
+  rerender(<Harness resourceId="r-1" />);
+  let dialog = await openDialog();
+  await user.click(within(dialog).getByRole("switch", switchName));
+  expect(within(dialog).getByRole("switch", switchName)).toBeChecked();
+
+  rerender(<Harness resourceId="r-2" />);
+  dialog = await openDialog();
+  expect(within(dialog).getByRole("switch", switchName)).not.toBeChecked();
+  expect(within(dialog).getByRole("button", { name: "Apply" })).toBeDisabled();
+  expect(calls).toEqual([]);
+});
+
 it("says nothing was saved when the first step fails", async () => {
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
   mockApi(
