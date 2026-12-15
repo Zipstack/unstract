@@ -60,9 +60,11 @@ five-state helper looks for `loading`, `empty`, `error` and `noPermission`;
   has no action; its title and description default to the generic copy. On a
   page the user may open, remove the controls they may not use.
 - **A list is a `DataTable`, which draws its own loading rows and error.**
-  Pass it `loading` and `error`, and put `EmptyState` and `NoResults` in its
-  `empty` and `noResults` slots. Its loading and error do not carry the
-  `STATE_TEST_IDS` ids.
+  Pass it `loading` and `error`, its first load included, put `EmptyState`
+  and `NoResults` in its `empty` and `noResults` slots, and pass `filtered`
+  while a search or filter is on. Its loading and error do not carry the
+  `STATE_TEST_IDS` ids, so an E2E spec passes `locators.loading` and
+  `locators.error` to the five-state helper for a `DataTable` screen.
 - Headings: the panel states (`EmptyState`, `NoResults`, `ErrorPanel`) are
   `h2`, under the page's `h1` in the context bar.
   `NoPermission` is the page's `h1`, since the gate draws it without the
