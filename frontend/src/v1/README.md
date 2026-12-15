@@ -92,7 +92,9 @@ is convention.
   the oldest goes. Reusing an `id` replaces a toast with a fresh one (new
   timer, announced again). A `requestId` is shown on the toast.
 - A screen's states come from `components/patterns/screen-states/`, never
-  drawn by the page, so the product has one pattern; its README says why.
+  drawn by the page, so the product has one pattern; its README says why. A
+  component's own skeleton may be `QueryView`'s `loading`, carrying the kit's
+  loading test id.
   `Spinner` sits only in buttons and running text.
 
 ## Charts

@@ -214,7 +214,6 @@ const GENERIC_FORBIDDEN = new Set([
   "You do not have permission to perform this action.",
 ]);
 
-/** The backend's reason for a 403, or undefined when it gave only a generic refusal. */
 export function forbiddenReason(error: ApiError): string | undefined {
   return GENERIC_FORBIDDEN.has(error.message) ? undefined : error.message;
 }

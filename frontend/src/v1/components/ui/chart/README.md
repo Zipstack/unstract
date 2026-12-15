@@ -28,7 +28,7 @@ import { LineChart } from "@v1/components/ui/chart";
 />
 ```
 
-A chart has no error state. Render it inside `QueryView`, which draws the
+A chart has no error state. Render a chart card inside `QueryView`, which draws the
 kit's `ErrorState` (or `NoPermission`, on a 403) **instead of** the chart when
 the first fetch fails, so a failure never reads as "No data for this period".
 Pass the chart's own loading state as `QueryView`'s `loading`, so the card
@@ -40,7 +40,7 @@ one:
   query={query}
   loading={
     <div data-testid={STATE_TEST_IDS.loading}>
-      <LineChart state="loading" data={[]} … />
+      <LineChart state="loading" data={[] as Row[]} … />
     </div>
   }
 >
@@ -202,7 +202,8 @@ sparkline without a tooltip is a static `role="img"` outside the tab order.
   not jump when data arrives. Series built from the response (pivoted rows)
   are empty until it arrives, so nothing is reserved; pass the series you
   expect while loading if the card must not move.
-- error: not a chart state. `QueryView` renders `ErrorState` in its place.
+- error: not a chart state. `QueryView` renders `ErrorState` (or
+  `NoPermission`) in its place.
 
 A point with no defined neighbour (a single row, or a value between two gaps)
 is drawn as a dot, since a line through one point paints nothing.

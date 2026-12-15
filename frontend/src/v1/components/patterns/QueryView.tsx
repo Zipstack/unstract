@@ -22,7 +22,7 @@ export type QueryViewProps<T> = Readonly<{
  * Retry when the first fetch failed (a 401 keeps the skeleton; a 403 as
  * screen-states/README.md states), and
  * `children(data)` otherwise (a failed refresh keeps the data; app/query.ts
- * toasts it).
+ * toasts it). Its NoPermission is an `h2`, for a QueryView inside the shell.
  */
 export function QueryView<T>({
   query,

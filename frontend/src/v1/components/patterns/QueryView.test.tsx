@@ -111,7 +111,7 @@ it("keeps the skeleton, with no alert or Retry, when the first fetch finds the s
   cleanup();
 });
 
-it("shows NoPermission, with no alert or Retry, when the first fetch is forbidden", async () => {
+it("shows NoPermission, announced and with no Retry, when the first fetch is forbidden", async () => {
   mockApi(
     mock.get(ADAPTERS, () =>
       HttpResponse.json(

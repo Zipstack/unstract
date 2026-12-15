@@ -22,8 +22,9 @@ same way through `STATE_TEST_IDS`.
   for a page that has not drawn yet, and a table owns its own rows. A table's
   empty and no-results states still come from this kit: pass `EmptyState` or
   `NoResults` to `DataTable`, whose own default carries no state id. A table
-  page renders the table as `QueryView`'s child, so a 403 on its first fetch
-  gets `NoPermission` (or Reload, as below) in its place.
+  stays out of `QueryView`, which would swap it and its toolbar for a
+  skeleton on every search or filter. On a 403 (other than the organisation
+  switch below), a table page renders `NoPermission` in place of the table.
 - **A 403 has no Retry.** Retrying cannot grant access, so `NoPermission`
   offers no action. `QueryView` passes the backend's reason when it gives one,
   since some refusals are about ownership, which an admin cannot grant. The

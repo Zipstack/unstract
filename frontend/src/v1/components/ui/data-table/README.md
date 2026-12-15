@@ -28,7 +28,7 @@ const columns: DataTableColumn<Deployment>[] = [
   rowActions={(d) => [{ id: "edit", label: "Edit", onSelect: () => edit(d) }]}
   getRowTone={(d) => (d.lastRunFailed ? "failure" : "default")}
   loading={query.isPending}
-  error={query.isError ? { title: "Could not load deployments", onRetry: query.refetch } : null}
+  error={query.isError ? { title: "Could not load deployments", onRetry: query.refetch } : null} // a 403: NoPermission instead (screen-states README)
   filtered={search !== ""}
   toolbar={<Toolbar />}
   empty={<EmptyState … />}
