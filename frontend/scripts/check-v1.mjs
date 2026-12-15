@@ -660,10 +660,13 @@ function* bannedUses(ast, src) {
  */
 const CORE_HOME = "components/ui/";
 const RADIX_ANY = /^(radix-ui|@radix-ui\/[^/]+)(\/|$)/;
-/* They predate the shared dialog and menu; remove each once it uses them. */
+/* Shell menus whose rows are styled apart from the shared menu's (AccountMenu,
+ * PlatformFlyout's router-link rows) or that predate the shared dialog;
+ * remove each once it uses the shared components. */
 const RADIX_EXCEPTIONS = new Set([
   "shell/AccountMenu.tsx",
   "shell/OrganizationSwitcher.tsx",
+  "shell/PlatformFlyout.tsx",
 ]);
 const RADIX_MSG =
   "Radix is imported only in components/ui/; use the v1 component from @v1/components/ui/<folder> (see the Components list in src/v1/README.md).";

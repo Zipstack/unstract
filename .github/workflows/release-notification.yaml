@@ -13,40 +13,10 @@ jobs:
     steps:
 
       - name: Send Slack notification
-        uses: slackapi/slack-github-action@af78098f536edbc4de71162a307590698245be95 # v3.0.1
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
         with:
           webhook-type: incoming-webhook
           payload: |
-            {
-              "text": "🚀 New Release: ${{ github.event.release.name || github.event.release.tag_name }}",
-              "attachments": [
-                {
-                  "color": "good",
-                  "fields": [
-                    {
-                      "title": "Release",
-                      "value": "${{ github.event.release.tag_name }}",
-                      "short": true
-                    },
-                    {
-                      "title": "Repository",
-                      "value": "${{ github.repository }}",
-                      "short": true
-                    },
-                    {
-                      "title": "Release Notes",
-                      "value": ${{ toJSON(github.event.release.body || 'No release notes provided.') }},
-                      "short": false
-                    },
-                    {
-                      "title": "Release URL",
-                      "value": "${{ github.event.release.html_url }}",
-                      "short": false
-                    }
-                  ],
-                  "footer": "GitHub Release"
-                }
-              ]
-            }
+            { "text": ${{ toJSON(format('🚀 Unstract OSS {0} released · <{1}|release notes>', github.event.release.tag_name, github.event.release.html_url)) }} }
         env:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}

@@ -11,6 +11,7 @@ if not apps.ready:
     django.setup()
 
 from django.conf import settings  # noqa: E402
+from django.core.files.uploadedfile import SimpleUploadedFile  # noqa: E402
 from django.utils import timezone  # noqa: E402
 from rest_framework.parsers import MultiPartParser  # noqa: E402
 from rest_framework.request import Request  # noqa: E402
@@ -55,6 +56,7 @@ _JOB_LEVEL = {
     "extractors",
     "page_start",
     "page_end",
+    "extraction_priority",
     "timeout",
     "tags",
     "custom_data",
@@ -91,12 +93,13 @@ def _valid_validated_data(**overrides):
     }
     options.update({k: overrides.pop(k) for k in list(overrides) if k not in _JOB_LEVEL})
     data = {
-        "file": mock.Mock(name="uploaded_file"),
+        "file": SimpleUploadedFile("invoice.pdf", b"%PDF"),
         "extractors": [
             {"name": "table", "keys": keys, "adapters": adapters, "options": options}
         ],
         "page_start": 1,
         "page_end": None,
+        "extraction_priority": "text",
         "timeout": 0,
         "tags": [],
         "custom_data": None,
@@ -325,6 +328,7 @@ def test_happy_path_returns_202_with_job_id_status_and_status_url(
     assert m_limiter.check_and_acquire.called
     assert m_stage.called
     assert m_save.called
+    assert m_save.call_args.args[0].input_name == "invoice.pdf"
     assert m_dispatch.called
 
 
@@ -387,7 +391,37 @@ def test_dispatch_job_called_with_expected_options_and_schema(
         "number_format": "EU",
         "page_start": 2,
         "page_end": 5,
+        "extraction_priority": "text",
     }
+
+
+@mock.patch.object(ev, "dispatch_job")
+@mock.patch.object(AgentKVJob, "save", autospec=True)
+@mock.patch.object(ev, "stage_input", return_value="org/o/agent_kv/j/input.pdf")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@mock.patch.object(ev, "SubmitSerializer")
+@mock.patch.object(ev, "check_key_rate", return_value=True)
+@mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
+@mock.patch.object(AgentKVKey, "objects")
+def test_extraction_priority_is_dispatched_in_the_extractors_options(
+    m_keys,
+    m_plugin,
+    m_rate,
+    m_serializer_cls,
+    m_limiter,
+    m_stage,
+    m_save,
+    m_dispatch,
+):
+    """Job-wide on the wire; the engines read it from `options`, as the page range."""
+    m_keys.get.return_value = kv_key()
+    _mock_serializer(m_serializer_cls, extraction_priority="image")
+    m_limiter.check_and_acquire.return_value = True
+    m_save.side_effect = _stamp_created_at
+
+    ev.SubmitView.as_view()(_authed_post())
+
+    assert m_dispatch.call_args.kwargs["options"]["extraction_priority"] == "image"
 
 
 # ---------------------------------------------------------------------------
@@ -768,8 +802,6 @@ def _real_multipart_post(extractors, **job_level):
     import json as _json  # noqa: PLC0415
     import os as _os  # noqa: PLC0415
 
-    from django.core.files.uploadedfile import SimpleUploadedFile  # noqa: PLC0415
-
     fixture = _os.path.join(_os.path.dirname(__file__), "fixtures", "two_page.pdf")
     with open(fixture, "rb") as fh:
         upload = SimpleUploadedFile("doc.pdf", fh.read(), content_type="application/pdf")
@@ -847,8 +879,6 @@ def test_real_serializer_rejects_the_old_flat_shape_with_400(m_keys, m_plugin, m
     import json as _json  # noqa: PLC0415
     import os as _os  # noqa: PLC0415
 
-    from django.core.files.uploadedfile import SimpleUploadedFile  # noqa: PLC0415
-
     m_keys.get.return_value = kv_key()
     fixture = _os.path.join(_os.path.dirname(__file__), "fixtures", "two_page.pdf")
     with open(fixture, "rb") as fh:
@@ -880,7 +910,6 @@ def test_real_serializer_rejects_the_old_flat_shape_with_400(m_keys, m_plugin, m
 #
 # Reported as 2.7 in the branch review.
 # ---------------------------------------------------------------------------
-from django.core.files.uploadedfile import SimpleUploadedFile  # noqa: E402
 
 
 @mock.patch.object(ev, "check_key_rate", return_value=True)
@@ -1391,9 +1420,7 @@ def test_an_INHERITED_queue_satisfies_rules_the_request_sent_alone(
     with mock.patch.object(
         ev,
         "resolve_hitl",
-        return_value=ResolvedHitl(
-            queue_name="from-config", rules=rules, ttl_hours=None
-        ),
+        return_value=ResolvedHitl(queue_name="from-config", rules=rules, ttl_hours=None),
     ):
         resp = ev.SubmitView.as_view()(_authed_post())
 

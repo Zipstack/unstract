@@ -1,12 +1,16 @@
+import json
 import uuid
 
+from django.http import HttpResponse
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+from agent_kv.exceptions import InactiveKey
 from agent_kv.models import AgentKVKey
 from agent_kv.permissions import IsOrganizationAdmin
+from agent_kv.postman_collection import build_postman_collection
 from agent_kv.serializers import (
     AgentKVKeyCreateSerializer,
     AgentKVKeyDetailSerializer,
@@ -83,3 +87,16 @@ class AgentKVKeyViewSet(viewsets.ModelViewSet):
         key_obj.key = uuid.uuid4()
         key_obj.save(update_fields=["key", "modified_at"])
         return Response(AgentKVKeyDetailSerializer(key_obj).data)
+
+    @action(detail=True, methods=["get"])
+    def download_postman_collection(self, request, pk=None):
+        """The public API as a Postman collection, with this key filled in."""
+        key_obj = self.get_object()
+        if not key_obj.is_active:
+            raise InactiveKey()
+        response = HttpResponse(
+            json.dumps(build_postman_collection(key_obj).to_dict()),
+            content_type="application/json",
+        )
+        response["Content-Disposition"] = f'attachment; filename="{key_obj.name}.json"'
+        return response

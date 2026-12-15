@@ -68,6 +68,29 @@ and rules.
 - Permissions come from `lib/permissions.ts`. Hide what the user may not do;
   never show it disabled.
 
+## Shell
+
+`shell/` is the app shell: top bar, rail, context bar, tab bar and `<main>`,
+the only part that scrolls.
+
+- `RouteGate` wraps a page in `AppShell` when its entry is not `guest` and
+  every `v1Routes` pattern starts with `/:orgName/`. Gates render outside the
+  shell; the page's error boundary and loading state render inside it.
+- A page names itself with `ContextBar` (`title`, `back`, `subtitle`,
+  `actions`), which renders its `<h1>`, and adds a `TabBar` for tabs. Both
+  portal into the shell's bars; the page renders the selected tab and drives
+  a route tab from the URL (see `pages/demo/`).
+- On a `ui:bg-sidebar` surface, use the `sidebar-*` tokens: page tokens fail
+  contrast on the Unstract theme's navy bars. `TAB_ON_SIDEBAR_CLASS` and
+  `SIDEBAR_ICON_BUTTON_CLASS` apply them.
+- A page's outer element is a `<div>`, never `<main>`. Wrap content that
+  needs a wide window in `UnsupportedWidth`.
+- At go-live, a page adds `page: { key, pattern }` to its destination in
+  `shell/destinations.ts`; the rail links to v0 until the page is live. A v1
+  pattern outside the destination's `v0Path` goes in `activeOn`.
+- `AppShell` takes `search` and `notifications` as nodes; the caller owns
+  the control and its state.
+
 ## Folders and what each may import
 
 Every folder may import from itself. Test files may also import `test/`.
@@ -95,6 +118,11 @@ Every folder may import from itself. Test files may also import `test/`.
   `<Slot id props fallback />`; an empty or failed slot shows its fallback.
 - A plugin is `plugins/<id>/manifest.ts` (`satisfies PluginManifest`, only
   `import type`). `scripts/v1-plugins.mjs` rejects clashes on every build.
+- A manifest's `rail` lists the rail destinations it provides (ids from
+  `RAIL_DESTINATIONS` in `lib/rail.ts`); the shell shows a plugin-only
+  destination (Agentic Studio, Human Review) only when a plugin declares it.
+- No plugin route is mounted yet; the first one teaches `VersionSwitch` to
+  match it.
 
 ## Scripts
 

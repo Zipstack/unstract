@@ -28,14 +28,14 @@ jobs:
     env:
       BRANCH: ${{ github.base_ref || github.ref_name }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
       # Classifier read from main, so a PR cannot weaken relmgr.
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: main
           path: .relmgr
@@ -110,16 +110,12 @@ jobs:
         env:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
           INVALID: ${{ steps.classify.outputs.invalid }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN: <${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|Release branch CI run>
         run: |
           if [ -z "$SLACK_WEBHOOK_URL" ]; then
             echo "::warning::No alert sent: secret SLACK_WEBHOOK_URL is not set"
             exit 0
           fi
-          if [ "${INVALID:-0}" != 0 ]; then
-            cause="$INVALID invalid commit(s)"
-          else
-            cause="the commit check failed or did not run"
-          fi
-          text=":red_circle: Release branch CI failed on \`$BRANCH\` (OSS) after a push: $cause. $RUN_URL"
+          [ "${INVALID:-0}" = 0 ] || cause=": $INVALID invalid commit(s)"
+          text="❌ Release branch CI › check failed on \`$BRANCH\` (OSS) after a push${cause:-} · $RUN"
           jq -n --arg text "$text" '{text: $text}' | curl -sS --fail-with-body --max-time 30 -X POST -H 'Content-Type: application/json' --data @- "$SLACK_WEBHOOK_URL"

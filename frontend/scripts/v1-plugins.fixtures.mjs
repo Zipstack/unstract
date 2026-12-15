@@ -44,7 +44,8 @@ test("the matrix lists each plugin per distribution", async () => {
       "billing",
       ["cloud"],
       `slots: { "account-menu.plan-billing": () => import("./Billing") },
-       routes: [{ path: "/billing", load: () => import("./Billing") }],`,
+       routes: [{ path: "/billing", load: () => import("./Billing") }],
+       rail: ["human-review"],`,
     ),
     switcher: manifest("switcher", ["cloud", "onprem"]),
   });
@@ -60,12 +61,14 @@ test("the matrix lists each plugin per distribution", async () => {
         distributions: ["cloud"],
         slots: ["account-menu.plan-billing"],
         routes: ["/billing"],
+        rail: ["human-review"],
       },
       {
         id: "switcher",
         distributions: ["cloud", "onprem"],
         slots: [],
         routes: [],
+        rail: [],
       },
     ],
   });
@@ -153,6 +156,25 @@ test("a slot id the contract does not define fails, naming the plugin", async ()
     ),
   });
   await assert.rejects(check(dir), /typo.*shell\.product-swicher/);
+});
+
+test("a rail destination the contract does not define fails, naming the plugin", async () => {
+  const dir = plugins({
+    odd: manifest("odd", ["cloud"], `rail: ["nope"],`),
+  });
+  await assert.rejects(
+    check(dir),
+    /odd declares unknown rail destination nope/,
+  );
+});
+
+test("a rail destination two plugins declare fails, naming both", async () => {
+  const rail = `rail: ["agentic-studio"],`;
+  const dir = plugins({
+    a: manifest("a", ["cloud"], rail),
+    b: manifest("b", ["cloud"], rail),
+  });
+  await assert.rejects(check(dir), /agentic-studio.*\ba\b.*\bb\b/);
 });
 
 test("a distribution no build offers fails, naming the plugin", async () => {
