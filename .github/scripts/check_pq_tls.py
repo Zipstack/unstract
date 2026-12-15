@@ -173,9 +173,8 @@ def is_dockerfile(path: str) -> bool:
     """True for Dockerfile or Containerfile, alone or joined by `.` or `-`.
 
     So `backend.Dockerfile`, `Dockerfile.dev`, `Dockerfile-dev` and
-    `app.Containerfile` count. Their `.dockerignore` and `.containerignore`
-    files do not, nor do names with a docs, config or script suffix, such as
-    `lint-dockerfile.yml` or `requirements-dockerfile.txt`.
+    `app.Containerfile` count. See NOT_DOCKERFILE_SUFFIXES for the names that
+    do not.
     """
     name = os.path.basename(path)
     if name.lower().endswith(NOT_DOCKERFILE_SUFFIXES):
