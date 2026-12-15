@@ -21,8 +21,8 @@ Known limits:
 - Rule 1 checks images whose name (the last part of the path) is `python`,
   from any registry. An image that carries Python under another name (uv,
   distroless) is not checked.
-- A requirements line that names no package, such as a bare URL or
-  `-e git+https://...#egg=grpcio`, is not checked.
+- A requirements line that does not start with a package name, such as a
+  bare URL or `-e git+https://...#egg=grpcio`, is not checked.
 - Dockerfile heredocs (`RUN <<EOT ... EOT`) are not parsed: a body line that
   looks like an instruction is read as one. That can refuse a Dockerfile that
   is fine, or let a later `FROM` go unchecked by taking it for a stage that a
