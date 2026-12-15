@@ -24,21 +24,28 @@ import { LineChart } from "@v1/components/ui/chart";
     { key: "failed", label: "Failed pages", tone: "destructive" },
   ]}
   markers={[{ index: peakIndex, series: "pages", label: "10 Aug · 2,981 pages" }]}
-  state={query.isPending ? "loading" : "ready"}
   emptySlot={<YourEmptyState … />}        // must fit `height`
 />
 ```
 
-A chart has no error state. When the request fails, render the page's
-`InlineAlert` with `onRetry` **instead of** the chart, so a failure never reads
-as "No data for this period":
+A chart has no error state. Render a chart card inside `QueryView`, which draws the
+kit's `ErrorState` (or `NoPermission`, on a 403) **instead of** the chart when
+the first fetch fails, so a failure never reads as "No data for this period".
+Pass the chart's own loading state as `QueryView`'s `loading`, so the card
+keeps its size; the chart's skeleton carries no state test id, so wrap it in
+one:
 
 ```tsx
-{query.isError ? (
-  <InlineAlert kind="error" title="Could not load throughput" onRetry={query.refetch} />
-) : (
-  <LineChart … />
-)}
+<QueryView
+  query={query}
+  loading={
+    <div data-testid={STATE_TEST_IDS.loading}>
+      <LineChart state="loading" data={[] as Row[]} … />
+    </div>
+  }
+>
+  {(data) => <LineChart data={data} … />}
+</QueryView>
 ```
 
 ```tsx
@@ -195,7 +202,8 @@ sparkline without a tooltip is a static `role="img"` outside the tab order.
   not jump when data arrives. Series built from the response (pivoted rows)
   are empty until it arrives, so nothing is reserved; pass the series you
   expect while loading if the card must not move.
-- error: not a chart state. Render `InlineAlert` with `onRetry` in its place.
+- error: not a chart state. `QueryView` renders `ErrorState` (or
+  `NoPermission`) in its place.
 
 A point with no defined neighbour (a single row, or a value between two gaps)
 is drawn as a dot, since a line through one point paints nothing.

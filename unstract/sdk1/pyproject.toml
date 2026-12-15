@@ -31,7 +31,10 @@ dependencies = [
     "llama-index>=0.14.13",
     "llama-index-vector-stores-postgres>=0.7.3",
     "llama-index-vector-stores-milvus>=0.9.6",
-    "llama-index-vector-stores-weaviate>=1.4.1",
+    "llama-index-vector-stores-weaviate>=1.8.1",
+    # 4.25+ lifts the grpcio<1.80 cap; grpcio 1.83+ offers the hybrid
+    # post-quantum TLS key exchange (X25519MLKEM768).
+    "weaviate-client>=4.25.0",
     "llama-index-vector-stores-pinecone>=0.7.1",
     "llama-index-vector-stores-qdrant>=0.9.1",
     # 1.17.0 has a bug: grpc.UpdateMode | None fails with protobuf's EnumTypeWrapper
