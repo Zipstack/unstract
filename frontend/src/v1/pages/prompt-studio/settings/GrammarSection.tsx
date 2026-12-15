@@ -75,7 +75,7 @@ export function GrammarSection({
                   }
                   readOnly={readOnly}
                 >
-                  {/* ponytail: comma-separated text until P1-T04's MultiSelect takes typed values as chips (frame D14). */}
+                  {/* ponytail: comma-separated text. P1-T04's MultiSelect (on main) picks from options only and cannot create a typed value, so frame D14's chips wait for that mode. */}
                   {(field) => (
                     <Input
                       {...field}

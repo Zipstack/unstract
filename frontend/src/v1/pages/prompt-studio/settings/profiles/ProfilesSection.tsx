@@ -204,7 +204,9 @@ function ProfileList({
           default profile, so add one to start.
         </p>
       ) : (
-        // ponytail: a plain table until P1-T11's data table lands; at most four rows, no sorting or paging.
+        // ponytail: a plain table, not P1-T11's DataTable: the Default radios' roving focus would fight
+        // DataTable's row focus over Up/Down, and the frame draws inline actions, not its kebab.
+        // At most four rows, no sorting or paging. Revisit if DataTable gains a radio-select mode.
         <RadioGroup
           aria-label="Default profile"
           value={defaultId}
