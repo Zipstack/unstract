@@ -346,9 +346,9 @@ choice and LLM spend sit on your account**, per job.
 
 | Option | Notes |
 |---|---|
-| `instructions` | Free-text extraction guidance handed to the engine. |
-| `json_structure` | Free-text description of the row structure to return. |
-| `enable_header_mapping` | Default **off**. **Changes the result shape** — see [§5](#5-result--get-apiv1agentic-extractjob_idresult). |
+| `instructions` | Free-text guidance for turning the extracted rows into `json_structure`. Without `json_structure` it has no effect. |
+| `json_structure` | Free-text description of the row structure to return. **Changes the row shape** — see [§5](#5-result--get-apiv1agentic-extractjob_idresult). |
+| `enable_header_mapping` | Default **off**. Returns which source column each output field came from. **Changes the result shape** — see [§5](#5-result--get-apiv1agentic-extractjob_idresult). |
 | `enable_highlight` | Default **off**. Adds `output.highlight_data`, one coordinate structure mirroring `output.tables` — see [§5a](#5a-highlight-and-confidence-data). Same LLMWhisperer requirement and the same `AGENT_KV_HIGHLIGHT_ENABLED` gate as `kv`. **Free here too with `text` priority**, for the same reason: the OCR call already requests the line metadata, and rows cite their own lines. **With `image` priority it costs one `lite_llm` call per page**: rows read from the image cite no lines, so the engine's row-to-line validator runs to match them (§3g). **Nothing returned for spreadsheet inputs** — the engine's workbook path requests no highlights, so `highlight_data` is absent even with the option on. |
 | ~~`enable_word_confidence`~~ | **Not supported on `table`** — sending it is a 400 naming the field, not a silent ignore. Per-word confidence is attached using a value's line numbers; `kv` carries them on each key, table rows do not. Use `kv` if you need it. |
 | `correct_number_separators` | Default **off**. Re-reads thousands/decimal separators in numeric cells. |
@@ -1326,22 +1326,37 @@ was read from.
 #### `table` — one structure for the table
 
 `output.highlight_data` mirrors the structure of `output.tables`, so a client
-can walk both in step: a list with one element per row, each a dict of the same
-column keys, whose leaf value is the coordinate list described above (the rows
-of a span share one coordinate list). A row the engine could not place is
-`null`.
+can walk both in step: a list with one element per row, nested the same way as the
+row, whose leaf value is the coordinate list described above (the rows of a span
+share one coordinate list). A row the engine could not place is `null`.
 
 ```json
 {
-  "tables": [{"Name": "Acme Corp", "Rent": "1000"}],
+  "tables": [
+    {
+      "values": {"Name": "Acme Corp", "Rent": "1000"},
+      "subtables": {},
+      "page_number": 1,
+      "line_start": 5,
+      "line_end": 5,
+      "_parent_id": "9556d163a1d9"
+    }
+  ],
   "highlight_data": [
     {
-      "Name": [[0, 38, 12, 792, {"offset": 0, "width": 612, "page_width": 612}]],
-      "Rent": [[0, 38, 12, 792, {"offset": 0, "width": 612, "page_width": 612}]]
+      "values": {
+        "Name": [[0, 38, 12, 792, {"offset": 0, "width": 612, "page_width": 612}]],
+        "Rent": [[0, 38, 12, 792, {"offset": 0, "width": 612, "page_width": 612}]]
+      },
+      "subtables": {},
+      "_parent_id": [[0, 38, 12, 792, {"offset": 0, "width": 612, "page_width": 612}]]
     }
   ]
 }
 ```
+
+`page_number`, `line_start` and `line_end` are left out of `highlight_data`. With
+`json_structure` the rows are flat (§5), and so are the highlight entries.
 
 With `enable_header_mapping` on, `output.tables` is `{"header_mapping": …,
 "rows": [...]}`; `highlight_data` still mirrors the **rows**, so index it
@@ -1468,10 +1483,19 @@ under `extractors.table`:
   "status": "completed",
   "extractors": {
     "table": {
-      "tables": [{"unit": "A1", "rent": 1200}],
+      "tables": [
+        {
+          "values": {"Unit": "A1", "Rent": "1200"},
+          "subtables": {},
+          "page_number": 1,
+          "line_start": 12,
+          "line_end": 12,
+          "_parent_id": "9556d163a1d9"
+        }
+      ],
       "page_count": 3,
       "table_pages": [1, 2],
-      "headers": ["unit", "rent"],
+      "headers": ["Unit", "Rent"],
       "row_count": 1,
       "detected": true,
       "reason": "",
@@ -1487,8 +1511,31 @@ under `extractors.table`:
 }
 ```
 
-`tables` carries one object per extracted row; `headers` is the canonical column list
-the engine settled on; `table_pages` are the 1-based pages the rows came from; and
+`tables` carries one object per extracted row. Its shape depends on
+`json_structure`:
+
+* **Without `json_structure`** (above), the columns are inside `values`, under the
+  table's own headers, and every cell is the text as extracted.
+
+  | Key | Meaning |
+  |---|---|
+  | `values` | `{column: text}` for the row. |
+  | `subtables` | `{name: [entries]}` for tables nested under the row, such as a unit's charges. `{}` when there are none. |
+  | `page_number` | The 1-based page the row is on. |
+  | `line_start`, `line_end` | The lines of the OCR text the row was read from, numbered through the whole document. `0` when the row was read from the page image (§3g) and not matched to a line. |
+  | `_parent_id` | An id for the row, new on every run. Rows split out of one parent row share it. |
+
+  A row can carry more keys, such as `line_ranges`, `extra_data` or
+  `source_context`. Ignore the ones you do not use.
+* **With `json_structure`**, each row is the flat object you described, such as
+  `{"unit": "A1", "rent": 1200, "_parent_id": "9556d163a1d9"}`. It carries no
+  `values`, `page_number`, `line_start` or `line_end`. `_parent_id` is added when
+  the row can be matched to the one it came from.
+
+Two lines of a page that say exactly the same are two rows. A rent roll is the
+exception: the same unit listed twice on a page is returned once.
+
+`headers` is the canonical column list the engine settled on; `table_pages` are the 1-based pages the rows came from; and
 `row_count` is the number of rows extracted. `timing` rides inside the extractor block,
 and `parse_failures` appears only when some page failed to parse.
 
@@ -1525,6 +1572,12 @@ from `timing`, which is an internal structure rather than a contract. There is *
 > `{"header_mapping": {...}, "rows": [...]}`. That is a breaking shape change between
 > two settings of one option: a client that sets the flag must read `tables.rows`
 > instead of iterating `tables`.
+>
+> `header_mapping` is `{output field: source column}`. With `json_structure` it maps
+> your fields to the document's columns, such as `{"rent": "Monthly Rent"}`, with
+> `null` for a field that has no single source column. Without `json_structure`
+> nothing is renamed, so each column maps to itself. A subtable is a nested object of
+> the same form.
 
 ## 6. Cancel — `POST /api/v1/agentic-extract/{job_id}/cancel`
 
