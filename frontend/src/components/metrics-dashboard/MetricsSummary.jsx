@@ -167,7 +167,7 @@ const SUPEREXTRACT_JOBS = {
 
 /**
  * Show SuperExtract's three job counts as one tile, and say on the affected
- * tiles that SuperExtract is already part of the pages and cost totals.
+ * tiles that its pages and cost overlap the totals and must not be added.
  * Returns the totals unchanged when there are no SuperExtract jobs.
  *
  * @param {Array} totals - The overview's `totals`
@@ -187,8 +187,8 @@ function withSuperExtract(totals) {
   const notes = {
     pages_processed: "Includes SuperExtract",
     llm_usage: "Includes SuperExtract",
-    superextract_pages: "Already in Pages Processed",
-    superextract_cost: "Already in LLM Usage Cost",
+    superextract_pages: "Overlaps Pages Processed, do not add",
+    superextract_cost: "Overlaps LLM Usage Cost, do not add",
   };
   return [
     ...totals

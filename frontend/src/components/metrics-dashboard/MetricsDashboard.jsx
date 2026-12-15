@@ -113,6 +113,9 @@ function MetricsDashboard() {
     stableNow.subtract(30, "day"),
     stableNow,
   ]);
+  // What the picker shows: after the first click it has no end date yet. The
+  // data stays on the last complete range until the second.
+  const [pickedRange, setPickedRange] = useState(dateRange);
 
   // Fixed 30-day range for activity charts (independent of date picker)
   const chartStart = useMemo(
@@ -135,6 +138,7 @@ function MetricsDashboard() {
   const {
     data: chartData,
     loading: chartLoading,
+    error: chartError,
     refetch: refetchChart,
   } = useMetricsOverview(chartStart, chartEnd);
 
@@ -155,13 +159,15 @@ function MetricsDashboard() {
   // Ref to deployment usage refetch (exposed by DeploymentUsageTable)
   const deploymentRefetchRef = useRef(null);
   const superExtractRefetchRef = useRef(null);
+  const superExtractStaleRef = useRef(false);
 
   // Active tab (controls date picker visibility)
   const [activeTab, setActiveTab] = useState("overview");
 
   // Handle date range change
   const handleDateChange = useCallback((dates) => {
-    if (dates && dates.length === 2) {
+    setPickedRange(dates);
+    if (dates?.[0] && dates[1]) {
       setDateRange(dates);
     }
   }, []);
@@ -173,7 +179,12 @@ function MetricsDashboard() {
     refetchActivity();
     refetchSubscription();
     deploymentRefetchRef.current?.();
-    superExtractRefetchRef.current?.();
+    if (superExtractRefetchRef.current) {
+      superExtractRefetchRef.current();
+    } else {
+      // The tab is closed: load it fresh the next time it opens.
+      superExtractStaleRef.current = true;
+    }
   }, [refetchOverview, refetchChart, refetchActivity, refetchSubscription]);
 
   // Check if all data sources are empty (no activity at all)
@@ -284,6 +295,7 @@ function MetricsDashboard() {
           startDate={dateRange[0]?.format()}
           endDate={dateRange[1]?.format()}
           refetchRef={superExtractRefetchRef}
+          staleRef={superExtractStaleRef}
         />
       ),
     });
@@ -316,10 +328,10 @@ function MetricsDashboard() {
         <div className="metrics-dashboard-container">
           {PlanBanner && subscriptionData && <PlanBanner />}
 
-          {overviewError && (
+          {(overviewError || chartError) && (
             <Alert
               message="Error loading metrics"
-              description={overviewError}
+              description={overviewError || chartError}
               type="error"
               showIcon
               closable
@@ -335,7 +347,7 @@ function MetricsDashboard() {
               <Space>
                 {activeTab !== "subscription" && (
                   <RangePicker
-                    value={dateRange}
+                    value={pickedRange}
                     onChange={handleDateChange}
                     disabledDate={(current) => current && current > dayjs()}
                     allowClear={false}

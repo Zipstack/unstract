@@ -171,7 +171,7 @@ The dashboard reads from **pre-aggregated tables** (`event_metrics_hourly`, `eve
 - No expensive joins — each aggregated row is self-contained with `metric_name`, `metric_value`, and `metric_count`.
 
 **No Impact on Source Tables:**
-- The aggregation task only runs `SELECT` queries against source tables (`usage_v2`, `page_usage`, `workflow_execution`, `workflow_file_execution`). It never modifies them.
+- The aggregation task only runs `SELECT` queries against source tables (`usage_v2`, `page_usage`, `workflow_execution`, `workflow_file_execution`, `agent_kv_job`). It never modifies them.
 - Source table performance is unaffected by the dashboard feature. If the aggregation task is slow or fails, source tables continue working normally.
 
 **Failure Resilience:**
@@ -215,7 +215,8 @@ The dashboard reads from **pre-aggregated tables** (`event_metrics_hourly`, `eve
 - **Pages and cost are as reported by each job**, so they match the job's own
   `usage_summary`. They can differ from `pages_processed` and `llm_usage`: a document
   read from the OCR cache reports its pages but writes no `page_usage` row, and a
-  failed job has no `usage_summary` although its LLM calls were recorded.
+  failed job reports only the extractors that finished in a kv+table job, although
+  its LLM calls were recorded.
 - **A kv+table job is one job.** Only the parent row is counted; its child rows are
   its runs. A cancelled parent has no summary of its own, so its finished runs are
   added up instead.
@@ -224,6 +225,9 @@ The dashboard reads from **pre-aggregated tables** (`event_metrics_hourly`, `eve
 - **A recount replaces the stored rows**, lower values included, because job rows are
   never deleted. Deleting an API key clears it from its jobs, which then show under
   "Deleted keys".
+- **Their monthly rows are replaced too**, by the sum of the daily rows, for every month
+  a run recounts. The fleet-wide rollup skips them. `backfill_metrics` recounts whole
+  months, even when the range covers only part of one.
 - `/live-summary/` and `/live-series/` do not include these metrics.
 
 ### Metric Types: Counter vs Histogram
@@ -421,7 +425,8 @@ The `aggregate_metrics_from_sources` task:
    a monthly row the daily tier no longer produces is left in place. A total that is
    too low is recoverable with `backfill_metrics`; a deleted one is not, because the daily
    rows that would rebuild it are exactly what is missing. `backfill_metrics` never lowers
-   a stored value, so a total that is too high needs a manual correction
+   a stored value, so a total that is too high needs a manual correction. None of this
+   applies to [SuperExtract](#superextract-un-4772)
 5. **Uses `_base_manager`** to bypass Django's organization filter in Celery context
 
 ```python
@@ -985,6 +990,9 @@ Users toggle metrics via Filter dropdown.
 | Token count | `SUM(usage.total_tokens)` per execution |
 | Time ago | Relative time from `workflow_file_execution.created_at` |
 
+SuperExtract rows take all of these from `agent_kv_job`: `status`, `input_name`, the
+tokens in `usage_summary`, and `created_at`.
+
 ### Usage by Deployment Tab
 
 #### Usage by Deployment (table with sub-tabs)
@@ -1008,7 +1016,8 @@ Sorted by tokens descending.
 
 ### SuperExtract Tab
 
-Shown only when the selected range or the last 30 days has SuperExtract usage.
+Shown only when the selected range or the last 30 days has SuperExtract usage, or
+while it is open.
 
 - **Component**: `SuperExtractUsage` → `frontend/src/components/metrics-dashboard/SuperExtractUsage.jsx`
 - **Hook**: `useSuperExtractUsage(startDate, endDate)`
@@ -1154,7 +1163,7 @@ caveats that do not fit one line):
   --dry-run         Show what would be done
   --skip-hourly     Skip the HOUR source queries, not just their upsert
   --skip-daily      Leave the daily tier short; the rollup then freezes the month
-  --skip-monthly    Largely a no-op inside the rollup window
+  --skip-monthly    Largely a no-op inside the rollup window, and for SuperExtract
 ```
 
 It never lowers a stored `metric_value`, except on SuperExtract rows. HITL TTL cleanup expires approved reviews and

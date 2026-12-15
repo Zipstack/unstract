@@ -1,4 +1,12 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import dayjs from "dayjs";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -20,6 +28,17 @@ vi.mock("react-router-dom", async () => ({
 }));
 vi.mock("../navigations/tool-nav-bar/ToolNavBar", () => ({
   ToolNavBar: () => null,
+}));
+
+// Stands in for the calendar, to pick dates directly.
+let picker;
+vi.mock("@/components/ui/shims/antd-datetime", () => ({
+  DatePicker: {
+    RangePicker: (props) => {
+      picker = props;
+      return null;
+    },
+  },
 }));
 
 const { MetricsDashboard } = await import("./MetricsDashboard.jsx");
@@ -99,7 +118,7 @@ describe("Overview tiles", () => {
     expect(screen.queryByText(/superextract_/)).not.toBeInTheDocument();
   });
 
-  it("says SuperExtract is already in the pages and cost totals", () => {
+  it("says SuperExtract overlaps the pages and cost totals", () => {
     render(
       <MetricsSummary
         data={{ totals: [...OTHER_TOTALS, ...SUPEREXTRACT_TOTALS] }}
@@ -109,10 +128,10 @@ describe("Overview tiles", () => {
     expect(tile("Pages Processed")).toHaveTextContent("Includes SuperExtract");
     expect(tile("LLM Usage Cost")).toHaveTextContent("Includes SuperExtract");
     expect(tile("SuperExtract Pages")).toHaveTextContent(
-      "Already in Pages Processed",
+      "Overlaps Pages Processed, do not add",
     );
     expect(tile("SuperExtract Cost")).toHaveTextContent(
-      "Already in LLM Usage Cost",
+      "Overlaps LLM Usage Cost, do not add",
     );
   });
 
@@ -145,7 +164,7 @@ describe("SuperExtract tab", () => {
     expect(screen.getByText("Deleted keys")).toBeInTheDocument();
     expect(
       screen.getByText(
-        "Already included in Pages Processed and LLM Usage Cost",
+        "Do not add these figures to Pages Processed and LLM Usage Cost",
       ),
     ).toBeInTheDocument();
     expect(get).toHaveBeenCalledWith(
@@ -177,6 +196,53 @@ describe("SuperExtract tab", () => {
     expect(
       await screen.findByText("Failed to fetch SuperExtract usage"),
     ).toBeInTheDocument();
+  });
+
+  it("shows the server's reason for a failure", async () => {
+    get.mockRejectedValue({
+      response: {
+        data: {
+          type: "validation_error",
+          errors: [{ code: "invalid", detail: "Bad range", attr: null }],
+        },
+      },
+    });
+    renderTab();
+
+    expect(await screen.findByText("Bad range")).toBeInTheDocument();
+  });
+
+  it("keeps the trend measure and hides old figures on a new range", async () => {
+    get.mockResolvedValueOnce({ data: USAGE });
+    const { rerender } = renderTab();
+    await screen.findByText("Billing key");
+    const cost = () =>
+      within(screen.getByTestId("superextract-trend-measure")).getByText(
+        "Cost",
+      );
+    const selected = () =>
+      cost().closest("button, label, [role=radio]")?.outerHTML;
+    const before = selected();
+    fireEvent.click(cost());
+    const after = selected();
+    expect(after).not.toBe(before);
+
+    let resolve;
+    get.mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+    rerender(
+      <SuperExtractUsage
+        startDate="2026-11-17T00:00:00+00:00"
+        endDate="2026-11-19T00:00:00+00:00"
+      />,
+    );
+    expect(screen.queryByText("Billing key")).not.toBeInTheDocument();
+
+    await act(async () => resolve({ data: USAGE }));
+    expect(selected()).toBe(after);
   });
 
   it("ignores a slower response for a range no longer selected", async () => {
@@ -211,6 +277,22 @@ describe("fillTrend", () => {
       ["2026-11-18", 0],
       ["2026-11-19", 0],
     ]);
+  });
+
+  it.each([
+    ["+05:30", "2026-11-12", "2026-11-13", ["11-11", "11-12", "11-13"]],
+    ["-08:00", "2026-11-11", "2026-11-12", ["11-11", "11-12", "11-13"]],
+  ])("keeps UTC days outside a %s range", (offset, start, end, days) => {
+    const usage = {
+      ...USAGE,
+      start_date: `${start}T00:30:00${offset}`,
+      end_date: `${end}T23:30:00${offset}`,
+      daily_trend: [
+        { date: "2026-11-11T00:00:00+00:00", completed: 3 },
+        { date: "2026-11-13T00:00:00+00:00", completed: 1 },
+      ],
+    };
+    expect(fillTrend(usage).map((d) => d.period.slice(5))).toEqual(days);
   });
 
   it("uses months for a range read from the monthly table", () => {
@@ -257,6 +339,121 @@ describe("Dashboard", () => {
 
     expect(
       await screen.findByRole("tab", { name: /SuperExtract/ }),
+    ).toBeInTheDocument();
+  });
+
+  const DAY = 24 * 60 * 60 * 1000;
+  // Only the overview of the 30-day charts starts 30 days ago once another
+  // range is picked.
+  const respondByRange = ({ charts, picked }) =>
+    get.mockImplementation((url) => {
+      const start = new URL(url, "http://x").searchParams.get("start_date");
+      if (url.includes("/metrics/overview/")) {
+        const is30Days = Date.now() - new Date(start) > 29 * DAY;
+        const totals = is30Days ? charts : picked;
+        return Promise.resolve({ data: { totals, daily_trend: [] } });
+      }
+      const data = url.includes("/metrics/superextract/")
+        ? USAGE
+        : { activity: [] };
+      return Promise.resolve({ data });
+    });
+  const pick = (from, to) => act(async () => picker.onChange([from, to]));
+  const daysAgo = (days) => dayjs().subtract(days, "day");
+  const tab = () => screen.queryByRole("tab", { name: /SuperExtract/ });
+  const openTab = async () => {
+    const trigger = await screen.findByRole("tab", { name: /SuperExtract/ });
+    fireEvent.mouseDown(trigger, { button: 0 });
+    fireEvent.click(trigger);
+    await screen.findByText("Billing key");
+  };
+  const refresh = async () => {
+    const icon = document.querySelector(".lucide-rotate-cw");
+    await act(async () => fireEvent.click(icon.closest("button")));
+  };
+  const requests = (path) =>
+    get.mock.calls.map(([url]) => url).filter((url) => url.includes(path));
+  const USED = [...OTHER_TOTALS, ...SUPEREXTRACT_TOTALS];
+
+  it.each([
+    ["the selected range", { charts: OTHER_TOTALS, picked: USED }, true],
+    ["the last 30 days", { charts: USED, picked: OTHER_TOTALS }, true],
+    ["neither", { charts: OTHER_TOTALS, picked: OTHER_TOTALS }, false],
+  ])("shows the tab for usage in %s", async (_, totals, shown) => {
+    respondByRange(totals);
+    renderDashboard();
+    await pick(daysAgo(7), daysAgo(0));
+
+    await waitFor(() => expect(Boolean(tab())).toBe(shown));
+  });
+
+  it("keeps an open tab when the new data has no usage", async () => {
+    respondByRange({ charts: USED, picked: USED });
+    renderDashboard();
+    await openTab();
+
+    respondByRange({ charts: OTHER_TOTALS, picked: OTHER_TOTALS });
+    await refresh();
+    expect(tab()).toBeInTheDocument();
+  });
+
+  it("waits for both dates before loading a new range", async () => {
+    respond(USED);
+    renderDashboard();
+    await openTab();
+    const before = get.mock.calls.length;
+
+    await pick(daysAgo(7), null);
+    expect(picker.value[1]).toBeNull();
+    expect(get.mock.calls).toHaveLength(before);
+    expect(screen.getByText("Billing key")).toBeInTheDocument();
+
+    await pick(daysAgo(7), daysAgo(1));
+    expect(get.mock.calls.length).toBeGreaterThan(before);
+  });
+
+  it("refreshes the overview and the open tab past the caches", async () => {
+    respond(USED);
+    renderDashboard();
+    await openTab();
+    get.mockClear();
+
+    await refresh();
+    for (const path of ["/metrics/overview/", "/metrics/superextract/"]) {
+      expect(requests(path).length).toBeGreaterThan(0);
+      expect(requests(path).every((u) => u.includes("refresh=true"))).toBe(
+        true,
+      );
+    }
+  });
+
+  it("loads the tab fresh after a refresh while it was closed", async () => {
+    respond(USED);
+    renderDashboard();
+    await screen.findByRole("tab", { name: /SuperExtract/ });
+    await refresh();
+    expect(requests("/metrics/superextract/")).toHaveLength(0);
+
+    await openTab();
+    expect(requests("/metrics/superextract/")).toHaveLength(1);
+    expect(requests("/metrics/superextract/")[0]).toContain("refresh=true");
+  });
+
+  it("says when the 30-day data cannot be loaded", async () => {
+    respond(OTHER_TOTALS);
+    const answer = get.getMockImplementation();
+    get.mockImplementation((url) => {
+      const start = new URL(url, "http://x").searchParams.get("start_date");
+      return url.includes("/metrics/overview/") &&
+        Date.now() - new Date(start) > 29 * DAY
+        ? Promise.reject(new Error("boom"))
+        : answer(url);
+    });
+    renderDashboard();
+    await pick(daysAgo(7), daysAgo(0));
+
+    expect(
+      await screen.findByText("Failed to fetch overview"),
     ).toBeInTheDocument();
   });
 

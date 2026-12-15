@@ -1010,8 +1010,8 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
         description=(
             "Recent file executions and SuperExtract jobs, newest first; the paged "
             "form lists file executions only. Without any of start_date, "
-            "end_date, status, surface, page or page_size (with a value) the response is the "
-            "original one: limit rows and no counts. Passing any of them returns "
+            "end_date, status, surface, page or page_size (with a value) the response is "
+            "limit rows and no counts. Passing any of them returns "
             "the paged form with counts. See dashboard_metrics/README.md."
         ),
     )

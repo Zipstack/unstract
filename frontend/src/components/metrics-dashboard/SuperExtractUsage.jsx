@@ -147,8 +147,7 @@ TrendTooltip.propTypes = {
   format: PropTypes.func.isRequired,
 };
 
-function UsageTrend({ usage }) {
-  const [measure, setMeasure] = useState("jobs");
+function UsageTrend({ usage, measure, onMeasureChange }) {
   const trend = useMemo(() => fillTrend(usage), [usage]);
   const { bars, format } = MEASURES[measure];
 
@@ -159,7 +158,7 @@ function UsageTrend({ usage }) {
         <Segmented
           options={MEASURE_OPTIONS}
           value={measure}
-          onChange={setMeasure}
+          onChange={onMeasureChange}
           data-testid="superextract-trend-measure"
         />
       }
@@ -228,7 +227,11 @@ const usageShape = PropTypes.shape({
   daily_trend: PropTypes.arrayOf(PropTypes.object).isRequired,
 });
 
-UsageTrend.propTypes = { usage: usageShape.isRequired };
+UsageTrend.propTypes = {
+  usage: usageShape.isRequired,
+  measure: PropTypes.oneOf(Object.keys(MEASURES)).isRequired,
+  onMeasureChange: PropTypes.func.isRequired,
+};
 
 const numberColumn = (title, key, render = formatCount) => ({
   title,
@@ -270,11 +273,19 @@ const API_KEY_COLUMNS = usageColumns("API Key", (row) =>
  *
  * @return {JSX.Element} The SuperExtract dashboard tab
  */
-function SuperExtractUsage({ startDate, endDate, refetchRef = null }) {
+function SuperExtractUsage({
+  startDate,
+  endDate,
+  refetchRef = null,
+  staleRef = null,
+}) {
   const { data, loading, error, refetch } = useSuperExtractUsage(
     startDate,
     endDate,
+    staleRef,
   );
+  // Here, not in the trend, which unmounts while a new range loads.
+  const [measure, setMeasure] = useState("jobs");
 
   // Expose refetch to the dashboard's refresh button
   useEffect(() => {
@@ -319,10 +330,10 @@ function SuperExtractUsage({ startDate, endDate, refetchRef = null }) {
       <Alert
         type="info"
         showIcon
-        message="Already included in Pages Processed and LLM Usage Cost"
-        description="Do not add these figures to the Overview totals. Pages and cost are what each finished job reported: a document read from cache still counts its pages here, and a job that failed without a result reports neither."
+        message="Do not add these figures to Pages Processed and LLM Usage Cost"
+        description="Those totals already include SuperExtract. They can still differ from these figures, which are what each finished job reported: a document read from cache counts its pages here but not there, and a failed job reports only the extractors that finished."
       />
-      <UsageTrend usage={data} />
+      <UsageTrend usage={data} measure={measure} onMeasureChange={setMeasure} />
       <Card title="By Extractor" className="metrics-chart-card chart-card">
         <Table
           dataSource={data.by_extractor}
@@ -353,6 +364,7 @@ SuperExtractUsage.propTypes = {
   startDate: PropTypes.string.isRequired,
   endDate: PropTypes.string.isRequired,
   refetchRef: PropTypes.shape({ current: PropTypes.func }),
+  staleRef: PropTypes.shape({ current: PropTypes.bool }),
 };
 
 export { fillTrend, hasSuperExtract, SuperExtractUsage };

@@ -11,6 +11,7 @@ and ``llm_usage`` already include the same runs through ``page_usage`` and
 
 from __future__ import annotations
 
+import logging
 from collections import defaultdict
 from collections.abc import Iterable
 from datetime import date, datetime
@@ -18,19 +19,25 @@ from typing import Any
 
 from account_v2.models import Organization
 from agent_kv.models import AgentKVJob, AgentKVKey, JobStatus
+from django.db import connection
 from django.db.models import (
+    Case,
+    CharField,
     Count,
     Exists,
     FloatField,
+    Func,
     Min,
     OuterRef,
     Q,
     QuerySet,
     Subquery,
     Sum,
+    When,
 )
-from django.db.models.fields.json import KeyTextTransform
+from django.db.models.fields.json import KeyTextTransform, KeyTransform
 from django.db.models.functions import Cast, Coalesce, TruncDay, TruncHour, TruncMonth
+from django.db.models.lookups import Exact
 
 from dashboard_metrics.models import (
     EventMetricsDaily,
@@ -39,6 +46,8 @@ from dashboard_metrics.models import (
     Granularity,
     MetricType,
 )
+
+logger = logging.getLogger(__name__)
 
 #: Metric name in the event tables -> field name in the API response.
 METRIC_FIELDS = {
@@ -65,8 +74,20 @@ def _usage_value(key: str) -> Coalesce:
 
     A kv+table job cancelled midway has no summary of its own, and its result
     endpoint adds up the extractors that finished. The fallback does the same.
+    A value that is not a number counts as missing, as in ``multi.summed_usage``.
     """
-    value = Cast(KeyTextTransform(key, "usage_summary"), FloatField())
+    json_type = Func(
+        KeyTransform(key, "usage_summary"),
+        function="jsonb_typeof",
+        output_field=CharField(),
+    )
+    value = Case(
+        When(
+            Exact(json_type, "number"),
+            then=Cast(KeyTextTransform(key, "usage_summary"), FloatField()),
+        ),
+        output_field=FloatField(),
+    )
     from_children = (
         AgentKVJob.objects.filter(parent_id=OuterRef("pk"))
         .order_by()
@@ -79,6 +100,18 @@ def _usage_value(key: str) -> Coalesce:
 
 def make_tag(extractor: str, api_key_id: Any) -> str:
     return f"{extractor}:{api_key_id or ''}"
+
+
+def lock_rows(org_id: str) -> None:
+    """Let one transaction at a time replace this organization's stored rows.
+
+    The scheduled runs and a manual backfill can overlap.
+    """
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT pg_advisory_xact_lock(hashtext('superextract_metrics'), hashtext(%s))",
+            [str(org_id)],
+        )
 
 
 def organizations_with_jobs_since(cutoff: datetime) -> set:
@@ -173,14 +206,20 @@ def drop_stale(
     ]
     if stale:
         model._base_manager.filter(id__in=[row[0] for row in stale]).delete()
+        logger.info(
+            "Deleted %d stale SuperExtract %s rows for org %s",
+            len(stale),
+            granularity,
+            org_id,
+        )
     return set() if hourly else {day.replace(day=1) for _, day, *_ in stale}
 
 
 def rebuild_months(org_id: str, months: set[date]) -> list[EventMetricsMonthly]:
     """Clear these months' monthly rows and return their replacements, unsaved.
 
-    The fleet-wide rollup cannot do this: it never lowers or deletes a monthly
-    row, and it covers only the latest two months.
+    The only writer of these metrics' monthly rows: the fleet-wide rollup skips
+    them, because it never lowers or deletes one.
     """
     if not months:
         return []
@@ -285,6 +324,10 @@ def recent_jobs(org_id: str, limit: int) -> list[dict[str, Any]]:
     jobs = (
         _submitted_jobs()
         .filter(organization_id=org_id)
+        .annotate(
+            tokens=_usage_value("input_tokens") + _usage_value("output_tokens"),
+            cost=_usage_value("total_cost"),
+        )
         .order_by("-created_at")
         .only(
             "extractor",
@@ -293,14 +336,12 @@ def recent_jobs(org_id: str, limit: int) -> list[dict[str, Any]]:
             "created_at",
             "dispatched_at",
             "completed_at",
-            "usage_summary",
         )[:limit]
     )
     return [_activity_row(job) for job in jobs]
 
 
 def _activity_row(job: AgentKVJob) -> dict[str, Any]:
-    usage = job.usage_summary if isinstance(job.usage_summary, dict) else {}
     ran = job.dispatched_at and job.completed_at
     return {
         "id": str(job.id),
@@ -315,7 +356,6 @@ def _activity_row(job: AgentKVJob) -> dict[str, Any]:
             (job.completed_at - job.dispatched_at).total_seconds() if ran else None
         ),
         "extractor": job.extractor,
-        "total_tokens": (usage.get("input_tokens") or 0)
-        + (usage.get("output_tokens") or 0),
-        "cost": round(usage.get("total_cost") or 0, 4),
+        "total_tokens": int(job.tokens),
+        "cost": round(job.cost, 4),
     }

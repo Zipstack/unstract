@@ -12,7 +12,8 @@ repaired, and the daily tier the dashboards read stays wrong meanwhile. Repair d
 
 It never lowers a stored metric_value: the sources shrink after aggregation (HITL TTL
 cleanup, workflow deletes), so a lower recount keeps the stored row. SuperExtract rows are
-the exception: its job rows are never deleted, so a recount replaces them. The scheduled
+the exception: its job rows are never deleted, so a recount replaces them, over whole
+months and whether or not --skip-monthly is passed. The scheduled
 aggregator still rewrites rows inside its own window. Monthly is summed from the
 daily rows after their check, so a month never sits below its own days.
 
@@ -149,7 +150,9 @@ class Command(BaseCommand):
             help=(
                 "Skip monthly aggregation. Largely a no-op for the current and "
                 "previous month: the aggregation task rederives them from daily, "
-                "except where its guard preserves a higher stored total."
+                "except where its guard preserves a higher stored total. "
+                "SuperExtract's monthly rows always follow its daily rows, so only "
+                "--skip-daily skips them."
             ),
         )
         parser.add_argument(
@@ -253,7 +256,12 @@ class Command(BaseCommand):
                     f"{len(daily_data)} daily, {len(monthly_data)} monthly records"
                 )
 
-                if not dry_run:
+                if dry_run:
+                    self.stdout.write(
+                        "  SuperExtract rows are not counted here: a real run "
+                        "recounts and replaces them"
+                    )
+                else:
                     # Write to tables (bulk INSERT...ON CONFLICT)
                     if not skip_hourly:
                         h_count = self._bulk_upsert_hourly(hourly_data)
@@ -265,20 +273,6 @@ class Command(BaseCommand):
                         total_stats["daily"]["upserted"] += d_count
                         self.stdout.write(f"  Daily: {d_count} upserted")
 
-                    superextract_rows = aggregate_superextract(
-                        current_org_id,
-                        hourly_start=None if skip_hourly else start_date,
-                        daily_start=None if skip_daily else start_date,
-                        end_date=end_date,
-                    )
-                    for tier, count in superextract_rows.items():
-                        total_stats[tier]["upserted"] += count
-                    self.stdout.write(
-                        f"  SuperExtract: {superextract_rows['hourly']} hourly, "
-                        f"{superextract_rows['daily']} daily, "
-                        f"{superextract_rows['monthly']} monthly upserted"
-                    )
-
                     if not skip_monthly:
                         if not skip_daily:
                             monthly_data = self._monthly_from_daily(
@@ -287,6 +281,16 @@ class Command(BaseCommand):
                         m_count = self._bulk_upsert_monthly(monthly_data)
                         total_stats["monthly"]["upserted"] += m_count
                         self.stdout.write(f"  Monthly: {m_count} upserted")
+
+                    # Last, so a failure here cannot cost the org its other metrics.
+                    self._backfill_superextract(
+                        current_org_id,
+                        start_date,
+                        end_date,
+                        skip_hourly=skip_hourly,
+                        skip_daily=skip_daily,
+                        total_stats=total_stats,
+                    )
 
             except Exception as e:
                 self.stderr.write(
@@ -312,6 +316,35 @@ class Command(BaseCommand):
                 f"{failed} error(s) during backfill; the metrics tiers are "
                 "incomplete. Re-run before the next aggregation."
             )
+
+    def _backfill_superextract(
+        self,
+        org_id: str,
+        start_date: datetime,
+        end_date: datetime,
+        *,
+        skip_hourly: bool,
+        skip_daily: bool,
+        total_stats: dict,
+    ) -> None:
+        """Recount the org's SuperExtract rows, with daily widened to whole months.
+
+        Its monthly rows are replaced by the sum of the daily ones, so a month
+        the range only touches must be recounted in full.
+        """
+        next_month = (end_date.replace(day=28) + timedelta(days=4)).replace(day=1)
+        rows = aggregate_superextract(
+            org_id,
+            hourly_start=None if skip_hourly else start_date,
+            daily_start=None if skip_daily else start_date.replace(day=1),
+            until=truncate_to_day(next_month) - timedelta(microseconds=1),
+        )
+        for tier, count in rows.items():
+            total_stats[tier]["upserted"] += count
+        self.stdout.write(
+            f"  SuperExtract: {rows['hourly']} hourly, {rows['daily']} daily, "
+            f"{rows['monthly']} monthly upserted"
+        )
 
     @staticmethod
     def _resolve_window(

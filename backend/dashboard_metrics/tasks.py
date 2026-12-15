@@ -254,6 +254,7 @@ def _pairs_the_rollup_would_lower(month_start: date) -> list[tuple]:
     # place by the upsert, which is why NULL is not a lowering.
     lowered = (
         EventMetricsMonthly._base_manager.filter(month__gte=month_start)
+        .exclude(metric_name__in=superextract.METRIC_FIELDS)
         .annotate(new_total=new_total)
         .filter(new_total__lt=F("metric_value"))
         # The full conflict key, not just (org, month): the comparison is per metric,
@@ -366,6 +367,8 @@ def _rollup_monthly_from_daily(month_start: date, skip: set | None = None) -> in
         # re-inserted every run. Latent — but this reads the column, not a loop var.
         EventMetricsDaily._base_manager.filter(date__gte=month_start)
         .exclude(organization_id__isnull=True)
+        # superextract.rebuild_months writes these.
+        .exclude(metric_name__in=superextract.METRIC_FIELDS)
         .annotate(month=TruncMonth("date"))
         .values("organization_id", "month", "metric_name", "project", "tag")
         .annotate(
@@ -919,7 +922,7 @@ def aggregate_superextract(
     *,
     hourly_start: datetime | None,
     daily_start: datetime | None,
-    end_date: datetime,
+    until: datetime | None = None,
 ) -> dict[str, int]:
     """Recount one org's SuperExtract jobs and replace the stored rows.
 
@@ -927,11 +930,18 @@ def aggregate_superextract(
     because a bucket is replaced by its recount. Monthly follows daily. All of
     it is atomic, so a reader never sees a job's usage missing.
 
+    The recount runs to now, or to ``until`` if that is earlier. Now is read
+    under the lock: an earlier end would undo a run that finished since.
+
     Returns:
         Rows upserted per tier
     """
     upserted = {"hourly": 0, "daily": 0, "monthly": 0}
     with transaction.atomic():
+        superextract.lock_rows(org_id)
+        end_date = timezone.now()
+        if until is not None:
+            end_date = min(until, end_date)
         if hourly_start is not None:
             start = _truncate_to_hour(hourly_start)
             rows = superextract.collect(org_id, start, end_date, Granularity.HOUR)
@@ -983,7 +993,6 @@ def _aggregate_org(
             str(org.id),
             hourly_start=hourly_start if _writes_hourly(tier) else None,
             daily_start=daily_start if _writes_daily_monthly(tier) else None,
-            end_date=end_date,
         )
     except SoftTimeLimitExceeded:
         raise

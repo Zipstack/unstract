@@ -7,11 +7,15 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from unittest import mock
 
+from account_usage.models import PageUsage
 from account_v2.models import Organization
 from agent_kv.models import AgentKVJob, AgentKVKey, JobStatus
-from django.core.management import call_command
+from celery.exceptions import SoftTimeLimitExceeded
+from django.core.management import CommandError, call_command
+from django.db import DatabaseError, connection
 from django.db.models import Sum
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from permissions.tests.base import CoOwnerOrgTestMixin
 from rest_framework.test import APIRequestFactory, force_authenticate
 from utils.user_context import UserContext
@@ -19,7 +23,8 @@ from workflow_manager.file_execution.models import WorkflowFileExecution
 from workflow_manager.workflow_v2.models.execution import WorkflowExecution
 from workflow_manager.workflow_v2.models.workflow import Workflow
 
-from dashboard_metrics import tasks
+from dashboard_metrics import superextract, tasks
+from dashboard_metrics.management.commands import backfill_metrics
 from dashboard_metrics.models import (
     EventMetricsDaily,
     EventMetricsHourly,
@@ -45,7 +50,7 @@ class _Base(CoOwnerOrgTestMixin, TestCase):
         self._seed_org()
         self.key = self._key("invoices")
         clock = mock.patch("django.utils.timezone.now", return_value=NOW)
-        clock.start()
+        self.now = clock.start()
         self.addCleanup(clock.stop)
 
     def _key(self, name: str, org: Organization | None = None) -> AgentKVKey:
@@ -279,10 +284,109 @@ class RecountTests(_Base):
         self.assertEqual((totals["cancelled"], totals["pages"]), (1, 4))
 
     def test_one_organizations_failure_is_reported_not_raised(self) -> None:
-        self._job(summary={"pages": "many"})
-        result = tasks._run_aggregation()
+        self._job(summary=usage(1, 0.1))
+        with mock.patch.object(superextract, "collect", side_effect=DatabaseError):
+            result = tasks._run_aggregation()
         self.assertEqual(result["errors"], 1)
         self.assertEqual(result["organizations_processed"], 1)
+
+    def test_the_soft_time_limit_stops_the_run(self) -> None:
+        self._job(summary=usage(1, 0.1))
+        with (
+            mock.patch.object(superextract, "collect", side_effect=SoftTimeLimitExceeded),
+            self.assertRaises(SoftTimeLimitExceeded),
+        ):
+            tasks._run_aggregation()
+
+    def test_a_value_that_is_not_a_number_counts_as_missing(self) -> None:
+        self._job(summary={"pages": "many", "total_cost": True, "input_tokens": []})
+        self._job(summary=usage(2, 0.2))
+        self._aggregate()
+        totals = self._usage()["totals"]
+        self.assertEqual((totals["jobs"], totals["pages"]), (2, 2))
+        self.assertAlmostEqual(totals["cost"], 0.2)
+        rows = self._get("recent_activity")["activity"]
+        self.assertEqual(sorted(r["total_tokens"] for r in rows), [0, 120])
+
+    def test_a_run_counts_jobs_created_since_it_started(self) -> None:
+        """Else a slow run undoes the totals of one that finished meanwhile."""
+        self._job(summary=usage(1, 0.1))
+        self._job(summary=usage(2, 0.2), at=NOW + timedelta(minutes=10))
+
+        def slow(*args, **kwargs):
+            self.now.return_value = NOW + timedelta(minutes=15)
+            return {}, {}, 0
+
+        with mock.patch.object(tasks, "_collect_org_metrics", side_effect=slow):
+            self._aggregate()
+        self.assertEqual(self._usage()["totals"]["pages"], 3)
+
+    def test_the_lock_is_taken_before_the_jobs_are_read(self) -> None:
+        with CaptureQueriesContext(connection) as queries:
+            tasks.aggregate_superextract(
+                str(self.org.id), hourly_start=NOW, daily_start=NOW
+            )
+        sql = [q["sql"] for q in queries if "SAVEPOINT" not in q["sql"]]
+        self.assertIn("pg_advisory_xact_lock", sql[0])
+
+
+class MonthlyOwnershipTests(_Base):
+    """Only ``rebuild_months`` writes these metrics' monthly rows."""
+
+    MONTH = datetime(2026, 10, 1, tzinfo=UTC).date()
+
+    def _row(self, model, value: float, **fields):
+        fields.setdefault("organization", self.org)
+        fields.setdefault("metric_name", "superextract_cost")
+        return model._base_manager.create(
+            metric_type="histogram",
+            metric_value=value,
+            metric_count=1,
+            project="default",
+            tag=superextract.make_tag("kv", self.key.id),
+            **fields,
+        )
+
+    def test_the_rollup_leaves_them_alone(self) -> None:
+        self._row(EventMetricsDaily, 1, date=self.MONTH)
+        stored = self._row(EventMetricsMonthly, 2, month=self.MONTH)
+        result = self._aggregate()
+        # Not reported as lowered: the backfill it names cannot clear that.
+        self.assertNotIn("needs_daily_repair", result["monthly"])
+        stored.delete()
+        self._aggregate()
+        self.assertFalse(EventMetricsMonthly.objects.exists())
+
+    def test_a_rebuild_keeps_other_metrics_and_organizations(self) -> None:
+        other = Organization.objects.create(
+            name="org-b", display_name="Org B", organization_id="org-b"
+        )
+        monthly = EventMetricsMonthly._base_manager
+        docs = {"metric_name": "documents_processed"}
+        theirs = self._row(EventMetricsMonthly, 9, month=self.MONTH, organization=other)
+        ours = self._row(EventMetricsMonthly, 7, month=self.MONTH, **docs)
+        self._row(EventMetricsDaily, 4, date=self.MONTH, **docs)
+
+        self._job(summary=usage(2, 0.2), at=NOW - timedelta(days=40))
+        call_command(
+            "backfill_metrics", org_id=str(self.org.id), days=62, skip_monthly=True
+        )
+
+        self.assertEqual(monthly.get(pk=theirs.pk).metric_value, 9)
+        self.assertEqual(monthly.get(pk=ours.pk).metric_value, 7)
+        self.assertEqual(
+            set(
+                monthly.filter(organization=self.org).values_list(
+                    "metric_name", flat=True
+                )
+            ),
+            {
+                "documents_processed",
+                "superextract_jobs_completed",
+                "superextract_pages",
+                "superextract_cost",
+            },
+        )
 
 
 class BackfillTests(_Base):
@@ -302,7 +406,6 @@ class BackfillTests(_Base):
         self._job(summary=usage(2, 0.2), at=NOW - timedelta(days=40))
         call_command("backfill_metrics", days=62)
         self.key.delete()
-        # The job's month is older than any the scheduled rollup rewrites.
         call_command("backfill_metrics", days=62, skip_hourly=True, skip_monthly=True)
         self.assertEqual(self._usage(60)["totals"]["pages"], 2)
         self.assertEqual(self._usage(120)["totals"]["pages"], 2)
@@ -314,6 +417,60 @@ class BackfillTests(_Base):
         call_command("backfill_metrics", days=5, skip_hourly=True)
         self.assertFalse(EventMetricsHourly.objects.exists())
         self.assertTrue(EventMetricsDaily.objects.exists())
+        EventMetricsDaily.objects.all().delete()
+        EventMetricsMonthly.objects.all().delete()
+        call_command("backfill_metrics", days=5, skip_daily=True)
+        self.assertTrue(EventMetricsHourly.objects.exists())
+        self.assertFalse(EventMetricsDaily.objects.exists())
+        self.assertFalse(EventMetricsMonthly.objects.exists())
+
+    def test_a_range_inside_a_month_recounts_the_whole_month(self) -> None:
+        for day in (2, 15, 31):
+            self._job(summary=usage(1, 0.1), at=datetime(2026, 10, day, 9, tzinfo=UTC))
+        for window in (
+            {"days": 36},  # From 13 October.
+            {"start_date": "2026-10-10", "end_date": "2026-10-20"},
+        ):
+            with self.subTest(**window):
+                EventMetricsDaily.objects.all().delete()
+                EventMetricsMonthly.objects.all().delete()
+                call_command(
+                    "backfill_metrics", skip_hourly=True, skip_monthly=True, **window
+                )
+                self.assertEqual(self._usage(120)["totals"]["pages"], 3)
+
+    def test_backfill_counts_jobs_created_since_it_started(self) -> None:
+        self._job(summary=usage(1, 0.1))
+        self._job(summary=usage(2, 0.2), at=NOW + timedelta(minutes=10))
+
+        def slow(*args, **kwargs):
+            self.now.return_value = NOW + timedelta(minutes=15)
+            return {}, {}, {}, 0
+
+        with mock.patch.object(
+            backfill_metrics.Command, "_collect_metrics", side_effect=slow
+        ):
+            call_command("backfill_metrics", days=5)
+        self.assertEqual(self._usage()["totals"]["pages"], 3)
+
+    def test_a_failure_keeps_the_organizations_other_metrics(self) -> None:
+        PageUsage.objects.create(
+            organization_id=self.org.organization_id,
+            file_name="doc.pdf",
+            file_type="application/pdf",
+            run_id="run-1",
+            pages_processed=10,
+            file_size=1,
+        )
+        with (
+            mock.patch.object(superextract, "collect", side_effect=DatabaseError),
+            self.assertRaises(CommandError),
+        ):
+            call_command("backfill_metrics", days=5)
+        self.assertEqual(
+            EventMetricsMonthly.objects.get(metric_name="pages_processed").metric_value,
+            10,
+        )
 
 
 class RecentActivityTests(_Base):
@@ -367,6 +524,14 @@ class RecentActivityTests(_Base):
         )
         self.assertEqual(rows[2]["status"], "RUNNING")
         self.assertEqual(rows[2]["file_name"], f"Job {running.pk}")
+
+        # Cancelled midway: the parent has no summary, its finished run does.
+        self._multi(status=JobStatus.CANCELLED, kv=usage(5, 0.4), table=None, at=NOW)
+        latest = self._get("recent_activity", limit=1)["activity"][0]
+        self.assertEqual((latest["total_tokens"], latest["cost"]), (120, 0.4))
+        AgentKVJob.objects.filter(status=JobStatus.CANCELLED).update(
+            created_at=NOW - timedelta(days=9)
+        )
 
         limited = self._get("recent_activity", limit=2)["activity"]
         self.assertEqual([r["id"] for r in limited], [str(new_file.pk), str(done.pk)])

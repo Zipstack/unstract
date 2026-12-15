@@ -4,6 +4,9 @@ import { getCached, setCache } from "../helpers/metricsCache";
 import { useSessionStore } from "../store/session-store";
 import { useAxiosPrivate } from "./useAxiosPrivate";
 
+/** The server's reason for a failure, in drf_standardized_errors' shape. */
+const errorDetail = (err) => err.response?.data?.errors?.[0]?.detail;
+
 /**
  * Hook for fetching metrics overview (quick stats for a date range).
  * Uses localStorage caching with TTL matching backend.
@@ -51,6 +54,9 @@ function useMetricsOverview(startDate = null, endDate = null) {
         if (endDate) {
           params.append("end_date", endDate);
         }
+        if (skipCache) {
+          params.append("refresh", "true");
+        }
 
         const url = `/api/v1/unstract/${orgId}/metrics/overview/${
           params.toString() ? `?${params}` : ""
@@ -84,6 +90,8 @@ function useMetricsOverview(startDate = null, endDate = null) {
   return { data, loading, error, refetch };
 }
 
+const LOADING = { data: null, loading: true, error: "" };
+
 /**
  * Hook for fetching SuperExtract usage by extractor, API key and day.
  *
@@ -91,12 +99,14 @@ function useMetricsOverview(startDate = null, endDate = null) {
  *
  * @param {string} startDate - Start date (ISO 8601)
  * @param {string} endDate - End date (ISO 8601)
+ * @param {Object} staleRef - Set to true to make the next load skip the caches
  * @return {Object} { data, loading, error, refetch }
  */
-function useSuperExtractUsage(startDate, endDate) {
-  const [state, setState] = useState({ data: null, loading: true, error: "" });
+function useSuperExtractUsage(startDate, endDate, staleRef = null) {
+  const [state, setState] = useState(LOADING);
   const axiosPrivate = useAxiosPrivate();
   const orgId = useSessionStore().sessionDetails?.orgId;
+  const range = [orgId, startDate, endDate].join("|");
   // Only the newest request may set state: ranges can be changed faster than
   // they load.
   const latest = useRef(0);
@@ -106,18 +116,18 @@ function useSuperExtractUsage(startDate, endDate) {
       latest.current += 1;
       const request = latest.current;
       if (!orgId || !startDate || !endDate) {
-        setState({ data: null, loading: false, error: "" });
+        setState({ range, data: null, loading: false, error: "" });
         return;
       }
 
       const cacheParams = { org: orgId, startDate, endDate };
       const cached = skipCache ? null : getCached("superextract", cacheParams);
       if (cached) {
-        setState({ data: cached, loading: false, error: "" });
+        setState({ range, data: cached, loading: false, error: "" });
         return;
       }
 
-      setState((prev) => ({ ...prev, loading: true, error: "" }));
+      setState({ range, ...LOADING });
       try {
         const params = new URLSearchParams({
           start_date: startDate,
@@ -131,30 +141,40 @@ function useSuperExtractUsage(startDate, endDate) {
         );
         setCache("superextract", cacheParams, data);
         if (request === latest.current) {
-          setState({ data, loading: false, error: "" });
+          setState({ range, data, loading: false, error: "" });
         }
       } catch (err) {
         if (request === latest.current) {
           setState({
+            range,
             data: null,
             loading: false,
-            error:
-              err.response?.data?.message ||
-              "Failed to fetch SuperExtract usage",
+            error: errorDetail(err) || "Failed to fetch SuperExtract usage",
           });
         }
       }
     },
-    [axiosPrivate, orgId, startDate, endDate],
+    [axiosPrivate, orgId, startDate, endDate, range],
   );
 
   useEffect(() => {
-    fetchUsage();
-  }, [fetchUsage]);
+    const stale = Boolean(staleRef?.current);
+    if (stale) {
+      staleRef.current = false;
+    }
+    fetchUsage(stale);
+  }, [fetchUsage, staleRef]);
 
   const refetch = useCallback(() => fetchUsage(true), [fetchUsage]);
 
-  return { ...state, refetch };
+  // Until the new range starts loading, the state still holds the last one's.
+  const current = state.range === range ? state : LOADING;
+  return {
+    data: current.data,
+    loading: current.loading,
+    error: current.error,
+    refetch,
+  };
 }
 
 /**

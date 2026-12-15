@@ -1,9 +1,9 @@
 """Shape guards for the index migrations behind the dashboard's queries.
 
-Two from UN-4672 and one from UN-4772. The tables take live writes, so each index is built ``CONCURRENTLY`` in a
+The tables take live writes, so each index is built ``CONCURRENTLY`` in a
 hand-written, non-atomic migration whose ``AddIndex`` updates model state only. The
 suite runs with ``--no-migrations``, so the migration SQL is never executed in CI;
-regenerating either migration from ``Meta.indexes`` would land a write-blocking build
+regenerating one of them from ``Meta.indexes`` would land a write-blocking build
 with every other test green. The shape tests fail instead.
 
 The guard tests run each migration's ``_ASSERT_INDEX_MATCHES`` block against the index
@@ -18,6 +18,7 @@ import importlib
 from account_v2.models import PlatformKey
 from agent_kv.models import AgentKVJob
 from django.db import DatabaseError, connection, migrations, transaction
+from django.db.models import Q
 from django.db.utils import ProgrammingError
 from django.test import SimpleTestCase, TestCase
 from usage_v2.models import Usage
@@ -47,6 +48,8 @@ _CASES = [
         "name": "agent_kv_job_org_created_idx",
         "fields": ["organization", "created_at"],
         "columns": "(organization_id, created_at)",
+        "condition": Q(parent__isnull=True),
+        "where": "WHERE parent_id IS NULL",
         "table": "agent_kv_job",
         "other_column": "created_at",
     },
@@ -82,6 +85,7 @@ class IndexMigrationShapeTests(SimpleTestCase):
                     f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {case['name']}", create.sql
                 )
                 self.assertIn(case["columns"], create.sql)
+                self.assertIn(case.get("where", ""), create.sql)
                 self.assertIn(
                     f"DROP INDEX CONCURRENTLY IF EXISTS {case['name']}",
                     create.reverse_sql,
@@ -98,8 +102,11 @@ class IndexMigrationShapeTests(SimpleTestCase):
                 self.assertIsInstance(add, migrations.AddIndex)
                 self.assertEqual(add.index.name, case["name"])
                 self.assertEqual(list(add.index.fields), case["fields"])
-                declared = {i.name: list(i.fields) for i in case["model"]._meta.indexes}
-                self.assertEqual(declared.get(case["name"]), case["fields"])
+                self.assertEqual(add.index.condition, case.get("condition"))
+                declared = {i.name: i for i in case["model"]._meta.indexes}
+                index = declared[case["name"]]
+                self.assertEqual(list(index.fields), case["fields"])
+                self.assertEqual(index.condition, case.get("condition"))
 
 
 class IndexGuardTests(TestCase):
