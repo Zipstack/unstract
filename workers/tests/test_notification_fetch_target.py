@@ -43,6 +43,7 @@ def _run(target: httpx.Response | Exception, receiver_status: int = 200, **kwarg
         sent.append(call)
         response = requests.Response()
         response.status_code = receiver_status
+        response._content = str(call["headers"]).encode()  # one that echoes them
         return response
 
     with (
@@ -89,10 +90,11 @@ def test_it_sends_to_the_fetched_url_with_the_fetched_headers(caplog):
     assert _TOKEN not in caplog.text
 
 
-def test_a_failed_delivery_does_not_log_the_token(caplog):
+@pytest.mark.parametrize("status", [500, 302])
+def test_a_failed_delivery_does_not_log_the_token(caplog, status):
     caplog.set_level(logging.DEBUG)
 
-    sent, marks, _ = _run(_target(), receiver_status=500)
+    sent, marks, _ = _run(_target(), receiver_status=status)
 
     assert len(sent) == 1
     assert marks == [False]
@@ -100,14 +102,20 @@ def test_a_failed_delivery_does_not_log_the_token(caplog):
 
 
 def test_nothing_is_sent_when_there_is_no_longer_a_target():
-    sent, marks, _ = _run(httpx.Response(404))
+    sent, marks, _ = _run(httpx.Response(410))
 
     assert sent == []
     assert marks == [False]
 
 
 @pytest.mark.parametrize(
-    "answer", [httpx.Response(500), httpx.ConnectError("down"), httpx.Response(200)]
+    "answer",
+    [
+        httpx.Response(500),
+        httpx.Response(404),  # a backend that does not have the route yet
+        httpx.ConnectError("down"),
+        httpx.Response(200),
+    ],
 )
 def test_rows_are_left_to_be_retried_when_the_backend_cannot_answer(answer):
     sent, marks, _ = _run(answer)

@@ -2,12 +2,13 @@
 
 import logging
 
+from django.db import transaction
+from django.utils import timezone
 from notification_v2.helper import dispatch_notifications, is_failure_run
 from notification_v2.models import Notification, NotificationBuffer
 from pipeline_v2.dto import PipelineStatusPayload
 
-from agent_kv import job_log
-from agent_kv.models import AgentKVJob, JobLogLevel, JobStatus
+from agent_kv.models import AgentKVJob, AgentKVJobLog, JobLogLevel, JobStatus
 from unstract.core.data_models import ExecutionStatus
 
 logger = logging.getLogger(__name__)
@@ -58,27 +59,49 @@ def _notify(job_id) -> None:
         is_failure=is_failure,
     )
     dispatch_notifications(
-        notifications, payload.to_dict(), error_context=f"agent_kv_key={job.api_key.id}"
+        notifications,
+        payload.to_dict(),
+        error_context=f"agent_kv_key={job.api_key.id} job={job.id}",
     )
 
 
 def log_undelivered(buffer_row_ids) -> None:
     """Say in each job's log that a notification about it was given up on.
 
-    Never raises. Rows of other notifications are ignored.
+    Never raises. Ignores other owners' notifications, and one that was switched
+    off, which was not sent on purpose.
     """
     try:
-        rows = NotificationBuffer.objects.filter(
-            id__in=buffer_row_ids, notification__agent_kv_key__isnull=False
-        ).values_list("payload__execution_id", "organization_id", "notification__name")
-        for job_id, organization_id, name in rows:
-            job = AgentKVJob.objects.filter(
-                id=job_id, organization_id=organization_id, files_purged=False
-            ).first()
-            if job is None:
-                continue
-            # No URL or response: either can hold something private.
-            message = f'Notification "{name}" could not be delivered.'
-            job_log.append(job, [{"level": JobLogLevel.WARN.value, "message": message}])
+        rows = list(
+            NotificationBuffer.objects.filter(
+                id__in=buffer_row_ids,
+                notification__agent_kv_key__isnull=False,
+                notification__is_active=True,
+            ).values_list(
+                "payload__execution_id", "organization_id", "notification__name"
+            )
+        )
+        with transaction.atomic():
+            # The lock `AgentKVJob.mark_files_purged` takes, so that a purge
+            # cannot leave these lines behind.
+            jobs = {
+                (str(job_id), organization_id)
+                for job_id, organization_id in AgentKVJob.objects.select_for_update()
+                .filter(id__in={row[0] for row in rows}, files_purged=False)
+                .order_by("id")
+                .values_list("id", "organization_id")
+            }
+            now = timezone.now()
+            AgentKVJobLog.objects.bulk_create(
+                AgentKVJobLog(
+                    job_id=job_id,
+                    event_time=now,
+                    level=JobLogLevel.WARN.value,
+                    # No URL or response: either can hold something private.
+                    message=f'Notification "{name}" could not be delivered.',
+                )
+                for job_id, organization_id, name in rows
+                if (job_id, organization_id) in jobs
+            )
     except Exception:
         logger.exception("agent-kv: could not log undelivered notifications")

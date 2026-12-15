@@ -498,8 +498,9 @@ def _log_undelivered(ids: list[Any]) -> None:
 def get_buffer_target(request: HttpRequest) -> JsonResponse:
     """The URL and headers for one batch owned by a SuperExtract API key.
 
-    Read by the notification worker just before it sends. 404 once the batch is
-    no longer being sent or its notification was removed or switched off.
+    Read by the notification worker just before it sends. 410 once the batch is
+    no longer being sent or its notification was removed or switched off. Not
+    404, which a backend without this route would also answer.
 
     The response carries a credential: do not log it.
     """
@@ -527,7 +528,7 @@ def get_buffer_target(request: HttpRequest) -> JsonResponse:
         is_active=True,
     ).first()
     if notification is None:
-        return JsonResponse({"status": "error", "message": "Nothing to send"}, status=404)
+        return JsonResponse({"status": "error", "message": "Nothing to send"}, status=410)
     return JsonResponse(
         {"url": notification.url, "headers": build_webhook_headers(notification)}
     )
@@ -703,6 +704,7 @@ def _send_clubbed(
             id__in=buffer_ids,
             status=BufferStatus.SENDING.value,
         ).update(status=BufferStatus.DEAD_LETTER.value)
+        _log_undelivered(buffer_ids)
     except Exception:
         # TRANSIENT transport/broker failure — revert to PENDING (outside the
         # committed txn) so the next flush tick retries. Guard on SENDING so a row

@@ -14,19 +14,26 @@ if not apps.ready:
     django.setup()
 
 from account_v2.models import Organization, User  # noqa: E402
+from api_v2.models import APIDeployment  # noqa: E402
+from django.conf import settings  # noqa: E402
 from django.db import connection  # noqa: E402
 from django.test import RequestFactory, TestCase, override_settings  # noqa: E402
+from django.test.utils import CaptureQueriesContext  # noqa: E402
+from django.urls import resolve  # noqa: E402
 from django.utils import timezone  # noqa: E402
 from notification_v2 import internal_api_views as buffer_views  # noqa: E402
 from notification_v2.models import Notification, NotificationBuffer  # noqa: E402
+from notification_v2.serializers import NotificationSerializer  # noqa: E402
 from notification_v2.views import NotificationViewSet  # noqa: E402
 from rest_framework.test import APIRequestFactory, force_authenticate  # noqa: E402
 from utils.user_context import UserContext  # noqa: E402
+from workflow_manager.workflow_v2.models.workflow import Workflow  # noqa: E402
 
 from agent_kv import execution_views as ev  # noqa: E402
 from agent_kv import internal_views as iv  # noqa: E402
 from agent_kv import job_log, maintenance  # noqa: E402
-from agent_kv.models import AgentKVJob, AgentKVKey, JobStatus  # noqa: E402
+from agent_kv.job_serializers import AgentKVJobLogSerializer  # noqa: E402
+from agent_kv.models import AgentKVJob, AgentKVJobLog, AgentKVKey, JobStatus  # noqa: E402
 from agent_kv.notification_views import AgentKVKeyNotificationViewSet  # noqa: E402
 from agent_kv.tests.test_multi_extractor import MultiExtractorTestCase  # noqa: E402
 
@@ -141,7 +148,7 @@ class TestTheSetting(KeyNotificationTestCase):
         for response in responses:
             assert TOKEN not in str(response.data)
         assert responses[1].data[0]["authorization_key_masked"] == "****-cret"
-        assert "authorization_secret" not in responses[2].data
+        assert not {"authorization_key", "authorization_secret"} & set(responses[2].data)
         assert TOKEN not in self.caplog.text
 
     def test_a_short_token_shows_no_characters(self):
@@ -226,6 +233,7 @@ class TestTheSetting(KeyNotificationTestCase):
             ({**custom, "authorization_header": ""}, "authorization_header"),
             ({**custom, "authorization_header": "a: b"}, "authorization_header"),
             ({**custom, "authorization_header": "Host"}, "authorization_header"),
+            ({**custom, "authorization_header": "content-type"}, "authorization_header"),
         ):
             out = self.call("post", {**BEARER, **over})
             assert out.status_code == 400, over
@@ -239,8 +247,27 @@ class TestTheSetting(KeyNotificationTestCase):
             ENCRYPTION_KEY="BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA="
         ):
             assert self.call("get").status_code == 200
+            out = self.call("put", SAVED, pk=pk)
+            assert _refused(out) == ["authorization_key"]
+            assert self.call("patch", {"is_active": False}, pk=pk).status_code == 200
             assert self.call("put", BEARER, pk=pk).status_code == 200
             assert Notification.objects.get(id=pk).credential == TOKEN
+
+    def test_a_kept_token_must_suit_a_new_type(self):
+        pk = self.create(authorization_type="API_KEY", authorization_key="Bearer abc").id
+
+        out = self.call("put", SAVED, pk=pk)
+
+        assert _refused(out) == ["authorization_key"]
+        assert Notification.objects.get(id=pk).authorization_type == "API_KEY"
+
+    def test_an_edit_locks_the_row(self):
+        pk = self.create().id
+
+        for method in ("put", "patch"):
+            with CaptureQueriesContext(connection) as queries:
+                assert self.call(method, SAVED, pk=pk).status_code == 200
+            assert any("FOR UPDATE" in q["sql"] for q in queries), method
 
     def test_names_are_unique_per_key(self):
         self.create()
@@ -300,6 +327,9 @@ class TestWhoMayTouchIt(KeyNotificationTestCase):
         force_authenticate(request, user=self.user)
 
         assert NotificationViewSet.as_view({"get": "list"})(request).data == []
+        assert not NotificationViewSet(kwargs={}).get_queryset().exists()
+        fields = set(NotificationSerializer().fields)
+        assert not {"agent_kv_key", "authorization_secret"} & fields
         for method in ("get", "patch", "delete"):
             request = getattr(APIRequestFactory(), method)("/x", {}, format="json")
             force_authenticate(request, user=self.user)
@@ -388,6 +418,49 @@ class TestDelivery(KeyNotificationTestCase):
                 "url": URL,
                 "headers": {"Content-Type": "application/json", **headers},
             }
+        assert TOKEN not in self.caplog.text
+
+    def test_a_deployments_notification_is_sent_with_its_own_header(self):
+        workflow = Workflow.objects.create(workflow_name="w", organization=self.org)
+        api = APIDeployment.objects.create(
+            api_name="d", workflow=workflow, organization=self.org
+        )
+        self.buffer(
+            Notification.objects.create(
+                api=api,
+                url=URL,
+                platform="API",
+                authorization_type="BEARER",
+                authorization_key=TOKEN,
+            )
+        )
+
+        [message] = self.flush()
+
+        assert message["args"][2]["Authorization"] == f"Bearer {TOKEN}"
+        assert "fetch_target" not in message["kwargs"]
+
+    def test_an_unreadable_token_does_not_stop_the_others(self):
+        self.create()
+        self.create(name="open", authorization_type="NONE")
+        job = AgentKVJob.objects.create(api_key=self.key, organization=self.org)
+
+        with override_settings(
+            ENCRYPTION_KEY="BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA="
+        ):
+            with self.captureOnCommitCallbacks(execute=True):
+                AgentKVJob.mark_terminal(job.id, self.org.id, JobStatus.COMPLETED)
+            NotificationBuffer.objects.update(flush_after=timezone.now())
+            assert len(self.flush()) == 2
+
+    def test_the_routes(self):
+        target = resolve("/internal/v1/webhook/buffer/target/")
+        assert target.func == buffer_views.get_buffer_target
+        base = f"/{settings.PATH_PREFIX}/unstract/agent-kv/keys/{self.key.id}"
+        for path in ("notifications/", f"notifications/{self.key.id}/"):
+            assert (
+                resolve(f"{base}/{path}").func.cls is AgentKVKeyNotificationViewSet
+            )
 
     def test_two_notifications_on_one_url_are_not_sent_together(self):
         for name in ("one", "two"):
@@ -398,13 +471,13 @@ class TestDelivery(KeyNotificationTestCase):
     def test_there_is_no_target_once_it_should_not_be_sent(self):
         notification = self.create()
         row = self.buffer(notification)
-        assert self.target([row.id]).status_code == 404  # not claimed yet
+        assert self.target([row.id]).status_code == 410  # not claimed yet
         self.flush()
         assert self.target([row.id]).status_code == 200
 
-        assert self.target([row.id], org_id=self.org.id + 1).status_code == 404
+        assert self.target([row.id], org_id=self.org.id + 1).status_code == 410
         Notification.objects.update(is_active=False)
-        assert self.target([row.id]).status_code == 404
+        assert self.target([row.id]).status_code == 410
 
     def test_an_undelivered_one_is_in_the_jobs_log(self):
         from notification_v2.helper import enqueue
@@ -424,6 +497,32 @@ class TestDelivery(KeyNotificationTestCase):
 
         [line] = job_log.read(job, after=0, min_level="WARN", limit=10)
         assert line["message"] == 'Notification "hook" could not be delivered.'
+        assert line["extractor"] is None
+        [row] = AgentKVJobLogSerializer(job_log.lines_of(job), many=True).data
+        assert row["extractor"] is None
+
+    def test_what_is_not_logged_as_undelivered(self):
+        from agent_kv.notifications import log_undelivered
+        from notification_v2.helper import enqueue
+
+        purged, switched_off, wanted = (
+            AgentKVJob.objects.create(
+                api_key=self.key, organization=self.org, files_purged=purged
+            )
+            for purged in (True, False, False)
+        )
+        on, off = self.create(), self.create(name="off", is_active=False)
+        ids = [
+            enqueue(notification, {"execution_id": str(job.id)}).id
+            for notification, job in ((on, purged), (off, switched_off), (on, wanted))
+        ]
+
+        with CaptureQueriesContext(connection) as queries:
+            log_undelivered(ids)
+
+        [line] = AgentKVJobLog.objects.all()
+        assert line.job_id == wanted.id
+        assert any("FOR UPDATE" in q["sql"] for q in queries)
 
     def test_a_delivered_one_is_not(self):
         from notification_v2.helper import enqueue
@@ -465,7 +564,7 @@ class TestDelivery(KeyNotificationTestCase):
         self.flush()
         Notification.objects.update(agent_kv_key=None)
 
-        assert self.target([row.id]).status_code == 404
+        assert self.target([row.id]).status_code == 410
 
 
 class TestEveryTerminalPath(MultiExtractorTestCase):

@@ -545,7 +545,7 @@ class JobLogLevel(models.TextChoices):
 
 
 class AgentKVJobLog(models.Model):
-    """One line of a job's execution log, as the executor reported it.
+    """One line of a job's execution log.
 
     Read back by `GET <job_id>/logs`. Ordered by `id`, which is also the
     caller's cursor. Org scoping goes through the job, which every read and
@@ -568,6 +568,11 @@ class AgentKVJobLog(models.Model):
     class Meta:
         db_table = "agent_kv_job_log"
         indexes = [models.Index(fields=["job", "id"], name="agent_kv_job_log_job_id_idx")]
+
+    @property
+    def extractor(self) -> str | None:
+        """Whose run the line is from. None for one about a whole multi-extractor job."""
+        return None if self.job.is_multi else self.job.extractor
 
 
 class AgentKVHitlConfig(DefaultOrganizationMixin, BaseModel):

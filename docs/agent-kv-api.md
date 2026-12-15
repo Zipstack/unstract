@@ -815,6 +815,7 @@ one status document, one result, one webhook, one review record.
   the OCR text `kv` produced and reports `pages: 0`. If `kv` fails before finishing
   OCR, `table` runs its own OCR and reports its own pages.
 - **Logs** (§4a) combine both extractors' lines, each carrying an `extractor` field.
+  It is null on a line about the job as a whole, such as an undelivered notification.
 - **`extraction_priority`** (§3g) is job-level, so both extractors run with the same one.
 
 ### 3g. `extraction_priority` — OCR text or page image
@@ -988,8 +989,8 @@ lines.
 }
 ```
 
-- A line carries step names, reason codes, counts and timings, **never document
-  content**.
+- A line carries step names, reason codes, counts, timings and notification names,
+  **never document content**.
 - Only the `kv` extractor writes a log today. Any job's log can also say that a
   notification about it could not be delivered (§8a).
 - A job keeps at most 5,000 lines; past that, later lines are dropped.
@@ -1757,8 +1758,7 @@ own module docstring says so:
   `send_webhook` exposes a generic `allow_http` escape hatch (for explicitly
   configured dev environments elsewhere), but the Agent-KV caller
   (`_maybe_webhook`) never passes it, so the sink allows https to public hosts
-  only. `check_webhook_url` applies the same rule up front, to a submit and to a
-  key's notifications (§8a), with `resolve=False` — a URL the sink could never dial is a 400
+  only. `check_webhook_url` applies the same rule up front, with `resolve=False` — a URL the sink could never dial is a 400
   instead of a 202 followed by silence. DNS stays off the request thread, so a
   hostname that resolves inward is still caught at the sink rather than here.
 - **No redirects** (`allow_redirects=False`).
@@ -1792,8 +1792,9 @@ own module docstring says so:
 
 Test/dev stacks only: `AGENT_KV_WEBHOOK_INSECURE_ALLOW_HTTP_PRIVATE=1` on the
 ide-callback worker waives both guards (http scheme and non-public host) so the
-e2e lane can deliver to a receiver on the compose host. Never set it in
-production.
+e2e lane can deliver to a receiver on the compose host. It does not reach the
+notification worker, which still refuses a private host for a key's notifications
+(§8a). Never set it in production.
 
 ### 8a. Notifications set up on an API key
 
@@ -1831,7 +1832,9 @@ limits a notification to failed and cancelled jobs.
 }
 ```
 
-A body with a single event also repeats that event's fields at the top level.
+A failed job's event also has `error_message`, the job's error. A body with a single
+event has extra top-level fields, kept for existing API deployment receivers; read
+`events`.
 
 **When.** Events are grouped and sent once per interval: the organization's notification
 interval in Platform settings, otherwise `NOTIFICATION_CLUB_INTERVAL`. Each notification
@@ -1845,18 +1848,26 @@ organization admins only.
 | Field | Meaning |
 |---|---|
 | `name` | Unique within the key |
-| `url` | https, public host: the rules `webhook_url` follows |
+| `url` | https, public host. Required |
+| `notification_type` | `WEBHOOK`. Required |
 | `platform` | `API` or `SLACK` |
 | `authorization_type` | `BEARER`, `API_KEY`, `CUSTOM_HEADER` or `NONE` |
 | `authorization_key` | Encrypted at rest and write-only: reads return `authorization_key_masked` instead, `****-` and the last four characters (`****` alone when the key is shorter than 12) |
 | `authorization_header` | The header name, for `CUSTOM_HEADER` |
 | `notify_on_failures` | Only failed and cancelled jobs |
 | `is_active` | Off sends nothing |
+| `max_retries` | Has no effect: a delivery is tried once |
 
 Changing `url` requires sending `authorization_key` again, so a saved key never reaches
-a URL it was not entered for. Leaving it out with `url` unchanged keeps it. The queue
-message does not contain it: the notification worker reads the URL and headers from the
-backend just before sending. Deploy that worker before the backend.
+a URL it was not entered for. Leaving it out with `url` unchanged keeps it, unless it
+can no longer be read or does not suit a new `authorization_type`. The queue message
+does not contain it: the notification worker reads the URL and headers from the backend
+just before sending.
+
+**Deploying.** Deploy the notification worker before the backend. An older backend does
+not know about the credential and sends a key's pending events without it, so set these
+notifications up after the rollout, and switch them off before rolling back. An older
+backend also cannot delete a key that has one.
 
 ## 9. Retention and TTL
 

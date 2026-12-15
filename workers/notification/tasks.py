@@ -256,7 +256,7 @@ def _fetch_target(
             },
             timeout=10.0,
         )
-    if response.status_code == 404:
+    if response.status_code == 410:
         return None
     response.raise_for_status()
     target = response.json()
@@ -317,9 +317,11 @@ def send_webhook_notification(
             target = _fetch_target(buffer_row_ids or [], organization_id)
         except Exception as e:  # noqa: BLE001
             # The rows stay SENDING, so the backend's reaper queues them again.
+            status = getattr(getattr(e, "response", None), "status_code", None)
             logger.error(
                 f"Could not read the webhook target for {len(buffer_row_ids or [])} "
-                f"buffered notification(s): {type(e).__name__}; will be retried"
+                f"buffered notification(s) of org {organization_id}: "
+                f"{type(e).__name__} status={status}; will be retried"
             )
             return None
         if target is None:

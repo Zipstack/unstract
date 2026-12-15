@@ -106,5 +106,4 @@ class AgentKVJobLogViewSet(viewsets.ReadOnlyModelViewSet):
         # ``OrganizationFilterBackend`` discovers ``job__organization`` by BFS
         # and fails closed if it ever cannot. ``test_job_log_views`` pins that
         # discovered path so a field reorder cannot quietly change it.
-        # A multi-extractor job's lines are its children's (`job_log.lines_of`).
         return job_log.lines_of(job).select_related("job")

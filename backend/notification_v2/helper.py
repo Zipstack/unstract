@@ -92,8 +92,7 @@ def get_org_club_interval_seconds(organization: Organization) -> int:
 def build_webhook_headers(notification: Notification) -> dict[str, str]:
     """Build HTTP headers for a webhook dispatch from the notification's auth.
 
-    Used by the buffer flush in ``internal_api_views._dispatch_group`` to
-    pass live auth headers through to the Celery task.
+    The result holds the credential.
     """
     headers = {"Content-Type": "application/json"}
     auth_type_raw = (notification.authorization_type or "").upper()
@@ -166,7 +165,7 @@ def enqueue(notification: Notification, payload: dict[str, Any]) -> Notification
     notification's auth changes mid-window. Returns the persisted row.
 
     Raises ValueError if the notification has no resolvable organization
-    (defensive — the FK chain via pipeline/api always provides one in practice).
+    (defensive — its owner always provides one in practice).
     """
     organization = _resolve_organization(notification)
     if organization is None:

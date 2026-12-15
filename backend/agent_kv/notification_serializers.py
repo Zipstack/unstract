@@ -114,7 +114,7 @@ class AgentKVKeyNotificationSerializer(NotificationSerializer):
             self._check_key(auth_type, key)
             data["authorization_secret"] = {SECRET_FIELD: key}
         else:
-            self._check_saved_key_may_be_kept(data)
+            self._check_saved_key_may_be_kept(data, auth_type)
 
     @staticmethod
     def _check_header_name(name):
@@ -150,7 +150,7 @@ class AgentKVKeyNotificationSerializer(NotificationSerializer):
                 }
             )
 
-    def _check_saved_key_may_be_kept(self, data):
+    def _check_saved_key_may_be_kept(self, data, auth_type):
         saved = self.instance
         if saved is None or saved.authorization_type == AuthorizationType.NONE.value:
             raise serializers.ValidationError(
@@ -165,3 +165,19 @@ class AgentKVKeyNotificationSerializer(NotificationSerializer):
                     )
                 }
             )
+        try:
+            key = saved.credential
+        except InvalidEncryptionKey:
+            key = None
+        if not key:
+            # One that can no longer be read can still be switched off.
+            if data.get("is_active", saved.is_active):
+                raise serializers.ValidationError(
+                    {
+                        "authorization_key": (
+                            "The saved key can no longer be read. Enter it again."
+                        )
+                    }
+                )
+        elif auth_type.value != saved.authorization_type:
+            self._check_key(auth_type, key)

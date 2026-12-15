@@ -1,4 +1,11 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
@@ -35,6 +42,9 @@ vi.mock("react-router-dom", async () => {
   return { ...actual, useNavigate: () => vi.fn() };
 });
 
+const { ConfirmHost } = await import(
+  "../../widgets/confirm-modal/ConfirmHost.jsx"
+);
 const { AgentKvKeys } = await import("./AgentKvKeys.jsx");
 
 describe("AgentKvKeys", () => {
@@ -144,5 +154,89 @@ describe("AgentKvKeys", () => {
     expect(
       urls.filter((url) => url.includes("/org_test/notifications/")),
     ).toEqual([]);
+  });
+
+  it("creates and deletes a notification on the key it was opened for", async () => {
+    const base = "/api/v1/unstract/org_test/agent-kv/keys/key-1/notifications/";
+    axiosPrivate.mockImplementation(({ url, method }) => {
+      if (method === "POST") {
+        return Promise.resolve({ data: { id: "n-9", name: "made" } });
+      }
+      return Promise.resolve({
+        data: url === base ? [] : [{ id: "key-1", name: "invoices" }],
+      });
+    });
+    const { baseElement } = render(
+      <>
+        <AgentKvKeys />
+        <ConfirmHost />
+      </>,
+    );
+
+    fireEvent.click(await screen.findByLabelText("Notifications for invoices"));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Create Notification" }),
+    );
+    for (const [id, value] of [
+      ["name", "made"],
+      ["url", "https://example.com/hook"],
+      ["authorization_key", "token"],
+    ]) {
+      fireEvent.change(baseElement.querySelector(`#${id}`), {
+        target: { value },
+      });
+    }
+    fireEvent.click(
+      screen.getByRole("button", { name: "Create Notification" }),
+    );
+    const row = (await screen.findByText("made")).closest("tr");
+    expect(axiosPrivate).toHaveBeenCalledWith(
+      expect.objectContaining({ method: "POST", url: base }),
+    );
+
+    const buttons = within(row).getAllByRole("button");
+    fireEvent.click(buttons[buttons.length - 1]);
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm" }));
+    await waitFor(() =>
+      expect(axiosPrivate).toHaveBeenCalledWith(
+        expect.objectContaining({ method: "DELETE", url: `${base}n-9/` }),
+      ),
+    );
+  });
+
+  it("does not show one key's notifications under another", async () => {
+    const pending = {};
+    axiosPrivate.mockImplementation(({ url }) => {
+      const key = url.match(/keys\/(key-\d)\/notifications/)?.[1];
+      if (key) {
+        return new Promise((resolve, reject) => {
+          pending[key] = { resolve, reject };
+        });
+      }
+      return Promise.resolve({
+        data: [
+          { id: "key-1", name: "invoices" },
+          { id: "key-2", name: "receipts" },
+        ],
+      });
+    });
+    render(<AgentKvKeys />);
+
+    fireEvent.click(await screen.findByLabelText("Notifications for invoices"));
+    await waitFor(() => expect(pending["key-1"]).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: /close/i }));
+    await act(async () => {
+      pending["key-1"].resolve({
+        data: [{ id: "n-1", name: "invoices hook" }],
+      });
+    });
+    fireEvent.click(screen.getByLabelText("Notifications for receipts"));
+    await waitFor(() => expect(pending["key-2"]).toBeDefined());
+    await act(async () => {
+      pending["key-2"].reject(new Error("down"));
+    });
+
+    expect(screen.getByText("Setup Notifications")).toBeInTheDocument();
+    expect(screen.queryByText("invoices hook")).not.toBeInTheDocument();
   });
 });

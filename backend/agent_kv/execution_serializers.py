@@ -802,14 +802,14 @@ class ExtractorSerializer(serializers.Serializer):
 
 
 def check_webhook_url(value: str, name: str = "webhook_url") -> str:
-    """Refuse on save or submit what the sink will refuse at delivery.
+    """Refuse on save or submit a URL that should never be dialled.
 
-    Shared by the submit request and the key's webhook setting.
+    Shared by a request's `webhook_url` and a key's notifications.
 
     `URLField` alone accepts `http://`, `localhost` and private address
-    literals, none of which this API will ever dial: `send_webhook` is
-    called without `allow_http`, so the sink allows https to public hosts
-    only. The caller therefore got a 202 and a webhook that never arrived,
+    literals. For a request's `webhook_url`, `send_webhook` is called
+    without `allow_http`, so the sink allows https to public hosts only.
+    The caller therefore got a 202 and a webhook that never arrived,
     with nothing in the response contradicting the "https-only" promise in
     the docs -- and on the cancel path `agent_kv_cancelled` treats the
     refusal as a delivery failure and burns its whole retry budget on a
@@ -824,11 +824,10 @@ def check_webhook_url(value: str, name: str = "webhook_url") -> str:
     if not value:
         return value
     if settings.AGENT_KV_WEBHOOK_INSECURE_ALLOW_HTTP_PRIVATE:
-        # The same test/dev waiver the delivery sink reads. Both sides
-        # must honour it or they disagree: with the check only at submit,
-        # the e2e webhook scenario 400s before a job exists; with it only
-        # at the sink, this validation is the thing that breaks it. Unset
-        # in production.
+        # Test/dev only, unset in production. `ide_callback` reads the same
+        # waiver when it delivers a request's `webhook_url`. The notification
+        # worker, which delivers a key's notifications, does not: it still
+        # refuses a private host.
         return value
     reason = webhook_url_refusal(value, allowed_schemes=("https",), resolve=False)
     if reason is not None:

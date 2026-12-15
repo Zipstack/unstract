@@ -11,6 +11,9 @@ class Migration(migrations.Migration):
         ("notification_v2", "0003_alter_notificationbuffer_organization"),
     ]
 
+    # The foreign key is enforced on purpose: a release without this column cannot
+    # delete a SuperExtract key that has a notification (the request fails), which
+    # is better than leaving behind a row that holds a credential and is on no screen.
     operations = [
         migrations.AddField(
             model_name="notification",

@@ -48,10 +48,10 @@ try {
  * the key itself.
  */
 function AgentKvKeys() {
-  // Which key's review settings are open, or null. Held here rather than in
-  // the modal so the modal unmounts between keys: it loads the configuration
-  // for one key on mount, and a kept-alive instance would show the previous
-  // key's rules for as long as the fetch took.
+  // Which key's review settings or notifications are open, or null. Held here
+  // rather than in the modal so the modal unmounts between keys: it loads one
+  // key's data on mount, and a kept-alive instance would show the previous
+  // key's for as long as the fetch took.
   const [settingsFor, setSettingsFor] = useState(null);
   const [notificationsFor, setNotificationsFor] = useState(null);
 
@@ -149,13 +149,15 @@ function AgentKvKeys() {
           </Typography.Text>
         )}
       />
-      <NotificationModal
-        open={Boolean(notificationsFor)}
-        setOpen={() => setNotificationsFor(null)}
-        type="agent_kv_key"
-        id={notificationsFor?.id}
-        service={notificationService}
-      />
+      {notificationsFor && (
+        <NotificationModal
+          open
+          setOpen={() => setNotificationsFor(null)}
+          type="agent_kv_key"
+          id={notificationsFor.id}
+          service={notificationService}
+        />
+      )}
       {AgentKvHitlSettings && settingsFor && (
         <AgentKvHitlSettings
           agentKvKey={settingsFor}

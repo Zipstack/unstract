@@ -1,8 +1,8 @@
-"""A job's execution log: what the executor reports, and how it is read back.
+"""A job's execution log: how it is written, and how it is read back.
 
 The executor posts lines through the internal `jobs/<id>/logs/` endpoint while
-a job runs; a caller reads them with `GET <job_id>/logs`. Lines carry reason
-codes and counts only, never document content, and are deleted with the job's
+a job runs; a caller reads them with `GET <job_id>/logs`. Lines never
+carry document content, and are deleted with the job's
 files (`AgentKVJob.mark_files_purged`).
 """
 
@@ -94,8 +94,9 @@ def lines_of(job: AgentKVJob):
     """The log rows that belong to `job`, as a queryset.
 
     For the parent of a multi-extractor job that is its children's lines, plus
-    any about the job as a whole (an undelivered notification). `seq` is the row id, unique across
-    every job, so one cursor pages the merged log the same way it pages one.
+    any about the job as a whole (an undelivered notification). `seq` is the row
+    id, unique across every job, so one cursor pages the merged log the same way
+    it pages one.
     """
     if job.is_multi:
         return AgentKVJobLog.objects.filter(Q(job__parent_id=job.id) | Q(job=job))
@@ -106,7 +107,8 @@ def read(job: AgentKVJob, *, after: int, min_level: str | None, limit: int) -> l
     """The job's lines with `seq` above `after`, oldest first.
 
     A multi-extractor job's lines also carry `extractor`, since they come from
-    several runs interleaved. A single-extractor job's do not: its one
+    several runs interleaved; it is null on a line about the job as a whole. A
+    single-extractor job's do not: its one
     extractor is already in the status document, and its lines keep the shape
     they have always had.
     """
@@ -131,6 +133,6 @@ def read(job: AgentKVJob, *, after: int, min_level: str | None, limit: int) -> l
             "message": row.message,
         }
         if multi:
-            line["extractor"] = row.job.extractor
+            line["extractor"] = row.extractor
         out.append(line)
     return out

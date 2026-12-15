@@ -121,4 +121,16 @@ describe("CreateNotification with a key the API does not return", () => {
       authorization_key: "new",
     });
   });
+
+  it("keeps it again once the URL is put back", async () => {
+    const handleUpdate = vi.fn();
+    const { container } = renderForm(SAVED, handleUpdate);
+    const url = container.querySelector("#url");
+
+    fireEvent.change(url, { target: { value: "https://other.example/hook" } });
+    fireEvent.change(url, { target: { value: SAVED.url } });
+    submit();
+
+    await waitFor(() => expect(handleUpdate).toHaveBeenCalled());
+  });
 });
