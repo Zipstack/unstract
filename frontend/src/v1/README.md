@@ -93,7 +93,8 @@ is convention.
   timer, announced again). A `requestId` is shown on the toast.
 - A screen's states (loading, empty, no results, error, no permission) come
   from `components/patterns/screen-states/`; its README says which to use. A
-  page never draws its own. Loading is a skeleton, never a spinner inside a
+  page never draws its own; a `DataTable` list uses the table's own loading
+  and error. Loading is a skeleton, never a spinner inside a
   card; `Spinner` sits only in buttons and running text. An error on part of
   a screen, including a `QueryView` section, is an `ErrorState` above the
   content, with Retry; a page that handles its own load and fails on the first

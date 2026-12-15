@@ -25,7 +25,7 @@ gets `LoadingDetail` and `ErrorState`; pass `loading` for another layout.
 
 | State | Component | Use it for |
 | --- | --- | --- |
-| Loading | `LoadingTable` | A list or table's rows (`rows`, `columns`) |
+| Loading | `LoadingTable` | A table that is not a `DataTable` (`rows`, `columns`) |
 | | `LoadingCards` | A grid of cards (`cards`) |
 | | `LoadingDetail` | A detail panel or a section (`sections`) |
 | Empty | `EmptyState` | Nothing exists yet: the page's copy and the create flow |
@@ -59,6 +59,10 @@ five-state helper looks for `loading`, `empty`, `error` and `noPermission`;
 - **No permission removes actions, it does not disable them.** `NoPermission`
   has no action; its title and description default to the generic copy. On a
   page the user may open, remove the controls they may not use.
+- **A list is a `DataTable`, which draws its own loading rows and error.**
+  Pass it `loading` and `error`, and put `EmptyState` and `NoResults` in its
+  `empty` and `noResults` slots. Its loading and error do not carry the
+  `STATE_TEST_IDS` ids.
 - Headings: the panel states (`EmptyState`, `NoResults`, `ErrorPanel`) are
   `h2`, under the page's `h1` in the context bar.
   `NoPermission` is the page's `h1`, since the gate draws it without the
