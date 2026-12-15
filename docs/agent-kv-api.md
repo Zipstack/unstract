@@ -990,10 +990,11 @@ lines.
 
 - A line carries step names, reason codes, counts and timings, **never document
   content**.
-- `table` logs its main steps (finding the table, reading its structure, extracting
-  and checking rows, writing the output) with row and page counts, pages it could not
-  process, and how the job ended. It has one stage, `table_extraction`, and does not
-  log LLM retries.
+- `table` logs its main steps with row and page counts, and how the job ended.
+  Checking cells appears only with `extraction_priority: "image"`, and shaping the
+  output only with `json_structure`. If the job completes, the pages it could not
+  process are listed as warnings. The stage is `table_extraction`, and empty on the
+  last line. LLM retries are not logged.
 - A job keeps at most 5,000 lines; past that, later lines are dropped.
 - The log lives as long as the result: past `expires_at`, or after a `DELETE`, it is
   deleted with the job's files and this endpoint returns 404. An unknown job id, or
