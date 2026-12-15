@@ -6,11 +6,7 @@ import {
 import { STATE_TEST_IDS } from "@v1/lib/testIds";
 import type { JSX } from "react";
 
-/*
- * The three loading layouts a screen needs, all from the section 8 bar recipe
- * in Skeleton. Each is one status region named by `label`, and never holds a
- * spinner.
- */
+/* Built on Skeleton's section 8 bar recipe. */
 
 type LoadingProps = Readonly<{
   /** What is loading, read by screen readers ("Loading projects"). */

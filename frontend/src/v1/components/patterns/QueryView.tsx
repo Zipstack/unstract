@@ -15,8 +15,8 @@ export type QueryViewProps<T> = Readonly<{
 
 /**
  * Renders a query's states: a skeleton while loading, an ErrorState with
- * Retry when the first fetch failed (a 401 keeps the skeleton, a 403 is
- * NoPermission, as retrying cannot change it), and
+ * Retry when the first fetch failed (a 401 keeps the skeleton, a forbidden
+ * one is NoPermission, as retrying cannot change it), and
  * `children(data)` otherwise (a failed refresh keeps the data; app/query.ts
  * toasts it).
  */
@@ -54,7 +54,7 @@ function FirstFetchError({
 }: Readonly<{ query: UseQueryResult<unknown> }>): JSX.Element {
   const error = toApiError(query.error);
   if (error.kind === "forbidden") {
-    return <NoPermission />;
+    return <NoPermission heading="h2" title="You don't have access to this" />;
   }
   return (
     <ErrorState

@@ -91,15 +91,9 @@ is convention.
   limit, timed toasts go before persistent ones; if all three are persistent
   the oldest goes. Reusing an `id` replaces a toast with a fresh one (new
   timer, announced again). A `requestId` is shown on the toast.
-- A screen's states (loading, empty, no results, error, no permission) come
-  from `components/patterns/screen-states/`; its README says which to use. A
-  page never draws its own; a `DataTable` list uses the table's own loading
-  and error, its first load included. Loading is a skeleton, never a spinner
-  inside a card; `Spinner` sits only in buttons and running text. An error on
-  part of a screen, including any `QueryView`, is an `ErrorState` above the
-  content, with Retry; a page with nothing else to show whose first load
-  fails is an `ErrorPanel`, except a `DataTable` list and a route gate that
-  stands in for the page.
+- A screen's states come from `components/patterns/screen-states/`, never
+  drawn by the page, so the product has one pattern; its README says why.
+  `Spinner` sits only in buttons and running text.
 
 ## Charts
 
@@ -227,9 +221,8 @@ is convention.
 - Server state goes through TanStack Query with the typed functions in
   `services/`; `services/README.md` has the contract. `V1App` mounts the one
   QueryClient (`app/query.ts`), which reports every failure.
-- Render a read with `QueryView` (`components/patterns/`): the screen-state
-  kit's skeleton, its inline error with Retry (`NoPermission` on a 403), then
-  the data. A `useAppForm` form passes a failed save
+- Render a read with `QueryView` (`components/patterns/`), which draws its
+  screen states. A `useAppForm` form passes a failed save
   to `applyServerErrors()` (`components/patterns/form`), which maps it with
   `mapFieldErrors()` onto the fields on screen; other forms call
   `mapFieldErrors()` from `@v1/services/errors` directly.

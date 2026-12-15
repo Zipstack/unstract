@@ -123,6 +123,10 @@ it("shows NoPermission, with no alert or Retry, when the first fetch is forbidde
   expect(
     await screen.findByTestId(STATE_TEST_IDS.noPermission),
   ).toBeInTheDocument();
+  // Inside a page, under the context bar's h1.
+  expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(
+    "You don't have access to this",
+  );
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
 });

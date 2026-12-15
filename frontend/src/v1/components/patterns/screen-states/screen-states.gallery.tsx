@@ -6,10 +6,8 @@ import { LoadingCards, LoadingDetail, LoadingTable } from "./Loading";
 import { NoPermission } from "./NoPermission";
 
 /*
- * Every screen state and variant, each inside a page frame (main's padding on
- * the page background), for the component gallery. markup.test.tsx renders
- * each one, snapshots its markup and runs the accessibility scan on it in
- * Light, Dark and Unstract.
+ * Every screen state and variant, each in a page frame (main's padding on the
+ * page background), for the component gallery.
  */
 
 export type GalleryEntry = Readonly<{ name: string; element: ReactElement }>;

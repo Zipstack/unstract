@@ -131,7 +131,9 @@ async function driveState(
         release = resolve;
       });
       const rest = passThrough(screen);
+      let held = false;
       const hold = async (route: Route) => {
+        held = true;
         await gate;
         // The page may have navigated away after a failure; nothing to answer.
         await rest(route).catch(() => null);
@@ -147,6 +149,8 @@ async function driveState(
           (err: unknown) => err,
         );
         try {
+          // Wait for the screen's own request: the route gate's skeleton carries the loading id too.
+          await expect.poll(() => held, { timeout }).toBe(true);
           await expect(locatorFor("loading")).toBeVisible({ timeout });
           await expect(screen.rest(page)).toBeHidden({ timeout });
         } finally {

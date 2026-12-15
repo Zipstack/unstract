@@ -310,6 +310,21 @@ describe("RouteGate", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("offers sign-out when the profile is refused after the organisation is set", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    mockApi(
+      http.get("/api/v1/unstract/:org/users/profile/", () =>
+        HttpResponse.json({}, { status: 403 }),
+      ),
+      ...sessionHandlers(member),
+    );
+    renderGate("authenticated");
+    expect(
+      await screen.findByRole("button", { name: "Sign out" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId(STATE_TEST_IDS.noPermission)).toBeNull();
+  });
+
   it("renders a guest page for a guest, and sends a signed-in user into the app", async () => {
     mockApi(...guestHandlers());
     const { unmount } = renderGate("guest", { route: "/sign-in-page" });

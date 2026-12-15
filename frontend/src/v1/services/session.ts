@@ -159,7 +159,17 @@ async function enterOrganization(
     reportApiError(error.cause, { notify: false });
     return ACCESS_REMOVED;
   }
-  const profile = await getProfile(org.id, signal);
+  let profile: ProfileReply;
+  try {
+    profile = await getProfile(org.id, signal);
+  } catch (error) {
+    // Access lost between the set call and the profile: the same refusal as the set call's 403.
+    if (!(error instanceof ApiError && error.kind === "forbidden")) {
+      throw error;
+    }
+    reportApiError(error, { notify: false });
+    return ACCESS_REMOVED;
+  }
   const current = { ...org, name: urlName ?? org.name };
   return {
     kind: "signed-in",
