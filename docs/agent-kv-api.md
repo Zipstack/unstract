@@ -990,7 +990,10 @@ lines.
 
 - A line carries step names, reason codes, counts and timings, **never document
   content**.
-- Only the `kv` extractor writes a log today; a `table` job's log is empty.
+- `table` logs its main steps (finding the table, reading its structure, extracting
+  and checking rows, writing the output) with row and page counts, pages it could not
+  process, and how the job ended. It has one stage, `table_extraction`, and does not
+  log LLM retries.
 - A job keeps at most 5,000 lines; past that, later lines are dropped.
 - The log lives as long as the result: past `expires_at`, or after a `DELETE`, it is
   deleted with the job's files and this endpoint returns 404. An unknown job id, or

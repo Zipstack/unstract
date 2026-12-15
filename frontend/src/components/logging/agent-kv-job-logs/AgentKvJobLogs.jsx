@@ -47,13 +47,8 @@ const TERMINAL_STATES = new Set(["COMPLETED", "FAILED", "CANCELLED"]);
 // that the thing doing the polling disagrees with.
 const REFRESH_MS = 30000;
 
-// Four different nothings, and the distinction matters to whoever is reading.
-function emptyLogText(level, extractor, unavailable) {
-  // Ahead of `unavailable`: a `table` job never writes a log, which is the more
-  // useful answer than its retention state when both are true of it.
-  if (extractor === "table") {
-    return "The table extractor does not write an execution log";
-  }
+// Three different nothings, and the distinction matters to whoever is reading.
+function emptyLogText(level, unavailable) {
   // Asserts neither that a log once existed nor that anything has been deleted.
   // Both would be false somewhere: a job older than the log feature never had
   // one, and the refusal also fires on a bare `expires_at` with the files still
@@ -537,7 +532,7 @@ const AgentKvJobLogs = () => {
             }
           }}
           locale={{
-            emptyText: emptyLogText(level, job?.extractor, logUnavailable),
+            emptyText: emptyLogText(level, logUnavailable),
           }}
         />
       </div>
