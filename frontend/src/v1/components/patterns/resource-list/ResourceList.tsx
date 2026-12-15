@@ -1,4 +1,8 @@
-import { NoPermission } from "@v1/components/patterns/NoPermission";
+import {
+  EmptyState,
+  NoPermission,
+  NoResults,
+} from "@v1/components/patterns/screen-states";
 import { Button } from "@v1/components/ui/button";
 import {
   DataTable,
@@ -10,7 +14,6 @@ import { clientRows } from "./clientRows";
 import { ResourceDrawerHost } from "./ResourceDrawerHost";
 import { deleteResource } from "./remove";
 import { nextSelection, visibleSelection, withEveryPage } from "./selection";
-import { EmptyState, NoResults } from "./states";
 import type {
   ResourceEmptyCopy,
   ResourceListProps,

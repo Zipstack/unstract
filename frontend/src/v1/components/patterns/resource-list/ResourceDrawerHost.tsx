@@ -4,7 +4,8 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 import { QueryView } from "@v1/components/patterns/QueryView";
-import { InlineAlert, SkeletonText } from "@v1/components/ui/feedback";
+import { LoadingDetail } from "@v1/components/patterns/screen-states";
+import { InlineAlert } from "@v1/components/ui/feedback";
 import { Drawer } from "@v1/components/ui/overlay";
 import { STATE_TEST_IDS } from "@v1/lib/testIds";
 import { type JSX, useRef } from "react";
@@ -114,7 +115,7 @@ function Missing({
     return <QueryView query={loading}>{() => null}</QueryView>;
   }
   if (!settled) {
-    return <SkeletonText data-testid={STATE_TEST_IDS.loading} />;
+    return <LoadingDetail label={`Loading ${noun}`} />;
   }
   return (
     <InlineAlert

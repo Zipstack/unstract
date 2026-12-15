@@ -168,11 +168,12 @@ create action, and with the title alone when `access` is `none`. Inside the
 shell it portals into the shell's bar; in a page's own test it renders in
 place. The gallery and tests pass a stand-in drawn in place.
 
-## Seams
+## Screen states
 
-- `states.tsx` (`EmptyState`, `NoResults`): replace with P1-T14's screen-state
-  kit (UN-4376). Loading, error and no permission already use the shared
-  pieces (`DataTable`'s skeleton and error, `NoPermission`, `QueryView`).
+`EmptyState`, `NoResults`, `NoPermission` and the drawer's `LoadingDetail`
+come from the screen-state kit (`patterns/screen-states`). The table's own
+loading and error are `DataTable`'s skeleton and `InlineAlert`; a row the
+drawer fetches itself goes through `QueryView`.
 
 ## Gallery and tests
 
@@ -188,5 +189,6 @@ drawer's deep link, delete and blocked delete and the URL state;
 ## Built from
 
 `DataTable` (data-table), `confirm` (dialog), `Drawer` (overlay), `Button`
-(button), `InlineAlert` and `SkeletonText` (feedback), `NoPermission` and
-`QueryView` (patterns), `toast` (lib/notify).
+(button), `InlineAlert` (feedback), `EmptyState`, `NoResults`,
+`NoPermission` and `LoadingDetail` (screen-states), `QueryView` (patterns),
+`toast` (lib/notify).

@@ -124,7 +124,7 @@ describe("states", () => {
 
   it("shows no results while searching, and Clear search puts the list back", async () => {
     const { user } = render(<MockResourceList />, "/?q=rent%20roll");
-    const none = screen.getByTestId("v1-state-no-results");
+    const none = screen.getByTestId(STATE_TEST_IDS.noResults);
     expect(none).toHaveTextContent("Nothing matches “rent roll”");
     expect(screen.queryByTestId(STATE_TEST_IDS.empty)).toBeNull();
     await user.click(
@@ -887,7 +887,7 @@ describe("list toolbar", () => {
     const { user } = render(<MockResourceList />);
     await user.type(searchBox(), "rent roll{Enter}");
     expect(search()).toBe("?q=rent+roll");
-    const none = screen.getByTestId("v1-state-no-results");
+    const none = screen.getByTestId(STATE_TEST_IDS.noResults);
     await user.click(
       within(none).getByRole("button", { name: "Clear search" }),
     );
