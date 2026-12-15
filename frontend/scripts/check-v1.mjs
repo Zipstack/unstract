@@ -849,10 +849,7 @@ function isCreatePortal(callee, { fns, modules }) {
   );
 }
 
-/* Uses that bypass a core component, as { index, msg }. */
-function* componentBypasses(ast, specs, rel) {
-  const bound = boundNames(ast);
-  const portals = portalLocals(ast);
+function* importBypasses(specs, rel) {
   for (const arg of specs) {
     const spec = arg.spec ?? "";
     if (
@@ -866,31 +863,41 @@ function* componentBypasses(ast, specs, rel) {
       yield { index: arg.index, msg: CLASS_LIB_MSG };
     }
   }
+}
+
+function* elementBypasses(node, rel) {
+  const control = nativeControl(node);
+  if (control && !rel.startsWith(CORE_HOME)) {
+    yield `No native ${control} outside components/ui/; use ${NATIVE_CONTROLS[control]}.`;
+  }
+  if (isPortalName(node.name) && !jsxAttr(node, "container")) {
+    yield PORTAL_MSG;
+  }
+}
+
+/* Uses that bypass a core component, as { index, msg }. */
+function* componentBypasses(ast, specs, rel) {
+  yield* importBypasses(specs, rel);
+  const bound = boundNames(ast);
+  const portals = portalLocals(ast);
   for (const node of nodes(ast.program)) {
-    if (node.type === "JSXOpeningElement") {
-      const control = nativeControl(node);
-      if (control && !rel.startsWith(CORE_HOME)) {
-        yield {
-          index: node.start,
-          msg: `No native ${control} outside components/ui/; use ${NATIVE_CONTROLS[control]}.`,
-        };
-      }
-      if (isPortalName(node.name) && !jsxAttr(node, "container")) {
-        yield { index: node.start, msg: PORTAL_MSG };
-      }
-    }
+    const msgs =
+      node.type === "JSXOpeningElement" ? [...elementBypasses(node, rel)] : [];
     if (node.type === "JSXAttribute" && isBuiltClassName(node)) {
-      yield { index: node.start, msg: CN_MSG };
+      msgs.push(CN_MSG);
     }
     if (
       node.type === "CallExpression" &&
       isCreatePortal(node.callee, portals) &&
       isDocumentBody(node.arguments[1])
     ) {
-      yield { index: node.start, msg: PORTAL_MSG };
+      msgs.push(PORTAL_MSG);
     }
     if (isBrowserDialog(node, bound)) {
-      yield { index: node.start, msg: BROWSER_DIALOG_MSG };
+      msgs.push(BROWSER_DIALOG_MSG);
+    }
+    for (const msg of msgs) {
+      yield { index: node.start, msg };
     }
   }
 }
