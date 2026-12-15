@@ -759,11 +759,11 @@ class TestTheOldestHourIsWhole(TestCase):
 
     def test_an_hour_keeps_its_total_as_it_leaves_the_window(self):
         # 24h30m later, the window's cut-off falls between the two rows.
-        for elapsed in (timedelta(hours=1, minutes=5), timedelta(hours=24, minutes=30)):
-            with self.subTest(elapsed=elapsed):
+        for minutes in (65, 24 * 60 + 30):
+            with self.subTest(minutes=minutes):
                 with patch(
                     "dashboard_metrics.tasks.timezone.now",
-                    return_value=self.HOUR + elapsed,
+                    return_value=self.HOUR + timedelta(minutes=minutes),
                 ):
                     _run_aggregation(AggregationTier.HOURLY)
                 assert self._stored() == 20
