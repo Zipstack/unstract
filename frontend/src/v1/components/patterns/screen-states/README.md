@@ -25,6 +25,14 @@ same way through `STATE_TEST_IDS`.
   stays out of `QueryView`, which would swap it and its toolbar for a
   skeleton on every search or filter. On a 403 (other than the organisation
   switch below), a table page renders `NoPermission` in place of the table.
+- **Lint holds screens to this.** Biome refuses `InlineAlert` and the
+  skeletons in `pages/`, `shell/` and `plugins/`. Two cases may still use
+  them, each behind a `biome-ignore` that says why: a failed action (a
+  dialog's submit), whose error stays by its buttons, and a popover or
+  dropdown too small for the kit's page-sized states.
+  Biome replaces an earlier override's options rather than merging them, so
+  that override in `biome.json` repeats every `src/v1` import ban; change
+  both lists together.
 - **A 403 has no Retry.** Retrying cannot grant access, so `NoPermission`
   offers no action. `QueryView` passes the backend's reason when it gives one,
   since some refusals are about ownership, which an admin cannot grant. The

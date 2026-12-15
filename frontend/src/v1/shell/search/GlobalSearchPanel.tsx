@@ -1,10 +1,13 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { ErrorState } from "@v1/components/patterns/screen-states";
 import { IconButton, Kbd } from "@v1/components/ui/button";
+// biome-ignore-start lint/style/noRestrictedImports: a dropdown under the search box, too small for the kit's page-sized states; a permanent error has no Retry and a partial result is a warning, which the kit does not draw.
 import {
   InlineAlert,
   Skeleton,
   SkeletonText,
 } from "@v1/components/ui/feedback";
+// biome-ignore-end lint/style/noRestrictedImports: see above
 import {
   type CommandGroup,
   type CommandItem,
@@ -416,15 +419,22 @@ function errorNotice(error: Error, retry: () => void): Notice {
     banner: true,
     content: (
       <div className="ui:p-2">
-        <InlineAlert
-          kind="error"
-          title={title}
-          onRetry={permanent ? undefined : retry}
-          retryLabel="Try again"
-        >
-          {detail}
-          {requestId ? ` Request ID: ${requestId}` : null}
-        </InlineAlert>
+        {permanent ? (
+          // ErrorState always offers Retry, and a retry here would fail again.
+          <InlineAlert kind="error" title={title}>
+            {detail}
+            {requestId ? ` Request ID: ${requestId}` : null}
+          </InlineAlert>
+        ) : (
+          <ErrorState
+            title={title}
+            requestId={requestId}
+            onRetry={retry}
+            retryLabel="Try again"
+          >
+            {detail}
+          </ErrorState>
+        )}
       </div>
     ),
   };
