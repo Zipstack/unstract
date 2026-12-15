@@ -149,8 +149,8 @@ def released_hash_problems(project: compat.Project) -> list[str]:
         if not file.is_file():
             problems.append(f"{path}: on the release branch but missing here")
         elif compat.blob_id(file) != blob:
-            # No list of accepted edits (UN-4673): a released file that differs from
-            # the release branch fails every PR into main until the two match again.
+            # There is no list of accepted edits: a released file that differs from the
+            # release branch fails every PR into main until the two match again.
             problems.append(
                 f"{path}: differs from the release branch. Released migrations have "
                 "already run, so an edit here never reaches those databases: undo it and "
@@ -3474,22 +3474,32 @@ class ReleasedMigrationsScriptTests(SimpleTestCase):
         self.assertEqual(listed, "")
         self.assertIsNone(released_migrations.local(clone))
         self.assertIsNone(released_migrations.local(self.tmp))  # not a clone
+        # Whatever language git would otherwise answer in.
+        with mock.patch.dict(os.environ, {"LC_ALL": "de_DE.UTF-8", "LANGUAGE": "de"}):
+            self.assertIsNone(released_migrations.local(self.tmp))
 
     def test_a_network_error_is_retried_then_reported(self) -> None:
-        """One bad minute on GitHub is not a failure; three in a row are."""
-        clone = self.clone(self.oss())
-        real, calls = released_migrations.git, []
+        """A brief GitHub error is not a failure; three in a row are."""
+        origin = self.oss()
+        # CI's full clone, and a shallow one whose git has no partial clone.
+        for args in ([], ["--depth=1"]):
+            with self.subTest(clone=args):
+                clone = self.clone(origin, *args)
+                real, calls = released_migrations.git, []
 
-        def flaky(repo: Path, *args: str) -> str:
-            calls.append(args[0])
-            if args[0] == "ls-remote" and calls.count("ls-remote") < 3:
-                raise RuntimeError("git ls-remote failed: 502")
-            return real(repo, *args)
+                def flaky(repo: Path, *argv: str) -> str:
+                    if "--filter=blob:none" in argv:
+                        raise RuntimeError("git fetch failed: unknown option")
+                    calls.append(argv[0])
+                    if argv[0] in ("ls-remote", "fetch") and calls.count(argv[0]) < 3:
+                        raise RuntimeError(f"git {argv[0]} failed: 502")
+                    return real(repo, *argv)
 
-        with mock.patch.object(released_migrations, "git", flaky):
-            code, listed, printed = self.run_script("--repo", str(clone))
-        self.assertEqual(code, 0, printed)
-        self.assertEqual(self.sleep.call_args_list, [mock.call(10), mock.call(20)])
+                self.sleep.reset_mock()
+                with mock.patch.object(released_migrations, "git", flaky):
+                    code, listed, printed = self.run_script("--repo", str(clone))
+                self.assertEqual(code, 0, printed)
+                self.assertEqual(self.sleep.call_args_list, [mock.call(10), mock.call(20)] * 2)
         with mock.patch.object(released_migrations, "git", side_effect=RuntimeError("down")):
             code, listed, _ = self.run_script("--repo", str(clone))
         self.assertEqual((code, listed), ("down", ""))

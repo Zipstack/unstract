@@ -21,6 +21,7 @@ Standard library and git only.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -36,8 +37,12 @@ MIGRATION = re.compile(r"^backend/(.+/migrations/(?!__init__\.py$)[^/]+\.py)$")
 
 
 def git(repo: Path, *args: str) -> str:
+    # C locale: local() reads git's "not a git repository", which git translates.
     result = subprocess.run(
-        ["git", "-C", str(repo), *args], capture_output=True, text=True
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "LC_ALL": "C", "LANGUAGE": ""},
     )
     if result.returncode:
         raise RuntimeError(f"git {' '.join(args)} failed: {result.stderr.strip()}")
@@ -45,7 +50,8 @@ def git(repo: Path, *args: str) -> str:
 
 
 def network(repo: Path, *args: str) -> str:
-    """git against origin, tried three times: one bad minute on GitHub is not a failure."""
+    """git against origin, tried three times over 30 seconds, so a brief GitHub error
+    is not a failure."""
     for wait in (10, 20, 0):
         try:
             return git(repo, *args)
