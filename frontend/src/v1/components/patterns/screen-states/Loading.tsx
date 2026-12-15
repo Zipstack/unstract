@@ -8,7 +8,7 @@ import type { JSX } from "react";
 
 /*
  * The three loading layouts a screen needs, all from the section 8 bar recipe
- * in Skeleton (muted bars, heights 12 then 10, widths 100%, 78%, 46%). Each
+ * in Skeleton. Each
  * is one status region named by `label`, and never holds a spinner.
  */
 

@@ -1,4 +1,5 @@
 import { screen } from "@testing-library/react";
+import { NoPermission as NoPermissionAtOldPath } from "@v1/components/patterns/NoPermission";
 import { STATE_TEST_IDS } from "@v1/lib/testIds";
 import { renderV1 } from "@v1/test";
 import { FileText } from "lucide-react";
@@ -16,7 +17,7 @@ import {
 
 const KEYS = ["click", "{Enter}", " "] as const;
 
-/* Activates the named button by mouse, Enter or Space, and returns how often `fn` ran. */
+/* Activates the named button by mouse, Enter or Space. */
 async function activate(
   name: string,
   how: (typeof KEYS)[number],
@@ -145,4 +146,8 @@ it.each([
   expect(screen.getByTestId(STATE_TEST_IDS.loading)).toBeInTheDocument();
   expect(screen.getByRole("status")).toHaveTextContent("Loading rows");
   expect(document.querySelector(".lucide")).toBeNull();
+});
+
+it("still exports NoPermission from its old path", () => {
+  expect(NoPermissionAtOldPath).toBe(NoPermission);
 });

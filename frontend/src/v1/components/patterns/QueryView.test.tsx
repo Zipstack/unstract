@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { screen, waitFor } from "@testing-library/react";
+import { STATE_TEST_IDS } from "@v1/lib/testIds";
 import { adapterQueries } from "@v1/services/adapters";
 import { onSessionExpired, setOrganizationId } from "@v1/services/context";
 import {
@@ -40,6 +41,7 @@ it("shows a skeleton while loading, then the data", async () => {
   );
   const { container } = renderV1(<Names />);
   expect(container.querySelector("[data-slot='skeleton-text']")).not.toBeNull();
+  expect(screen.getByTestId(STATE_TEST_IDS.loading)).toBeInTheDocument();
   expect(await screen.findByText("OpenAI GPT-4o, Claude")).toBeInTheDocument();
 });
 

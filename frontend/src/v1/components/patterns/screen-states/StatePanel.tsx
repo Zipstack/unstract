@@ -64,9 +64,9 @@ export function StatePanel({
       >
         {title}
       </Heading>
-      <p className="ui:mt-2.5 ui:mb-0 ui:max-w-120 ui:text-body ui:text-muted-foreground">
+      <div className="ui:mt-2.5 ui:max-w-120 ui:text-body ui:text-muted-foreground">
         {description}
-      </p>
+      </div>
       {action || secondaryAction ? (
         <div className="ui:mt-6.5 ui:flex ui:flex-wrap ui:justify-center ui:gap-2">
           {secondaryAction ? (

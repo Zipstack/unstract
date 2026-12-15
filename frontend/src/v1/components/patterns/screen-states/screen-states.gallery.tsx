@@ -35,7 +35,10 @@ const PROJECTS_BODY =
   "A Prompt Studio project is where you write prompts against a document, compare model output, and export the result as a tool.";
 
 export const SCREEN_STATES_GALLERY: readonly GalleryEntry[] = [
-  framed("loading table", <LoadingTable label="Loading projects" />),
+  framed(
+    "loading table",
+    <LoadingTable label="Loading projects" rows={3} columns={2} />,
+  ),
   framed("loading cards", <LoadingCards label="Loading connectors" />),
   framed(
     "loading detail",
@@ -90,10 +93,25 @@ export const SCREEN_STATES_GALLERY: readonly GalleryEntry[] = [
     </>,
   ),
   framed(
+    "error inline, detail, no request id",
+    <ErrorState
+      title="We couldn't save the draft"
+      retryLabel="Save again"
+      onRetry={noop}
+    >
+      Your changes are still on this page.
+    </ErrorState>,
+  ),
+  framed(
+    "error inline, no detail",
+    <ErrorState title="We couldn't load the run history" onRetry={noop} />,
+  ),
+  framed(
     "error panel",
     <ErrorPanel
       title="We couldn't load your projects"
       description="The server did not answer. Check your connection, then try again."
+      requestId="req-42"
       onRetry={noop}
     />,
   ),

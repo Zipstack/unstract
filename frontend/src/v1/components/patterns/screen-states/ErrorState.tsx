@@ -37,11 +37,11 @@ export function ErrorState({
       className={className}
       data-testid={STATE_TEST_IDS.error}
     >
-      {children}
-      {requestId ? (
-        <span className="ui:block">
-          Request ID <InlineCode variant="plain">{requestId}</InlineCode>
-        </span>
+      {children || requestId ? (
+        <>
+          {children}
+          <RequestId id={requestId} />
+        </>
       ) : null}
     </InlineAlert>
   );
@@ -51,6 +51,8 @@ export type ErrorPanelProps = Readonly<{
   /** The cause in plain language ("We couldn't load your projects"). */
   title: string;
   description: ReactNode;
+  /** Shown for support under the description, as on `ErrorState`. */
+  requestId?: string;
   onRetry: () => void;
   retryLabel?: string;
 }>;
@@ -63,6 +65,7 @@ export type ErrorPanelProps = Readonly<{
 export function ErrorPanel({
   title,
   description,
+  requestId,
   onRetry,
   retryLabel = "Retry",
 }: ErrorPanelProps): JSX.Element {
@@ -70,7 +73,12 @@ export function ErrorPanel({
     <StatePanel
       icon={STATUS_ICONS.error}
       title={title}
-      description={description}
+      description={
+        <>
+          {description}
+          <RequestId id={requestId} />
+        </>
+      }
       action={{
         label: retryLabel,
         icon: ACTION_ICONS.refresh,
@@ -81,4 +89,12 @@ export function ErrorPanel({
       data-testid={STATE_TEST_IDS.error}
     />
   );
+}
+
+function RequestId({ id }: Readonly<{ id?: string }>): JSX.Element | null {
+  return id ? (
+    <span className="ui:block">
+      Request ID <InlineCode variant="plain">{id}</InlineCode>
+    </span>
+  ) : null;
 }

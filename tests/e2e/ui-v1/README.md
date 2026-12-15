@@ -102,8 +102,4 @@ test.describe("P4-T01 API Deployments", { tag: DIST.both }, () => {
 
 Still open:
 
-1. **Empty state** (P1): `STATE_TEST_IDS` now lives in
-   `frontend/src/v1/lib/testIds.ts`; `QueryView` emits loading and error and
-   `NoPermission` no-permission. No shared empty-state component exists yet to
-   carry `empty`.
-2. **a11y level** (P8-T02): confirm or change the default `serious`.
+1. **a11y level** (P8-T02): confirm or change the default `serious`.

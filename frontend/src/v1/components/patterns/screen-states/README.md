@@ -31,12 +31,12 @@ gets `LoadingDetail` and `ErrorState`; pass `loading` for another layout.
 | Empty | `EmptyState` | Nothing exists yet: the page's copy and the create flow |
 | | `NoResults` | Search or filters left no rows; "Clear search" |
 | Error | `ErrorState` | A section failed: inline, above the content it concerns |
-| | `ErrorPanel` | The page's first load failed, so there is no content |
+| | `ErrorPanel` | A page's own first load failed, so there is no content |
 | No permission | `NoPermission` | A page the user may not open |
 
-Every one carries its `STATE_TEST_IDS` id (`@v1/lib/testIds`), which the E2E
-five-state helper looks for: `loading`, `empty`, `noResults`, `error`,
-`noPermission`.
+Every one carries its `STATE_TEST_IDS` id (`@v1/lib/testIds`). The E2E
+five-state helper looks for `loading`, `empty`, `error` and `noPermission`;
+`noResults` is for specs that query it directly.
 
 ## Rules
 
@@ -48,17 +48,19 @@ five-state helper looks for: `loading`, `empty`, `noResults`, `error`,
   Omit `action` when the user may not take it.
 - **Which error form.** `ErrorState` when part of a screen failed and the rest
   still stands: it sits above the content it concerns and has Retry.
-  `ErrorPanel` when the page's first load failed and there is nothing to sit
-  above: the empty pattern with an error glyph, the plain cause, and Retry as
-  the primary action. Both are announced at once (`role="alert"`). A failed
+  `ErrorPanel` when a page that handles its own load failed on the first one
+  and there is nothing to sit above: the empty pattern with an error glyph,
+  the plain cause, and Retry as the primary action. `QueryView` is for a
+  section, so its first-fetch failure is an `ErrorState`. Both are announced at once (`role="alert"`). A failed
   refresh keeps the data on screen; `QueryView` does that, and the query
   client toasts it.
 - **Write the cause in plain language** ("We couldn't load your projects"),
-  not a status code. Pass the request id to `ErrorState` for support.
+  not a status code. Pass the request id to either form for support.
 - **No permission removes actions, it does not disable them.** `NoPermission`
   has no action; its title and description default to the generic copy. On a
   page the user may open, remove the controls they may not use.
-- Headings: the states are `h2`, under the page's `h1` in the context bar.
+- Headings: the panel states (`EmptyState`, `NoResults`, `ErrorPanel`) are
+  `h2`, under the page's `h1` in the context bar.
   `NoPermission` is the page's `h1`, since the gate draws it without the
   shell.
 - **Unsupported width** is `UnsupportedWidth` in `@v1/shell` (below 1024 for
