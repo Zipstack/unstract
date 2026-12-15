@@ -14,15 +14,19 @@ Two rules, checked over every file git tracks under the repository root:
    that first offers the hybrid group (FLOORS). Every resolved version in a
    `uv.lock` is checked, and so is every direct requirement in a
    `pyproject.toml` or a `requirements*.txt` (images that `pip install` one
-   have no lock file): its lower bound must be the floor or higher. A direct
-   URL requirement (`name @ https://...`) has no version to compare, so it is
-   refused too.
+   have no lock file): its lower bound must be the floor or higher. A
+   `name @ <url>` requirement has no version to compare, so it is refused too.
 
-Known limits. Rule 1 knows only the official `python` image: an image that
-carries its own Python under another name (uv, distroless, a vendor image) is
-not checked. Dockerfile heredocs (`RUN <<EOT ... EOT`) are not parsed: a body
-line that looks like an instruction is read as one, so it can refuse a
-Dockerfile that is fine, or name a stage that a later `FROM` then refers to.
+Known limits:
+- Rule 1 checks images whose name (the last part of the path) is `python`,
+  from any registry. An image that carries Python under another name (uv,
+  distroless) is not checked.
+- A requirements line that names no package, such as a bare URL or
+  `-e git+https://...#egg=grpcio`, is not checked.
+- Dockerfile heredocs (`RUN <<EOT ... EOT`) are not parsed: a body line that
+  looks like an instruction is read as one. That can refuse a Dockerfile that
+  is fine, or let a later `FROM` go unchecked by taking it for a stage that a
+  body line named.
 
 Standard library only, so CI runs it with any Python 3.11+.
 Exit status: 0 when clean; 1 when anything is refused or a tracked file cannot
@@ -389,7 +393,7 @@ def _requirements(data: dict) -> Iterator[str]:
 
 
 def check_pyproject(path: str, text: str) -> list[Finding]:
-    """Findings for every direct FLOORS requirement that allows a lower version."""
+    """Findings for every direct FLOORS requirement not held at or above its floor."""
     findings: list[Finding] = []
     try:
         data = tomllib.loads(text)
@@ -422,7 +426,7 @@ def check_requirements_txt(path: str, text: str) -> list[Finding]:
 
 
 def _requirement_problem(requirement: str) -> str | None:
-    """Why one PEP 508 requirement allows a FLOORS package below its floor."""
+    """Why a PEP 508 requirement does not hold a FLOORS package at or above its floor."""
     match = _REQ.match(requirement)
     if not match:
         return None
