@@ -8,8 +8,8 @@ import type { JSX } from "react";
 
 /*
  * The three loading layouts a screen needs, all from the section 8 bar recipe
- * in Skeleton. Each
- * is one status region named by `label`, and never holds a spinner.
+ * in Skeleton. Each is one status region named by `label`, and never holds a
+ * spinner.
  */
 
 type LoadingProps = Readonly<{

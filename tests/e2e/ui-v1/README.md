@@ -97,8 +97,7 @@ test.describe("P4-T01 API Deployments", { tag: DIST.both }, () => {
 - `specs/P0-T09.demo.spec.ts` proves the switch on P0-T03's demo pages
   (`/:orgName/v1-demo`, `/:orgName/v1-demo-review`). Their only data, the demo
   page's adapter list, renders only `QueryView`'s loading and error, not all
-  five states the helper looks for (`STATE_TEST_IDS`), so it is proven on
-  `support/state-fixture.ts`.
+  the states the helper looks for, so it is proven on `support/state-fixture.ts`.
 
 Still open:
 

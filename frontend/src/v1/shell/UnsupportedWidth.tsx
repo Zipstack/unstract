@@ -7,9 +7,9 @@ const NarrowIcon = SHELL_ICONS.unsupportedWidth;
 /**
  * Its children at `min` pixels wide and above; below that, a notice asking for
  * a wider window (dev spec: "< 1024 · Not supported for Prompt Studio. Show
- * the unsupported-width notice."). The design draws no notice. It keeps its own
- * layout rather than the screen-state kit's, since shell/ may not import
- * components/patterns/. Below `min` the children are unmounted, so a resize that narrow loses the page's state.
+ * the unsupported-width notice."). The design draws no notice, so it keeps
+ * its own compact layout. Below `min` the children are unmounted, so a resize
+ * that narrow loses the page's state.
  */
 export function UnsupportedWidth({
   min = 1024,

@@ -76,7 +76,7 @@ five-state helper looks for `loading`, `empty`, `error` and `noPermission`;
 | `EmptyState` | `icon`, `title`, `description`, `action?`, `secondaryAction?` |
 | `NoResults` | `title`, `description`, `onClear` |
 | `ErrorState` | `title`, `children?`, `requestId?`, `onRetry`, `retryLabel?`, `className?` |
-| `ErrorPanel` | `title`, `description`, `onRetry`, `retryLabel?` |
+| `ErrorPanel` | `title`, `description`, `requestId?`, `onRetry`, `retryLabel?` |
 | `NoPermission` | `title?`, `description?` |
 | `LoadingTable` | `label?`, `rows?`, `columns?` |
 | `LoadingCards` | `label?`, `cards?` |

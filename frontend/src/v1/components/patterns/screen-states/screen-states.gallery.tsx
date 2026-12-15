@@ -93,9 +93,10 @@ export const SCREEN_STATES_GALLERY: readonly GalleryEntry[] = [
     </>,
   ),
   framed(
-    "error inline, detail, no request id",
+    "error inline, detail and request id",
     <ErrorState
       title="We couldn't save the draft"
+      requestId="req-43"
       retryLabel="Save again"
       onRetry={noop}
     >
