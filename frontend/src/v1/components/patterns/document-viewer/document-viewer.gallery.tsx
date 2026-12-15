@@ -15,8 +15,8 @@ import {
   SPREADSHEET_SHEETS,
   TARGETS,
 } from "./gallery.targets";
-import { samplePdf } from "./samplePdf";
 import { columnName, SheetView } from "./SheetView";
+import { samplePdf } from "./samplePdf";
 import type { TextLineHighlight } from "./TextView";
 import { ViewerStatus, type ViewerStatusState } from "./ViewerStatus";
 import { ViewerToolbar, type ViewerToolbarProps } from "./ViewerToolbar";

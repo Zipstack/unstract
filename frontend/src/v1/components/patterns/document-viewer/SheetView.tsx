@@ -1,3 +1,4 @@
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { Button } from "@v1/components/ui/button";
 import { InlineAlert } from "@v1/components/ui/feedback";
 import {
@@ -14,7 +15,6 @@ import type {
   CellRange,
   SheetMeta,
 } from "@v1/lib/spreadsheet/types";
-import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   type KeyboardEvent,
   type Ref,
