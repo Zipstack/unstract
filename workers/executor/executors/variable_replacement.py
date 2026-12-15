@@ -18,10 +18,6 @@ from executor.executors.exceptions import CustomDataError, LegacyExecutorError
 from requests.adapters import HTTPAdapter
 from requests.exceptions import RequestException
 from requests.utils import get_environ_proxies, select_proxy
-from urllib3.exceptions import ConnectTimeoutError
-from urllib3.util import connection as urllib3_connection
-from urllib3.util import parse_url
-
 from unstract.core.network.ssrf import (
     REFUSED_INTERNAL_LITERAL,
     REFUSED_NON_PUBLIC,
@@ -30,6 +26,9 @@ from unstract.core.network.ssrf import (
     safe_host,
     webhook_url_refusal,
 )
+from urllib3.exceptions import ConnectTimeoutError
+from urllib3.util import connection as urllib3_connection
+from urllib3.util import parse_url
 
 logger = logging.getLogger(__name__)
 
