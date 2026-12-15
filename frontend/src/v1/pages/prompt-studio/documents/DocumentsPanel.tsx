@@ -143,6 +143,11 @@ function ToolDocumentsPanel({
       return;
     }
     const listQuery = promptDocumentQueries.list(toolId);
+    // Out of the cache now: a failed refresh would otherwise keep it listed,
+    // and offer it as the next document to show.
+    queryClient.setQueryData(listQuery.queryKey, (current) =>
+      current?.filter((document) => document.document_id !== documentId),
+    );
     await queryClient.invalidateQueries({ queryKey: listQuery.queryKey });
     markRemoving(documentId, false);
     // What is listed now, less anything still being removed.

@@ -842,6 +842,45 @@ describe("remove (D08)", () => {
     expect(onRemoved.mock.calls[0]?.[1]).not.toContain(second.document_id);
   });
 
+  it("never offers a removed document while the refreshes after it fail", async () => {
+    let failing = false;
+    mockApi(
+      http.get(LIST, () =>
+        failing
+          ? HttpResponse.json({}, { status: 503 })
+          : HttpResponse.json(promptDocumentFixtures.list),
+      ),
+      http.delete(FILE, () => {
+        failing = true;
+        return HttpResponse.json("File deleted succesfully.");
+      }),
+    );
+    const onRemoved = vi.fn();
+    const { user } = renderPanel({ onRemoved });
+    const [first, second] = promptDocumentFixtures.list;
+    if (!first || !second) {
+      throw new Error("fixture needs two documents");
+    }
+    await user.click(
+      await screen.findByRole("button", {
+        name: `Remove ${first.document_name}`,
+      }),
+    );
+    await answer(user, "Remove document");
+    await waitFor(() => expect(onRemoved).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: `Remove ${first.document_name}` }),
+      ).not.toBeInTheDocument(),
+    );
+    await user.click(
+      screen.getByRole("button", { name: `Remove ${second.document_name}` }),
+    );
+    await answer(user, "Remove document");
+    await waitFor(() => expect(onRemoved).toHaveBeenCalledTimes(2));
+    expect(onRemoved.mock.calls[1]?.[1]).not.toContain(first.document_id);
+  });
+
   it("removes nothing when the user cancels", async () => {
     serveList(promptDocumentFixtures.list);
     const removed = vi.fn();
