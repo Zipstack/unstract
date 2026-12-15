@@ -350,7 +350,7 @@ choice and LLM spend sit on your account**, per job.
 | `json_structure` | Free-text description of the row structure to return. **Changes the row shape** — see [§5](#5-result--get-apiv1agentic-extractjob_idresult). |
 | `enable_header_mapping` | Default **off**. Returns which source column each output field came from. **Changes the result shape** — see [§5](#5-result--get-apiv1agentic-extractjob_idresult). |
 | `enable_highlight` | Default **off**. Adds `output.highlight_data`, one coordinate structure mirroring `output.tables` — see [§5a](#5a-highlight-and-confidence-data). Same LLMWhisperer requirement and the same `AGENT_KV_HIGHLIGHT_ENABLED` gate as `kv`. **Free here too with `text` priority**, for the same reason: the OCR call already requests the line metadata, and rows cite their own lines. **With `image` priority it costs one `lite_llm` call per page**: rows read from the image cite no lines, so the engine's row-to-line validator runs to match them (§3g). **Nothing returned for spreadsheet inputs** — the engine's workbook path requests no highlights, so `highlight_data` is absent even with the option on. |
-| ~~`enable_word_confidence`~~ | **Not supported on `table`** — sending it is a 400 naming the field, not a silent ignore. Per-word confidence is attached using a value's line numbers; `kv` carries them on each key, table rows do not. Use `kv` if you need it. |
+| ~~`enable_word_confidence`~~ | **Not supported on `table`** — sending it is a 400 naming the field, not a silent ignore. Use `kv` if you need it. |
 | `correct_number_separators` | Default **off**. Re-reads thousands/decimal separators in numeric cells. |
 | `number_format` | `US` (default) \| `EU`. Which convention `correct_number_separators` assumes. |
 
