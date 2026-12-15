@@ -228,7 +228,7 @@ The request is **extractor-scoped**: a per-extractor schema and its knobs live i
 | `file` | yes | One document per job (D12). |
 | `extractors` | yes | JSON array (file part or inline JSON string), one entry per extractor. Compiled synchronously; invalid ⇒ 400, nothing billed. |
 | `page_start`, `page_end` | no | 1-based inclusive range. **Job-level, not per-extractor**: the range drives the shared OCR pass and the page cap, so it cannot differ between extractors reading the same document. |
-| `extraction_priority` | no | `text` (default) or `image`: which source is authoritative for values. `text` reads values from the OCR text and uses the page image for layout; `image` reads them from the page image and uses the OCR text as a cross-reference. **Job-level, not per-extractor**: every extractor in the job runs with it, and inside an extractor's `options` it is a 400. See [§3g](#3g-extraction_priority--ocr-text-or-page-image). |
+| `extraction_priority` | no | `text` (default) or `image`: which source is authoritative for values. `text` reads values from the OCR text and uses the page image for layout; `image` reads them from the page image, and `kv` uses the OCR text as a cross-reference. **Job-level, not per-extractor**: every extractor in the job runs with it, and inside an extractor's `options` it is a 400. See [§3g](#3g-extraction_priority--ocr-text-or-page-image). |
 | `timeout` | no | Omitted or `0` = pure async (immediate 202). `1–300`: the view polls the job row up to the deadline and returns the result inline if the job completes, else 202 with the job id. |
 | `tags` | no | Echoed through. |
 | `custom_data` | no | A JSON **object**, capped at `AGENT_KV_MAX_CUSTOM_DATA_BYTES` (20 KB). Echoed in the status document and in the terminal result (omitted entirely when you sent none), **and** substituted into instruction text as `{{custom_data.<path>}}` — see §3b. Arrays and scalars are a 400: a dotted path has no key to address on them. |
@@ -254,7 +254,7 @@ on every submit:
 | Role | Adapter type | What it does |
 |---|---|---|
 | `llm` | `LLM` | The quality-critical model — structure detection and extraction for `table`; extraction and the challenger pass for `kv`. |
-| `lite_llm` | `LLM` | Per-page presence detection — table presence for `table`, key presence for `kv`. Runs once per page, so this is the cost-critical one; a cheap fast model belongs here. |
+| `lite_llm` | `LLM` | The cheap, high-volume checks, so a fast low-cost model belongs here. For `table`, finding the pages that hold the table, at least once per page. For `kv`, QA's check that a reformatted value (a date, a number, an amount) is really on the page; with `image` priority, the vision check in §3g instead. `kv` has no presence step. |
 | `x2text` | `X2TEXT` | OCR. An LLMWhisperer adapter, which also carries the endpoint — there is no separate base-URL field. |
 
 Each id is validated at submit, against **your organization** and against the
@@ -825,7 +825,7 @@ field decides which of the two is the authority for values, for the whole job.
 | Value | Values come from | The other source is for | Use it for |
 |---|---|---|---|
 | `text` (default) | the OCR text, copied exactly | the page image: layout, which value belongs to which field, row and column alignment, checkbox marks | typed and printed documents the OCR reads well |
-| `image` | the page image, read by the vision model | the OCR text: a cross-reference, and the line numbers highlights point at | handwriting, rotated text, dense grids and other pages the OCR misreads |
+| `image` | the page image, read by the vision model | the OCR text: a cross-reference for `kv`, and the line numbers highlights point at | handwriting, rotated text, dense grids and other pages the OCR misreads |
 
 What changes with `image`:
 
@@ -838,14 +838,16 @@ What changes with `image`:
   the pending values together, not one call per value. It is billed like any
   other LLM call.
 - **`table`**: table detection and extraction read the image; extraction gets
-  no OCR text at all. A further vision pass (on the `lite_llm` adapter) checks
+  no OCR text, except that a page whose answer is cut off at the model's output
+  limit is read again from its OCR text. Filling gaps in nested sub-tables can
+  also use the OCR text. A further vision pass (on the `lite_llm` adapter) checks
   the extracted cells against the image. It fixes misreads and fills cells the
   extraction left empty. It does not apply a change that swaps a cell for a
   different value (usually a neighbouring row's), breaks a row's arithmetic (a
   quantity that no longer gives quantity × price = total), or only changes
   spacing. A row it finds is not a row at all is removed. The `rentroll_v2`
   engine has its own fixed mix of text and image checks and ignores this field.
-- **The OCR still runs, and is billed the same.** It supplies the
+- **The OCR still runs, and is billed the same.** It supplies `kv`'s
   cross-reference and the line numbers for highlights. In a job running both
   extractors it is still done once (§3f).
 - **Spreadsheets have no page image**, so a `.xlsx`/`.xls` job runs with `text`
