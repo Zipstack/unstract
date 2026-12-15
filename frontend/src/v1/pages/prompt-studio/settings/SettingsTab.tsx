@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useLeaveGuard } from "@v1/components/patterns/form";
 import { NoPermission } from "@v1/components/patterns/NoPermission";
 import { QueryView } from "@v1/components/patterns/QueryView";
+import { confirm } from "@v1/components/ui/dialog";
 import { InlineAlert } from "@v1/components/ui/feedback";
 import { cn } from "@v1/lib/cn";
 import { Slot } from "@v1/lib/plugins";
@@ -20,7 +21,6 @@ import {
   type SettingsSlotId,
   visibleSections,
 } from "./sections";
-import { confirmDestructive } from "./standins";
 
 export type SettingsTabProps = Readonly<{
   toolId: string;
@@ -42,9 +42,11 @@ const filledInRegistry = (slot: SettingsSlotId): boolean =>
   registry.slot(slot) !== undefined;
 
 const askDiscard = () =>
-  confirmDestructive({
+  confirm({
+    tone: "destructive",
     title: "Discard unsaved settings?",
     description: "Some settings sections have changes that are not saved.",
+    consequence: "This cannot be undone.",
     confirmLabel: "Discard",
   });
 

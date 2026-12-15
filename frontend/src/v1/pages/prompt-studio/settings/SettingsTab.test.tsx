@@ -1,4 +1,5 @@
 import { screen, waitFor, within } from "@testing-library/react";
+import { confirm } from "@v1/components/ui/dialog";
 import { type NotifyInput, setNotifier } from "@v1/lib/notify";
 import {
   buildRegistry,
@@ -28,6 +29,12 @@ import {
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SettingsTab, type SettingsTabProps } from "./SettingsTab";
+
+// The leave guard's question; ProfilesSection.test answers a real confirm dialog.
+vi.mock("@v1/components/ui/dialog", async (actual) => ({
+  ...(await actual<typeof import("@v1/components/ui/dialog")>()),
+  confirm: vi.fn(async () => false),
+}));
 
 const S = DEFAULT_SESSION;
 const TOOL = apiPath(S, `/prompt-studio/${SETTINGS_TOOL_ID}/`);
@@ -375,7 +382,7 @@ describe("leave guard", () => {
   it.each(edits)("asks while %s has unsaved changes", async (_, edit) => {
     serve();
     let canLeave: () => Promise<boolean> = async () => true;
-    vi.spyOn(window, "confirm").mockReturnValue(false);
+    vi.mocked(confirm).mockResolvedValue(false);
     const { user } = renderTab({
       onLeaveGuard: (fn) => {
         canLeave = fn;
@@ -389,7 +396,7 @@ describe("leave guard", () => {
   it("stops asking once the changes are saved", async () => {
     serve();
     let canLeave: () => Promise<boolean> = async () => false;
-    const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const ask = vi.mocked(confirm).mockResolvedValue(false);
     const { user } = renderTab({
       onLeaveGuard: (fn) => {
         canLeave = fn;
@@ -410,7 +417,7 @@ describe("leave guard", () => {
   it("asks before leaving only while a section has unsaved changes", async () => {
     serve();
     let canLeave: () => Promise<boolean> = async () => false;
-    const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const ask = vi.mocked(confirm).mockResolvedValue(false);
     const { user } = renderTab({
       onLeaveGuard: (fn) => {
         canLeave = fn;
@@ -445,7 +452,7 @@ describe("changing project", () => {
   it("drops the previous project's unsaved draft", async () => {
     serveBoth();
     let canLeave: () => Promise<boolean> = async () => false;
-    const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const ask = vi.mocked(confirm).mockResolvedValue(false);
     const onLeaveGuard = (fn: () => Promise<boolean>) => {
       canLeave = fn;
     };
@@ -500,7 +507,7 @@ it("stops asking once a dirty section is replaced by the no-permission state", a
     ),
   );
   let canLeave: () => Promise<boolean> = async () => false;
-  vi.spyOn(window, "confirm").mockReturnValue(false);
+  vi.mocked(confirm).mockResolvedValue(false);
   const { user, queryClient } = renderTab({
     onLeaveGuard: (fn) => {
       canLeave = fn;
@@ -827,7 +834,7 @@ describe("cloud sections", () => {
   it("hands a filler the project, the mode, its anchor and the dirty reporter", async () => {
     serve();
     let canLeave: () => Promise<boolean> = async () => true;
-    vi.spyOn(window, "confirm").mockReturnValue(false);
+    vi.mocked(confirm).mockResolvedValue(false);
     const { user } = renderWithPlugins({
       readOnly: true,
       onLeaveGuard: (fn) => {
@@ -849,7 +856,7 @@ describe("cloud sections", () => {
   it("stops asking about a cloud section whose filler crashed", async () => {
     serve();
     vi.spyOn(console, "error").mockImplementation(() => undefined);
-    vi.spyOn(window, "confirm").mockReturnValue(false);
+    vi.mocked(confirm).mockResolvedValue(false);
     function Crashing({ onDirtyChange }: SettingsSectionProps) {
       const [crash, setCrash] = useState(false);
       if (crash) {

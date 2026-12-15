@@ -2,12 +2,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { QueryView } from "@v1/components/patterns/QueryView";
 import { Button, IconButton } from "@v1/components/ui/button";
 import { CopyButton } from "@v1/components/ui/code";
+import { confirm } from "@v1/components/ui/dialog";
 import { SkeletonTableRows } from "@v1/components/ui/feedback";
 import { Radio, RadioGroup } from "@v1/components/ui/toggles";
 import { ACTION_ICONS } from "@v1/lib/icons";
 import { toast } from "@v1/lib/notify";
 import { SettingsSection } from "@v1/pages/prompt-studio/settings/SettingsSection";
-import { confirmDestructive } from "@v1/pages/prompt-studio/settings/standins";
 import {
   deleteProfile,
   type LlmProfile,
@@ -184,9 +184,11 @@ function ProfileList({
   const atCap = profiles.length >= MAX_PROFILES;
 
   const askDelete = async (profile: LlmProfile) => {
-    const ok = await confirmDestructive({
+    const ok = await confirm({
+      tone: "destructive",
       title: `Delete ${profile.profile_name}?`,
       description: "The LLM profile will be permanently deleted.",
+      consequence: "This cannot be undone.",
       confirmLabel: "Delete",
     });
     if (ok) {

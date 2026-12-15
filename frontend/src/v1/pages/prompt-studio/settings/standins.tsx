@@ -61,22 +61,3 @@ export function SelectField({
     </select>
   );
 }
-
-export type DestructiveConfirm = Readonly<{
-  title: string;
-  description: string;
-  confirmLabel: string;
-}>;
-
-/**
- * Asks before a destructive action.
- * ponytail: the browser's confirm until P1-T07's `confirm()` lands; it takes
- * these options, so the swap is the import.
- */
-export function confirmDestructive(
-  options: DestructiveConfirm,
-): Promise<boolean> {
-  return Promise.resolve(
-    window.confirm(`${options.title}\n\n${options.description}`),
-  );
-}

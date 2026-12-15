@@ -1,4 +1,5 @@
 import { screen, waitFor, within } from "@testing-library/react";
+import { ConfirmHost } from "@v1/components/ui/dialog";
 import { type NotifyInput, setNotifier } from "@v1/lib/notify";
 import type { LlmProfile } from "@v1/services/promptProfiles";
 import {
@@ -16,7 +17,7 @@ import {
   SETTINGS_TOOL_ID,
   settingsHandlers,
 } from "@v1/test/fixtures/promptStudioSettings";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { ProfilesSection } from "./ProfilesSection";
 
 const S = DEFAULT_SESSION;
@@ -56,11 +57,14 @@ function serveProfiles(initial: readonly LlmProfile[] = profileFixtures.three) {
 
 function renderSection(onDirtyChange = vi.fn()) {
   const view = renderV1(
-    <ProfilesSection
-      toolId={SETTINGS_TOOL_ID}
-      readOnly={false}
-      onDirtyChange={onDirtyChange}
-    />,
+    <>
+      <ProfilesSection
+        toolId={SETTINGS_TOOL_ID}
+        readOnly={false}
+        onDirtyChange={onDirtyChange}
+      />
+      <ConfirmHost />
+    </>,
   );
   return { ...view, onDirtyChange };
 }
@@ -157,13 +161,27 @@ it("deletes a profile after confirming, and not without", async () => {
       return new HttpResponse(null, { status: 204 });
     }),
   );
-  const ask = vi.spyOn(window, "confirm").mockReturnValueOnce(false);
+  // Only Date is faked, to pass the confirm's 400 ms answer guard.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  onTestFinished(() => vi.useRealTimers());
+  const passGuard = () => vi.setSystemTime(Date.now() + 400);
   const { user } = renderSection();
   const remove = await screen.findByRole("button", { name: "Delete test" });
   await user.click(remove);
+  const asked = await screen.findByRole("alertdialog", {
+    name: "Delete test?",
+  });
+  expect(within(asked).getByText("This cannot be undone.")).toBeVisible();
+  passGuard();
+  await user.click(within(asked).getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
   expect(deleted).toEqual([]);
-  ask.mockReturnValueOnce(true);
   await user.click(remove);
+  const again = await screen.findByRole("alertdialog", {
+    name: "Delete test?",
+  });
+  passGuard();
+  await user.click(within(again).getByRole("button", { name: "Delete" }));
   await waitFor(() =>
     expect(screen.queryByRole("cell", { name: "test" })).toBeNull(),
   );
