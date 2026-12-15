@@ -5,13 +5,14 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import magic
 from account_v2.custom_exceptions import DuplicateData
 from celery import signature
 from django.db import IntegrityError, transaction
 from django.db.models import Count, OuterRef, QuerySet, Subquery
-from django.http import Http404, HttpRequest, HttpResponse
+from django.http import FileResponse, Http404, HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from file_management.constants import FileInformationKey as FileKey
@@ -1043,6 +1044,52 @@ class PromptStudioCoreView(
         except FileNotFoundError:
             raise FileNotFound()
         return Response(contents, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["get"])
+    def fetch_document_file(self, request: HttpRequest, pk: Any = None) -> FileResponse:
+        """Stream a project document's original uploaded bytes.
+
+        Unlike ``fetch_contents_ide`` this never substitutes the converted
+        PDF or an extract, and the body is the file itself rather than
+        base64 in JSON, so any allowed type (e.g. a spreadsheet) can be
+        rendered client-side.
+        """
+        custom_tool = self.get_object()
+        serializer = FileInfoIdeSerializer(data=request.GET)
+        serializer.is_valid(raise_exception=True)
+        document_id: str = serializer.validated_data.get("document_id")
+        document: DocumentManager = _scoped_document(document_id, custom_tool)
+        file_name: str = document.document_name
+
+        allowed_content_types = FileKey.FILE_UPLOAD_ALLOWED_MIME
+        file_converter_plugin = get_plugin("file_converter")
+        if file_converter_plugin:
+            file_converter_service = file_converter_plugin["service_class"]()
+            allowed_content_types = (
+                file_converter_service.get_extented_file_information_key()
+            )
+
+        try:
+            stored_file = PromptStudioFileHelper.open_original_file(
+                file_name=file_name,
+                org_id=UserSessionUtils.get_organization_id(request),
+                user_id=custom_tool.created_by.user_id,
+                tool_id=str(custom_tool.tool_id),
+                allowed_content_types=allowed_content_types,
+            )
+            file_handle = stored_file.open()
+        except FileNotFoundError:
+            raise FileNotFound()
+
+        # FileResponse streams the handle in chunks and closes it when done.
+        response = FileResponse(file_handle, content_type=stored_file.mime_type)
+        response["Content-Length"] = str(stored_file.size)
+        response["Content-Disposition"] = (
+            f"inline; filename*=UTF-8''{quote(file_name, safe='')}"
+        )
+        response["X-Content-Type-Options"] = "nosniff"
+        response["Cache-Control"] = "private, no-store"
+        return response
 
     @action(detail=True, methods=["post"])
     def upload_for_ide(self, request: HttpRequest, pk: Any = None) -> Response:

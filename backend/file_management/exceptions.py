@@ -38,6 +38,11 @@ class InvalidFileType(APIException):
     default_detail = "Invalid file type"
 
 
+class UnsupportedFileType(APIException):
+    status_code = 415
+    default_detail = "File type is not supported"
+
+
 class FileListError(UnstractBaseException):
     status_code = 500
     default_detail = "Error occured while listing files"
