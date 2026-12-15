@@ -168,7 +168,9 @@ export function createRunEngine({
   // Age is read from the store, so this also times out runs resumed from
   // another tab or left by an earlier engine.
   const expireStale = () => {
-    const toolIds = state().expireStale(Date.now(), STALE_RUN_MS);
+    const now = Date.now();
+    const toolIds = state().expireStale(now, STALE_RUN_MS);
+    releaseExpired(now);
     if (toolIds.length === 0) {
       return;
     }
@@ -203,19 +205,48 @@ export function createRunEngine({
     report(error);
   };
 
+  // Requests holding a slot. The HTTP client has no timeout, so a request
+  // that never answers is aborted and its slot freed when its run expires.
+  const sent = new Map<string, { controller: AbortController; at: number }>();
+
+  /** Frees a request's slot once, whether it answered or expired. */
+  const finish = (runId: string) => {
+    if (sent.delete(runId)) {
+      state().release();
+      drain();
+    }
+  };
+
+  const releaseExpired = (now: number) => {
+    const expired = [...sent].filter(([, r]) => now - r.at >= STALE_RUN_MS);
+    for (const [runId, { controller }] of expired) {
+      controller.abort();
+      finish(runId);
+    }
+  };
+
   const send = (request: RunRequest) => {
+    const controller = new AbortController();
+    sent.set(request.runId, { controller, at: Date.now() });
+    const { signal } = controller;
     const [promptId] = request.promptIds;
     const call =
       request.promptIds.length > 1 || promptId === undefined
-        ? client.runPrompts(request)
-        : client.runPrompt({ ...request, promptId });
+        ? client.runPrompts(request, { signal })
+        : client.runPrompt({ ...request, promptId }, { signal });
+    // An expired request's run already failed: a late answer changes nothing.
     call
-      .then((response) => onResponse(request.runId, response))
-      .catch((error: unknown) => onRequestError(request.runId, error))
-      .finally(() => {
-        state().release();
-        drain();
-      });
+      .then((response) => {
+        if (!signal.aborted) {
+          onResponse(request.runId, response);
+        }
+      })
+      .catch((error: unknown) => {
+        if (!signal.aborted) {
+          onRequestError(request.runId, error);
+        }
+      })
+      .finally(() => finish(request.runId));
   };
 
   const drain = () => {

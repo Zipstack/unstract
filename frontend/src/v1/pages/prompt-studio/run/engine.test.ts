@@ -154,6 +154,7 @@ describe("queue", () => {
     });
     expect(client.runPrompts).toHaveBeenCalledWith(
       expect.objectContaining({ promptIds: ["p1", "p2"], documentId: "doc-1" }),
+      { signal: expect.any(AbortSignal) },
     );
     expect(client.runPrompt).not.toHaveBeenCalled();
   });
@@ -299,6 +300,31 @@ describe("stale runs", () => {
     });
     await vi.advanceTimersByTimeAsync(STALE_RUN_MS);
     expect(entry()?.status).toBe("failed");
+  });
+
+  it("frees the slots of requests that never answer, once, and sends the queue on", async () => {
+    engine.run({
+      toolId: TOOL_ID,
+      promptIds: ["p1"],
+      profileIds: ["profile-1"],
+      documentIds: Array.from({ length: 6 }, (_, i) => `doc-${i}`),
+    });
+    expect(client.runPrompt).toHaveBeenCalledTimes(5);
+    await vi.advanceTimersByTimeAsync(STALE_RUN_MS);
+    expect(entry("doc-0")?.status).toBe("failed");
+    expect(client.runPrompt).toHaveBeenCalledTimes(6);
+    expect(entry("doc-5")?.status).toBe("running");
+    expect(store.getState().active).toBe(1);
+    const expired = client.runPrompt.mock.calls.slice(0, 5);
+    expect(expired.every(([, options]) => options?.signal?.aborted)).toBe(true);
+    // A late answer from an expired request frees no second slot and changes nothing.
+    pending[0]?.resolve({ status: "pending", message: null });
+    pending[1]?.reject(new Error("late"));
+    await flush();
+    expect(store.getState().active).toBe(1);
+    expect(entry("doc-0")?.status).toBe("failed");
+    expect(entry("doc-1")?.failure?.message).toBe(TIMEOUT_MESSAGE);
+    expect(notified.map((n) => n.kind)).toEqual(["warning"]);
   });
 
   it("expires a run first seen through a started event, from the server's start", async () => {
