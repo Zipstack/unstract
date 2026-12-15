@@ -7,8 +7,8 @@ import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { resolveUrl } from "@v1/app/api";
 import type { PageKey, RouteAccess } from "@v1/app/registry/types";
 import { V1ErrorBoundary } from "@v1/app/V1ErrorBoundary";
-import { NoPermission } from "@v1/components/patterns/NoPermission";
 import { QueryView } from "@v1/components/patterns/QueryView";
+import { NoPermission } from "@v1/components/patterns/screen-states";
 import { InlineAlert, SkeletonText } from "@v1/components/ui/feedback";
 import { identifyUser } from "@v1/lib/analytics";
 import {
