@@ -2,6 +2,7 @@ import {
   act,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -47,6 +48,8 @@ const { RecentActivity } = await import("./RecentActivity.jsx");
 const { fillTrend, SuperExtractUsage } = await import(
   "./SuperExtractUsage.jsx"
 );
+
+const { useSuperExtractUsage } = await import("../../hooks/useMetricsData");
 
 const metric = (metric_name, total_value) => ({ metric_name, total_value });
 const OTHER_TOTALS = [metric("pages_processed", 500), metric("llm_usage", 9)];
@@ -243,6 +246,27 @@ describe("SuperExtract tab", () => {
 
     await act(async () => resolve({ data: USAGE }));
     expect(selected()).toBe(after);
+  });
+
+  it("never renders a new range with the old one's figures", async () => {
+    get.mockResolvedValue({ data: USAGE });
+    const renders = [];
+    const { rerender } = renderHook(
+      ({ start }) => {
+        const { data, loading } = useSuperExtractUsage(start, USAGE.end_date);
+        renders.push({ start, data, loading });
+      },
+      { initialProps: { start: USAGE.start_date } },
+    );
+    await waitFor(() => expect(renders.at(-1).data).toBe(USAGE));
+
+    const start = "2026-11-17T00:00:00+00:00";
+    rerender({ start });
+    expect(renders.find((r) => r.start === start)).toEqual({
+      start,
+      data: null,
+      loading: true,
+    });
   });
 
   it("ignores a slower response for a range no longer selected", async () => {
