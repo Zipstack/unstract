@@ -223,6 +223,22 @@ describe("summary", () => {
     });
   });
 
+  it("times from the current run, not a document's earlier run", () => {
+    const summary = summarizePromptRun(
+      entries(
+        {
+          documentId: "doc-1",
+          status: "completed",
+          startedAt: 0,
+          finishedAt: 100,
+        },
+        { documentId: "doc-2", status: "running", startedAt: 10_000 },
+      ),
+      "p1",
+    );
+    expect(summary).toMatchObject({ state: "running", startedAt: 10_000 });
+  });
+
   it("has no start while everything is queued", () => {
     expect(
       summarizePromptRun(entries({ status: "queued" }), "p1"),

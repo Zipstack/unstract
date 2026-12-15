@@ -48,8 +48,19 @@ export function summarizePromptRun(
   const documentCount = documents.length;
   const inFlight = mine.filter((e) => isInFlight(e.status));
   if (inFlight.length > 0) {
-    const starts = mine.flatMap((e) =>
+    const flightStarts = inFlight.flatMap((e) =>
       e.startedAt === null ? [] : [e.startedAt],
+    );
+    const firstInFlight = Math.min(...flightStarts);
+    // A settled entry is part of this run when it finished after the run was
+    // under way: slots refill as requests finish. Earlier runs finished before.
+    const starts = mine.flatMap((e) =>
+      e.startedAt === null ||
+      (!isInFlight(e.status) &&
+        e.finishedAt !== null &&
+        e.finishedAt < firstInFlight)
+        ? []
+        : [e.startedAt],
     );
     return {
       state: "running",
