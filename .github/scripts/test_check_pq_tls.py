@@ -310,6 +310,44 @@ class Pyprojects(unittest.TestCase):
         self.assertIn("cannot parse", findings[0].message)
 
 
+class RequirementsTxt(unittest.TestCase):
+    def check(self, text):
+        return c.check_requirements_txt("requirements.txt", text)
+
+    def test_floors_met_and_options_skipped(self):
+        text = (
+            "# tools\n"
+            "-e file:/unstract/sdk1[aws]\n"
+            "-r other.txt\n"
+            "--index-url https://example.invalid/simple\n"
+            "httpx<0.29\n"
+            "psycopg2-binary>=2.9.11  # PQ floor\n"
+            "psycopg2_binary==2.9.13 \\\n"
+            "    --hash=sha256:def\n"
+            "grpcio==1.83.0 --hash=sha256:abc \\\n"
+            "    --hash=sha256:abc\n"
+            "\n"
+        )
+        self.assertEqual(self.check(text), [])
+
+    def test_floors_missed(self):
+        text = "-e file:/x\npsycopg2-binary<2.9.10\ngrpcio  # no bound\n"
+        findings = self.check(text)
+        self.assertEqual([f.line for f in findings], [2, 3])
+        self.assertIn("allows psycopg2-binary below 2.9.11", findings[0].message)
+
+    def test_file_names(self):
+        for name, matches in (
+            ("requirements.txt", True),
+            ("requirements-dev.txt", True),
+            ("requirements.in", False),
+            ("requirements.txt.orig", False),
+            ("dev-requirements.txt", False),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(bool(c.REQUIREMENTS_NAME.match(name)), matches)
+
+
 class Annotations(unittest.TestCase):
     def test_message_and_path_are_escaped(self):
         finding = c.Finding("a,b:c.Dockerfile", 3, "100%: bad,\nnext\rline")
@@ -374,17 +412,23 @@ class Tree(unittest.TestCase):
             (root / "pyproject.toml").write_text(
                 "[project]\nname='x'\ndependencies=['grpcio>=1.83']\n"
             )
+            (root / "tool").mkdir()
+            (root / "tool" / "requirements.txt").write_text("-e file:/sdk\n")
             subprocess.run(["git", "init", "-q", str(root)], check=True)
             subprocess.run(["git", "-C", str(root), "add", "."], check=True)
-            self.assertEqual(c.check_tree(root), ([], 3))
+            self.assertEqual(c.check_tree(root), ([], 4))
             self.assertEqual(c.main(["--root", str(root)]), 0)
 
             (root / "docker" / "app.Dockerfile").write_text("FROM python:3.12.9-slim\n")
             (root / "untracked.Dockerfile").write_text("FROM python:3.11\n")
             (root / "uv.lock").unlink()  # tracked but deleted: skipped
+            (root / "tool" / "requirements.txt").write_text("psycopg2-binary<2.9.10\n")
             findings, checked = c.check_tree(root)
-            self.assertEqual([f.path for f in findings], ["docker/app.Dockerfile"])
-            self.assertEqual(checked, 2)
+            self.assertEqual(
+                [f.path for f in findings],
+                ["docker/app.Dockerfile", "tool/requirements.txt"],
+            )
+            self.assertEqual(checked, 3)
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 self.assertEqual(c.main(["--root", str(root)]), 1)

@@ -12,12 +12,13 @@ Two rules, checked over every file git tracks under the repository root:
 2. Packages that bundle their own TLS library must stay at or above the release
    that first offers the hybrid group (FLOORS). Every resolved version in a
    `uv.lock` is checked, and so is every direct requirement in a
-   `pyproject.toml`: its lower bound must be the floor or higher.
+   `pyproject.toml` or a `requirements*.txt` (images that `pip install` one
+   have no lock file): its lower bound must be the floor or higher.
 
 Standard library only, so CI runs it with any Python 3.11+.
 Exit status: 0 when clean; 1 when anything is refused or a tracked file cannot
 be read; 2 when the check could not run at all (git is missing or failed, or
-there is no Dockerfile, uv.lock or pyproject.toml to check).
+there is no Dockerfile, uv.lock, pyproject.toml or requirements file to check).
 """
 
 from __future__ import annotations
@@ -52,6 +53,7 @@ FLOORS = {
 }
 
 DOCKERFILE_NAME = re.compile(r"(^|\.)dockerfile($|\.)", re.IGNORECASE)
+REQUIREMENTS_NAME = re.compile(r"^requirements.*\.txt$")
 LOWER_BOUND_OPS = {">=", ">", "==", "===", "~="}
 
 
@@ -375,26 +377,46 @@ def check_pyproject(path: str, text: str) -> list[Finding]:
     except tomllib.TOMLDecodeError as exc:
         return [Finding(path, 1, f"cannot parse pyproject.toml: {exc}")]
     for requirement in _requirements(data):
-        if not isinstance(requirement, str):
-            continue
-        match = _REQ.match(requirement)
-        if not match:
-            continue
-        name = normalise(match.group(1))
-        if name not in FLOORS:
-            continue
-        floor, why = FLOORS[name]
-        if not requirement_floor_ok(match.group(2), floor):
-            findings.append(
-                Finding(
-                    path,
-                    _line_of(text, requirement),
-                    f"requirement '{requirement}' allows {name} below {floor} "
-                    f"({why}). Declare it as '{name}>={floor}' or a pin at or "
-                    "above it.",
-                )
-            )
+        if isinstance(requirement, str):
+            problem = _requirement_problem(requirement)
+            if problem:
+                findings.append(Finding(path, _line_of(text, requirement), problem))
     return findings
+
+
+def check_requirements_txt(path: str, text: str) -> list[Finding]:
+    """Findings for every FLOORS requirement in a pip requirements file.
+
+    Option lines (`-r`, `-e`, `--index-url`, ...) do not parse as a requirement
+    and are skipped, so a file pulled in with `-r` is checked only if it is
+    tracked and named like one too.
+    """
+    findings: list[Finding] = []
+    for number, line in enumerate(text.splitlines(), 1):
+        # Drop a trailing comment, per-requirement options and a continuation.
+        requirement = re.split(r"\s#|\s--", " " + line)[0].strip().rstrip("\\")
+        requirement = requirement.strip()
+        problem = _requirement_problem(requirement)
+        if problem:
+            findings.append(Finding(path, number, problem))
+    return findings
+
+
+def _requirement_problem(requirement: str) -> str | None:
+    """Why one PEP 508 requirement allows a FLOORS package below its floor."""
+    match = _REQ.match(requirement)
+    if not match:
+        return None
+    name = normalise(match.group(1))
+    if name not in FLOORS:
+        return None
+    floor, why = FLOORS[name]
+    if requirement_floor_ok(match.group(2), floor):
+        return None
+    return (
+        f"requirement '{requirement}' allows {name} below {floor} ({why}). "
+        f"Declare it as '{name}>={floor}' or a pin at or above it."
+    )
 
 
 # --- driver -----------------------------------------------------------------
@@ -415,6 +437,8 @@ def check_tree(root: Path) -> tuple[list[Finding], int]:
             checker = check_uv_lock
         elif name == "pyproject.toml":
             checker = check_pyproject
+        elif REQUIREMENTS_NAME.match(name):
+            checker = check_requirements_txt
         else:
             continue
         try:
@@ -448,7 +472,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{len(findings)} problem(s) found.", file=sys.stderr)
         return 1
     if checked == 0:
-        print("::error::no Dockerfile, uv.lock or pyproject.toml found to check")
+        print(
+            "::error::no Dockerfile, uv.lock, pyproject.toml or requirements file found to check"
+        )
         return 2
     print(
         f"Checked {checked} file(s): Python base images and TLS-bundling "

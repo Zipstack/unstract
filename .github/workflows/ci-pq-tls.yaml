@@ -2,8 +2,8 @@ name: Post-quantum TLS readiness
 
 # Fails when a Python Dockerfile leaves Debian trixie (OpenSSL 3.5), or when
 # psycopg2-binary / grpcio drop below the release that first offers hybrid
-# post-quantum TLS, in any pyproject.toml or uv.lock. Rules and floors live in
-# .github/scripts/check_pq_tls.py.
+# post-quantum TLS, in any pyproject.toml, uv.lock or requirements*.txt. Rules
+# and floors live in .github/scripts/check_pq_tls.py.
 #
 # No `paths` filter: the check takes seconds, and an untriggered workflow
 # reports no check run, so a required check would wait forever.
