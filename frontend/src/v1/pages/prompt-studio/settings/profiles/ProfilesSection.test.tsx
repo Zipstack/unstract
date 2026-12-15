@@ -566,6 +566,48 @@ it("keeps Cancel disabled while the profile saves", async () => {
   release();
 });
 
+it("locks the fields while the profile saves, so no edit is left unsaved", async () => {
+  serveProfiles();
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  mockApi(
+    http.put(one(first.profile_id), async () => {
+      await held;
+      return HttpResponse.json(makeProfile());
+    }),
+  );
+  const { user } = renderSection();
+  await user.click(await screen.findByRole("button", { name: "Edit test3" }));
+  await waitFor(() =>
+    expect(screen.getByLabelText("LLM")).toHaveValue(ADAPTER_IDS.llm),
+  );
+  await user.click(screen.getByRole("button", { name: "Save profile" }));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled(),
+  );
+  const name = screen.getByLabelText("Name");
+  await user.type(name, "-late");
+  expect(name).toHaveValue("test3");
+  for (const label of [
+    "LLM",
+    "Chunk size",
+    "Chunk overlap",
+    "Reindex on save",
+    "Matching count limit",
+  ]) {
+    expect(screen.getByLabelText(label)).toBeDisabled();
+  }
+  // The Radix selects open on pointerdown, which a disabled fieldset lets through.
+  for (const label of ["Retrieval strategy", "Limit to section"]) {
+    await user.click(screen.getByLabelText(label));
+    expect(screen.queryByRole("listbox")).toBeNull();
+  }
+  release();
+  expect(await screen.findByRole("cell", { name: "test4" })).toBeVisible();
+});
+
 it("goes back to the list on Cancel", async () => {
   serveProfiles();
   const { user } = renderSection();

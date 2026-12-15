@@ -137,84 +137,101 @@ export function ProfileForm({
   const formError = get(errors, SERVER_ERROR)?.message;
 
   return (
-    <form noValidate onSubmit={onSubmit} className="ui:grid ui:gap-4">
-      <FormField form={form} name="profile_name" label="Name">
-        {(field) => <Input {...field} placeholder="e.g. production-claude" />}
-      </FormField>
-      {ADAPTER_FIELDS.map((a) => (
-        <FormField key={a.name} form={form} name={a.name} label={a.label}>
-          {(field) => (
-            <AdapterPicker
-              adapterType={a.type}
-              name={field.name}
-              value={field.value as string}
-              onChange={field.onChange}
-              onBlur={field.onBlur}
-              placeholder={a.placeholder}
-              currentName={profile?.[a.name]}
-            />
-          )}
-        </FormField>
-      ))}
-      <div className="ui:grid ui:grid-cols-2 ui:gap-4">
-        <ChunkSizeField form={form} />
-        <FormField form={form} name="chunk_overlap" label="Chunk overlap">
-          {(field) => <Input {...field} inputMode="numeric" />}
-        </FormField>
-      </div>
-      <ReindexSwitch form={form} />
-      <Collapsible
-        open={advancedOpen || advancedError}
-        onOpenChange={setAdvancedOpen}
-        className="ui:grid ui:gap-3"
+    <form noValidate onSubmit={onSubmit}>
+      {/* Locked while saving: an edit made then would close with the editor,
+          unsaved. The Radix selects open on pointerdown, which a disabled
+          fieldset does not stop, so they take the flag themselves. */}
+      <fieldset
+        disabled={isSubmitting}
+        className="ui:m-0 ui:grid ui:min-w-0 ui:gap-4 ui:border-0 ui:p-0"
       >
-        <CollapsibleTrigger className="ui:justify-self-start">
-          Advanced settings
-        </CollapsibleTrigger>
-        <CollapsibleContent className="ui:grid ui:gap-4">
-          <StrategyField form={form} toolId={toolId} />
-          <div className="ui:grid ui:grid-cols-2 ui:gap-4">
-            <FormField
+        <FormField form={form} name="profile_name" label="Name">
+          {(field) => <Input {...field} placeholder="e.g. production-claude" />}
+        </FormField>
+        {ADAPTER_FIELDS.map((a) => (
+          <FormField key={a.name} form={form} name={a.name} label={a.label}>
+            {(field) => (
+              <AdapterPicker
+                adapterType={a.type}
+                name={field.name}
+                value={field.value as string}
+                onChange={field.onChange}
+                onBlur={field.onBlur}
+                placeholder={a.placeholder}
+                currentName={profile?.[a.name]}
+              />
+            )}
+          </FormField>
+        ))}
+        <div className="ui:grid ui:grid-cols-2 ui:gap-4">
+          <ChunkSizeField form={form} />
+          <FormField form={form} name="chunk_overlap" label="Chunk overlap">
+            {(field) => <Input {...field} inputMode="numeric" />}
+          </FormField>
+        </div>
+        <ReindexSwitch form={form} />
+        <Collapsible
+          open={advancedOpen || advancedError}
+          onOpenChange={setAdvancedOpen}
+          className="ui:grid ui:gap-3"
+        >
+          <CollapsibleTrigger className="ui:justify-self-start">
+            Advanced settings
+          </CollapsibleTrigger>
+          <CollapsibleContent className="ui:grid ui:gap-4">
+            <StrategyField
               form={form}
-              name="similarity_top_k"
-              label="Matching count limit"
-              helperText="How many of the best-matching chunks a prompt reads (top-k)."
-            >
-              {(field) => <Input {...field} inputMode="numeric" />}
-            </FormField>
-            <FormField form={form} name="section" label="Limit to section">
-              {(field) => (
-                <Select
-                  name={field.name}
-                  value={field.value}
-                  onValueChange={field.onChange}
-                  placeholder="No limit"
-                  options={[{ value: "Default", label: "Default" }]}
-                />
-              )}
-            </FormField>
-          </div>
-        </CollapsibleContent>
-      </Collapsible>
-      {formError ? <ErrorText>{formError}</ErrorText> : null}
-      <div className="ui:flex ui:justify-end ui:gap-2">
-        <Button
-          size="lg"
-          variant="outline"
-          disabled={isSubmitting}
-          onClick={onCancel}
-        >
-          Cancel
-        </Button>
-        <Button
-          size="lg"
-          type="submit"
-          loading={isSubmitting}
-          data-testid="ps-profile-save"
-        >
-          Save profile
-        </Button>
-      </div>
+              toolId={toolId}
+              disabled={isSubmitting}
+            />
+            <div className="ui:grid ui:grid-cols-2 ui:gap-4">
+              <FormField
+                form={form}
+                name="similarity_top_k"
+                label="Matching count limit"
+                helperText="How many of the best-matching chunks a prompt reads (top-k)."
+              >
+                {(field) => <Input {...field} inputMode="numeric" />}
+              </FormField>
+              <FormField
+                form={form}
+                name="section"
+                label="Limit to section"
+                disabled={isSubmitting}
+              >
+                {(field) => (
+                  <Select
+                    name={field.name}
+                    value={field.value}
+                    onValueChange={field.onChange}
+                    placeholder="No limit"
+                    options={[{ value: "Default", label: "Default" }]}
+                  />
+                )}
+              </FormField>
+            </div>
+          </CollapsibleContent>
+        </Collapsible>
+        {formError ? <ErrorText>{formError}</ErrorText> : null}
+        <div className="ui:flex ui:justify-end ui:gap-2">
+          <Button
+            size="lg"
+            variant="outline"
+            disabled={isSubmitting}
+            onClick={onCancel}
+          >
+            Cancel
+          </Button>
+          <Button
+            size="lg"
+            type="submit"
+            loading={isSubmitting}
+            data-testid="ps-profile-save"
+          >
+            Save profile
+          </Button>
+        </div>
+      </fieldset>
     </form>
   );
 }
@@ -287,7 +304,8 @@ function ReindexSwitch({ form }: Readonly<{ form: Form }>): JSX.Element {
 function StrategyField({
   form,
   toolId,
-}: Readonly<{ form: Form; toolId: string }>): JSX.Element {
+  disabled,
+}: Readonly<{ form: Form; toolId: string; disabled: boolean }>): JSX.Element {
   const strategies = useQuery(promptProfileQueries.strategies(toolId));
   const chosen = useWatch({
     control: form.control,
@@ -300,6 +318,7 @@ function StrategyField({
       form={form}
       name="retrieval_strategy"
       label="Retrieval strategy"
+      disabled={disabled}
       helperText={
         info
           ? `${info.description} Token usage: ${info.token_usage}. Cost: ${info.cost_impact}.`
