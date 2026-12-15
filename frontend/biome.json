@@ -269,7 +269,18 @@
                     "message": "A screen's loading, empty, error and no-permission states come from @v1/components/patterns/screen-states, never drawn by the screen; its README says why. An exception needs a biome-ignore saying why."
                   },
                   "@v1/components/ui/feedback/InlineAlert": "A screen's loading, empty, error and no-permission states come from @v1/components/patterns/screen-states, never drawn by the screen; its README says why. An exception needs a biome-ignore saying why.",
-                  "@v1/components/ui/feedback/Skeleton": "A screen's loading, empty, error and no-permission states come from @v1/components/patterns/screen-states, never drawn by the screen; its README says why. An exception needs a biome-ignore saying why."
+                  "@v1/components/ui/feedback/Skeleton": "A screen's loading, empty, error and no-permission states come from @v1/components/patterns/screen-states, never drawn by the screen; its README says why. An exception needs a biome-ignore saying why.",
+                  "@v1/components/ui/feedback/index": {
+                    "importNames": [
+                      "InlineAlert",
+                      "Skeleton",
+                      "SkeletonAvatar",
+                      "SkeletonBlock",
+                      "SkeletonTableRows",
+                      "SkeletonText"
+                    ],
+                    "message": "A screen's loading, empty, error and no-permission states come from @v1/components/patterns/screen-states, never drawn by the screen; its README says why. An exception needs a biome-ignore saying why."
+                  }
                 },
                 "patterns": [
                   {

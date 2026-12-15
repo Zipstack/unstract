@@ -504,7 +504,7 @@ describe("states", () => {
     expect(
       screen.queryByRole("button", { name: "Try again" }),
     ).not.toBeInTheDocument();
-    expect(screen.getByRole("alert")).toHaveTextContent("req-42");
+    expect(screen.getByRole("alert")).toHaveTextContent("Request ID req-42");
   });
 
   it.each([
