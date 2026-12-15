@@ -226,10 +226,10 @@ def only_listed(targets, listed):
 def held_line(sha, cls, pr, branch, annotate="warning", slug=None, title=""):
     if cls == UNCLASSIFIABLE:  # a pick would fail: name the error instead
         return (
-            f"::{annotate}::{sha[:7]} ({cls}, PR {slug or ''}{pr}, {title}) owed on {branch}: "
+            f"::{annotate}::{sha[:7]} ({cls}, PR {slug or ''}{pr}, {title}) needed in {branch}: "
             "add a backport label or fix its PR title, or record a decline"
         )
-    return f"::{annotate}::{sha[:7]} ({cls}, PR {slug or ''}{pr}) owed on {branch}, not yet picked: dispatch Backport with it"
+    return f"::{annotate}::{sha[:7]} ({cls}, PR {slug or ''}{pr}) needed in {branch}, not yet picked: dispatch Backport with it"
 
 
 STALE_DAYS = 5
@@ -600,10 +600,10 @@ def unsettled_lines(left, ran):
         why = (
             "was left undone"
             if sha in ran
-            else "was owed before this run, not caused by it"
+            else "was needed before this run, not caused by it"
         )
-        print(f"::error::{sha[:7]} ({cls}, PR {pr}) is owed on {b} and {why}: {do}")
-        before = "" if sha in ran else "owed before this run, not caused by it; "
+        print(f"::error::{sha[:7]} ({cls}, PR {pr}) is needed in {b} and {why}: {do}")
+        before = "" if sha in ran else "needed before this run, not caused by it; "
         out.append(f"- {link_src(sha, pr)} ({cls}) → {rm.branch_link(b)}: {before}{do}")
     return out
 
@@ -631,12 +631,13 @@ def state_check(state, others=(), slug=None, now=None):
         for r in state["branches"]
         if r["state"] in ("stabilizing", "stabilized")
     ]
-    errors = []
+    errors, bad, stale = [], [], []
     prs = [
         (repo, p) for repo in dict.fromkeys([slug, *others]) for p in conflict_prs(repo)
     ]
     for repo, p in prs:
         if now - rm.ts(p["createdAt"]) > CONFLICT_GRACE:
+            stale.append((repo, p))
             errors.append(
                 f"{repo}#{p['number']} on {p['baseRefName']}: backport conflict PR open since {p['createdAt']}; "
                 "resolve and merge it, or close it to decline"
@@ -646,14 +647,16 @@ def state_check(state, others=(), slug=None, now=None):
     for b in lines:
         for sha, cls, pr, title in held(slug, REPO, b, cache=cache):
             if cls == UNCLASSIFIABLE:
+                bad.append((sha, pr, cls, b, ""))
                 errors.append(
                     f"{sha[:7]} ({pr}, {title}) cannot be classed for {b}: fix its PR title or labels, or record a decline"
                 )
             elif backport_head(b, sha) in in_pr:
                 continue  # the conflict PR's own age decides
             elif overdue(sha, now):
+                bad.append((sha, pr, cls, b, ""))
                 errors.append(
-                    f"{sha[:7]} ({cls}, PR {pr}) owed on {b} and not picked: "
+                    f"{sha[:7]} ({cls}, PR {pr}) needed in {b} and not picked: "
                     f"dispatch Backport with commits={sha[:12]}, or record a decline"
                 )
         try:  # information only, so a failure here must not hide the errors above
@@ -668,7 +671,22 @@ def state_check(state, others=(), slug=None, now=None):
             )
     for e in errors:
         print(f"::error::{e}")
+    if errors and os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+            f.write(state_alert(slug, bad, stale))
     return 1 if errors else 0
+
+
+def state_alert(slug, bad, stale):
+    """GITHUB_OUTPUT lines for the State run's Slack alert: a fix needed, else a stale conflict PR, and what to do next."""
+    if bad:
+        return pick_alert(bad, len(stale))
+    repo, p = stale[0]
+    name = f"PR #{p['number']}" if repo == slug else f"{repo}#{p['number']}"
+    failed = f"{name} conflicts on {p['baseRefName']} since {p['createdAt'][:10]}"
+    if len(stale) > 1:
+        failed += f" (+{len(stale) - 1} more)"
+    return f"failed={failed}\nnext=merge or close it (skill: release)\n"
 
 
 def warn_held(slug, repo, branch, annotate="warning", token=None):
@@ -1022,12 +1040,39 @@ def conflict_alert(slug, rows, slack_ids):
     Mentions the fix's author by Slack ID when mapped, else whoever merged it when mapped; never a bot.
     """
     out = []
-    for _, src, _, _, res, _ in rows:
+    for _, src, _, b, res, _ in rows:
         if not res.startswith("pr "):
             continue
-        by = by_line(fix_author(slug, src), slack_ids)
-        out.append(f"⚠️ Backport conflict: {res[3:]} (original {src}{by})")
+        url = res[3:]
+        by = by_line(fix_author(slug, src), slack_ids).removeprefix(" by ")
+        text = f"⚠️ Backport: {src} conflicts on {b} · resolve <{url}|PR #{url.rsplit('/', 1)[1]}> (skill: release)"
+        out.append(f"{text} · {by}" if by else text)
     return "\n".join(out)
+
+
+def pick_alert(bad, more=0):
+    """GITHUB_OUTPUT lines for the Slack alert: the first fix a run failed or left undone, and what to do next.
+
+    bad: (sha, PR, class, branch, result) rows, result empty for a fix left undone; more: other problems to count.
+    """
+    sha, pr, cls, b, res = bad[0]
+    failed = f"{pr if pr.startswith('#') else sha[:7]} " + (
+        f"needed in {b}" if b != "-" else "failed"
+    )
+    if "not a target" in res:
+        failed = f"{b} is not a target"
+    if len(bad) - 1 + more:
+        failed += f" (+{len(bad) - 1 + more} more)"
+    # A dispatch fails these the same way again.
+    if cls in (UNCLASSIFIABLE, "error") or b == "-":
+        nxt = "fix its PR title or labels, or record a decline (skill: label-pr)"
+    elif "older than" in res:
+        nxt = f"relabel {pr} patch/{rm.line(b)} (skill: label-pr)"
+    elif "not a target" in res:
+        nxt = f"drop {rm.line(b)} from lines"
+    else:
+        nxt = f"dispatch Backport with commits={sha[:12]} lines={rm.line(b)}, or record a decline (skill: release)"
+    return f"failed={failed}\nnext={nxt}\n"
 
 
 def slack_ids():
@@ -1401,19 +1446,26 @@ def main():
         if not a.rescan:
             owed = owed_now(slug, targets)
         ran, now = {r[0] for r in rows}, datetime.datetime.now(datetime.UTC)
-        left = unsettled(owed, rows, backport_heads())
-        undone = unsettled_lines(
-            [u for u in left if u[0] in ran or overdue(u[0], now)], ran
-        )
+        left = [
+            u
+            for u in unsettled(owed, rows, backport_heads())
+            if u[0] in ran or overdue(u[0], now)
+        ]
+        undone = unsettled_lines(left, ran)
     except RuntimeError as e:
         print(f"::error::cannot check what this run left undone: {e}")
-        undone = ["- unchecked: see the run log"]
+        left, undone = [], ["- unchecked: see the run log"]
 
     now = datetime.datetime.now(datetime.UTC)
     days = lambda iso: (now - rm.ts(iso)).days
     conflicts = sorted(
         (p["number"], p["baseRefName"], days(p["createdAt"])) for p in conflict_prs(slug)
     )
+    bad = [r[:5] for r in rows if r[4].startswith("failed")]
+    bad += [(sha, pr, cls, b, "") for sha, pr, b, cls in left]
+    if bad and os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+            f.write(pick_alert(bad))
     pending = pending_block(conflicts)
     if a.rescan:
         head = push_title(
@@ -1446,7 +1498,7 @@ def main():
     if undone:
         out += [
             "",
-            "**⛔ Left undone**: owed, and not picked, declined or on a pick PR",
+            "**⛔ Left undone**: needed, and not picked, declined or on a pick PR",
             "",
             *undone,
         ]
