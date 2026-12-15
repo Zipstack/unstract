@@ -94,11 +94,12 @@ is convention.
 - A screen's states (loading, empty, no results, error, no permission) come
   from `components/patterns/screen-states/`; its README says which to use. A
   page never draws its own; a `DataTable` list uses the table's own loading
-  and error, its first load included. Loading is a skeleton, never a spinner inside a
-  card; `Spinner` sits only in buttons and running text. An error on part of
-  a screen, including a `QueryView` section, is an `ErrorState` above the
-  content, with Retry; a page that handles its own load and fails on the first
-  one is an `ErrorPanel`.
+  and error, its first load included. Loading is a skeleton, never a spinner
+  inside a card; `Spinner` sits only in buttons and running text. An error on
+  part of a screen, including any `QueryView`, is an `ErrorState` above the
+  content, with Retry; a page with nothing else to show whose first load
+  fails is an `ErrorPanel`, except a `DataTable` list and the session load in
+  `RouteGate`.
 
 ## Charts
 

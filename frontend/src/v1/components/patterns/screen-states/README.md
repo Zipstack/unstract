@@ -34,7 +34,8 @@ gets `LoadingDetail` and `ErrorState`; pass `loading` for another layout.
 | | `ErrorPanel` | A page's own first load failed, so there is no content |
 | No permission | `NoPermission` | A page the user may not open |
 
-Every one carries its `STATE_TEST_IDS` id (`@v1/lib/testIds`). The E2E
+Every one carries its `STATE_TEST_IDS` id (`@v1/lib/testIds`), and so do
+`DataTable`'s own loading rows and error. The E2E
 five-state helper looks for `loading`, `empty`, `error` and `noPermission`;
 `noResults` is for specs that query it directly.
 
@@ -48,10 +49,13 @@ five-state helper looks for `loading`, `empty`, `error` and `noPermission`;
   Omit `action` when the user may not take it.
 - **Which error form.** `ErrorState` when part of a screen failed and the rest
   still stands: it sits above the content it concerns and has Retry.
-  `ErrorPanel` when a page that handles its own load failed on the first one
-  and there is nothing to sit above: the empty pattern with an error glyph,
-  the plain cause, and Retry as the primary action. `QueryView` is for a
-  section, so its first-fetch failure is an `ErrorState`. Both are announced at once (`role="alert"`). A failed
+  `ErrorPanel` when a page's first load failed and there is nothing to sit
+  above: the empty pattern with an error glyph, the plain cause, and Retry as
+  the primary action. `QueryView` always renders an `ErrorState`, so a page
+  whose only content is one read renders `ErrorPanel` itself on the first
+  failure rather than using `QueryView`. Two exceptions keep their inline
+  error: a `DataTable` list (below), and the session load in `RouteGate`,
+  which draws before the shell. Both are announced at once (`role="alert"`). A failed
   refresh keeps the data on screen; `QueryView` does that, and the query
   client toasts it.
 - **Write the cause in plain language** ("We couldn't load your projects"),
@@ -62,9 +66,7 @@ five-state helper looks for `loading`, `empty`, `error` and `noPermission`;
 - **A list is a `DataTable`, which draws its own loading rows and error.**
   Pass it `loading` and `error`, its first load included, put `EmptyState`
   and `NoResults` in its `empty` and `noResults` slots, and pass `filtered`
-  while a search or filter is on. Its loading and error do not carry the
-  `STATE_TEST_IDS` ids, so an E2E spec passes `locators.loading` and
-  `locators.error` to the five-state helper for a `DataTable` screen.
+  while a search or filter is on.
 - Headings: the panel states (`EmptyState`, `NoResults`, `ErrorPanel`) are
   `h2`, under the page's `h1` in the context bar.
   `NoPermission` is the page's `h1`, since the gate draws it without the

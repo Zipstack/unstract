@@ -2,7 +2,7 @@
  * Test ids of the shared screen states, which the E2E five-state helper
  * (`tests/e2e/ui-v1`) re-exports so the two cannot drift. The screen-state kit
  * (`components/patterns/screen-states`) emits every one; `QueryView` emits
- * loading and error through it.
+ * loading and error through it, and `DataTable` emits them on its own.
  */
 export const STATE_TEST_IDS = {
   loading: "v1-state-loading",

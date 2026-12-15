@@ -130,7 +130,8 @@ const columns: DataTableColumn<Deployment>[] = [
 - **States**: loading (skeleton rows and a "Loading …" status), empty
   (`empty`), no results (`noResults`, while `filtered`), partial selection,
   all selected, error (`error`, an `InlineAlert` with Retry above the table;
-  with no rows, nothing under it).
+  with no rows, nothing under it). Loading and error carry the
+  `STATE_TEST_IDS` ids the E2E five-state helper looks for.
 
 ## Keyboard and screen readers
 
