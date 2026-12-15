@@ -1083,7 +1083,6 @@ class PromptStudioCoreView(
             # Store file
             file_name = uploaded_file.name
             file_data = uploaded_file
-            # The PDF a viewer shows: the upload itself, or its converted copy.
             page_source = uploaded_file if file_type == "application/pdf" else None
 
             if file_converter_plugin and file_type != "application/pdf":

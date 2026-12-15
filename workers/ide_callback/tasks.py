@@ -236,9 +236,7 @@ def ide_index_complete(
     run_id = cb.get("run_id", "")
 
     api = _get_api_client()
-    # The executor's reason, kept so a later bookkeeping error cannot
-    # replace it; and whether the document already counts as indexed, after
-    # which an error is bookkeeping noise, not an indexing failure.
+    # Failures are recorded only until the document counts as indexed.
     executor_error: str | None = None
     indexed = False
 

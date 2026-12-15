@@ -52,8 +52,7 @@ class DocumentIndexingService:
         A doc id in the key is a newer attempt's success; it stays, so the
         late failure neither erases it nor gets recorded (mark_index_failed).
         """
-        # ponytail: read-then-delete is not atomic; a success landing between
-        # the two is lost. Use a Redis compare-and-delete if that shows up.
+        # Best-effort: a success between the check and the delete is lost.
         if cls.is_document_indexing(org_id, user_id, doc_id_key):
             cls.remove_document_indexing(org_id, user_id, doc_id_key)
 

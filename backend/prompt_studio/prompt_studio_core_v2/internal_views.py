@@ -490,7 +490,6 @@ def indexing_status(request):
                 org_id=org_id, user_id=user_id, doc_id_key=doc_id_key, doc_id=doc_id
             )
         elif action == "remove":
-            # Workers send this only after a failed attempt.
             DocumentIndexingService.clear_indexing_flag(
                 org_id=org_id, user_id=user_id, doc_id_key=doc_id_key
             )
@@ -724,8 +723,7 @@ def index_error(request):
         superseded=superseded,
     )
 
-    # 404 for a missing document stays outside the client's retry set,
-    # as in extraction_status.
+    # 404 stays outside the client's retry set.
     match result:
         case ExtractionStatusResult.OK:
             return Response({"success": True})
