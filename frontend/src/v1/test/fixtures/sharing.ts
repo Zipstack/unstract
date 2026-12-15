@@ -1,5 +1,3 @@
-/* Fixtures for services/sharing, typed against its contract. */
-
 import type {
   RawAccess,
   RawGroup,

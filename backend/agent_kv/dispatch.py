@@ -173,8 +173,23 @@ def dispatch_job(
     options: dict,
     adapters: dict | None = None,
     custom_data: dict | None = None,
+    task_id: uuid.UUID | None = None,
+    include_review_text: bool | None = None,
 ) -> None:
+    """Enqueue one extractor run for ``job``.
+
+    ``task_id`` is supplied when the caller has already CLAIMED the dispatch
+    with it (``agent_kv.multi.dispatch_child``): the claim is an UPDATE that
+    sets ``task_id`` on a still-unclaimed row, so the id it wrote must be the
+    one the run carries. Omitted, a fresh task id is generated.
+
+    ``include_review_text`` overrides the default of "this job names a review
+    queue". A multi-extractor child names none -- its parent owns the push --
+    but its OCR text is what the parent's review record needs.
+    """
     executor_name, operation = EXTRACTOR_ROUTES[extractor]
+    if include_review_text is None:
+        include_review_text = bool(job.hitl_queue_name)
     org_id = str(job.organization_id)
     # Everything that can fail — platform-key lookup, context construction,
     # and the enqueue call itself — lives inside this try so no internal
@@ -182,7 +197,7 @@ def dispatch_job(
     # escape as a raw, uncaught exception. Only the post-success bookkeeping
     # below runs outside it.
     try:
-        job.task_id = uuid.uuid4()
+        job.task_id = task_id or uuid.uuid4()
         context = ExecutionContext(
             executor_name=executor_name,
             operation=operation,
@@ -235,7 +250,7 @@ def dispatch_job(
                 # against. The measured count still rides along separately.
                 "max_pages": settings.AGENT_KV_MAX_PAGES,
                 "pages_total": job.pages_total,
-                INCLUDE_REVIEW_TEXT_PARAM: bool(job.hitl_queue_name),
+                INCLUDE_REVIEW_TEXT_PARAM: include_review_text,
             },
         )
         # Last check before spending money. A cancel can land between the

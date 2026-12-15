@@ -26,7 +26,13 @@ import {
   sessionKeys,
   signOutAndLeave,
 } from "@v1/services/session";
-import { AppShell, DOCUMENT_STUDIO, type UrlResolver } from "@v1/shell";
+import {
+  AppShell,
+  DOCUMENT_STUDIO,
+  SIDEBAR_ICON_BUTTON_CLASS,
+  type UrlResolver,
+} from "@v1/shell";
+import { GlobalSearch } from "@v1/shell/search";
 import { useOldVersionStore } from "@v1/stores/oldVersion";
 import { type JSX, type ReactNode, Suspense, useEffect, useState } from "react";
 import { Navigate, useLocation, useParams } from "react-router-dom";
@@ -137,6 +143,12 @@ function SignedIn({
         product={DOCUMENT_STUDIO}
         resolveUrl={resolveRailUrl}
         pluginDestinations={registry.rail}
+        search={
+          <GlobalSearch
+            resolveUrl={resolveUrl}
+            triggerClassName={SIDEBAR_ICON_BUTTON_CLASS}
+          />
+        }
       >
         {framed}
       </AppShell>

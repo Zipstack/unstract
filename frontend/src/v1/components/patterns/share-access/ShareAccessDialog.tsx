@@ -1,4 +1,4 @@
-import type { UseQueryResult } from "@tanstack/react-query";
+import { type UseQueryResult, useQueryClient } from "@tanstack/react-query";
 import { QueryView } from "@v1/components/patterns/QueryView";
 import { InlineCode } from "@v1/components/ui/code";
 import {
@@ -16,7 +16,7 @@ import {
 import { toast } from "@v1/lib/notify";
 import { useSession } from "@v1/lib/session";
 import { STATE_TEST_IDS } from "@v1/lib/testIds";
-import type { ShareAdapter } from "@v1/services/sharing";
+import { type ShareAdapter, sharingKeys } from "@v1/services/sharing";
 import { type JSX, useState } from "react";
 import { ShareAccessForm } from "./ShareAccessForm";
 import {
@@ -64,17 +64,34 @@ export function ShareAccessDialog({
   onApplied,
 }: ShareAccessDialogProps): JSX.Element {
   const session = useSession();
+  const queryClient = useQueryClient();
   const queries = useShareAccess(adapter, resourceId, open);
   const apply = useApplyShare(adapter, resourceId, session.user.id);
   // Remounting the form after a partly saved Apply drops the draft, so the
   // refetched list shows what was saved instead of the user's leftovers.
   const [formKey, setFormKey] = useState(0);
+  // The re-read after a partly saved Apply failed; the cached list predates the Apply.
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  // Edits made while Retry reads would be lost when its success remounts the form.
+  const [retrying, setRetrying] = useState(false);
 
   const handleOpenChange = (next: boolean) => {
     if (!next) {
       apply.reset();
+      setRefreshFailed(false);
     }
     onOpenChange(next);
+  };
+
+  const retryRead = () => {
+    setRetrying(true);
+    void queries.access.refetch().then((result) => {
+      setRetrying(false);
+      if (result.isSuccess) {
+        setRefreshFailed(false);
+        setFormKey((k) => k + 1);
+      }
+    });
   };
 
   return (
@@ -99,7 +116,22 @@ export function ShareAccessDialog({
             allowOrgShare={allowOrgShare}
             canEdit={canEdit}
             applying={apply.isPending}
-            error={apply.error ? <ApplyFailed error={apply.error} /> : null}
+            locked={retrying}
+            error={
+              apply.error ? (
+                <ApplyFailed
+                  error={apply.error}
+                  refreshFailed={refreshFailed}
+                  onRetry={retrying ? undefined : retryRead}
+                />
+              ) : null
+            }
+            onStartOver={() => {
+              if (!apply.isPending && !retrying) {
+                apply.reset();
+                setRefreshFailed(false);
+              }
+            }}
             onApply={(steps) =>
               apply.mutate(steps, {
                 onSuccess: () => {
@@ -108,7 +140,17 @@ export function ShareAccessDialog({
                   handleOpenChange(false);
                 },
                 onError: (failure) => {
-                  if (failure.applied > 0) {
+                  if (failure.applied === 0) {
+                    return;
+                  }
+                  // useApplyShare's onError has awaited the read by now.
+                  const read = queryClient.getQueryState(
+                    sharingKeys.access(adapter.resource, resourceId),
+                  );
+                  if (read?.status === "error") {
+                    setRefreshFailed(true);
+                  } else {
+                    setRefreshFailed(false);
                     setFormKey((k) => k + 1);
                   }
                 },
@@ -117,7 +159,6 @@ export function ShareAccessDialog({
           />
         ) : (
           <DialogBody>
-            {/* The first read still loading, or failed: its skeleton or its error with Retry. */}
             <QueryView query={firstUnready(queries)} loading={<LoadingRows />}>
               {() => null}
             </QueryView>
@@ -149,16 +190,33 @@ function LoadingRows(): JSX.Element {
   );
 }
 
-/** Why Apply stopped; the list below already shows what was saved. */
+/** Why Apply stopped, and whether the list below shows what was saved. */
 function ApplyFailed({
   error,
-}: Readonly<{ error: ShareApplyError }>): JSX.Element {
+  refreshFailed,
+  onRetry,
+}: Readonly<{
+  error: ShareApplyError;
+  refreshFailed: boolean;
+  /** Undefined while a Retry runs. */
+  onRetry?: () => void;
+}>): JSX.Element {
   const notSent = error.total - error.applied;
+  const saved = `${error.applied} of ${error.total} changes were saved; the other ${notSent} were not.`;
+  let detail =
+    "No changes were saved; your changes are still here to try again.";
+  if (error.applied > 0) {
+    detail = refreshFailed
+      ? `${saved} The access list could not be read again, so it may be out of date.`
+      : `${saved} The list shows the access as it is now.`;
+  }
   return (
-    <InlineAlert kind="error" title={error.message}>
-      {error.applied > 0
-        ? `${error.applied} of ${error.total} changes were saved; the other ${notSent} were not. The list shows the access as it is now.`
-        : "No changes were saved; your changes are still here to try again."}
+    <InlineAlert
+      kind="error"
+      title={error.message}
+      onRetry={refreshFailed ? onRetry : undefined}
+    >
+      {detail}
       {error.requestId ? (
         <>
           {" "}

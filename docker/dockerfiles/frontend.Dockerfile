@@ -34,6 +34,16 @@ ENV VITE_DISTRIBUTION=${VITE_DISTRIBUTION}
 ENV PORT=80
 EXPOSE 80
 
+# /app stays root-owned and read-only to the bun user (1000), except src/,
+# which a live-update sync writes into, and Vite's cache. The user is
+# numeric so a runAsNonRoot pod can verify it. Port 80 as non-root needs
+# net.ipv4.ip_unprivileged_port_start=0: Docker sets it outside --network
+# host; on Kubernetes the pod must set it.
+RUN chown -R 1000:1000 /app/src \
+    && mkdir -p /app/node_modules/.vite \
+    && chown 1000:1000 /app/node_modules/.vite
+USER 1000:1000
+
 # Run the environment config script before starting the
 # dev server, as the node alpine base image does not
 # auto-run /docker-entrypoint.d/*.
