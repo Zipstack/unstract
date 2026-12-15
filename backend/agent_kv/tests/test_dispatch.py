@@ -97,7 +97,6 @@ def test_dispatch_success_stamps_job(m_objects, m_disp, m_key):
     assert ctx.executor_params["pages_total"] == 3
     # No review queue, so no OCR text is asked for.
     assert ctx.executor_params["include_review_text"] is False
-    # Runs alone, so it reports its own pages.
     assert ctx.executor_params["pages_counted_by_leader"] is False
 
     kw = m_disp.return_value.dispatch_with_callback.call_args.kwargs
