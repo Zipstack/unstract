@@ -141,9 +141,8 @@ def dispatch_child(child, *, parent) -> bool:
             adapters=child.adapters or {},
             custom_data=child.custom_data,
             task_id=claim,
-            # The parent owns the review push, and only `kv` returns the OCR
-            # text it needs; asking every child is harmless, since an
-            # executor that does not produce it ignores the param.
+            # The parent owns the review push. Every child is asked for the OCR
+            # text, and `park_review_text` keeps `kv`'s.
             include_review_text=bool(parent.hitl_queue_name),
         )
     except Exception:
@@ -232,8 +231,12 @@ def on_child_terminal(child) -> RolledUp | None:
 
 
 def park_review_text(child, text: str | None) -> None:
-    """Keep a child's OCR text for its parent's review push, if it will have one."""
-    if not text or child.parent_id is None:
+    """Keep `kv`'s OCR text for its parent's review push, if it will have one.
+
+    Not `table`'s: for a spreadsheet its text has no line numbers, and `kv`'s
+    citations point at them.
+    """
+    if not text or child.parent_id is None or child.extractor != V1_EXTRACTOR_NAME:
         return
     parent = AgentKVJob.objects.filter(id=child.parent_id).only("hitl_queue_name").first()
     if parent is None or not parent.hitl_queue_name:

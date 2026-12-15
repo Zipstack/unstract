@@ -344,7 +344,7 @@ class FinalizeView(APIView):
         if job.parent_id and not job.hitl_queue_name:
             # A multi-extractor child owns no review push; its parent does,
             # once every child is done. The record needs the document's OCR
-            # text, so it is parked for the parent -- BEFORE the child
+            # text, so `kv`'s is parked for the parent -- BEFORE the child
             # reads as completed, or the other child could finish in between
             # and push the record without it. A finalize that then loses the
             # guard leaves text the parent's roll-up or purge removes.

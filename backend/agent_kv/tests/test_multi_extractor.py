@@ -664,6 +664,24 @@ class TestReviewPush(MultiExtractorTestCase):
         # The text never reaches the stored, caller-readable result.
         assert all("_review_text" not in r for r in self.storage.results.values())
 
+    def test_the_kv_ocr_text_is_pushed_whichever_child_finishes_last(self):
+        """`table` returns a spreadsheet's text without line numbers."""
+        kv = {"record": {}, "_review_text": "L1:    Mug"}
+        table = {"tables": [], "_review_text": "Mug"}
+
+        for order in (("kv", "table"), ("table", "kv")):
+            with self.subTest(order=order):
+                resp = self.submit(hitl_queue_name="q1")
+                _, children = self.parent_and_children(resp)
+                self.stage(children["kv"], "document_processing", "done")
+                with mock.patch.object(multi, "push_completed_job") as m_push:
+                    for name in order:
+                        self.finalize(
+                            children[name], result=dict({"kv": kv, "table": table}[name])
+                        )
+
+                assert m_push.call_args.kwargs["review_text"] == "L1:    Mug"
+
     def test_an_unreadable_result_is_not_pushed_for_review(self):
         resp = self.submit(hitl_queue_name="q1")
         _, children = self.parent_and_children(resp)
