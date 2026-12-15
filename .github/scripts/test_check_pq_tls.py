@@ -298,6 +298,18 @@ class Pyprojects(unittest.TestCase):
                 self.assertEqual(len(findings), 1)
                 self.assertEqual(findings[0].line, 4)
 
+    def test_direct_url_says_it_cannot_be_checked(self):
+        for dep in (
+            "grpcio @ https://example.com/grpcio-1.83.0.whl",
+            "psycopg2-binary@ file:///wheels/psycopg2_binary-2.9.13.whl",
+        ):
+            with self.subTest(dep=dep):
+                (finding,) = self.check([dep])
+                self.assertIn("is a direct URL", finding.message)
+                self.assertNotIn("allows", finding.message)
+        (finding,) = self.check(["grpcio>=1.60"])
+        self.assertNotIn("direct URL", finding.message)
+
     def test_groups_and_uv_tables_are_checked(self):
         extra = (
             "[project.optional-dependencies]\npg = ['psycopg2-binary==2.9.9']\n"

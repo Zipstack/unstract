@@ -13,7 +13,15 @@ Two rules, checked over every file git tracks under the repository root:
    that first offers the hybrid group (FLOORS). Every resolved version in a
    `uv.lock` is checked, and so is every direct requirement in a
    `pyproject.toml` or a `requirements*.txt` (images that `pip install` one
-   have no lock file): its lower bound must be the floor or higher.
+   have no lock file): its lower bound must be the floor or higher. A direct
+   URL requirement (`name @ https://...`) has no version to compare, so it is
+   refused too.
+
+Known limits. Rule 1 knows only the official `python` image: an image that
+carries its own Python under another name (uv, distroless, a vendor image) is
+not checked. Dockerfile heredocs (`RUN <<EOT ... EOT`) are not parsed, so a
+body line that looks like `FROM python:<tag>` is read as an instruction; that
+can only cause a false failure, never hide a real stage.
 
 Standard library only, so CI runs it with any Python 3.11+.
 Exit status: 0 when clean; 1 when anything is refused or a tracked file cannot
@@ -353,7 +361,7 @@ def requirement_floor_ok(spec: str, floor: str) -> bool:
     for clause in spec.split(","):
         match = _CLAUSE.match(clause)
         if not match:
-            continue  # e.g. a direct URL (`name @ https://...`): no floor
+            continue  # a clause this check cannot read: it sets no floor
         op, version = match.groups()
         if op in LOWER_BOUND_OPS and at_least(version.rstrip(".*"), floor):
             return True
@@ -415,6 +423,12 @@ def _requirement_problem(requirement: str) -> str | None:
     if name not in FLOORS:
         return None
     floor, why = FLOORS[name]
+    if match.group(2).strip().startswith("@"):
+        return (
+            f"requirement '{requirement}' is a direct URL, so the {name} version "
+            f"cannot be checked against its floor {floor} ({why}). Declare it "
+            f"as '{name}>={floor}' or a pin at or above it."
+        )
     if requirement_floor_ok(match.group(2), floor):
         return None
     return (
