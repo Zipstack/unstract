@@ -1,6 +1,7 @@
 import { STATE_TEST_IDS } from "@v1/lib/testIds";
 import { Lock } from "lucide-react";
 import type { JSX, ReactNode } from "react";
+import { RequestId } from "./ErrorState";
 import { StatePanel } from "./StatePanel";
 
 export type NoPermissionProps = Readonly<{
@@ -8,6 +9,7 @@ export type NoPermissionProps = Readonly<{
   description?: ReactNode;
   /** `h1` where the gate draws it without the shell; `h2` inside a page. */
   heading?: "h1" | "h2";
+  requestId?: string;
 }>;
 
 /**
@@ -18,12 +20,18 @@ export function NoPermission({
   title = "You don't have access to this page",
   description = "Ask an admin of this organisation if you need it.",
   heading = "h1",
+  requestId,
 }: NoPermissionProps): JSX.Element {
   return (
     <StatePanel
       icon={Lock}
       title={title}
-      description={description}
+      description={
+        <>
+          {description}
+          <RequestId id={requestId} />
+        </>
+      }
       heading={heading}
       data-slot="no-permission"
       data-testid={STATE_TEST_IDS.noPermission}

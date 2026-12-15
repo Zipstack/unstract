@@ -116,7 +116,7 @@ it("shows NoPermission, with no alert or Retry, when the first fetch is forbidde
     mock.get(ADAPTERS, () =>
       HttpResponse.json(
         { detail: "You do not have permission to perform this action." },
-        { status: 403 },
+        { status: 403, headers: { "X-Request-ID": "req-43" } },
       ),
     ),
   );
@@ -128,12 +128,27 @@ it("shows NoPermission, with no alert or Retry, when the first fetch is forbidde
   expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(
     "You don't have access to this",
   );
-  // The backend's reason: an ownership refusal is not one an admin can grant.
-  expect(
-    screen.getByText("You do not have permission to perform this action."),
-  ).toBeInTheDocument();
+  // DRF's generic refusal names no cause, so the default next step stays.
+  const panel = screen.getByTestId(STATE_TEST_IDS.noPermission);
+  expect(panel).toHaveTextContent(
+    "Ask an admin of this organisation if you need it.",
+  );
+  expect(panel).toHaveTextContent("Request ID req-43");
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+});
+
+it("shows the backend's reason when a forbidden first fetch gives one", async () => {
+  const reason = "Members can only use keys for deployments they own.";
+  mockApi(
+    mock.get(ADAPTERS, () =>
+      HttpResponse.json({ detail: reason }, { status: 403 }),
+    ),
+  );
+  renderV1(<Names />);
+  const panel = await screen.findByTestId(STATE_TEST_IDS.noPermission);
+  expect(panel).toHaveTextContent(reason);
+  expect(panel).not.toHaveTextContent("Ask an admin");
 });
 
 it("offers a reload, not NoPermission, when the tab's organisation is no longer the session's", async () => {

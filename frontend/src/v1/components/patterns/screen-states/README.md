@@ -12,7 +12,7 @@ can check every screen the same way through `STATE_TEST_IDS`.
 - **Two error forms.** When part of a screen fails, the rest is still useful,
   so `ErrorState` sits above that part and leaves it in place. When a page's
   first load fails there is nothing to keep, so `ErrorPanel` takes the page.
-  `QueryView` still draws `ErrorState`, because it renders inside a page that
+  `QueryView` draws `ErrorState`, because it renders inside a page that
   keeps its own header; `ErrorPanel` is for a screen that renders its own
   first-load failure.
   A failed refresh keeps the data on screen, because stale data is more
@@ -23,10 +23,10 @@ can check every screen the same way through `STATE_TEST_IDS`.
   `NoResults` to `DataTable`, whose own default carries no state id. On a
   403, a table page renders `NoPermission` in place of the table.
 - **A 403 has no Retry.** Retrying cannot grant access, so `NoPermission`
-  offers no action. It shows the backend's reason, since some refusals are
-  about ownership, which an admin cannot grant. The exception is the 403 the auth middleware sends when
-  another tab switched organisation: a reload fixes that, so `QueryView`
-  offers Reload instead.
+  offers no action. `QueryView` passes the backend's reason when it gives one,
+  since some refusals are about ownership, which an admin cannot grant. The
+  exception is the 403 the auth middleware sends when another tab switched
+  organisation: a reload fixes that, so `QueryView` offers Reload instead.
 - **Remove what the user may not use, do not disable it.** A disabled control
   invites a click that can never work.
 - **Plain-language causes, plus the request id.** Users act on the cause;

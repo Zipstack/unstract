@@ -91,7 +91,9 @@ export function ErrorPanel({
   );
 }
 
-function RequestId({ id }: Readonly<{ id?: string }>): JSX.Element | null {
+export function RequestId({
+  id,
+}: Readonly<{ id?: string }>): JSX.Element | null {
   return id ? (
     <span className="ui:block">
       Request ID <InlineCode variant="plain">{id}</InlineCode>

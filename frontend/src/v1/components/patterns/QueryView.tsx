@@ -1,5 +1,9 @@
 import type { UseQueryResult } from "@tanstack/react-query";
-import { isOrganizationMismatch, toApiError } from "@v1/services/errors";
+import {
+  forbiddenReason,
+  isOrganizationMismatch,
+  toApiError,
+} from "@v1/services/errors";
 import type { JSX, ReactNode } from "react";
 import { ErrorState, LoadingDetail, NoPermission } from "./screen-states";
 
@@ -59,7 +63,8 @@ function FirstFetchError({
       <NoPermission
         heading="h2"
         title="You don't have access to this"
-        description={error.message}
+        description={forbiddenReason(error)}
+        requestId={error.requestId}
       />
     );
   }
