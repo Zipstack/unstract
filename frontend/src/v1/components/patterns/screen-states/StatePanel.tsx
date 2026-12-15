@@ -26,10 +26,8 @@ export type StatePanelProps = Readonly<{
 }>;
 
 /*
- * The one pattern every full-area state shares (frame 621:231): 56 badge in
- * primary-muted with a 24 primary glyph, spacer 24, title, spacer 10, body up
- * to 480 wide, spacer 26, then the actions at 36. Not exported from the kit:
- * a page asks for a named state, so the pattern cannot drift per page.
+ * The layout every full-area state shares (frame 621:231). Not exported from
+ * the kit: a page asks for a named state, so the layout cannot drift per page.
  */
 export function StatePanel({
   icon: Icon,
