@@ -330,6 +330,11 @@ class RequirementsTxt(unittest.TestCase):
         )
         self.assertEqual(self.check(text), [])
 
+    def test_continued_requirement_is_joined(self):
+        self.assertEqual(self.check("grpcio>=1.60, \\\n    >=1.83\n"), [])
+        findings = self.check("-e file:/x\ngrpcio>=1.60, \\\n    <2\n")
+        self.assertEqual([f.line for f in findings], [2])
+
     def test_floors_missed(self):
         text = "-e file:/x\npsycopg2-binary<2.9.10\ngrpcio  # no bound\n"
         findings = self.check(text)

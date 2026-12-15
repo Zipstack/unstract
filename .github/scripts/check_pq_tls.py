@@ -392,10 +392,10 @@ def check_requirements_txt(path: str, text: str) -> list[Finding]:
     tracked and named like one too.
     """
     findings: list[Finding] = []
-    for number, line in enumerate(text.splitlines(), 1):
-        # Drop a trailing comment, per-requirement options and a continuation.
-        requirement = re.split(r"\s#|\s--", " " + line)[0].strip().rstrip("\\")
-        requirement = requirement.strip()
+    # Continued lines are joined first; a finding names the line it starts on.
+    for number, line in _logical_lines(text):
+        # Drop a trailing comment and per-requirement options such as --hash.
+        requirement = re.split(r"\s#|\s--", " " + line)[0].strip()
         problem = _requirement_problem(requirement)
         if problem:
             findings.append(Finding(path, number, problem))
