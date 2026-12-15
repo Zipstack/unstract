@@ -17,12 +17,12 @@
       "type": "string",
       "title": "API Key",
       "format": "password",
-      "description": "Your Atlas Cloud API key from [atlascloud.ai](https://www.atlascloud.ai/)."
+      "description": "Your Atlas Cloud API key from [atlascloud.ai](https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=unstract)."
     },
     "model": {
       "type": "string",
       "title": "Model",
-      "description": "The `vendor/model` id as listed on [atlascloud.ai](https://www.atlascloud.ai/). Examples: deepseek-ai/deepseek-v4-flash, anthropic/claude-sonnet-4.6, qwen/qwen3.6-plus"
+      "description": "The `vendor/model` id as listed on [atlascloud.ai](https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=unstract). Examples: deepseek-ai/deepseek-v4-flash, anthropic/claude-sonnet-4.6, qwen/qwen3.6-plus"
     },
     "api_base": {
       "type": "string",
