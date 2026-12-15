@@ -12,13 +12,13 @@ can check every screen the same way through `STATE_TEST_IDS`.
 - **Two error forms.** When part of a screen fails, the rest is still useful,
   so `ErrorState` sits above that part and leaves it in place. When a page's
   first load fails there is nothing to keep, so `ErrorPanel` takes the page.
-  `QueryView` draws `ErrorState`, so a page that is a single read renders
-  `ErrorPanel` itself. A failed refresh keeps the data on screen, because stale data is more
+  A failed refresh keeps the data on screen, because stale data is more
   useful than an error.
 - **Route gates and `DataTable` keep their inline error.** A gate stands in
   for a page that has not drawn yet, and a table owns its own rows. A table's
   empty and no-results states still come from this kit: pass `EmptyState` or
-  `NoResults` to `DataTable`, whose own default carries no state id.
+  `NoResults` to `DataTable`, whose own default carries no state id. On a
+  403, a table page renders `NoPermission` in place of the table.
 - **A 403 has no Retry.** Retrying cannot grant access, so `NoPermission`
   offers no action. The exception is the 403 the auth middleware sends when
   another tab switched organisation: a reload fixes that, so `QueryView`

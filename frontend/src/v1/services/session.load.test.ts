@@ -153,6 +153,22 @@ describe("loadSession", () => {
     expect(await loadSession()).toEqual({ kind: "access-removed" });
   });
 
+  it("rejects with the organisation-mismatch 403, not access removed, so the gate offers a reload", async () => {
+    mockApi(
+      http.get("/api/v1/unstract/:org/users/profile/", () =>
+        HttpResponse.json(
+          { message: "Organization access denied" },
+          { status: 403 },
+        ),
+      ),
+      ...sessionHandlers(DEFAULT_SESSION),
+    );
+    await expect(loadSession()).rejects.toMatchObject({
+      kind: "forbidden",
+      message: "Organization access denied",
+    });
+  });
+
   it("rejects with the ApiError when the profile fails other than 403", async () => {
     mockApi(
       http.get("/api/v1/unstract/:org/users/profile/", () =>

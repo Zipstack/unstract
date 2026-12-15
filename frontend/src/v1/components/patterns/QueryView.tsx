@@ -1,5 +1,5 @@
 import type { UseQueryResult } from "@tanstack/react-query";
-import { toApiError } from "@v1/services/errors";
+import { isOrganizationMismatch, toApiError } from "@v1/services/errors";
 import type { JSX, ReactNode } from "react";
 import { ErrorState, LoadingDetail, NoPermission } from "./screen-states";
 
@@ -15,8 +15,7 @@ export type QueryViewProps<T> = Readonly<{
 
 /**
  * Renders a query's states: a skeleton while loading, an ErrorState with
- * Retry when the first fetch failed (a 401 keeps the skeleton, a forbidden
- * one is NoPermission, as retrying cannot change it), and
+ * Retry when the first fetch failed (a 401 keeps the skeleton), and
  * `children(data)` otherwise (a failed refresh keeps the data; app/query.ts
  * toasts it).
  */
@@ -53,14 +52,17 @@ function FirstFetchError({
   query,
 }: Readonly<{ query: UseQueryResult<unknown> }>): JSX.Element {
   const error = toApiError(query.error);
-  const staleOrganization =
-    error.kind === "forbidden" && error.message === ORGANIZATION_MISMATCH;
+  const staleOrganization = isOrganizationMismatch(error);
   if (error.kind === "forbidden" && !staleOrganization) {
     return <NoPermission heading="h2" title="You don't have access to this" />;
   }
   return (
     <ErrorState
-      title={error.message}
+      title={
+        staleOrganization
+          ? "Your organisation was changed in another tab."
+          : error.message
+      }
       requestId={error.requestId}
       {...(staleOrganization
         ? { onRetry: () => window.location.reload(), retryLabel: "Reload" }
@@ -68,7 +70,3 @@ function FirstFetchError({
     />
   );
 }
-
-// The auth middleware's 403 when this tab's organisation is no longer the
-// session's (another tab switched it): an admin cannot fix that, a reload can.
-const ORGANIZATION_MISMATCH = "Organization access denied";

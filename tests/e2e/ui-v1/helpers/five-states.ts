@@ -49,7 +49,10 @@ type StateLocator = (page: Page) => Locator;
 export interface Screen {
   /** Navigates to the screen; called once per state. */
   open: () => Promise<unknown>;
-  /** URL glob or regex of the API call the screen renders from. */
+  /**
+   * URL glob or regex of the API call the screen renders from. It must not
+   * match the route gate's session requests, or the gate's own state passes.
+   */
   api: string | RegExp;
   /** What proves the screen is at rest with data. */
   rest: StateLocator;
@@ -150,7 +153,12 @@ async function driveState(
         );
         try {
           // Wait for the screen's own request: the route gate's skeleton carries the loading id too.
-          await expect.poll(() => held, { timeout }).toBe(true);
+          await expect
+            .poll(() => held, {
+              timeout,
+              message: "the screen's request was never held",
+            })
+            .toBe(true);
           await expect(locatorFor("loading")).toBeVisible({ timeout });
           await expect(screen.rest(page)).toBeHidden({ timeout });
         } finally {

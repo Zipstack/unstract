@@ -199,6 +199,14 @@ function fromAxios(error: AxiosError): ApiError {
   });
 }
 
+// The auth middleware's 403 when the URL's organisation is no longer the
+// session's (another tab switched it): a reload fixes it, an admin cannot.
+const ORGANIZATION_MISMATCH = "Organization access denied";
+
+export function isOrganizationMismatch(error: ApiError): boolean {
+  return error.kind === "forbidden" && error.message === ORGANIZATION_MISMATCH;
+}
+
 /** True for a request the caller cancelled; it is not a failure. */
 export function isCancelled(error: unknown): boolean {
   return isCancel(error) || isCancelledError(error);

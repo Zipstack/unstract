@@ -149,7 +149,7 @@ it("offers a reload, not NoPermission, when the tab's organisation is no longer 
   await userEvent.click(button);
   expect(reload).toHaveBeenCalledOnce();
   expect(screen.getByRole("alert")).toHaveTextContent(
-    "Organization access denied",
+    "Your organisation was changed in another tab.",
   );
   expect(screen.queryByTestId(STATE_TEST_IDS.noPermission)).toBeNull();
 });

@@ -2,7 +2,7 @@ import { clearBrowserStorage } from "@v1/lib/browserStorage";
 import { SIGN_IN_PATH } from "@v1/lib/organizations";
 import type { Session } from "@v1/lib/session";
 import posthog from "posthog-js";
-import { ApiError } from "./errors";
+import { ApiError, isOrganizationMismatch } from "./errors";
 import { createHttpClient, http, orgPath, type RequestOptions } from "./http";
 import { followRefusalLogout, LOGOUT_PATH } from "./logout";
 import {
@@ -194,7 +194,11 @@ export async function loadSession({
     return await loadSignedIn(signal);
   } catch (error) {
     // A 403 on any step is access lost, as the set call's is: the gate offers sign-out.
-    if (!(error instanceof ApiError && error.kind === "forbidden")) {
+    // Not the organisation mismatch: QueryView offers a reload for that one.
+    if (
+      !(error instanceof ApiError && error.kind === "forbidden") ||
+      isOrganizationMismatch(error)
+    ) {
       throw error;
     }
     reportApiError(error, { notify: false });
