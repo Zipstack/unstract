@@ -10,7 +10,7 @@
  * registers (VITE_V1_DEV_ROUTES=true): the version switch and its redirect,
  * the theme matrix with an enforcing scan, and Human Review's old-version
  * round trip on its stand-in. DemoPage's adapter list (UN-4313) renders only
- * QueryView's loading and error, not all the states the helper looks for, so
+ * QueryView's loading, error and no-permission, not all the states the helper looks for, so
  * the helper is proven by its self-tests (specs/harness/five-states.spec.ts).
  *
  * The redirect and the round trip also run in specs/harness/

@@ -310,10 +310,10 @@ describe("RouteGate", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("offers sign-out when the profile is refused after the organisation is set", async () => {
+  it("offers sign-out when the organisation list is refused", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     mockApi(
-      http.get("/api/v1/unstract/:org/users/profile/", () =>
+      http.get("/api/v1/organization", () =>
         HttpResponse.json({}, { status: 403 }),
       ),
       ...sessionHandlers(member),

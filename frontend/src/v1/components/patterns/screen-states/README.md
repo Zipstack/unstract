@@ -12,7 +12,8 @@ can check every screen the same way through `STATE_TEST_IDS`.
 - **Two error forms.** When part of a screen fails, the rest is still useful,
   so `ErrorState` sits above that part and leaves it in place. When a page's
   first load fails there is nothing to keep, so `ErrorPanel` takes the page.
-  A failed refresh keeps the data on screen, because stale data is more
+  `QueryView` draws `ErrorState`, so a page that is a single read renders
+  `ErrorPanel` itself. A failed refresh keeps the data on screen, because stale data is more
   useful than an error.
 - **Route gates and `DataTable` keep their inline error.** A gate stands in
   for a page that has not drawn yet, and a table owns its own rows.
@@ -22,7 +23,7 @@ can check every screen the same way through `STATE_TEST_IDS`.
   invites a click that can never work.
 - **Plain-language causes, plus the request id.** Users act on the cause;
   support needs the id.
-- **Headings follow the page.** A state inside the shell sits under the
+- **Headings follow the page.** A panel state inside the shell sits under the
   context bar's `h1`, so it is an `h2`. Only the gate, which draws without the
   shell, makes `NoPermission` the page's `h1`.
 - **`UnsupportedWidth` lives in `@v1/shell`,** because `components/patterns/`

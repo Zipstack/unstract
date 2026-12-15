@@ -11,7 +11,7 @@ export type NoPermissionProps = Readonly<{
 }>;
 
 /**
- * Shown instead of a page the signed-in user may not open. It has no action:
+ * Shown instead of a page or section the signed-in user may not open. It has no action:
  * nothing here can grant access.
  */
 export function NoPermission({

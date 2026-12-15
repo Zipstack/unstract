@@ -140,15 +140,27 @@ describe("loadSession", () => {
     );
   });
 
-  it("reports access removed when the profile answers 403 after the set call", async () => {
+  it.each([
+    ["the session probe", "/api/v1/session"],
+    ["the organisation list", "/api/v1/organization"],
+    ["the profile", "/api/v1/unstract/:org/users/profile/"],
+  ])("reports access removed when %s answers 403", async (_step, path) => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     mockApi(
-      http.get("/api/v1/unstract/:org/users/profile/", () =>
-        HttpResponse.json({}, { status: 403 }),
-      ),
+      http.get(path, () => HttpResponse.json({}, { status: 403 })),
       ...sessionHandlers(DEFAULT_SESSION),
     );
     expect(await loadSession()).toEqual({ kind: "access-removed" });
+  });
+
+  it("rejects with the ApiError when the profile fails other than 403", async () => {
+    mockApi(
+      http.get("/api/v1/unstract/:org/users/profile/", () =>
+        HttpResponse.json({}, { status: 500 }),
+      ),
+      ...sessionHandlers(DEFAULT_SESSION),
+    );
+    await expect(loadSession()).rejects.toMatchObject({ kind: "server" });
   });
 
   it("takes the URL name from the set reply, as v0's URLs do", async () => {
