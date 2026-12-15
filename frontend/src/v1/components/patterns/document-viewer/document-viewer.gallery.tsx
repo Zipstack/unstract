@@ -1,14 +1,22 @@
 import type { Highlight } from "@v1/lib/pdf/highlights";
 import type { DocumentSource } from "@v1/lib/pdf/types";
-import type { ReactElement } from "react";
+import type {
+  BlockRequest,
+  SheetMeta,
+  SpreadsheetSource,
+} from "@v1/lib/spreadsheet/types";
+import { type ReactElement, useEffect, useState } from "react";
 import { DocumentViewer } from "./DocumentViewer";
 import {
   GALLERY_IDS,
   LONG_PDF_PAGES,
   MARK_RGB,
+  SPREADSHEET_ROWS,
+  SPREADSHEET_SHEETS,
   TARGETS,
 } from "./gallery.targets";
 import { samplePdf } from "./samplePdf";
+import { columnName, SheetView } from "./SheetView";
 import type { TextLineHighlight } from "./TextView";
 import { ViewerStatus, type ViewerStatusState } from "./ViewerStatus";
 import { ViewerToolbar, type ViewerToolbarProps } from "./ViewerToolbar";
@@ -159,6 +167,90 @@ const TEXT_HIGHLIGHTS: readonly TextLineHighlight[] = [
   { id: "text-active", line: 8 },
 ];
 
+/*
+ * A workbook built in the browser, so the real worker parses it. SheetJS is
+ * imported on demand here, as the worker does, so it never joins a shared
+ * chunk; only the demo page loads it.
+ */
+function GeneratedWorkbook() {
+  const [source, setSource] = useState<SpreadsheetSource | null>(null);
+  useEffect(() => {
+    let live = true;
+    void import("xlsx").then(({ utils, write }) => {
+      const rows: (string | number)[][] = [
+        ["Invoice", "Amount", "Paid", "Due"],
+      ];
+      for (let i = 0; i < SPREADSHEET_ROWS; i += 1) {
+        rows.push([`INV-${i + 1}`, 100 + i, 0.25, 45_000 + (i % 365)]);
+      }
+      const invoices = utils.aoa_to_sheet(rows, { dense: true });
+      const cells = invoices["!data"];
+      if (cells?.[1]) {
+        cells[1][1].z = '"$"#,##0.00';
+        cells[1][2].z = "0%";
+        cells[1][3].z = "yyyy-mm-dd";
+      }
+      invoices["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 1 } }];
+      invoices["!cols"] = [{ wpx: 140 }];
+      const summary = utils.aoa_to_sheet([["Total"], [SPREADSHEET_ROWS]]);
+      const book = utils.book_new();
+      utils.book_append_sheet(book, invoices, SPREADSHEET_SHEETS[0]);
+      utils.book_append_sheet(book, summary, SPREADSHEET_SHEETS[1]);
+      const data = new Uint8Array(
+        write(book, { type: "array", bookType: "xlsx" }),
+      );
+      if (live) {
+        setSource({
+          kind: "spreadsheet",
+          data,
+          format: "xlsx",
+          name: "invoices.xlsx",
+        });
+      }
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+  return <DocumentViewer className={VIEWER_CLASS} source={source} />;
+}
+
+const SHEET: SheetMeta = {
+  name: "Invoices",
+  kind: "grid",
+  hidden: false,
+  rowCount: 40,
+  columnCount: 6,
+  totalRows: 40,
+  truncated: false,
+  merges: [{ top: 0, left: 0, bottom: 0, right: 1 }],
+  columnWidths: { 0: 140 },
+  rowHeights: {},
+};
+
+/** Cells named after their position, as the worker would send them. */
+async function namedCells(request: BlockRequest): Promise<string[][]> {
+  return Array.from({ length: request.rowEnd - request.rowStart }, (_, r) =>
+    Array.from(
+      { length: request.columnEnd - request.columnStart },
+      (_, c) =>
+        `${columnName(request.columnStart + c)}${request.rowStart + r + 1}`,
+    ),
+  );
+}
+
+function sheets(list: readonly SheetMeta[]): ReactElement {
+  return (
+    <div className={VIEWER_CLASS}>
+      <SheetView
+        sheets={list}
+        readBlock={namedCells}
+        onLoadAll={async () => undefined}
+      />
+    </div>
+  );
+}
+
 function viewer(props: Parameters<typeof DocumentViewer>[0]): ReactElement {
   return <DocumentViewer className={VIEWER_CLASS} {...props} />;
 }
@@ -218,6 +310,31 @@ export const VIEWER_GALLERY: readonly GalleryEntry[] = [
     name: "PDF: not a PDF",
     browserOnly: true,
     element: viewer({ source: NOT_A_PDF }),
+  },
+  {
+    id: GALLERY_IDS.spreadsheet,
+    name: `Spreadsheet: ${SPREADSHEET_ROWS.toLocaleString("en-US")} rows in two sheets, parsed by the worker`,
+    browserOnly: true,
+    element: <GeneratedWorkbook />,
+  },
+  {
+    id: "sheet",
+    name: "Spreadsheet: one sheet with a merge",
+    element: sheets([SHEET]),
+  },
+  {
+    id: "sheet-truncated",
+    name: "Spreadsheet: cut short, with hidden and chart sheets",
+    element: sheets([
+      { ...SHEET, rowCount: 10_000, totalRows: 48_210, truncated: true },
+      { ...SHEET, name: "Lookup", hidden: true },
+      { ...SHEET, name: "Chart1", kind: "chart", rowCount: 0, columnCount: 0 },
+    ]),
+  },
+  {
+    id: "sheet-empty",
+    name: "Spreadsheet: an empty sheet",
+    element: sheets([{ ...SHEET, rowCount: 0, columnCount: 0, merges: [] }]),
   },
   {
     id: "image",
@@ -306,6 +423,24 @@ export const VIEWER_GALLERY: readonly GalleryEntry[] = [
     id: "status-failed",
     name: "Status: failed to load",
     element: status({ status: "failed", message: "Network error" }),
+  },
+  {
+    id: "status-sheet-encrypted",
+    name: "Status: spreadsheet is password-protected",
+    element: status({ status: "sheet-failed", failure: { kind: "encrypted" } }),
+  },
+  {
+    id: "status-sheet-too-large",
+    name: "Status: spreadsheet too large",
+    element: status({
+      status: "sheet-failed",
+      failure: { kind: "too-large", limit: "file" },
+    }),
+  },
+  {
+    id: "status-sheet-timeout",
+    name: "Status: spreadsheet took too long",
+    element: status({ status: "sheet-failed", failure: { kind: "timeout" } }),
   },
   {
     id: "status-password",

@@ -1,0 +1,557 @@
+import { Button } from "@v1/components/ui/button";
+import { InlineAlert } from "@v1/components/ui/feedback";
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "@v1/components/ui/navigation";
+import { cn } from "@v1/lib/cn";
+import { mergeRefs } from "@v1/lib/merge-refs";
+import { MAX_LOAD_ALL_ROWS } from "@v1/lib/spreadsheet/limits";
+import type {
+  BlockRequest,
+  CellRange,
+  SheetMeta,
+} from "@v1/lib/spreadsheet/types";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import {
+  type KeyboardEvent,
+  type Ref,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import type { PdfPageListHandle } from "./PdfPageList";
+
+export interface SheetViewProps {
+  sheets: readonly SheetMeta[];
+  /** The display text of a block of cells, from the spreadsheet's worker. */
+  readBlock: (request: BlockRequest) => Promise<string[][]>;
+  /** Reads a cut-short sheet again, up to the "Load all" limit. */
+  onLoadAll: (sheet: number) => Promise<void>;
+  onKeyDown?: (event: KeyboardEvent<HTMLElement>) => void;
+  ref?: Ref<PdfPageListHandle>;
+}
+
+/** Sizes in CSS px where the file sets none: about Excel's at 100%. */
+export const DEFAULT_COLUMN_PX = 96;
+export const DEFAULT_ROW_PX = 24;
+const HEADER_PX = 24;
+/** Cells fetched from the worker at a time, and blocks kept per sheet. */
+export const BLOCK_ROWS = 100;
+export const BLOCK_COLUMNS = 50;
+const MAX_CACHED_BLOCKS = 200;
+
+/** Excel's name for a 0-based column: A, …, Z, AA, … */
+export function columnName(index: number): string {
+  let name = "";
+  for (let n = index + 1; n > 0; n = Math.floor((n - 1) / 26)) {
+    name = String.fromCharCode(65 + ((n - 1) % 26)) + name;
+  }
+  return name;
+}
+
+/** Classes that read the geometry a `style` sets as custom properties (rule S1). */
+const X = "ui:left-(--x)";
+const Y = "ui:top-(--y)";
+const W = "ui:w-(--w)";
+const H = "ui:h-(--h)";
+const LH = "ui:leading-(--lh)";
+
+/** Where each row or column starts, and where the last one ends. */
+function offsets(
+  count: number,
+  sizes: Readonly<Record<number, number>>,
+  fallback: number,
+): Float64Array {
+  const out = new Float64Array(count + 1);
+  for (let i = 0; i < count; i += 1) {
+    out[i + 1] = out[i] + (sizes[i] ?? fallback);
+  }
+  return out;
+}
+
+/** The sheet the viewer opens on: the first one Excel would show. */
+function firstShown(sheets: readonly SheetMeta[]): number {
+  const index = sheets.findIndex((sheet) => !sheet.hidden);
+  return index === -1 ? 0 : index;
+}
+
+const panel =
+  "ui:flex ui:h-full ui:min-h-48 ui:flex-col ui:items-center ui:justify-center ui:gap-1 ui:p-6 ui:text-center ui:text-body ui:text-muted-foreground";
+
+function SheetMessage({ sheet }: { sheet: SheetMeta }) {
+  const [title, detail] =
+    sheet.kind === "chart"
+      ? ["This sheet is a chart", "Charts can't be previewed."]
+      : sheet.kind === "unreadable"
+        ? [
+            "This sheet couldn't be read",
+            "The file names it, but it holds nothing the viewer can read.",
+          ]
+        : ["This sheet is empty", "There are no cells to show."];
+  return (
+    <div className={panel}>
+      <p className="ui:m-0 ui:text-section-title ui:text-foreground">{title}</p>
+      <p className="ui:m-0">{detail}</p>
+    </div>
+  );
+}
+
+function TruncationNotice({
+  sheet,
+  onLoadAll,
+}: {
+  sheet: SheetMeta;
+  onLoadAll: () => Promise<void>;
+}) {
+  const [loading, setLoading] = useState(false);
+  const canLoadAll = sheet.rowCount < MAX_LOAD_ALL_ROWS;
+  const loadAll = () => {
+    setLoading(true);
+    onLoadAll().finally(() => setLoading(false));
+  };
+  return (
+    <InlineAlert
+      kind="info"
+      className="ui:m-2"
+      title={`Showing the first ${sheet.rowCount.toLocaleString()} of ${sheet.totalRows.toLocaleString()} rows`}
+    >
+      <div className="ui:flex ui:flex-wrap ui:items-center ui:gap-2">
+        <span>
+          {canLoadAll
+            ? "Large sheets open cut short so the preview stays fast."
+            : `Sheets longer than ${MAX_LOAD_ALL_ROWS.toLocaleString()} rows can't be previewed in full.`}
+        </span>
+        {canLoadAll && (
+          <Button
+            size="xs"
+            variant="outline"
+            loading={loading}
+            onClick={loadAll}
+          >
+            Load all rows
+          </Button>
+        )}
+      </div>
+    </InlineAlert>
+  );
+}
+
+/** One block of cells, or a request for it still on its way. */
+type Block = string[][] | "pending";
+
+interface SheetGridProps {
+  sheet: SheetMeta;
+  index: number;
+  readBlock: SheetViewProps["readBlock"];
+  onKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
+  scrollRef: Ref<HTMLElement>;
+}
+
+/**
+ * The cells of one sheet. Rows and columns are both virtualised, so only the
+ * cells in view are in the DOM, and their text is fetched from the worker a
+ * block at a time. The row and column headers sit outside the scrolling body
+ * and follow it, so they stay in view on both axes.
+ */
+function SheetGrid({
+  sheet,
+  index,
+  readBlock,
+  onKeyDown,
+  scrollRef,
+}: SheetGridProps) {
+  const bodyRef = useRef<HTMLElement | null>(null);
+  const columnHeaderRef = useRef<HTMLDivElement | null>(null);
+  const rowHeaderRef = useRef<HTMLDivElement | null>(null);
+  const blocksRef = useRef(new Map<string, Block>());
+  const [, setVersion] = useState(0);
+
+  const { rowCount, columnCount, rowHeights, columnWidths, merges } = sheet;
+  const rowStarts = useMemo(
+    () => offsets(rowCount, rowHeights, DEFAULT_ROW_PX),
+    [rowCount, rowHeights],
+  );
+  const columnStarts = useMemo(
+    () => offsets(columnCount, columnWidths, DEFAULT_COLUMN_PX),
+    [columnCount, columnWidths],
+  );
+  // Wide enough for the longest row number.
+  const rowHeaderPx = 16 + 8 * String(rowCount).length;
+
+  const rows = useVirtualizer({
+    count: rowCount,
+    getScrollElement: () => bodyRef.current,
+    estimateSize: (i) => rowHeights[i] ?? DEFAULT_ROW_PX,
+    overscan: 10,
+  });
+  const columns = useVirtualizer({
+    horizontal: true,
+    count: columnCount,
+    getScrollElement: () => bodyRef.current,
+    estimateSize: (i) => columnWidths[i] ?? DEFAULT_COLUMN_PX,
+    overscan: 3,
+  });
+  const visibleRows = rows.getVirtualItems();
+  const visibleColumns = columns.getVirtualItems();
+  const firstRow = visibleRows[0]?.index ?? 0;
+  const lastRow = visibleRows.at(-1)?.index ?? -1;
+  const firstColumn = visibleColumns[0]?.index ?? 0;
+  const lastColumn = visibleColumns.at(-1)?.index ?? -1;
+
+  // Fetch the blocks the visible cells fall in that are not cached yet.
+  useEffect(() => {
+    if (lastRow < firstRow || lastColumn < firstColumn) {
+      return;
+    }
+    const blocks = blocksRef.current;
+    let live = true;
+    for (
+      let br = Math.floor(firstRow / BLOCK_ROWS);
+      br <= Math.floor(lastRow / BLOCK_ROWS);
+      br += 1
+    ) {
+      for (
+        let bc = Math.floor(firstColumn / BLOCK_COLUMNS);
+        bc <= Math.floor(lastColumn / BLOCK_COLUMNS);
+        bc += 1
+      ) {
+        const key = `${br}:${bc}`;
+        const cached = blocks.get(key);
+        if (cached !== undefined) {
+          // Most recently used last, so the oldest is evicted first.
+          blocks.delete(key);
+          blocks.set(key, cached);
+          continue;
+        }
+        blocks.set(key, "pending");
+        readBlock({
+          sheet: index,
+          rowStart: br * BLOCK_ROWS,
+          rowEnd: (br + 1) * BLOCK_ROWS,
+          columnStart: bc * BLOCK_COLUMNS,
+          columnEnd: (bc + 1) * BLOCK_COLUMNS,
+        }).then(
+          (cells) => {
+            blocks.set(key, cells);
+            while (blocks.size > MAX_CACHED_BLOCKS) {
+              const oldest = blocks.keys().next().value;
+              if (oldest === undefined) {
+                break;
+              }
+              blocks.delete(oldest);
+            }
+            if (live) {
+              setVersion((version) => version + 1);
+            }
+          },
+          // A failed block stays out of the cache; the viewer shows the failure.
+          () => blocks.delete(key),
+        );
+      }
+    }
+    return () => {
+      live = false;
+    };
+  }, [index, readBlock, firstRow, lastRow, firstColumn, lastColumn]);
+
+  const textAt = (row: number, column: number): string => {
+    const block = blocksRef.current.get(
+      `${Math.floor(row / BLOCK_ROWS)}:${Math.floor(column / BLOCK_COLUMNS)}`,
+    );
+    return block === undefined || block === "pending"
+      ? ""
+      : (block[row % BLOCK_ROWS]?.[column % BLOCK_COLUMNS] ?? "");
+  };
+
+  const onScroll = useCallback(() => {
+    const body = bodyRef.current;
+    if (!body) {
+      return;
+    }
+    if (columnHeaderRef.current) {
+      columnHeaderRef.current.style.transform = `translateX(${-body.scrollLeft}px)`;
+    }
+    if (rowHeaderRef.current) {
+      rowHeaderRef.current.style.transform = `translateY(${-body.scrollTop}px)`;
+    }
+  }, []);
+
+  const visibleMerges = merges.filter(
+    (merge: CellRange) =>
+      merge.bottom >= firstRow &&
+      merge.top <= lastRow &&
+      merge.right >= firstColumn &&
+      merge.left <= lastColumn,
+  );
+  const header =
+    "ui:absolute ui:box-border ui:flex ui:items-center ui:justify-center ui:border-r ui:border-b ui:border-border ui:bg-muted ui:text-caption ui:text-muted-foreground";
+  const cell =
+    "ui:absolute ui:box-border ui:overflow-hidden ui:border-r ui:border-b ui:border-border ui:px-1.5 ui:text-ellipsis ui:whitespace-nowrap";
+
+  return (
+    <div className="ui:relative ui:min-h-0 ui:flex-1 ui:overflow-hidden ui:bg-card ui:text-body-small ui:text-card-foreground">
+      <div
+        aria-hidden="true"
+        className={cn(header, "ui:top-0 ui:left-0 ui:z-30", W, H)}
+        style={{ "--w": `${rowHeaderPx}px`, "--h": `${HEADER_PX}px` }}
+      />
+      <div
+        aria-hidden="true"
+        className={cn(
+          "ui:absolute ui:top-0 ui:right-0 ui:z-20 ui:overflow-hidden",
+          X,
+          H,
+        )}
+        style={{ "--x": `${rowHeaderPx}px`, "--h": `${HEADER_PX}px` }}
+      >
+        <div ref={columnHeaderRef} className="ui:relative ui:h-full">
+          {visibleColumns.map((column) => (
+            <div
+              key={column.key}
+              className={cn(header, "ui:top-0", X, W, H)}
+              style={{
+                "--x": `${column.start}px`,
+                "--w": `${column.size}px`,
+                "--h": `${HEADER_PX}px`,
+              }}
+            >
+              {columnName(column.index)}
+            </div>
+          ))}
+        </div>
+      </div>
+      <div
+        aria-hidden="true"
+        className={cn(
+          "ui:absolute ui:bottom-0 ui:left-0 ui:z-20 ui:overflow-hidden",
+          Y,
+          W,
+        )}
+        style={{ "--y": `${HEADER_PX}px`, "--w": `${rowHeaderPx}px` }}
+      >
+        <div ref={rowHeaderRef} className="ui:relative ui:w-full">
+          {visibleRows.map((row) => (
+            <div
+              key={row.key}
+              className={cn(header, "ui:left-0", Y, W, H)}
+              style={{
+                "--y": `${row.start}px`,
+                "--h": `${row.size}px`,
+                "--w": `${rowHeaderPx}px`,
+              }}
+            >
+              {row.index + 1}
+            </div>
+          ))}
+        </div>
+      </div>
+      {/* biome-ignore lint/a11y/noNoninteractiveElementInteractions: the keys belong to the focusable scroll region */}
+      <section
+        ref={mergeRefs(bodyRef, scrollRef)}
+        aria-label={`Sheet ${sheet.name}`}
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrollable region must be focusable
+        tabIndex={0}
+        onScroll={onScroll}
+        onKeyDown={onKeyDown}
+        className={cn(
+          "ui:absolute ui:right-0 ui:bottom-0 ui:overflow-auto ui:focus-visible:focus-ring",
+          X,
+          Y,
+        )}
+        style={{ "--x": `${rowHeaderPx}px`, "--y": `${HEADER_PX}px` }}
+      >
+        {/* A real table for assistive technology, laid out as blocks so only
+            the rows and cells in view need to exist. */}
+        <table
+          aria-label={sheet.name}
+          aria-rowcount={rowCount}
+          aria-colcount={columnCount}
+          className={cn("ui:relative ui:block ui:border-collapse", W, H)}
+          style={{
+            "--w": `${columns.getTotalSize()}px`,
+            "--h": `${rows.getTotalSize()}px`,
+          }}
+        >
+          <tbody className="ui:block">
+            {visibleRows.map((row) => (
+              <tr
+                key={row.key}
+                aria-rowindex={row.index + 1}
+                className={cn("ui:absolute ui:left-0 ui:block", Y, W, H)}
+                style={{
+                  "--y": `${row.start}px`,
+                  "--h": `${row.size}px`,
+                  "--w": `${columns.getTotalSize()}px`,
+                }}
+              >
+                {visibleColumns.map((column) => (
+                  <td
+                    key={column.key}
+                    aria-colindex={column.index + 1}
+                    className={cn(cell, "ui:top-0 ui:block", X, W, H, LH)}
+                    style={{
+                      "--x": `${column.start}px`,
+                      "--w": `${column.size}px`,
+                      "--h": `${row.size}px`,
+                      "--lh": `${row.size}px`,
+                    }}
+                  >
+                    {textAt(row.index, column.index)}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {/* Merged cells drawn over the cells they span. The anchor cell
+            underneath already carries the text for assistive technology. */}
+        <div
+          aria-hidden="true"
+          className="ui:pointer-events-none ui:absolute ui:top-0 ui:left-0"
+        >
+          {visibleMerges.map((merge) => (
+            <div
+              key={`${merge.top}:${merge.left}`}
+              data-merge=""
+              className={cn(
+                cell,
+                "ui:z-10 ui:bg-card ui:text-center",
+                X,
+                Y,
+                W,
+                H,
+                LH,
+              )}
+              style={{
+                "--y": `${rowStarts[merge.top]}px`,
+                "--x": `${columnStarts[merge.left]}px`,
+                "--w": `${columnStarts[merge.right + 1] - columnStarts[merge.left]}px`,
+                "--h": `${rowStarts[merge.bottom + 1] - rowStarts[merge.top]}px`,
+                "--lh": `${rowStarts[merge.top + 1] - rowStarts[merge.top]}px`,
+              }}
+            >
+              {textAt(merge.top, merge.left)}
+            </div>
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+/**
+ * A spreadsheet: one sheet's cells at a time, with a tab per sheet below
+ * them, as in Excel. Read-only. Keys while the cells have focus: the arrow
+ * keys and PageUp/PageDown scroll, Ctrl/⌘+PageUp/PageDown switch sheets.
+ */
+export function SheetView({
+  sheets,
+  readBlock,
+  onLoadAll,
+  onKeyDown,
+  ref,
+}: SheetViewProps) {
+  const [active, setActive] = useState(() => firstShown(sheets));
+  const scrollRef = useRef<HTMLElement | null>(null);
+  const sheet = sheets[active] ?? sheets[0];
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      scrollToPage() {
+        if (scrollRef.current) {
+          scrollRef.current.scrollTop = 0;
+        }
+      },
+      // A sheet has no highlights; the viewer drops these requests.
+      scrollToHighlight: () => false,
+    }),
+    [],
+  );
+
+  const keyDown = (event: KeyboardEvent<HTMLElement>) => {
+    const modifier = event.ctrlKey || event.metaKey;
+    if (modifier && (event.key === "PageUp" || event.key === "PageDown")) {
+      event.preventDefault();
+      const step = event.key === "PageUp" ? -1 : 1;
+      setActive((current) =>
+        Math.min(Math.max(current + step, 0), sheets.length - 1),
+      );
+      return;
+    }
+    onKeyDown?.(event);
+  };
+
+  if (!sheet) {
+    return null;
+  }
+  const showGrid =
+    sheet.kind === "grid" && sheet.rowCount > 0 && sheet.columnCount > 0;
+
+  return (
+    <Tabs
+      variant="segmented"
+      value={String(active)}
+      onValueChange={(value) => setActive(Number(value))}
+      className="ui:h-full ui:min-h-0"
+    >
+      <TabsContent
+        value={String(active)}
+        // The cells' own region takes focus; the panel need not.
+        tabIndex={-1}
+        className="ui:flex ui:min-h-0 ui:flex-1 ui:flex-col"
+      >
+        {showGrid && sheet.truncated && (
+          <TruncationNotice
+            // A new notice per sheet, so a "Load all" in progress stays with its sheet.
+            key={active}
+            sheet={sheet}
+            onLoadAll={() => onLoadAll(active)}
+          />
+        )}
+        {showGrid ? (
+          <SheetGrid
+            // Rows read again after "Load all" start from an empty cache.
+            key={`${active}:${sheet.rowCount}`}
+            sheet={sheet}
+            index={active}
+            readBlock={readBlock}
+            onKeyDown={keyDown}
+            scrollRef={scrollRef}
+          />
+        ) : (
+          <div className="ui:min-h-0 ui:flex-1">
+            <SheetMessage sheet={sheet} />
+          </div>
+        )}
+      </TabsContent>
+      <div className="ui:border-t ui:border-border ui:bg-muted ui:px-2 ui:py-1">
+        <TabsList
+          aria-label="Sheets"
+          className="ui:max-w-full ui:overflow-x-auto"
+        >
+          {sheets.map((entry, index) => (
+            <TabsTrigger
+              // Sheet names are unique within a workbook, but positions are what the worker uses.
+              // biome-ignore lint/suspicious/noArrayIndexKey: a sheet's position is its identity
+              key={index}
+              value={String(index)}
+              className={cn(entry.hidden && "ui:italic")}
+              title={
+                entry.hidden ? `${entry.name} (hidden in Excel)` : entry.name
+              }
+            >
+              {entry.name}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+      </div>
+    </Tabs>
+  );
+}
