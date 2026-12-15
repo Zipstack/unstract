@@ -407,9 +407,9 @@ function isClassString(text) {
 }
 
 /* A class token with the `!` important modifier at either end. */
-/* S9: `ui:focus-visible:ring-2`, `ui:focus:outline-primary`; not outline-none. */
+/* S9: `ui:focus-visible:ring-2`, `ui:focus:hover:outline-primary`; not outline-none. */
 const FOCUS_RING_RE =
-  /^ui:(?:[^:]+:)*focus(?:-visible|-within)?:(?:ring|outline)(?:-|$)/;
+  /^ui:(?:[^:]+:)*focus(?:-visible|-within)?:(?:[^:]+:)*(?:ring|outline)(?:-|$)/;
 const isBespokeFocus = (token) =>
   FOCUS_RING_RE.test(token) && !token.endsWith(":outline-none");
 

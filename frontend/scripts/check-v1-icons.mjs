@@ -205,7 +205,7 @@ function jsxName(name) {
 }
 
 const isIconElement = (name, lucide) =>
-  lucide.has(name) || /^[A-Z]\w*Icon$/.test(name);
+  lucide.has(name) || /^([A-Z]\w*)?Icon$/.test(name);
 
 function checkFile(file, aliases, report) {
   const name = path.basename(file);

@@ -696,7 +696,6 @@ const CN_MSG =
 const CLASS_LIB_MSG =
   "Import clsx, classnames and tailwind-merge only in lib/cn.ts; use cn() from @v1/lib/cn.";
 
-/* A JSX attribute's static string value, or undefined. */
 function jsxAttr(opening, name) {
   const attr = opening.attributes.find(
     (a) => a.type === "JSXAttribute" && a.name.name === name,
@@ -708,10 +707,10 @@ function jsxAttr(opening, name) {
     attr.value?.type === "JSXExpressionContainer"
       ? attr.value.expression
       : attr.value;
-  return value?.type === "StringLiteral" ? value.value : attr;
+  const text = fixedText(unwrap(value));
+  return text === undefined || text.includes(HOLE) ? attr : text;
 }
 
-/* The native control an element is, as a NATIVE_CONTROLS key, or undefined. */
 function nativeControl(opening) {
   const tag = opening.name.type === "JSXIdentifier" ? opening.name.name : "";
   if (tag === "table" || tag === "select" || tag === "dialog") {
@@ -728,7 +727,6 @@ const isPortalName = (name) =>
   (name.type === "JSXIdentifier" && name.name === "Portal") ||
   (name.type === "JSXMemberExpression" && name.property.name === "Portal");
 
-/* `document.body`, type-only wrappers aside. */
 function isDocumentBody(node) {
   const member = unwrap(node);
   return (
@@ -751,11 +749,36 @@ function isBuiltClassName(attr) {
   );
 }
 
-function isBrowserDialog(node) {
+/* Names the file binds, so a local or imported `confirm` is not the browser's.
+ * ponytail: file-wide, not per scope; a binding in one function hides a bare
+ * call in another. Use @babel/traverse scopes if that ever matters. */
+function boundNames(ast) {
+  const names = new Set();
+  const addId = (id) => id?.type === "Identifier" && names.add(id.name);
+  for (const node of nodes(ast.program)) {
+    if (node.type.startsWith("Import") && node.type.endsWith("Specifier")) {
+      names.add(node.local.name);
+    } else if (node.type === "VariableDeclarator") {
+      addId(node.id);
+    } else if (
+      node.type.includes("Function") ||
+      node.type === "ClassDeclaration"
+    ) {
+      addId(node.id);
+      node.params?.forEach(addId);
+    }
+  }
+  return names;
+}
+
+function isBrowserDialog(node, bound) {
   if (node.type !== "CallExpression") {
     return false;
   }
   const callee = unwrap(node.callee);
+  if (callee?.type === "Identifier") {
+    return BROWSER_DIALOGS.has(callee.name) && !bound.has(callee.name);
+  }
   return (
     callee?.type === "MemberExpression" &&
     !callee.computed &&
@@ -764,8 +787,47 @@ function isBrowserDialog(node) {
   );
 }
 
+/* Local names for react-dom's createPortal, and for react-dom itself. */
+function portalLocals(ast) {
+  const fns = new Set(["createPortal"]);
+  const modules = new Set();
+  for (const node of ast.program.body) {
+    if (
+      node.type !== "ImportDeclaration" ||
+      node.source.value !== "react-dom"
+    ) {
+      continue;
+    }
+    for (const s of node.specifiers) {
+      if (s.type === "ImportSpecifier") {
+        if (keyName(s.imported) === "createPortal") {
+          fns.add(s.local.name);
+        }
+      } else {
+        modules.add(s.local.name);
+      }
+    }
+  }
+  return { fns, modules };
+}
+
+function isCreatePortal(callee, { fns, modules }) {
+  const fn = unwrap(callee);
+  if (fn?.type === "Identifier") {
+    return fns.has(fn.name);
+  }
+  return (
+    fn?.type === "MemberExpression" &&
+    !fn.computed &&
+    modules.has(unwrap(fn.object)?.name) &&
+    fn.property.name === "createPortal"
+  );
+}
+
 /* Uses that bypass a core component, as { index, msg }. */
 function* componentBypasses(ast, specs, rel) {
+  const bound = boundNames(ast);
+  const portals = portalLocals(ast);
   for (const arg of specs) {
     const spec = arg.spec ?? "";
     if (
@@ -797,12 +859,12 @@ function* componentBypasses(ast, specs, rel) {
     }
     if (
       node.type === "CallExpression" &&
-      unwrap(node.callee)?.name === "createPortal" &&
+      isCreatePortal(node.callee, portals) &&
       isDocumentBody(node.arguments[1])
     ) {
       yield { index: node.start, msg: PORTAL_MSG };
     }
-    if (isBrowserDialog(node)) {
+    if (isBrowserDialog(node, bound)) {
       yield { index: node.start, msg: BROWSER_DIALOG_MSG };
     }
   }
