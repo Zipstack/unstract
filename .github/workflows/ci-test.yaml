@@ -187,6 +187,16 @@ jobs:
         # Cheap pre-flight: catches manifest schema errors before tier runs.
         run: tox -e rig -- validate
 
+      # The backend's migration guard (unit tier) checks every migration that is not on
+      # the newest release branch. This lists the ones that are; without the list, the
+      # guard fails in CI.
+      - name: List released migrations
+        if: matrix.tier == 'unit'
+        run: |
+          out="$RUNNER_TEMP/released-migrations.txt"
+          python3 backend/backend/tests/released_migrations.py --repo . --out "$out"
+          echo "UNSTRACT_MIGRATION_RELEASED=$out" >> "$GITHUB_ENV"
+
       - name: Run ${{ matrix.tier }} tier
         # Gap check on PRs too: main is gap-free and PRs test the merge ref, so
         # an in-scope gap here is PR-introduced. No baseline restore or

@@ -8,9 +8,11 @@ runs with ``--no-migrations``, and no test runs old code on a new schema.
 
 How it decides what to check
 ----------------------------
-``migration_baseline.txt`` lists the migrations on the newest release branch. Those
-are *released*: not checked, and pinned by content hash. Every other first-party
-migration is *new*, and ``migration_compat.py`` checks every operation in it.
+The migration files on the newest release branch are *released*: not checked, and
+pinned to their git blob id. CI lists them with ``released_migrations.py`` and passes
+the list as UNSTRACT_MIGRATION_RELEASED; without it the test reads this clone's
+origin/release refs. Every other first-party migration is *new*, and
+``migration_compat.py`` checks every operation in it.
 
 A finding is cleared by fixing the migration, or by a waiver in the migration
 itself (plain data, no import)::
@@ -35,7 +37,6 @@ migrations built in memory.
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import io
 import os
 import shutil
@@ -44,7 +45,7 @@ import tempfile
 from collections import Counter
 from functools import cache
 from pathlib import Path
-from unittest import mock, skipUnless
+from unittest import SkipTest, mock, skipUnless
 
 import django
 from django.apps import apps
@@ -63,11 +64,14 @@ from django.db.migrations.state import ProjectState  # noqa: E402
 from django.test import SimpleTestCase  # noqa: E402
 
 from backend.tests import migration_compat as compat  # noqa: E402
-from backend.tests import update_migration_baseline as baseline_script  # noqa: E402
+from backend.tests import released_migrations  # noqa: E402
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
-UPDATE = (
-    "python backend/backend/tests/update_migration_baseline.py --ref origin/release/X.Y"
+LIST = "python backend/backend/tests/released_migrations.py --repo . --out released.txt"
+NO_LIST = (
+    "No list of released migrations, so nothing says which migrations are new. Run "
+    "`git fetch origin` so this clone has origin/release/X.Y, or, from the repository "
+    f"root, `{LIST}` and set {compat.RELEASED_ENV}=released.txt."
 )
 # The largest release so far carried 18 new migrations. Far more than that means a
 # baseline is missing, not that a release is large.
@@ -98,12 +102,12 @@ def baseline_problems(project: compat.Project) -> list[str]:
             project.files[(m.app_label, m.name)].split("/", 1)[0] for m in project.new
         )
         problems.append(
-            f"{len(project.new)} migrations are not in a baseline: "
+            f"{len(project.new)} migrations are not released: "
             + ", ".join(f"{count} under {top}/" for top, count in sorted(where.items()))
-            + f". Baseline files read: {', '.join(project.baseline_files) or 'none'}. "
-            "A baseline is missing or was never generated. The repository that owns "
-            f"those directories writes its own: `{UPDATE}` here, and with --repo and "
-            "--out for a baseline that another repository keeps (see that script)."
+            + f". Released migrations read from: {project.released_from}. A "
+            f"repository's release branch is missing from the list. Run `{LIST}` with "
+            "one --repo per repository that adds migrations and --line-of the one "
+            f"whose release line ships them, and set {compat.RELEASED_ENV} to the file."
         )
     return problems
 
@@ -117,39 +121,35 @@ def new_migrations_failure(project: compat.Project) -> str | None:
         # there is no released state to check against. The baseline problems say why.
         return (
             "\nThe released migrations do not apply on their own, so new migrations "
-            "cannot be checked. Fix the baseline first (test_the_guard_is_not_inert "
-            "reports the same):\n" + "\n".join(project.problems or [str(error)])
+            "cannot be checked. test_the_guard_is_not_inert reports why:\n" + "\n".join(project.problems or [str(error)])
         )
     if not problems:
         return None
     text = (
-        f"\n{len(problems)} problem(s) in new migrations (new = not listed in a "
-        "migration_baseline.txt, so not on the newest release branch)."
+        f"\n{len(problems)} problem(s) in new migrations (new = not on the newest "
+        "release branch)."
     )
     if len(project.new) > LARGEST_RELEASE:
         # Only then: for one finding the way out is in the finding, not here.
         text += (
             f"\n{len(project.new)} migrations count as new, more than any release has "
-            "carried. If a release branch was cut since the baselines were written, "
-            "advance them first; the command is in the header of each "
-            f"({', '.join(project.baseline_files)})."
+            f"carried. Released migrations were read from: {project.released_from}. "
+            "If a release branch was cut since, `git fetch origin` or list them again."
         )
     return text + "\n\n" + "\n\n".join(problems)
 
 
 def released_hash_problems(project: compat.Project) -> list[str]:
-    """Released migrations whose file is missing or differs from its pinned hash."""
+    """Released migrations that are missing here or differ from the release branch."""
     problems = []
-    for path, digest in sorted(project.baseline.items()):
+    for path, blob in sorted(project.baseline.items()):
         file = project.root / path
         if not file.is_file():
-            problems.append(f"{path}: listed in the baseline but missing")
-        elif compat.sha256(file) != digest:
+            problems.append(f"{path}: on the release branch but missing here")
+        elif compat.blob_id(file) != blob:
             problems.append(
-                f"{path}: changed after release. Revert it and add a new "
-                "migration. If the edit is deliberate (it only matters to fresh "
-                "installs, and no rule has looked at it), replace its baseline "
-                f"line with:\n    {project.baseline_line(path)}"
+                f"{path}: differs from the release branch. Make it match the release "
+                "branch, and put the change in a new migration."
             )
     return problems
 
@@ -164,8 +164,8 @@ def third_party_problems(project: compat.Project) -> list[str]:
         problems.append(
             f"{len(unlisted)} migration(s) in installed packages are not listed. "
             "Read each one for changes the previous release cannot live with, then "
-            "add these lines to the baseline of the repository whose dependencies "
-            f"bring the package ({', '.join(project.baseline_files)}):\n{lines}"
+            "add these lines to the migration_third_party.txt of the repository whose "
+            f"dependencies bring the package:\n{lines}"
         )
     if stale:
         lines = "\n".join(
@@ -178,13 +178,27 @@ def third_party_problems(project: compat.Project) -> list[str]:
     return problems
 
 
+def _listed_project(test: SimpleTestCase) -> compat.Project:
+    """The project, once something says which migrations are released. Without that
+    list every migration would count as new: skip locally, fail in CI.
+    """
+    project = _project()
+    if project.released_from is None:
+        if os.environ.get("CI"):
+            test.fail(NO_LIST)
+        test.skipTest(NO_LIST)
+    return project
+
+
 class ReleasedMigrationTests(SimpleTestCase):
-    """The baseline is intact, so 'new' means what it should. No waiver clears these."""
+    """The released list is intact, so 'new' means what it should. No waiver clears
+    these.
+    """
 
     def test_the_guard_is_not_inert(self) -> None:
-        project = _project()
+        project = _listed_project(self)
         self.assertTrue(project.files, "no first-party migrations loaded")
-        self.assertTrue(project.baseline, "no migration_baseline.txt found")
+        self.assertTrue(project.baseline, "the list of released migrations is empty")
         problems = baseline_problems(project)
         if problems:
             self.fail("\n" + "\n".join(problems))
@@ -193,7 +207,7 @@ class ReleasedMigrationTests(SimpleTestCase):
         """A released migration has already run everywhere; an edit never reaches
         those databases, and a fresh install would then differ from an upgraded one.
         """
-        problems = released_hash_problems(_project())
+        problems = released_hash_problems(_listed_project(self))
         if problems:
             self.fail("\n" + "\n".join(problems))
 
@@ -208,7 +222,7 @@ class ReleasedMigrationTests(SimpleTestCase):
 
 class NewMigrationTests(SimpleTestCase):
     def test_new_migrations_keep_the_previous_release_working(self) -> None:
-        failure = new_migrations_failure(_project())
+        failure = new_migrations_failure(_listed_project(self))
         if failure:
             self.fail(failure)
 
@@ -2897,7 +2911,7 @@ class NewMigrationReportTests(SimpleTestCase):
         project = _in_memory_project(_released(), root=self._empty())
         self.assertEqual(baseline_problems(project), [])
         self.assertIsNone(new_migrations_failure(project))
-        project.problems.append("probe/tests/migration_baseline.txt:4: x is listed twice")
+        project.problems.append("released.txt:4: x is listed twice")
         self.assertEqual(baseline_problems(project), project.problems)
         # A wrong line does not stop the new migrations from being checked.
         self.assertIsNone(new_migrations_failure(project))
@@ -2914,30 +2928,34 @@ class NewMigrationReportTests(SimpleTestCase):
         self.assertIn("The released migrations do not apply on their own", failure)
         self.assertIn("extra.0001_orphan is in a baseline but does not apply", failure)
         dependency = (
-            "extra.0001_orphan is in a baseline but its dependency probe.0001_initial "
-            "is not. Advance the baseline that should list the dependency first."
+            "extra.0001_orphan is released but its dependency probe.0001_initial is "
+            "not. List every repository against the same release line "
+            "(released_migrations.py --line-of)."
         )
         project.problems.append(dependency)
         self.assertEqual(new_migrations_failure(project).splitlines()[-1], dependency)
         self.assertNotIn("KeyError", new_migrations_failure(project))
 
-    def test_a_missing_baseline_names_the_directories_and_the_files_read(self) -> None:
+    def test_a_list_missing_a_repository_names_the_directories_and_the_source(
+        self,
+    ) -> None:
+        """An empty or wrong list makes every migration new, and every table exempt."""
         many = [
             _migration(f"{n:04}_more", [], app_label="extra" if n % 2 else "probe")
             for n in range(2, MAX_NEW_MIGRATIONS + 3)
         ]
         project = _in_memory_project(_released(), *many, root=self._empty())
-        project.baseline_files.append("probe/tests/migration_baseline.txt")
+        project.released_from = "UNSTRACT_MIGRATION_RELEASED=released.txt"
         [problem] = baseline_problems(project)
         self.assertEqual(
             problem,
-            "41 migrations are not in a baseline: 20 under extra/, 21 under probe/. "
-            "Baseline files read: probe/tests/migration_baseline.txt. A baseline is "
-            "missing or was never generated. The repository that owns those "
-            "directories writes its own: `python backend/backend/tests/"
-            "update_migration_baseline.py --ref origin/release/X.Y` here, and with "
-            "--repo and --out for a baseline that another repository keeps (see that "
-            "script).",
+            "41 migrations are not released: 20 under extra/, 21 under probe/. "
+            "Released migrations read from: UNSTRACT_MIGRATION_RELEASED=released.txt. "
+            "A repository's release branch is missing from the list. Run `python "
+            "backend/backend/tests/released_migrations.py --repo . --out released.txt` "
+            "with one --repo per repository that adds migrations and --line-of the one "
+            "whose release line ships them, and set UNSTRACT_MIGRATION_RELEASED to the "
+            "file.",
         )
         fewer = _in_memory_project(_released(), *many[:-1], root=self._empty())
         self.assertEqual(baseline_problems(fewer), [])
@@ -2947,26 +2965,22 @@ class NewMigrationReportTests(SimpleTestCase):
         failure = new_migrations_failure(_in_memory_project(_released(), bad))
         self.assertTrue(
             failure.startswith(
-                "\n1 problem(s) in new migrations (new = not listed in a "
-                "migration_baseline.txt, so not on the newest release branch).\n\n"
+                "\n1 problem(s) in new migrations (new = not on the newest release "
+                "branch).\n\n"
                 "probe/migrations/0002_bad.py\n"
             ),
             failure,
         )
-        self.assertNotIn("advance", failure)
+        self.assertNotIn("git fetch", failure)
         more = [_migration(f"{n:04}_more", []) for n in range(3, 21)]
         project = _in_memory_project(_released(), bad, *more[:-1])
-        self.assertNotIn("advance", new_migrations_failure(project))
+        self.assertNotIn("git fetch", new_migrations_failure(project))
         project = _in_memory_project(_released(), bad, *more)
-        project.baseline_files += [
-            "a/tests/migration_baseline.txt",
-            "b/tests/migration_baseline.txt",
-        ]
+        project.released_from = "this clone's origin/release refs"
         self.assertIn(
-            "\n19 migrations count as new, more than any release has carried. If a "
-            "release branch was cut since the baselines were written, advance them "
-            "first; the command is in the header of each "
-            "(a/tests/migration_baseline.txt, b/tests/migration_baseline.txt).\n\n",
+            "\n19 migrations count as new, more than any release has carried. Released "
+            "migrations were read from: this clone's origin/release refs. If a release "
+            "branch was cut since, `git fetch origin` or list them again.\n\n",
             new_migrations_failure(project),
         )
 
@@ -3060,80 +3074,78 @@ class NewMigrationReportTests(SimpleTestCase):
             ],
         )
 
-BASELINE = """\
-# released-through: origin/release/0.187 @ 3a76b8544
-{digest}  probe/migrations/0001_initial.py
-third-party  auth.0001_initial
+RELEASED_LIST = """\
+# released-through: . release/0.187 @ 3a76b8544
+{blob}  probe/migrations/0001_initial.py
 """
+THIRD_PARTY_FILE = "probe/tests/migration_third_party.txt"
+THIRD_PARTY_LIST = "# a comment\nthird-party  auth.0001_initial\n"
 
 
 class BaselineTests(SimpleTestCase):
-    def _read(self, text: str) -> compat.Project:
+    def _read(self, text: str, third_party: str = THIRD_PARTY_LIST) -> compat.Project:
         project = compat.Project(BACKEND_ROOT, [], {}, set())
-        project.add_baseline("probe/tests/migration_baseline.txt", text)
+        project.add_baseline("released.txt", text)
+        project.add_baseline(THIRD_PARTY_FILE, third_party, third_party=True)
         return project
 
-    def test_a_baseline_lists_hashes_and_reviewed_third_party_migrations(self) -> None:
-        text = BASELINE.format(digest="ab" * 32) + "\n  # an indented comment\n"
+    def test_released_files_and_reviewed_third_party_migrations_are_read(self) -> None:
+        text = RELEASED_LIST.format(blob="ab" * 20) + "\n  # an indented comment\n"
         project = self._read(text)
         self.assertEqual(project.problems, [])
         self.assertEqual(
-            project.baseline, {"probe/migrations/0001_initial.py": "ab" * 32}
+            project.baseline, {"probe/migrations/0001_initial.py": "ab" * 20}
         )
         self.assertEqual(
-            project.listed_third_party,
-            {("auth", "0001_initial"): "probe/tests/migration_baseline.txt"},
+            project.listed_third_party, {("auth", "0001_initial"): THIRD_PARTY_FILE}
         )
-        self.assertEqual(project.baseline_files, ["probe/tests/migration_baseline.txt"])
+        self.assertEqual(project.baseline_files, ["released.txt", THIRD_PARTY_FILE])
 
-    def test_a_baseline_must_come_from_a_release_branch(self) -> None:
-        """`--ref HEAD` would list every migration on main and switch the guard off."""
-        body = "ab  probe/migrations/0001_initial.py\n"
-        for header in (
-            "# released-through: origin/release/0.187 @ 3a76b8544",
-            "# released-through: release/0.187 @ 3a76b8544",
-        ):
-            with self.subTest(header):
-                self.assertEqual(
-                    self._read(f"# a comment\n{header}\n{body}").problems, []
-                )
-        for header in (
-            "",
-            "# released-through: HEAD @ 3a76b8544",
-            "# released-through: origin/main @ 3a76b8544",
-            "# released-through: origin/release/v0.90 @ 3a76b8544",
-            "# released-through: origin/release/0.187",
-            "#  released-through: origin/release/0.187 @ 3a76b8544 and more",
-            "## released-through: origin/release/0.187 @ 3a76b8544",
-        ):
-            with self.subTest(header):
-                [problem] = self._read(f"{header}\n{body}").problems
-                self.assertIn(
-                    "probe/tests/migration_baseline.txt: no '# released-through:", problem
-                )
+    def test_each_list_holds_only_its_own_kind_of_line(self) -> None:
+        """A path in the committed third-party file would release a first-party
+        migration that no release branch has.
+        """
+        project = self._read(
+            "third-party  auth.0002_more\n",
+            third_party="ab  probe/migrations/0002_new.py\n",
+        )
+        self.assertEqual(
+            project.problems,
+            [
+                "released.txt:1: expected '<blob id>  <path>'",
+                f"{THIRD_PARTY_FILE}:1: expected 'third-party  <app>.<migration>'",
+            ],
+        )
+        self.assertEqual((project.baseline, project.listed_third_party), ({}, {}))
 
-    def test_only_a_baseline_one_directory_down_is_read(self) -> None:
-        """Deeper files are not baselines: an app's tests directory cannot add one."""
-        header = "# released-through: origin/release/0.187 @ 3a76b8544\n"
-        with tempfile.TemporaryDirectory() as tmp:
+    def test_only_a_third_party_list_one_directory_down_is_read(self) -> None:
+        """Deeper files are not read: an app's tests directory cannot add one."""
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.dict(os.environ, {compat.RELEASED_ENV: ""}),
+        ):
             root = Path(tmp).resolve()
             for path in (
-                "probe/tests/migration_baseline.txt",
-                "other/tests/migration_baseline.txt",
-                "probe/app/tests/migration_baseline.txt",
-                "tests/migration_baseline.txt",
+                "probe/tests/migration_third_party.txt",
+                "other/tests/migration_third_party.txt",
+                "probe/app/tests/migration_third_party.txt",
+                "tests/migration_third_party.txt",
             ):
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
-                (root / path).write_text(header)
+                (root / path).write_text("")
             project = compat.load_project(root)
         self.assertEqual(
             project.baseline_files,
-            ["other/tests/migration_baseline.txt", "probe/tests/migration_baseline.txt"],
+            [
+                "other/tests/migration_third_party.txt",
+                "probe/tests/migration_third_party.txt",
+            ],
         )
+        self.assertIsNone(project.released_from)  # tmp is not a clone
         self.assertEqual(project.files, {})  # nothing of the real tree is under tmp
 
     def test_malformed_and_duplicate_lines_are_reported(self) -> None:
-        text = BASELINE.format(digest="ab" * 32) + (
+        text = RELEASED_LIST.format(blob="ab" * 20) + (
             "cd  probe/migrations/0001_initial.py\n"
             "just-one-field\n"
             "three fields here\n"
@@ -3141,31 +3153,9 @@ class BaselineTests(SimpleTestCase):
         self.assertEqual(
             self._read(text).problems,
             [
-                "probe/tests/migration_baseline.txt:4: probe/migrations/0001_initial.py is listed twice",
-                "probe/tests/migration_baseline.txt:5: expected '<sha256>  <path>'",
-                "probe/tests/migration_baseline.txt:6: expected '<sha256>  <path>'",
-            ],
-        )
-
-    def test_baselines_of_two_repositories_are_merged(self) -> None:
-        project = self._read(BASELINE.format(digest="ab" * 32))
-        project.add_baseline(
-            "other/tests/migration_baseline.txt",
-            "# released-through: origin/release/0.187 @ 1476784f8\n"
-            "cd  other/migrations/0001_initial.py\n"
-            "ef  probe/migrations/0001_initial.py\n",
-        )
-        self.assertEqual(
-            sorted(project.baseline),
-            [
-                "other/migrations/0001_initial.py",
-                "probe/migrations/0001_initial.py",
-            ],
-        )
-        self.assertEqual(
-            project.problems,
-            [
-                "other/tests/migration_baseline.txt:3: probe/migrations/0001_initial.py is listed twice"
+                "released.txt:3: probe/migrations/0001_initial.py is listed twice",
+                "released.txt:4: expected '<blob id>  <path>'",
+                "released.txt:5: expected '<blob id>  <path>'",
             ],
         )
 
@@ -3184,8 +3174,9 @@ class BaselineTests(SimpleTestCase):
         self.assertEqual(
             compat.unreleased_dependencies(graph, skipped),
             [
-                "probe.0003_third is in a baseline but its dependency probe.0002_second "
-                "is not. Advance the baseline that should list the dependency first."
+                "probe.0003_third is released but its dependency probe.0002_second is "
+                "not. List every repository against the same release line "
+                "(released_migrations.py --line-of)."
             ],
         )
         self.assertEqual(
@@ -3193,37 +3184,44 @@ class BaselineTests(SimpleTestCase):
             [],
         )
 
-    def test_a_released_migration_is_pinned_by_its_hash(self) -> None:
+    @skipUnless(shutil.which("git"), "needs git")
+    def test_a_released_migration_must_match_the_release_branch(self) -> None:
+        """No list of accepted edits: an edited released migration fails until it
+        matches the release branch again.
+        """
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             path = "probe/migrations/0001_initial.py"
             (root / path).parent.mkdir(parents=True)
             (root / path).write_text("operations = []\n")
-            project = compat.Project(root, [], {}, set())
-            project.add_baseline(
-                "probe/tests/migration_baseline.txt",
-                BASELINE.format(digest=compat.sha256(root / path)),
-            )
+            blob = subprocess.run(
+                ["git", "hash-object", str(root / path)],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            self.assertEqual(compat.blob_id(root / path), blob)
+            project = self._read(RELEASED_LIST.format(blob=blob))
+            project.root = root
             self.assertEqual(released_hash_problems(project), [])
 
             (root / path).write_text("operations = [1]\n")
-            [problem] = released_hash_problems(project)
-            self.assertTrue(problem.startswith(f"{path}: changed after release"))
-            self.assertIn(project.baseline_line(path), problem)
-
+            self.assertEqual(
+                released_hash_problems(project),
+                [
+                    f"{path}: differs from the release branch. Make it match the "
+                    "release branch, and put the change in a new migration."
+                ],
+            )
             (root / path).unlink()
             self.assertEqual(
                 released_hash_problems(project),
-                [f"{path}: listed in the baseline but missing"],
+                [f"{path}: on the release branch but missing here"],
             )
 
     def test_third_party_migrations_are_listed_exactly(self) -> None:
-        project = compat.Project(
-            BACKEND_ROOT, [], {}, third_party={("auth", "0001_initial")}
-        )
-        project.add_baseline(
-            "probe/tests/migration_baseline.txt", BASELINE.format(digest="ab" * 32)
-        )
+        project = self._read("")
+        project.third_party = {("auth", "0001_initial")}
         self.assertEqual(third_party_problems(project), [])
 
         project.third_party.add(("auth", "0002_more"))
@@ -3235,11 +3233,10 @@ class BaselineTests(SimpleTestCase):
         [problem] = third_party_problems(project)
         self.assertIn("migrations that are gone", problem)
         self.assertIn(
-            f"probe/tests/migration_baseline.txt: {compat.THIRD_PARTY}  auth.0001_initial",
-            problem,
+            f"{THIRD_PARTY_FILE}: {compat.THIRD_PARTY}  auth.0001_initial", problem
         )
 
-    def test_released_and_new_are_split_by_the_baseline(self) -> None:
+    def test_released_and_new_are_split_by_the_lists(self) -> None:
         first, second = _released(), _migration("0002_second", [])
         listed = _migration("0001_initial", [], app_label="auth")
         unlisted = _migration("0002_more", [], app_label="auth")
@@ -3252,10 +3249,12 @@ class BaselineTests(SimpleTestCase):
             },
             third_party={("auth", "0001_initial"), ("auth", "0002_more")},
         )
+        project.add_baseline("released.txt", RELEASED_LIST.format(blob="ab" * 20))
         # A third-party line for a migration that is not installed releases nothing.
         project.add_baseline(
-            "probe/tests/migration_baseline.txt",
-            BASELINE.format(digest="ab" * 32) + "third-party  gone.0001_initial\n",
+            THIRD_PARTY_FILE,
+            THIRD_PARTY_LIST + "third-party  gone.0001_initial\n",
+            third_party=True,
         )
         self.assertEqual(
             project.released, {("probe", "0001_initial"), ("auth", "0001_initial")}
@@ -3263,233 +3262,204 @@ class BaselineTests(SimpleTestCase):
         self.assertEqual(project.new, [second])
 
 
-class BaselineScriptTests(SimpleTestCase):
-    """update_migration_baseline.py, on a throwaway repository."""
+class ReleasedListSourceTests(SimpleTestCase):
+    """Without a list every migration is new: the guard never passes on that."""
 
-    def _run(self, *argv: str) -> tuple[int, str]:
-        output = io.StringIO()
+    def test_the_environment_names_the_list(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            listed = Path(tmp) / "released.txt"
+            listed.write_text("ab  probe/migrations/0001_initial.py\n")
+            with mock.patch.dict(os.environ, {compat.RELEASED_ENV: str(listed)}):
+                self.assertEqual(
+                    compat.released_list(BACKEND_ROOT),
+                    (f"{compat.RELEASED_ENV}={listed}", listed.read_text()),
+                )
+                listed.unlink()
+                with self.assertRaises(FileNotFoundError):
+                    compat.released_list(BACKEND_ROOT)
+
+    def test_no_list_skips_locally_and_fails_in_ci(self) -> None:
+        unlisted = compat.Project(BACKEND_ROOT, [], {}, set())
+        with mock.patch(f"{__name__}._project", return_value=unlisted):
+            with mock.patch.dict(os.environ, {"CI": "true"}):
+                with self.assertRaisesRegex(self.failureException, "No list of released"):
+                    _listed_project(self)
+            with mock.patch.dict(os.environ, {"CI": ""}):
+                with self.assertRaisesRegex(SkipTest, "git fetch origin"):
+                    _listed_project(self)
+            unlisted.released_from = "anything"
+            with mock.patch.dict(os.environ, {"CI": "true"}):
+                self.assertIs(_listed_project(self), unlisted)
+
+
+@skipUnless(shutil.which("git"), "needs git")
+class ReleasedMigrationsScriptTests(SimpleTestCase):
+    """released_migrations.py, on throwaway repositories with a local origin."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         # The script's git runs without the developer's global and system config.
-        isolated = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
-        with (
-            mock.patch.dict(os.environ, isolated),
-            contextlib.redirect_stdout(output),
-            contextlib.redirect_stderr(output),
-        ):
+        self.enterContext(
+            mock.patch.dict(
+                os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+            )
+        )
+
+    def git(self, repo: Path, *args: str) -> str:
+        identity = ["-c", "user.name=Dev", "-c", "user.email=dev@example.com"]
+        return subprocess.run(
+            ["git", "-C", str(repo), *identity, *args],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    def origin(self, name: str, releases: dict[str, dict[str, str]]) -> Path:
+        """A repository where each branch, in order, adds the files given for it."""
+        repo = self.tmp / name
+        repo.mkdir()
+        self.git(repo, "init", "-q", "-b", "main")
+        self.git(repo, "config", "uploadpack.allowFilter", "true")
+        for branch, files in releases.items():
+            for path, text in files.items():
+                (repo / path).parent.mkdir(parents=True, exist_ok=True)
+                (repo / path).write_text(text)
+            self.git(repo, "add", "--", *files)
+            self.git(repo, "commit", "-q", "-m", branch)
+            if branch != "main":
+                self.git(repo, "branch", branch)
+        return repo
+
+    def clone(self, origin: Path, *args: str) -> Path:
+        clone = self.tmp / f"{origin.name}-clone{len(list(self.tmp.iterdir()))}"
+        self.git(self.tmp, "clone", "-q", *args, f"file://{origin}", str(clone))
+        return clone
+
+    def run_script(self, *argv: str) -> tuple[int | str, str, str]:
+        out = self.tmp / "released.txt"
+        out.unlink(missing_ok=True)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
             try:
-                code = baseline_script.main(list(argv))
+                code = released_migrations.main([*argv, "--out", str(out)])
             except SystemExit as stopped:
                 code = stopped.code
-        return code, output.getvalue()
+        return code, out.read_text() if out.exists() else "", output.getvalue()
 
-    def test_only_a_release_branch_is_accepted(self) -> None:
-        """Any other ref lists migrations no release has, and the guard stops checking them."""
-        with tempfile.TemporaryDirectory() as repo:
-            for ref in (
-                "HEAD",
-                "main",
-                "origin/main",
-                "origin/release/v0.90",
-                "origin/release/0.187-rc.1",
-                "origin/release/0.187/x",
-                "v0.187.0",
-                # A local branch can be behind the one on the remote.
-                "release/0.187",
-                "upstream/release/0.187",
-            ):
-                with self.subTest(ref):
-                    code, output = self._run("--ref", ref, "--repo", repo)
-                    self.assertEqual(code, 2)
-                    self.assertIn(
-                        "--ref must be a release branch on the remote "
-                        "(origin/release/X.Y)",
-                        output,
-                    )
-            self.assertEqual(os.listdir(repo), [])
-
-    @skipUnless(shutil.which("git"), "needs git")
-    def test_it_lists_the_migration_files_of_the_release_branch(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp)
-            quiet = {
-                **os.environ,
-                "GIT_CONFIG_GLOBAL": os.devnull,
-                "GIT_CONFIG_NOSYSTEM": "1",
-            }
-
-            def git(*args: str) -> str:
-                identity = ["-c", "user.name=Dev", "-c", "user.email=dev@example.com"]
-                command = ["git", "-C", tmp, *identity, *args]
-                return subprocess.run(
-                    command, check=True, capture_output=True, text=True, env=quiet
-                ).stdout.strip()
-
-            def commit(files: dict[str, str]) -> None:
-                for path, text in files.items():
-                    (repo / path).parent.mkdir(parents=True, exist_ok=True)
-                    (repo / path).write_text(text)
-                git("add", "--", *files)
-                git("commit", "-q", "-m", "change")
-
-            git("init", "-q", "-b", "main")
-            commit(
-                {
+    def oss(self) -> Path:
+        return self.origin(
+            "oss",
+            {
+                "release/0.9": {
                     "backend/app/migrations/__init__.py": "",
                     "backend/app/migrations/0001_initial.py": "one\n",
                     "backend/app/migrations/_helper.py": "helper\n",
                     "backend/app/migrations/data/rows.py": "not a migration module\n",
                     "backend/app/models.py": "models\n",
                     "docs/migrations/0001_initial.py": "outside backend\n",
-                }
-            )
-            code, output = self._run("--ref", "origin/release/0.1", "--repo", tmp)
-            self.assertEqual(
-                code, "no origin/release/X.Y branch in this clone; run git fetch origin"
-            )
-            git("update-ref", "refs/remotes/origin/release/0.1", "HEAD")
-            git("update-ref", "refs/remotes/origin/release/v0.90", "HEAD")
-            commit({"backend/app/migrations/0002_unreleased.py": "two\n"})
-            out = repo / baseline_script.DEFAULT_OUT
-            out.parent.mkdir(parents=True)
-            out.write_text(
-                "third-party  auth.0001_initial\nab  gone/migrations/0001_initial.py\n"
-            )
+                },
+                "release/0.10": {"backend/app/migrations/0002_second.py": "two\n"},
+                # Legacy branches and later commits on main are not released.
+                "release/v0.90": {"backend/app/migrations/0003_third.py": "three\n"},
+                "main": {"backend/app/migrations/0004_fourth.py": "four\n"},
+            },
+        )
 
-            code, output = self._run("--ref", "origin/release/0.1", "--repo", tmp)
-            self.assertEqual((code, output.count("\n")), (0, 2), output)
-            self.assertIn("2 migrations at origin/release/0.1", output)
-            self.assertIn(
-                "note: not on origin/release/0.1, dropped: gone/migrations/0001_initial.py",
-                output,
-            )
-            one, helper, edited = (
-                hashlib.sha256(text.encode()).hexdigest()
-                for text in ("one\n", "helper\n", "one, edited\n")
-            )
-            header, _, body = out.read_text().partition("# released-through: ")
-            self.assertIn(
-                "#   python backend/backend/tests/update_migration_baseline.py "
-                "--ref origin/release/X.Y\n",
-                header,
-            )
-            self.assertIn("\n# backend/backend/tests/test_migration_compat.py ", header)
-            self.assertEqual(
-                body.splitlines(),
-                [
-                    f"origin/release/0.1 @ {git('rev-parse', '--short', 'HEAD~1')}",
-                    f"{one}  app/migrations/0001_initial.py",
-                    f"{helper}  app/migrations/_helper.py",
-                    "third-party  auth.0001_initial",
-                ],
-            )
-            # The guard accepts what the script writes.
-            project = compat.Project(repo / "backend", [], {}, set())
-            project.add_baseline("backend/tests/migration_baseline.txt", out.read_text())
-            self.assertEqual(project.problems, [])
-            self.assertEqual(
-                sorted(project.baseline),
-                sorted(line.split()[1] for line in body.splitlines()[1:3]),
-            )
+    def expected(self, origin: Path, label: str, branch: str, paths: list[str]) -> str:
+        commit = self.git(origin, "rev-parse", "--short", branch)
+        blobs = [self.git(origin, "rev-parse", f"{branch}:backend/{p}") for p in paths]
+        lines = [f"# released-through: {label} {branch} @ {commit}"]
+        return "\n".join(lines + [f"{b}  {p}" for b, p in zip(blobs, paths)]) + "\n"
 
-            # A line for a file the release branch lacks goes, with a note, even
-            # when the file declares `replaces`.
-            squash = repo / "backend/app/migrations/0003_squashed.py"
-            squash.write_text("class Migration:\n    replaces = [('app', '0001_initial')]\n")
-            hand = f"{compat.sha256(squash)}  app/migrations/0003_squashed.py"
-            two = hashlib.sha256(b"two\n").hexdigest()
-            out.write_text(
-                out.read_text()
-                + hand
-                + f"\n{two}  app/migrations/0002_unreleased.py\n"
-                + f"{two} app/migrations/0004_one_space.py\n\n"
-            )
-            code, output = self._run("--ref", "origin/release/0.1", "--repo", tmp)
-            self.assertEqual(code, 0)
-            self.assertIn("2 migrations at origin/release/0.1", output)
-            for path in (
-                "app/migrations/0002_unreleased.py",
-                "app/migrations/0003_squashed.py",
-            ):
-                self.assertIn(f"note: not on origin/release/0.1, dropped: {path}\n", output)
-                self.assertNotIn(path, out.read_text())
-            self.assertIn(
-                f"note: not a '<sha256>  <path>' line, dropped: {two} "
-                "app/migrations/0004_one_space.py\n",
-                output,
-            )
-            # Comment, third-party and blank lines are not reported as dropped.
-            self.assertEqual(output.count("dropped"), 3, output)
-            squash.unlink()
-
-            # Hashes follow the working tree, which is what the guard reads.
-            (repo / "backend/app/migrations/0001_initial.py").write_text("one, edited\n")
-            code, output = self._run("--ref", "origin/release/0.1", "--repo", tmp)
-            self.assertEqual(code, 0)
-            self.assertIn(
-                "note: differs from origin/release/0.1, pinned as it is in the working "
-                "tree",
-                output,
-            )
-            self.assertIn(
-                f"{edited}  app/migrations/0001_initial.py",
-                out.read_text(),
-            )
-            (repo / "backend/app/migrations/_helper.py").unlink()
-            code, output = self._run(
-                "--ref",
-                "origin/release/0.1",
-                "--repo",
-                tmp,
-                "--out",
-                "other/baseline.txt",
-            )
-            self.assertIn(
-                "note: on origin/release/0.1 but not in the working tree, left out",
-                output,
-            )
-            other = (repo / "other/baseline.txt").read_text()
-            self.assertNotIn("_helper.py", other)
-            self.assertIn(
-                "--repo . --ref origin/release/X.Y --out other/baseline.txt\n", other
-            )
-            self.assertIn(
-                "\n# <unstract>/backend/backend/tests/test_migration_compat.py ", other
-            )
-            # The baseline that listed it: left out, which is not "not on --ref".
-            self.assertIn("app/migrations/_helper.py", out.read_text())
-            code, output = self._run("--ref", "origin/release/0.1", "--repo", tmp)
-            self.assertEqual(code, 0)
-            self.assertIn(
-                "note: on origin/release/0.1 but not in the working tree, left out: "
-                "backend/app/migrations/_helper.py",
-                output,
-            )
-            self.assertNotIn("dropped", output)
-
-            # A branch the clone does not have is not the newest one it knows.
-            code, output = self._run("--ref", "origin/release/9.9", "--repo", tmp)
-            self.assertEqual(code, 2)
-            self.assertIn("origin/release/0.1 is", output)
-            with tempfile.TemporaryDirectory() as not_a_repository:
-                code, output = self._run(
-                    "--ref", "origin/release/0.1", "--repo", not_a_repository
+    def test_it_lists_the_newest_release_line_of_a_shallow_and_a_full_clone(self) -> None:
+        origin = self.oss()
+        paths = [
+            "app/migrations/0001_initial.py",
+            "app/migrations/0002_second.py",
+            "app/migrations/_helper.py",
+        ]
+        for args, shallow in ((["--depth=1"], "true"), ([], "false")):
+            with self.subTest(shallow=shallow):
+                clone = self.clone(origin, *args)
+                code, listed, printed = self.run_script("--repo", str(clone))
+                self.assertEqual(code, 0, printed)
+                expected = self.expected(origin, str(clone), "release/0.10", paths)
+                self.assertEqual(listed, expected)
+                self.assertEqual(printed, expected.splitlines()[0] + "\n")
+                # A full clone keeps its history: --depth would cut it at release/0.10.
+                self.assertEqual(
+                    self.git(clone, "rev-parse", "--is-shallow-repository"), shallow
                 )
-            self.assertIn("git for-each-ref", str(code))
-            self.assertIn("failed: ", str(code))
+                # A shallow one fetched the trees only.
+                promisor = "true" if shallow == "true" else ""
+                self.assertEqual(
+                    self.git(clone, "config", "--default", "", "remote.origin.promisor"),
+                    promisor,
+                )
+        # The guard reads what the script writes.
+        project = compat.Project(BACKEND_ROOT, [], {}, set())
+        project.add_baseline("released.txt", listed)
+        self.assertEqual((project.problems, sorted(project.baseline)), ([], paths))
+        # And reads the same from a full clone's refs, with no fetch.
+        self.assertEqual(
+            "\n".join(released_migrations.local(clone)) + "\n",
+            self.expected(origin, str(clone), "release/0.10", paths),
+        )
 
-            # Only the newest release line says what is released.
-            git("update-ref", "refs/remotes/origin/release/0.9", "HEAD")
-            git("update-ref", "refs/remotes/origin/release/0.10", "HEAD")
-            written = out.read_text()
-            for older in ("origin/release/0.1", "origin/release/0.9"):
-                with self.subTest(older):
-                    code, output = self._run("--ref", older, "--repo", tmp)
-                    self.assertEqual(code, 2)
-                    self.assertIn(
-                        f"--ref {older} is not the newest release branch: "
-                        "origin/release/0.10 is",
-                        output,
-                    )
-            self.assertEqual(out.read_text(), written)
-            code, output = self._run("--ref", "origin/release/0.10", "--repo", tmp)
-            self.assertEqual(code, 0, output)
-            self.assertIn("\n# released-through: origin/release/0.10 @ ", out.read_text())
+    def test_without_partial_clone_it_fetches_the_blobs_too(self) -> None:
+        clone = self.clone(self.oss(), "--depth=1")
+        real = released_migrations.git
+
+        def no_filter(repo: Path, *args: str) -> str:
+            if "--filter=blob:none" in args:
+                raise RuntimeError("git fetch failed: unknown option")
+            return real(repo, *args)
+
+        with mock.patch.object(released_migrations, "git", no_filter):
+            code, listed, printed = self.run_script("--repo", str(clone))
+        self.assertEqual(code, 0, printed)
+        self.assertIn("release/0.10 @ ", listed)
+
+    def test_line_of_lists_every_repository_against_one_line(self) -> None:
+        """Cloud CI: both repositories at cloud's newest line, which ships together."""
+        oss = self.clone(self.oss(), "--depth=1")
+        cloud_origin = self.origin(
+            "cloud",
+            {"release/0.9": {"backend/pluggable_apps/x/migrations/0001_initial.py": "x\n"}},
+        )
+        cloud = self.clone(cloud_origin, "--depth=1")
+        code, listed, printed = self.run_script(
+            "--repo", str(oss), "--repo", str(cloud), "--line-of", str(cloud)
+        )
+        self.assertEqual(code, 0, printed)
+        self.assertEqual(
+            listed,
+            self.expected(
+                self.tmp / "oss",
+                str(oss),
+                "release/0.9",
+                ["app/migrations/0001_initial.py", "app/migrations/_helper.py"],
+            )
+            + self.expected(
+                cloud_origin,
+                str(cloud),
+                "release/0.9",
+                ["pluggable_apps/x/migrations/0001_initial.py"],
+            ),
+        )
+        # A line the other repository does not have is an error, not an empty list.
+        self.git(cloud_origin, "branch", "release/0.11")
+        code, listed, _ = self.run_script(
+            "--repo", str(oss), "--repo", str(cloud), "--line-of", str(cloud)
+        )
+        self.assertIn("release/0.11", str(code))
+        self.assertEqual(listed, "")
+
+    def test_no_release_branch_is_an_error(self) -> None:
+        origin = self.origin("bare", {"main": {"README": "x\n"}})
+        clone = self.clone(origin)
+        code, listed, _ = self.run_script("--repo", str(clone))
+        self.assertEqual(code, f"{clone}: origin has no release/X.Y branch")
+        self.assertEqual(listed, "")
+        self.assertIsNone(released_migrations.local(clone))
+        self.assertIsNone(released_migrations.local(self.tmp))  # not a clone
