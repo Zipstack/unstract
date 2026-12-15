@@ -59,10 +59,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NEW_TAG: ${{ steps.get-tag.outputs.tag }}
         run: |
-          # Find the previous release on the same major.minor line. This handles
-          # both normal releases (next patch/minor on main) and hotfixes on older
-          # lines, which are NOT marked as "latest" and would otherwise compare
-          # incorrectly against the unrelated main-line latest.
+          # Compare against the previous release on the same major.minor line,
+          # not "latest", which may belong to a different line.
           NEW_VER="${NEW_TAG#v}"
           NEW_MAJOR_MINOR=$(echo "$NEW_VER" | cut -d. -f1-2)
 
