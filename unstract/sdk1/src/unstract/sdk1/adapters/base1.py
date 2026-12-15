@@ -1177,11 +1177,9 @@ def _is_bedrock_mantle_model(model: str) -> bool:
     Claude ids are the one exception to the registry lookup: an unprefixed
     Claude id always keeps the classic route, even when LiteLLM lists it under
     ``bedrock_mantle/`` (it does for the Claude 5 family in the remote
-    registry). Mantle
-    serves Claude only through the Anthropic Messages API, while
-    ``litellm.completion()`` sends every ``bedrock_mantle/`` model to
-    ``/v1/chat/completions``, which AWS rejects with "does not support the
-    '/v1/chat/completions' API".
+    registry). Mantle serves Claude only through the Anthropic Messages API,
+    while ``litellm.completion()`` sends every ``bedrock_mantle/`` model to
+    ``/v1/chat/completions``, which Mantle does not serve for Claude.
     """
     if model.startswith(_BEDROCK_MANTLE_PREFIX):
         return True
@@ -1255,10 +1253,9 @@ def _is_bare_family_first_claude(model: str) -> bool:
 def _reject_bare_profile_only_bedrock_claude(model: str) -> None:
     """Refuse a bare Claude 4+ id, which ``bedrock-runtime`` serves only via a profile.
 
-    AWS lists these models as ``INFERENCE_PROFILE`` only: the bare id
-    (``anthropic.claude-opus-5``) fails on every call with "on-demand
-    throughput isn't supported", while the cross-Region profile id
-    (``us.anthropic.claude-opus-5``) works (checked against AWS, us-east-1).
+    AWS serves the bare id (``anthropic.claude-opus-5``) only through an
+    inference profile; the cross-Region profile id
+    (``us.anthropic.claude-opus-5``) works.
 
     Scoped to the family-first ids of Claude 4 and later. The older Claude 3.x,
     v2 and Instant ids are left alone: some are served on demand, and an
@@ -1296,8 +1293,8 @@ def _is_bedrock_claude_listed_for_mantle_only(model: str) -> bool:
 
     True for ``anthropic.claude-haiku-4-5`` and ``anthropic.claude-mythos-5``:
     each has a ``bedrock_mantle/`` registry entry and none for ``bedrock/``.
-    ``bedrock-runtime`` rejects both as invalid model identifiers (checked
-    against AWS, us-east-1), so no route here can serve them.
+    ``bedrock-runtime`` rejects both as invalid model identifiers, so no route
+    here can serve them.
     """
     bare = model.removeprefix(_BEDROCK_PREFIX)
     if not _is_bedrock_claude_model_id(bare):
@@ -1863,7 +1860,8 @@ def _force_provider_prefix(model: object, prefix: str) -> object:
         return f"{prefix}{model}"
     if mode is Mode.REPORT and _names_another_provider(model):
         logger.warning(
-            "Destination guard would route embedding model %r through %s (report-only)",
+            "Destination guard would route embedding model %r through %s "
+            "(report-only)",
             model,
             prefix,
         )
