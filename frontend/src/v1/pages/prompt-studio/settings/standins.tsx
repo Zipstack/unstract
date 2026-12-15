@@ -25,7 +25,8 @@ export type SelectFieldProps = Omit<
 
 /**
  * A select inside a Field: takes the Field's id and description.
- * ponytail: native select until P1-T04's Select lands; swap the import.
+ * ponytail: only AdapterPicker uses this now, and P2-T05's adapter flow
+ * replaces AdapterPicker whole; delete this with it.
  */
 export function SelectField({
   value,

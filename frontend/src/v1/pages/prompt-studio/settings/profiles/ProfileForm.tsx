@@ -12,9 +12,9 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@v1/components/ui/navigation";
+import { Select } from "@v1/components/ui/select";
 import { Switch } from "@v1/components/ui/toggles";
 import { toast } from "@v1/lib/notify";
-import { SelectField } from "@v1/pages/prompt-studio/settings/standins";
 import {
   createProfile,
   type LlmProfile,
@@ -184,11 +184,10 @@ export function ProfileForm({
             </FormField>
             <FormField form={form} name="section" label="Limit to section">
               {(field) => (
-                <SelectField
+                <Select
                   name={field.name}
                   value={field.value}
-                  onChange={field.onChange}
-                  onBlur={field.onBlur}
+                  onValueChange={field.onChange}
                   placeholder="No limit"
                   options={[{ value: "Default", label: "Default" }]}
                 />
@@ -308,11 +307,10 @@ function StrategyField({
       }
     >
       {(field) => (
-        <SelectField
+        <Select
           name={field.name}
           value={field.value}
-          onChange={field.onChange}
-          onBlur={field.onBlur}
+          onValueChange={field.onChange}
           placeholder="Select a retrieval strategy"
           options={RETRIEVAL_STRATEGIES.map((key) => ({
             value: key,

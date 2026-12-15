@@ -475,6 +475,31 @@ it("edits a profile by its adapter ids and keeps one the user cannot see", async
   );
 });
 
+it("limits a profile to a section picked in Advanced settings", async () => {
+  serveProfiles([makeProfile({ section: null })]);
+  let sent: Record<string, unknown> | undefined;
+  mockApi(
+    http.put(one(makeProfile().profile_id), async ({ request }) => {
+      sent = (await request.json()) as Record<string, unknown>;
+      return HttpResponse.json(makeProfile());
+    }),
+  );
+  const { user } = renderSection();
+  await user.click(
+    await screen.findByRole("button", {
+      name: `Edit ${makeProfile().profile_name}`,
+    }),
+  );
+  // Editing opens Advanced settings.
+  expect(screen.getByLabelText("Limit to section")).toHaveTextContent(
+    "No limit",
+  );
+  await user.click(screen.getByLabelText("Limit to section"));
+  await user.click(await screen.findByRole("option", { name: "Default" }));
+  await user.click(screen.getByRole("button", { name: "Save profile" }));
+  await waitFor(() => expect(sent?.section).toBe("Default"));
+});
+
 it("leaves the context window out when the backend does not know it", async () => {
   serveProfiles();
   let answered = false;
@@ -537,8 +562,8 @@ it("shows the strategy's description and opens Advanced settings with an error",
   );
   expect(screen.queryByLabelText("Retrieval strategy")).toBeNull();
   await user.click(screen.getByRole("button", { name: "Advanced settings" }));
-  await user.selectOptions(
-    screen.getByLabelText("Retrieval strategy"),
+  await user.click(screen.getByLabelText("Retrieval strategy"));
+  await user.click(
     await screen.findByRole("option", {
       name: "Fusion Retrieval (RAG Fusion)",
     }),
