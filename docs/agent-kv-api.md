@@ -840,10 +840,10 @@ What changes with `image`:
 - **`table`**: table detection and row extraction read the image. Detection has
   the OCR text as a cross-reference; row extraction gets none, except that a page
   whose answer is cut off at the model's output limit is read again from its OCR
-  text. On tables with nested sub-tables, or with rent or area columns, a
+  text. On tables with nested sub-tables, and on some rent rolls without them, a
   follow-up pass that fills empty cells and adds missed rows also reads the OCR
-  text, and so does the search for missing units when rows are grouped by
-  property. A further vision pass (on the `lite_llm` adapter) checks
+  text. When rows are grouped, the group names come from the OCR text, and a page
+  that gave no rows can be searched there for missing units. A further vision pass (on the `lite_llm` adapter) checks
   the extracted cells against the image. It fixes misreads and fills cells the
   extraction left empty. It does not apply a change that swaps a cell for a
   different value (usually a neighbouring row's), breaks a row's arithmetic (a
