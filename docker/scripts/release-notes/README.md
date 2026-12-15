@@ -45,9 +45,8 @@ last release, else patch:
 
 ```shell
 # `releases/latest`, the same lookup the workflow uses -- NOT the first match in
-# `releases`. Older hotfix releases were created with `--latest=false`, so the list
-# form can return a hotfix on an older line, which would also move the date the FEAT
-# count below is measured from and so produce the wrong key.
+# `releases`, which can return a hotfix from an older line and shift the date
+# used to count FEAT PRs below, producing the wrong key.
 LATEST=$(gh api repos/Zipstack/unstract/releases/latest --jq '.tag_name // empty')
 SINCE=$(gh api "repos/Zipstack/unstract/releases/tags/$LATEST" --jq .published_at)
 gh pr list --repo Zipstack/unstract --base main --state merged --limit 200 \
