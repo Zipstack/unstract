@@ -53,14 +53,22 @@ function FirstFetchError({
   query,
 }: Readonly<{ query: UseQueryResult<unknown> }>): JSX.Element {
   const error = toApiError(query.error);
-  if (error.kind === "forbidden") {
+  const staleOrganization =
+    error.kind === "forbidden" && error.message === ORGANIZATION_MISMATCH;
+  if (error.kind === "forbidden" && !staleOrganization) {
     return <NoPermission heading="h2" title="You don't have access to this" />;
   }
   return (
     <ErrorState
       title={error.message}
       requestId={error.requestId}
-      onRetry={() => void query.refetch()}
+      {...(staleOrganization
+        ? { onRetry: () => window.location.reload(), retryLabel: "Reload" }
+        : { onRetry: () => void query.refetch() })}
     />
   );
 }
+
+// The auth middleware's 403 when this tab's organisation is no longer the
+// session's (another tab switched it): an admin cannot fix that, a reload can.
+const ORGANIZATION_MISMATCH = "Organization access denied";

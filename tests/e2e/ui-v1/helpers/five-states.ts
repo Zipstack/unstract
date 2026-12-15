@@ -181,12 +181,23 @@ async function driveState(
     case "error":
     case "noPermission": {
       const { status, body } = STATUS_BODIES[state];
+      let answered = false;
       await withRoute(
         page,
         screen,
-        (route) => json(route, status, body),
+        (route) => {
+          answered = true;
+          return json(route, status, body);
+        },
         async () => {
           await screen.open();
+          // The route gate's own error and no-permission carry these ids too.
+          await expect
+            .poll(() => answered, {
+              timeout,
+              message: "the screen's request was never answered",
+            })
+            .toBe(true);
           await expect(locatorFor(state)).toBeVisible({ timeout });
         },
       );

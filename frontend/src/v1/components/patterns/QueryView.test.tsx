@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { STATE_TEST_IDS } from "@v1/lib/testIds";
 import { adapterQueries } from "@v1/services/adapters";
 import { onSessionExpired, setOrganizationId } from "@v1/services/context";
@@ -114,7 +115,7 @@ it("shows NoPermission, with no alert or Retry, when the first fetch is forbidde
   mockApi(
     mock.get(ADAPTERS, () =>
       HttpResponse.json(
-        { message: "Organization access denied" },
+        { detail: "You do not have permission to perform this action." },
         { status: 403 },
       ),
     ),
@@ -129,6 +130,28 @@ it("shows NoPermission, with no alert or Retry, when the first fetch is forbidde
   );
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+});
+
+it("offers a reload, not NoPermission, when the tab's organisation is no longer the session's", async () => {
+  mockApi(
+    mock.get(ADAPTERS, () =>
+      HttpResponse.json(
+        { message: "Organization access denied" },
+        { status: 403 },
+      ),
+    ),
+  );
+  renderV1(<Names />);
+  const button = await screen.findByRole("button", { name: "Reload" });
+  // Stubbed only now: the request builds its URL from the real location.
+  const reload = vi.fn();
+  vi.stubGlobal("location", { ...window.location, reload });
+  await userEvent.click(button);
+  expect(reload).toHaveBeenCalledOnce();
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "Organization access denied",
+  );
+  expect(screen.queryByTestId(STATE_TEST_IDS.noPermission)).toBeNull();
 });
 
 it("takes a custom loading view", () => {

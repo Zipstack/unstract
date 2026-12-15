@@ -310,7 +310,7 @@ describe("RouteGate", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("offers sign-out when the organisation list is refused", async () => {
+  it("offers sign-out when the organisation list answers 403", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     mockApi(
       http.get("/api/v1/organization", () =>
