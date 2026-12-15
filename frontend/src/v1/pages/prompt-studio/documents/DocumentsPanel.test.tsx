@@ -5,6 +5,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { ConfirmHost } from "@v1/components/ui/dialog";
 import { type NotifyInput, setNotifier } from "@v1/lib/notify";
 import { setOrganizationId } from "@v1/services/context";
 import {
@@ -71,10 +72,16 @@ function renderPanel({
   Readonly<{
     userEventOptions?: RenderV1Options["userEventOptions"];
   }> = {}) {
-  return renderV1(<DocumentsPanel toolId={TOOL_ID} {...props} />, {
-    // The picker's accept is checked by the panel itself, not the browser.
-    userEventOptions: { applyAccept: false, ...userEventOptions },
-  });
+  return renderV1(
+    <>
+      <DocumentsPanel toolId={TOOL_ID} {...props} />
+      <ConfirmHost />
+    </>,
+    {
+      // The picker's accept is checked by the panel itself, not the browser.
+      userEventOptions: { applyAccept: false, ...userEventOptions },
+    },
+  );
 }
 
 /** The failed fixture's document in another state. */
@@ -650,7 +657,25 @@ describe("parse failure (D07)", () => {
   });
 });
 
+/** Answers the open confirm, past its 400 ms double-click guard. */
+async function answer(
+  user: ReturnType<typeof renderPanel>["user"],
+  name: "Remove document" | "Cancel",
+) {
+  const dialog = await screen.findByRole("alertdialog");
+  vi.setSystemTime(Date.now() + 400);
+  await user.click(within(dialog).getByRole("button", { name }));
+}
+
 describe("remove (D08)", () => {
+  // Only Date is faked, so the confirm's answer guard can be passed without waiting.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   const prompts = [1, 2, 3, 4].map(() => ({
     coverage: promptDocumentFixtures.list.map(
       (document) => document.document_id,
@@ -659,7 +684,6 @@ describe("remove (D08)", () => {
 
   it("asks, with the coverage drop, then removes the document", async () => {
     const setRows = serveList(promptDocumentFixtures.list);
-    const ask = vi.spyOn(window, "confirm").mockReturnValue(true);
     let body: unknown = null;
     mockApi(
       http.delete(FILE, async ({ request }) => {
@@ -673,9 +697,14 @@ describe("remove (D08)", () => {
     await user.click(
       await screen.findByRole("button", { name: "Remove amex_jan_2026.pdf" }),
     );
-    expect(ask).toHaveBeenCalledWith(
-      "Remove amex_jan_2026.pdf?\n\nThe document and every prompt output produced from it are removed. Coverage for all four prompts drops to 3 of 4.",
+    const dialog = await screen.findByRole("alertdialog", {
+      name: "Remove amex_jan_2026.pdf?",
+    });
+    expect(dialog).toHaveTextContent(
+      "The document and every prompt output produced from it are removed. Coverage for all four prompts drops to 3 of 4.",
     );
+    expect(dialog).toHaveTextContent("This cannot be undone.");
+    await answer(user, "Remove document");
     expect(
       await screen.findByText("3 documents · 12 pages total"),
     ).toBeInTheDocument();
@@ -694,7 +723,6 @@ describe("remove (D08)", () => {
 
   it("cannot remove a document twice while its removal is in flight", async () => {
     serveList(promptDocumentFixtures.list);
-    vi.spyOn(window, "confirm").mockReturnValue(true);
     const removed = vi.fn();
     mockApi(
       http.delete(FILE, async () => {
@@ -708,6 +736,7 @@ describe("remove (D08)", () => {
       name: "Remove amex_jan_2026.pdf",
     });
     await user.click(button);
+    await answer(user, "Remove document");
     await waitFor(() => expect(removed).toHaveBeenCalledTimes(1));
     expect(button).toBeDisabled();
     expect(
@@ -717,7 +746,6 @@ describe("remove (D08)", () => {
 
   it("holds each row while its own removal is in flight, and never offers a document being removed", async () => {
     serveList(promptDocumentFixtures.list);
-    vi.spyOn(window, "confirm").mockReturnValue(true);
     const answers = new Map<string, () => void>();
     mockApi(
       http.delete(FILE, async ({ request }) => {
@@ -741,7 +769,9 @@ describe("remove (D08)", () => {
       name: `Remove ${second.document_name}`,
     });
     await user.click(removeFirst);
+    await answer(user, "Remove document");
     await user.click(removeSecond);
+    await answer(user, "Remove document");
     await waitFor(() => expect(answers.size).toBe(2));
     expect(removeFirst).toBeDisabled();
     expect(removeSecond).toBeDisabled();
@@ -752,12 +782,15 @@ describe("remove (D08)", () => {
 
   it("removes nothing when the user cancels", async () => {
     serveList(promptDocumentFixtures.list);
-    vi.spyOn(window, "confirm").mockReturnValue(false);
     const removed = vi.fn();
     mockApi(http.delete(FILE, removed));
     const { user } = renderPanel();
     await user.click(
       await screen.findByRole("button", { name: "Remove amex_jan_2026.pdf" }),
+    );
+    await answer(user, "Cancel");
+    await waitFor(() =>
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
     );
     expect(removed).not.toHaveBeenCalled();
   });

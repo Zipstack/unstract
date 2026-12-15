@@ -1,5 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import type { DocumentViewerProps } from "@v1/components/patterns/document-viewer/DocumentViewer";
+import { ConfirmHost } from "@v1/components/ui/dialog";
 import { setOrganizationId } from "@v1/services/context";
 import type { PromptDocument } from "@v1/services/promptDocuments";
 import {
@@ -39,7 +40,10 @@ const ORG = DEFAULT_SESSION;
 const [FIRST, SECOND] = promptDocumentFixtures.list;
 
 beforeEach(() => setOrganizationId(ORG.organization.id));
-afterEach(() => setOrganizationId(null));
+afterEach(() => {
+  setOrganizationId(null);
+  vi.useRealTimers();
+});
 
 function Workspace() {
   const selection = useDocumentSelection(TOOL_ID, FIRST?.document_id ?? null);
@@ -56,6 +60,7 @@ function Workspace() {
         onView={selection.select}
         onRemoved={selection.removed}
       />
+      <ConfirmHost />
     </>
   );
 }
@@ -108,7 +113,8 @@ it("uploads a document, switches documents and removes one", async () => {
     throw new Error("fixture needs two documents");
   }
   const saved = serveBackend(promptDocumentFixtures.list.slice(0, 2));
-  vi.spyOn(window, "confirm").mockReturnValue(true);
+  // Only Date is faked, so the confirm's answer guard can be passed without waiting.
+  vi.useFakeTimers({ toFake: ["Date"] });
   const { user } = renderV1(<Workspace />);
   const viewer = await screen.findByTestId("viewer");
   await waitFor(() =>
@@ -147,6 +153,11 @@ it("uploads a document, switches documents and removes one", async () => {
     within(list).getByRole("button", {
       name: `Remove ${SECOND.document_name}`,
     }),
+  );
+  const dialog = await screen.findByRole("alertdialog");
+  vi.setSystemTime(Date.now() + 400);
+  await user.click(
+    within(dialog).getByRole("button", { name: "Remove document" }),
   );
   expect(
     await screen.findByText("2 documents · 12 pages total"),

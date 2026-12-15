@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { QueryView } from "@v1/components/patterns/QueryView";
 import { Button } from "@v1/components/ui/button";
+import { confirm } from "@v1/components/ui/dialog";
 import { InlineAlert, SkeletonTableRows } from "@v1/components/ui/feedback";
 import { ACTION_ICONS } from "@v1/lib/icons";
 import {
@@ -18,7 +19,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { confirm } from "./confirm";
 import { DocumentRow, UploadingRow } from "./DocumentRows";
 import { documentState, failureReason, footerSummary } from "./documentFacts";
 import { FileDrop, type FileDropHandle } from "./FileDrop";
