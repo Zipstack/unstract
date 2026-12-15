@@ -62,7 +62,8 @@ class PromptStudioDocumentManagerView(viewsets.ModelViewSet):
 
     def _can_open_tool(self) -> bool:
         """The failure reason is provider error text: only users who can open
-        the tool see it. Everyone else still sees the failed status.
+        the tool see it. get_queryset already returns no rows to anyone else,
+        so this is a second check, kept in case that scope changes.
         """
         tool_id = self.request.query_params.get(PromptStudioOutputManagerKeys.TOOL_ID)
         if not tool_id:

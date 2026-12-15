@@ -663,7 +663,7 @@ def summary_index_key(request):
         )
 
 
-# InternalAPIAuthMiddleware authenticates the worker; DRF auth would 403 it.
+# Auth is InternalAPIAuthMiddleware's; keep DRF's out of it.
 @api_view(["POST"])
 @authentication_classes([])
 @permission_classes([])
@@ -710,7 +710,7 @@ def index_error(request):
 
     profile_manager, err = _resolve_profile(profile_manager_id)
     if err:
-        return err
+        raise NotFound("Profile manager not found")
     superseded = None
     if all(cache_key.values()):
 

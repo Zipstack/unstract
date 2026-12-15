@@ -292,6 +292,22 @@ class AccessTests(_ToolWithDocument):
         view.request.user = self.user
         self.assertFalse(view._can_open_tool())
 
+    def test_a_stranger_with_a_valid_tool_id_cannot_open_the_tool(self) -> None:
+        stranger = User.objects.create_user(
+            username=f"s-{secrets.token_hex(3)}@example.com",
+            email=f"s-{secrets.token_hex(3)}@example.com",
+            password=secrets.token_urlsafe(),
+        )
+        view = PromptStudioDocumentManagerView()
+        request = APIRequestFactory().get(
+            "/prompt-document/", {"tool_id": str(self.tool.tool_id)}
+        )
+        view.request = Request(request)
+        view.request.user = stranger
+        self.assertFalse(view._can_open_tool())
+        view.request.user = self.user
+        self.assertTrue(view._can_open_tool())
+
     def test_the_index_manager_api_omits_the_reason(self) -> None:
         self._fail(self.default)
         row = IndexManager.objects.get(profile_manager=self.default)
@@ -669,6 +685,19 @@ class IndexErrorInternalApiTests(_ToolWithDocument):
         self.assertEqual(
             self._post(self._body(profile_manager_id=secrets.token_hex(16))), 404
         )
+
+    def test_both_404s_have_one_body_shape(self) -> None:
+        def body(**overrides) -> dict:
+            request = RequestFactory().post(
+                "/internal/index-error/",
+                json.dumps(self._body(**overrides)),
+                content_type="application/json",
+            )
+            return json.loads(internal_views.index_error(request).render().content)
+
+        missing_document = body(document_id=secrets.token_hex(16))
+        missing_profile = body(profile_manager_id=secrets.token_hex(16))
+        self.assertEqual(missing_profile.keys(), missing_document.keys())
 
 
 class UploadPageCountTests(TestCase):
