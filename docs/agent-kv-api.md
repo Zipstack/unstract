@@ -842,9 +842,10 @@ What changes with `image`:
   whose answer is cut off at the model's output limit is read again from its OCR
   text. On tables with nested sub-tables, and on some rent rolls without them, a
   follow-up pass that fills empty cells and adds missed rows also reads the OCR
-  text. When rows are grouped, the group names come from the OCR text, and a page
-  that gave no rows can be searched there for missing units. A further vision pass (on the `lite_llm` adapter) checks
-  the extracted cells against the image. It fixes misreads and fills cells the
+  text. When rows are grouped, the group names usually come from the OCR text, and
+  a page with no rows read from its image can be searched there for missing units.
+  A further vision pass (on the `lite_llm` adapter) checks the extracted cells
+  against the image. It fixes misreads and fills cells the
   extraction left empty. It does not apply a change that swaps a cell for a
   different value (usually a neighbouring row's), breaks a row's arithmetic (a
   quantity that no longer gives quantity × price = total), or only changes
