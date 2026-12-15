@@ -1149,6 +1149,14 @@ class TestTheSweepLosesTheRaceRatherThanTheJob(TestCase):
         assert maintenance._NEVER_DISPATCHED == {
             "status": JobStatus.PENDING,
             "dispatched_at__isnull": True,
+            # A QUEUED job is also PENDING with no `dispatched_at`, and is the
+            # one thing this phase must leave alone: it is waiting for a slot
+            # exactly as designed, not stuck. `dispatch_payload` is what the
+            # queue stores to dispatch from later, so its presence is what
+            # separates the two. Without this clause the first sweep tick
+            # after a submit terminalized every queued job in the
+            # installation with "Job was never dispatched".
+            "dispatch_payload__isnull": True,
         }
 
 

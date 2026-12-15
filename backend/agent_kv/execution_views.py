@@ -1802,18 +1802,31 @@ class JobCancelView(APIView):
             # Narrowing loses nothing: a mid-run cancel's slot is released
             # by `FinalizeView`'s `finally` when the executor's callback
             # lands, and `release()` is idempotent (zrem).
+            freed = False
             if _never_dispatched(job):
                 AgentKVConcurrencyLimiter.release(str(job.organization_id), str(job.id))
-                # The parent's cancel is the job's; each child is cancelled the
-                # way a single-extractor job is, slot release included.
-                if job.is_multi:
-                    multi.cancel_children(job)
-                # Drain one, as finalize does after ITS release. Without this
-                # the only thing that noticed a cancel had freed capacity was
-                # the sweep, so a caller cancelling to make room for a retry
-                # waited a sweep interval for a slot their own cancel had
-                # already freed. Never raises. After `cancel_children` for the
-                # reason the sibling block above gives.
+                freed = True
+            # The parent's cancel is the job's; each child is cancelled the
+            # way a single-extractor job is, slot release included.
+            #
+            # A SIBLING of the release above, never nested inside it. The
+            # parent row is stamped DISPATCHED the moment its leader is, so
+            # `_never_dispatched(job)` is False for every multi job that got
+            # as far as dispatching anything -- nesting this made
+            # `cancel_children` unreachable in practice and left a cancelled
+            # job's children running, billing, and holding their slots. Each
+            # child's own release stays guarded by ITS dispatch state inside
+            # `cancel_children`, which is the granularity that question
+            # belongs at.
+            if job.is_multi and multi.cancel_children(job):
+                freed = True
+            # Drain one, as finalize does after ITS release. Without this
+            # the only thing that noticed a cancel had freed capacity was
+            # the sweep, so a caller cancelling to make room for a retry
+            # waited a sweep interval for a slot their own cancel had
+            # already freed. Never raises. After `cancel_children` for the
+            # reason the sibling block above gives.
+            if freed:
                 promote_after_release(job.organization_id)
             # Docs §8 promises a terminal notification, and cancellation never
             # reaches finalize -- so this path has to send it. Guarded on `won`

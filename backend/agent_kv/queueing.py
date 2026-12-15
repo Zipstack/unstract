@@ -52,7 +52,7 @@ QUEUED = {
     "dispatch_payload__isnull": False,
 }
 
-#: A multi-extractor follower waiting for a concurrency slot.
+#: A multi-extractor follower that has been REFUSED a concurrency slot.
 #:
 #: It is queued in every sense that matters here and in none that `QUEUED`
 #: tests: a child carries `dispatch_spec`, never `dispatch_payload`, so the
@@ -62,11 +62,28 @@ QUEUED = {
 #: `_WAITING_FOLLOWER_EXCLUDED` deliberately keeps it out of the abandoned
 #: sweep while its parent is live, so without this a starved follower would
 #: sit until the result TTL reaped it and the caller would be told nothing.
+#:
+#: The other four clauses are equally true of a follower simply waiting for
+#: its leader's OCR pass -- PENDING, unclaimed, never dispatched, with a
+#: parent -- which is the healthy majority state and is charged no budget at
+#: all. What separates the two is `queued_at`: only `dispatch_child` stamps
+#: it, and only when it asked for a slot and was refused.
+#:
+#: `queued_at IS NOT NULL` is DEFENSIVE, not load-bearing, and mutation
+#: testing is what established that: removing it changes no behaviour,
+#: because the `queued_at__lt` cutoff the query pairs this with already
+#: excludes NULLs -- SQL comparison against NULL is never true. It is kept so
+#: the constant states its own meaning for the `require=` re-check, which
+#: applies no cutoff. The bound that actually keeps healthy followers out is
+#: the cutoff; clocking it from `created_at` instead failed them mid-job,
+#: with a document whose OCR outran the queue budget losing its table
+#: extraction while its own leader was still reading it.
 WAITING_FOLLOWER = {
     "status": JobStatus.PENDING,
     "dispatched_at__isnull": True,
     "task_id__isnull": True,
     "parent__isnull": False,
+    "queued_at__isnull": False,
 }
 
 #: How many candidates to read per unit of promotion budget. Small: the rows
@@ -372,9 +389,19 @@ def fail_expired_queued_jobs() -> int:
         queue_bounds.wait_budget_seconds(queue_bounds.MAX_FILES_PER_SUBMIT),
     )
     now = timezone.now()
+    # Each arm carries its OWN clock, because "waiting since" is a different
+    # column for the two shapes. A queued single-extractor job joins the queue
+    # at submit, so `created_at` is the instant it started waiting. A follower
+    # is created at submit but waits for its LEADER first; it starts waiting
+    # for a slot only at the refusal `queued_at` records, and charging it from
+    # `created_at` would bill a long OCR pass against the queue budget and
+    # terminalize a healthy job mid-run.
+    #
+    # A NULL `queued_at` satisfies neither comparison, which is what keeps a
+    # follower that has not yet been refused out of this set entirely.
+    cutoff = now - timedelta(seconds=narrowest)
     expired = AgentKVJob.objects.filter(
-        Q(**QUEUED) | Q(**WAITING_FOLLOWER),
-        created_at__lt=now - timedelta(seconds=narrowest),
+        Q(**QUEUED, created_at__lt=cutoff) | Q(**WAITING_FOLLOWER, queued_at__lt=cutoff),
     ).order_by("created_at")[:_EXPIRE_BATCH_LIMIT]
     failed = 0
     for job in expired:
@@ -395,7 +422,9 @@ def fail_expired_queued_jobs() -> int:
                 exc_info=True,
             )
             continue
-        if job.created_at >= now - timedelta(seconds=budget):
+        # The same two clocks as the query above, read off the row itself.
+        waiting_since = job.queued_at or job.created_at
+        if waiting_since >= now - timedelta(seconds=budget):
             # Still inside its own budget -- selected only because the query
             # above uses the narrowest budget any organisation could have.
             continue

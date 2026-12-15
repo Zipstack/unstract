@@ -21,6 +21,7 @@ if not apps.ready:
     django.setup()
 
 from django.conf import settings  # noqa: E402
+from django.db.models.functions import Coalesce  # noqa: E402
 from django.test import override_settings  # noqa: E402
 from django.utils import timezone  # noqa: E402
 
@@ -74,6 +75,12 @@ def _queued_job(**kw):
     j.created_at = kw.get(
         "created_at", timezone.now() - timedelta(seconds=365 * 24 * 3600)
     )
+    # Real for the same reason, and NULL by default because that is what a
+    # queued single-extractor job carries: it joined the queue at submit, so
+    # `created_at` is already its "waiting since". Only a follower refused a
+    # slot has this set, and left as a MagicMock it would shadow `created_at`
+    # in that comparison and read as still-waiting for every shape.
+    j.queued_at = kw.get("queued_at", None)
     return j
 
 
@@ -305,26 +312,30 @@ def test_expired_queued_jobs_are_failed_with_their_own_reason(m_objects, m_mark)
     # call_args_list[0], not call_args: `_drop_staged_input` calls
     # `filter(id=...)` afterwards, so `call_args` is ITS kwargs and this
     # assertion read a KeyError rather than the cutoff it names.
-    kwargs = m_objects.filter.call_args_list[0].kwargs
     # The NARROWEST budget any organisation could have, not the installation
     # setting: a rate-limit row lowering a tenant's ceiling RAISES that
     # tenant's budget, so selecting on the installation value would fail jobs
     # that were draining normally. Each candidate is re-checked against its
     # own budget in the loop -- see `test_a_low_ceiling_org_is_not_expired_early`.
-    assert kwargs["created_at__lt"] == frozen - timedelta(
+    cutoff = frozen - timedelta(
         seconds=min(
             settings.AGENT_KV_MAX_QUEUE_WAIT_SECONDS,
             queue_bounds.wait_budget_seconds(queue_bounds.MAX_FILES_PER_SUBMIT),
         )
     )
-    # The predicate moved into a positional `Q` when the phase grew its second
-    # arm. BOTH arms are asserted: the queued-job one, and the waiting-follower
-    # one that is the only thing bounding a follower's wait for a slot now that
-    # followers take theirs lazily.
+    # The whole predicate is one positional `Q`, and BOTH arms are asserted
+    # with the clock each one carries. They are different columns on purpose:
+    # a queued job joined the queue at `created_at`, while a follower was
+    # merely waiting for its leader until the refusal stamped `queued_at`.
+    # Charging a follower from `created_at` billed its leader's OCR pass
+    # against the queue budget and terminalized healthy jobs mid-run.
     from django.db.models import Q
 
     (predicate,) = m_objects.filter.call_args_list[0].args
-    assert predicate == (Q(**queueing.QUEUED) | Q(**queueing.WAITING_FOLLOWER))
+    assert predicate == (
+        Q(**queueing.QUEUED, created_at__lt=cutoff)
+        | Q(**queueing.WAITING_FOLLOWER, queued_at__lt=cutoff)
+    )
     # Its own message, not phase 1's "never dispatched" -- which would send an
     # operator hunting for a lost dispatch that never happened.
     assert m_mark.call_args.kwargs["error"] == queueing.QUEUE_TIMEOUT_ERROR
@@ -365,9 +376,44 @@ def test_a_follower_refused_a_slot_gives_its_claim_back(m_objects, m_limiter, m_
     assert not m_dispatch.called
     # The LAST update is the rollback, and it is guarded on our own claim so a
     # concurrent winner's id is never cleared.
-    assert m_objects.filter.return_value.update.call_args.kwargs == {"task_id": None}
+    update_kwargs = m_objects.filter.return_value.update.call_args.kwargs
+    assert set(update_kwargs) == {"task_id", "queued_at"}
+    assert update_kwargs["task_id"] is None
+    # The refusal is also what starts this follower's wait-budget clock, and
+    # `Coalesce` keeps the FIRST refusal's stamp: every release and every
+    # sweep tick retries a starved follower, so overwriting it each time would
+    # reset the budget and put the bound permanently out of reach.
+    stamp = update_kwargs["queued_at"]
+    assert isinstance(stamp, Coalesce)
+    assert stamp.source_expressions[0].name == "queued_at"
     assert m_objects.filter.call_args.kwargs["id"] == child.id
     assert "task_id" in m_objects.filter.call_args.kwargs
+
+
+@mock.patch.object(multi, "dispatch_job", return_value=False)
+@mock.patch.object(multi, "AgentKVConcurrencyLimiter")
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_child_whose_enqueue_did_not_land_gives_its_slot_back(
+    m_objects, m_limiter, m_dispatch
+):
+    """`dispatch_job` answers False when the row went terminal between the
+    claim and the enqueue, so nothing ran and nothing will call back.
+
+    THIS call took the slot, so this call hands it back -- the cancel that
+    terminalized the row ran before the acquisition and had nothing to
+    release. Ignoring the answer instead leaks a slot per cancelled child and
+    counts a child that never ran as dispatched.
+    """
+    parent = mock.Mock(id=uuid.uuid4(), hitl_queue_name="", hitl_packet_id="")
+    child = mock.Mock(id=uuid.uuid4(), organization_id=12, dispatch_spec={})
+    m_objects.filter.return_value.update.return_value = 1  # the claim lands
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
+
+    assert multi.dispatch_child(child, parent=parent) is False
+
+    m_limiter.release.assert_called_once_with(
+        str(child.organization_id), str(child.id)
+    )
 
 
 @mock.patch.object(multi, "dispatch_job")

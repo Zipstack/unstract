@@ -19,7 +19,6 @@ from rest_framework.test import APIRequestFactory  # noqa: E402
 
 from agent_kv import execution_views as ev  # noqa: E402
 from agent_kv.hitl_config import ResolvedHitl  # noqa: E402
-from agent_kv.rate_limiter import SlotDecision
 from agent_kv.models import AgentKVJob, AgentKVKey, JobStatus  # noqa: E402
 from agent_kv.rate_limiter import RateDecision, SlotDecision  # noqa: E402
 from agent_kv.tests._factories import kv_key  # noqa: E402
@@ -525,7 +524,7 @@ def test_extraction_priority_is_dispatched_in_the_extractors_options(
     """Job-wide on the wire; the engines read it from `options`, as the page range."""
     m_keys.get.return_value = kv_key()
     _mock_serializer(m_serializer_cls, extraction_priority="image")
-    m_limiter.check_and_acquire.return_value = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
     m_save.side_effect = _stamp_created_at
 
     ev.SubmitView.as_view()(_authed_post())

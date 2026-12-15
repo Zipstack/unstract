@@ -158,6 +158,17 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
     usage_summary = models.JSONField(null=True, blank=True)
     error = models.TextField(blank=True, default="")
     dispatched_at = models.DateTimeField(null=True, blank=True)
+    # When this job started waiting for a concurrency slot, for the rows whose
+    # wait does NOT begin at `created_at`. A multi-extractor follower is
+    # created at submit but is not waiting for a slot until its leader's OCR
+    # pass ends and `dispatch_child` is refused one; before that it is waiting
+    # for its leader, which is not a queue and must not be charged against the
+    # queue budget. NULL therefore means "not waiting for a slot", and
+    # `fail_expired_queued_jobs` reads it as exactly that -- a follower with
+    # NULL here is healthy however long it has existed. A queued
+    # single-extractor job keeps its `created_at` clock: it joins the queue at
+    # submit, so the two are the same instant.
+    queued_at = models.DateTimeField(null=True, blank=True)
     completed_at = models.DateTimeField(null=True, blank=True)
     expires_at = models.DateTimeField(null=True, blank=True)
     # When TTL cleanup last failed to delete one of this job's files. NULL means

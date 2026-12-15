@@ -34,7 +34,10 @@ from agent_kv import execution_views as ev  # noqa: E402
 from agent_kv import internal_views as iv  # noqa: E402
 from agent_kv import maintenance, multi  # noqa: E402
 from agent_kv.models import AgentKVJob, AgentKVJobLog, AgentKVKey, JobStatus  # noqa: E402
-from agent_kv.rate_limiter import AgentKVConcurrencyLimiter  # noqa: E402
+from agent_kv.rate_limiter import (  # noqa: E402
+    AgentKVConcurrencyLimiter,
+    SlotDecision,
+)
 
 ADAPTERS = {
     "llm": "11111111-1111-4111-8111-111111111111",
@@ -109,6 +112,9 @@ class MultiExtractorTestCase(TestCase):
                 task_id=kwargs["task_id"],
                 dispatched_at=timezone.now(),
             )
+            # `dispatch_job` answers whether the enqueue landed, and
+            # `dispatch_child` now refuses the job when it did not.
+            return True
 
         adapter = mock.Mock(
             adapter_type="LLM", is_usable=True, is_available=True, adapter_id="x"
@@ -143,7 +149,9 @@ class MultiExtractorTestCase(TestCase):
                 multi, "delete_job_files", return_value=["input_ref", "result_ref"]
             ),
             mock.patch.object(
-                AgentKVConcurrencyLimiter, "check_and_acquire", return_value=True
+                AgentKVConcurrencyLimiter,
+                "acquire_slot",
+                return_value=SlotDecision(acquired=True),
             ),
             mock.patch.object(
                 AgentKVConcurrencyLimiter,
@@ -178,9 +186,20 @@ class MultiExtractorTestCase(TestCase):
 
     def submit(self, **over):
         with mock.patch.object(ev, "SubmitSerializer") as m_cls:
+            v = _validated(**over)
             m_cls.return_value.is_valid.return_value = True
-            m_cls.return_value.validated_data = _validated(**over)
-            m_cls.return_value.pages_total = 3
+            m_cls.return_value.validated_data = v
+            # One entry per document, shaped as `SubmitSerializer.validate`
+            # builds it for an upload: the bytes are already here, so the page
+            # counts were measured at validation time and `url` stays None.
+            m_cls.return_value.file_specs = [
+                {
+                    "upload": v["file"],
+                    "url": None,
+                    "pages_total": 3,
+                    "pages_selected": 3,
+                }
+            ]
             req = APIRequestFactory().post(
                 "/api/v1/agentic-extract/", {}, format="multipart"
             )
@@ -262,25 +281,42 @@ class TestSubmit(MultiExtractorTestCase):
         table_options = children["table"].dispatch_spec["options"]
         assert table_options["extraction_priority"] == "image"
 
-    def test_a_slot_per_child_and_none_for_the_parent(self):
+    def test_a_slot_for_the_leader_only_and_none_for_the_parent(self):
+        """Followers take their slots when dispatched, not at submit.
+
+        A follower cannot start until its leader's OCR pass ends, so a slot
+        taken for it here would be held idle for that whole pass -- and the
+        all-or-nothing acquire this replaced refused the entire submit when
+        the last extractor's slot was missing.
+        """
         with mock.patch.object(
-            AgentKVConcurrencyLimiter, "check_and_acquire", return_value=True
+            AgentKVConcurrencyLimiter,
+            "acquire_slot",
+            return_value=SlotDecision(acquired=True),
         ) as m_acquire:
             resp = self.submit()
 
-        _, children = self.parent_and_children(resp)
+        parent, children = self.parent_and_children(resp)
         assert {c.args[1] for c in m_acquire.call_args_list} == {
-            str(c.id) for c in children.values()
+            str(children["kv"].id)
         }
+        assert str(parent.id) not in {c.args[1] for c in m_acquire.call_args_list}
 
-    def test_a_refused_second_slot_releases_the_first_and_creates_nothing(self):
+    def test_a_refused_leader_slot_creates_nothing(self):
+        """One slot is asked for, so a refusal has nothing to hand back.
+
+        This replaces an all-or-nothing acquire over every child, where the
+        second refusal had to release the first.
+        """
         with mock.patch.object(
-            AgentKVConcurrencyLimiter, "check_and_acquire", side_effect=[True, False]
+            AgentKVConcurrencyLimiter,
+            "acquire_slot",
+            return_value=SlotDecision(acquired=False, limit_type="org", limit=5),
         ):
             resp = self.submit()
 
         assert resp.status_code == 429
-        assert len(self.released) == 1
+        assert self.released == []
         assert not AgentKVJob.objects.exists()
 
     def test_a_leader_that_cannot_be_dispatched_fails_the_whole_job(self):
@@ -292,11 +328,11 @@ class TestSubmit(MultiExtractorTestCase):
         assert resp.status_code == 500
         parent = AgentKVJob.objects.get(id=resp.data["job_id"])
         assert parent.status == JobStatus.FAILED
-        assert set(
-            AgentKVJob.objects.filter(parent=parent).values_list("status", flat=True)
-        ) == {JobStatus.FAILED}
-        # Both children's slots, and nothing was dispatched.
-        assert len(self.released) == 2
+        children = {c.extractor: c for c in AgentKVJob.objects.filter(parent=parent)}
+        assert {c.status for c in children.values()} == {JobStatus.FAILED}
+        # The leader's slot, and only its own: a follower holds none until it
+        # is dispatched, and none of these was.
+        assert self.released == [str(children["kv"].id)]
 
     @override_settings(AGENT_KV_HITL_ENABLED=True)
     def test_review_queue_puts_the_document_on_the_parent_too(self):
@@ -321,6 +357,49 @@ class TestFollowerRelease(MultiExtractorTestCase):
         self.stage(children["kv"], "document_processing", "done")
 
         assert [n for n, _ in self.dispatched] == ["kv", "table"]
+
+    def test_the_follower_takes_its_slot_when_it_is_dispatched(self):
+        """The other half of the lazy-slot contract.
+
+        `TestSubmit` pins that submit asks for the leader's slot alone; this
+        pins that the follower's is asked for later, at the moment its leader
+        releases it. Without this the submit-side assertion is satisfied by a
+        follower that never takes a slot at all.
+        """
+        _, children = self.parent_and_children(self.submit())
+
+        with mock.patch.object(
+            AgentKVConcurrencyLimiter,
+            "acquire_slot",
+            return_value=SlotDecision(acquired=True),
+        ) as m_acquire:
+            self.stage(children["kv"], "document_processing", "done")
+
+        assert [c.args[1] for c in m_acquire.call_args_list] == [
+            str(children["table"].id)
+        ]
+
+    def test_a_follower_refused_a_slot_stays_waiting_and_is_stamped_queued(self):
+        """A refusal leaves the row in the shape the release and sweep select.
+
+        `queued_at` is the clock the wait budget is charged against, and it is
+        stamped HERE rather than at submit: until this refusal the follower was
+        waiting for its leader's OCR, which is not a queue.
+        """
+        _, children = self.parent_and_children(self.submit())
+
+        with mock.patch.object(
+            AgentKVConcurrencyLimiter,
+            "acquire_slot",
+            return_value=SlotDecision(acquired=False, limit_type="org", limit=5),
+        ):
+            self.stage(children["kv"], "document_processing", "done")
+
+        follower = AgentKVJob.objects.get(id=children["table"].id)
+        assert follower.status == JobStatus.PENDING
+        assert follower.task_id is None
+        assert follower.queued_at is not None
+        assert [n for n, _ in self.dispatched] == ["kv"]
 
     def test_the_parent_follows_its_children_to_running(self):
         resp = self.submit()
@@ -364,6 +443,25 @@ class TestFollowerRelease(MultiExtractorTestCase):
 
         assert out["swept"] == 0
         assert AgentKVJob.objects.get(id=children["table"].id).status == JobStatus.PENDING
+
+    def test_a_follower_is_charged_from_its_refusal_not_its_submit(self):
+        """The wait budget starts at the refusal -- the whole point of `queued_at`.
+
+        Clocked from `created_at` instead, the budget runs while the follower
+        is still waiting for its LEADER, so a document whose OCR pass outlasts
+        it had its second extractor terminalized mid-job with the leader still
+        reading. The row here is old enough to be long expired on the submit
+        clock and was refused a slot a moment ago on its own.
+        """
+        _, children = self.parent_and_children(self.submit())
+        AgentKVJob.objects.filter(id=children["table"].id).update(
+            created_at="2000-01-01T00:00:00Z", queued_at=timezone.now()
+        )
+
+        maintenance.run_sweep()
+
+        follower = AgentKVJob.objects.get(id=children["table"].id)
+        assert follower.status == JobStatus.PENDING
 
     def test_a_claimed_follower_whose_dispatch_never_landed_is_swept(self):
         """The claim stops phase 0 retrying it, so phase 1 must still reach it."""

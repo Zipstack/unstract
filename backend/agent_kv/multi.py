@@ -56,7 +56,8 @@ import uuid
 from collections.abc import Iterable
 from typing import NamedTuple
 
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Exists, OuterRef, Q, Value
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from agent_kv.constants import (
@@ -159,7 +160,17 @@ def dispatch_child(child, *, parent, slot_held: bool = False) -> bool:
         # `sweep_waiting_followers` select on, and nothing would ever retry it.
         # Guarded on our own claim so a concurrent winner's id is never
         # cleared.
-        AgentKVJob.objects.filter(id=child.id, task_id=claim).update(task_id=None)
+        # `queued_at` is stamped HERE, on the first refusal: this is the
+        # instant the follower started waiting for a slot rather than for its
+        # leader, and it is the clock `fail_expired_queued_jobs` charges the
+        # wait budget against. `Coalesce` keeps the FIRST refusal's stamp --
+        # every release and sweep tick retries a starved follower, and
+        # overwriting it each time would reset the budget and make the bound
+        # unreachable, which is the starvation this column exists to bound.
+        AgentKVJob.objects.filter(id=child.id, task_id=claim).update(
+            task_id=None,
+            queued_at=Coalesce("queued_at", Value(timezone.now())),
+        )
         logger.info(
             "agent-kv: child %s of job %s has no concurrency slot yet; left "
             "waiting for the next release or sweep tick",
