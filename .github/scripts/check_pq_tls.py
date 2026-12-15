@@ -19,9 +19,9 @@ Two rules, checked over every file git tracks under the repository root:
 
 Known limits. Rule 1 knows only the official `python` image: an image that
 carries its own Python under another name (uv, distroless, a vendor image) is
-not checked. Dockerfile heredocs (`RUN <<EOT ... EOT`) are not parsed, so a
-body line that looks like `FROM python:<tag>` is read as an instruction; that
-can only cause a false failure, never hide a real stage.
+not checked. Dockerfile heredocs (`RUN <<EOT ... EOT`) are not parsed: a body
+line that looks like an instruction is read as one, so it can refuse a
+Dockerfile that is fine, or name a stage that a later `FROM` then refers to.
 
 Standard library only, so CI runs it with any Python 3.11+.
 Exit status: 0 when clean; 1 when anything is refused or a tracked file cannot
