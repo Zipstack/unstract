@@ -24,17 +24,28 @@ import { LineChart } from "@v1/components/ui/chart";
     { key: "failed", label: "Failed pages", tone: "destructive" },
   ]}
   markers={[{ index: peakIndex, series: "pages", label: "10 Aug · 2,981 pages" }]}
-  state={query.isPending ? "loading" : "ready"}
   emptySlot={<YourEmptyState … />}        // must fit `height`
 />
 ```
 
 A chart has no error state. Render it inside `QueryView`, which draws the
-kit's `ErrorState` **instead of** the chart when the first fetch fails, so a
-failure never reads as "No data for this period":
+kit's `ErrorState` (or `NoPermission`, on a 403) **instead of** the chart when
+the first fetch fails, so a failure never reads as "No data for this period".
+Pass the chart's own loading state as `QueryView`'s `loading`, so the card
+keeps its size; the chart's skeleton carries no state test id, so wrap it in
+one:
 
 ```tsx
-<QueryView query={query}>{(data) => <LineChart data={data} … />}</QueryView>
+<QueryView
+  query={query}
+  loading={
+    <div data-testid={STATE_TEST_IDS.loading}>
+      <LineChart state="loading" data={[]} … />
+    </div>
+  }
+>
+  {(data) => <LineChart data={data} … />}
+</QueryView>
 ```
 
 ```tsx

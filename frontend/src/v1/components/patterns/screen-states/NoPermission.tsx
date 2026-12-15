@@ -33,6 +33,8 @@ export function NoPermission({
         </>
       }
       heading={heading}
+      // Announced, as ErrorPanel is: it replaces content a screen reader was waiting for.
+      role="alert"
       data-slot="no-permission"
       data-testid={STATE_TEST_IDS.noPermission}
     />

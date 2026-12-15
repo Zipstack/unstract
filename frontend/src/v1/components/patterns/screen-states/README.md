@@ -21,8 +21,9 @@ same way through `STATE_TEST_IDS`.
 - **Route gates and `DataTable` keep their inline error.** A gate stands in
   for a page that has not drawn yet, and a table owns its own rows. A table's
   empty and no-results states still come from this kit: pass `EmptyState` or
-  `NoResults` to `DataTable`, whose own default carries no state id. On a
-  403, a table page renders `NoPermission` in place of the table.
+  `NoResults` to `DataTable`, whose own default carries no state id. A table
+  page renders the table as `QueryView`'s child, so a 403 on its first fetch
+  gets `NoPermission` (or Reload, as below) in its place.
 - **A 403 has no Retry.** Retrying cannot grant access, so `NoPermission`
   offers no action. `QueryView` passes the backend's reason when it gives one,
   since some refusals are about ownership, which an admin cannot grant. The

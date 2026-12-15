@@ -134,7 +134,8 @@ it("shows NoPermission, with no alert or Retry, when the first fetch is forbidde
     "Ask an admin of this organisation if you need it.",
   );
   expect(panel).toHaveTextContent("Request ID req-43");
-  expect(screen.queryByRole("alert")).toBeNull();
+  // Announced, but as the panel rather than an error alert.
+  expect(screen.getByRole("alert")).toBe(panel);
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
 });
 
