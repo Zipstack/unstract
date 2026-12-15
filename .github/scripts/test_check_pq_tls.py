@@ -222,6 +222,10 @@ class Dockerfiles(unittest.TestCase):
             "Dockerfiles",
             "mycontainerfile",
             "README.md",
+            ".github/workflows/lint-dockerfile.yml",
+            "dockerfile-lint.json",
+            "docs/Dockerfile-guide.md",
+            "requirements-dockerfile.txt",
         ):
             self.assertFalse(c.is_dockerfile(path), path)
 
@@ -310,6 +314,7 @@ class Pyprojects(unittest.TestCase):
         for dep in (
             "grpcio @ https://example.com/grpcio-1.83.0.whl",
             "psycopg2-binary@ file:///wheels/psycopg2_binary-2.9.13.whl",
+            "grpcio@https://example.com/grpcio-1.83.0.whl",
         ):
             with self.subTest(dep=dep):
                 (finding,) = self.check([dep])

@@ -66,7 +66,20 @@ FLOORS = {
 }
 
 DOCKERFILE_NAME = re.compile(r"(^|[.-])(docker|container)file($|[.-])", re.IGNORECASE)
-IGNORE_SUFFIXES = (".dockerignore", ".containerignore")
+# Names that match DOCKERFILE_NAME but are not Dockerfiles: ignore files, and
+# docs, configs and requirements files that name one (`lint-dockerfile.yml`).
+NOT_DOCKERFILE_SUFFIXES = (
+    ".dockerignore",
+    ".containerignore",
+    ".md",
+    ".txt",
+    ".yml",
+    ".yaml",
+    ".json",
+    ".toml",
+    ".py",
+    ".sh",
+)
 REQUIREMENTS_NAME = re.compile(r"^requirements.*\.txt$")
 LOWER_BOUND_OPS = {">=", ">", "==", "===", "~="}
 
@@ -160,11 +173,14 @@ def is_dockerfile(path: str) -> bool:
     """True for Dockerfile or Containerfile, alone or joined by `.` or `-`.
 
     So `backend.Dockerfile`, `Dockerfile.dev`, `Dockerfile-dev` and
-    `app.Containerfile` count; their `.dockerignore` and `.containerignore`
-    files do not.
+    `app.Containerfile` count. Their `.dockerignore` and `.containerignore`
+    files do not, nor do names with a docs, config or script suffix, such as
+    `lint-dockerfile.yml` or `requirements-dockerfile.txt`.
     """
     name = os.path.basename(path)
-    return bool(DOCKERFILE_NAME.search(name)) and not name.endswith(IGNORE_SUFFIXES)
+    if name.lower().endswith(NOT_DOCKERFILE_SUFFIXES):
+        return False
+    return bool(DOCKERFILE_NAME.search(name))
 
 
 # --- rule 1: Dockerfile base images -----------------------------------------
