@@ -12,7 +12,7 @@ dependencies = [
     "python-dotenv~=1.2.2",
     "requests>=2.33.0",
     "peewee>=3.17.0",
-    "psycopg2-binary~=2.9",
+    "psycopg2-binary~=2.9.11",
     # Shared SSRF guard for the tenant-supplied unstructured-url
     "unstract-core",
 ]
