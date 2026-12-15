@@ -813,7 +813,9 @@ one status document, one result, one webhook, one review record.
 - **Usage**: `usage_summary.total` adds up both extractors, and `by_extractor` lists
   each one separately. The document's pages are billed once, by `kv`: `table` reads
   the OCR text `kv` produced and reports `pages: 0`. If `kv` fails before finishing
-  OCR, `table` runs its own OCR and reports its own pages.
+  OCR, `table` runs its own OCR and reports its own pages. If `kv` stops after
+  finishing OCR, it has no usage of its own, and `total.pages` is still the
+  document's page count.
 - **Logs** (§4a) combine both extractors' lines, each carrying an `extractor` field.
 - **`extraction_priority`** (§3g) is job-level, so both extractors run with the same one.
 

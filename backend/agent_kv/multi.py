@@ -4,16 +4,16 @@ A submit naming more than one extractor (`kv` and `table` today) is accepted as
 a parent row plus one child row per extractor. The design rule is that **a child
 is an ordinary single-extractor job**: its own id, staged input, executor run,
 stage reports, execution log, finalize, result file, concurrency slot and TTL,
-all through the code that already runs a single-extractor job. That is why the
-executors, the callback worker and the internal API needed no change -- they
-are given a child's id and cannot tell it from any other job.
+all through the code that already runs a single-extractor job.
 
 What makes a child a child is only that:
 
 * the caller never addresses it -- every public lookup filters
   ``parent__isnull=True``, so a child id is a 404 on the public API;
 * it owns no webhook and no review push (``webhook_url`` and
-  ``hitl_queue_name`` are blank on the row); and
+  ``hitl_queue_name`` are blank on the row);
+* a follower is told when its leader finished OCR, so that it does not report
+  the document's pages again (``_ocr_done_by_sibling``); and
 * its terminal transition is reported here (``on_child_terminal``), so the
   parent can roll up.
 
@@ -122,7 +122,6 @@ def _ocr_done_by_sibling(child) -> bool:
     """
     return (
         AgentKVJob.objects.filter(parent_id=child.parent_id)
-        .exclude(id=child.id)
         .filter(Q(status=JobStatus.COMPLETED) | OCR_DONE)
         .exists()
     )
@@ -288,7 +287,9 @@ def summed_usage(children) -> dict | None:
     """The job's total across its children, or None when none reported any.
 
     Pages are summed too. A follower that reads the leader's OCR from the
-    cache reports 0 (``_ocr_done_by_sibling``), so the document counts once.
+    cache reports 0 (``_ocr_done_by_sibling``), so the document counts once. A
+    leader that failed or was cancelled after OCR reports no usage at all; the
+    document's own page count then stands in for it.
     """
     usages = [c.usage_summary for c in children if isinstance(c.usage_summary, dict)]
     if not usages:
@@ -298,6 +299,8 @@ def summed_usage(children) -> dict | None:
         values = [u[key] for u in usages if isinstance(u.get(key), (int, float))]
         if values:
             total[key] = sum(values)
+    if total.get("pages") == 0 and children[0].pages_total:
+        total["pages"] = children[0].pages_total
     return total
 
 
