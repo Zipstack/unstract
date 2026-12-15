@@ -314,7 +314,10 @@ describe("RouteGate", () => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     mockApi(
       http.get("/api/v1/organization", () =>
-        HttpResponse.json({}, { status: 403 }),
+        HttpResponse.json(
+          {},
+          { status: 403, headers: { "X-Request-ID": "req-list" } },
+        ),
       ),
       ...sessionHandlers(member),
     );
@@ -322,6 +325,10 @@ describe("RouteGate", () => {
     expect(
       await screen.findByRole("button", { name: "Sign out" }),
     ).toBeInTheDocument();
+    // Support needs the refused request's id.
+    expect(screen.getByTestId(STATE_TEST_IDS.error)).toHaveTextContent(
+      "Request ID req-list",
+    );
     expect(screen.queryByTestId(STATE_TEST_IDS.noPermission)).toBeNull();
   });
 

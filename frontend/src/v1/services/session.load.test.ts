@@ -128,11 +128,17 @@ describe("loadSession", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     mockApi(
       http.post("/api/v1/organization/:id/set", () =>
-        HttpResponse.json({}, { status: 403 }),
+        HttpResponse.json(
+          {},
+          { status: 403, headers: { "X-Request-ID": "req-set" } },
+        ),
       ),
       ...sessionHandlers(DEFAULT_SESSION),
     );
-    expect(await loadSession()).toEqual({ kind: "access-removed" });
+    expect(await loadSession()).toEqual({
+      kind: "access-removed",
+      requestId: "req-set",
+    });
     expect(warn).toHaveBeenCalledWith(
       "[v1 api] %s (request %s)",
       expect.any(String),
@@ -147,10 +153,18 @@ describe("loadSession", () => {
   ])("reports access removed when %s answers 403", async (_step, path) => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     mockApi(
-      http.get(path, () => HttpResponse.json({}, { status: 403 })),
+      http.get(path, () =>
+        HttpResponse.json(
+          {},
+          { status: 403, headers: { "X-Request-ID": "req-403" } },
+        ),
+      ),
       ...sessionHandlers(DEFAULT_SESSION),
     );
-    expect(await loadSession()).toEqual({ kind: "access-removed" });
+    expect(await loadSession()).toEqual({
+      kind: "access-removed",
+      requestId: "req-403",
+    });
     expect(warn).toHaveBeenCalled();
   });
 

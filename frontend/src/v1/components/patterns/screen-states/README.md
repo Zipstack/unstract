@@ -3,7 +3,8 @@
 Every v1 screen composes its loading, empty, no-results, error and
 no-permission states from this kit, and never draws its own. One pattern
 across the product means a user learns it once, and the E2E five-state helper
-can check every screen the same way through `STATE_TEST_IDS`.
+can check every screen's loading, empty, error and no-permission states the
+same way through `STATE_TEST_IDS`.
 
 ## Why the rules
 

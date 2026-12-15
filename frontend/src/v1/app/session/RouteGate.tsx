@@ -250,7 +250,10 @@ const NO_ACCESS = {
 } as const;
 
 /** Signed in with no organisation to enter: signing in again starts afresh. */
-function NoAccess({ kind }: Readonly<{ kind: keyof typeof NO_ACCESS }>) {
+function NoAccess({
+  kind,
+  requestId,
+}: Readonly<{ kind: keyof typeof NO_ACCESS; requestId?: string }>) {
   const [leaving, setLeaving] = useState(false);
   // One sign-out per page: a second click could skip the provider's sign-out.
   const signOut = () => {
@@ -264,6 +267,7 @@ function NoAccess({ kind }: Readonly<{ kind: keyof typeof NO_ACCESS }>) {
     <div className="ui:p-6">
       <ErrorState
         title={NO_ACCESS[kind]}
+        requestId={requestId}
         onRetry={signOut}
         retryLabel="Sign out"
       />
@@ -287,7 +291,14 @@ function Stopped({ load }: Readonly<{ load: Stop }>): JSX.Element {
         />
       );
     default:
-      return <NoAccess kind={load.kind} />;
+      return (
+        <NoAccess
+          kind={load.kind}
+          requestId={
+            load.kind === "access-removed" ? load.requestId : undefined
+          }
+        />
+      );
   }
 }
 

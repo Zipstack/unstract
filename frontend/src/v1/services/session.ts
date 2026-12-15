@@ -37,7 +37,8 @@ type ProfileReply = Readonly<{
  * What a page load finds. `choose-organization`: signed in to several
  * organisations and none is current. `ended`: listing them answered 412,
  * which logs the session out; `body` may name the cause. `access-removed`:
- * the session's organisation is no longer the user's. `no-organization`: the
+ * the session's organisation is no longer the user's, or a step answered 403;
+ * `requestId` names that 403. `no-organization`: the
  * user belongs to none.
  */
 export type SessionLoad =
@@ -52,7 +53,7 @@ export type SessionLoad =
       organizations: readonly Organization[];
     }>
   | Readonly<{ kind: "ended"; body: unknown }>
-  | Readonly<{ kind: "access-removed" }>
+  | Readonly<{ kind: "access-removed"; requestId?: string }>
   | Readonly<{ kind: "no-organization" }>;
 
 const SIGN_OUT_EVERYWHERE_TIMEOUT_MS = 30_000;
@@ -157,7 +158,7 @@ async function enterOrganization(
     }
     // Its 403: access lost after the list loaded, or a refused CSRF token; logged with its request id.
     reportApiError(error.cause, { notify: false });
-    return ACCESS_REMOVED;
+    return { kind: "access-removed", requestId: error.requestId };
   }
   const profile = await getProfile(org.id, signal);
   const current = { ...org, name: urlName ?? org.name };
@@ -202,7 +203,7 @@ export async function loadSession({
       throw error;
     }
     reportApiError(error, { notify: false });
-    return ACCESS_REMOVED;
+    return { kind: "access-removed", requestId: error.requestId };
   }
 }
 

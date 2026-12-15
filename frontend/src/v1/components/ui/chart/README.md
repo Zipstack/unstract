@@ -29,16 +29,12 @@ import { LineChart } from "@v1/components/ui/chart";
 />
 ```
 
-A chart has no error state. When the request fails, render the kit's
-`ErrorState` **instead of** the chart, so a failure never reads as "No data for
-this period". `QueryView` does this for you:
+A chart has no error state. Render it inside `QueryView`, which draws the
+kit's `ErrorState` **instead of** the chart when the first fetch fails, so a
+failure never reads as "No data for this period":
 
 ```tsx
-{query.isError ? (
-  <ErrorState title="Could not load throughput" onRetry={() => query.refetch()} />
-) : (
-  <LineChart … />
-)}
+<QueryView query={query}>{(data) => <LineChart data={data} … />}</QueryView>
 ```
 
 ```tsx
@@ -195,7 +191,7 @@ sparkline without a tooltip is a static `role="img"` outside the tab order.
   not jump when data arrives. Series built from the response (pivoted rows)
   are empty until it arrives, so nothing is reserved; pass the series you
   expect while loading if the card must not move.
-- error: not a chart state. Render `ErrorState` in its place.
+- error: not a chart state. `QueryView` renders `ErrorState` in its place.
 
 A point with no defined neighbour (a single row, or a value between two gaps)
 is drawn as a dot, since a line through one point paints nothing.
