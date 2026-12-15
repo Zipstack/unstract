@@ -3,12 +3,13 @@
 
 Two rules, checked over every file git tracks under the repository root:
 
-1. A Dockerfile stage built `FROM python:<tag>` must use a tag on a Debian
-   release in ALLOWED_DEBIAN_RELEASES (for example `3.12-slim-trixie`). Debian
-   trixie ships OpenSSL 3.5, whose default TLS client offers the hybrid
-   X25519MLKEM768 key exchange; bookworm ships OpenSSL 3.0, which does not. A
-   tag with no release name, such as `3.12-slim`, floats to whatever release
-   Docker Hub picks next, so it is refused too.
+1. A Dockerfile (or Containerfile) stage built `FROM python:<tag>` must use a
+   tag on a Debian release in ALLOWED_DEBIAN_RELEASES (for example
+   `3.12-slim-trixie`). Debian trixie ships OpenSSL 3.5, whose default TLS
+   client offers the hybrid X25519MLKEM768 key exchange; bookworm ships
+   OpenSSL 3.0, which does not. A tag with no release name, such as
+   `3.12-slim`, floats to whatever release Docker Hub picks next, so it is
+   refused too.
 2. Packages that bundle their own TLS library must stay at or above the release
    that first offers the hybrid group (FLOORS). Every resolved version in a
    `uv.lock` is checked, and so is every direct requirement in a
@@ -60,7 +61,8 @@ FLOORS = {
     ),
 }
 
-DOCKERFILE_NAME = re.compile(r"(^|\.)dockerfile($|\.)", re.IGNORECASE)
+DOCKERFILE_NAME = re.compile(r"(^|[.-])(docker|container)file($|[.-])", re.IGNORECASE)
+IGNORE_SUFFIXES = (".dockerignore", ".containerignore")
 REQUIREMENTS_NAME = re.compile(r"^requirements.*\.txt$")
 LOWER_BOUND_OPS = {">=", ">", "==", "===", "~="}
 
@@ -151,9 +153,14 @@ def tracked_files(root: Path) -> list[str]:
 
 
 def is_dockerfile(path: str) -> bool:
-    """True for Dockerfile, *.Dockerfile and Dockerfile.* (not .dockerignore)."""
+    """True for Dockerfile or Containerfile, alone or joined by `.` or `-`.
+
+    So `backend.Dockerfile`, `Dockerfile.dev`, `Dockerfile-dev` and
+    `app.Containerfile` count; their `.dockerignore` and `.containerignore`
+    files do not.
+    """
     name = os.path.basename(path)
-    return bool(DOCKERFILE_NAME.search(name)) and not name.endswith(".dockerignore")
+    return bool(DOCKERFILE_NAME.search(name)) and not name.endswith(IGNORE_SUFFIXES)
 
 
 # --- rule 1: Dockerfile base images -----------------------------------------

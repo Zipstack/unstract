@@ -208,11 +208,19 @@ class Dockerfiles(unittest.TestCase):
             "tools/x/Dockerfile",
             "docker/backend.Dockerfile",
             "Dockerfile.dev",
+            "Dockerfile-dev",
+            "dev-Dockerfile",
+            "Containerfile",
+            "app.Containerfile",
+            "Containerfile.prod",
         ):
             self.assertTrue(c.is_dockerfile(path), path)
         for path in (
             "docker/backend.Dockerfile.dockerignore",
+            "app.Containerfile.containerignore",
             "dockerfile_utils.py",
+            "Dockerfiles",
+            "mycontainerfile",
             "README.md",
         ):
             self.assertFalse(c.is_dockerfile(path), path)
