@@ -1764,7 +1764,9 @@ class PrFixClass(unittest.TestCase):
         self.assertIn("name=security-update", calls[-1])
         self.assertIn("Fix for release/0.189", labels["repos/o/r/labels/patch%2F0.189"])
         self.assertIn("same as patch/0.189", labels["repos/o/r/labels/backport%2F0.189"])
-        self.assertIn("Security fix", labels["repos/o/r/labels/security-update"])
+        self.assertIn(
+            "only on an explicit ask", labels["repos/o/r/labels/security-update"]
+        )
         # Retire keeps both labels; a re-cut of the same minor finds them and makes them active again.
         self.assertEqual(
             rm.line_label("o/r", "0.189", gh, retired="abandoned"),
@@ -1772,7 +1774,9 @@ class PrFixClass(unittest.TestCase):
         )
         for n in ("backport%2F0.189", "patch%2F0.189"):
             self.assertIn("Retired", labels[f"repos/o/r/labels/{n}"])
-        self.assertIn("Security fix", labels["repos/o/r/labels/security-update"])
+        self.assertIn(
+            "only on an explicit ask", labels["repos/o/r/labels/security-update"]
+        )
         self.assertEqual(
             rm.line_label("o/r", "0.189", gh),
             "label `backport/0.189` updated in o/r; label `patch/0.189` updated in o/r; "

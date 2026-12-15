@@ -95,6 +95,8 @@ def test_dispatch_success_stamps_job(m_objects, m_disp, m_key):
     # (job.pages_total, which rides separately and is None for Excel).
     assert ctx.executor_params["max_pages"] == settings.AGENT_KV_MAX_PAGES
     assert ctx.executor_params["pages_total"] == 3
+    # No review queue, so no OCR text is asked for.
+    assert ctx.executor_params["include_review_text"] is False
 
     kw = m_disp.return_value.dispatch_with_callback.call_args.kwargs
     assert kw["on_success"].task == "agent_kv_complete"
@@ -525,3 +527,22 @@ def test_absent_custom_data_is_an_empty_object_not_none(m_objects, m_disp, m_key
     )
     params = m_disp.return_value.dispatch_with_callback.call_args.args[0].executor_params
     assert params["custom_data"] == {}
+
+
+@mock.patch.object(dispatch, "_platform_api_key", return_value="pk")
+@mock.patch.object(dispatch, "_dispatcher")
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_job_with_a_review_queue_asks_for_the_review_text(m_objects, m_disp, m_key):
+    """The text is what the review record's Raw View shows."""
+    _not_cancelled(m_objects)
+    job = _job()
+    job.hitl_queue_name = "coa"
+    dispatch.dispatch_job(
+        job,
+        extractor=TABLE_EXTRACTOR_NAME,
+        schema={"a": {"description": "d"}},
+        options={},
+    )
+
+    ctx = m_disp.return_value.dispatch_with_callback.call_args.args[0]
+    assert ctx.executor_params["include_review_text"] is True
