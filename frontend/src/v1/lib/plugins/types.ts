@@ -25,6 +25,13 @@ export const SLOT_IDS = [
   "dashboard.attention-items",
   "route.entitlement",
   "route.platform-admin",
+  /*
+   * Single pass extraction is a cloud feature, as in v0: the filler renders
+   * the workspace header's switch and its run button. The switch sets
+   * promptRunStore's setSinglePassMode; the button calls
+   * usePromptRunActions().runSinglePass. OSS shows neither. The host (P5-T02's header) adds the props it passes.
+   */
+  "prompt-studio.single-pass",
 ] as const;
 export type SlotId = (typeof SLOT_IDS)[number];
 
