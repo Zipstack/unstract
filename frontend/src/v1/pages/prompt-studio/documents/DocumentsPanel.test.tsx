@@ -472,6 +472,68 @@ describe("uploads (D06)", () => {
     await user.upload(screen.getByTestId("file-drop-input"), pdf("new.pdf"));
     await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
   });
+
+  it("keeps a stored file's name taken while the refresh after it fails", async () => {
+    let failing = false;
+    mockApi(
+      http.get(LIST, () =>
+        failing
+          ? HttpResponse.json({}, { status: 503 })
+          : HttpResponse.json(promptDocumentFixtures.list.slice(0, 2)),
+      ),
+    );
+    const posted = vi.fn(() => HttpResponse.json({ data: [uploadedFixture] }));
+    mockApi(http.post(FILE, posted));
+    const onUploaded = vi.fn();
+    const { user } = renderPanel({ onUploaded });
+    await screen.findByText("2 documents · 8 pages total");
+    failing = true;
+    const input = screen.getByTestId("file-drop-input");
+    await user.upload(input, pdf("new_statement.pdf"));
+    await waitFor(() => expect(onUploaded).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+    // The backend would overwrite the stored file before refusing the name.
+    await user.upload(input, pdf("new_statement.pdf"));
+    expect(shown.map((toast) => toast.description)).toContain(
+      "A document named new_statement already exists.",
+    );
+    expect(posted).toHaveBeenCalledTimes(1);
+  });
+
+  it("frees a stored file's name once a refresh lists it and it is removed", async () => {
+    let failing = false;
+    let rows: readonly PromptDocument[] = [];
+    mockApi(
+      http.get(LIST, () =>
+        failing
+          ? HttpResponse.json({}, { status: 503 })
+          : HttpResponse.json(rows),
+      ),
+    );
+    const posted = vi.fn(() => HttpResponse.json({ data: [uploadedFixture] }));
+    mockApi(http.post(FILE, posted));
+    const onUploaded = vi.fn();
+    const { user, queryClient } = renderPanel({ onUploaded });
+    await screen.findByText("No documents yet");
+    failing = true;
+    const input = screen.getByTestId("file-drop-input");
+    await user.upload(input, pdf("new_statement.pdf"));
+    await waitFor(() => expect(onUploaded).toHaveBeenCalledTimes(1));
+    failing = false;
+    rows = [
+      makeDocument({
+        document_id: uploadedFixture.document_id,
+        document_name: uploadedFixture.document_name,
+      }),
+    ];
+    await queryClient.refetchQueries();
+    await screen.findByText(/^1 document/);
+    rows = [];
+    await queryClient.refetchQueries();
+    await screen.findByText("No documents yet");
+    await user.upload(input, pdf("new_statement.pdf"));
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+  });
 });
 
 describe("parse failure (D07)", () => {

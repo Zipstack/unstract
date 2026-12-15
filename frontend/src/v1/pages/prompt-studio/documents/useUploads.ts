@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "@v1/lib/notify";
 import {
+  type PromptDocument,
   promptDocumentKeys,
   type UploadedDocument,
   type UploadParams,
@@ -50,6 +51,15 @@ export function useUploads({
   const pending = useRef<UploadRow[]>([]);
   const busy = useRef(false);
   const nextKey = useRef(0);
+  // Stored names the list has not shown yet, because the refresh after the
+  // upload failed. The backend overwrites a stored file before it refuses a
+  // duplicate name, so these stay taken until a refresh lists them.
+  const unlisted = useRef<readonly string[]>([]);
+  useEffect(() => {
+    unlisted.current = unlisted.current.filter(
+      (name) => !existingNames.includes(name),
+    );
+  }, [existingNames]);
   // The queue drains after an unmount (each file belongs to its tool), but a
   // panel that has gone is not told: its callbacks belong to another screen.
   const mounted = useRef(true);
@@ -98,6 +108,12 @@ export function useUploads({
         }
         // Read the list either way: a failed answer can follow a stored file.
         await queryClient.invalidateQueries({ queryKey: listKey });
+        const listed = queryClient
+          .getQueryData<PromptDocument[]>(listKey)
+          ?.some(({ document_name }) => document_name === file.name);
+        if (document && !listed) {
+          unlisted.current = [...unlisted.current, file.name];
+        }
         setRows((current) =>
           current.filter((candidate) => candidate.key !== key),
         );
@@ -118,6 +134,7 @@ export function useUploads({
   const add = useCallback(
     (files: readonly File[]) => {
       const queuedNames = [
+        ...unlisted.current,
         ...pending.current.map((row) => row.file.name),
         ...rows.map((row) => row.file.name),
       ];
