@@ -207,8 +207,8 @@ export function isOrganizationMismatch(error: ApiError): boolean {
   return error.kind === "forbidden" && error.message === ORGANIZATION_MISMATCH;
 }
 
-/** True for a request the caller cancelled; it is not a failure. */
-// DRF's text for a permission class without a message of its own: it names no cause.
+// Refusals that name no cause: DRF's default for a permission class without a
+// message of its own, and the client's fallback for a 403 with no body text.
 const GENERIC_FORBIDDEN = new Set([
   DEFAULT_MESSAGES.forbidden,
   "You do not have permission to perform this action.",
@@ -219,6 +219,7 @@ export function forbiddenReason(error: ApiError): string | undefined {
   return GENERIC_FORBIDDEN.has(error.message) ? undefined : error.message;
 }
 
+/** True for a request the caller cancelled; it is not a failure. */
 export function isCancelled(error: unknown): boolean {
   return isCancel(error) || isCancelledError(error);
 }

@@ -138,6 +138,14 @@ it("shows NoPermission, with no alert or Retry, when the first fetch is forbidde
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
 });
 
+it("keeps the default next step when a forbidden first fetch has no body", async () => {
+  mockApi(mock.get(ADAPTERS, () => new HttpResponse(null, { status: 403 })));
+  renderV1(<Names />);
+  expect(
+    await screen.findByTestId(STATE_TEST_IDS.noPermission),
+  ).toHaveTextContent("Ask an admin of this organisation if you need it.");
+});
+
 it("shows the backend's reason when a forbidden first fetch gives one", async () => {
   const reason = "Members can only use keys for deployments they own.";
   mockApi(
