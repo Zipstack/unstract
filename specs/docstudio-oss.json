@@ -138,6 +138,14 @@
           "custom_data": {
             "nullable": true
           },
+          "extraction_priority": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ExtractionPriorityEnum"
+              }
+            ],
+            "default": "text"
+          },
           "extractors": {
             "type": "string"
           },
@@ -535,6 +543,14 @@
           "execution_status"
         ],
         "type": "object"
+      },
+      "ExtractionPriorityEnum": {
+        "description": "* `text` - text\n* `image` - image",
+        "enum": [
+          "text",
+          "image"
+        ],
+        "type": "string"
       },
       "ExtractorProgress": {
         "description": "How far one extractor has got.\n\n`stages` carries the stage entries this extractor reports, oldest first;\nstage names are extractor-specific, so the entries are free-form apart\nfrom `name`.",

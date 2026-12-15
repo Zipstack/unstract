@@ -417,8 +417,16 @@ def _rules_decision(plugin, job, result: dict | None) -> tuple[bool, str]:
         return True, "rules could not be evaluated; pushed anyway"
 
 
+_SAME_AS_RESULT = object()
+
+
 def push_completed_job(
-    job, result: dict | None, *, review_text: str | None = None
+    job,
+    result: dict | None,
+    *,
+    review_text: str | None = None,
+    rules_result=_SAME_AS_RESULT,
+    extractor_label: str | None = None,
 ) -> bool:
     """Push ``job``'s extraction to the queue it named. Returns whether it went.
 
@@ -430,6 +438,12 @@ def push_completed_job(
     rather than re-read from storage because the finalize path already holds
     it, and a second read could race the TTL cleanup that may purge it.
     `review_text` is the OCR text for Raw View (see `pop_review_text`).
+
+    A multi-extractor job (`agent_kv.multi.roll_up`) passes `result` keyed by
+    extractor, which is what the reviewer should see, and `rules_result` as
+    the one result the rules can address -- `conditions` match `kv`'s per-key
+    audit entries, which sit one level down in the keyed form. It also
+    passes `extractor_label`, since the parent's own `extractor` is `multi`.
     """
     queue = (job.hitl_queue_name or "").strip()
     packet = (getattr(job, "hitl_packet_id", "") or "").strip()
@@ -467,6 +481,8 @@ def push_completed_job(
         _record(job, hitl_pushed=False)
         return False
 
+    if rules_result is _SAME_AS_RESULT:
+        rules_result = result
     packet_kwarg = _packet_kwarg(job)
     if packet_kwarg is None:
         # The app cannot route a packet. With a queue to fall back on the
@@ -532,7 +548,7 @@ def push_completed_job(
         # with an empty reason that says nothing about why this was reviewed.
         selected, decision = True, PACKET_REASON
     else:
-        selected, decision = _rules_decision(plugin, job, result)
+        selected, decision = _rules_decision(plugin, job, rules_result)
     if packet_fallback:
         # Prefixed, so the fallback survives whichever branch above decided.
         # `_record` filters falsy reasons, and `_rules_decision` can legitimately
@@ -582,7 +598,7 @@ def push_completed_job(
             **_file_content_kwarg(job),
             metadata={
                 "source": "agentic-extract",
-                "extractor": job.extractor,
+                "extractor": extractor_label or job.extractor,
                 # A bulk download carries no `execution_id`, and file names
                 # repeat.
                 "job_id": str(job.id),

@@ -180,9 +180,19 @@ def result_payload(job, shape=None) -> dict:
     for a job that rules governed, and is the only place a caller can see
     that their rules declined this job rather than the push failing.
     """
-    payload = result_shape.apply(
-        _terminal_payload(job), shape or result_shape.ResultShape()
-    )
+    if job.is_multi:
+        # Lazy: `multi` imports the review push, which this module's callers
+        # do not otherwise load.
+        from agent_kv.multi import terminal_payload
+
+        payload = terminal_payload(job)
+    else:
+        payload = _terminal_payload(job)
+    # Shaped AFTER the source is chosen, so the response flags apply to a
+    # multi-extractor job exactly as they do to a single one: the namespaced
+    # `{"extractors": {...}}` a parent produces is still a result payload, and
+    # a caller passing `include_metadata=false` means it for either shape.
+    payload = result_shape.apply(payload, shape or result_shape.ResultShape())
     if job.custom_data:
         payload["custom_data"] = job.custom_data
     if job.hitl_queue_name:

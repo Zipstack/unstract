@@ -450,6 +450,9 @@ def _mock_serializer(m_cls, specs):
         ],
         "page_start": 1,
         "page_end": None,
+        # Always present in real validated data: the serializer field carries
+        # `default="text"`, so DRF populates it whether or not the request did.
+        "extraction_priority": "text",
         "timeout": 0,
         "tags": [],
         "custom_data": None,

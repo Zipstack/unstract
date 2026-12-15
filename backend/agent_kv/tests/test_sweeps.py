@@ -29,6 +29,7 @@ from datetime import timedelta
 from unittest import mock
 
 import django
+import pytest
 from django.apps import apps
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "backend.settings.test")
@@ -49,6 +50,30 @@ from agent_kv import maintenance  # noqa: E402
 from agent_kv import queueing  # noqa: E402
 from agent_kv.models import AgentKVJob, JobStatus  # noqa: E402
 from agent_kv.rate_limiter import SLOT_TTL_SECONDS  # noqa: E402
+
+
+#: The two multi-extractor phases, idle: these tests are about the
+#: single-extractor phases, whose query shapes they pin through a mocked
+#: manager the multi phases would otherwise consume. Those phases have their
+#: own tests in `test_multi_extractor.py`.
+#: Every counter a phase other than 1-3 contributes, all idle. Covers both
+#: the multi-extractor phases and the queue phases, so a sweep assertion
+#: stays about the phase under test.
+_NO_EXTRAS = {
+    "followers_dispatched": 0,
+    "rolled_up": 0,
+    "promoted": 0,
+    "queue_expired": 0,
+}
+
+
+@pytest.fixture(autouse=True)
+def _idle_multi_phases():
+    with (
+        mock.patch.object(maintenance.multi, "sweep_waiting_followers", return_value=0),
+        mock.patch.object(maintenance.multi, "sweep_stale_parents", return_value=0),
+    ):
+        yield
 
 
 def _post(path, body=None):
@@ -149,7 +174,7 @@ def test_sweep_queries_pending_older_than_grace_and_undispatched(
         resp = iv.SweepView.as_view()(_post("/x"))
 
     assert resp.status_code == 200
-    assert resp.data == {"swept": 0, "timed_out": 0, "released": 0, "promoted": 0, "queue_expired": 0}
+    assert resp.data == {"swept": 0, "timed_out": 0, "released": 0, **_NO_EXTRAS}
     filter_kwargs = m_objects.filter.call_args_list[0].kwargs
     assert filter_kwargs["status"] == JobStatus.PENDING
     assert filter_kwargs["dispatched_at__isnull"] is True
@@ -228,7 +253,7 @@ def test_sweep_count_reflects_guard_outcomes_not_candidate_count(
     resp = iv.SweepView.as_view()(_post("/x"))
 
     assert resp.status_code == 200
-    assert resp.data == {"swept": 1, "timed_out": 0, "released": 0, "promoted": 0, "queue_expired": 0}
+    assert resp.data == {"swept": 1, "timed_out": 0, "released": 0, **_NO_EXTRAS}
     m_release.assert_called_once_with("org1", str(won_job.id))
 
 
@@ -243,7 +268,7 @@ def test_sweep_with_no_candidates_is_a_pure_noop(m_objects, m_mark_terminal, m_r
     resp = iv.SweepView.as_view()(_post("/x"))
 
     assert resp.status_code == 200
-    assert resp.data == {"swept": 0, "timed_out": 0, "released": 0, "promoted": 0, "queue_expired": 0}
+    assert resp.data == {"swept": 0, "timed_out": 0, "released": 0, **_NO_EXTRAS}
     assert not m_mark_terminal.called
     assert not m_release.called
 
@@ -269,12 +294,14 @@ def test_stuck_sweep_queries_dispatched_and_running_older_than_stuck_grace(
         resp = iv.SweepView.as_view()(_post("/x"))
 
     assert resp.status_code == 200
-    assert resp.data == {"swept": 0, "timed_out": 0, "released": 0, "promoted": 0, "queue_expired": 0}
-    # Phase 2's status predicate is now a `Q`, passed positionally, because it
-    # has two arms rather than one list of statuses.
-    (status_q,), status_kwargs = m_objects.filter.call_args_list[1]
+    assert resp.data == {"swept": 0, "timed_out": 0, "released": 0, **_NO_EXTRAS}
+    # Phase 2 now passes TWO positional Q objects: the parent exclusion and the
+    # status predicate. Both are asserted, because dropping either is silent --
+    # the sweep still runs and still reports.
+    args, status_kwargs = m_objects.filter.call_args_list[1]
     assert status_kwargs == {}
-    assert status_q == maintenance._STUCK_STATUSES
+    assert maintenance._NOT_A_PARENT in args
+    (status_q,) = (a for a in args if a is maintenance._STUCK_STATUSES)
     # The PENDING arm is the promoter's claim window, and it is load-bearing.
     # `promote_for_organization` claims a queued job by clearing
     # `dispatch_payload` and stamping `dispatched_at`, then dispatches. Between
@@ -338,7 +365,7 @@ def test_stuck_sweep_terminalizes_each_candidate_as_failed_timed_out(
     resp = iv.SweepView.as_view()(_post("/x"))
 
     assert resp.status_code == 200
-    assert resp.data == {"swept": 0, "timed_out": 1, "released": 0, "promoted": 0, "queue_expired": 0}
+    assert resp.data == {"swept": 0, "timed_out": 1, "released": 0, **_NO_EXTRAS}
     m_mark_terminal.assert_called_once_with(
         job.id, "org1", JobStatus.FAILED, error="Job timed out"
     )
@@ -377,7 +404,7 @@ def test_stuck_sweep_count_reflects_guard_outcomes_not_candidate_count(
     resp = iv.SweepView.as_view()(_post("/x"))
 
     assert resp.status_code == 200
-    assert resp.data == {"swept": 0, "timed_out": 1, "released": 0, "promoted": 0, "queue_expired": 0}
+    assert resp.data == {"swept": 0, "timed_out": 1, "released": 0, **_NO_EXTRAS}
     m_release.assert_called_once_with("org1", str(won_job.id))
 
 
@@ -399,7 +426,7 @@ def test_sweep_reports_both_phase_counts_independently(
     resp = iv.SweepView.as_view()(_post("/x"))
 
     assert resp.status_code == 200
-    assert resp.data == {"swept": 1, "timed_out": 1, "released": 0, "promoted": 0, "queue_expired": 0}
+    assert resp.data == {"swept": 1, "timed_out": 1, "released": 0, **_NO_EXTRAS}
 
 
 # ---------------------------------------------------------------------------
@@ -1268,6 +1295,9 @@ def _job(**kw):
     j.id = uuid.uuid4()
     j.organization_id = uuid.uuid4()
     j.webhook_url = kw.get("webhook_url", "https://hook.example/x")
+    # A top-level job. Left to MagicMock, `parent_id` is truthy and the sweep
+    # would treat every candidate as a multi-extractor child.
+    j.parent_id = None
     return j
 
 
