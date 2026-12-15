@@ -128,16 +128,70 @@ describe("loadSession", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     mockApi(
       http.post("/api/v1/organization/:id/set", () =>
-        HttpResponse.json({}, { status: 403 }),
+        HttpResponse.json(
+          {},
+          { status: 403, headers: { "X-Request-ID": "req-set" } },
+        ),
       ),
       ...sessionHandlers(DEFAULT_SESSION),
     );
-    expect(await loadSession()).toEqual({ kind: "access-removed" });
+    expect(await loadSession()).toEqual({
+      kind: "access-removed",
+      requestId: "req-set",
+    });
     expect(warn).toHaveBeenCalledWith(
       "[v1 api] %s (request %s)",
       expect.any(String),
       expect.stringMatching(/^(?!none$)./),
     );
+  });
+
+  it.each([
+    ["the session probe", "/api/v1/session"],
+    ["the organisation list", "/api/v1/organization"],
+    ["the profile", "/api/v1/unstract/:org/users/profile/"],
+  ])("reports access removed when %s answers 403", async (_step, path) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    mockApi(
+      http.get(path, () =>
+        HttpResponse.json(
+          {},
+          { status: 403, headers: { "X-Request-ID": "req-403" } },
+        ),
+      ),
+      ...sessionHandlers(DEFAULT_SESSION),
+    );
+    expect(await loadSession()).toEqual({
+      kind: "access-removed",
+      requestId: "req-403",
+    });
+    expect(warn).toHaveBeenCalled();
+  });
+
+  it("rejects with the organisation-mismatch 403, not access removed, so the gate offers a reload", async () => {
+    mockApi(
+      http.get("/api/v1/unstract/:org/users/profile/", () =>
+        HttpResponse.json(
+          { message: "Organization access denied" },
+          { status: 403 },
+        ),
+      ),
+      ...sessionHandlers(DEFAULT_SESSION),
+    );
+    await expect(loadSession()).rejects.toMatchObject({
+      kind: "forbidden",
+      message: "Organization access denied",
+    });
+  });
+
+  it("rejects with the ApiError when the profile fails other than 403", async () => {
+    mockApi(
+      http.get("/api/v1/unstract/:org/users/profile/", () =>
+        HttpResponse.json({}, { status: 500 }),
+      ),
+      ...sessionHandlers(DEFAULT_SESSION),
+    );
+    await expect(loadSession()).rejects.toMatchObject({ kind: "server" });
   });
 
   it("takes the URL name from the set reply, as v0's URLs do", async () => {
