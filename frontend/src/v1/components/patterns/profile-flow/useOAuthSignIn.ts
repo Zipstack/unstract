@@ -34,6 +34,8 @@ export function useOAuthSignIn(
   const [state, setState] = useState<OAuthState>({ status: "idle" });
   const keyRef = useRef<string | null>(null);
   const watchRef = useRef<number | null>(null);
+  // A key request from an abandoned attempt must not overwrite the current one.
+  const attemptRef = useRef(0);
 
   const stopWatching = useCallback(() => {
     if (watchRef.current !== null) {
@@ -68,6 +70,9 @@ export function useOAuthSignIn(
     if (!backend) {
       return;
     }
+    attemptRef.current += 1;
+    const attempt = attemptRef.current;
+    keyRef.current = null;
     // Opened before any await, so it still counts as the click's popup.
     // The popup copies sessionStorage when it opens, so the id goes in first.
     sessionStorage.setItem(OAUTH_CURRENT_CONNECTOR, providerId);
@@ -103,10 +108,16 @@ export function useOAuthSignIn(
     }, POPUP_POLL_MS);
     getOAuthCacheKey(backend).then(
       (cacheKey) => {
+        if (attempt !== attemptRef.current) {
+          return;
+        }
         keyRef.current = cacheKey;
         popup.location.href = oauthLoginUrl(backend, cacheKey);
       },
       (error: unknown) => {
+        if (attempt !== attemptRef.current) {
+          return;
+        }
         stopWatching();
         popup.close();
         setState({
@@ -122,6 +133,7 @@ export function useOAuthSignIn(
 
   const reset = useCallback(() => {
     stopWatching();
+    attemptRef.current += 1;
     keyRef.current = null;
     setState({ status: "idle" });
   }, [stopWatching]);

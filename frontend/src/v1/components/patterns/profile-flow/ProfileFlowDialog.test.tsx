@@ -894,6 +894,55 @@ describe("ProfileFlowDialog: review fixes", () => {
     expect(await screen.findByLabelText("Budget")).toHaveValue(1024);
   });
 
+  it("ignores a key that arrives for an abandoned sign-in", async () => {
+    const calls = connectorApi();
+    let keys = 0;
+    let releaseFirst: (() => void) | undefined;
+    mockApi(
+      http.get("/api/v1/oauth/cache-key/google-oauth2", async () => {
+        keys += 1;
+        if (keys === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirst = resolve;
+          });
+          return HttpResponse.json({ cache_key: "oauth:stale" });
+        }
+        return HttpResponse.json({ cache_key: "oauth:fresh" });
+      }),
+    );
+    const first = fakePopup();
+    const { user } = renderDialog({ target: CONNECTOR, providerId: GDRIVE_ID });
+    await user.click(
+      await screen.findByRole("button", { name: "Sign in with Google" }),
+    );
+    await waitFor(() => expect(releaseFirst).toBeDefined());
+    first.popup.closed = true;
+    await screen.findByText(
+      "The sign-in window closed before it finished.",
+      {},
+      { timeout: 2000 },
+    );
+
+    const second = fakePopup();
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() =>
+      expect(second.popup.location.href).toContain("oauth%3Afresh"),
+    );
+    releaseFirst?.();
+    await waitFor(() => expect(keys).toBe(2));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    signalOAuth("success");
+    await screen.findByText("Signed in with Google");
+    await user.click(screen.getByRole("button", { name: "Test connection" }));
+    await screen.findByText("Connected");
+    expect(calls.test).toEqual([
+      {
+        connector_id: GDRIVE_ID,
+        connector_metadata: { "oauth-key": "oauth:fresh" },
+      },
+    ]);
+  });
+
   it("frees the sign-in when its window closes without an outcome", async () => {
     connectorApi();
     const { popup } = fakePopup();
