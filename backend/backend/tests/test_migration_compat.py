@@ -69,12 +69,13 @@ from backend.tests import released_migrations  # noqa: E402
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 LIST = "python backend/backend/tests/released_migrations.py --repo . --out released.txt"
 NO_LIST = (
-    "No list of released migrations, so nothing says which migrations are new. Run "
-    "`git fetch origin` so this clone has origin/release/X.Y, or, from the repository "
-    f"root, `{LIST}` and set {compat.RELEASED_ENV}=released.txt."
+    "No list of released migrations, so nothing says which migrations are new. Fetch "
+    "the release/X.Y branches of Zipstack/unstract into origin/ (`git fetch origin`, "
+    f"unless origin is a fork), or, from the repository root, run `{LIST}` and set "
+    f"{compat.RELEASED_ENV}=released.txt."
 )
 # The largest release so far carried 18 new migrations. Far more than that means a
-# baseline is missing, not that a release is large.
+# repository's release branch is missing from the list, not that a release is large.
 LARGEST_RELEASE = 18
 MAX_NEW_MIGRATIONS = 40
 
@@ -85,18 +86,19 @@ def _project() -> compat.Project:
 
 
 def baseline_problems(project: compat.Project) -> list[str]:
-    """What is wrong with the baselines themselves. No waiver clears any of it."""
+    """What is wrong with the released lists themselves. No waiver clears any of it."""
     problems = list(project.problems)
     unloaded = compat.migrations_not_loaded(project)
     if unloaded:
         problems.append(
-            "These migration files are in neither the migration graph nor a baseline, "
+            "These migration files are in neither the migration graph nor the released list, "
             "so no rule sees them. Their app is not installed in the test settings, or "
             "a squash replaces them. Install the app, or delete the files:\n"
             + "\n".join(f"    {path}" for path in unloaded)
         )
-    # A table created by a new migration is exempt from every rule. Without a
-    # baseline that exemption covers tables the previous release does use.
+    # A table created by a new migration is exempt from every rule. With a release
+    # branch missing from the list, that exemption covers tables the previous release
+    # does use.
     if len(project.new) > MAX_NEW_MIGRATIONS:
         where = Counter(
             project.files[(m.app_label, m.name)].split("/", 1)[0] for m in project.new
@@ -118,7 +120,7 @@ def new_migrations_failure(project: compat.Project) -> str | None:
         problems = compat.new_migration_problems(project)
     except ValueError as error:
         # A released migration does not apply on top of the released ones alone, so
-        # there is no released state to check against. The baseline problems say why.
+        # there is no released state to check against. baseline_problems says why.
         return (
             "\nThe released migrations do not apply on their own, so new migrations "
             "cannot be checked. test_the_guard_is_not_inert reports why:\n" + "\n".join(project.problems or [str(error)])
@@ -147,9 +149,13 @@ def released_hash_problems(project: compat.Project) -> list[str]:
         if not file.is_file():
             problems.append(f"{path}: on the release branch but missing here")
         elif compat.blob_id(file) != blob:
+            # No list of accepted edits (UN-4673): a released file that differs from
+            # the release branch fails every PR into main until the two match again.
             problems.append(
-                f"{path}: differs from the release branch. Make it match the release "
-                "branch, and put the change in a new migration."
+                f"{path}: differs from the release branch. Released migrations have "
+                "already run, so an edit here never reaches those databases: undo it and "
+                "put the change in a new migration. If the release branch's copy is the "
+                "one that changed, main and the release branch must be made to match."
             )
     return problems
 
@@ -2642,7 +2648,7 @@ class LintTests(SimpleTestCase):
         )
         plan = [_released(), middle, last]
         with self.assertRaisesRegex(
-            ValueError, "probe.0003_gadget_size is in a baseline but does not apply"
+            ValueError, "probe.0003_gadget_size is released but does not apply"
         ):
             compat.lint(plan, RELEASED | {("probe", "0003_gadget_size")})
         self.assertEqual(
@@ -2926,7 +2932,7 @@ class NewMigrationReportTests(SimpleTestCase):
         project = _in_memory_project(orphan, released={("extra", "0001_orphan")})
         failure = new_migrations_failure(project)
         self.assertIn("The released migrations do not apply on their own", failure)
-        self.assertIn("extra.0001_orphan is in a baseline but does not apply", failure)
+        self.assertIn("extra.0001_orphan is released but does not apply", failure)
         dependency = (
             "extra.0001_orphan is released but its dependency probe.0001_initial is "
             "not. List every repository against the same release line "
@@ -3011,7 +3017,7 @@ class NewMigrationReportTests(SimpleTestCase):
                 ["nested/app/migrations/0002_more.py"],
             )
             [problem] = baseline_problems(project)
-            self.assertIn("in neither the migration graph nor a baseline", problem)
+            self.assertIn("in neither the migration graph nor the released list", problem)
             self.assertTrue(problem.endswith("\n    nested/app/migrations/0002_more.py"))
 
     def test_every_rule_has_a_message(self) -> None:
@@ -3209,8 +3215,11 @@ class BaselineTests(SimpleTestCase):
             self.assertEqual(
                 released_hash_problems(project),
                 [
-                    f"{path}: differs from the release branch. Make it match the "
-                    "release branch, and put the change in a new migration."
+                    f"{path}: differs from the release branch. Released migrations have "
+                    "already run, so an edit here never reaches those databases: undo it "
+                    "and put the change in a new migration. If the release branch's copy "
+                    "is the one that changed, main and the release branch must be made "
+                    "to match."
                 ],
             )
             (root / path).unlink()
@@ -3304,6 +3313,8 @@ class ReleasedMigrationsScriptTests(SimpleTestCase):
                 os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
             )
         )
+        # A fetch that fails on purpose is retried; do not wait between tries.
+        self.sleep = self.enterContext(mock.patch.object(released_migrations.time, "sleep"))
 
     def git(self, repo: Path, *args: str) -> str:
         identity = ["-c", "user.name=Dev", "-c", "user.email=dev@example.com"]
@@ -3463,3 +3474,41 @@ class ReleasedMigrationsScriptTests(SimpleTestCase):
         self.assertEqual(listed, "")
         self.assertIsNone(released_migrations.local(clone))
         self.assertIsNone(released_migrations.local(self.tmp))  # not a clone
+
+    def test_a_network_error_is_retried_then_reported(self) -> None:
+        """One bad minute on GitHub is not a failure; three in a row are."""
+        clone = self.clone(self.oss())
+        real, calls = released_migrations.git, []
+
+        def flaky(repo: Path, *args: str) -> str:
+            calls.append(args[0])
+            if args[0] == "ls-remote" and calls.count("ls-remote") < 3:
+                raise RuntimeError("git ls-remote failed: 502")
+            return real(repo, *args)
+
+        with mock.patch.object(released_migrations, "git", flaky):
+            code, listed, printed = self.run_script("--repo", str(clone))
+        self.assertEqual(code, 0, printed)
+        self.assertEqual(self.sleep.call_args_list, [mock.call(10), mock.call(20)])
+        with mock.patch.object(released_migrations, "git", side_effect=RuntimeError("down")):
+            code, listed, _ = self.run_script("--repo", str(clone))
+        self.assertEqual((code, listed), ("down", ""))
+
+    def test_a_clone_git_refuses_is_an_error_not_a_missing_list(self) -> None:
+        """Only "not a clone" means no list; any other git error is reported."""
+        clone = self.clone(self.oss())
+        with mock.patch.object(
+            released_migrations,
+            "git",
+            side_effect=RuntimeError("git for-each-ref failed: detected dubious ownership"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "dubious ownership"):
+                released_migrations.local(clone)
+
+    def test_a_non_ascii_path_is_listed_as_it_is(self) -> None:
+        """git quotes such a path unless asked not to, and the guard would miss it."""
+        name = "app/migrations/0001_café.py"
+        origin = self.origin("utf8", {"release/0.1": {f"backend/{name}": "x\n"}})
+        code, listed, printed = self.run_script("--repo", str(self.clone(origin)))
+        self.assertEqual(code, 0, printed)
+        self.assertEqual(listed.splitlines()[1:], [f"{self.git(origin, 'rev-parse', f'release/0.1:backend/{name}')}  {name}"])

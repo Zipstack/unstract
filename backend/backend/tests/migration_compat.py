@@ -1714,9 +1714,8 @@ def lint(
                 migration.mutate_state(state, preserve=False)
             except Exception as error:  # noqa: BLE001 - reported as one clear message
                 raise ValueError(
-                    f"{migration.app_label}.{migration.name} is in a baseline but does "
-                    f"not apply on top of the other released migrations ({error!r}). "
-                    "A baseline has to list everything its migrations depend on."
+                    f"{migration.app_label}.{migration.name} is released but does not "
+                    f"apply on top of the other released migrations ({error!r})."
                 ) from error
     linter = _Linter(state, released_indexes)
     for migration in plan:
@@ -1817,7 +1816,7 @@ class Project:
 
     @property
     def new(self) -> list:
-        """First-party migrations that are not in a baseline, in dependency order."""
+        """First-party migrations that are not released, in dependency order."""
         released = self.released
         return [
             m
@@ -1906,7 +1905,7 @@ def load_project(backend_root: Path) -> Project:
 
 
 def migrations_not_loaded(project: Project) -> list[str]:
-    """Migration files under the root that are in neither the graph nor a baseline.
+    """Migration files under the root that are in neither the graph nor the released list.
 
     Django loads the migrations of installed apps only. A migration in an app that the
     test settings do not install is neither released nor new, so no rule would see it.

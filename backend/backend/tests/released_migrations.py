@@ -10,12 +10,12 @@ Unset, the test reads this clone's origin/release/X.Y refs as last fetched.
 
 Zipstack/unstract-cloud adds its own migrations to the same backend and lists both
 repositories against its newest line, because the two release branches of a line ship
-together:
+together. From this repository's root, with the cloud clone at ../cloud:
 
     python backend/backend/tests/released_migrations.py --repo . --repo ../cloud \\
         --line-of ../cloud --out released.txt
 
-Standard library and git only. It fetches the trees of one commit, not the files.
+Standard library and git only.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ import argparse
 import re
 import subprocess
 import sys
+import time
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -43,6 +44,18 @@ def git(repo: Path, *args: str) -> str:
     return result.stdout
 
 
+def network(repo: Path, *args: str) -> str:
+    """git against origin, tried three times: one bad minute on GitHub is not a failure."""
+    for wait in (10, 20, 0):
+        try:
+            return git(repo, *args)
+        except RuntimeError:
+            if not wait:
+                raise
+            time.sleep(wait)
+    raise AssertionError("unreachable")
+
+
 def newest(branches: Iterable[str]) -> str | None:
     """The highest release/X.Y among branch names, or None."""
     lines = [(int(m[1]), int(m[2]), m[0]) for b in branches if (m := RELEASE.fullmatch(b))]
@@ -53,7 +66,8 @@ def listing(repo: Path, ref: str, branch: str) -> list[str]:
     """``<blob id>  <path relative to backend/>`` for each migration module on ref."""
     commit = git(repo, "rev-parse", "--short", f"{ref}^{{commit}}").strip()
     lines = [f"# released-through: {repo} {branch} @ {commit}"]
-    for entry in git(repo, "ls-tree", "-r", "--full-tree", ref, "--", "backend").splitlines():
+    tree = git(repo, "ls-tree", "-r", "-z", "--full-tree", ref, "--", "backend")
+    for entry in filter(None, tree.split("\0")):
         meta, path = entry.split("\t", 1)
         if match := MIGRATION.match(path):
             lines.append(f"{meta.split()[2]}  {match[1]}")
@@ -66,14 +80,16 @@ def local(repo: Path) -> list[str] | None:
         refs = git(
             repo, "for-each-ref", "--format=%(refname:short)", "refs/remotes/origin/release"
         )
-    except RuntimeError:  # not a git clone
-        return None
+    except RuntimeError as error:
+        if "not a git repository" in str(error):
+            return None
+        raise
     branch = newest(ref.removeprefix("origin/") for ref in refs.split())
     return listing(repo, f"origin/{branch}", branch) if branch else None
 
 
 def remote_newest(repo: Path) -> str:
-    heads = git(repo, "ls-remote", "--heads", "origin", "release/*")
+    heads = network(repo, "ls-remote", "--heads", "origin", "release/*")
     branch = newest(line.split("\trefs/heads/", 1)[1] for line in heads.splitlines())
     if not branch:
         raise RuntimeError(f"{repo}: origin has no release/X.Y branch")
@@ -85,12 +101,12 @@ def fetched(repo: Path, branch: str) -> list[str]:
     # --depth in a full clone would cut its history at the fetched commit, and --filter
     # would make it a partial clone. A full clone mostly has the branch already.
     if git(repo, "rev-parse", "--is-shallow-repository").strip() != "true":
-        git(repo, *fetch)
+        network(repo, *fetch)
     else:
         try:
             git(repo, *fetch, "--depth=1", "--filter=blob:none")
         except RuntimeError:  # a git without partial clone: take the blobs too
-            git(repo, *fetch, "--depth=1")
+            network(repo, *fetch, "--depth=1")
     return listing(repo, "FETCH_HEAD", branch)
 
 
