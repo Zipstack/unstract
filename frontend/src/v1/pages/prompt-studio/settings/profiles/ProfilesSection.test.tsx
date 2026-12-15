@@ -163,7 +163,9 @@ it("deletes a profile after confirming, and not without", async () => {
   );
   // Only Date is faked, to pass the confirm's 400 ms answer guard.
   vi.useFakeTimers({ toFake: ["Date"] });
-  onTestFinished(() => vi.useRealTimers());
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const passGuard = () => vi.setSystemTime(Date.now() + 400);
   const { user } = renderSection();
   const remove = await screen.findByRole("button", { name: "Delete test" });
