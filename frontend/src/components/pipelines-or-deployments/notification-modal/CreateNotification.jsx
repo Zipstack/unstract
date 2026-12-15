@@ -84,12 +84,12 @@ function CreateNotification({
     const nextValues = { ...formDetails, ...allValues };
     setFormDetails(nextValues);
     const changedFieldName = Object.keys(changedValues)[0];
-    form.setFields([
-      {
-        name: changedFieldName,
-        errors: [],
-      },
-    ]);
+    const fieldsToClear = [changedFieldName];
+    if (hasSavedKey && nextValues.url === editDetails.url) {
+      // The saved key can be kept again, so it is no longer missing.
+      fieldsToClear.push("authorization_key");
+    }
+    form.setFields(fieldsToClear.map((name) => ({ name, errors: [] })));
     setBackendErrors((prevErrors) => {
       if (prevErrors) {
         const updatedErrors = prevErrors.errors.filter(

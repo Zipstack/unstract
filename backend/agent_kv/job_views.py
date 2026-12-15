@@ -42,8 +42,8 @@ class AgentKVJobViewSet(viewsets.ReadOnlyModelViewSet):
 
     ``IsAuthenticated`` alone, deliberately **not** ``IsOrganizationAdmin`` as
     the key viewset uses. A key grants extraction and is a credential; a job log
-    carries step names, reason codes, counts and timings and never document
-    content, so it is the same class of thing as the existing Logs screen and
+    carries step names, reason codes, counts, timings and notification names and
+    never document content, so it is the same class of thing as the existing Logs screen and
     is gated the same way. Requiring admin would mean nobody doing QA or support
     could read a failing job without being handed an admin role.
     """

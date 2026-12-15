@@ -128,7 +128,13 @@ describe("CreateNotification with a key the API does not return", () => {
     const url = container.querySelector("#url");
 
     fireEvent.change(url, { target: { value: "https://other.example/hook" } });
+    submit();
+    const missing = "Authorization key is required";
+    expect(await screen.findByText(missing)).toBeInTheDocument();
     fireEvent.change(url, { target: { value: SAVED.url } });
+    await waitFor(() =>
+      expect(screen.queryByText(missing)).not.toBeInTheDocument(),
+    );
     submit();
 
     await waitFor(() => expect(handleUpdate).toHaveBeenCalled());

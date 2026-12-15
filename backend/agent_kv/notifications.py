@@ -81,27 +81,35 @@ def log_undelivered(buffer_row_ids) -> None:
                 "payload__execution_id", "organization_id", "notification__name"
             )
         )
-        with transaction.atomic():
-            # The lock `AgentKVJob.mark_files_purged` takes, so that a purge
-            # cannot leave these lines behind.
-            jobs = {
-                (str(job_id), organization_id)
-                for job_id, organization_id in AgentKVJob.objects.select_for_update()
-                .filter(id__in={row[0] for row in rows}, files_purged=False)
-                .order_by("id")
-                .values_list("id", "organization_id")
-            }
-            now = timezone.now()
-            AgentKVJobLog.objects.bulk_create(
-                AgentKVJobLog(
-                    job_id=job_id,
-                    event_time=now,
-                    level=JobLogLevel.WARN.value,
-                    # No URL or response: either can hold something private.
-                    message=f'Notification "{name}" could not be delivered.',
-                )
-                for job_id, organization_id, name in rows
-                if (job_id, organization_id) in jobs
-            )
     except Exception:
-        logger.exception("agent-kv: could not log undelivered notifications")
+        logger.exception("agent-kv: could not read undelivered notifications")
+        return
+    for job_id, organization_id, name in rows:
+        try:
+            _log_undelivered_to_job(job_id, organization_id, name)
+        except Exception:
+            logger.exception(
+                "agent-kv: could not log an undelivered notification job=%s", job_id
+            )
+
+
+def _log_undelivered_to_job(job_id, organization_id, name: str) -> None:
+    # One job to a transaction: deleting the key updates all its jobs in no set
+    # order, so holding several here could deadlock with it.
+    with transaction.atomic():
+        # The lock `AgentKVJob.mark_files_purged` takes, so that a purge cannot
+        # leave this line behind.
+        job = (
+            AgentKVJob.objects.select_for_update()
+            .filter(id=job_id, organization_id=organization_id, files_purged=False)
+            .first()
+        )
+        if job is None:
+            return
+        AgentKVJobLog.objects.create(
+            job=job,
+            event_time=timezone.now(),
+            level=JobLogLevel.WARN.value,
+            # No URL or response: either can hold something private.
+            message=f'Notification "{name}" could not be delivered.',
+        )

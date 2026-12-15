@@ -524,6 +524,61 @@ class TestDelivery(KeyNotificationTestCase):
         assert line.job_id == wanted.id
         assert any("FOR UPDATE" in q["sql"] for q in queries)
 
+    def test_undelivered_is_logged_only_for_the_keys_own_organization(self):
+        from agent_kv.notifications import log_undelivered
+        from notification_v2.helper import enqueue
+
+        job = AgentKVJob.objects.create(api_key=self.key, organization=self.org)
+        payload = {"execution_id": str(job.id)}
+        other = Organization.objects.create(
+            name="undelivered", display_name="u", organization_id="undelivered"
+        )
+        other_key = AgentKVKey.objects.create(name="other", organization=other)
+        elsewhere = Notification.objects.create(
+            name="elsewhere", agent_kv_key=other_key, url=URL, is_active=True
+        )
+        workflow = Workflow.objects.create(workflow_name="w", organization=self.org)
+        deployment = Notification.objects.create(
+            name="deployment",
+            api=APIDeployment.objects.create(
+                api_name="d", workflow=workflow, organization=self.org
+            ),
+            url=URL,
+            is_active=True,
+        )
+
+        log_undelivered([enqueue(n, payload).id for n in (elsewhere, deployment)])
+
+        assert not AgentKVJobLog.objects.exists()
+
+    def test_one_that_cannot_be_logged_does_not_stop_the_others(self):
+        from agent_kv import notifications
+        from notification_v2.helper import enqueue
+
+        jobs = [
+            AgentKVJob.objects.create(api_key=self.key, organization=self.org)
+            for _ in range(2)
+        ]
+        notification = self.create()
+        ids = [enqueue(notification, {"execution_id": str(job.id)}).id for job in jobs]
+        original = notifications._log_undelivered_to_job
+        calls = []
+
+        def first_one_fails(job_id, *args):
+            calls.append(job_id)
+            if len(calls) == 1:
+                raise RuntimeError
+            original(job_id, *args)
+
+        with mock.patch.object(
+            notifications, "_log_undelivered_to_job", first_one_fails
+        ):
+            notifications.log_undelivered(ids)
+
+        assert set(calls) == {str(job.id) for job in jobs}
+        [line] = AgentKVJobLog.objects.all()
+        assert str(line.job_id) == calls[1]
+
     def test_a_delivered_one_is_not(self):
         from notification_v2.helper import enqueue
 

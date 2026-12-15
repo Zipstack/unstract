@@ -993,7 +993,8 @@ lines.
   **never document content**.
 - Only the `kv` extractor writes a log today. Any job's log can also say that a
   notification about it could not be delivered (§8a).
-- A job keeps at most 5,000 lines; past that, later lines are dropped.
+- A job keeps at most 5,000 lines from its extractors; past that, their later lines are
+  dropped.
 - The log lives as long as the result: past `expires_at`, or after a `DELETE`, it is
   deleted with the job's files and this endpoint returns 404. An unknown job id, or
   another organization's, is also a 404.
@@ -1851,8 +1852,8 @@ organization admins only.
 | `url` | https, public host. Required |
 | `notification_type` | `WEBHOOK`. Required |
 | `platform` | `API` or `SLACK` |
-| `authorization_type` | `BEARER`, `API_KEY`, `CUSTOM_HEADER` or `NONE` |
-| `authorization_key` | Encrypted at rest and write-only: reads return `authorization_key_masked` instead, `****-` and the last four characters (`****` alone when the key is shorter than 12) |
+| `authorization_type` | `BEARER`, `API_KEY`, `CUSTOM_HEADER` or `NONE`. Required |
+| `authorization_key` | Required unless the type is `NONE`. Encrypted at rest and write-only: reads return `authorization_key_masked` instead, `****-` and the last four characters (`****` alone when the key is shorter than 12) |
 | `authorization_header` | The header name, for `CUSTOM_HEADER` |
 | `notify_on_failures` | Only failed and cancelled jobs |
 | `is_active` | Off sends nothing |

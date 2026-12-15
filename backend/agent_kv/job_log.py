@@ -15,8 +15,8 @@ from django.utils.dateparse import parse_datetime
 from agent_kv.models import AgentKVJob, AgentKVJobLog, JobLogLevel
 
 MAX_LINES_PER_REPORT = 200
-#: Lines kept per job. Past this a report is accepted and dropped, so a noisy
-#: run cannot grow its log without bound.
+#: Reported lines kept per job. Past this a report is accepted and dropped, so a
+#: noisy run cannot grow its log without bound.
 MAX_LINES_PER_JOB = 5000
 MAX_MESSAGE_CHARS = 2000
 MAX_STAGE_CHARS = 32
