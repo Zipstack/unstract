@@ -8,6 +8,7 @@ files (`AgentKVJob.mark_files_purged`).
 
 from datetime import datetime
 
+from django.db.models import Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
@@ -92,12 +93,12 @@ def append(job: AgentKVJob, lines) -> int:
 def lines_of(job: AgentKVJob):
     """The log rows that belong to `job`, as a queryset.
 
-    For the parent of a multi-extractor job that is its children's lines: the
-    parent runs nothing and writes none. `seq` is the row id, unique across
+    For the parent of a multi-extractor job that is its children's lines, plus
+    any about the job as a whole (an undelivered notification). `seq` is the row id, unique across
     every job, so one cursor pages the merged log the same way it pages one.
     """
     if job.is_multi:
-        return AgentKVJobLog.objects.filter(job__parent_id=job.id)
+        return AgentKVJobLog.objects.filter(Q(job__parent_id=job.id) | Q(job=job))
     return AgentKVJobLog.objects.filter(job=job)
 
 

@@ -234,7 +234,7 @@ The request is **extractor-scoped**: a per-extractor schema and its knobs live i
 | `custom_data` | no | A JSON **object**, capped at `AGENT_KV_MAX_CUSTOM_DATA_BYTES` (20 KB). Echoed in the status document and in the terminal result (omitted entirely when you sent none), **and** substituted into instruction text as `{{custom_data.<path>}}` — see §3b. Arrays and scalars are a 400: a dotted path has no key to address on them. |
 | `hitl_queue_name` | no | Names a human-review queue; the completed extraction is pushed to it as well as being returned normally, unless `hitl_rules` says otherwise. **May instead come from the key's review configuration** (§3e), so omitting it does not mean no review. `[A-Za-z0-9_-]`, 1–50 chars. 400 when `AGENT_KV_HITL_ENABLED` is off — refused rather than accepted and dropped. See §3c. |
 | `hitl_rules` | no | Decides **which** of the jobs that named a queue are actually pushed. Omitted = whatever the key's review configuration says (§3e), and absent that, every completed job — which is what `hitl_queue_name` alone has always meant. Needs a queue from somewhere; rules that reach none are a 400. `conditions` on a `table`-only submit is a 400. Capped at `AGENT_KV_MAX_HITL_RULES_BYTES` (20 KB). See §3d. |
-| `webhook_url` | no | Terminal-state POST `{job_id, status}` only — no result payload. **https, public host**; anything the delivery guard would refuse is a 400 at submit (§8). |
+| `webhook_url` | no | Terminal-state POST `{job_id, status}` only — no result payload. **https, public host**; anything the delivery guard would refuse is a 400 at submit (§8). Sent with no authorization; for a receiver that needs one, set up notifications on the API key (§8a). |
 
 **Each `extractors` entry:**
 
@@ -990,7 +990,8 @@ lines.
 
 - A line carries step names, reason codes, counts and timings, **never document
   content**.
-- Only the `kv` extractor writes a log today; a `table` job's log is empty.
+- Only the `kv` extractor writes a log today. Any job's log can also say that a
+  notification about it could not be delivered (§8a).
 - A job keeps at most 5,000 lines; past that, later lines are dropped.
 - The log lives as long as the result: past `expires_at`, or after a `DELETE`, it is
   deleted with the job's files and this endpoint returns 404. An unknown job id, or
@@ -1682,6 +1683,9 @@ curl -X DELETE https://api.unstract.example/api/v1/agentic-extract/5b6e9b0a-... 
 
 ## 8. Webhook delivery
 
+This section is about the request's `webhook_url`. Notifications set up on an API key are
+in [§8a](#8a-notifications-set-up-on-an-api-key).
+
 `webhook_url` (if given at submit) receives one terminal-state POST:
 `{"job_id": "...", "status": "completed"|"failed"|"cancelled"}` — a fixed payload
 shape, no result content (spec §6.7, §7.1).
@@ -1753,8 +1757,8 @@ own module docstring says so:
   `send_webhook` exposes a generic `allow_http` escape hatch (for explicitly
   configured dev environments elsewhere), but the Agent-KV caller
   (`_maybe_webhook`) never passes it, so the sink allows https to public hosts
-  only. `SubmitSerializer.validate_webhook_url` applies the same rule up front
-  with `resolve=False` — a URL the sink could never dial is a 400 on the submit
+  only. `check_webhook_url` applies the same rule up front, to a submit and to a
+  key's notifications (§8a), with `resolve=False` — a URL the sink could never dial is a 400
   instead of a 202 followed by silence. DNS stays off the request thread, so a
   hostname that resolves inward is still caught at the sink rather than here.
 - **No redirects** (`allow_redirects=False`).
@@ -1790,6 +1794,69 @@ Test/dev stacks only: `AGENT_KV_WEBHOOK_INSECURE_ALLOW_HTTP_PRIVATE=1` on the
 ide-callback worker waives both guards (http scheme and non-public host) so the
 e2e lane can deliver to a receiver on the compose host. Never set it in
 production.
+
+### 8a. Notifications set up on an API key
+
+An organization admin can set up notifications on a SuperExtract API key, from the
+SuperExtract API Keys screen. They are API deployment notifications (`notification_v2`)
+owned by a key, so they have the same fields, batching and payload. Unlike a request's
+`webhook_url`, they can carry an authorization header.
+
+They are independent of `webhook_url`: a job whose request named one sends both, and
+the key's authorization is never sent to the request's URL.
+
+**Which jobs.** Every job submitted with the key, once, when it completes, fails or is
+cancelled, including a job that was accepted but could not be dispatched. A job running
+several extractors sends one, for the job the caller submitted. `notify_on_failures`
+limits a notification to failed and cancelled jobs.
+
+**What is sent.** The body an API deployment sends. `execution_id` is the job id,
+`pipeline_name` is the key's name, and `status` is `COMPLETED`, `ERROR` or `STOPPED`
+(cancelled). There is no result content.
+
+```json
+{
+  "summary": {"total": 1, "succeeded": 1, "failed": 0},
+  "events": [
+    {
+      "type": "API",
+      "pipeline_name": "invoices",
+      "status": "COMPLETED",
+      "execution_id": "5b6e9b0a-...",
+      "timestamp": "...",
+      "additional_data": {"total_files": 1, "successful_files": 1, "failed_files": 0},
+      "is_failure": false
+    }
+  ]
+}
+```
+
+A body with a single event also repeats that event's fields at the top level.
+
+**When.** Events are grouped and sent once per interval: the organization's notification
+interval in Platform settings, otherwise `NOTIFICATION_CLUB_INTERVAL`. Each notification
+is sent on its own, even when two share a URL. A delivery that fails is not retried; a
+`WARN` line in the job's log (§4a) says so.
+
+**Managing them.** `{PATH_PREFIX}/unstract/<org>/agent-kv/keys/<key_id>/notifications/`
+(`GET`, `POST`) and `.../notifications/<id>/` (`GET`, `PUT`, `PATCH`, `DELETE`), for
+organization admins only.
+
+| Field | Meaning |
+|---|---|
+| `name` | Unique within the key |
+| `url` | https, public host: the rules `webhook_url` follows |
+| `platform` | `API` or `SLACK` |
+| `authorization_type` | `BEARER`, `API_KEY`, `CUSTOM_HEADER` or `NONE` |
+| `authorization_key` | Encrypted at rest and write-only: reads return `authorization_key_masked` instead, `****-` and the last four characters (`****` alone when the key is shorter than 12) |
+| `authorization_header` | The header name, for `CUSTOM_HEADER` |
+| `notify_on_failures` | Only failed and cancelled jobs |
+| `is_active` | Off sends nothing |
+
+Changing `url` requires sending `authorization_key` again, so a saved key never reaches
+a URL it was not entered for. Leaving it out with `url` unchanged keeps it. The queue
+message does not contain it: the notification worker reads the URL and headers from the
+backend just before sending. Deploy that worker before the backend.
 
 ## 9. Retention and TTL
 

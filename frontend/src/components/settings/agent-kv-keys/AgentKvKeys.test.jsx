@@ -98,4 +98,51 @@ describe("AgentKvKeys", () => {
       await screen.findByLabelText("Download Postman collection for old"),
     ).toBeDisabled();
   });
+
+  it("manages each key's own notifications", async () => {
+    const base = "/api/v1/unstract/org_test/agent-kv/keys/key-2/notifications/";
+    const row = {
+      id: "n-1",
+      name: "hook",
+      url: "https://example.com/hook",
+      notification_type: "WEBHOOK",
+      platform: "API",
+      authorization_type: "BEARER",
+      authorization_key_masked: "****-cret",
+      is_active: false,
+    };
+    axiosPrivate.mockImplementation(({ url, method }) => {
+      if (url === base) {
+        return Promise.resolve({ data: [row] });
+      }
+      if (method === "PUT") {
+        return Promise.resolve({ data: { ...row, is_active: true } });
+      }
+      return Promise.resolve({
+        data: [
+          { id: "key-1", name: "invoices", key: "****-1111", is_active: true },
+          { id: "key-2", name: "receipts", key: "****-2222", is_active: true },
+        ],
+      });
+    });
+    render(<AgentKvKeys />);
+
+    fireEvent.click(await screen.findByLabelText("Notifications for receipts"));
+    expect(await screen.findByText("hook")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("switch"));
+
+    await waitFor(() =>
+      expect(axiosPrivate).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          method: "PUT",
+          url: `${base}n-1/`,
+          data: expect.objectContaining({ is_active: true }),
+        }),
+      ),
+    );
+    const urls = axiosPrivate.mock.calls.map(([args]) => args.url);
+    expect(
+      urls.filter((url) => url.includes("/org_test/notifications/")),
+    ).toEqual([]);
+  });
 });

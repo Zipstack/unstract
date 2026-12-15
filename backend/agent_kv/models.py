@@ -1,4 +1,5 @@
 import uuid
+from functools import partial
 
 from account_v2.models import User
 from django.db import models, transaction
@@ -528,7 +529,13 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
         if require:
             rows = rows.filter(**require)
         updated = rows.exclude(status__in=list(cls.TERMINAL)).update(**fields)
-        return updated == 1
+        if updated != 1:
+            return False
+        # Here because every terminal path comes through, and only the winner.
+        from agent_kv.notifications import notify_terminal
+
+        transaction.on_commit(partial(notify_terminal, job_id))
+        return True
 
 
 class JobLogLevel(models.TextChoices):

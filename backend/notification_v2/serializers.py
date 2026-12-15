@@ -27,7 +27,9 @@ class NotificationSerializer(ModelSerializer):
 
     class Meta:
         model = Notification
-        fields = "__all__"
+        # Both belong to notifications owned by a SuperExtract API key, which
+        # have their own admin-only endpoint (agent_kv.notification_views).
+        exclude = ("agent_kv_key", "authorization_secret")
         # Custom validate_name already enforces uniqueness with friendly per-field
         # errors; drop the redundant DRF auto-validator (fragile on partial PATCH).
         validators = []

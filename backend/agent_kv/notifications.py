@@ -1,0 +1,84 @@
+"""Notifications for a SuperExtract API key's jobs, sent the way an API deployment's are."""
+
+import logging
+
+from notification_v2.helper import dispatch_notifications, is_failure_run
+from notification_v2.models import Notification, NotificationBuffer
+from pipeline_v2.dto import PipelineStatusPayload
+
+from agent_kv import job_log
+from agent_kv.models import AgentKVJob, JobLogLevel, JobStatus
+from unstract.core.data_models import ExecutionStatus
+
+logger = logging.getLogger(__name__)
+
+_EXECUTION_STATUS = {
+    JobStatus.COMPLETED: ExecutionStatus.COMPLETED.value,
+    JobStatus.FAILED: ExecutionStatus.ERROR.value,
+    JobStatus.CANCELLED: ExecutionStatus.STOPPED.value,
+}
+
+
+def notify_terminal(job_id) -> None:
+    """Queue the key's notifications for a job that has just finished.
+
+    Never raises: the job has already finished, whatever happens here.
+    """
+    try:
+        _notify(job_id)
+    except Exception:
+        logger.exception("agent-kv: notifications for job %s failed", job_id)
+
+
+def _notify(job_id) -> None:
+    job = AgentKVJob.objects.select_related("api_key").filter(id=job_id).first()
+    # A child's outcome is reported by its parent.
+    if job is None or job.api_key is None or job.parent_id is not None:
+        return
+    status = _EXECUTION_STATUS[job.status]
+    failed_files = 1 if job.status == JobStatus.FAILED else 0
+    is_failure = is_failure_run(status, failed_files)
+    notifications = (
+        Notification.objects.filter(agent_kv_key=job.api_key, is_active=True)
+        .select_related("agent_kv_key__organization")
+        .defer("authorization_secret")
+    )
+    if not is_failure:
+        notifications = notifications.filter(notify_on_failures=False)
+    payload = PipelineStatusPayload(
+        type="API",
+        pipeline_id=job.api_key.id,
+        pipeline_name=job.api_key.name,
+        status=status,
+        execution_id=job.id,
+        error_message=job.error,
+        total_files=1,
+        successful_files=1 if job.status == JobStatus.COMPLETED else 0,
+        failed_files=failed_files,
+        is_failure=is_failure,
+    )
+    dispatch_notifications(
+        notifications, payload.to_dict(), error_context=f"agent_kv_key={job.api_key.id}"
+    )
+
+
+def log_undelivered(buffer_row_ids) -> None:
+    """Say in each job's log that a notification about it was given up on.
+
+    Never raises. Rows of other notifications are ignored.
+    """
+    try:
+        rows = NotificationBuffer.objects.filter(
+            id__in=buffer_row_ids, notification__agent_kv_key__isnull=False
+        ).values_list("payload__execution_id", "organization_id", "notification__name")
+        for job_id, organization_id, name in rows:
+            job = AgentKVJob.objects.filter(
+                id=job_id, organization_id=organization_id, files_purged=False
+            ).first()
+            if job is None:
+                continue
+            # No URL or response: either can hold something private.
+            message = f'Notification "{name}" could not be delivered.'
+            job_log.append(job, [{"level": JobLogLevel.WARN.value, "message": message}])
+    except Exception:
+        logger.exception("agent-kv: could not log undelivered notifications")

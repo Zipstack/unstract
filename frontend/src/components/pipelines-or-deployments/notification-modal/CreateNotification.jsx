@@ -74,6 +74,12 @@ function CreateNotification({
   );
   const [backendErrors, setBackendErrors] = useState(null);
 
+  // Set only by an API that never returns the stored key. That key can be left
+  // as it is, but only for the URL it was saved with.
+  const savedKey = editDetails?.authorization_key_masked;
+  const hasSavedKey = Boolean(savedKey);
+  const keepsSavedKey = hasSavedKey && formDetails.url === editDetails.url;
+
   const handleInputChange = (changedValues, allValues) => {
     const nextValues = { ...formDetails, ...allValues };
     setFormDetails(nextValues);
@@ -175,11 +181,24 @@ function CreateNotification({
       // the user can dismiss. The mask is on screen
       // only: the API returns the stored key, so it is still the input's
       // value (and value attribute) until the API stops sending it (UN-4562).
-      component: <Input.Password autoComplete="new-password" />,
+      component: (
+        <Input.Password
+          autoComplete="new-password"
+          placeholder={
+            keepsSavedKey
+              ? `${savedKey} (saved, leave blank to keep it)`
+              : undefined
+          }
+        />
+      ),
       tooltip:
         "Provide the authorization key used to validate the notification.",
+      extra:
+        hasSavedKey && !keepsSavedKey
+          ? "The URL changed, so enter the key again."
+          : undefined,
       rules:
-        formDetails.authorization_type !== "NONE"
+        formDetails.authorization_type !== "NONE" && !keepsSavedKey
           ? [{ required: true, message: "Authorization key is required" }]
           : [],
       hidden: formDetails.authorization_type === "NONE",
@@ -202,7 +221,7 @@ function CreateNotification({
       onFinish={triggerSubmit}
     >
       {formItems.map(
-        ({ label, name, rules, component, tooltip, hidden }) =>
+        ({ label, name, rules, component, tooltip, extra, hidden }) =>
           !hidden && (
             <Form.Item
               key={name}
@@ -210,6 +229,7 @@ function CreateNotification({
               name={name}
               rules={rules}
               tooltip={tooltip || ""}
+              extra={extra}
               validateStatus={
                 getBackendErrorDetail(name, backendErrors) ? "error" : ""
               }

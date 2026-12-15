@@ -45,7 +45,12 @@ def compute_auth_sig(notification: Notification) -> str:
     differing configs split into separate groups. The tuple is JSON-encoded
     before hashing so a literal delimiter byte inside auth_key/header cannot
     cause two distinct tuples to collapse to the same digest.
+
+    A SuperExtract key's notification groups only with itself: a batch is sent
+    with one notification's URL and credential, fetched by the worker.
     """
+    if notification.agent_kv_key_id:
+        return hashlib.sha256(str(notification.id).encode("utf-8")).hexdigest()
     raw = json.dumps(
         [
             notification.authorization_type or _AUTH_SIG_NONE,
@@ -92,7 +97,7 @@ def build_webhook_headers(notification: Notification) -> dict[str, str]:
     """
     headers = {"Content-Type": "application/json"}
     auth_type_raw = (notification.authorization_type or "").upper()
-    auth_key = notification.authorization_key
+    auth_key = notification.credential
     auth_header = notification.authorization_header
     if auth_type_raw == AuthorizationType.BEARER.value and auth_key:
         headers["Authorization"] = f"Bearer {auth_key}"
@@ -108,13 +113,16 @@ def build_webhook_headers(notification: Notification) -> dict[str, str]:
 
 
 def _resolve_organization(notification: Notification) -> Organization | None:
-    """Walk pipeline/api FK to find the owning org. Notification has no direct FK."""
+    """Walk the pipeline/api/key FK to find the owning org. Notification has no direct FK."""
     pipeline = notification.pipeline
     if pipeline and pipeline.organization_id:
         return pipeline.organization
     api = notification.api
     if api and api.organization_id:
         return api.organization
+    key = notification.agent_kv_key
+    if key and key.organization_id:
+        return key.organization
     return None
 
 
@@ -164,7 +172,7 @@ def enqueue(notification: Notification, payload: dict[str, Any]) -> Notification
     if organization is None:
         raise ValueError(
             f"Notification {notification.id} has no resolvable organization "
-            "(neither pipeline nor api FK populated)"
+            "(no pipeline, api or agent_kv_key FK populated)"
         )
 
     interval_seconds = get_org_club_interval_seconds(organization)

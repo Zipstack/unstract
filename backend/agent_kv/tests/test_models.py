@@ -15,6 +15,13 @@ if not apps.ready:
 from agent_kv.models import AgentKVJob, JobStatus  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def m_on_commit():
+    """These tests have no database, which ``on_commit`` would look for."""
+    with mock.patch("agent_kv.models.transaction.on_commit") as on_commit:
+        yield on_commit
+
+
 def test_terminal_set_is_exactly_the_three_states():
     assert AgentKVJob.TERMINAL == frozenset(
         {JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED}
@@ -22,7 +29,9 @@ def test_terminal_set_is_exactly_the_three_states():
 
 
 @mock.patch.object(AgentKVJob, "objects")
-def test_mark_terminal_excludes_terminal_rows_and_reports_success(m_objects):
+def test_mark_terminal_excludes_terminal_rows_and_reports_success(
+    m_objects, m_on_commit
+):
     m_qs = m_objects.filter.return_value.exclude.return_value
     m_qs.update.return_value = 1
     job_id = uuid.uuid4()
@@ -42,10 +51,11 @@ def test_mark_terminal_excludes_terminal_rows_and_reports_success(m_objects):
     assert update_kwargs["status"] == JobStatus.FAILED
     assert update_kwargs["error"] == "boom"
     assert "completed_at" in update_kwargs
+    m_on_commit.assert_called_once()
 
 
 @mock.patch.object(AgentKVJob, "objects")
-def test_mark_terminal_on_already_terminal_row_is_noop_false(m_objects):
+def test_mark_terminal_on_already_terminal_row_is_noop_false(m_objects, m_on_commit):
     m_objects.filter.return_value.exclude.return_value.update.return_value = 0
     ok = AgentKVJob.mark_terminal(
         job_id=uuid.uuid4(),
@@ -53,6 +63,7 @@ def test_mark_terminal_on_already_terminal_row_is_noop_false(m_objects):
         new_status=JobStatus.COMPLETED,
     )
     assert ok is False
+    m_on_commit.assert_not_called()
 
 
 # --------------------------------------------------------------------------

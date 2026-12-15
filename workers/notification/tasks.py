@@ -236,6 +236,33 @@ def _mark_buffer_outcome(
         )
 
 
+def _fetch_target(
+    buffer_row_ids: list[str], organization_id: Any
+) -> tuple[str, dict[str, str]] | None:
+    """The URL and headers for a batch whose message carries no credential.
+
+    None when there is nothing to send any more. Raises when the backend could
+    not answer. The response holds a credential, so nothing here logs it.
+    """
+    base_url = os.environ["INTERNAL_API_BASE_URL"]
+    api_key = os.environ["INTERNAL_SERVICE_API_KEY"]
+    with httpx.Client(transport=httpx.HTTPTransport(retries=2)) as client:
+        response = client.post(
+            f"{base_url.rstrip('/')}/v1/webhook/buffer/target/",
+            headers={"Authorization": f"Bearer {api_key}"},
+            json={
+                "buffer_row_ids": buffer_row_ids,
+                "organization_id": organization_id,
+            },
+            timeout=10.0,
+        )
+    if response.status_code == 404:
+        return None
+    response.raise_for_status()
+    target = response.json()
+    return target["url"], target["headers"]
+
+
 @worker_task(bind=True, name="send_webhook_notification")
 def send_webhook_notification(
     self,
@@ -249,6 +276,7 @@ def send_webhook_notification(
     raise_on_final_failure: bool = False,
     buffer_row_ids: list[str] | None = None,
     organization_id: str | None = None,
+    fetch_target: bool = False,
 ) -> None:
     """Backward compatible webhook notification task.
 
@@ -274,6 +302,8 @@ def send_webhook_notification(
             legacy "return None" behavior. The PG dispatch seam forces this False
             (and ``max_retries`` 0) because under the consumer's eager
             ``task.apply()`` a raise means redelivery, not a FAILURE state.
+        fetch_target: The message has no credential: ask the backend for the URL
+            and headers of ``buffer_row_ids`` and use those.
 
     Returns:
         None (matches original behavior)
@@ -282,6 +312,22 @@ def send_webhook_notification(
         Exception: If webhook delivery fails (for Celery retry mechanism), or on
             final failure when ``raise_on_final_failure`` is set.
     """
+    if fetch_target:
+        try:
+            target = _fetch_target(buffer_row_ids or [], organization_id)
+        except Exception as e:  # noqa: BLE001
+            # The rows stay SENDING, so the backend's reaper queues them again.
+            logger.error(
+                f"Could not read the webhook target for {len(buffer_row_ids or [])} "
+                f"buffered notification(s): {type(e).__name__}; will be retried"
+            )
+            return None
+        if target is None:
+            logger.info("Buffered webhook is no longer wanted; not sending")
+            _mark_buffer_outcome(buffer_row_ids, organization_id, dispatched=False)
+            return None
+        url, headers = target
+
     try:
         logger.debug(
             f"[{os.getpid()}] Processing webhook notification to {url} "
@@ -289,7 +335,7 @@ def send_webhook_notification(
         )
         logger.debug(f"Task received platform parameter: {platform}")
         logger.debug(f"Task received payload type: {type(payload)}")
-        logger.debug(f"Task received headers: {headers}")
+        logger.debug(f"Task received headers: {list(headers or {})}")
 
         # Use platform-specific provider if provided, otherwise default to API for backward compatibility
         if platform:

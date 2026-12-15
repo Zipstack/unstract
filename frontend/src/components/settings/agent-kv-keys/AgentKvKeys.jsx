@@ -1,4 +1,4 @@
-import { Download, SlidersHorizontal } from "lucide-react";
+import { Bell, Download, SlidersHorizontal } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/shims/antd-button";
@@ -8,6 +8,7 @@ import { Typography } from "@/components/ui/shims/antd-typography";
 import { useAxiosPrivate } from "../../../hooks/useAxiosPrivate";
 import usePipelineHelper from "../../../hooks/usePipelineHelper";
 import { useSessionStore } from "../../../store/session-store";
+import { NotificationModal } from "../../pipelines-or-deployments/notification-modal/NotificationModal.jsx";
 import { ApiKeyManager } from "../api-key-manager/ApiKeyManager.jsx";
 
 /**
@@ -36,8 +37,8 @@ try {
  * `GlobalApiDeploymentKeys`: the shared screen owns the table and the
  * create/edit/rotate/delete/copy flows. An Agent-KV key carries no permission
  * tier and no deployment scope, so neither `extraColumns` nor the field hooks
- * are passed — `renderRowActions` is, for the Postman download and the
- * review-settings action.
+ * are passed — `renderRowActions` is, for the Postman download, the
+ * notifications and the review-settings action.
  *
  * `resourcePath` resolves to `/api/v1/unstract/{orgId}/agent-kv/keys/`
  * (`backend/agent_kv/urls.py`, mounted in `urls_v2.py`). That is the
@@ -52,10 +53,40 @@ function AgentKvKeys() {
   // for one key on mount, and a kept-alive instance would show the previous
   // key's rules for as long as the fetch took.
   const [settingsFor, setSettingsFor] = useState(null);
+  const [notificationsFor, setNotificationsFor] = useState(null);
 
   const { sessionDetails } = useSessionStore();
   const axiosPrivate = useAxiosPrivate();
   const { downloadPostmanCollection } = usePipelineHelper();
+  const notificationsUrl = `/api/v1/unstract/${sessionDetails?.orgId}/agent-kv/keys/${notificationsFor?.id}/notifications/`;
+  const requestHeaders = {
+    "Content-Type": "application/json",
+    "X-CSRFToken": sessionDetails?.csrfToken,
+  };
+  const notificationService = {
+    getNotifications: () =>
+      axiosPrivate({ method: "GET", url: notificationsUrl }),
+    createNotification: (body) =>
+      axiosPrivate({
+        method: "POST",
+        url: notificationsUrl,
+        headers: requestHeaders,
+        data: body,
+      }),
+    updateNotification: (body, id) =>
+      axiosPrivate({
+        method: "PUT",
+        url: `${notificationsUrl}${id}/`,
+        headers: requestHeaders,
+        data: body,
+      }),
+    deleteNotification: (id) =>
+      axiosPrivate({
+        method: "DELETE",
+        url: `${notificationsUrl}${id}/`,
+        headers: requestHeaders,
+      }),
+  };
   const postmanService = {
     downloadPostmanCollection: (id) =>
       axiosPrivate({
@@ -90,6 +121,14 @@ function AgentKvKeys() {
                 }
               />
             </Tooltip>
+            <Tooltip title="Notifications">
+              <Button
+                size="small"
+                icon={<Bell />}
+                aria-label={`Notifications for ${record?.name}`}
+                onClick={() => setNotificationsFor(record)}
+              />
+            </Tooltip>
             {AgentKvHitlSettings && (
               <Tooltip title="Human review settings">
                 <Button
@@ -109,6 +148,13 @@ function AgentKvKeys() {
             rotate; the list only ever shows the last four characters.
           </Typography.Text>
         )}
+      />
+      <NotificationModal
+        open={Boolean(notificationsFor)}
+        setOpen={() => setNotificationsFor(null)}
+        type="agent_kv_key"
+        id={notificationsFor?.id}
+        service={notificationService}
       />
       {AgentKvHitlSettings && settingsFor && (
         <AgentKvHitlSettings

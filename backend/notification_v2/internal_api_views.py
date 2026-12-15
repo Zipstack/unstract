@@ -12,6 +12,7 @@ Security Note:
 import json
 import logging
 from datetime import timedelta
+from functools import partial
 from typing import Any, cast
 
 from account_v2.models import Organization
@@ -444,11 +445,19 @@ def _mark_buffer_rows(
             status=400,
         )
 
-    updated: int = NotificationBuffer.objects.filter(
+    rows = NotificationBuffer.objects.filter(
         id__in=ids,
         organization_id=org_id,
         status=BufferStatus.SENDING.value,
-    ).update(status=target_status)
+    )
+    undelivered = (
+        list(rows.values_list("id", flat=True))
+        if target_status == BufferStatus.DEAD_LETTER.value
+        else []
+    )
+    updated: int = rows.update(status=target_status)
+    if undelivered:
+        _log_undelivered(undelivered)
     logger.info(
         "metric=notification_batch_dispatched_total result=%s rows=%d",
         metric_result,
@@ -474,6 +483,53 @@ def mark_buffer_dead_letter(request: HttpRequest) -> JsonResponse:
         request,
         target_status=BufferStatus.DEAD_LETTER.value,
         metric_result="dead_letter",
+    )
+
+
+def _log_undelivered(ids: list[Any]) -> None:
+    """Tell the owner of rows that were just dead-lettered, where one can be told."""
+    from agent_kv.notifications import log_undelivered
+
+    log_undelivered(ids)
+
+
+@csrf_exempt  # Safe: Internal API with Bearer token auth, service-to-service only
+@require_http_methods(["POST"])
+def get_buffer_target(request: HttpRequest) -> JsonResponse:
+    """The URL and headers for one batch owned by a SuperExtract API key.
+
+    Read by the notification worker just before it sends. 404 once the batch is
+    no longer being sent or its notification was removed or switched off.
+
+    The response carries a credential: do not log it.
+    """
+    try:
+        body = json.loads(request.body.decode("utf-8") or "{}")
+    except json.JSONDecodeError:
+        return JsonResponse(
+            {"status": "error", "message": "Invalid JSON body"}, status=400
+        )
+    ids = body.get("buffer_row_ids") or []
+    org_id = body.get("organization_id")
+    if not ids or not org_id:
+        return JsonResponse(
+            {
+                "status": "error",
+                "message": "buffer_row_ids and organization_id are required",
+            },
+            status=400,
+        )
+    notification = Notification.objects.filter(
+        buffer_rows__id__in=ids,
+        buffer_rows__organization_id=org_id,
+        buffer_rows__status=BufferStatus.SENDING.value,
+        agent_kv_key__isnull=False,
+        is_active=True,
+    ).first()
+    if notification is None:
+        return JsonResponse({"status": "error", "message": "Nothing to send"}, status=404)
+    return JsonResponse(
+        {"url": notification.url, "headers": build_webhook_headers(notification)}
     )
 
 
@@ -567,6 +623,7 @@ def _send_clubbed(
     max_retries: int,
     buffer_ids: list[str],
     org_id: int,
+    fetch_target: bool = False,
 ) -> None:
     """Send the clubbed Celery task after the DB transition has committed.
 
@@ -583,6 +640,9 @@ def _send_clubbed(
     also drains without the backend tasks registered, so ~half were dropped as
     "unregistered task" and the rows stuck in SENDING. We therefore pass
     ``buffer_row_ids`` + ``organization_id`` to the worker so it can mark them.
+
+    With ``fetch_target``, the message carries no credential and the worker asks
+    ``get_buffer_target`` for the URL and headers.
     """
     try:
         # The queue row records the org STRING id, but the buffer/worker contract
@@ -602,6 +662,9 @@ def _send_clubbed(
                 # mark endpoints (replaces Celery link/link_error).
                 "buffer_row_ids": buffer_ids,
                 "organization_id": org_id,
+                # Sent only when needed: a worker that predates it rejects the
+                # task rather than posting without the authorization.
+                **({"fetch_target": True} if fetch_target else {}),
             },
             queue="notifications",
             org_string_id=_org_identifier(org_id),
@@ -719,6 +782,7 @@ def _dispatch_group(
             # admin edit) holds the Notification.
             NotificationBuffer.objects.select_for_update(skip_locked=True, of=("self",))
             .select_related("notification")
+            .defer("notification__authorization_secret")
             .filter(
                 status=BufferStatus.PENDING.value,
                 organization_id=org_id,
@@ -755,6 +819,7 @@ def _dispatch_group(
                 platform,
                 cap,
             )
+            transaction.on_commit(partial(_log_undelivered, exhausted_ids))
             rows = [r for r in rows if r.dispatch_attempts < cap]
             if not rows:
                 return 0
@@ -770,7 +835,8 @@ def _dispatch_group(
         buffer_ids = [str(r.id) for r in rows]
         try:
             body = render_clubbed_message(payloads, platform)
-            headers = build_webhook_headers(first_notification)
+            fetch_target = first_notification.agent_kv_key_id is not None
+            headers = {} if fetch_target else build_webhook_headers(first_notification)
             max_retries = max(r.notification.max_retries for r in rows)
         except Exception:
             # Poison payload: charge an attempt so the cap dead-letters the group
@@ -800,6 +866,7 @@ def _dispatch_group(
                 max_retries=max_retries,
                 buffer_ids=buffer_ids,
                 org_id=org_id,
+                fetch_target=fetch_target,
             )
         )
         return len(rows)
