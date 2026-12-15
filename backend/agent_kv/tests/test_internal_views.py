@@ -365,6 +365,7 @@ def test_finalize_success_writes_result_then_marks_terminal(
     assert resp.data == {
         "finalized": True,
         "webhook_url": "https://example.com/hook",
+        "webhook_source": "request",
         "webhook_job_id": str(job.id),
         "status": "completed",
         "reason": "ok",
@@ -549,9 +550,7 @@ def test_finalize_refused_salvage_still_deletes_its_own_write(
 def test_finalize_for_an_already_cancelled_job_keeps_its_result(
     m_jobs, m_write, m_mark_terminal, m_salvage, m_delete_result, m_release
 ):
-    job = AgentKVJob(
-        status=JobStatus.CANCELLED, webhook_url="https://example.com/hook"
-    )
+    job = AgentKVJob(status=JobStatus.CANCELLED, webhook_url="https://example.com/hook")
     m_jobs.filter.return_value.first.return_value = job
     m_write.return_value = "org/o/agent_kv/j/result.json"
 
@@ -732,6 +731,7 @@ def test_finalize_duplicate_does_not_rewrite_result(
     assert resp.data == {
         "finalized": False,
         "webhook_url": "https://example.com/hook",
+        "webhook_source": "request",
         "webhook_job_id": str(job.id),
         "status": "completed",
         "reason": "ok",
@@ -795,6 +795,7 @@ def test_finalize_failure_records_error(m_jobs, m_write, m_mark_terminal, m_rele
     assert resp.data == {
         "finalized": True,
         "webhook_url": "",
+        "webhook_source": "request",
         "webhook_job_id": str(job.id),
         "status": "failed",
         "reason": "ok",

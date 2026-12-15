@@ -531,6 +531,7 @@ class TestWebhookFiring:
         mock_send_webhook.assert_called_once_with(
             "https://example.com/hook",
             {"job_id": "job-1", "status": "completed"},
+            headers={},
             allow_insecure=False,
         )
 
@@ -670,6 +671,7 @@ class TestWebhookDeliveryResult:
         mock_send.assert_called_once_with(
             "https://hook.example/x",
             {"job_id": "job-1", "status": "failed"},
+            headers={},
             allow_insecure=False,
         )
         assert out == {"job_id": "job-1", "status": "failed"}
@@ -715,6 +717,7 @@ class TestTheResultAvailableFollowUp:
                 "status": "cancelled",
             },
             "job-1",
+            "org-1",
         )
 
         # `result_available` is what distinguishes this from the cancellation
@@ -723,6 +726,7 @@ class TestTheResultAvailableFollowUp:
         mock_send.assert_called_once_with(
             "https://hook.example/x",
             {"job_id": "job-1", "status": "cancelled", "result_available": True},
+            headers={},
             allow_insecure=False,
         )
 
@@ -740,11 +744,13 @@ class TestTheResultAvailableFollowUp:
                 "status": "cancelled",
             },
             "child-1",
+            "org-1",
         )
 
         mock_send.assert_called_once_with(
             "https://hook.example/x",
             {"job_id": "parent-1", "status": "cancelled", "result_available": True},
+            headers={},
             allow_insecure=False,
         )
 
@@ -762,11 +768,13 @@ class TestTheResultAvailableFollowUp:
                 "status": "completed",
             },
             "child-1",
+            "org-1",
         )
 
         mock_send.assert_called_once_with(
             "https://hook.example/x",
             {"job_id": "parent-1", "status": "completed"},
+            headers={},
             allow_insecure=False,
         )
 
@@ -785,6 +793,7 @@ class TestTheResultAvailableFollowUp:
                 "status": "completed",
             },
             "job-1",
+            "org-1",
         )
         # And a response from a backend that predates the flag entirely.
         akt._maybe_webhook(
@@ -794,6 +803,7 @@ class TestTheResultAvailableFollowUp:
                 "status": "completed",
             },
             "job-1",
+            "org-1",
         )
 
         assert not mock_send.called
@@ -805,6 +815,7 @@ class TestTheResultAvailableFollowUp:
         akt._maybe_webhook(
             {"finalized": False, "result_attached": True, "webhook_url": ""},
             "job-1",
+            "org-1",
         )
 
         assert not mock_send.called
@@ -830,6 +841,7 @@ class TestTheResultAvailableFollowUp:
                     "status": "cancelled",
                 },
                 "job-1",
+                "org-1",
             )
 
         assert "not delivered" in caplog.text
@@ -857,6 +869,7 @@ class TestTheResultAvailableFollowUp:
                 "status": "cancelled",
             },
             "job-1",
+            "org-1",
         )
 
         payload = mock_send.call_args[0][1]

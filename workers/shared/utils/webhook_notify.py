@@ -58,9 +58,17 @@ _READ_TIMEOUT = 10
 
 
 def send_webhook(
-    url: str, payload: dict, *, allow_http: bool = False, allow_insecure: bool = False
+    url: str,
+    payload: dict,
+    *,
+    headers: dict[str, str] | None = None,
+    allow_http: bool = False,
+    allow_insecure: bool = False,
 ) -> bool:
-    """``allow_insecure`` waives BOTH guards (http scheme and non-public host).
+    """``headers`` are added to the request and may hold a credential, so they
+    are never logged.
+
+    ``allow_insecure`` waives BOTH guards (http scheme and non-public host).
 
     Test/dev stacks only -- it exists so the e2e lane can deliver to a
     receiver on the compose host (host.docker.internal is a private
@@ -99,7 +107,7 @@ def send_webhook(
         resp = requests.post(
             url,
             data=json.dumps(payload),
-            headers={"Content-Type": "application/json"},
+            headers={**(headers or {}), "Content-Type": "application/json"},
             # Explicit (connect, read) rather than a scalar, so the two are
             # visible as separate budgets instead of looking like one total.
             timeout=(_CONNECT_TIMEOUT, _READ_TIMEOUT),
@@ -111,6 +119,13 @@ def send_webhook(
         finally:
             # Releases the connection without draining the body.
             resp.close()
-    except Exception:
-        logger.warning("webhook delivery failed (host=%s)", safe_host(url), exc_info=True)
+    except Exception as e:
+        # With headers, only the exception's type: `requests` quotes a header
+        # value it rejects in the message.
+        logger.warning(
+            "webhook delivery failed (host=%s, error=%s)",
+            safe_host(url),
+            type(e).__name__,
+            exc_info=not headers,
+        )
         return False

@@ -6,6 +6,7 @@ from agent_kv.internal_views import (
     StageReportView,
     SweepView,
     TTLCleanupView,
+    WebhookTargetView,
 )
 
 urlpatterns = [
@@ -23,6 +24,11 @@ urlpatterns = [
         "jobs/<uuid:job_id>/finalize/",
         FinalizeView.as_view(),
         name="agent_kv_internal_finalize",
+    ),
+    path(
+        "jobs/<uuid:job_id>/webhook-target/",
+        WebhookTargetView.as_view(),
+        name="agent_kv_internal_webhook_target",
     ),
     path(
         "sweep/",

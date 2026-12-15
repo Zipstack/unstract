@@ -13,6 +13,7 @@ from agent_kv.constants import (
     INCLUDE_REVIEW_TEXT_PARAM,
 )
 from agent_kv.models import AgentKVJob, JobStatus
+from agent_kv.webhook_config import webhook_for
 from unstract.sdk1.execution.context import ExecutionContext
 
 logger = logging.getLogger(__name__)
@@ -43,10 +44,15 @@ def _enqueue_webhook(task_name: str, job, status: str) -> bool:
     false` so the worker falls back to sending inline. Reporting True on a
     swallowed failure would mean neither side sends -- the exact loss this
     whole change exists to remove.
+
+    Takes any job, children included: `webhook_for` decides whether it has a
+    webhook. The message carries the URL's source and never the credential,
+    which the worker fetches when it sends.
     """
-    if not job.webhook_url:
-        return False
     try:
+        webhook = webhook_for(job)
+        if not webhook.url:
+            return False
         from pg_queue.producer import enqueue_task
 
         enqueue_task(
@@ -55,7 +61,9 @@ def _enqueue_webhook(task_name: str, job, status: str) -> bool:
             kwargs={
                 "callback_kwargs": {
                     "job_id": str(job.id),
-                    "webhook_url": job.webhook_url,
+                    "org_id": str(job.organization_id),
+                    "webhook_url": webhook.url,
+                    "webhook_source": webhook.source,
                     "status": status,
                 }
             },

@@ -3,6 +3,7 @@ from django.urls import path
 from agent_kv.hitl_config_views import AgentKVHitlConfigView, AgentKVHitlFieldsView
 from agent_kv.job_views import AgentKVJobLogViewSet, AgentKVJobViewSet
 from agent_kv.views import AgentKVKeyViewSet
+from agent_kv.webhook_config_views import AgentKVWebhookConfigView
 
 urlpatterns = [
     # The organisation default: every key without a row of its own inherits
@@ -21,6 +22,11 @@ urlpatterns = [
         "keys/<uuid:pk>/hitl-fields/",
         AgentKVHitlFieldsView.as_view(),
         name="agent_kv_hitl_fields",
+    ),
+    path(
+        "keys/<uuid:pk>/webhook-config/",
+        AgentKVWebhookConfigView.as_view(),
+        name="agent_kv_webhook_config",
     ),
     path(
         "keys/",

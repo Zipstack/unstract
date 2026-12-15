@@ -1,4 +1,4 @@
-import { Download, SlidersHorizontal } from "lucide-react";
+import { Download, SlidersHorizontal, Webhook } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/shims/antd-button";
@@ -9,6 +9,7 @@ import { useAxiosPrivate } from "../../../hooks/useAxiosPrivate";
 import usePipelineHelper from "../../../hooks/usePipelineHelper";
 import { useSessionStore } from "../../../store/session-store";
 import { ApiKeyManager } from "../api-key-manager/ApiKeyManager.jsx";
+import { AgentKvWebhookSettings } from "./AgentKvWebhookSettings.jsx";
 
 /**
  * The human-review settings for one key, when this deployment has review.
@@ -36,8 +37,8 @@ try {
  * `GlobalApiDeploymentKeys`: the shared screen owns the table and the
  * create/edit/rotate/delete/copy flows. An Agent-KV key carries no permission
  * tier and no deployment scope, so neither `extraColumns` nor the field hooks
- * are passed — `renderRowActions` is, for the Postman download and the
- * review-settings action.
+ * are passed — `renderRowActions` is, for the Postman download, the webhook
+ * settings and the review-settings action.
  *
  * `resourcePath` resolves to `/api/v1/unstract/{orgId}/agent-kv/keys/`
  * (`backend/agent_kv/urls.py`, mounted in `urls_v2.py`). That is the
@@ -52,6 +53,9 @@ function AgentKvKeys() {
   // for one key on mount, and a kept-alive instance would show the previous
   // key's rules for as long as the fetch took.
   const [settingsFor, setSettingsFor] = useState(null);
+  // The same, for the webhook settings. Not part of the review plugin: a
+  // webhook works in every deployment, with or without human review.
+  const [webhookFor, setWebhookFor] = useState(null);
 
   const { sessionDetails } = useSessionStore();
   const axiosPrivate = useAxiosPrivate();
@@ -90,6 +94,14 @@ function AgentKvKeys() {
                 }
               />
             </Tooltip>
+            <Tooltip title="Webhook settings">
+              <Button
+                size="small"
+                icon={<Webhook />}
+                aria-label={`Webhook settings for ${record?.name}`}
+                onClick={() => setWebhookFor(record)}
+              />
+            </Tooltip>
             {AgentKvHitlSettings && (
               <Tooltip title="Human review settings">
                 <Button
@@ -110,6 +122,12 @@ function AgentKvKeys() {
           </Typography.Text>
         )}
       />
+      {webhookFor && (
+        <AgentKvWebhookSettings
+          agentKvKey={webhookFor}
+          onClose={() => setWebhookFor(null)}
+        />
+      )}
       {AgentKvHitlSettings && settingsFor && (
         <AgentKvHitlSettings
           agentKvKey={settingsFor}

@@ -23,6 +23,13 @@ from agent_kv.maintenance import run_sweep, run_ttl_cleanup
 from agent_kv.models import AgentKVJob, JobStatus
 from agent_kv.rate_limiter import AgentKVConcurrencyLimiter
 from agent_kv.storage import delete_input, delete_result_file, write_result
+from agent_kv.webhook_config import (
+    NO_WEBHOOK,
+    SOURCE_REQUEST,
+    Webhook,
+    delivery_target,
+    webhook_for,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -548,6 +555,15 @@ class FinalizeView(APIView):
             return None
 
     @staticmethod
+    def _worker_webhook(job):
+        """`webhook_for`, isolated: the job is terminal, so this may not fail it."""
+        try:
+            return webhook_for(job)
+        except Exception:
+            logger.exception("agent-kv: could not read the webhook of job %s", job.id)
+            return NO_WEBHOOK
+
+    @staticmethod
     def _drop_staged_input(job, job_id, org_id: str) -> None:
         """Delete the staged input now the run is over (spec D10).
 
@@ -644,20 +660,31 @@ class FinalizeView(APIView):
         # fallback is handed the parent's notification instead.
         notify = job
         notify_status = job.status.lower() if job else ""
+        # Whether the worker sends something itself on reading this response.
+        worker_sends = result_attached or (finalized and not webhook_enqueued)
         if job is not None and job.parent_id and result_attached:
             notify = (
                 AgentKVJob.objects.filter(id=job.parent_id)
-                .only("id", "webhook_url")
+                .only("id", "webhook_url", "api_key", "organization", "parent")
                 .first()
             ) or job
         elif rolled_up is not None and not rolled_up.webhook_enqueued:
             notify = rolled_up.parent
             notify_status = rolled_up.parent.status.lower()
+        if notify is None:
+            webhook = NO_WEBHOOK
+        elif worker_sends:
+            webhook = self._worker_webhook(notify)
+        else:
+            webhook = Webhook(notify.webhook_url, SOURCE_REQUEST)
 
         return Response(
             {
                 "finalized": finalized,
-                "webhook_url": notify.webhook_url if notify else "",
+                "webhook_url": webhook.url,
+                # "key" tells the worker to fetch the authorization headers
+                # before it sends (`WebhookTargetView`).
+                "webhook_source": webhook.source,
                 # The id the webhook is about. The finalized job's own id
                 # except in the case above. Absent from older backends, which
                 # the worker reads as "the job I finalized".
@@ -691,6 +718,30 @@ class FinalizeView(APIView):
                 "webhook_enqueued": webhook_enqueued,
             }
         )
+
+
+class WebhookTargetView(APIView):
+    """Where to send a job's notification, with its authorization headers.
+
+    Asked by the callback worker immediately before it sends, so the
+    credential is never in a queue message and an edited setting applies to
+    retries. An empty ``webhook_url`` means the setting was cleared.
+
+    The response carries a credential: do not log it.
+    """
+
+    authentication_classes: list = []
+    permission_classes: list = []
+
+    def post(self, request, *args, job_id=None, **kwargs):
+        org_id = request.data.get("org_id")
+        if not org_id:
+            return Response({"detail": "org_id is required"}, status=400)
+        job = AgentKVJob.objects.filter(id=job_id, organization_id=org_id).first()
+        if job is None:
+            return Response({"detail": "unknown job"}, status=404)
+        url, headers = delivery_target(job)
+        return Response({"webhook_url": url, "headers": headers})
 
 
 class SweepView(APIView):

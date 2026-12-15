@@ -3,6 +3,7 @@ import uuid
 from account_v2.models import User
 from django.db import models, transaction
 from django.utils import timezone
+from utils.fields import EncryptedBinaryField
 from utils.models.base_model import BaseModel
 from utils.models.organization_mixin import DefaultOrganizationMixin
 
@@ -11,6 +12,7 @@ from agent_kv.constants import (
     TABLE_EXTRACTOR_NAME,
     V1_EXTRACTOR_NAME,
 )
+from unstract.core.notification_enums import AuthorizationType
 
 
 class AgentKVKey(DefaultOrganizationMixin, BaseModel):
@@ -663,3 +665,40 @@ class AgentKVHitlConfig(DefaultOrganizationMixin, BaseModel):
     def __str__(self):
         scope = self.key.name if self.key else "organization default"
         return f"Agent-KV HITL config ({scope})"
+
+
+class AgentKVWebhookConfig(DefaultOrganizationMixin, BaseModel):
+    """Where one key's jobs send their terminal webhook, and how to sign in there.
+
+    Used for a job whose request named no `webhook_url`. Read when the webhook
+    is sent rather than copied onto the job, so the credential lives in this
+    one row and the URL and credential used are always the pair saved together.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    key = models.OneToOneField(
+        AgentKVKey, on_delete=models.CASCADE, related_name="webhook_config"
+    )
+    url = models.URLField(max_length=1024)
+    authorization_type = models.CharField(
+        max_length=50,
+        choices=AuthorizationType.choices(),
+        default=AuthorizationType.NONE.value,
+    )
+    # The header name, for CUSTOM_HEADER only.
+    authorization_header = models.CharField(max_length=128, blank=True, default="")
+    # `{"authorization_key": ...}`, encrypted at rest. NULL exactly when the
+    # type is NONE, so the type alone says whether a credential is saved.
+    authorization_secret = EncryptedBinaryField(null=True)
+    created_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, related_name="+"
+    )
+    modified_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, related_name="+"
+    )
+
+    class Meta:
+        db_table = "agent_kv_webhook_config"
+
+    def __str__(self):
+        return f"Webhook config for key {self.key_id}"

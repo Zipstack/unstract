@@ -393,12 +393,14 @@ def test_the_terminal_check_reads_the_row_rather_than_the_in_memory_copy(
 
 
 class _FakeJob:
-    """Just the three attributes the enqueue reads."""
+    """Just the attributes the enqueue reads."""
 
     def __init__(self, webhook_url="https://hook.example/x"):
         self.id = uuid.uuid4()
         self.organization_id = uuid.uuid4()
         self.webhook_url = webhook_url
+        self.parent_id = None
+        self.api_key_id = None
 
 
 def _patch_producer(monkeypatch):
@@ -429,7 +431,9 @@ def test_finalize_enqueues_the_terminal_webhook_with_the_backend_s_status(monkey
     assert calls[0]["queue"] == dispatch.CALLBACK_QUEUE
     assert calls[0]["kwargs"]["callback_kwargs"] == {
         "job_id": str(job.id),
+        "org_id": str(job.organization_id),
         "webhook_url": "https://hook.example/x",
+        "webhook_source": "request",
         "status": "failed",
     }
     assert calls[0]["org_id"] == str(job.organization_id)

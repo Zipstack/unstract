@@ -1648,7 +1648,8 @@ class InternalAPIClient(CachedAPIClientMixin):
 
         Returns:
             Backend response: ``{"finalized": bool, "webhook_url": str,
-            "status": str, "reason": str, "result_attached": bool}``.
+            "webhook_source": str, "status": str, "reason": str,
+            "result_attached": bool}``.
             ``result_attached`` is True only when ``finalized`` is False because
             a cancel won the race, and the finished extraction's result was kept
             on the cancelled row rather than discarded -- the one non-fresh
@@ -1674,6 +1675,19 @@ class InternalAPIClient(CachedAPIClientMixin):
         return self.post(
             f"v1/agent-kv/jobs/{job_id}/finalize/",
             data=payload,
+            organization_id=org_id,
+        )
+
+    def agent_kv_webhook_target(self, job_id: str, org_id: str) -> dict[str, Any]:
+        """Where to send an Agent-KV job's webhook, with its authorization headers.
+
+        Returns ``{"webhook_url": str, "headers": dict}``; an empty URL means
+        the API key's webhook setting has been cleared. ``headers`` holds a
+        credential: pass it to the request and do not log it.
+        """
+        return self.post(
+            f"v1/agent-kv/jobs/{job_id}/webhook-target/",
+            data={"org_id": org_id},
             organization_id=org_id,
         )
 

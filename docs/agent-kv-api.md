@@ -234,7 +234,7 @@ The request is **extractor-scoped**: a per-extractor schema and its knobs live i
 | `custom_data` | no | A JSON **object**, capped at `AGENT_KV_MAX_CUSTOM_DATA_BYTES` (20 KB). Echoed in the status document and in the terminal result (omitted entirely when you sent none), **and** substituted into instruction text as `{{custom_data.<path>}}` — see §3b. Arrays and scalars are a 400: a dotted path has no key to address on them. |
 | `hitl_queue_name` | no | Names a human-review queue; the completed extraction is pushed to it as well as being returned normally, unless `hitl_rules` says otherwise. **May instead come from the key's review configuration** (§3e), so omitting it does not mean no review. `[A-Za-z0-9_-]`, 1–50 chars. 400 when `AGENT_KV_HITL_ENABLED` is off — refused rather than accepted and dropped. See §3c. |
 | `hitl_rules` | no | Decides **which** of the jobs that named a queue are actually pushed. Omitted = whatever the key's review configuration says (§3e), and absent that, every completed job — which is what `hitl_queue_name` alone has always meant. Needs a queue from somewhere; rules that reach none are a 400. `conditions` on a `table`-only submit is a 400. Capped at `AGENT_KV_MAX_HITL_RULES_BYTES` (20 KB). See §3d. |
-| `webhook_url` | no | Terminal-state POST `{job_id, status}` only — no result payload. **https, public host**; anything the delivery guard would refuse is a 400 at submit (§8). |
+| `webhook_url` | no | Terminal-state POST `{job_id, status}` only — no result payload. **https, public host**; anything the delivery guard would refuse is a 400 at submit (§8). Overrides the API key's saved webhook, and is sent without that webhook's authorization. |
 
 **Each `extractors` entry:**
 
@@ -1682,9 +1682,38 @@ curl -X DELETE https://api.unstract.example/api/v1/agentic-extract/5b6e9b0a-... 
 
 ## 8. Webhook delivery
 
-`webhook_url` (if given at submit) receives one terminal-state POST:
+The job's webhook receives one terminal-state POST:
 `{"job_id": "...", "status": "completed"|"failed"|"cancelled"}` — a fixed payload
 shape, no result content (spec §6.7, §7.1).
+
+**Where it goes**, first match wins:
+
+1. `webhook_url` from the submit request. Sent with no authorization.
+2. The webhook saved on the API key the job was submitted with, sent with the
+   authorization saved beside it.
+
+A request's URL never gets the key's authorization, even when it names the same URL:
+anyone holding the API key can put any URL in a request. A job running several
+extractors sends one notification, for the job the caller submitted.
+
+**Saving a webhook on a key** is done by an organization admin, on the SuperExtract API
+Keys screen or at `{PATH_PREFIX}/unstract/<org>/agent-kv/keys/<key_id>/webhook-config/`
+(`GET`, `PUT`, `DELETE`):
+
+| Field | Meaning |
+|---|---|
+| `url` | https, public host: the rules `webhook_url` follows |
+| `authorization_type` | `BEARER`, `API_KEY`, `CUSTOM_HEADER` or `NONE` |
+| `authorization_key` | The token. Encrypted at rest and write-only: reads return `authorization_key_set` instead |
+| `authorization_header` | The header name, for `CUSTOM_HEADER` |
+
+Changing `url` requires sending `authorization_key` again, so a saved token never
+reaches a URL it was not entered for. Leaving it out with `url` unchanged keeps it.
+
+The setting is read when the notification is sent, so a change applies to jobs already
+running, and removing it stops their notifications. The queue message says only that the
+URL came from the key; the worker fetches the URL and headers from the backend just
+before sending. The token is never in the queue or the logs.
 
 **The backend owns the terminal notification**, on both paths, and queues it from
 whichever request won the terminal guard: `agent_kv_finalized` when a finalize won,
@@ -1753,11 +1782,11 @@ own module docstring says so:
   `send_webhook` exposes a generic `allow_http` escape hatch (for explicitly
   configured dev environments elsewhere), but the Agent-KV caller
   (`_maybe_webhook`) never passes it, so the sink allows https to public hosts
-  only. `SubmitSerializer.validate_webhook_url` applies the same rule up front
-  with `resolve=False` — a URL the sink could never dial is a 400 on the submit
+  only. `check_webhook_url` applies the same rule up front, to a submit and to a
+  key's saved webhook, with `resolve=False` — a URL the sink could never dial is a 400 there
   instead of a 202 followed by silence. DNS stays off the request thread, so a
   hostname that resolves inward is still caught at the sink rather than here.
-- **No redirects** (`allow_redirects=False`).
+- **No redirects** (`allow_redirects=False`), so the authorization never follows one.
 - **Fixed, minimal payload** (`{job_id, status}`, plus `result_available` on the
   one follow-up described above — never result content) and the **response body is
   never read**: the POST is made with `stream=True` and the response closed in a

@@ -40,12 +40,13 @@ const KEY = {
   is_active: true,
 };
 
+const { AgentKvKeys } = await import("./AgentKvKeys.jsx");
+
 describe("AgentKvKeys review-settings action", () => {
   it("renders no settings button where the review plugin is absent", async () => {
     // Not mocked: the import of a module this repo does not contain fails,
     // which is exactly what happens on an OSS deployment.
     axiosPrivate.mockResolvedValue({ data: [KEY] });
-    const { AgentKvKeys } = await import("./AgentKvKeys.jsx");
 
     render(<AgentKvKeys />);
 
@@ -53,6 +54,16 @@ describe("AgentKvKeys review-settings action", () => {
     expect(
       screen.queryByLabelText(/Human review settings/i),
     ).not.toBeInTheDocument();
+  });
+
+  it("offers the webhook settings without the review plugin", async () => {
+    axiosPrivate.mockResolvedValue({ data: [KEY] });
+
+    render(<AgentKvKeys />);
+
+    expect(
+      await screen.findByLabelText("Webhook settings for invoices"),
+    ).toBeInTheDocument();
   });
 
   // The plugin-PRESENT case is not testable from this repository: the

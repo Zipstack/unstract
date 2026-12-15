@@ -170,7 +170,7 @@ def agent_kv_complete(
                 usage_summary=data.get("usage_summary"),
             )
 
-        _maybe_webhook(out, job_id)
+        _maybe_webhook(out, job_id, org_id)
         return {"job_id": job_id, "finalized": out.get("finalized", False)}
 
     except Exception:
@@ -242,7 +242,7 @@ def agent_kv_error(
         logger.error("agent_kv executor task failed: job_id=%s error=%s", job_id, error)
         out = api.agent_kv_finalize(job_id, org_id, success=False, error=error)
 
-        _maybe_webhook(out, job_id)
+        _maybe_webhook(out, job_id, org_id)
         return {"job_id": job_id, "finalized": out.get("finalized", False)}
 
     except Exception:
@@ -254,6 +254,22 @@ def agent_kv_error(
             self.max_retries,
         )
         raise
+
+
+def _resolve_target(
+    url: str, source: str | None, job_id: str, org_id: str
+) -> tuple[str, dict[str, str]]:
+    """The URL and headers to send with.
+
+    A URL from the submit request (``source`` absent or ``"request"``) is sent
+    as it is, with no authorization. One from the API key's setting
+    (``"key"``) is looked up again along with its headers, so the two always
+    come from the same saved setting. An empty URL means it was cleared since.
+    """
+    if source != "key":
+        return url, {}
+    target = _get_api_client().agent_kv_webhook_target(job_id, org_id)
+    return target.get("webhook_url") or "", target.get("headers") or {}
 
 
 def _deliver_terminal_webhook(task, callback_kwargs, default_status: str) -> dict | None:
@@ -275,7 +291,16 @@ def _deliver_terminal_webhook(task, callback_kwargs, default_status: str) -> dic
     if not url:
         return None
     try:
-        delivered = _send_webhook(url, job_id, status)
+        url, headers = _resolve_target(
+            url, cb.get("webhook_source"), job_id, cb.get("org_id", "")
+        )
+        if not url:
+            logger.info(
+                "agent-kv: the webhook setting for job %s was cleared; not sending",
+                job_id,
+            )
+            return None
+        delivered = _send_webhook(url, job_id, status, headers=headers)
     except Exception:
         logger.exception(
             "agent_kv terminal webhook failed: job_id=%s status=%s", job_id, status
@@ -381,7 +406,12 @@ def agent_kv_finalized(
 
 
 def _send_webhook(
-    url: str, job_id: str, status: str, *, result_available: bool = False
+    url: str,
+    job_id: str,
+    status: str,
+    *,
+    headers: dict[str, str] | None = None,
+    result_available: bool = False,
 ) -> bool:
     """Deliver one terminal notification.
 
@@ -405,10 +435,10 @@ def _send_webhook(
     payload: dict[str, Any] = {"job_id": job_id, "status": status}
     if result_available:
         payload["result_available"] = True
-    return send_webhook(url, payload, allow_insecure=allow_insecure)
+    return send_webhook(url, payload, headers=headers, allow_insecure=allow_insecure)
 
 
-def _maybe_webhook(finalize_response: dict[str, Any], job_id: str) -> None:
+def _maybe_webhook(finalize_response: dict[str, Any], job_id: str, org_id: str) -> None:
     """Send whichever notifications the BACKEND did not take ownership of.
 
     Normally that is just one: the `result_available` follow-up. The terminal
@@ -457,7 +487,7 @@ def _maybe_webhook(finalize_response: dict[str, Any], job_id: str) -> None:
             notify_id,
         )
         status = finalize_response.get("status", "")
-        if not _send_webhook(url, notify_id, status):
+        if not _send_inline(finalize_response, notify_id, org_id, status):
             logger.error(
                 "agent-kv webhook not delivered for job %s (status=%s); the "
                 "caller was not notified and nothing will retry",
@@ -477,10 +507,45 @@ def _maybe_webhook(finalize_response: dict[str, Any], job_id: str) -> None:
     # extractor of a job running several, that is the job the caller
     # submitted, not the internal one this callback finalized.
     if finalize_response.get("result_attached"):
-        _notify_result_available(url, finalize_response.get("webhook_job_id") or job_id)
+        _notify_result_available(
+            finalize_response, finalize_response.get("webhook_job_id") or job_id, org_id
+        )
 
 
-def _notify_result_available(url: str, job_id: str) -> None:
+def _send_inline(
+    finalize_response: dict[str, Any],
+    job_id: str,
+    org_id: str,
+    status: str,
+    *,
+    result_available: bool = False,
+) -> bool:
+    """Send the notification a finalize response asks for. Never raises.
+
+    The job is terminal, and raising would only re-run a finalize whose work
+    is done.
+    """
+    try:
+        url, headers = _resolve_target(
+            finalize_response.get("webhook_url") or "",
+            finalize_response.get("webhook_source"),
+            job_id,
+            org_id,
+        )
+    except Exception:
+        logger.exception("agent-kv: could not read the webhook of job %s", job_id)
+        return False
+    if not url:
+        # Cleared since the finalize: nothing is owed.
+        return True
+    return _send_webhook(
+        url, job_id, status, headers=headers, result_available=result_available
+    )
+
+
+def _notify_result_available(
+    finalize_response: dict[str, Any], job_id: str, org_id: str
+) -> None:
     """Follow up a cancellation notification that is now out of date.
 
     Sent only when ``FinalizeView`` reports ``result_attached``: the job was
@@ -494,7 +559,9 @@ def _notify_result_available(url: str, job_id: str) -> None:
     done. The result stays readable either way -- this notification is what
     saves the caller a poll, not what makes the answer available.
     """
-    if not _send_webhook(url, job_id, "cancelled", result_available=True):
+    if not _send_inline(
+        finalize_response, job_id, org_id, "cancelled", result_available=True
+    ):
         logger.error(
             "agent-kv result-available follow-up not delivered for job %s; the "
             "caller was told `cancelled` and will not learn that the result was "

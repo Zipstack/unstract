@@ -801,6 +801,43 @@ class ExtractorSerializer(serializers.Serializer):
         return data
 
 
+def check_webhook_url(value: str, name: str = "webhook_url") -> str:
+    """Refuse on save or submit what the sink will refuse at delivery.
+
+    Shared by the submit request and the key's webhook setting.
+
+    `URLField` alone accepts `http://`, `localhost` and private address
+    literals, none of which this API will ever dial: `send_webhook` is
+    called without `allow_http`, so the sink allows https to public hosts
+    only. The caller therefore got a 202 and a webhook that never arrived,
+    with nothing in the response contradicting the "https-only" promise in
+    the docs -- and on the cancel path `agent_kv_cancelled` treats the
+    refusal as a delivery failure and burns its whole retry budget on a
+    URL that cannot work.
+
+    `resolve=False`, matching `notification_v2.serializers`: DNS has no
+    timeout and this runs on the request thread, so a hostname pointing
+    inward is accepted here and refused at the sink, which does resolve.
+    The syntactic checks -- scheme, credentials in the URL, parser
+    disagreement, address literals -- all still run.
+    """
+    if not value:
+        return value
+    if settings.AGENT_KV_WEBHOOK_INSECURE_ALLOW_HTTP_PRIVATE:
+        # The same test/dev waiver the delivery sink reads. Both sides
+        # must honour it or they disagree: with the check only at submit,
+        # the e2e webhook scenario 400s before a job exists; with it only
+        # at the sink, this validation is the thing that breaks it. Unset
+        # in production.
+        return value
+    reason = webhook_url_refusal(value, allowed_schemes=("https",), resolve=False)
+    if reason is not None:
+        raise serializers.ValidationError(
+            f"{name} must be an https URL on a public host ({reason})"
+        )
+    return value
+
+
 class SubmitSerializer(serializers.Serializer):
     """Submit-time validation: every §6.1 cap lives here, before any paid work.
 
@@ -938,38 +975,7 @@ class SubmitSerializer(serializers.Serializer):
             raise serializers.ValidationError(str(e)) from e
 
     def validate_webhook_url(self, value):
-        """Refuse at submit what the sink will refuse at delivery.
-
-        `URLField` alone accepts `http://`, `localhost` and private address
-        literals, none of which this API will ever dial: `send_webhook` is
-        called without `allow_http`, so the sink allows https to public hosts
-        only. The caller therefore got a 202 and a webhook that never arrived,
-        with nothing in the response contradicting the "https-only" promise in
-        the docs -- and on the cancel path `agent_kv_cancelled` treats the
-        refusal as a delivery failure and burns its whole retry budget on a
-        URL that cannot work.
-
-        `resolve=False`, matching `notification_v2.serializers`: DNS has no
-        timeout and this runs on the request thread, so a hostname pointing
-        inward is accepted here and refused at the sink, which does resolve.
-        The syntactic checks -- scheme, credentials in the URL, parser
-        disagreement, address literals -- all still run.
-        """
-        if not value:
-            return value
-        if settings.AGENT_KV_WEBHOOK_INSECURE_ALLOW_HTTP_PRIVATE:
-            # The same test/dev waiver the delivery sink reads. Both sides
-            # must honour it or they disagree: with the check only at submit,
-            # the e2e webhook scenario 400s before a job exists; with it only
-            # at the sink, this validation is the thing that breaks it. Unset
-            # in production.
-            return value
-        reason = webhook_url_refusal(value, allowed_schemes=("https",), resolve=False)
-        if reason is not None:
-            raise serializers.ValidationError(
-                f"webhook_url must be an https URL on a public host ({reason})"
-            )
-        return value
+        return check_webhook_url(value)
 
     #: Measured page count of the uploaded document. None for Excel, which has
     #: no pre-OCR page concept. This is what metering and the status document
@@ -1037,7 +1043,7 @@ class SubmitSerializer(serializers.Serializer):
             # schema compiles. Duplicates are refused below, after names are
             # trimmed, so this bound is exact: one entry per extractor.
             raise serializers.ValidationError(
-                f"at most {len(SUPPORTED_EXTRACTORS)} extractors per job, " "one of each"
+                f"at most {len(SUPPORTED_EXTRACTORS)} extractors per job, one of each"
             )
 
         validated = []
