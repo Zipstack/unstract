@@ -114,6 +114,18 @@ describe("variables referenced in active prompts", () => {
     expect(referencedVariables(prompts)).toEqual(["a", "user.name"]);
   });
 
+  it("finds a path wherever the backend does inside the braces", () => {
+    expect(
+      referencedVariables([
+        { prompt: "{{ custom_data.city }} {{\tcustom_data.user.zip  }}" },
+        { prompt: "{{custom_data.a}}{{custom_data.b}}" },
+        {
+          prompt: "{{custom_data.}} {{ }} {custom_data.c} {{a\ncustom_data.d}}",
+        },
+      ]),
+    ).toEqual(["city", "user.zip", "a", "b"]);
+  });
+
   it("resolves nested paths against the data", () => {
     const data = { a: 1, user: { name: "x" }, empty: null };
     expect(isDefined(data, "a")).toBe(true);

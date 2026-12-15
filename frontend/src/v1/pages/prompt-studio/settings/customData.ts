@@ -125,8 +125,19 @@ export function previewData(rows: readonly CustomDataRow[]): JsonObject {
   return Object.fromEntries(entries);
 }
 
-const VARIABLE = /\{\{custom_data\.([a-zA-Z0-9_.]+)\}\}/g;
+/*
+ * The prompt run's two steps: every `{{...}}` on one line, then the first
+ * `custom_data.path` inside it, so `{{ custom_data.city }}` counts too.
+ */
+const PLACEHOLDER = /\{\{([^\n]+?)\}\}/g;
+const CUSTOM_DATA_PATH = /custom_data\.([a-zA-Z0-9_.]+)/;
 const NOTES = "NOTES";
+
+const customDataPaths = (prompt: string): string[] =>
+  [...prompt.matchAll(PLACEHOLDER)].flatMap((m) => {
+    const path = CUSTOM_DATA_PATH.exec(m[1] ?? "")?.[1];
+    return path === undefined ? [] : [path];
+  });
 
 /** Every `{{custom_data.path}}` in active prompts (notes and inactive prompts skipped), each once. */
 export function referencedVariables(
@@ -134,8 +145,7 @@ export function referencedVariables(
 ): string[] {
   const paths = prompts
     .filter((p) => p.active !== false && p.prompt_type !== NOTES)
-    .flatMap((p) => [...(p.prompt ?? "").matchAll(VARIABLE)].map((m) => m[1]))
-    .filter((path): path is string => path !== undefined);
+    .flatMap((p) => customDataPaths(p.prompt ?? ""));
   return [...new Set(paths)];
 }
 
