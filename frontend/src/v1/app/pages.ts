@@ -23,4 +23,9 @@ export const PAGE_COMPONENTS: Readonly<
       default: m.DemoViewerPage,
     })),
   ),
+  "DEMO-STATES": lazy(() =>
+    import("@v1/pages/demo/states").then((m) => ({
+      default: m.DemoStatesPage,
+    })),
+  ),
 };

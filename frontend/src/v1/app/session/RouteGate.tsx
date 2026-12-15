@@ -8,8 +8,11 @@ import { resolveUrl } from "@v1/app/api";
 import type { PageKey, RouteAccess } from "@v1/app/registry/types";
 import { V1ErrorBoundary } from "@v1/app/V1ErrorBoundary";
 import { QueryView } from "@v1/components/patterns/QueryView";
-import { NoPermission } from "@v1/components/patterns/screen-states";
-import { InlineAlert, SkeletonText } from "@v1/components/ui/feedback";
+import {
+  ErrorState,
+  LoadingDetail,
+  NoPermission,
+} from "@v1/components/patterns/screen-states";
 import { identifyUser } from "@v1/lib/analytics";
 import {
   CHOOSE_ORGANIZATION_PATH,
@@ -40,14 +43,14 @@ import { type GuardDecision, guardRoute } from "./guard";
 
 const LOADING = (
   <div className="ui:p-6">
-    <SkeletonText />
+    <LoadingDetail />
   </div>
 );
 
 // A gate whose plugin fails to load stays closed rather than skip its check.
 const GATE_FAILED = (
   <div className="ui:p-6">
-    <InlineAlert
+    <ErrorState
       title="This page could not be loaded."
       onRetry={() => window.location.reload()}
       retryLabel="Reload"
@@ -259,7 +262,7 @@ function NoAccess({ kind }: Readonly<{ kind: keyof typeof NO_ACCESS }>) {
   }
   return (
     <div className="ui:p-6">
-      <InlineAlert
+      <ErrorState
         title={NO_ACCESS[kind]}
         onRetry={signOut}
         retryLabel="Sign out"

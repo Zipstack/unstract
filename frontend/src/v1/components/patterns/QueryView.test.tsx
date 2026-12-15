@@ -110,6 +110,23 @@ it("keeps the skeleton, with no alert or Retry, when the first fetch finds the s
   cleanup();
 });
 
+it("shows NoPermission, with no alert or Retry, when the first fetch is forbidden", async () => {
+  mockApi(
+    mock.get(ADAPTERS, () =>
+      HttpResponse.json(
+        { message: "Organization access denied" },
+        { status: 403 },
+      ),
+    ),
+  );
+  renderV1(<Names />);
+  expect(
+    await screen.findByTestId(STATE_TEST_IDS.noPermission),
+  ).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+});
+
 it("takes a custom loading view", () => {
   mockApi(
     mock.get(ADAPTERS, async () => {

@@ -8,6 +8,7 @@ import {
   PluginProvider,
 } from "@v1/lib/plugins";
 import { useSession } from "@v1/lib/session";
+import { STATE_TEST_IDS } from "@v1/lib/testIds";
 import { currentOrganizationId } from "@v1/services/context";
 import type { SearchResponse } from "@v1/services/globalSearch";
 import { SIDEBAR_ICON_BUTTON_CLASS } from "@v1/shell";
@@ -299,6 +300,7 @@ describe("RouteGate", () => {
     mockApi(...sessionHandlers(member, { organizations, ...options }));
     renderGate("authenticated");
     expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.getByTestId(STATE_TEST_IDS.error)).toHaveTextContent(message);
     expect(screen.queryByTestId("where")).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
     expect(signOutAndLeave).toHaveBeenCalledTimes(1);
@@ -366,6 +368,7 @@ describe("RouteGate", () => {
     renderGate("authenticated", { wrap });
     await vi.waitFor(() => expect(started).toHaveBeenCalled());
     expect(screen.queryByText(/page for/)).not.toBeInTheDocument();
+    expect(screen.getByTestId(STATE_TEST_IDS.loading)).toBeInTheDocument();
     release();
     expect(await screen.findByText(/entitled:/)).toBeInTheDocument();
   });
@@ -382,6 +385,9 @@ describe("RouteGate", () => {
     expect(
       await screen.findByText("This page could not be loaded."),
     ).toBeInTheDocument();
+    expect(screen.getByTestId(STATE_TEST_IDS.error)).toHaveTextContent(
+      "This page could not be loaded.",
+    );
     expect(screen.queryByText(/page for/)).not.toBeInTheDocument();
     expect(report).toHaveBeenCalledTimes(1);
   });

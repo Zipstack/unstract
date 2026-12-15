@@ -1,7 +1,7 @@
 import type { UseQueryResult } from "@tanstack/react-query";
 import { toApiError } from "@v1/services/errors";
 import type { JSX, ReactNode } from "react";
-import { ErrorState, LoadingDetail } from "./screen-states";
+import { ErrorState, LoadingDetail, NoPermission } from "./screen-states";
 
 export type QueryViewProps<T> = Readonly<{
   query: UseQueryResult<T>;
@@ -14,8 +14,9 @@ export type QueryViewProps<T> = Readonly<{
 }>;
 
 /**
- * Renders a query's three states: a skeleton while loading, an ErrorState
- * with Retry when the first fetch failed (a 401 keeps the skeleton), and
+ * Renders a query's states: a skeleton while loading, an ErrorState with
+ * Retry when the first fetch failed (a 401 keeps the skeleton, a 403 is
+ * NoPermission, as retrying cannot change it), and
  * `children(data)` otherwise (a failed refresh keeps the data; app/query.ts
  * toasts it).
  */
@@ -52,6 +53,9 @@ function FirstFetchError({
   query,
 }: Readonly<{ query: UseQueryResult<unknown> }>): JSX.Element {
   const error = toApiError(query.error);
+  if (error.kind === "forbidden") {
+    return <NoPermission />;
+  }
   return (
     <ErrorState
       title={error.message}

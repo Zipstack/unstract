@@ -18,7 +18,8 @@ export const REGISTERED_PAGES: readonly PageKey[] = [];
  * Development-only demo pages that prove the switch. Registered only in a
  * build with VITE_V1_DEV_ROUTES=true (the E2E image), never in a release.
  * Their v0 side is the stand-in rendered by routes/Router.jsx; DEMO-VIEWER
- * has none, as nothing tests its v0 side beyond the redirect.
+ * and DEMO-STATES have none, as nothing tests their v0 side beyond the
+ * redirect.
  */
 export const DEMO_PAGES: readonly RegistryEntry[] = [
   {
@@ -59,5 +60,17 @@ export const DEMO_PAGES: readonly RegistryEntry[] = [
     toggle: false,
     distributions: ["oss", "cloud", "onprem"],
     registeredBy: "P1-T21",
+  },
+  {
+    // The screen-state kit's gallery, every state in each theme.
+    page: "DEMO-STATES",
+    v1Routes: ["/:orgName/v1-demo-states"],
+    replaces: ["/:orgName/v0-demo-states"],
+    access: "authenticated",
+    toV0: { "/:orgName/v1-demo-states": "/:orgName/v0-demo-states" },
+    toV1: { "/:orgName/v0-demo-states": "/:orgName/v1-demo-states" },
+    toggle: false,
+    distributions: ["oss", "cloud", "onprem"],
+    registeredBy: "P1-T14",
   },
 ];

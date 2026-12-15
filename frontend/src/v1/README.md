@@ -228,7 +228,8 @@ is convention.
   `services/`; `services/README.md` has the contract. `V1App` mounts the one
   QueryClient (`app/query.ts`), which reports every failure.
 - Render a read with `QueryView` (`components/patterns/`): the screen-state
-  kit's skeleton, its inline error with Retry, then the data. A `useAppForm` form passes a failed save
+  kit's skeleton, its inline error with Retry (`NoPermission` on a 403), then
+  the data. A `useAppForm` form passes a failed save
   to `applyServerErrors()` (`components/patterns/form`), which maps it with
   `mapFieldErrors()` onto the fields on screen; other forms call
   `mapFieldErrors()` from `@v1/services/errors` directly.

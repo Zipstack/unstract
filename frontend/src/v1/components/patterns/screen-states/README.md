@@ -21,7 +21,8 @@ import {
 ```
 
 A read rendered with `QueryView` (`components/patterns/QueryView.tsx`) already
-gets `LoadingDetail` and `ErrorState`; pass `loading` for another layout.
+gets `LoadingDetail` and `ErrorState`, and `NoPermission` when its first
+fetch is refused (403); pass `loading` for another layout.
 
 | State | Component | Use it for |
 | --- | --- | --- |
@@ -51,7 +52,7 @@ five-state helper looks for `loading`, `empty`, `error` and `noPermission`;
   still stands: it sits above the content it concerns and has Retry.
   `ErrorPanel` when a page's first load failed and there is nothing to sit
   above: the empty pattern with an error glyph, the plain cause, and Retry as
-  the primary action. `QueryView` always renders an `ErrorState`, so a page
+  the primary action. `QueryView` renders an `ErrorState`, so a page
   whose only content is one read renders `ErrorPanel` itself on the first
   failure rather than using `QueryView`. A `DataTable` list (below) and a
   route gate, which stands in for the page before it draws (`RouteGate` and
@@ -105,3 +106,5 @@ five-state helper looks for `loading`, `empty`, `error` and `noPermission`;
 
 `screen-states.gallery.tsx` shows every state inside a page frame;
 `markup.test.tsx` snapshots each and scans it in Light, Dark and Unstract.
+In a build with `VITE_V1_DEV_ROUTES=true`, `/<org>/v1-demo-states` shows the
+gallery with a switch for each theme.
