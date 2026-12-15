@@ -56,6 +56,7 @@ import uuid
 from collections.abc import Iterable
 from typing import NamedTuple
 
+from django.conf import settings
 from django.db.models import Exists, OuterRef, Q, Value
 from django.db.models.functions import Coalesce
 from django.utils import timezone
@@ -134,6 +135,26 @@ def dispatch_child(child, *, parent, slot_held: bool = False) -> bool:
     leader fails the whole job while a failed follower is just one extractor
     that did not run.
     """
+    # The master stop, BEFORE the claim. `sample.env` calls
+    # `AGENT_KV_EXTRACTION_ENABLED` "the lever to reach for" and promises
+    # nothing further is dispatched or billed, but its only enforcement sites
+    # were submit validation and the queue promoter. Every in-flight
+    # multi-extractor job kept starting NEW extractor runs through this
+    # function -- from each stage report, and from every sweep tick -- so an
+    # operator pulling the lever during a spend incident did not get a stop.
+    #
+    # Left waiting, not failed, and unclaimed so nothing has to be rolled
+    # back: the stop is reversible by design, and the queue promoter freezes
+    # its rows the same way so they resume when it is turned back on.
+    if not settings.AGENT_KV_EXTRACTION_ENABLED:
+        logger.info(
+            "agent-kv: AGENT_KV_EXTRACTION_ENABLED is off; child %s of job %s "
+            "left waiting rather than dispatched",
+            child.id,
+            parent.id,
+        )
+        return False
+
     claim = uuid.uuid4()
     claimed = AgentKVJob.objects.filter(
         id=child.id, status=JobStatus.PENDING, task_id__isnull=True
@@ -197,7 +218,7 @@ def dispatch_child(child, *, parent, slot_held: bool = False) -> bool:
             # source, and the highest-precedence one: a parent routed by
             # packet alone names no queue, and reading the queue name alone
             # would withhold the OCR text from exactly those reviews.
-            include_review_text=bool(parent.hitl_queue_name or parent.hitl_packet_id),
+            include_review_text=parent.routes_to_review,
         )
     except Exception:
         logger.exception(
@@ -213,6 +234,8 @@ def dispatch_child(child, *, parent, slot_held: bool = False) -> bool:
             error=DISPATCH_FAILED_ERROR,
         ):
             AgentKVConcurrencyLimiter.release(str(child.organization_id), str(child.id))
+            if not slot_held:
+                _promote_after_release(child.organization_id)
         return False
 
     if not enqueued:
@@ -225,6 +248,8 @@ def dispatch_child(child, *, parent, slot_held: bool = False) -> bool:
         # keeps a child that never ran out of `release_followers`' count and
         # out of the parent's DISPATCHED transition below.
         AgentKVConcurrencyLimiter.release(str(child.organization_id), str(child.id))
+        if not slot_held:
+            _promote_after_release(child.organization_id)
         return False
 
     # The parent is DISPATCHED from its first child's dispatch on. Guarded on
@@ -300,8 +325,14 @@ def park_review_text(child, text: str | None) -> None:
     """Keep a child's OCR text for its parent's review push, if it will have one."""
     if not text or child.parent_id is None:
         return
-    parent = AgentKVJob.objects.filter(id=child.parent_id).only("hitl_queue_name").first()
-    if parent is None or not parent.hitl_queue_name:
+    # BOTH review columns, or `routes_to_review` reads a deferred field: a
+    # packet-routed parent dropped the text its leader had just fetched.
+    parent = (
+        AgentKVJob.objects.filter(id=child.parent_id)
+        .only("hitl_queue_name", "hitl_packet_id")
+        .first()
+    )
+    if parent is None or not parent.routes_to_review:
         return
     try:
         write_review_text(str(child.organization_id), str(child.parent_id), text)
@@ -421,7 +452,7 @@ def _roll_up(parent_id, org_id) -> RolledUp | None:
     # result is stored, so a failure in one notification must not cost the
     # others.
     try:
-        if parent.hitl_queue_name:
+        if parent.routes_to_review:
             # Taken whatever the outcome, so a failed job leaves no parked text.
             review_text = take_review_text(str(org_id), str(parent.id))
             if status == JobStatus.COMPLETED:
@@ -479,6 +510,56 @@ def waiting_followers():
         .exclude(parent__status__in=list(AgentKVJob.TERMINAL))
         .filter(Exists(progressed_sibling))
     )
+
+
+def _promote_after_release(organization_id) -> None:
+    """Hand a freed slot on, the way every other release site does.
+
+    `execution_views` states the rule: promotion is driven only by releases
+    and the sweep, and the sweep is not scheduled in this repo -- so on a
+    self-hosted install a release that does not promote leaves the slot idle
+    permanently. These two releases are on child-dispatch failure paths,
+    where the capacity freed is exactly as real as a finalize's.
+
+    Only when THIS call took the slot (`slot_held` false). A caller that
+    handed its own slot down owns the hand-on too, and must be left to make
+    it: `_accept_multi` passes `slot_held=True` for the leader and, on a
+    dispatch failure, fails every child and the parent before promoting once.
+    Promoting from inside the refusal instead offered the slot to a follower
+    of the very job being failed -- which hits the same fault the leader just
+    hit, and burns a dispatch attempt to learn it.
+
+    Imported inside the function because `queueing.promote_after_release`
+    calls back into this module to offer the slot to a waiting follower
+    first, so a top-level import in both directions is a cycle.
+    """
+    from agent_kv import queueing
+
+    queueing.promote_after_release(organization_id)
+
+
+def release_followers_for_organization(organization_id, limit: int = 1) -> int:
+    """Dispatch this organisation's waiting followers after a slot was freed.
+
+    The release path had no way to reach a follower at all. `promote_after_
+    release` drains `QUEUED`, a predicate that deliberately excludes children
+    (they carry `dispatch_spec`, never `dispatch_payload`), so the only thing
+    that ever retried a refused follower was sweep phase 0 -- which runs
+    FIRST in `run_sweep`, before any phase frees a slot. A follower refused
+    once therefore waited for a whole tick at best, and at a ceiling of 1 was
+    never dispatched at all.
+
+    `limit` bounds PARENTS, not children: `release_followers` offers every
+    waiting child of a parent a slot, and `dispatch_child` refuses the ones
+    there is no capacity for, so this cannot over-commit the ceiling.
+    """
+    ready = (
+        waiting_followers()
+        .filter(organization_id=organization_id)
+        .values_list("parent_id", "organization_id")
+        .distinct()[:limit]
+    )
+    return sum(release_followers(parent_id, org_id) for parent_id, org_id in ready)
 
 
 def sweep_waiting_followers(limit: int) -> int:

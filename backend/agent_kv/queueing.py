@@ -92,6 +92,10 @@ WAITING_FOLLOWER = {
 _CANDIDATE_OVERFETCH = 3
 
 QUEUE_TIMEOUT_ERROR = "Job waited too long for a free concurrency slot"
+#: The OTHER reason a queued job is terminalized, and a different thing to tell
+#: the caller: this one never got as far as waiting too long for a slot, it
+#: outlived the window in which its own result would have been readable.
+QUEUE_EXPIRED_ERROR = "Job expired before a concurrency slot became free"
 
 #: Organisations considered per sweep tick.
 _PROMOTE_ORG_LIMIT = 100
@@ -295,6 +299,20 @@ def promote_after_release(organization_id) -> int:
     trade.
     """
     try:
+        # A waiting FOLLOWER first, then the queue. Both want the one slot this
+        # release freed, and the follower's leader has already run and been
+        # billed: starving it discards paid work and ends with the whole job
+        # FAILED on the wait budget, while a queued job has not started and
+        # loses only latency. A dispatched follower consumes the slot, so the
+        # queue waits for the next release.
+        #
+        # Imported here rather than at module scope: `multi` imports this
+        # module's `promote_after_release` for its own release paths, and a
+        # top-level import either way closes the cycle.
+        from agent_kv import multi
+
+        if multi.release_followers_for_organization(organization_id, limit=1):
+            return 1
         return promote_for_organization(organization_id, budget=1)
     except Exception:
         logger.exception(
@@ -360,74 +378,80 @@ def fail_expired_queued_jobs() -> int:
     a storage failure here is logged and ignored rather than retried: the row
     keeps its `input_ref`, so it stays in the TTL candidate set.
     """
-    if not settings.AGENT_KV_EXTRACTION_ENABLED:
-        # Gated on the master stop, same as `promote_for_organization`. The
-        # stop freezes promotion so the queued rows can resume when it is
-        # turned back on -- which `sample.env` and the API reference both
-        # promise. This clock is `created_at`, so leaving it running meant the
-        # freeze held each row in place while its budget ran out underneath it,
-        # and then this phase wrote FAILED and `_drop_staged_input` DELETED the
-        # document: the freeze destroying what it promised to preserve.
-        #
-        # The cost of gating is that a stop left on indefinitely accumulates
-        # queued rows and their staged documents. That is the right trade --
-        # it is reversible, and the alternative is not.
-        return 0
-    # The NARROWEST budget any organisation could have decides what the query
-    # selects; each candidate is then re-checked against ITS OWN budget below.
-    #
-    # Narrowest, not widest: a row LOWERING a tenant's ceiling RAISES that
-    # tenant's budget, because fewer slots means a longer legitimate drain. So
-    # one installation-wide cutoff either fails jobs that were draining
-    # normally (if it is the default) or delays expiry for everyone (if it is
-    # the most generous). Selecting on the narrowest and filtering in Python
-    # is the only one of the three that is correct for every organisation, and
-    # it keeps this to one query. Oldest-first, so the jobs most likely to be
-    # genuinely expired are the ones inside `_EXPIRE_BATCH_LIMIT`.
-    narrowest = min(
-        settings.AGENT_KV_MAX_QUEUE_WAIT_SECONDS,
-        queue_bounds.wait_budget_seconds(queue_bounds.MAX_FILES_PER_SUBMIT),
-    )
     now = timezone.now()
-    # Each arm carries its OWN clock, because "waiting since" is a different
-    # column for the two shapes. A queued single-extractor job joins the queue
-    # at submit, so `created_at` is the instant it started waiting. A follower
-    # is created at submit but waits for its LEADER first; it starts waiting
-    # for a slot only at the refusal `queued_at` records, and charging it from
-    # `created_at` would bill a long OCR pass against the queue budget and
-    # terminalize a healthy job mid-run.
+    # The TTL arm, and it is deliberately NOT gated on the master stop below.
+    # A queued row past its own `expires_at` has an unreadable result whatever
+    # the operator does next, and its staged customer document is being held
+    # past the window the docs state. `run_ttl_cleanup` cannot reclaim it --
+    # that phase filters on TERMINAL status and these rows are PENDING -- so
+    # while this function returned 0 under the stop, NOTHING in the system
+    # could reclaim them.
     #
-    # A NULL `queued_at` satisfies neither comparison, which is what keeps a
-    # follower that has not yet been refused out of this set entirely.
-    cutoff = now - timedelta(seconds=narrowest)
-    expired = AgentKVJob.objects.filter(
-        Q(**QUEUED, created_at__lt=cutoff) | Q(**WAITING_FOLLOWER, queued_at__lt=cutoff),
-    ).order_by("created_at")[:_EXPIRE_BATCH_LIMIT]
+    # This replaces a trade recorded here that does not hold: gating the whole
+    # phase was justified as "reversible, and the alternative is not". A stop
+    # left on past AGENT_KV_RESULT_TTL_DAYS is not reversible -- those jobs'
+    # results are gone when it lifts -- and the retention promise is not the
+    # operator's to suspend. What the gate was protecting is narrower than
+    # what it covered: see the budget arms below.
+    predicate = Q(**QUEUED, expires_at__lt=now) | Q(
+        **WAITING_FOLLOWER, expires_at__lt=now
+    )
+    if settings.AGENT_KV_EXTRACTION_ENABLED:
+        # The budget arms DO stand down under the stop, which is what the gate
+        # was really for. This clock is `created_at`, so leaving them running
+        # held each row in place while its budget ran out underneath it, and
+        # then this phase wrote FAILED and `_drop_staged_input` DELETED the
+        # document: the freeze destroying what it promised to preserve. A job
+        # frozen by a deliberate pause has not waited too long for a SLOT --
+        # it is waiting for the operator.
+        #
+        # The NARROWEST budget any organisation could have decides what the
+        # query selects; each candidate is then re-checked against ITS OWN
+        # budget below.
+        narrowest = min(
+            settings.AGENT_KV_MAX_QUEUE_WAIT_SECONDS,
+            queue_bounds.wait_budget_seconds(queue_bounds.MAX_FILES_PER_SUBMIT),
+        )
+        cutoff = now - timedelta(seconds=narrowest)
+        predicate |= Q(**QUEUED, created_at__lt=cutoff) | Q(
+            **WAITING_FOLLOWER, queued_at__lt=cutoff
+        )
+    expired = AgentKVJob.objects.filter(predicate).order_by("created_at")[
+        :_EXPIRE_BATCH_LIMIT
+    ]
     failed = 0
     for job in expired:
-        try:
-            # STRICT: this loop writes FAILED and deletes the document, and
-            # the non-strict fallback silently shortens a lowered-ceiling
-            # tenant's budget -- so a Redis hiccup would terminalize jobs that
-            # were draining normally. Skipping costs one tick; the row keeps
-            # its payload and its place, and the next tick re-evaluates it.
-            budget = _org_queue_bounds(job.organization_id, strict=True)[0]
-        except Exception:
-            logger.warning(
-                "agent-kv could not resolve the wait budget for organization "
-                "%s; leaving job %s queued rather than failing it on a "
-                "fallback budget",
-                job.organization_id,
-                job.id,
-                exc_info=True,
-            )
-            continue
-        # The same two clocks as the query above, read off the row itself.
-        waiting_since = job.queued_at or job.created_at
-        if waiting_since >= now - timedelta(seconds=budget):
-            # Still inside its own budget -- selected only because the query
-            # above uses the narrowest budget any organisation could have.
-            continue
+        # Which arm selected this row. A TTL-expired row needs no budget
+        # lookup and must not be skipped by one that fails: its document is
+        # past the retention window whatever Redis says.
+        ttl_expired = job.expires_at is not None and job.expires_at < now
+        error = QUEUE_EXPIRED_ERROR if ttl_expired else QUEUE_TIMEOUT_ERROR
+        if not ttl_expired:
+            try:
+                # STRICT: this loop writes FAILED and deletes the document, and
+                # the non-strict fallback silently shortens a lowered-ceiling
+                # tenant's budget -- so a Redis hiccup would terminalize jobs
+                # that were draining normally. Skipping costs one tick; the row
+                # keeps its payload and its place, and the next tick
+                # re-evaluates it.
+                budget = _org_queue_bounds(job.organization_id, strict=True)[0]
+            except Exception:
+                logger.warning(
+                    "agent-kv could not resolve the wait budget for "
+                    "organization %s; leaving job %s queued rather than "
+                    "failing it on a fallback budget",
+                    job.organization_id,
+                    job.id,
+                    exc_info=True,
+                )
+                continue
+            # The same two clocks as the query above, read off the row itself.
+            waiting_since = job.queued_at or job.created_at
+            if waiting_since >= now - timedelta(seconds=budget):
+                # Still inside its own budget -- selected only because the
+                # query above uses the narrowest budget any organisation
+                # could have.
+                continue
         # `require=QUEUED` re-checks in the UPDATE, so a job promoted between
         # the select and the write is not failed out from under its executor --
         # the same race phase 1 closes the same way.
@@ -440,7 +464,7 @@ def fail_expired_queued_jobs() -> int:
             job.id,
             job.organization_id,
             JobStatus.FAILED,
-            error=QUEUE_TIMEOUT_ERROR,
+            error=error,
             require=require,
         ):
             failed += 1
@@ -566,6 +590,36 @@ def _org_queue_bounds(organization_id, *, strict: bool = False) -> tuple[int, in
     needed = queue_bounds.drain_seconds(depth, effective)
     if needed > wait:
         wait = needed
+
+    # THE CEILING ON THAT RAISE: a wait longer than the result TTL is not a
+    # budget, it is a promise the storage layer has already broken. A result is
+    # deleted `AGENT_KV_RESULT_TTL_DAYS` after submit and the promoter's filter
+    # carries no `expires_at` clause, so the tail of a backlog whose drain
+    # exceeds the TTL is promoted, dispatched, BILLED, and then 404s on every
+    # `GET /{job_id}/result`. Nothing unusual has to be configured to reach it:
+    # a depth of 200 against a ceiling of 1 drains in 8.33 days, past the
+    # 7-day default.
+    #
+    # The DEPTH is deliberately left where it is, and lowering it here would
+    # be dead code: `max_queued` floors at one full `MAX_FILES_PER_SUBMIT`
+    # batch so a documented-maximum submit is never refused, and 32 jobs need
+    # 32 cycles at a ceiling of 1 -- 115200s -- whatever is passed for the
+    # wait. So a recomputed depth can never come back smaller than the floor,
+    # and the floor is already larger than any TTL this clamp binds under.
+    #
+    # Which means the clamp binds in exactly two shapes, and in both the depth
+    # is not ours to move:
+    #   - a PINNED depth above the derived one (the reachable case: 200
+    #     against a ceiling of 1 drains in 8.33 days). The pair is the
+    #     operator's and it is visible, the same reasoning as the both-pinned
+    #     early return.
+    #   - a TTL shorter than one full batch's drain, where the floor wins by
+    #     design.
+    # The expiry sweep's TTL arm is the backstop for both: it terminalizes the
+    # tail at `expires_at` instead of letting it run past its own result.
+    ttl_seconds = int(settings.AGENT_KV_RESULT_TTL_DAYS) * 86400
+    if wait > ttl_seconds:
+        wait = ttl_seconds
     return wait, depth
 
 

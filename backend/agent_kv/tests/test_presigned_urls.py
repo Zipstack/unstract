@@ -14,6 +14,8 @@ from unittest import mock
 import django
 import time
 
+import traceback
+
 import pytest
 from django.apps import apps
 
@@ -374,6 +376,48 @@ def test_a_transport_failure_is_described_by_class_not_by_its_text():
         presigned.fetch(URL)
     assert "ConnectionError" in exc.value.message
     assert "X-Amz-Signature" not in exc.value.message
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        requests.ConnectTimeout(f"HTTPSConnectionPool: Max retries exceeded with url: {URL}"),
+        requests.ConnectionError(f"HTTPSConnectionPool: Max retries exceeded with url: {URL}"),
+    ],
+    ids=["connect-timeout", "connection-error"],
+)
+def test_the_signature_cannot_reach_a_log_through_the_exception_chain(failure):
+    """The message is clean, and so is `__cause__` -- both halves are needed.
+
+    `middleware/exception.py` logs `traceback.format_exc()` at ERROR on a path
+    not gated on DEBUG, and a traceback renders the chained cause. urllib3's
+    own text for these two embeds `Max retries exceeded with url:
+    /<key>?X-Amz-Signature=...`, so `raise ... from exc` put the customer's
+    complete live presigned URL into our logs -- the bearer credential itself,
+    written there by any customer whose S3 endpoint hiccups.
+
+    Asserting only on `.message` passes with the chain restored, which is why
+    this walks the chain instead. Fails if either raise goes back to
+    `from exc`.
+    """
+    with mock.patch.object(
+        presigned.requests, "get", side_effect=failure
+    ), pytest.raises(presigned.PresignedFetchError) as exc:
+        presigned.fetch(URL)
+
+    assert "X-Amz-Signature" not in exc.value.message
+    # Rendered the way the middleware renders it -- `traceback.format_exc()`
+    # on the live exception -- rather than by walking the chain by hand. The
+    # distinction is the whole point: `from None` leaves `__context__` set and
+    # only clears `__cause__`, so a hand-walk that reads `__context__` finds
+    # the signature and reports a leak that no log line can actually contain.
+    # A real traceback honours `__suppress_context__` and stops.
+    rendered = "".join(
+        traceback.format_exception(type(exc.value), exc.value, exc.value.__traceback__)
+    )
+    assert "X-Amz-Signature" not in rendered, rendered
+    assert exc.value.__cause__ is None
+    assert exc.value.__suppress_context__
 
 
 @pytest.mark.parametrize(

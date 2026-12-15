@@ -379,6 +379,69 @@ class TestFollowerRelease(MultiExtractorTestCase):
             str(children["table"].id)
         ]
 
+    def test_the_master_stop_stops_follower_dispatch(self):
+        """`sample.env` promises nothing further is dispatched or billed.
+
+        Its only enforcement was submit validation and the queue promoter, so
+        an operator pulling the lever mid-incident still had every in-flight
+        multi-extractor job starting new extractor runs from each stage report
+        and each sweep tick. Left waiting rather than failed: the stop is
+        reversible, and the row has to survive it.
+
+        The job is submitted BEFORE the lever is pulled, which is the whole
+        scenario -- an operator stops a system that is already running. (With
+        the stop already on, submit is refused by the serializer gate, and the
+        parent never gets as far as a follower.)
+        """
+        _, children = self.parent_and_children(self.submit())
+        before = list(self.dispatched)
+
+        with override_settings(AGENT_KV_EXTRACTION_ENABLED=False):
+            self.stage(children["kv"], "document_processing", "done")
+            maintenance.run_sweep()
+
+        assert self.dispatched == before
+        follower = AgentKVJob.objects.get(id=children["table"].id)
+        assert follower.status == JobStatus.PENDING
+        assert follower.task_id is None
+
+    def test_the_leaders_slot_is_freed_before_its_follower_asks_for_one(self):
+        """At a ceiling of 1 this ordering is the difference between a job that
+        finishes and one that fails on the wait budget.
+
+        A follower takes its slot at dispatch, and the leader's finalize is
+        what dispatches it. Reporting to the parent before the `finally`
+        released the leader meant the follower asked for the slot its own
+        leader was still holding, was refused, and -- with no release path
+        able to reach a follower -- waited until the budget failed it, after
+        the leader had already run and been billed.
+        """
+        _, children = self.parent_and_children(self.submit())
+        self.stage(children["kv"], "document_processing", "running")
+        order = []
+
+        def _release(org, job_id):
+            order.append(("release", job_id))
+            self.released.append(job_id)
+
+        def _acquire(org, job_id):
+            order.append(("acquire", job_id))
+            return SlotDecision(acquired=True)
+
+        with (
+            mock.patch.object(
+                AgentKVConcurrencyLimiter, "release", side_effect=_release
+            ),
+            mock.patch.object(
+                AgentKVConcurrencyLimiter, "acquire_slot", side_effect=_acquire
+            ),
+        ):
+            self.finalize(children["kv"], result={"record": {}})
+
+        leader_freed = order.index(("release", str(children["kv"].id)))
+        follower_asked = order.index(("acquire", str(children["table"].id)))
+        assert leader_freed < follower_asked
+
     def test_a_follower_refused_a_slot_stays_waiting_and_is_stamped_queued(self):
         """A refusal leaves the row in the shape the release and sweep select.
 
@@ -761,6 +824,36 @@ class TestReviewPush(MultiExtractorTestCase):
         assert kwargs["extractor_label"] == "kv,table"
         # The text never reaches the stored, caller-readable result.
         assert all("_review_text" not in r for r in self.storage.results.values())
+
+    def test_a_packet_routed_job_is_pushed_with_its_ocr_text_and_document(self):
+        """A packet is a review destination in its own right, and the highest-
+        precedence one: a job routed by packet alone names no queue at all.
+
+        Three sibling sites used to ask for `hitl_queue_name` by itself, so
+        such a job had its OCR text fetched and dropped, its roll-up skip the
+        push, and its document never staged -- with no exception, no log line
+        and `success: true` returned to a caller who had routed it to review.
+        """
+        resp = self.submit(hitl_packet_id="pkt-1", hitl_queue_name="")
+        parent, children = self.parent_and_children(resp)
+        assert parent.hitl_packet_id == "pkt-1"
+        assert parent.hitl_queue_name == ""
+        # The parent reads the document only for the review, so a packet must
+        # stage it just as a queue does.
+        assert parent.input_ref == f"mem/{parent.id}/input.pdf"
+        self.stage(children["kv"], "document_processing", "done")
+
+        with mock.patch.object(multi, "push_completed_job") as m_push:
+            self.finalize(
+                children["kv"],
+                result={"record": {"a": 1}, "_review_text": "THE OCR TEXT"},
+            )
+            self.finalize(children["table"], result={"tables": []})
+
+        m_push.assert_called_once()
+        args, kwargs = m_push.call_args
+        assert args[0].id == parent.id
+        assert kwargs["review_text"] == "THE OCR TEXT"
 
     def test_an_unreadable_result_is_not_pushed_for_review(self):
         resp = self.submit(hitl_queue_name="q1")

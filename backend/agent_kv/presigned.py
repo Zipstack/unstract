@@ -350,7 +350,19 @@ def fetch(url: str, *, batch_deadline: float | None = None) -> TemporaryUploaded
         # for ReadTimeoutError, ProtocolError and DecodeError alike). Without
         # this the stall escaped `fetch()` entirely and the caller was told
         # "Job could not be accepted" instead of that the fetch timed out.
-        raise PresignedFetchError(f"Fetching {safe} timed out") from exc
+        # `from None`, NOT `from exc`. `middleware/exception.py` logs
+        # `traceback.format_exc()` at ERROR on a path not gated on DEBUG, and
+        # that renders `__cause__`: for a ConnectTimeout/ConnectionError,
+        # urllib3's own text embeds `Max retries exceeded with url:
+        # /<key>?X-Amz-Signature=...`, so chaining put the customer's complete
+        # live presigned URL -- the bearer credential itself -- into our logs.
+        # No attacker needed: any customer whose S3 endpoint hiccups writes
+        # their own signature there. The host-only WARNING above already
+        # carries the diagnostic, which is the whole reason this file
+        # describes failures by exception CLASS rather than by `str(exc)`;
+        # chaining the exception re-attached the text that discipline exists
+        # to keep out.
+        raise PresignedFetchError(f"Fetching {safe} timed out") from None
     except (requests.RequestException, urllib3.exceptions.HTTPError) as exc:
         # The exception's own text can quote the request URL, signature and
         # all, so the reason is described by class rather than by `str(exc)`.
@@ -362,9 +374,11 @@ def fetch(url: str, *, batch_deadline: float | None = None) -> TemporaryUploaded
             parsed.hostname or "?",
             type(exc).__name__,
         )
+        # `from None` for the reason given at the timeout raise above: the
+        # chained cause reaches a log line that renders it, signature and all.
         raise PresignedFetchError(
             f"Fetching {safe} failed: {type(exc).__name__}"
-        ) from exc
+        ) from None
     finally:
         # Nothing else will delete the temporary file: this one was not made
         # by Django's upload handling, so it is not in the request's cleanup.

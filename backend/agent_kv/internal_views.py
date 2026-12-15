@@ -341,7 +341,7 @@ class FinalizeView(APIView):
         result = body.get("result") or {}
         review_text = pop_review_text(result, job_id)
         result_ref = write_result(org_id, str(job_id), result)
-        if job.parent_id and not job.hitl_queue_name:
+        if job.parent_id and not job.routes_to_review:
             # A multi-extractor child owns no review push; its parent does,
             # once every child is done. Only `kv` returns the OCR text the
             # record needs, so it is parked for the parent -- BEFORE the child
@@ -369,7 +369,7 @@ class FinalizeView(APIView):
             # Either opt-in routes a review copy. `push_completed_job`'s own
             # guard handles the neither-set case, and a packet with no queue
             # is a destination in its own right.
-            if job.hitl_queue_name or job.hitl_packet_id:
+            if job.routes_to_review:
                 push_completed_job(job, result, review_text=review_text)
             return True, False
         return False, _attach_or_discard(
@@ -611,6 +611,17 @@ class FinalizeView(APIView):
                     webhook_enqueued = dispatch_terminal_webhook(job, job.status.lower())
                     self._drop_staged_input(job, job_id, org_id)
                     if job.parent_id:
+                        # Released BEFORE the parent report, which dispatches
+                        # this job's followers. A follower now takes its slot
+                        # at dispatch, so reporting first asked for a slot
+                        # this very job was still holding: at a ceiling of 1
+                        # the follower was refused, left waiting, and no
+                        # release path could ever reach it -- it then failed
+                        # on the wait budget after its leader had run and been
+                        # billed. The `finally` below still releases, and
+                        # `release` is an idempotent ZREM, so the guarantee
+                        # that a slot is freed on every exit is unchanged.
+                        AgentKVConcurrencyLimiter.release(org_id, str(job_id))
                         rolled_up = self._report_to_parent(job)
             elif job is not None and success and job.status == JobStatus.CANCELLED:
                 # The job was already CANCELLED when this request read it, and

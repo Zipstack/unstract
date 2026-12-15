@@ -1277,11 +1277,28 @@ def _accept_multi(*, agent_kv_key, org_id: str, v: dict, hitl, spec: dict) -> Re
     # The document is resolved FIRST: a presigned spec has no bytes and no
     # page count until it is fetched, and `pages_total` below is a column on
     # every row this creates.
-    upload, doc_error = _document_for(spec, v)
+    # `_document_for` FETCHES for a presigned spec, and `presigned.fetch`
+    # raises. Uncaught here, every caller-side condition -- an expired
+    # signature, a 403, a 404, a deadline, a read timeout -- became a bare 500
+    # "A server error occurred", where the single-extractor path answers with
+    # the reason. The fetched temporary file leaked with it: nothing else
+    # deletes one, since it was not made by Django's upload handling.
+    try:
+        upload, doc_error = _document_for(spec, v)
+    except presigned.PresignedFetchError as refusal:
+        # The message carries no query string -- see `presigned.sanitized` --
+        # so it can be told to the caller.
+        logger.warning("agent-kv presigned fetch refused for a multi submit")
+        raise ValidationError({"presigned_urls": [refusal.message]}) from None
     if doc_error is not None:
-        return Response(
-            {"status": JobStatus.FAILED.lower(), "error": doc_error}, status=400
-        )
+        # Through the project handler, so the body is the published
+        # `ErrorResponse` shape. Hand-building `{status, error}` answered a
+        # 400 that matches neither declared branch of the spec the client's
+        # transport is generated from; the single-extractor path routes the
+        # same refusal this way.
+        if upload is not None:
+            upload.close()
+        raise ValidationError({"presigned_urls": [doc_error]})
     common = {
         "api_key": agent_kv_key,
         "organization_id": agent_kv_key.organization_id,
@@ -1352,7 +1369,10 @@ def _accept_multi(*, agent_kv_key, org_id: str, v: dict, hitl, spec: dict) -> Re
     try:
         name = document_name(upload)
         parent.input_name = name
-        if parent.hitl_queue_name:
+        # The parent reads the document only to push it for review, so this is
+        # the same question `_roll_up` asks -- a packet-routed parent that
+        # staged nothing opened its review with no preview.
+        if parent.routes_to_review:
             parent.input_ref = stage_input(org_id, str(parent.id), upload)
             staged.append(parent)
         for child in children:
@@ -1369,6 +1389,10 @@ def _accept_multi(*, agent_kv_key, org_id: str, v: dict, hitl, spec: dict) -> Re
             _discard_orphaned_input(job)
         # The leader only: it is the single child slotted above.
         AgentKVConcurrencyLimiter.release(org_id, str(leader.id))
+        # And hand it on, as every other release on this path does -- the
+        # sweep is not scheduled in this repo, so a release that does not
+        # promote leaves the slot idle until the next submit.
+        promote_after_release(parent.organization_id)
         message = "Job could not be accepted; nothing was billed."
         return Response(
             {"job_id": str(parent.id), "status": "failed", "error": message},
@@ -1397,6 +1421,10 @@ def _accept_multi(*, agent_kv_key, org_id: str, v: dict, hitl, spec: dict) -> Re
             JobStatus.FAILED,
             error=multi.DISPATCH_FAILED_ERROR,
         )
+        # The leader's slot was released by `dispatch_child`; hand it on now
+        # that the whole job is terminal, rather than from inside the refusal
+        # where it would have been offered to this job's own followers.
+        promote_after_release(parent.organization_id)
         return Response(
             {
                 "job_id": str(parent.id),

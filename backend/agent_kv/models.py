@@ -428,6 +428,29 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
     def is_multi(self) -> bool:
         return self.extractor == MULTI_EXTRACTOR_NAME
 
+    @property
+    def routes_to_review(self) -> bool:
+        """Whether anything will push this job to human review.
+
+        EITHER opt-in routes a copy, and a packet with no queue is a
+        destination in its own right -- `push_completed_job` returns early
+        only when both are empty, and `hitl_packet_id` is the
+        highest-precedence of the four review sources.
+
+        One predicate with one home, because four sites spread across three
+        modules each asked this question and three of them asked it as
+        `hitl_queue_name` alone. A multi-extractor job routed by packet was
+        therefore never pushed and never logged: its OCR text was fetched and
+        discarded, its roll-up skipped the push, and its document was never
+        staged for the reviewer to look at. Reading a bare `hitl_queue_name`
+        anywhere outside this property is how that returns.
+
+        Callers fetching with `.only()` must include BOTH columns.
+        """
+        return bool(
+            (self.hitl_queue_name or "").strip() or (self.hitl_packet_id or "").strip()
+        )
+
     @classmethod
     def mark_files_purged(cls, job_id, organization_id):
         """Record that this job's files are being destroyed; return the row as

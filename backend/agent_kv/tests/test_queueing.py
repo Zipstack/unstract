@@ -81,6 +81,19 @@ def _queued_job(**kw):
     # slot has this set, and left as a MagicMock it would shadow `created_at`
     # in that comparison and read as still-waiting for every shape.
     j.queued_at = kw.get("queued_at", None)
+    # Real for the same reason -- `expires_at < now` against a MagicMock
+    # raises TypeError, and these fakes drove ten such failures.
+    #
+    # Future by default, and NOT derived from `created_at`, deliberately: the
+    # default `created_at` is a year old so that the WAIT-BUDGET arm fires,
+    # and a row that old would really be past its 7-day TTL, which would send
+    # every one of these tests down the TTL branch instead. The two clocks are
+    # set independently here so each test exercises the arm it is about; the
+    # TTL arm has its own tests
+    # (`test_a_ttl_expired_queued_job_is_failed_even_under_the_master_stop`).
+    j.expires_at = kw.get(
+        "expires_at", timezone.now() + timedelta(seconds=365 * 24 * 3600)
+    )
     return j
 
 
@@ -331,9 +344,14 @@ def test_expired_queued_jobs_are_failed_with_their_own_reason(m_objects, m_mark)
     # against the queue budget and terminalized healthy jobs mid-run.
     from django.db.models import Q
 
+    # FOUR arms, in this order: the two TTL arms are built first because they
+    # are the ones the master stop does not remove, and the two budget arms
+    # are OR-ed on only while extraction is enabled.
     (predicate,) = m_objects.filter.call_args_list[0].args
     assert predicate == (
-        Q(**queueing.QUEUED, created_at__lt=cutoff)
+        Q(**queueing.QUEUED, expires_at__lt=frozen)
+        | Q(**queueing.WAITING_FOLLOWER, expires_at__lt=frozen)
+        | Q(**queueing.QUEUED, created_at__lt=cutoff)
         | Q(**queueing.WAITING_FOLLOWER, queued_at__lt=cutoff)
     )
     # Its own message, not phase 1's "never dispatched" -- which would send an
@@ -1247,6 +1265,68 @@ def test_a_wait_pinned_in_the_environment_still_gets_the_drain_invariant(
     )
 
 
+def test_the_wait_budget_is_clamped_to_the_result_ttl(
+    _org_ceiling_from_settings,
+):
+    """A budget longer than the TTL promises what storage has already deleted.
+
+    The drain invariant raises `wait` to whatever the admitted depth needs,
+    with no upper bound, and the promoter's filter carries no `expires_at`
+    clause. So the tail of a deep backlog was promoted, dispatched and BILLED
+    after its own `expires_at`, and every `GET /{job_id}/result` for it 404s.
+
+    Reachable at the shipped defaults: `AGENT_KV_MAX_QUEUED_PER_ORG=200`
+    against a ceiling of 1 needs 720000s to drain -- 8.33 days, past the
+    7-day `AGENT_KV_RESULT_TTL_DAYS`.
+
+    Fails if the clamp is removed, and the depth assertion fails if the clamp
+    lands without bringing a DERIVED depth down with it, which would leave the
+    drain invariant violated in the other direction.
+    """
+    _org_ceiling_from_settings.side_effect = lambda org_id, **kw: 1
+    ttl_days = 7
+    with override_settings(
+        AGENT_KV_RESULT_TTL_DAYS=ttl_days,
+        AGENT_KV_MAX_QUEUED_PER_ORG=200,
+        AGENT_KV_MAX_QUEUED_PER_ORG_PINNED=True,
+        AGENT_KV_MAX_QUEUED_PER_ORG_PINNED_IS_UNSET=False,
+    ):
+        unclamped = queue_bounds.drain_seconds(200, 1)
+        assert unclamped > ttl_days * 86400, (
+            "vacuous unless the depth really does need longer than the TTL to "
+            "drain -- that excess is the whole defect"
+        )
+        wait, depth = queueing._org_queue_bounds("x")
+
+    assert wait <= ttl_days * 86400
+    # A pinned depth is left alone: the pair is the operator's and it is
+    # visible, and the expiry sweep's TTL arm is what stops the tail outliving
+    # its own result.
+    assert depth == 200
+
+
+def test_a_derived_depth_never_needs_the_clamp(
+    _org_ceiling_from_settings,
+):
+    """Why the clamp does not touch the depth, asserted rather than claimed.
+
+    The derived pair is self-consistent at one full batch's drain whatever the
+    ceiling: `wait_budget_seconds` IS `drain_seconds(MAX_FILES_PER_SUBMIT, c)`
+    and `max_queued` floors at that same batch. So a derived depth drains in
+    32 cycles -- 115200s, 1.33 days -- which is inside the 7-day TTL with room
+    to spare, and lowering the depth under the clamp would be dead code.
+
+    Fails if either derivation stops agreeing, which is the assumption the
+    clamp's comment rests on.
+    """
+    for ceiling in (1, 2, 5, 10):
+        _org_ceiling_from_settings.side_effect = lambda org_id, _c=ceiling, **kw: _c
+        with override_settings(AGENT_KV_RESULT_TTL_DAYS=7):
+            wait, depth = queueing._org_queue_bounds("x")
+        assert queue_bounds.drain_seconds(depth, ceiling) <= 7 * 86400, ceiling
+        assert wait < 7 * 86400, ceiling
+
+
 def test_the_bounds_follow_the_platform_ceiling_when_it_is_the_binding_one(
     _org_ceiling_from_settings,
 ):
@@ -1515,31 +1595,90 @@ def test_the_master_stop_stops_the_queued_backlog_too(
 @mock.patch.object(queueing, "dispatch_terminal_webhook")
 @mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
 @mock.patch.object(AgentKVJob, "objects")
-def test_the_master_stop_stops_the_expiry_sweep_too(
+def test_the_master_stop_stops_the_budget_arms_but_never_the_ttl_arm(
     m_objects, m_mark, m_hook, m_drop, settings
 ):
-    """Freezing promotion while the expiry ran destroyed what the freeze preserved.
+    """Freezing promotion while the budget expiry ran destroyed what the freeze
+    preserved -- but freezing the WHOLE phase stranded the documents instead.
 
     `promote_for_organization` returns 0 under the stop and leaves the rows
     QUEUED with their payloads, which is what `sample.env` and the API
-    reference promise -- turn the flag back on and they resume. But this
-    phase's clock is `created_at` and it does not stop while the flag is off,
-    so the freeze held each row in place while its budget ran out underneath
-    it, and then this phase wrote FAILED and `_drop_staged_input` DELETED the
-    staged document. The operator reached for the lever to stop spend and it
-    destroyed the documents instead.
+    reference promise -- turn the flag back on and they resume. The budget
+    arms' clock is `created_at` and it does not stop while the flag is off, so
+    leaving them running held each row in place while its budget ran out
+    underneath it, and then this phase wrote FAILED and `_drop_staged_input`
+    DELETED the staged document. The operator reached for the lever to stop
+    spend and it destroyed the documents instead.
 
-    Fails if the flag check in `fail_expired_queued_jobs` is removed.
+    Gating the whole function was the first fix and it went too far: a row
+    past its own `expires_at` was then reclaimable by nothing at all, since
+    `run_ttl_cleanup` only sees TERMINAL rows. So the TTL arm stays in the
+    query under the stop and the budget arms leave it.
+
+    Asserted on the PREDICATE rather than the outcome, because that is where
+    the protection now lives: this module's suite runs without a database, so
+    the wired `filter` returns its candidates whatever the query said. A row
+    inside its TTL cannot be SELECTED under the stop, which is the guarantee
+    the outcome assertions used to stand for.
+
+    Fails if the flag check in `fail_expired_queued_jobs` is removed, and
+    equally if it is widened back over the whole function.
     """
     settings.AGENT_KV_EXTRACTION_ENABLED = False
-    _wire_candidates(m_objects, [_queued_job()])
+    _wire_candidates(m_objects, [])
 
     assert queueing.fail_expired_queued_jobs() == 0
 
+    from django.db.models import Q
+
+    (predicate,) = m_objects.filter.call_args_list[0].args
+    rendered = str(predicate)
+    # The TTL arm survives the stop; neither wait-budget clock appears at all.
+    assert "expires_at__lt" in rendered
+    assert "created_at__lt" not in rendered
+    assert "queued_at__lt" not in rendered
+    assert predicate == (
+        Q(**queueing.QUEUED, expires_at__lt=mock.ANY)
+        | Q(**queueing.WAITING_FOLLOWER, expires_at__lt=mock.ANY)
+    )
     m_mark.assert_not_called()
     m_hook.assert_not_called()
     # The one that is irreversible.
     m_drop.assert_not_called()
+
+
+@mock.patch.object(queueing, "_drop_staged_input")
+@mock.patch.object(queueing, "dispatch_terminal_webhook")
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_ttl_expired_queued_job_is_failed_even_under_the_master_stop(
+    m_objects, m_mark, m_hook, m_drop, settings
+):
+    """Its result is unreadable whatever the operator does next.
+
+    The runbook sanctions leaving the stop on indefinitely and calls that
+    reversible. Past `AGENT_KV_RESULT_TTL_DAYS` it is not: the result is gone
+    when the lever lifts, and until this arm existed the row stayed PENDING,
+    which `run_ttl_cleanup` does not select -- so the customer's staged
+    document was retained past the stated window with nothing able to reclaim
+    it. The retention promise is not the operator's to suspend.
+
+    The error is its OWN, not the wait-budget one: this job never waited too
+    long for a slot, so `QUEUE_TIMEOUT_ERROR` would send a caller looking for
+    saturation that never happened.
+    """
+    settings.AGENT_KV_EXTRACTION_ENABLED = False
+    past = timezone.now() - timedelta(seconds=60)
+    # Inside its wait budget, so ONLY the TTL arm can account for this.
+    job = _queued_job(expires_at=past, created_at=timezone.now())
+    _wire_candidates(m_objects, [job])
+
+    assert queueing.fail_expired_queued_jobs() == 1
+
+    _, kwargs = m_mark.call_args
+    assert kwargs["error"] == queueing.QUEUE_EXPIRED_ERROR
+    assert kwargs["error"] != queueing.QUEUE_TIMEOUT_ERROR
+    m_drop.assert_called_once()
 
 
 @mock.patch.object(queueing, "dispatch_job", side_effect=RuntimeError("boom"))
