@@ -78,9 +78,12 @@ export function useDocumentSelection(
   const shown = useRef(current.selectedId);
   shown.current = current.selectedId;
   // What the server holds, to go back to when a save fails. A tool switch
-  // or a removal starts a new epoch, so a save that lands later from before
-  // it cannot set a document of another tool, or a removed one.
+  // starts a new epoch, so a save that lands later from before it cannot set
+  // a document of another tool.
   const held = useRef<Held>({ toolId, id: saved, epoch: 0 });
+  // A save that lands after its document was removed cannot set it either;
+  // saves of the documents still listed keep counting.
+  const removedIds = useRef<ReadonlySet<string>>(new Set());
   if (held.current.toolId !== toolId) {
     held.current = { toolId, id: saved, epoch: held.current.epoch + 1 };
   } else if (!current.chosen && held.current.id !== saved) {
@@ -110,7 +113,9 @@ export function useDocumentSelection(
         const signal = AbortSignal.timeout(saveTimeoutMs);
         try {
           await mutateAsync({ toolId, documentId: documentId ?? "", signal });
-          if (held.current.epoch === epoch) {
+          const live =
+            documentId === null || !removedIds.current.has(documentId);
+          if (held.current.epoch === epoch && live) {
             held.current = { ...held.current, id: documentId };
           }
         } catch {
@@ -139,11 +144,8 @@ export function useDocumentSelection(
       const next = remaining[0] ?? null;
       const gone =
         held.current.id === documentId || shown.current === documentId;
-      held.current = {
-        ...held.current,
-        id: gone ? next : held.current.id,
-        epoch: held.current.epoch + 1,
-      };
+      removedIds.current = new Set([...removedIds.current, documentId]);
+      held.current = { ...held.current, id: gone ? next : held.current.id };
       if (documentId !== shown.current) {
         return;
       }

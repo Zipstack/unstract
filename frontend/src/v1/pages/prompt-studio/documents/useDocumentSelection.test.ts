@@ -244,6 +244,19 @@ it("never goes back to a document removed while its save was open", async () => 
   expect(result.current.selectedId).toBe("c");
 });
 
+it("keeps a save that lands after another document is removed", async () => {
+  const saves = serveSaves();
+  const { result } = renderHookV1(() => useDocumentSelection(TOOL_ID, "a"));
+  act(() => result.current.select("b"));
+  await waitFor(() => expect(saves).toHaveLength(1));
+  act(() => result.current.removed("c", ["a", "b"]));
+  await act(async () => saves[0]?.answer(200));
+  act(() => result.current.select("d"));
+  await waitFor(() => expect(saves).toHaveLength(2));
+  await act(async () => saves[1]?.answer(500));
+  await waitFor(() => expect(result.current.selectedId).toBe("b"));
+});
+
 it("gives up on a save that never answers, so the next choice is saved", async () => {
   const saved: unknown[] = [];
   let hung = false;
