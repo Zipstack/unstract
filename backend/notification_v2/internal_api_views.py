@@ -450,14 +450,14 @@ def _mark_buffer_rows(
         organization_id=org_id,
         status=BufferStatus.SENDING.value,
     )
-    undelivered = (
-        list(rows.values_list("id", flat=True))
-        if target_status == BufferStatus.DEAD_LETTER.value
-        else []
-    )
-    updated: int = rows.update(status=target_status)
-    if undelivered:
-        _log_undelivered(undelivered)
+    # Locked, so that `changed` is exactly what this request updates.
+    with transaction.atomic():
+        changed = list(
+            rows.select_for_update().order_by("id").values_list("id", flat=True)
+        )
+        updated: int = rows.filter(id__in=changed).update(status=target_status)
+    if changed and target_status == BufferStatus.DEAD_LETTER.value:
+        _log_undelivered(changed)
     logger.info(
         "metric=notification_batch_dispatched_total result=%s rows=%d",
         metric_result,

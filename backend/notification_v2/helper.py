@@ -6,6 +6,7 @@ from datetime import timedelta
 from typing import Any
 
 from account_v2.models import Organization
+from django.db import connection, transaction
 from django.utils import timezone
 
 from notification_v2.enums import (
@@ -143,7 +144,13 @@ def dispatch_notifications(
     """
     for notification in notifications:
         try:
-            enqueue(notification, payload)
+            # A savepoint when the caller is in a transaction, which a failed
+            # insert would otherwise break.
+            with transaction.atomic():
+                enqueue(notification, payload)
+                # A notification deleted meanwhile fails here, not at the
+                # caller's commit.
+                connection.check_constraints()
         except Exception:
             # A dropped enqueue means a failure alert may never be delivered —
             # the exact event this feature exists to surface. Emit a metric so

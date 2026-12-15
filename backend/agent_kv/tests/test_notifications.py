@@ -3,6 +3,8 @@
 import json
 import logging
 import os
+import threading
+import time
 from unittest import mock
 
 import django
@@ -16,8 +18,13 @@ if not apps.ready:
 from account_v2.models import Organization, User  # noqa: E402
 from api_v2.models import APIDeployment  # noqa: E402
 from django.conf import settings  # noqa: E402
-from django.db import connection  # noqa: E402
-from django.test import RequestFactory, TestCase, override_settings  # noqa: E402
+from django.db import DatabaseError, connection, transaction  # noqa: E402
+from django.test import (  # noqa: E402
+    RequestFactory,
+    TestCase,
+    TransactionTestCase,
+    override_settings,
+)
 from django.test.utils import CaptureQueriesContext  # noqa: E402
 from django.urls import resolve  # noqa: E402
 from django.utils import timezone  # noqa: E402
@@ -801,3 +808,136 @@ class TestEveryTerminalPath(MultiExtractorTestCase):
             "agent_kv.notifications.dispatch_notifications", side_effect=RuntimeError
         ):
             assert self.end(JobStatus.COMPLETED) == []
+
+    def test_one_the_database_refuses_costs_neither_the_job_nor_the_others(self):
+        from notification_v2 import helper
+
+        refused = self.notify("refused")
+        original = helper.enqueue
+
+        def enqueue(notification, payload):
+            if notification.id == refused.id:
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT 1/0")
+            return original(notification, payload)
+
+        job = self.submit_one()
+        with mock.patch.object(helper, "enqueue", enqueue):
+            assert AgentKVJob.mark_terminal(job.id, self.org.id, JobStatus.COMPLETED)
+
+        job.refresh_from_db()
+        assert job.status == JobStatus.COMPLETED
+        [row] = NotificationBuffer.objects.all()
+        assert row.notification_id == self.notification.id
+
+    def test_the_job_and_its_notifications_are_saved_together(self):
+        from agent_kv import notifications
+
+        original = notifications.notify_terminal
+
+        def connection_lost_after(job_id):
+            original(job_id)
+            assert NotificationBuffer.objects.count() == 1
+            transaction.set_rollback(True)
+
+        job = self.submit_one()
+        with (
+            mock.patch.object(notifications, "notify_terminal", connection_lost_after),
+            pytest.raises(DatabaseError),
+        ):
+            AgentKVJob.mark_terminal(job.id, self.org.id, JobStatus.COMPLETED)
+
+        job.refresh_from_db()
+        assert job.status == JobStatus.RUNNING
+        assert not NotificationBuffer.objects.exists()
+
+
+class TestTwoConnections(TransactionTestCase):
+    def setUp(self):
+        self.org = Organization.objects.create(
+            display_name="Acme", organization_id="org_race", name="race"
+        )
+        self.key = AgentKVKey.objects.create(name="k", organization=self.org)
+        self.job = AgentKVJob.objects.create(api_key=self.key, organization=self.org)
+
+    def notify(self, name):
+        return Notification.objects.create(
+            name=name, agent_kv_key=self.key, url=URL, platform="API", is_active=True
+        )
+
+    def test_a_notification_deleted_meanwhile_does_not_cost_the_job(self):
+        from notification_v2 import helper
+
+        deleted, kept = self.notify("deleted"), self.notify("kept")
+        original = helper.enqueue
+
+        def delete():
+            try:
+                Notification.objects.filter(id=deleted.id).delete()
+            finally:
+                connection.close()
+
+        def enqueue(notification, payload):
+            if notification.id == deleted.id:
+                other = threading.Thread(target=delete)
+                other.start()
+                other.join(timeout=10)
+            return original(notification, payload)
+
+        with mock.patch.object(helper, "enqueue", enqueue):
+            assert AgentKVJob.mark_terminal(
+                self.job.id, self.org.id, JobStatus.COMPLETED
+            )
+
+        self.job.refresh_from_db()
+        assert self.job.status == JobStatus.COMPLETED
+        assert not Notification.objects.filter(id=deleted.id).exists()
+        [row] = NotificationBuffer.objects.all()
+        assert row.notification_id == kept.id
+
+    def test_a_failure_report_that_loses_to_a_success_logs_nothing(self):
+        org, job, notification = self.org, self.job, self.notify("n")
+        row = NotificationBuffer.objects.create(
+            notification=notification,
+            organization=org,
+            webhook_url=URL,
+            payload={"execution_id": str(job.id)},
+            platform="API",
+            auth_sig="s",
+            flush_after=timezone.now(),
+            status="SENDING",
+        )
+        body = {"buffer_row_ids": [str(row.id)], "organization_id": org.id}
+        answers = []
+
+        def report_failure():
+            try:
+                out = buffer_views.mark_buffer_dead_letter(
+                    RequestFactory().post("/x", body, content_type="application/json")
+                )
+                answers.append(json.loads(out.content))
+            finally:
+                connection.close()
+
+        failure = threading.Thread(target=report_failure)
+        with transaction.atomic():
+            NotificationBuffer.objects.filter(id=row.id).update(status="DISPATCHED")
+            failure.start()
+            self._until_a_query_waits_for_a_lock()
+        failure.join(timeout=10)
+
+        assert answers == [{"status": "success", "updated": 0}]
+        assert not AgentKVJobLog.objects.exists()
+
+    @staticmethod
+    def _until_a_query_waits_for_a_lock():
+        for _ in range(100):
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT count(*) FROM pg_locks WHERE NOT granted "
+                    "AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
+                )
+                if cursor.fetchone()[0]:
+                    return
+            time.sleep(0.05)
+        raise AssertionError("the failure report never waited")

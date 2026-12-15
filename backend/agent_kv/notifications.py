@@ -21,12 +21,14 @@ _EXECUTION_STATUS = {
 
 
 def notify_terminal(job_id) -> None:
-    """Queue the key's notifications for a job that has just finished.
+    """Queue the key's notifications, in the transaction that finishes the job.
 
-    Never raises: the job has already finished, whatever happens here.
+    Never raises, and undoes only its own work: a notification that cannot be
+    queued must not cost the job its result.
     """
     try:
-        _notify(job_id)
+        with transaction.atomic():
+            _notify(job_id)
     except Exception:
         logger.exception("agent-kv: notifications for job %s failed", job_id)
 

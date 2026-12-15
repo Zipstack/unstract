@@ -1,8 +1,7 @@
 import uuid
-from functools import partial
 
 from account_v2.models import User
-from django.db import models, transaction
+from django.db import DatabaseError, models, transaction
 from django.utils import timezone
 from utils.models.base_model import BaseModel
 from utils.models.organization_mixin import DefaultOrganizationMixin
@@ -525,16 +524,20 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
             fields["result_ref"] = result_ref
         if usage_summary is not None:
             fields["usage_summary"] = usage_summary
+        from agent_kv.notifications import notify_terminal
+
         rows = cls.objects.filter(id=job_id, organization_id=organization_id)
         if require:
             rows = rows.filter(**require)
-        updated = rows.exclude(status__in=list(cls.TERMINAL)).update(**fields)
-        if updated != 1:
-            return False
-        # Here because every terminal path comes through, and only the winner.
-        from agent_kv.notifications import notify_terminal
-
-        transaction.on_commit(partial(notify_terminal, job_id))
+        # One transaction, so a job cannot finish and lose its notifications.
+        with transaction.atomic():
+            updated = rows.exclude(status__in=list(cls.TERMINAL)).update(**fields)
+            if updated != 1:
+                return False
+            notify_terminal(job_id)
+            if transaction.get_rollback():
+                # `atomic` would undo the status without raising.
+                raise DatabaseError(f"could not finish job {job_id}")
         return True
 
 
