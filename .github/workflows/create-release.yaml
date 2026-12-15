@@ -40,7 +40,8 @@ jobs:
   create-release:
     runs-on: ubuntu-latest
     # Deployment-branch policy is main + release/*. The vX.Y.Z-hotfix dispatch
-    # mode is dead (hotfixes go through release lines) and fails here by design.
+    # mode is dead and fails here by design (hotfixes ship via the release/X.Y
+    # line process, not this workflow — this workflow only accepts main).
     environment: release-bot
     permissions:
       contents: write
