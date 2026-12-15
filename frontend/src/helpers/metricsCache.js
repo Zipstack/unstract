@@ -14,6 +14,7 @@ const CACHE_PREFIX = "dashboard_metrics_";
 // Cache TTLs matching backend settings (in milliseconds)
 const CACHE_TTL = {
   overview: 5 * 60 * 1000, // 5 minutes (DASHBOARD_CACHE_TTL_OVERVIEW)
+  superextract: 5 * 60 * 1000, // Same as overview
   summary: 15 * 60 * 1000, // 15 minutes (DASHBOARD_CACHE_TTL_SUMMARY)
   series: 30 * 60 * 1000, // 30 minutes (DASHBOARD_CACHE_TTL_SERIES)
   "live-summary": 15 * 60 * 1000, // Same as summary

@@ -3,7 +3,9 @@
 import logging
 from collections import defaultdict
 from datetime import datetime, timedelta
+from typing import Any
 
+from agent_kv.models import JobExtractor
 from django.conf import settings
 from django.core.cache import cache
 from django.db.models import Avg, Max, Min, Sum
@@ -51,6 +53,7 @@ from .serializers import (
     RecentActivityQuerySerializer,
 )
 from .services import MetricsQueryService
+from .superextract import recent_jobs, usage_breakdown
 
 logger = logging.getLogger(__name__)
 
@@ -686,16 +689,11 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
             status=status.HTTP_200_OK,
         )
 
-    @action(detail=False, methods=["get"], url_path="overview")
-    @cache_metrics_response(endpoint="overview")
-    def overview(self, request: Request) -> Response:
-        """Get a quick overview of recent metrics.
+    def _overview_metrics(self, request: Request) -> tuple[datetime, datetime, str, Any]:
+        """The range, source table and rows an overview request covers.
 
-        Query Parameters:
-            start_date: Start of date range (ISO 8601, optional)
-            end_date: End of date range (ISO 8601, optional)
-
-        If dates are not provided, defaults to last 7 days.
+        Dates default to the last 7 days. Shared with ``superextract``, so the
+        overview tiles and the SuperExtract tab always cover the same rows.
         """
         # Parse optional date parameters (default to last 7 days)
         end_date_str = request.query_params.get("end_date")
@@ -721,9 +719,6 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
         else:
             start_date = end_date - timedelta(days=7)
 
-        # Calculate days in range for response
-        days = (end_date - start_date).days
-
         # Auto-select source based on date range
         source = self._select_source({"start_date": start_date, "end_date": end_date})
         ts_field = self._get_timestamp_field(source)
@@ -735,6 +730,22 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
                 f"{ts_field}__lte": end_date if source == "hourly" else end_date.date(),
             }
         )
+        return start_date, end_date, source, queryset
+
+    @action(detail=False, methods=["get"], url_path="overview")
+    @cache_metrics_response(endpoint="overview")
+    def overview(self, request: Request) -> Response:
+        """Get a quick overview of recent metrics.
+
+        Query Parameters:
+            start_date: Start of date range (ISO 8601, optional)
+            end_date: End of date range (ISO 8601, optional)
+
+        If dates are not provided, defaults to last 7 days.
+        """
+        start_date, end_date, source, queryset = self._overview_metrics(request)
+        ts_field = self._get_timestamp_field(source)
+        days = (end_date - start_date).days
 
         # Get totals per metric
         totals = (
@@ -780,6 +791,29 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
                 "daily_trend": daily_trend,
             },
             status=status.HTTP_200_OK,
+        )
+
+    @action(detail=False, methods=["get"], url_path="superextract")
+    @cache_metrics_response(endpoint="superextract")
+    def superextract(self, request: Request) -> Response:
+        """SuperExtract jobs, pages and cost by extractor, API key and day.
+
+        Query Parameters:
+            start_date, end_date: As for ``overview``
+            refresh: If "true", bypass cache
+
+        Returns:
+            200: Totals, ``by_extractor``, ``by_api_key`` and ``daily_trend``
+        """
+        self._get_organization()
+        start_date, end_date, source, queryset = self._overview_metrics(request)
+        return Response(
+            {
+                "start_date": start_date.isoformat(),
+                "end_date": end_date.isoformat(),
+                "source": source,
+                **usage_breakdown(queryset, self._get_timestamp_field(source)),
+            }
         )
 
     @action(detail=False, methods=["get"], url_path="live-summary")
@@ -921,7 +955,7 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
                             "id": serializers.UUIDField(),
                             "execution_id": serializers.UUIDField(),
                             "type": serializers.ChoiceField(
-                                choices=["etl", "api", "workflow"]
+                                choices=["etl", "api", "workflow", "superextract"]
                             ),
                             "surface": serializers.ChoiceField(
                                 choices=ActivitySurface.choices,
@@ -933,6 +967,11 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
                             "workflow_name": serializers.CharField(),
                             "created_at": serializers.DateTimeField(),
                             "execution_time": serializers.FloatField(allow_null=True),
+                            "extractor": serializers.ChoiceField(
+                                choices=JobExtractor.choices,
+                                required=False,
+                                help_text="SuperExtract jobs only.",
+                            ),
                             "total_tokens": serializers.IntegerField(),
                             "cost": serializers.FloatField(),
                         },
@@ -969,7 +1008,8 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
             429: ErrorResponse429Serializer,
         },
         description=(
-            "Recent file executions, newest first. Without any of start_date, "
+            "Recent file executions and SuperExtract jobs, newest first; the paged "
+            "form lists file executions only. Without any of start_date, "
             "end_date, status, surface, page or page_size (with a value) the response is the "
             "original one: limit rows and no counts. Passing any of them returns "
             "the paged form with counts. See dashboard_metrics/README.md."
@@ -984,6 +1024,7 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
         - etl: ETL pipeline executions
         - api: API deployment requests
         - workflow: Manual workflow/prompt studio executions
+        - superextract: SuperExtract jobs (default form only)
 
         Query Parameters:
             limit: Maximum records to return (default 10, max 50)
@@ -1007,7 +1048,12 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
         except (ValueError, TypeError):
             limit = 10
 
-        data = MetricsQueryService.get_recent_activity(org_id, limit)
+        data = sorted(
+            MetricsQueryService.get_recent_activity(org_id, limit)
+            + recent_jobs(org_id, limit),
+            key=lambda row: datetime.fromisoformat(row["created_at"]),
+            reverse=True,
+        )[:limit]
         return Response({"activity": data})
 
     def _recent_activity_page(self, request: Request, org_id: str) -> Response:

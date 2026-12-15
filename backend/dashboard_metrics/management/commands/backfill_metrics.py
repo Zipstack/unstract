@@ -11,7 +11,8 @@ month is not under-counted, but it is frozen at the stored figure until daily is
 repaired, and the daily tier the dashboards read stays wrong meanwhile. Repair daily.
 
 It never lowers a stored metric_value: the sources shrink after aggregation (HITL TTL
-cleanup, workflow deletes), so a lower recount keeps the stored row. The scheduled
+cleanup, workflow deletes), so a lower recount keeps the stored row. SuperExtract rows are
+the exception: its job rows are never deleted, so a recount replaces them. The scheduled
 aggregator still rewrites rows inside its own window. Monthly is summed from the
 daily rows after their check, so a month never sits below its own days.
 
@@ -43,7 +44,7 @@ from dashboard_metrics.models import (
     MetricType,
 )
 from dashboard_metrics.services import MetricsQueryService
-from dashboard_metrics.tasks import truncate_to_day
+from dashboard_metrics.tasks import aggregate_superextract, truncate_to_day
 
 logger = logging.getLogger(__name__)
 
@@ -263,6 +264,20 @@ class Command(BaseCommand):
                         d_count = self._bulk_upsert_daily(daily_data)
                         total_stats["daily"]["upserted"] += d_count
                         self.stdout.write(f"  Daily: {d_count} upserted")
+
+                    superextract_rows = aggregate_superextract(
+                        current_org_id,
+                        hourly_start=None if skip_hourly else start_date,
+                        daily_start=None if skip_daily else start_date,
+                        end_date=end_date,
+                    )
+                    for tier, count in superextract_rows.items():
+                        total_stats[tier]["upserted"] += count
+                    self.stdout.write(
+                        f"  SuperExtract: {superextract_rows['hourly']} hourly, "
+                        f"{superextract_rows['daily']} daily, "
+                        f"{superextract_rows['monthly']} monthly upserted"
+                    )
 
                     if not skip_monthly:
                         if not skip_daily:

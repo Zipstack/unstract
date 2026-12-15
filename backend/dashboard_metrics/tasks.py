@@ -27,6 +27,7 @@ from django.db.utils import DatabaseError, OperationalError
 from django.utils import timezone
 from workflow_manager.workflow_v2.models.execution import WorkflowExecution
 
+from . import superextract
 from .models import (
     EventMetricsDaily,
     EventMetricsHourly,
@@ -913,6 +914,43 @@ def _collect_org_metrics(
     return hourly_agg, daily_agg, errors
 
 
+def aggregate_superextract(
+    org_id: str,
+    *,
+    hourly_start: datetime | None,
+    daily_start: datetime | None,
+    end_date: datetime,
+) -> dict[str, int]:
+    """Recount one org's SuperExtract jobs and replace the stored rows.
+
+    A ``None`` start skips that tier. Both starts are widened to a whole bucket,
+    because a bucket is replaced by its recount. Monthly follows daily. All of
+    it is atomic, so a reader never sees a job's usage missing.
+
+    Returns:
+        Rows upserted per tier
+    """
+    upserted = {"hourly": 0, "daily": 0, "monthly": 0}
+    with transaction.atomic():
+        if hourly_start is not None:
+            start = _truncate_to_hour(hourly_start)
+            rows = superextract.collect(org_id, start, end_date, Granularity.HOUR)
+            superextract.drop_stale(org_id, rows, start, end_date, Granularity.HOUR)
+            upserted["hourly"] = _bulk_upsert_hourly(rows)
+        if daily_start is not None:
+            start = truncate_to_day(daily_start)
+            rows = superextract.collect(org_id, start, end_date, Granularity.DAY)
+            months = superextract.drop_stale(
+                org_id, rows, start, end_date, Granularity.DAY
+            )
+            months |= {date.fromisoformat(key[1]).replace(day=1) for key in rows}
+            upserted["daily"] = _bulk_upsert_daily(rows)
+            monthly = superextract.rebuild_months(org_id, months)
+            if monthly:
+                upserted["monthly"] = _upsert_monthly(monthly)
+    return upserted
+
+
 def _aggregate_org(
     org: Organization,
     *,
@@ -940,11 +978,27 @@ def _aggregate_org(
     if daily_agg:
         stats["daily"]["upserted"] += _bulk_upsert_daily(daily_agg)
 
+    try:
+        upserted = aggregate_superextract(
+            str(org.id),
+            hourly_start=hourly_start if _writes_hourly(tier) else None,
+            daily_start=daily_start if _writes_daily_monthly(tier) else None,
+            end_date=end_date,
+        )
+    except SoftTimeLimitExceeded:
+        raise
+    except Exception:
+        logger.exception("Error aggregating SuperExtract jobs for org %s", org.id)
+        stats["errors"] += 1
+    else:
+        for granularity, count in upserted.items():
+            stats[granularity]["upserted"] += count
+
     stats["orgs_processed"] += 1
 
 
 def _active_org_ids(end_date: datetime, window_start: datetime) -> set:
-    """Organizations with execution or page activity in the prefilter lookback.
+    """Organizations with execution, page or SuperExtract activity in the lookback.
 
     Never narrower than the caller's own query window: a widened
     source_window_days must not be prefiltered back down to the default
@@ -952,6 +1006,8 @@ def _active_org_ids(end_date: datetime, window_start: datetime) -> set:
 
     Page usage is unioned in because Prompt Studio records pages without a
     workflow execution; an org using only Prompt Studio would get no rows.
+    SuperExtract jobs are too: one that fails early, or reads its document from
+    the OCR cache, records neither.
     """
     cutoff = min(
         window_start,
@@ -970,7 +1026,7 @@ def _active_org_ids(end_date: datetime, window_start: datetime) -> set:
             )
         ).values_list("id", flat=True)
     )
-    return executing | paging
+    return executing | paging | superextract.organizations_with_jobs_since(cutoff)
 
 
 def _build_result(

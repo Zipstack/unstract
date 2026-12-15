@@ -1,6 +1,6 @@
-"""Shape guards for the two index migrations added by UN-4672.
+"""Shape guards for the index migrations behind the dashboard's queries.
 
-Both tables take live writes, so each index is built ``CONCURRENTLY`` in a
+Two from UN-4672 and one from UN-4772. The tables take live writes, so each index is built ``CONCURRENTLY`` in a
 hand-written, non-atomic migration whose ``AddIndex`` updates model state only. The
 suite runs with ``--no-migrations``, so the migration SQL is never executed in CI;
 regenerating either migration from ``Meta.indexes`` would land a write-blocking build
@@ -16,6 +16,7 @@ from __future__ import annotations
 import importlib
 
 from account_v2.models import PlatformKey
+from agent_kv.models import AgentKVJob
 from django.db import DatabaseError, connection, migrations, transaction
 from django.db.utils import ProgrammingError
 from django.test import SimpleTestCase, TestCase
@@ -39,6 +40,15 @@ _CASES = [
         "columns": "(key)",
         "table": "platform_key",
         "other_column": "key_name",
+    },
+    {
+        "module": "agent_kv.migrations.0020_agent_kv_job_org_created_idx",
+        "model": AgentKVJob,
+        "name": "agent_kv_job_org_created_idx",
+        "fields": ["organization", "created_at"],
+        "columns": "(organization_id, created_at)",
+        "table": "agent_kv_job",
+        "other_column": "created_at",
     },
 ]
 

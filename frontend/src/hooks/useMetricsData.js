@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { getCached, setCache } from "../helpers/metricsCache";
 import { useSessionStore } from "../store/session-store";
@@ -82,6 +82,79 @@ function useMetricsOverview(startDate = null, endDate = null) {
   const refetch = useCallback(() => fetchOverview(true), [fetchOverview]);
 
   return { data, loading, error, refetch };
+}
+
+/**
+ * Hook for fetching SuperExtract usage by extractor, API key and day.
+ *
+ * Takes the same dates as useMetricsOverview, so both cover the same range.
+ *
+ * @param {string} startDate - Start date (ISO 8601)
+ * @param {string} endDate - End date (ISO 8601)
+ * @return {Object} { data, loading, error, refetch }
+ */
+function useSuperExtractUsage(startDate, endDate) {
+  const [state, setState] = useState({ data: null, loading: true, error: "" });
+  const axiosPrivate = useAxiosPrivate();
+  const orgId = useSessionStore().sessionDetails?.orgId;
+  // Only the newest request may set state: ranges can be changed faster than
+  // they load.
+  const latest = useRef(0);
+
+  const fetchUsage = useCallback(
+    async (skipCache = false) => {
+      latest.current += 1;
+      const request = latest.current;
+      if (!orgId || !startDate || !endDate) {
+        setState({ data: null, loading: false, error: "" });
+        return;
+      }
+
+      const cacheParams = { org: orgId, startDate, endDate };
+      const cached = skipCache ? null : getCached("superextract", cacheParams);
+      if (cached) {
+        setState({ data: cached, loading: false, error: "" });
+        return;
+      }
+
+      setState((prev) => ({ ...prev, loading: true, error: "" }));
+      try {
+        const params = new URLSearchParams({
+          start_date: startDate,
+          end_date: endDate,
+        });
+        if (skipCache) {
+          params.append("refresh", "true");
+        }
+        const { data } = await axiosPrivate.get(
+          `/api/v1/unstract/${orgId}/metrics/superextract/?${params}`,
+        );
+        setCache("superextract", cacheParams, data);
+        if (request === latest.current) {
+          setState({ data, loading: false, error: "" });
+        }
+      } catch (err) {
+        if (request === latest.current) {
+          setState({
+            data: null,
+            loading: false,
+            error:
+              err.response?.data?.message ||
+              "Failed to fetch SuperExtract usage",
+          });
+        }
+      }
+    },
+    [axiosPrivate, orgId, startDate, endDate],
+  );
+
+  useEffect(() => {
+    fetchUsage();
+  }, [fetchUsage]);
+
+  const refetch = useCallback(() => fetchUsage(true), [fetchUsage]);
+
+  return { ...state, refetch };
 }
 
 /**
@@ -285,4 +358,5 @@ export {
   useMetricsOverview,
   useRecentActivity,
   useSubscriptionUsage,
+  useSuperExtractUsage,
 };

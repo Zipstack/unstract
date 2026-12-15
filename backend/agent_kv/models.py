@@ -299,6 +299,12 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
             # A multi-extractor parent's children (`job.children`), read on
             # every roll-up, and the CASCADE when a parent is deleted.
             models.Index(fields=["parent"], name="agent_kv_job_parent_idx"),
+            # The dashboard: one organization's submitted jobs by creation time.
+            models.Index(
+                fields=["organization", "created_at"],
+                name="agent_kv_job_org_created_idx",
+                condition=models.Q(parent__isnull=True),
+            ),
         ]
 
     @property

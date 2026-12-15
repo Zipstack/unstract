@@ -6,6 +6,7 @@ import {
   MessagesSquare,
   Rocket,
   RotateCw,
+  Sparkles,
   Zap,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -30,6 +31,7 @@ import { DeploymentUsageTable } from "./LLMUsageTable";
 import { HITLChart, PagesChart, TrendAnalysisChart } from "./MetricsChart";
 import { MetricsSummary } from "./MetricsSummary";
 import { RecentActivity } from "./RecentActivity";
+import { hasSuperExtract, SuperExtractUsage } from "./SuperExtractUsage";
 
 import "./MetricsDashboard.css";
 
@@ -152,6 +154,7 @@ function MetricsDashboard() {
 
   // Ref to deployment usage refetch (exposed by DeploymentUsageTable)
   const deploymentRefetchRef = useRef(null);
+  const superExtractRefetchRef = useRef(null);
 
   // Active tab (controls date picker visibility)
   const [activeTab, setActiveTab] = useState("overview");
@@ -170,6 +173,7 @@ function MetricsDashboard() {
     refetchActivity();
     refetchSubscription();
     deploymentRefetchRef.current?.();
+    superExtractRefetchRef.current?.();
   }, [refetchOverview, refetchChart, refetchActivity, refetchSubscription]);
 
   // Check if all data sources are empty (no activity at all)
@@ -260,6 +264,30 @@ function MetricsDashboard() {
       ),
     },
   ];
+
+  // Only for organizations that use SuperExtract. It stays while open, so
+  // picking an empty range does not close the tab being read.
+  if (
+    activeTab === "superextract" ||
+    hasSuperExtract(overviewData) ||
+    hasSuperExtract(chartData)
+  ) {
+    tabItems.push({
+      key: "superextract",
+      label: (
+        <span>
+          <Sparkles /> SuperExtract
+        </span>
+      ),
+      children: (
+        <SuperExtractUsage
+          startDate={dateRange[0]?.format()}
+          endDate={dateRange[1]?.format()}
+          refetchRef={superExtractRefetchRef}
+        />
+      ),
+    });
+  }
 
   // Cloud-only: add subscription usage tab
   if (SubscriptionUsageTab) {
