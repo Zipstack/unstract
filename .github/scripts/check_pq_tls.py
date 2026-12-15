@@ -473,7 +473,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if checked == 0:
         print(
-            "::error::no Dockerfile, uv.lock, pyproject.toml or requirements file found to check"
+            "::error::no Dockerfile, uv.lock, pyproject.toml or requirements file "
+            "found to check"
         )
         return 2
     print(
