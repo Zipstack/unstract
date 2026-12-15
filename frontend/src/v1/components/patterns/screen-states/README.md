@@ -106,5 +106,3 @@ five-state helper looks for `loading`, `empty`, `error` and `noPermission`;
 
 `screen-states.gallery.tsx` shows every state inside a page frame;
 `markup.test.tsx` snapshots each and scans it in Light, Dark and Unstract.
-In a build with `VITE_V1_DEV_ROUTES=true`, `/<org>/v1-demo-states` shows the
-gallery with a switch for each theme.
