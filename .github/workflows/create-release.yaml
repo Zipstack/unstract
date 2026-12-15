@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       version_bump:
-        description: "Version bump ('auto' = minor if a FEAT/GATED-FEAT PR merged since the last release, else patch; hotfix branches force 'patch')"
+        description: "Version bump ('auto' = minor if a FEAT/GATED-FEAT PR merged since the last release, else patch)"
         required: true
         default: "auto"
         type: choice
@@ -68,35 +68,13 @@ jobs:
           repositories: |
             unstract
 
-      - name: Validate branch and determine release mode
-        id: branch-mode
+      - name: Validate branch
         env:
           BRANCH: ${{ github.ref_name }}
         run: |
-          if [[ "$BRANCH" == "main" ]]; then
-            MODE=main
-            HOTFIX_LINE=""
-          elif [[ "$BRANCH" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)-hotfix$ ]]; then
-            MODE=hotfix
-            HOTFIX_LINE="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
-            echo "Hotfix branch detected. Line: v${HOTFIX_LINE}.x"
-          else
-            echo "::error::Releases must be cut from 'main' or a 'vX.Y.Z-hotfix' branch. Got: '$BRANCH'"
-            exit 1
-          fi
-
-          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
-          echo "hotfix_line=$HOTFIX_LINE" >> "$GITHUB_OUTPUT"
-
-      - name: Validate inputs for hotfix mode
-        if: steps.branch-mode.outputs.mode == 'hotfix'
-        env:
-          BUMP: ${{ github.event.inputs.version_bump }}
-        run: |
-          # 'auto' is allowed here — the "Resolve auto bump" step maps it to 'patch'
-          # on a hotfix line (hotfixes are patch-only by definition).
-          if [[ "$BUMP" != "patch" && "$BUMP" != "auto" ]]; then
-            echo "::error::Hotfix branches only support 'patch' bumps. Got: '$BUMP'"
+          # Fixes for a released line ship from release/X.Y, not from here.
+          if [[ "$BRANCH" != "main" ]]; then
+            echo "::error::Releases must be cut from 'main'. Got: '$BRANCH'"
             exit 1
           fi
 
@@ -110,24 +88,12 @@ jobs:
         id: get-latest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MODE: ${{ steps.branch-mode.outputs.mode }}
-          HOTFIX_LINE: ${{ steps.branch-mode.outputs.hotfix_line }}
         run: |
-          if [[ "$MODE" == "main" ]]; then
-            # Use the "latest" API (releases/latest) which respects the explicit
-            # "Set as latest release" flag. Hotfix releases are created with
-            # --latest=false, so this never returns a hotfix tag.
-            LATEST_TAG=$(gh api "repos/${{ github.repository }}/releases/latest" --jq '.tag_name // empty')
-          else
-            # For hotfixes, find the latest tag on this specific v<major>.<minor>.x line
-            LATEST_TAG=$(gh release list --repo "${{ github.repository }}" \
-              --limit 100 --exclude-drafts --exclude-pre-releases \
-              --json tagName \
-              --jq "[.[] | select(.tagName | startswith(\"v${HOTFIX_LINE}.\"))] | .[0].tagName // empty")
-          fi
+          # releases/latest respects the explicit "Set as latest release" flag.
+          LATEST_TAG=$(gh api "repos/${{ github.repository }}/releases/latest" --jq '.tag_name // empty')
 
           if [[ -z "$LATEST_TAG" ]]; then
-            echo "::error::Could not find a base release to bump from (mode=$MODE)."
+            echo "::error::Could not find a base release to bump from."
             exit 1
           fi
 
@@ -176,16 +142,8 @@ jobs:
         if: github.event.inputs.version_bump == 'auto'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MODE: ${{ steps.branch-mode.outputs.mode }}
           LATEST_TAG: ${{ steps.get-latest.outputs.latest_tag }}
         run: |
-          # 'auto' only chooses minor-vs-patch on main; hotfix lines are patch-only.
-          if [[ "$MODE" != "main" ]]; then
-            echo "resolved=patch" >> "$GITHUB_OUTPUT"
-            echo "::notice::auto bump on hotfix line -> patch"
-            exit 0
-          fi
-
           # Classify PRs merged into main after the base release was published:
           # any [FEAT]/[GATED-FEAT] title (the only feature PR types in the
           # contribution guide) => minor, otherwise patch. Every failure below
@@ -292,8 +250,8 @@ jobs:
           GH_TOKEN: ${{ steps.generate-token.outputs.token }}
           NEW_TAG: ${{ steps.compute-version.outputs.new_tag }}
         run: |
-          # Guard against collisions with existing pre-releases or drafts
-          # (which are hidden by --exclude-pre-releases in the earlier lookup).
+          # Guard against collisions with existing pre-releases or drafts,
+          # which releases/latest never returns.
           if gh release view "$NEW_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             echo "::error::A release with tag '$NEW_TAG' already exists (possibly as a pre-release or draft). Delete it first or pick a different bump type."
             exit 1
@@ -307,7 +265,6 @@ jobs:
           BUMP: ${{ github.event.inputs.version_bump }}
           RESOLVED: ${{ steps.resolve-bump.outputs.resolved }}
           PRERELEASE: ${{ github.event.inputs.pre_release }}
-          MODE: ${{ steps.branch-mode.outputs.mode }}
         run: |
           BUMP_DISPLAY="$BUMP"
           [[ "$BUMP" == "auto" ]] && BUMP_DISPLAY="auto -> ${RESOLVED}"
@@ -316,7 +273,6 @@ jobs:
             echo ""
             echo "| Field | Value |"
             echo "|-------|-------|"
-            echo "| Mode | $MODE |"
             echo "| Current version | $LATEST_TAG |"
             echo "| Bump type | $BUMP_DISPLAY |"
             echo "| Next version | $NEW_TAG |"
@@ -332,7 +288,6 @@ jobs:
           GH_TOKEN: ${{ steps.generate-token.outputs.token }}
           NEW_TAG: ${{ steps.compute-version.outputs.new_tag }}
           LATEST_TAG: ${{ steps.get-latest.outputs.latest_tag }}
-          MODE: ${{ steps.branch-mode.outputs.mode }}
           PRERELEASE: ${{ github.event.inputs.pre_release }}
           TARGET_BRANCH: ${{ github.ref_name }}
         run: |
@@ -344,14 +299,8 @@ jobs:
             --notes-start-tag "$LATEST_TAG"
           )
 
-          # Decide whether this release should become GitHub "latest".
-          #
-          # Rule: mark latest iff this version supersedes the current "latest" release
-          # (i.e. it is the newest stable release by semver). This replaces the old
-          # main-only heuristic, which left hotfixes on the CURRENT production line
-          # (e.g. latest v0.176.3, hotfix -> v0.176.4) incorrectly marked latest=false.
-          # Hotfixes on OLDER lines still stay latest=false because they do not
-          # supersede the current latest.
+          # Mark latest only if this version supersedes the current "latest" release
+          # by semver.
           if [[ "$PRERELEASE" == "true" ]]; then
             # A pre-release is never GitHub "latest" — skip the supersession check so we
             # never emit --latest=true alongside --prerelease.
@@ -360,9 +309,7 @@ jobs:
           else
             # Query the current "latest" release, distinguishing a genuine 404 (no latest
             # release yet) from a transient API failure (rate limit / 5xx). On a transient
-            # failure we must NOT silently fall through to latest=true, or a back-version
-            # hotfix could wrongly steal "latest" — fail the job loudly instead. (Mirrors
-            # the existing guarded pattern in the "Fetch base release version" step above.)
+            # failure we must NOT silently fall through to latest=true; fail loudly instead.
             if CURRENT_LATEST=$(gh api "repos/${{ github.repository }}/releases/latest" --jq '.tag_name // empty' 2>/tmp/gh_latest.err); then
               :
             elif grep -qiE 'HTTP 404|Not Found' /tmp/gh_latest.err; then
@@ -385,10 +332,10 @@ jobs:
             else
               NEWEST=$(printf '%s\n%s\n' "$NEW_TAG" "$CURRENT_LATEST" | sort -V | tail -n1)
               if [[ "$NEWEST" == "$NEW_TAG" ]]; then
-                echo "✅ $NEW_TAG supersedes current latest $CURRENT_LATEST (mode: $MODE) - marking as latest"
+                echo "✅ $NEW_TAG supersedes current latest $CURRENT_LATEST - marking as latest"
                 RELEASE_ARGS+=(--latest=true)
               else
-                echo "ℹ️ $NEW_TAG does not supersede current latest $CURRENT_LATEST (mode: $MODE) - NOT marking as latest"
+                echo "ℹ️ $NEW_TAG does not supersede current latest $CURRENT_LATEST - NOT marking as latest"
                 RELEASE_ARGS+=(--latest=false)
               fi
             fi
@@ -409,7 +356,6 @@ jobs:
           BUMP: ${{ github.event.inputs.version_bump }}
           RESOLVED: ${{ steps.resolve-bump.outputs.resolved }}
           PRERELEASE: ${{ github.event.inputs.pre_release }}
-          MODE: ${{ steps.branch-mode.outputs.mode }}
         run: |
           BUMP_DISPLAY="$BUMP"
           [[ "$BUMP" == "auto" ]] && BUMP_DISPLAY="auto -> ${RESOLVED}"
@@ -418,7 +364,6 @@ jobs:
             echo ""
             echo "| Field | Value |"
             echo "|-------|-------|"
-            echo "| Mode | $MODE |"
             echo "| Previous version | $LATEST_TAG |"
             echo "| New version | $NEW_TAG |"
             echo "| Bump type | $BUMP_DISPLAY |"
