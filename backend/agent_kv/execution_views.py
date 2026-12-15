@@ -1253,8 +1253,10 @@ def _accept_multi(*, agent_kv_key, org_id: str, v: dict, hitl, spec: dict) -> Re
     See ``agent_kv.multi`` for the model. In order, and with the same "nothing
     billed until dispatch" rule the single-extractor path follows:
 
-    1. A concurrency slot per child, all or nothing. A child is an executor
-       run, so a two-extractor job counts twice against the limit.
+    1. A concurrency slot for the OCR LEADER only. A child is an executor run
+       and still counts against the limit, but a follower takes its slot when
+       it is dispatched (`multi.dispatch_child`), not here: until its leader's
+       OCR finishes it would only hold one idle.
 
        This path does NOT queue on a refusal, unlike the single-extractor one:
        it refuses with a 429. Queueing a multi-extractor job needs the queue
@@ -1313,8 +1315,16 @@ def _accept_multi(*, agent_kv_key, org_id: str, v: dict, hitl, spec: dict) -> Re
         for entry in v["extractors"]
     ]
 
+    # ONLY the OCR leader is slotted here. Every other child waits for that
+    # leader's OCR pass before it can run at all, and `multi.dispatch_child`
+    # takes its slot at the moment it is dispatched. Acquiring for all of them
+    # at submit held slots idle for the length of an OCR pass and made this
+    # path ask for one slot per extractor in a single all-or-nothing go.
+    leader_name = multi.leader_of(c.extractor for c in children)
+    leader = next(c for c in children if c.extractor == leader_name)
+
     acquired = []
-    for child in children:
+    for child in [leader]:
         decision = AgentKVConcurrencyLimiter.acquire_slot(org_id, str(child.id))
         if not decision.acquired:
             for held in acquired:
@@ -1357,17 +1367,15 @@ def _accept_multi(*, agent_kv_key, org_id: str, v: dict, hitl, spec: dict) -> Re
         logger.exception("agent-kv staging/save failed for job %s", parent.id)
         for job in staged:
             _discard_orphaned_input(job)
-        for child in children:
-            AgentKVConcurrencyLimiter.release(org_id, str(child.id))
+        # The leader only: it is the single child slotted above.
+        AgentKVConcurrencyLimiter.release(org_id, str(leader.id))
         message = "Job could not be accepted; nothing was billed."
         return Response(
             {"job_id": str(parent.id), "status": "failed", "error": message},
             status=500,
         )
 
-    leader_name = multi.leader_of(c.extractor for c in children)
-    leader = next(c for c in children if c.extractor == leader_name)
-    if not multi.dispatch_child(leader, parent=parent):
+    if not multi.dispatch_child(leader, parent=parent, slot_held=True):
         # The leader is FAILED and its slot released (`dispatch_child`). A job
         # whose first run cannot be enqueued is refused whole, as a
         # single-extractor one is: the followers would hit the same fault,
@@ -1375,13 +1383,14 @@ def _accept_multi(*, agent_kv_key, org_id: str, v: dict, hitl, spec: dict) -> Re
         for child in children:
             if child is leader:
                 continue
-            if AgentKVJob.mark_terminal(
+            # No release: a follower holds no slot until `dispatch_child`
+            # takes one for it, and none of these was ever dispatched.
+            AgentKVJob.mark_terminal(
                 child.id,
                 child.organization_id,
                 JobStatus.FAILED,
                 error=multi.DISPATCH_FAILED_ERROR,
-            ):
-                AgentKVConcurrencyLimiter.release(org_id, str(child.id))
+            )
         AgentKVJob.mark_terminal(
             parent.id,
             parent.organization_id,

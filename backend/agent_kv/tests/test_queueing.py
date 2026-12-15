@@ -28,7 +28,7 @@ import pytest  # noqa: E402
 
 from agent_kv import execution_views as ev  # noqa: E402
 from agent_kv import queue_bounds  # noqa: E402
-from agent_kv import maintenance, queueing  # noqa: E402
+from agent_kv import maintenance, multi, queueing  # noqa: E402
 from agent_kv.models import AgentKVJob, JobStatus  # noqa: E402
 from agent_kv.rate_limiter import SlotDecision  # noqa: E402
 
@@ -317,14 +317,118 @@ def test_expired_queued_jobs_are_failed_with_their_own_reason(m_objects, m_mark)
             queue_bounds.wait_budget_seconds(queue_bounds.MAX_FILES_PER_SUBMIT),
         )
     )
-    for key, value in queueing.QUEUED.items():
-        assert kwargs[key] == value
+    # The predicate moved into a positional `Q` when the phase grew its second
+    # arm. BOTH arms are asserted: the queued-job one, and the waiting-follower
+    # one that is the only thing bounding a follower's wait for a slot now that
+    # followers take theirs lazily.
+    from django.db.models import Q
+
+    (predicate,) = m_objects.filter.call_args_list[0].args
+    assert predicate == (Q(**queueing.QUEUED) | Q(**queueing.WAITING_FOLLOWER))
     # Its own message, not phase 1's "never dispatched" -- which would send an
     # operator hunting for a lost dispatch that never happened.
     assert m_mark.call_args.kwargs["error"] == queueing.QUEUE_TIMEOUT_ERROR
     # Re-checked in the UPDATE: a job promoted between the select and the write
     # must not be failed out from under its executor.
+    # The row under test carries a `dispatch_payload`, so it is the queued arm
+    # that must be re-checked. A follower gets `WAITING_FOLLOWER` instead --
+    # passing `QUEUED` there asserts a payload a child never has, matches zero
+    # rows, and the follower is re-read every tick and never failed.
     assert m_mark.call_args.kwargs["require"] == queueing.QUEUED
+
+
+# ---------------------------------------------------------------------------
+# Lazy follower slots. A follower does nothing until its OCR leader finishes,
+# so it takes its slot at dispatch rather than at submit.
+# ---------------------------------------------------------------------------
+@mock.patch.object(multi, "dispatch_job")
+@mock.patch.object(multi, "AgentKVConcurrencyLimiter")
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_follower_refused_a_slot_gives_its_claim_back(m_objects, m_limiter, m_dispatch):
+    """Otherwise the follower is stranded, silently and permanently.
+
+    `_release_followers` and `sweep_waiting_followers` both select on
+    `task_id IS NULL`. The claim writes a `task_id`; if a refused slot leaves
+    it written, the row stops matching the only two things that would ever
+    retry it, and `_WAITING_FOLLOWER_EXCLUDED` keeps the abandoned sweep off it
+    while its parent is live.
+
+    Fails if the claim is not rolled back.
+    """
+    parent = mock.Mock(id=uuid.uuid4(), hitl_queue_name="", hitl_packet_id="")
+    child = mock.Mock(id=uuid.uuid4(), organization_id=12, dispatch_spec={})
+    m_objects.filter.return_value.update.return_value = 1  # the claim lands
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=False)
+
+    assert multi.dispatch_child(child, parent=parent) is False
+
+    assert not m_dispatch.called
+    # The LAST update is the rollback, and it is guarded on our own claim so a
+    # concurrent winner's id is never cleared.
+    assert m_objects.filter.return_value.update.call_args.kwargs == {"task_id": None}
+    assert m_objects.filter.call_args.kwargs["id"] == child.id
+    assert "task_id" in m_objects.filter.call_args.kwargs
+
+
+@mock.patch.object(multi, "dispatch_job")
+@mock.patch.object(multi, "AgentKVConcurrencyLimiter")
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_leader_whose_slot_the_caller_holds_is_not_acquired_twice(
+    m_objects, m_limiter, m_dispatch
+):
+    """The submit path takes the leader's slot before it stages anything, so a
+    saturated organisation is refused before any work is done. Acquiring again
+    here would run the ceiling check against a slot this job already holds.
+
+    Fails if `slot_held` stops being honoured.
+    """
+    parent = mock.Mock(id=uuid.uuid4(), hitl_queue_name="", hitl_packet_id="")
+    child = mock.Mock(id=uuid.uuid4(), organization_id=12, dispatch_spec={})
+    m_objects.filter.return_value.update.return_value = 1
+    m_dispatch.return_value = True
+
+    assert multi.dispatch_child(child, parent=parent, slot_held=True) is True
+
+    assert not m_limiter.acquire_slot.called
+    assert m_dispatch.called
+
+
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(AgentKVJob, "objects")
+def test_an_expired_follower_is_rechecked_under_the_arm_that_selected_it(
+    m_objects, m_mark
+):
+    """A follower carries `dispatch_spec`, never `dispatch_payload`.
+
+    `require=QUEUED` asserts a payload it does not have, so the guarded UPDATE
+    matches zero rows: the follower is read on every tick, failed on none, and
+    waits for a slot forever while the caller is told nothing. The whole point
+    of bounding a lazily-slotted follower's wait is lost silently.
+
+    Fails if the `require=` is not chosen per row.
+    """
+    follower = _queued_job(dispatch_payload=None)
+    _wire_candidates(m_objects, [follower])
+
+    assert queueing.fail_expired_queued_jobs() == 1
+
+    assert m_mark.call_args.kwargs["require"] == queueing.WAITING_FOLLOWER
+    assert m_mark.call_args.kwargs["require"] != queueing.QUEUED
+
+
+def test_the_waiting_follower_predicate_cannot_match_an_ordinary_queued_job():
+    """The two expiry arms must stay disjoint.
+
+    A queued job carries a `dispatch_payload` and a follower never does, so the
+    arm that selected a row is the one its UPDATE re-checks. Were they
+    overlapping, `fail_expired_queued_jobs` could select a row under one and
+    re-check it under the other, which matches nothing and fails it never.
+    """
+    assert queueing.WAITING_FOLLOWER["parent__isnull"] is False
+    assert queueing.WAITING_FOLLOWER["task_id__isnull"] is True
+    # The distinguishing column, and the one the `require=` choice reads.
+    assert "dispatch_payload__isnull" not in queueing.WAITING_FOLLOWER
+    assert queueing.QUEUED["dispatch_payload__isnull"] is False
 
 
 # ---------------------------------------------------------------------------

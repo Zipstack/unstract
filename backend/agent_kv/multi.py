@@ -110,13 +110,22 @@ def children_of(parent) -> list:
 # --------------------------------------------------------------------------
 
 
-def dispatch_child(child, *, parent) -> bool:
+def dispatch_child(child, *, parent, slot_held: bool = False) -> bool:
     """Claim and dispatch one child. True only when THIS call enqueued it.
 
     The claim is what makes this safe to call from more than one place: an
     UPDATE that writes a fresh ``task_id`` onto the row only while it is still
     PENDING with none. Whoever's UPDATE matches owns the dispatch; everyone
     else gets False and does nothing.
+
+    The concurrency slot is acquired HERE rather than at submit, so a follower
+    holds none while it waits for its leader's OCR. A refusal leaves the child
+    in the waiting shape for the next release or sweep tick.
+
+    ``slot_held`` says the caller already holds this child's slot -- the submit
+    path takes the LEADER's before it stages anything, so that a saturated
+    organisation is refused before any work is done. Passed explicitly rather
+    than relying on a second acquisition being idempotent.
 
     A dispatch that fails terminalizes the child as FAILED and releases its
     slot, exactly as a failed single-extractor submit does. It does NOT roll
@@ -129,6 +138,34 @@ def dispatch_child(child, *, parent) -> bool:
         id=child.id, status=JobStatus.PENDING, task_id__isnull=True
     ).update(task_id=claim)
     if not claimed:
+        return False
+
+    # The slot is taken HERE, not at submit. A follower does nothing until its
+    # leader's OCR pass finishes, so acquiring at submit held a slot idle for
+    # that whole pass and made an N-document M-extractor submit ask for N*M
+    # slots in one go. Only leaders are slotted at submit now.
+    #
+    # AFTER the claim, deliberately: the claim is what makes this exclusive, so
+    # acquiring first would let every concurrent caller take a slot and all but
+    # one then hand it straight back.
+    if (
+        not slot_held
+        and not AgentKVConcurrencyLimiter.acquire_slot(
+            str(child.organization_id), str(child.id)
+        ).acquired
+    ):
+        # The claim MUST be undone, or this row stops matching the waiting
+        # shape (`task_id IS NULL`) that `_release_followers` and
+        # `sweep_waiting_followers` select on, and nothing would ever retry it.
+        # Guarded on our own claim so a concurrent winner's id is never
+        # cleared.
+        AgentKVJob.objects.filter(id=child.id, task_id=claim).update(task_id=None)
+        logger.info(
+            "agent-kv: child %s of job %s has no concurrency slot yet; left "
+            "waiting for the next release or sweep tick",
+            child.id,
+            parent.id,
+        )
         return False
 
     spec = child.dispatch_spec or {}
@@ -169,14 +206,14 @@ def dispatch_child(child, *, parent) -> bool:
 
     if not enqueued:
         # The child was terminalized between the claim and the enqueue, so
-        # nothing ran. The claim writes only `task_id`, leaving `dispatched_at`
-        # NULL and `stage` empty, so `_never_dispatched` is true for that
-        # cancel and it released the slot itself -- unlike the queue promoter,
-        # whose claim stamps `dispatched_at` and so must release its own.
+        # nothing ran. THIS call acquired the slot a few lines above, so this
+        # call releases it: the cancel that terminalized the row ran before
+        # that acquisition and had nothing to release.
         #
         # Returning False is what the docstring above already promises, and it
         # keeps a child that never ran out of `release_followers`' count and
         # out of the parent's DISPATCHED transition below.
+        AgentKVConcurrencyLimiter.release(str(child.organization_id), str(child.id))
         return False
 
     # The parent is DISPATCHED from its first child's dispatch on. Guarded on

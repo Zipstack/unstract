@@ -28,7 +28,7 @@ import logging
 from datetime import timedelta
 
 from django.conf import settings
-from django.db.models import Min
+from django.db.models import Min, Q
 from django.utils import timezone
 
 from agent_kv import queue_bounds
@@ -50,6 +50,23 @@ QUEUED = {
     "status": JobStatus.PENDING,
     "dispatched_at__isnull": True,
     "dispatch_payload__isnull": False,
+}
+
+#: A multi-extractor follower waiting for a concurrency slot.
+#:
+#: It is queued in every sense that matters here and in none that `QUEUED`
+#: tests: a child carries `dispatch_spec`, never `dispatch_payload`, so the
+#: predicate above excludes it. Before followers took their slots lazily that
+#: was correct -- a follower held its slot from submit and could not be
+#: waiting on one. Now it can, and nothing else bounds that wait:
+#: `_WAITING_FOLLOWER_EXCLUDED` deliberately keeps it out of the abandoned
+#: sweep while its parent is live, so without this a starved follower would
+#: sit until the result TTL reaped it and the caller would be told nothing.
+WAITING_FOLLOWER = {
+    "status": JobStatus.PENDING,
+    "dispatched_at__isnull": True,
+    "task_id__isnull": True,
+    "parent__isnull": False,
 }
 
 #: How many candidates to read per unit of promotion budget. Small: the rows
@@ -356,7 +373,8 @@ def fail_expired_queued_jobs() -> int:
     )
     now = timezone.now()
     expired = AgentKVJob.objects.filter(
-        created_at__lt=now - timedelta(seconds=narrowest), **QUEUED
+        Q(**QUEUED) | Q(**WAITING_FOLLOWER),
+        created_at__lt=now - timedelta(seconds=narrowest),
     ).order_by("created_at")[:_EXPIRE_BATCH_LIMIT]
     failed = 0
     for job in expired:
@@ -384,12 +402,17 @@ def fail_expired_queued_jobs() -> int:
         # `require=QUEUED` re-checks in the UPDATE, so a job promoted between
         # the select and the write is not failed out from under its executor --
         # the same race phase 1 closes the same way.
+        # The predicate this row was SELECTED by is the one the UPDATE must
+        # re-check. Passing `QUEUED` for a follower matched zero rows on every
+        # expiry -- it asserts a `dispatch_payload` a child never has -- so the
+        # row would be read every tick and never failed.
+        require = QUEUED if job.dispatch_payload is not None else WAITING_FOLLOWER
         if AgentKVJob.mark_terminal(
             job.id,
             job.organization_id,
             JobStatus.FAILED,
             error=QUEUE_TIMEOUT_ERROR,
-            require=QUEUED,
+            require=require,
         ):
             failed += 1
             # Docs section 8 promises one terminal POST, and a webhook-driven
