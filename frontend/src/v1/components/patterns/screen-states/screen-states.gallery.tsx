@@ -104,7 +104,17 @@ export const SCREEN_STATES_GALLERY: readonly GalleryEntry[] = [
     </ErrorState>,
   ),
   framed(
-    "error inline, no detail",
+    "error inline, detail, no request id",
+    <ErrorState
+      title="We couldn't save the draft"
+      retryLabel="Save again"
+      onRetry={noop}
+    >
+      Your changes are still on this page.
+    </ErrorState>,
+  ),
+  framed(
+    "error inline, no detail or request id",
     <ErrorState title="We couldn't load the run history" onRetry={noop} />,
   ),
   framed(
