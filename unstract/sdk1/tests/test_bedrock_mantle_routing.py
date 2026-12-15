@@ -279,11 +279,20 @@ def test_claude_listed_on_mantle_still_goes_to_bedrock_runtime(
         "bedrock_mantle/anthropic.claude-opus-5",
         {"litellm_provider": "bedrock_mantle", "mode": "chat"},
     )
-    req = _complete({**_BASE, "model": "anthropic.claude-opus-5", "max_tokens": 64})
+    # A bare Claude 4+ id needs an inference profile in `model_id`; LiteLLM
+    # puts that in the request path in place of the model id.
+    req = _complete(
+        {
+            **_BASE,
+            "model": "anthropic.claude-opus-5",
+            "model_id": "us.anthropic.claude-opus-5",
+            "max_tokens": 64,
+        }
+    )
 
     assert req["url"] == (
         "https://bedrock-runtime.us-east-1.amazonaws.com/model/"
-        "anthropic.claude-opus-5/converse"
+        "us.anthropic.claude-opus-5/converse"
     )
     assert "/us-east-1/bedrock/aws4_request" in req["headers"]["Authorization"]
 

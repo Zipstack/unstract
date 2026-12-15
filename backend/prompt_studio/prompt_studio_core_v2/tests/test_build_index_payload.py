@@ -199,7 +199,7 @@ class TestBuildIndexPayloadMarker:
 _LLMW_ADAPTER_ID = "llmwhisperer|a5e6b8af-3e1f-4a80-b006-d017e8e67f93"
 _BEDROCK_ID = "bedrock|8d18571f-5e96-4505-bd28-ad0379c64064"
 _BEDROCK_META = {
-    "model": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+    "model": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
     "aws_region_name": "us-east-1",
 }
 

@@ -673,6 +673,9 @@ _LLM_BASE: dict[str, str] = {
 }
 
 
+_AIP_ARN = "arn:aws:bedrock:us-east-1:000000000000:application-inference-profile/abcd"
+
+
 def _validate_llm(**overrides: object) -> dict[str, object]:
     return AWSBedrockLLMParameters.validate({**_LLM_BASE, **overrides})
 
@@ -755,6 +758,9 @@ def test_llm_claude_listed_on_mantle_keeps_standard_bedrock_route(
     family under `bedrock_mantle/`, which the bundled registry these tests pin
     does not. The entry is added here so the assertion does not depend on which
     registry is loaded; only its key matters to the routing lookup.
+
+    A bare Claude 4+ id is only accepted alongside an inference profile in
+    `model_id`, which is what LiteLLM sends to AWS, so one is set here.
     """
     import litellm
 
@@ -764,7 +770,8 @@ def test_llm_claude_listed_on_mantle_keeps_standard_bedrock_route(
         {"litellm_provider": "bedrock_mantle", "mode": "chat"},
     )
 
-    assert _validate_llm(model=model)["model"] == f"bedrock/{model}"
+    out = _validate_llm(model=model, model_id=_AIP_ARN)
+    assert out["model"] == f"bedrock/{model}"
 
 
 @pytest.mark.parametrize(
@@ -803,7 +810,7 @@ def test_llm_claude_listed_for_mantle_only_is_refused_whatever_the_id(
 
 
 def test_llm_bedrock_adapter_sets_no_cost_model() -> None:
-    assert "cost_model" not in _validate_llm(model="anthropic.claude-opus-5")
+    assert "cost_model" not in _validate_llm(model="us.anthropic.claude-opus-5")
 
 
 @pytest.mark.parametrize(
@@ -811,7 +818,7 @@ def test_llm_bedrock_adapter_sets_no_cost_model() -> None:
     [
         "bedrock/openai.gpt-5.6-terra",
         "bedrock_mantle/openai.gpt-oss-120b-1:0",
-        "bedrock/anthropic.claude-opus-5",
+        "bedrock/us.anthropic.claude-opus-5",
     ],
 )
 def test_llm_explicit_prefix_is_respected(model: str) -> None:
@@ -835,6 +842,74 @@ def test_llm_explicit_mantle_prefix_is_refused_for_claude(model: str) -> None:
     """
     with pytest.raises(ValueError, match="not supported on the Bedrock Mantle route"):
         _validate_llm(model=model)
+
+
+@pytest.mark.parametrize(
+    ("model", "profile_id"),
+    [
+        ("anthropic.claude-opus-5", "us.anthropic.claude-opus-5"),
+        ("anthropic.claude-opus-5-5", "us.anthropic.claude-opus-5-5"),
+        ("bedrock/anthropic.claude-opus-5", "us.anthropic.claude-opus-5"),
+        (
+            "anthropic.claude-haiku-4-5-20251001-v1:0",
+            "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+        ),
+        (
+            "anthropic.claude-sonnet-4-20250514-v1:0",
+            "us.anthropic.claude-sonnet-4-20250514-v1:0",
+        ),
+        ("us-gov-west-1/anthropic.claude-opus-5", "us.anthropic.claude-opus-5"),
+    ],
+)
+def test_llm_bare_claude_4_plus_id_is_refused(model: str, profile_id: str) -> None:
+    """bedrock-runtime serves Claude 4+ only through an inference profile.
+
+    The bare id fails every call with "on-demand throughput isn't supported"
+    (checked against AWS, us-east-1), so it is refused with the profile id to
+    use instead.
+    """
+    with pytest.raises(ValueError, match="only through an inference profile") as exc:
+        _validate_llm(model=model)
+    assert f"'{profile_id}'" in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "anthropic.claude-3-haiku-20240307-v1:0",
+        "anthropic.claude-3-5-sonnet-20240620-v1:0",
+        "anthropic.claude-v2:1",
+        "anthropic.claude-instant-v1",
+    ],
+)
+def test_llm_bare_legacy_claude_id_keeps_standard_route(model: str) -> None:
+    """Pre-Claude-4 ids are not refused: some are served on demand.
+
+    An adapter already saved with one must keep working, because `validate()`
+    runs again on every completion.
+    """
+    assert _validate_llm(model=model)["model"] == f"bedrock/{model}"
+
+
+def test_llm_bare_claude_4_plus_id_allowed_with_application_inference_profile() -> None:
+    """With an AIP ARN in `model_id`, the ARN is what AWS receives."""
+    out = _validate_llm(model="anthropic.claude-opus-5", model_id=_AIP_ARN)
+    assert out["model"] == "bedrock/anthropic.claude-opus-5"
+    assert out["model_id"] == _AIP_ARN
+
+
+def test_llm_bare_claude_4_plus_id_allowed_with_profile_id_in_model_id() -> None:
+    """LiteLLM sends `model_id` to AWS, so a profile id there is enough."""
+    out = _validate_llm(
+        model="anthropic.claude-opus-5", model_id="us.anthropic.claude-opus-5"
+    )
+    assert out["model"] == "bedrock/anthropic.claude-opus-5"
+
+
+def test_llm_bare_claude_4_plus_id_refused_when_model_id_is_bare_too() -> None:
+    """A bare id in `model_id` fails at AWS just the same."""
+    with pytest.raises(ValueError, match="only through an inference profile"):
+        _validate_llm(model="anthropic.claude-opus-5", model_id="anthropic.claude-opus-5")
 
 
 @pytest.mark.parametrize(

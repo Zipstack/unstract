@@ -85,6 +85,11 @@ _BEDROCK_MANTLE_PREFIX = "bedrock_mantle/"
 # Vendorless Claude aliases (`claude-opus-latest`). LiteLLM lists them for
 # Mantle only; see `_reject_unroutable_bedrock_claude`.
 _BEDROCK_CLAUDE_ALIAS = re.compile(r"claude-[a-z0-9-]+-latest")
+# Claude 4 and later name the family before the version
+# (`anthropic.claude-opus-5`, `anthropic.claude-haiku-4-5-20251001-v1:0`); the
+# older ids put the version first (`anthropic.claude-3-haiku-...`) or have
+# none (`anthropic.claude-v2:1`). See `_reject_bare_profile_only_bedrock_claude`.
+_BEDROCK_FAMILY_FIRST_CLAUDE = re.compile(r"anthropic\.claude-[a-z]+-\d")
 # Default effort used when reasoning is switched on for a model that takes
 # `reasoning_effort` rather than Anthropic's `thinking` block.
 _DEFAULT_REASONING_EFFORT = "medium"
@@ -1204,10 +1209,10 @@ def _is_bedrock_claude_model_id(model: str) -> bool:
     return name.startswith("claude-") or "anthropic" in name.split(".")[:2]
 
 
-def _reject_unroutable_bedrock_claude(model: str) -> None:
+def _reject_unroutable_bedrock_claude(model: str, model_id: str | None = None) -> None:
     """Fail validation for a Claude id that no Bedrock route here can serve.
 
-    Three cases can never succeed, so they are refused when the adapter is
+    Four cases can never succeed, so they are refused when the adapter is
     saved rather than on every call:
 
     - an explicit ``bedrock_mantle/`` prefix: LiteLLM sends it to Mantle's
@@ -1215,7 +1220,9 @@ def _reject_unroutable_bedrock_claude(model: str) -> None:
     - a ``claude-*-latest`` alias: LiteLLM cannot resolve it on the classic
       route and raises before any request is made;
     - an id LiteLLM lists for Mantle only: ``bedrock-runtime`` rejects it as an
-      invalid model identifier.
+      invalid model identifier;
+    - a bare Claude 4+ id with no inference profile: see
+      ``_reject_bare_profile_only_bedrock_claude``.
     """
     hint = (
         "Enter the full Bedrock model ID or inference profile ID as AWS lists "
@@ -1235,6 +1242,40 @@ def _reject_unroutable_bedrock_claude(model: str) -> None:
             f"'{model}' is not a model ID the standard Bedrock endpoint accepts, "
             f"and Claude models are not supported on the Bedrock Mantle route. {hint}"
         )
+    if not model_id or _is_bare_family_first_claude(model_id):
+        _reject_bare_profile_only_bedrock_claude(model)
+
+
+def _is_bare_family_first_claude(model: str) -> bool:
+    """Whether ``model`` is a bare Claude 4+ id, with no geo or ARN prefix."""
+    bare = model.removeprefix(_BEDROCK_PREFIX).rsplit("/", 1)[-1]
+    return _BEDROCK_FAMILY_FIRST_CLAUDE.match(bare.lower()) is not None
+
+
+def _reject_bare_profile_only_bedrock_claude(model: str) -> None:
+    """Refuse a bare Claude 4+ id, which ``bedrock-runtime`` serves only via a profile.
+
+    AWS lists these models as ``INFERENCE_PROFILE`` only: the bare id
+    (``anthropic.claude-opus-5``) fails on every call with "on-demand
+    throughput isn't supported", while the cross-Region profile id
+    (``us.anthropic.claude-opus-5``) works (checked against AWS, us-east-1).
+
+    Scoped to the family-first ids of Claude 4 and later. The older Claude 3.x,
+    v2 and Instant ids are left alone: some are served on demand, and an
+    adapter already saved with one must keep working, because ``validate()``
+    runs again on every completion. A caller setting ``model_id`` (an
+    Application Inference Profile ARN or a profile id) is exempt, since LiteLLM
+    sends that to AWS in place of ``model``.
+    """
+    if not _is_bare_family_first_claude(model):
+        return
+    bare = model.removeprefix(_BEDROCK_PREFIX).rsplit("/", 1)[-1]
+    raise ValueError(
+        f"'{model}': Bedrock serves this Claude model only through an inference "
+        f"profile. Enter its cross-Region inference profile ID instead, e.g. "
+        f"'us.{bare}' (or the 'eu.', 'apac.', 'us-gov.' or 'global.' form your "
+        f"Region uses)."
+    )
 
 
 def _is_bedrock_anthropic_model(metadata: dict[str, "Any"]) -> bool:
@@ -1484,7 +1525,7 @@ class AWSBedrockLLMParameters(BaseChatCompletionParameters):
         ``_reject_unroutable_bedrock_claude``.
         """
         model = adapter_metadata.get("model", "")
-        _reject_unroutable_bedrock_claude(model)
+        _reject_unroutable_bedrock_claude(model, adapter_metadata.get("model_id"))
         if model.startswith((_BEDROCK_PREFIX, _BEDROCK_MANTLE_PREFIX)):
             return model
         if _is_bedrock_mantle_model(model):
