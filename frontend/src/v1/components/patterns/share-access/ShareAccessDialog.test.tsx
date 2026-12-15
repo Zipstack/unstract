@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import type { RawAccess } from "@v1/services/sharing";
-import { shareAdapters } from "@v1/services/sharing";
+import { shareAdapters, sharingKeys } from "@v1/services/sharing";
 import {
   apiPath,
   DEFAULT_SESSION,
@@ -638,6 +638,74 @@ it("starts a fresh draft when the dialog moves to another resource", async () =>
   expect(within(dialog).getByRole("switch", switchName)).not.toBeChecked();
   expect(within(dialog).getByRole("button", { name: "Apply" })).toBeDisabled();
   expect(calls).toEqual([]);
+});
+
+it("keeps the next resource's edits when an earlier resource's Retry ends", async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  let r1Reads = 0;
+  let release: (() => void) | undefined;
+  mockApi(
+    http.get(path("/adapter/users/r-1/"), async () => {
+      r1Reads += 1;
+      if (r1Reads === 2) {
+        return unavailable();
+      }
+      if (r1Reads === 3) {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return HttpResponse.json(promotedAccess);
+      }
+      return HttpResponse.json(accessFixture);
+    }),
+    http.post(path("/adapter/r-1/share/"), () =>
+      HttpResponse.json({ detail: "Forbidden" }, { status: 403 }),
+    ),
+    ...adapterHandlers([]),
+    ...resourceHandlers(
+      "/adapter/r-2/",
+      "/adapter/users/r-2/",
+      accessFixture,
+      [],
+    ),
+  );
+  const switchName = { name: "Share with everyone in Example Org" };
+  const { user, rerender, queryClient } = renderV1(
+    <Harness resourceId="r-2" />,
+  );
+  await openDialog();
+  rerender(<Harness resourceId="r-1" />);
+  let dialog = await openDialog();
+  await user.click(
+    within(dialog).getByRole("button", {
+      name: "Access for linus@example.com",
+    }),
+  );
+  await user.click(screen.getByRole("menuitem", { name: "Make co-owner" }));
+  await user.click(within(dialog).getByRole("switch", switchName));
+  await user.click(within(dialog).getByRole("button", { name: "Apply" }));
+  const alert = await within(dialog).findByRole("alert");
+  await within(alert).findByText(/could not be read again/);
+  await user.click(within(alert).getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(release).toBeDefined());
+
+  rerender(<Harness resourceId="r-2" />);
+  dialog = await openDialog();
+  const r2Switch = within(dialog).getByRole("switch", switchName);
+  await waitFor(() => expect(r2Switch).toBeEnabled());
+  await user.click(r2Switch);
+  expect(within(dialog).getByRole("switch", switchName)).toBeChecked();
+
+  release?.();
+  // r-1's Retry read lands (its list now shows Linus as a co-owner).
+  await waitFor(() =>
+    expect(
+      queryClient.getQueryState(sharingKeys.access("adapter", "r-1"))
+        ?.fetchStatus,
+    ).toBe("idle"),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(within(dialog).getByRole("switch", switchName)).toBeChecked();
 });
 
 it("says nothing was saved when the first step fails", async () => {

@@ -17,7 +17,7 @@ import { toast } from "@v1/lib/notify";
 import { useSession } from "@v1/lib/session";
 import { STATE_TEST_IDS } from "@v1/lib/testIds";
 import { type ShareAdapter, sharingKeys } from "@v1/services/sharing";
-import { type JSX, useState } from "react";
+import { type JSX, useEffect, useRef, useState } from "react";
 import { ShareAccessForm } from "./ShareAccessForm";
 import {
   type ShareAccessQueries,
@@ -74,8 +74,7 @@ export function ShareAccessDialog({
   const [refreshFailed, setRefreshFailed] = useState(false);
   // Edits made while Retry reads would be lost when its success remounts the form.
   const [retrying, setRetrying] = useState(false);
-  // A draft belongs to one resource: a new target starts a fresh form, so
-  // Apply never sends one resource's edits to another.
+  // A draft belongs to one resource: Apply never sends its edits to another.
   const target = `${session.organization.id}:${adapter.resource}:${resourceId}`;
   const [shownTarget, setShownTarget] = useState(target);
   if (shownTarget !== target) {
@@ -83,6 +82,12 @@ export function ShareAccessDialog({
     setRefreshFailed(false);
     setRetrying(false);
   }
+  // A Retry or Apply that ends after the target changed must not remount the
+  // new target's form.
+  const targetRef = useRef(target);
+  useEffect(() => {
+    targetRef.current = target;
+  }, [target]);
   // The resource the last Apply went to: its error is not this one's.
   const [appliedTarget, setAppliedTarget] = useState<string | null>(null);
   const applyError = appliedTarget === target ? apply.error : null;
@@ -96,10 +101,17 @@ export function ShareAccessDialog({
   };
 
   const retryRead = () => {
+    const started = target;
+    // Read through the client, not the observer: the observer follows the
+    // dialog to a new resource, this read must not.
+    const key = sharingKeys.access(adapter.resource, resourceId);
     setRetrying(true);
-    void queries.access.refetch().then((result) => {
+    void queryClient.refetchQueries({ queryKey: key, exact: true }).then(() => {
+      if (targetRef.current !== started) {
+        return;
+      }
       setRetrying(false);
-      if (result.isSuccess) {
+      if (queryClient.getQueryState(key)?.status === "success") {
         setRefreshFailed(false);
         setFormKey((k) => k + 1);
       }
@@ -145,7 +157,8 @@ export function ShareAccessDialog({
               }
             }}
             onApply={(steps) => {
-              setAppliedTarget(target);
+              const started = target;
+              setAppliedTarget(started);
               apply.mutate(steps, {
                 onSuccess: () => {
                   toast.success("Sharing updated");
@@ -153,7 +166,7 @@ export function ShareAccessDialog({
                   handleOpenChange(false);
                 },
                 onError: (failure) => {
-                  if (failure.applied === 0) {
+                  if (failure.applied === 0 || targetRef.current !== started) {
                     return;
                   }
                   // useApplyShare's onError has awaited the read by now.
