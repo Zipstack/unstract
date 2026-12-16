@@ -179,7 +179,10 @@ def build_postman_collection(key: AgentKVKey) -> PostmanCollection:
                 "Extract data from documents with the SuperExtract API. Before the "
                 "first request, set the three adapter ids in the collection's "
                 "variables. Submitting a document fills in the job id that the "
-                "other requests use."
+                "other requests use. To be told when a job finishes, set up "
+                "notifications for this key on the SuperExtract API Keys screen, "
+                "which can send an authorization header, or add a `webhook_url` "
+                "field to the submit request, which sends none."
             ),
         ),
         item=[
