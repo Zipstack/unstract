@@ -1553,8 +1553,17 @@ exception: the same unit listed twice on a page is returned once.
 1-based pages the rows came from; and `row_count` is the number of rows extracted. A
 spreadsheet has no pages, so there `page_count`, `table_pages` and `page_number` count
 the sections of about 60 lines the engine reads it in, not billed pages. `timing` rides
-inside the extractor block, and `parse_failures` appears only when some page failed to
-parse. A page listed there can still have rows, when only part of it was read.
+inside the extractor block. `parse_failures` appears only when there is something to
+check:
+
+* Most entries list the pages that failed to parse in one step. A page listed there can
+  still have rows, when only part of it was read.
+* `number_decimals` lists output fields, such as `["amount"]`, whose numbers may have
+  lost the decimals the document prints. It does not mean a page was unread. Compare
+  those numbers with the document.
+* `number_decimals_check` is a message. It appears when the decimals could not be checked.
+* `header_mapping` is a message. It appears when `enable_header_mapping` is on and the
+  mapping could not be produced.
 
 **`detected` / `reason` — why an empty result is empty.** A run that finds nothing is
 a *successful* run, and it bills: the detection agents have already been paid for by
