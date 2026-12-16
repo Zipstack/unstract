@@ -1236,6 +1236,8 @@ completed, failed and cancelled — so a client branches on one key. They descri
 the job; each extractor keeps its own `success` inside its own block.
 `usage_summary.total` is the billing figure; `by_extractor` exists so a
 multi-extractor job can be attributed. With one extractor they are the same numbers.
+A spreadsheet (`.xlsx`, `.xls`) counts as **one page** per extractor, whatever its
+length.
 In `cost_summary.agents`, keys that QA or the challenger re-extract are counted
 under `kv_qa_reextract`, `kv_challenger_reextract` and
 `kv_array_challenger_reextract`, not under `kv_extractor`.
@@ -1536,7 +1538,9 @@ Two lines of a page that say exactly the same are two rows. A rent roll is the
 exception: the same unit listed twice on a page is returned once.
 
 `headers` is the canonical column list the engine settled on; `table_pages` are the 1-based pages the rows came from; and
-`row_count` is the number of rows extracted. `timing` rides inside the extractor block,
+`row_count` is the number of rows extracted. A spreadsheet has no pages, so there
+`page_count`, `table_pages` and `page_number` count the sections of about 60 lines
+the engine reads it in, not billed pages. `timing` rides inside the extractor block,
 and `parse_failures` appears only when some page failed to parse.
 
 **`detected` / `reason` — why an empty result is empty.** A run that finds nothing is
