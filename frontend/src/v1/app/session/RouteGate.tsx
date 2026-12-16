@@ -147,10 +147,13 @@ function SignedIn({
         resolveUrl={resolveRailUrl}
         pluginDestinations={registry.rail}
         search={
-          <GlobalSearch
-            resolveUrl={resolveUrl}
-            triggerClassName={SIDEBAR_ICON_BUTTON_CLASS}
-          />
+          shell.search && (
+            <GlobalSearch
+              source={shell.search}
+              resolveUrl={resolveUrl}
+              triggerClassName={SIDEBAR_ICON_BUTTON_CLASS}
+            />
+          )
         }
       >
         {framed}

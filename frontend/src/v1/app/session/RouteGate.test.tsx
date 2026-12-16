@@ -563,6 +563,28 @@ describe("RouteGate shell", () => {
     expect(banner).not.toHaveTextContent("Document Studio");
   });
 
+  // Until the portal has a search source, LLMWhisperer has no search at all.
+  it("gives the LLMWhisperer shell no search: no trigger, no shortcut, no /search/ request", async () => {
+    const searched = vi.fn();
+    mockApi(
+      ...sessionHandlers(member),
+      http.get(/\/search\//, ({ request }) => {
+        searched(request.url);
+        return HttpResponse.json(searchAnswer);
+      }),
+    );
+    renderGate("authenticated", { shell: LLM_WHISPERER });
+    await screen.findByText("page for Ada in Example Org");
+    expect(screen.queryByRole("button", { name: "Search" })).toBeNull();
+
+    fireEvent.keyDown(document.body, { key: "k", code: "KeyK", ctrlKey: true });
+    fireEvent.keyDown(document.body, { key: "k", code: "KeyK", metaKey: true });
+    fireEvent.keyDown(document.body, { key: "/" });
+    await userEvent.keyboard("inv");
+    expect(screen.queryByRole("dialog", { name: "Search" })).toBeNull();
+    expect(searched).not.toHaveBeenCalled();
+  });
+
   it("renders a signed-in page with no shell when given none", async () => {
     mockApi(...sessionHandlers(member));
     renderGate("authenticated", { shell: null });

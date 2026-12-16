@@ -386,8 +386,11 @@ a login.
   `PopoverTrigger asChild` wraps an `IconButton` (`SHELL_ICONS.search` /
   `SHELL_ICONS.notifications`, styled with `SIDEBAR_ICON_BUTTON_CLASS` from
   `@v1/shell`), so the popover anchors to the trigger and returns focus to
-  it. RouteGate passes `search`, the P2-T10 `GlobalSearch`, which greys out
-  each result no v1 page or route can open yet. Nothing passes
+  it. RouteGate passes `search`, the P2-T10 `GlobalSearch` over the shell
+  product's `search` source, which greys out each result no v1 page or route
+  can open yet. A product whose `search` is null gets no search: no trigger
+  and no ⌘K or "/" shortcut. LLMWhisperer's is null until the portal has a
+  `SearchSource`. Nothing passes
   `notifications` until P2-T11, so it does not show yet.
 - **Plugin routes (R6).** `pluginRoutes()` stays unmounted: no plugin
   declares a route yet, and mounting them means teaching `VersionSwitch` to
