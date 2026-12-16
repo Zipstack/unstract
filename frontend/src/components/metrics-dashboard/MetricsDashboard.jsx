@@ -191,7 +191,7 @@ function MetricsDashboard() {
     [dateRange],
   );
 
-  // The picker closes without onOpenChange when the new tab has no picker.
+  // Drops a half-finished pick; the picker's key drops the picker's own copy.
   const handleTabChange = useCallback(
     (key) => {
       setPickedRange(dateRange);
@@ -393,6 +393,7 @@ function MetricsDashboard() {
               <Space>
                 {activeTab !== "subscription" && (
                   <RangePicker
+                    key={activeTab}
                     value={pickedRange}
                     onChange={handleDateChange}
                     onOpenChange={handlePickerOpenChange}

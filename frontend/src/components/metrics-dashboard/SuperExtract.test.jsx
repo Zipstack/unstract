@@ -56,14 +56,20 @@ vi.mock("recharts", async () => {
 
 // Stands in for the calendar, to pick dates directly.
 let picker;
-vi.mock("@/components/ui/shims/antd-datetime", () => ({
-  DatePicker: {
-    RangePicker: (props) => {
-      picker = props;
-      return null;
+let useRealPicker = false;
+vi.mock("@/components/ui/shims/antd-datetime", async () => {
+  const { RangePicker } = await vi.importActual(
+    "@/components/ui/shims/antd-datetime",
+  );
+  return {
+    DatePicker: {
+      RangePicker: (props) => {
+        picker = props;
+        return useRealPicker ? <RangePicker {...props} /> : null;
+      },
     },
-  },
-}));
+  };
+});
 
 const { MetricsDashboard } = await import("./MetricsDashboard.jsx");
 const { MetricsSummary } = await import("./MetricsSummary.jsx");
@@ -837,6 +843,31 @@ describe("Dashboard", () => {
     expect(picker.value[1]).toBeNull();
     await openTab();
     expect(picker.value).toEqual(complete);
+  });
+
+  it("starts a new range after a pick abandoned on another tab", async () => {
+    useRealPicker = true;
+    try {
+      respond(USED);
+      renderDashboard();
+      await screen.findByText("SuperExtract Jobs");
+      const clickDay = async (day) => {
+        if (!screen.queryAllByRole("grid").length) {
+          fireEvent.click(screen.getByRole("button", { name: /→/ }));
+        }
+        const cells = await screen.findAllByText(day, { selector: "button" });
+        fireEvent.click(cells[0]);
+      };
+
+      await clickDay("10");
+      expect(picker.value[1]).toBeNull();
+      await openTab();
+      await clickDay("12");
+      expect(picker.value[0].date()).toBe(12);
+      expect(picker.value[1]).toBeNull();
+    } finally {
+      useRealPicker = false;
+    }
   });
 
   it("shows a new overview error after the charts' was closed", async () => {
