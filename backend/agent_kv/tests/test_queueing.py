@@ -354,6 +354,10 @@ def _wire_expiry(m_objects, rows, org_id=12):
 
     def route(*args, **kwargs):
         qs = mock.MagicMock()
+        # The budget arms are `filter(...).exclude(id__in=...)...`: the TTL arm's
+        # rows are excluded there, so the chain has to come back to `qs` or the
+        # scripted result below is attached to the wrong mock.
+        qs.exclude.return_value = qs
         if kwargs:
             return qs
         predicates.append(args)
@@ -2377,6 +2381,7 @@ def test_one_organisations_unresolvable_budget_does_not_stop_the_others(
 
     def route(*args, **kwargs):
         qs = mock.MagicMock()
+        qs.exclude.return_value = qs  # `.exclude(id__in=...)`, as above
         calls.append(args)
         if len(calls) == 1:
             (
@@ -2395,3 +2400,51 @@ def test_one_organisations_unresolvable_budget_does_not_stop_the_others(
     # Organisation 11 was skipped whole and 22 was still asked.
     assert [c.args[0] for c in m_bounds.call_args_list] == [11, 22]
     assert all(c.kwargs["strict"] is True for c in m_bounds.call_args_list)
+
+
+@mock.patch.object(queueing, "_org_queue_bounds", return_value=(7200, 32))
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_row_the_ttl_arm_holds_is_not_counted_again_by_the_budget_arm(
+    m_objects, m_mark, m_bounds
+):
+    """A row past BOTH its retention window and its budget satisfies both arms.
+    Counted twice it spends two of the tick's `_EXPIRE_BATCH_LIMIT` positions on
+    one job, so a tick that looks full has terminalized half as many rows and the
+    rest wait a tick for nothing -- the starvation the per-organisation select was
+    added to end, reintroduced through the batch limit instead of the slice.
+    """
+    ttl_row = _queued_job()
+    excludes = []
+
+    def route(*args, **kwargs):
+        qs = mock.MagicMock()
+        qs.exclude.side_effect = lambda **kw: (excludes.append(kw), qs)[1]
+        if kwargs:
+            return qs
+        if not hasattr(route, "n"):
+            route.n = 0
+        route.n += 1
+        if route.n == 1:
+            qs.order_by.return_value.__getitem__.return_value = [ttl_row]
+        elif route.n == 2:
+            (
+                qs.values.return_value.annotate.return_value.order_by.return_value.values_list.return_value.__getitem__.return_value
+            ) = [12]
+        else:
+            qs.order_by.return_value.__getitem__.return_value = []
+        return qs
+
+    m_objects.filter.side_effect = route
+
+    with mock.patch.object(timezone, "now", return_value=timezone.now()):
+        queueing.fail_expired_queued_jobs()
+
+    # Both budget-arm queries carry the TTL arm's row, and neither excludes
+    # anything else -- an empty list here is the defect, not a tidier query.
+    # BOTH budget-arm queries: the organisation select and that organisation's
+    # rows. Excluding in only one still spends the position -- the org select
+    # alone leaves the row re-selected, the row select alone leaves an
+    # organisation with nothing left to give holding a slot in the org slice.
+    assert len(excludes) == 2, excludes
+    assert all(list(kw["id__in"]) == [ttl_row.id] for kw in excludes), excludes

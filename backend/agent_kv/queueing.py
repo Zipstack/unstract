@@ -97,12 +97,12 @@ QUEUE_TIMEOUT_ERROR = "Job waited too long for a free concurrency slot"
 #: outlived the window in which its own result would have been readable.
 QUEUE_EXPIRED_ERROR = "Job expired before a concurrency slot became free"
 
-#: Organisations considered per sweep tick.
 #: How many organisations one freed PLATFORM slot is offered to before giving
 #: up and leaving it to the sweep. More than one because the first may be at
 #: its own ceiling; bounded because this runs on a terminal request path.
 _CROSS_ORG_ATTEMPTS = 5
 
+#: Organisations considered per sweep tick.
 _PROMOTE_ORG_LIMIT = 100
 
 #: Jobs promoted per organisation per tick. Separate from the figure above
@@ -450,8 +450,14 @@ def promote_all_organizations() -> int:
     return promoted
 
 
-def _over_budget_rows(now, limit: int) -> list:
+def _over_budget_rows(now, limit: int, exclude_ids=()) -> list:
     """Queued rows past THEIR OWN organisation's wait budget, oldest first.
+
+    `exclude_ids` are the rows the TTL arm already holds. A row past both its
+    retention window and its budget satisfies both arms, and counting it twice
+    spends two of the tick's positions on one job -- so other overdue rows wait
+    a tick for nothing. Excluded here rather than deduplicated afterwards
+    because the limit is applied inside the query.
 
     Grouped by organisation because the budget IS per organisation, and one
     global slice cannot be: taken against the narrowest budget any organisation
@@ -478,6 +484,7 @@ def _over_budget_rows(now, limit: int) -> list:
         AgentKVJob.objects.filter(
             Q(**QUEUED, created_at__lt=floor) | Q(**WAITING_FOLLOWER, queued_at__lt=floor)
         )
+        .exclude(id__in=exclude_ids)
         .values("organization_id")
         .annotate(oldest=Min("created_at"))
         .order_by("oldest")
@@ -505,7 +512,9 @@ def _over_budget_rows(now, limit: int) -> list:
                     Q(**QUEUED, created_at__lt=cutoff)
                     | Q(**WAITING_FOLLOWER, queued_at__lt=cutoff)
                 )
-            ).order_by("created_at")[: limit - len(rows)]
+            )
+            .exclude(id__in=exclude_ids)
+            .order_by("created_at")[: limit - len(rows)]
         )
         if len(rows) >= limit:
             break
@@ -558,7 +567,11 @@ def fail_expired_queued_jobs() -> int:
         # document: the freeze destroying what it promised to preserve. A job
         # frozen by a deliberate pause has not waited too long for a SLOT --
         # it is waiting for the operator.
-        expired += _over_budget_rows(now, _EXPIRE_BATCH_LIMIT - len(expired))
+        expired += _over_budget_rows(
+            now,
+            _EXPIRE_BATCH_LIMIT - len(expired),
+            exclude_ids=[job.id for job in expired],
+        )
     failed = 0
     for job in expired:
         # Which arm selected this row. A TTL-expired row needs no budget
