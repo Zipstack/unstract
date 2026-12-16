@@ -3,7 +3,7 @@
  *
  * `expectFiveStates` needs a screen that renders the core state components
  * (STATE_TEST_IDS), and P0-T03's demo pages (`/:orgName/v1-demo`) render
- * only QueryView's loading and error.
+ * only QueryView's loading, error and no-permission.
  * So the helper self-tests serve this page instead: `page.route` fulfils
  * `/__v1-harness-fixture` on the
  * frontend origin with a minimal page that renders each state from its API

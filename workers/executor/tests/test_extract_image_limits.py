@@ -38,7 +38,7 @@ from unstract.sdk1.utils.image_limits import policy as policy_mod  # noqa: E402
 BEDROCK_CFG = {
     "adapter_id": "bedrock|8d18571f-5e96-4505-bd28-ad0379c64064",
     "adapter_metadata": {
-        "model": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+        "model": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
         "aws_region_name": "us-east-1",
     },
 }
