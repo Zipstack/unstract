@@ -6,7 +6,6 @@ import { renderV1 } from "@v1/test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DOCUMENT_STUDIO,
-  LLM_WHISPERER,
   type RailGroup,
   type UrlResolver,
   visibleGroups,
@@ -167,50 +166,62 @@ describe("Rail", () => {
     );
   });
 
-  it("describes each item by its tooltip, expanded and collapsed", () => {
+  const focusItem = (role: "link" | "button", name: string) => {
+    const item = screen.getByRole(role, { name });
+    act(() => item.focus());
+    return item;
+  };
+  const bubble = () => document.querySelector('[data-slot="tooltip"]');
+  // A link (RailItem) and a flyout trigger (PlatformFlyout) share one rule.
+  const KINDS = [
+    ["link", "Workflows", "Build no-code data workflows for unstructured data"],
+    ["button", "Platform", "Settings for the platform"],
+  ] as const;
+  const undescribed: readonly RailGroup[] = groups.map((group) => ({
+    ...group,
+    items: group.items.map((item) => ({ ...item, description: undefined })),
+  }));
+
+  it.each(
+    KINDS,
+  )("describes a %s by its tooltip, expanded and collapsed", (role, name, description) => {
     const { store } = setup();
-    const first = screen.getByRole("link", { name: "Prompt Studio" });
-    act(() => first.focus());
-    expect(first).toHaveAccessibleDescription(
-      "Create structured data from unstructured documents",
-    );
-    const expanded = document.querySelector('[data-slot="tooltip"]');
-    expect(expanded).toHaveTextContent(
-      /^Create structured data from unstructured documents$/,
-    );
-    act(() => first.blur());
+    const expanded = focusItem(role, name);
+    expect(expanded).toHaveAccessibleDescription(description);
+    expect(bubble()).toHaveTextContent(new RegExp(`^${description}$`));
+    act(() => expanded.blur());
     act(() => store.getState().toggle());
-    const collapsed = screen.getByRole("link", { name: "Workflows" });
-    act(() => collapsed.focus());
-    expect(collapsed).toHaveAccessibleDescription(
-      "Build no-code data workflows for unstructured data",
-    );
-    const surface = document.querySelector('[data-slot="tooltip"]');
-    expect(surface).toHaveTextContent(
-      "WorkflowsBuild no-code data workflows for unstructured data",
-    );
-    expect(surface).toHaveAttribute("data-side", "right");
+    const collapsed = focusItem(role, name);
+    expect(collapsed).toHaveAccessibleDescription(description);
+    // The bubble repeats `content` for screen readers when it has a title.
+    expect(bubble()).toHaveTextContent(new RegExp(`^${name}${description}`));
+    expect(bubble()).toHaveAttribute("data-side", "right");
   });
 
-  it("gives an item without a description no tooltip when expanded, and its label alone when collapsed", () => {
-    const rail = visibleGroups(LLM_WHISPERER, {
-      role: "user",
-      isAdmin: false,
-      pluginDestinations: ["lw-playground"],
-    });
-    const { store } = setup({ route: "/llm-whisperer/acme/playground", rail });
-    const expanded = screen.getByRole("link", { name: "Playground" });
-    act(() => expanded.focus());
+  it.each(
+    KINDS,
+  )("gives a %s without a description no tooltip when expanded, and its label alone when collapsed", (role, name) => {
+    const { store } = setup({ rail: undescribed });
+    const expanded = focusItem(role, name);
     expect(expanded).toHaveFocus();
-    expect(document.querySelector('[data-slot="tooltip"]')).toBeNull();
+    expect(bubble()).toBeNull();
     expect(expanded).not.toHaveAccessibleDescription();
     act(() => expanded.blur());
     act(() => store.getState().toggle());
-    const collapsed = screen.getByRole("link", { name: "Playground" });
-    act(() => collapsed.focus());
-    const surface = document.querySelector('[data-slot="tooltip"]');
-    expect(surface).toHaveTextContent(/^Playground$/);
-    expect(surface).toHaveAttribute("data-side", "right");
+    focusItem(role, name);
+    expect(bubble()).toHaveTextContent(new RegExp(`^${name}$`));
+    expect(bubble()).toHaveAttribute("data-side", "right");
+  });
+
+  it.each(
+    KINDS,
+  )("keeps focus on a %s without a description as the rail toggles", (role, name) => {
+    const { store } = setup({ rail: undescribed });
+    const item = focusItem(role, name);
+    act(() => store.getState().toggle());
+    expect(item).toHaveFocus();
+    act(() => store.getState().toggle());
+    expect(item).toHaveFocus();
   });
 
   it("renders its toggle and no items when given no groups", () => {

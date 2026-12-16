@@ -51,6 +51,26 @@ export function RailItemBody({
   );
 }
 
+/**
+ * The item's tooltip in either rail state: its description, under its label
+ * when collapsed. With no description, only the collapsed rail shows one: the
+ * label. Disabled rather than dropped, so the trigger is never remounted and
+ * keeps focus as the rail toggles.
+ */
+export function railItemTooltip(
+  item: Destination,
+  expanded: boolean,
+): Readonly<{ content: string; title?: string; disabled: boolean }> {
+  if (item.description) {
+    return {
+      content: item.description,
+      title: expanded ? undefined : item.label,
+      disabled: false,
+    };
+  }
+  return { content: item.label, disabled: expanded };
+}
+
 export type RailItemProps = Readonly<{
   item: Destination;
   href: string;
@@ -58,43 +78,25 @@ export type RailItemProps = Readonly<{
   active: boolean;
 }>;
 
-/**
- * A destination link, with its description in a tooltip to the right. With
- * no description, only the collapsed rail has a tooltip: the label.
- */
+/** A destination link, with its tooltip (railItemTooltip) to the right. */
 export function RailItem({
   item,
   href,
   expanded,
   active,
 }: RailItemProps): JSX.Element {
-  const link = (
-    <Link
-      to={href}
-      aria-label={expanded ? undefined : railItemName(item)}
-      aria-current={active ? "page" : undefined}
-      className={railItemClass(expanded, active)}
-    >
-      <RailItemBody item={item} expanded={expanded} />
-    </Link>
+  return (
+    <li className="ui:flex ui:justify-center">
+      <Tooltip side="right" {...railItemTooltip(item, expanded)}>
+        <Link
+          to={href}
+          aria-label={expanded ? undefined : railItemName(item)}
+          aria-current={active ? "page" : undefined}
+          className={railItemClass(expanded, active)}
+        >
+          <RailItemBody item={item} expanded={expanded} />
+        </Link>
+      </Tooltip>
+    </li>
   );
-  let trigger = link;
-  if (item.description) {
-    trigger = (
-      <Tooltip
-        side="right"
-        content={item.description}
-        title={expanded ? undefined : item.label}
-      >
-        {link}
-      </Tooltip>
-    );
-  } else if (!expanded) {
-    trigger = (
-      <Tooltip side="right" content={item.label}>
-        {link}
-      </Tooltip>
-    );
-  }
-  return <li className="ui:flex ui:justify-center">{trigger}</li>;
 }
