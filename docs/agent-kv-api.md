@@ -1553,6 +1553,8 @@ Some can still come back as one:
   second one may be a payment slip or a summary that prints the row again;
 * lines that follow each other in a table with subtables;
 * lines on either side of a page break;
+* lines that say part of what another line of the page says. Lines with the same row
+  ID that differ in one cell can also come back as one;
 * lines the scan makes hard to read.
 
 In a rent roll, lines that say exactly the same for one unit are one row.
