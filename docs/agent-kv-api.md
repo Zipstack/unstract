@@ -1562,8 +1562,9 @@ check:
   lost the decimals the document prints. A field inside another is written with dots,
   such as `items.amount`. It does not mean a page was unread. Compare those numbers with
   the document.
-* `number_decimals_check` is a message. It appears when the decimals could not be checked
-  and no field can be named.
+* `number_decimals_check` is a message. It appears when the decimals of the table, or of
+  one sheet of a workbook, could not be checked. `number_decimals` can still list fields
+  from other sheets.
 * `header_mapping` is a message. It appears when `enable_header_mapping` is on and the
   mapping could not be produced.
 
