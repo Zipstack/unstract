@@ -1279,96 +1279,112 @@ def _accept_multi(
     4. The OCR leader dispatched. The others wait for its OCR pass and are
        dispatched from its stage report (``multi.release_followers``).
     """
-    # The document is resolved FIRST: a presigned spec has no bytes and no
-    # page count until it is fetched, and `pages_total` below is a column on
-    # every row this creates.
-    # `_document_for` FETCHES for a presigned spec, and `presigned.fetch`
-    # raises. Uncaught here, every caller-side condition -- an expired
-    # signature, a 403, a 404, a deadline, a read timeout -- became a bare 500
-    # "A server error occurred", where the single-extractor path answers with
-    # the reason. The fetched temporary file leaked with it: nothing else
-    # deletes one, since it was not made by Django's upload handling.
+    # The leader's slot is taken BEFORE the document is resolved, not after.
+    # `_accept_one_file` states the rule and `mcp_server/tools/execution.py`
+    # is the ordering both copy: fetching first lets a caller pull a document
+    # through this worker with no claim on their organisation's capacity.
+    # This path fetched first because the row the claim is keyed on cannot be
+    # built until the fetch has produced `pages_total` -- so the leader's id
+    # is generated here and the row is given it, rather than the reverse.
+    leader_name = multi.leader_of(entry["name"] for entry in v["extractors"])
+    leader_id = uuid.uuid4()
+    decision = AgentKVConcurrencyLimiter.acquire_slot(org_id, str(leader_id))
+    if not decision.acquired:
+        # A CODED refusal, not the bare `RateLimited` this path raised before
+        # the merge: a caller cannot act on "rate limited" alone -- their own
+        # ceiling is a retry, the platform's is a wait, and an unusable
+        # limiter is a degraded deployment.
+        if decision.limit_type == "unavailable":
+            raise LimiterUnavailable("Concurrency limiter unavailable")
+        raise ConcurrencyLimited(
+            "Platform is at its concurrent job limit"
+            if decision.limit_type == "platform"
+            else "Organisation is at its concurrent job limit",
+            code=(
+                "platform_concurrency_limit_exceeded"
+                if decision.limit_type == "platform"
+                else "org_concurrency_limit_exceeded"
+            ),
+        )
+
     try:
-        upload, doc_error = _document_for(spec, v)
-    except presigned.PresignedFetchError as refusal:
-        # The message carries no query string -- see `presigned.sanitized` --
-        # so it can be told to the caller.
-        logger.warning("agent-kv presigned fetch refused for a multi submit")
-        raise ValidationError({"presigned_urls": [refusal.message]}) from None
-    if doc_error is not None:
-        # Through the project handler, so the body is the published
-        # `ErrorResponse` shape. Hand-building `{status, error}` answered a
-        # 400 that matches neither declared branch of the spec the client's
-        # transport is generated from; the single-extractor path routes the
-        # same refusal this way.
-        if upload is not None:
-            upload.close()
-        raise ValidationError({"presigned_urls": [doc_error]})
-    common = {
-        "api_key": agent_kv_key,
-        "organization_id": agent_kv_key.organization_id,
-        "pages_total": spec["pages_total"],
-        "tags": v["tags"],
-        "custom_data": v["custom_data"],
-        "expires_at": timezone.now() + timedelta(days=settings.AGENT_KV_RESULT_TTL_DAYS),
-    }
-    parent = AgentKVJob(
-        extractor=MULTI_EXTRACTOR_NAME,
-        adapters={},
-        hitl_queue_name=hitl.queue_name,
-        # The parent owns the review push, so it owns every review field --
-        # the packet included. Omitting it dropped the routing of exactly the
-        # jobs routed most deliberately: a packet beats rules and percentage,
-        # and a job routed by packet alone names no queue at all.
-        hitl_packet_id=hitl.packet_id,
-        hitl_rules=hitl.rules,
-        hitl_ttl_hours=hitl.ttl_hours,
-        webhook_url=v["webhook_url"],
-        **common,
-    )
-    children = [
-        AgentKVJob(
-            parent=parent,
-            extractor=entry["name"],
-            adapters=entry.get("adapters") or {},
-            dispatch_spec={"schema": entry["keys"], "options": _entry_options(entry, v)},
+        # `_document_for` FETCHES for a presigned spec, and `presigned.fetch`
+        # raises. Uncaught here, every caller-side condition -- an expired
+        # signature, a 403, a 404, a deadline, a read timeout -- became a bare
+        # 500 "A server error occurred", where the single-extractor path
+        # answers with the reason. The fetched temporary file leaked with it:
+        # nothing else deletes one, since it was not made by Django's upload
+        # handling.
+        try:
+            upload, doc_error = _document_for(spec, v)
+        except presigned.PresignedFetchError as refusal:
+            # The message carries no query string -- see `presigned.sanitized`
+            # -- so it can be told to the caller.
+            logger.warning("agent-kv presigned fetch refused for a multi submit")
+            raise ValidationError({"presigned_urls": [refusal.message]}) from None
+        if doc_error is not None:
+            # Through the project handler, so the body is the published
+            # `ErrorResponse` shape. Hand-building `{status, error}` answered a
+            # 400 that matches neither declared branch of the spec the client's
+            # transport is generated from; the single-extractor path routes the
+            # same refusal this way.
+            if upload is not None:
+                upload.close()
+            raise ValidationError({"presigned_urls": [doc_error]})
+        common = {
+            "api_key": agent_kv_key,
+            "organization_id": agent_kv_key.organization_id,
+            "pages_total": spec["pages_total"],
+            "tags": v["tags"],
+            "custom_data": v["custom_data"],
+            "expires_at": timezone.now()
+            + timedelta(days=settings.AGENT_KV_RESULT_TTL_DAYS),
+        }
+        parent = AgentKVJob(
+            extractor=MULTI_EXTRACTOR_NAME,
+            adapters={},
+            hitl_queue_name=hitl.queue_name,
+            # The parent owns the review push, so it owns every review field --
+            # the packet included. Omitting it dropped the routing of exactly
+            # the jobs routed most deliberately: a packet beats rules and
+            # percentage, and a job routed by packet alone names no queue at
+            # all.
+            hitl_packet_id=hitl.packet_id,
+            hitl_rules=hitl.rules,
+            hitl_ttl_hours=hitl.ttl_hours,
+            webhook_url=v["webhook_url"],
             **common,
         )
-        for entry in v["extractors"]
-    ]
-
-    # ONLY the OCR leader is slotted here. Every other child waits for that
-    # leader's OCR pass before it can run at all, and `multi.dispatch_child`
-    # takes its slot at the moment it is dispatched. Acquiring for all of them
-    # at submit held slots idle for the length of an OCR pass and made this
-    # path ask for one slot per extractor in a single all-or-nothing go.
-    leader_name = multi.leader_of(c.extractor for c in children)
-    leader = next(c for c in children if c.extractor == leader_name)
-
-    acquired = []
-    for child in [leader]:
-        decision = AgentKVConcurrencyLimiter.acquire_slot(org_id, str(child.id))
-        if not decision.acquired:
-            for held in acquired:
-                AgentKVConcurrencyLimiter.release(org_id, str(held.id))
-            # A CODED refusal, not the bare `RateLimited` this path raised
-            # before the merge: every other 429 on this endpoint now names
-            # which ceiling refused it, and a caller cannot act on "rate
-            # limited" alone -- their own ceiling is a retry, the platform's
-            # is a wait, and an unusable limiter is a degraded deployment.
-            if decision.limit_type == "unavailable":
-                raise LimiterUnavailable("Concurrency limiter unavailable")
-            raise ConcurrencyLimited(
-                "Platform is at its concurrent job limit"
-                if decision.limit_type == "platform"
-                else "Organisation is at its concurrent job limit",
-                code=(
-                    "platform_concurrency_limit_exceeded"
-                    if decision.limit_type == "platform"
-                    else "org_concurrency_limit_exceeded"
-                ),
+        children = [
+            AgentKVJob(
+                parent=parent,
+                extractor=entry["name"],
+                adapters=entry.get("adapters") or {},
+                dispatch_spec={
+                    "schema": entry["keys"],
+                    "options": _entry_options(entry, v),
+                },
+                **common,
             )
-        acquired.append(child)
+            for entry in v["extractors"]
+        ]
+        # ONLY the OCR leader is slotted. Every other child waits for that
+        # leader's OCR pass before it can run at all, and `multi.dispatch_child`
+        # takes its slot at the moment it is dispatched. Acquiring for all of
+        # them at submit held slots idle for the length of an OCR pass and made
+        # this path ask for one slot per extractor in a single all-or-nothing
+        # go.
+        leader = next(c for c in children if c.extractor == leader_name)
+        # The leader takes the id its slot was claimed on above, not the one
+        # its own column default generated.
+        leader.id = leader_id
+    except Exception:
+        # No row exists for this claim yet, so no finalize, cancel or sweep
+        # will ever release it: an escape here costs the organisation a slot
+        # for SLOT_TTL_SECONDS (6h).
+        AgentKVConcurrencyLimiter.release(org_id, str(leader_id))
+        promote_after_release(agent_kv_key.organization_id)
+        raise
 
     staged = []
     try:

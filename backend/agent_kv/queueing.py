@@ -274,7 +274,7 @@ def promote_for_organization(organization_id, budget: int = 1) -> int:
     return promoted
 
 
-def promote_after_release(organization_id) -> int:
+def promote_after_release(organization_id, *, offer_to_followers: bool = True) -> int:
     """Promote one job after a slot was freed.
 
     One, because one slot was freed. Never raises: every caller is on a
@@ -311,7 +311,15 @@ def promote_after_release(organization_id) -> int:
         # top-level import either way closes the cycle.
         from agent_kv import multi
 
-        if multi.release_followers_for_organization(organization_id, limit=1):
+        # `offer_to_followers=False` closes a re-entry cycle rather than
+        # changing the preference: `multi.dispatch_child`'s failure paths
+        # release and hand on, and handing on THROUGH this branch calls
+        # `dispatch_child` again, so one transient enqueue failure walked the
+        # organisation's waiting followers and failed each in turn, inside the
+        # first failure's own stack. The queue below cannot re-enter.
+        if offer_to_followers and multi.release_followers_for_organization(
+            organization_id, limit=1
+        ):
             return 1
         promoted = promote_for_organization(organization_id, budget=1)
         if promoted:

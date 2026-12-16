@@ -535,7 +535,10 @@ def _promote_after_release(organization_id) -> None:
     """
     from agent_kv import queueing
 
-    queueing.promote_after_release(organization_id)
+    # Never to a follower: that branch calls back into `dispatch_child`, so
+    # offering from inside a dispatch failure re-enters this function. The
+    # docstring above gives the second reason.
+    queueing.promote_after_release(organization_id, offer_to_followers=False)
 
 
 def release_followers_for_organization(organization_id, limit: int = 1) -> int:

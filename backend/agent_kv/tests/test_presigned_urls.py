@@ -33,6 +33,7 @@ from rest_framework.test import APIRequestFactory  # noqa: E402
 from agent_kv import execution_views as ev  # noqa: E402
 from agent_kv import presigned  # noqa: E402
 from agent_kv.execution_serializers import SubmitSerializer  # noqa: E402
+from agent_kv.hitl_config import ResolvedHitl  # noqa: E402
 from agent_kv.models import AgentKVJob, AgentKVKey, JobStatus  # noqa: E402
 from agent_kv.rate_limiter import SlotDecision  # noqa: E402
 from agent_kv.tests._factories import kv_key  # noqa: E402
@@ -1024,3 +1025,77 @@ def test_a_fresh_batch_budget_does_not_shorten_a_single_fetch():
             batch_deadline=time.monotonic() + presigned._BATCH_DEADLINE_SECONDS,
         )
     assert upload.size > 0
+
+
+# ---------------------------------------------------------------------------
+# The multi-extractor path's ordering, which is a SECOND copy of the rule the
+# test above pins for the single-file path -- and which had it backwards: the
+# document was fetched at the top of `_accept_multi`, before any slot existed,
+# so a caller naming two extractors could pull documents through this worker
+# with no claim on their organisation's capacity at all.
+# ---------------------------------------------------------------------------
+def _multi_v():
+    """Validated data naming two extractors, which is what routes to `_accept_multi`."""
+    return {
+        "files": [],
+        "extractors": [
+            {"name": "table", "keys": {"target_table": "Rent roll"}, "adapters": {}},
+            {"name": "kv", "keys": {"keys": []}, "adapters": {}},
+        ],
+        "page_start": 1,
+        "page_end": None,
+        "extraction_priority": "text",
+        "timeout": 0,
+        "tags": [],
+        "custom_data": None,
+        "webhook_url": "",
+        "hitl_queue_name": "",
+        "hitl_rules": None,
+    }
+
+
+@mock.patch.object(ev, "_entry_options", return_value={})
+@mock.patch.object(ev, "promote_after_release")
+@mock.patch.object(ev, "_document_for")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+def test_a_multi_extractor_submit_takes_its_slot_before_the_download(
+    m_limiter, m_document_for, m_promote, m_options
+):
+    """Same rule as the single-file path above, on the path that broke it.
+
+    Asserted through a refused fetch rather than a completed submit: the
+    release is only reachable if the slot was taken FIRST, so moving the
+    acquisition back below the fetch makes `release` unreachable and fails
+    this -- which a happy-path ordering assertion alone would not, since it
+    needs the whole staging and dispatch path mocked out to reach.
+    """
+    order = []
+    m_limiter.acquire_slot.side_effect = lambda *a, **k: (
+        order.append("slot") or SlotDecision(acquired=True, limit_type=None, limit=5)
+    )
+
+    def _refuse(*a, **k):
+        order.append("fetch")
+        raise presigned.PresignedFetchError("the signature has expired")
+
+    m_document_for.side_effect = _refuse
+
+    from rest_framework.exceptions import ValidationError
+
+    with pytest.raises(ValidationError) as caught:
+        ev._accept_multi(
+            agent_kv_key=kv_key(),
+            org_id="o",
+            v=_multi_v(),
+            hitl=ResolvedHitl(queue_name="", rules=None, ttl_hours=None),
+            spec={"upload": None, "url": URL, "pages_total": None},
+        )
+
+    assert order == ["slot", "fetch"]
+    # The reason reaches the caller rather than becoming a bare 500.
+    assert "signature" in str(caught.value)
+    # And the slot does not sit held for SLOT_TTL_SECONDS: no row exists for it,
+    # so no finalize, cancel or sweep would ever release it.
+    assert m_limiter.release.call_count == 1
+    assert m_limiter.release.call_args.args[1] == m_limiter.acquire_slot.call_args.args[1]
+    m_promote.assert_called_once()

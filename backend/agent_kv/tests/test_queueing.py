@@ -1161,8 +1161,8 @@ def test_a_job_promoted_mid_sweep_gets_no_expiry_webhook(
     [
         (1, 32, 32),  # 32 cycles to drain a full batch; depth floored at one batch
         (2, 16, 32),
-        (5, 7, 35),  # the installation default, unchanged
-        (10, 4, 40),
+        (5, 8, 32),  # the installation default, capped by the default pool of 4
+        (10, 8, 32),  # above the pool: the bounds stop moving with the ceiling
     ],
 )
 def test_the_bounds_follow_a_per_org_ceiling(
@@ -1175,6 +1175,12 @@ def test_the_bounds_follow_a_per_org_ceiling(
     slots drain fewer jobs inside that budget. Reading the installation
     settings gets the first relationship backwards and the second too loose at
     the same time.
+
+    Both relationships hold only BELOW the executor pool, which is the rate
+    the queue actually drains at (`queue_bounds.drain_rate`). The last two
+    cases are above the default pool of 4 and so produce identical bounds: a
+    ceiling the pool cannot deliver buys nothing, and pretending otherwise is
+    what admitted a tail the budget then failed.
     """
     _org_ceiling_from_settings.side_effect = lambda org_id, **kw: ceiling
     wait, depth = queueing._org_queue_bounds("org-with-a-row")
@@ -1182,7 +1188,9 @@ def test_the_bounds_follow_a_per_org_ceiling(
     assert depth == expected_depth
     # The relationship the finding turned on: what is admitted must not exceed
     # what the budget can drain, at EVERY ceiling.
-    drainable = ceiling * (wait // queue_bounds.WORST_CASE_EXTRACTION_SECONDS)
+    drainable = queue_bounds.drain_rate(ceiling) * (
+        wait // queue_bounds.WORST_CASE_EXTRACTION_SECONDS
+    )
     assert depth <= max(queue_bounds.MAX_FILES_PER_SUBMIT, drainable)
 
 
@@ -1215,16 +1223,23 @@ def test_the_pinned_flag_is_honoured_at_exactly_the_derived_figure(
     comparison-only test above cannot reach.
     """
     _org_ceiling_from_settings.side_effect = lambda org_id, **kw: 1
-    derived_depth = queue_bounds.max_queued(settings.AGENT_KV_CONCURRENT_LIMIT)
-    # Unpinned, this same value is re-derived per organisation and comes back
-    # DIFFERENT -- which is what makes the assertion below discriminating.
-    with override_settings(AGENT_KV_MAX_QUEUED_PER_ORG=derived_depth):
-        assert queueing._org_queue_bounds("x")[1] != derived_depth
-    with override_settings(
-        AGENT_KV_MAX_QUEUED_PER_ORG=derived_depth,
-        AGENT_KV_MAX_QUEUED_PER_ORG_PINNED=True,
-    ):
-        assert queueing._org_queue_bounds("x")[1] == derived_depth
+    # The pool is lifted clear of both ceilings here. This test is about the
+    # `*_PINNED` flag, and at the default pool of 4 the two derivations below
+    # both floor at one full submit and compare EQUAL -- which would make the
+    # discriminating assertion vacuous for a reason that has nothing to do
+    # with pinning. `drain_rate` has its own tests for the cap.
+    with mock.patch.object(queue_bounds, "EXECUTOR_POOL_CONCURRENCY", 64):
+        derived_depth = queue_bounds.max_queued(settings.AGENT_KV_CONCURRENT_LIMIT)
+        # Unpinned, this same value is re-derived per organisation and comes
+        # back DIFFERENT -- which is what makes the assertion below
+        # discriminating.
+        with override_settings(AGENT_KV_MAX_QUEUED_PER_ORG=derived_depth):
+            assert queueing._org_queue_bounds("x")[1] != derived_depth
+        with override_settings(
+            AGENT_KV_MAX_QUEUED_PER_ORG=derived_depth,
+            AGENT_KV_MAX_QUEUED_PER_ORG_PINNED=True,
+        ):
+            assert queueing._org_queue_bounds("x")[1] == derived_depth
 
 
 def test_a_pinned_wait_is_raised_to_cover_the_depth_it_admits(
@@ -1276,28 +1291,35 @@ def test_a_wait_pinned_in_the_environment_still_gets_the_drain_invariant(
     """
     pinned_wait = 3600
     installation = settings.AGENT_KV_CONCURRENT_LIMIT
-    # Exactly what `settings/base.py` computes once the environment pins the wait.
-    derived_depth = queue_bounds.max_queued(installation, wait_seconds=pinned_wait)
-    assert derived_depth != queue_bounds.max_queued(installation), (
-        "vacuous unless pinning the wait moves the depth default off the "
-        "installation derivation -- that divergence is the whole defect"
-    )
+    # The pool is lifted clear of the ceiling here, for the reason the sibling
+    # test above gives: at the default pool of 4 both derivations floor at one
+    # full submit, and the divergence this test needs is the ceiling's, not the
+    # pool's.
+    with mock.patch.object(queue_bounds, "EXECUTOR_POOL_CONCURRENCY", 64):
+        # Exactly what `settings/base.py` computes once the environment pins
+        # the wait.
+        derived_depth = queue_bounds.max_queued(installation, wait_seconds=pinned_wait)
+        assert derived_depth != queue_bounds.max_queued(installation), (
+            "vacuous unless pinning the wait moves the depth default off the "
+            "installation derivation -- that divergence is the whole defect"
+        )
 
-    _org_ceiling_from_settings.side_effect = lambda org_id, **kw: 5
-    with override_settings(
-        AGENT_KV_MAX_QUEUE_WAIT_SECONDS=pinned_wait,
-        # Env pinning sets this; `override_settings` on its own does not, which
-        # is why the flag has to be stated here to reproduce a deployment.
-        AGENT_KV_MAX_QUEUE_WAIT_SECONDS_PINNED=True,
-        AGENT_KV_MAX_QUEUED_PER_ORG=derived_depth,
-        AGENT_KV_MAX_QUEUED_PER_ORG_PINNED=False,
-    ):
-        wait, depth = queueing._org_queue_bounds("x")
+        _org_ceiling_from_settings.side_effect = lambda org_id, **kw: 5
+        with override_settings(
+            AGENT_KV_MAX_QUEUE_WAIT_SECONDS=pinned_wait,
+            # Env pinning sets this; `override_settings` on its own does not,
+            # which is why the flag has to be stated here to reproduce a
+            # deployment.
+            AGENT_KV_MAX_QUEUE_WAIT_SECONDS_PINNED=True,
+            AGENT_KV_MAX_QUEUED_PER_ORG=derived_depth,
+            AGENT_KV_MAX_QUEUED_PER_ORG_PINNED=False,
+        ):
+            wait, depth = queueing._org_queue_bounds("x")
 
-    assert wait >= queue_bounds.drain_seconds(depth, 5), (
-        f"admitted {depth} jobs against a {wait}s budget, which drains "
-        f"{5 * (wait // queue_bounds.WORST_CASE_EXTRACTION_SECONDS)}"
-    )
+        assert wait >= queue_bounds.drain_seconds(depth, 5), (
+            f"admitted {depth} jobs against a {wait}s budget, which drains "
+            f"{queue_bounds.drain_rate(5) * (wait // queue_bounds.WORST_CASE_EXTRACTION_SECONDS)}"
+        )
 
 
 def test_the_wait_budget_is_clamped_to_the_result_ttl(
@@ -1372,8 +1394,159 @@ def test_the_budget_moves_with_the_executor_limit():
     """The constant following the variable is only useful if the DERIVATION
     does -- both bounds read it, so both have to move."""
     with mock.patch.object(queue_bounds, "WORST_CASE_EXTRACTION_SECONDS", 7200):
-        assert queue_bounds.wait_budget_seconds(5) == 7 * 7200
-        assert queue_bounds.drain_seconds(10, 5) == 2 * 7200
+        # 8 cycles, not 7: at the default pool of 4 a ceiling of 5 drains four
+        # at a time -- see `queue_bounds.drain_rate`.
+        assert queue_bounds.wait_budget_seconds(5) == 8 * 7200
+        assert queue_bounds.drain_seconds(10, 5) == 3 * 7200
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("8", 8),
+        ("1", 1),
+        ("", 4),
+        ("not-a-number", 4),
+        ("0", 4),
+        ("-5", 4),
+    ],
+)
+def test_the_pool_concurrency_is_read_from_the_environment(raw, expected):
+    """`WORKER_PG_QUEUE_CONSUMER_CONCURRENCY` is what drains the queue.
+
+    Hard-coding the pool would put both bounds back on a rate the deployment
+    may not run at, which is the defect `drain_rate` exists for. Junk, zero and
+    negative return the default rather than raising, for the reason
+    `_worst_case_seconds` gives: this is evaluated while `settings/base.py` is
+    still loading.
+    """
+    with mock.patch.dict(
+        os.environ, {"WORKER_PG_QUEUE_CONSUMER_CONCURRENCY": raw}, clear=False
+    ):
+        assert queue_bounds._pool_concurrency() == expected
+
+
+def test_the_two_environment_constants_are_wired_to_their_readers():
+    """The readers above are only reached through these two assignments.
+
+    Mutating `_pool_concurrency`/`_worst_case_seconds` internals is killed by
+    the tests above while `EXECUTOR_POOL_CONCURRENCY = _pool_concurrency()`
+    and `WORST_CASE_EXTRACTION_SECONDS = _worst_case_seconds()` could each be
+    replaced by a literal and nothing would fail -- which is exactly the
+    regression this module was changed to fix, surviving as an untested line.
+
+    Reloads the module under a set environment rather than asserting on the
+    values already imported, because the assignment runs once at import.
+    """
+    import importlib
+
+    try:
+        with mock.patch.dict(
+            os.environ,
+            {
+                "WORKER_PG_QUEUE_CONSUMER_CONCURRENCY": "9",
+                "EXECUTOR_TASK_TIME_LIMIT": "900",
+            },
+            clear=False,
+        ):
+            reloaded = importlib.reload(queue_bounds)
+            assert reloaded.EXECUTOR_POOL_CONCURRENCY == 9
+            assert reloaded.WORST_CASE_EXTRACTION_SECONDS == 900
+            # And the derivation reaches both: 32 files at a rate of 9 is 4
+            # cycles of 900s.
+            assert reloaded.wait_budget_seconds(32) == 4 * 900
+    finally:
+        # OUTSIDE the environment patch, deliberately: reloading while it is
+        # still applied re-reads the patched values and leaves them in the
+        # module every other test in this file holds, which fails two unrelated
+        # expiry tests with no hint of where the value came from.
+        importlib.reload(queue_bounds)
+
+
+@pytest.mark.parametrize(
+    "ceiling,pool,expected",
+    [
+        (5, 4, 4),  # the pool binds: a ceiling it cannot deliver buys nothing
+        (3, 4, 3),  # the ceiling binds
+        (4, 4, 4),
+        (0, 4, 1),  # floored, so `drain_seconds` cannot divide by zero
+        (-2, 4, 1),
+        (5, 0, 1),  # a pool of 0 cannot drain; floored rather than raising
+    ],
+)
+def test_the_drain_rate_is_the_lower_of_the_ceiling_and_the_pool(
+    ceiling, pool, expected
+):
+    """Both bounds divide by this, so getting it wrong fails draining jobs.
+
+    Taking the ceiling alone admitted a 32-file batch at the default ceiling
+    of 5 against a budget of 7 cycles while the default pool of 4 needs 8 --
+    the tail was FAILED and its staged documents deleted.
+    """
+    with mock.patch.object(queue_bounds, "EXECUTOR_POOL_CONCURRENCY", pool):
+        assert queue_bounds.drain_rate(ceiling) == expected
+
+
+@pytest.mark.parametrize("ceiling", [1, 2, 3, 4, 5, 8, 10, 32, 100])
+def test_what_is_admitted_always_drains_inside_the_budget(ceiling):
+    """The invariant both bounds exist to hold, at every ceiling.
+
+    Asserted as a relationship rather than against a table of figures: a table
+    agrees with whatever arithmetic produced it, and the defect was arithmetic
+    that was internally consistent and wrong about the rate.
+    """
+    budget = queue_bounds.wait_budget_seconds(ceiling)
+    depth = queue_bounds.max_queued(ceiling)
+    assert queue_bounds.drain_seconds(depth, ceiling) <= budget, (
+        f"ceiling {ceiling}: admits {depth} jobs against a {budget}s budget, "
+        f"which drains {queue_bounds.drain_seconds(depth, ceiling)}s worth"
+    )
+
+
+# ---------------------------------------------------------------------------
+# The follower-first preference is also a CYCLE: it calls `dispatch_child`,
+# whose own failure paths release and hand on. One transient enqueue failure
+# therefore walked the organisation's waiting followers and failed each in
+# turn, inside the first failure's own stack, with their leaders already
+# billed. `offer_to_followers=False` is what closes it.
+# ---------------------------------------------------------------------------
+@mock.patch("agent_kv.multi.release_followers_for_organization", return_value=1)
+@mock.patch.object(queueing, "promote_for_organization", return_value=0)
+@mock.patch.object(queueing, "_global_limit", return_value=0)
+def test_a_release_may_be_handed_on_without_offering_it_to_a_follower(
+    m_limit, m_promote, m_followers
+):
+    """Both directions, because the flag is only meaningful if the default is not.
+
+    The default MUST still reach followers: a follower's leader has already
+    run and been billed, so starving it discards paid work, which is the
+    reason the preference exists at all.
+    """
+    assert queueing.promote_after_release("org") == 1
+    m_followers.assert_called_once()
+    m_promote.assert_not_called()
+
+    m_followers.reset_mock()
+    queueing.promote_after_release("org", offer_to_followers=False)
+    m_followers.assert_not_called()
+    # Still handed on -- to the queue, which cannot re-enter `dispatch_child`.
+    m_promote.assert_called_once()
+
+
+def test_a_child_dispatch_failure_hands_its_slot_on_without_re_entering():
+    """The wiring line, not just the flag.
+
+    `promote_after_release` honouring `offer_to_followers` is useless if the
+    one caller on a dispatch-failure path does not pass it, and a test of the
+    flag alone leaves that line free to be dropped.
+    """
+    from agent_kv import multi
+
+    with mock.patch.object(queueing, "promote_after_release") as m:
+        multi._promote_after_release(uuid.uuid4())
+    assert m.call_args.kwargs.get("offer_to_followers") is False, (
+        "a release from inside a dispatch failure re-enters dispatch_child"
+    )
 
 
 @mock.patch("agent_kv.multi.release_followers_for_organization", return_value=0)
