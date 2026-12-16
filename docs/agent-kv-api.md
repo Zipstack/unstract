@@ -1559,9 +1559,11 @@ check:
 * Most entries list the pages that failed to parse in one step. A page listed there can
   still have rows, when only part of it was read.
 * `number_decimals` lists output fields, such as `["amount"]`, whose numbers may have
-  lost the decimals the document prints. It does not mean a page was unread. Compare
-  those numbers with the document.
-* `number_decimals_check` is a message. It appears when the decimals could not be checked.
+  lost the decimals the document prints. A field inside another is written with dots,
+  such as `items.amount`. It does not mean a page was unread. Compare those numbers with
+  the document.
+* `number_decimals_check` is a message. It appears when the decimals could not be checked
+  and no field can be named.
 * `header_mapping` is a message. It appears when `enable_header_mapping` is on and the
   mapping could not be produced.
 
