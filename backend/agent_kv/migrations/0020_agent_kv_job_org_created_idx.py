@@ -1,4 +1,4 @@
-"""Index submitted jobs by organization and creation time (UN-4772).
+"""Index submitted jobs by organization and creation time.
 
 Serves the dashboard's aggregation (one organization's jobs in a window) and
 its Recent Activity list (one organization's newest jobs). Child rows of a

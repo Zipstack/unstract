@@ -1,4 +1,4 @@
-"""SuperExtract (Agentic Extraction API) usage for the dashboard (UN-4772).
+"""SuperExtract (Agentic Extraction API) usage for the dashboard.
 
 Read from ``agent_kv_job`` and stored in the same hourly/daily/monthly tables as
 every other metric. Each row's ``tag`` is ``<extractor>:<API key id>``, so one

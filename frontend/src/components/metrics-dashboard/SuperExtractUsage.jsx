@@ -69,6 +69,19 @@ function hasSuperExtract(overview) {
 }
 
 /**
+ * The first month a range over 90 days covers, as "YYYY-MM".
+ *
+ * A stored month counts when its first day is in the range.
+ */
+function firstMonth(usage) {
+  const first = new Date(usage.start_date.slice(0, 10));
+  if (first.getUTCDate() > 1) {
+    first.setUTCMonth(first.getUTCMonth() + 1, 1);
+  }
+  return first.toISOString().slice(0, 7);
+}
+
+/**
  * The trend with empty periods added, so a gap in usage shows as a gap.
  *
  * Periods are UTC days, or months for ranges over 90 days.
@@ -87,10 +100,8 @@ function fillTrend(usage) {
     return [];
   }
 
-  // Monthly rows cover whole months, so a partly selected first month is absent
-  // from the totals; start at the first stored month instead of showing it as 0.
-  const start = toPeriod(usage.start_date);
-  const first = monthly || periods[0] < start ? periods[0] : start;
+  const start = monthly ? firstMonth(usage) : toPeriod(usage.start_date);
+  const first = periods[0] < start ? periods[0] : start;
   const end = toPeriod(usage.end_date);
   const last = periods.at(-1) > end ? periods.at(-1) : end;
 
@@ -127,19 +138,11 @@ function formatPeriod(period) {
 /**
  * The whole months a range over 90 days covers, as axis labels.
  *
- * A stored month counts when its first day is in the range.
- *
  * @param {Object} usage - Response of /metrics/superextract/
  * @return {string[]} First and last month
  */
 function coveredMonths(usage) {
-  const first = new Date(usage.start_date.slice(0, 10));
-  if (first.getUTCDate() > 1) {
-    first.setUTCMonth(first.getUTCMonth() + 1, 1);
-  }
-  return [first.toISOString(), usage.end_date].map((date) =>
-    formatPeriod(date.slice(0, 7)),
-  );
+  return [firstMonth(usage), usage.end_date.slice(0, 7)].map(formatPeriod);
 }
 
 function TrendTooltip({ active, payload, label, format }) {

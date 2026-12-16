@@ -389,7 +389,6 @@ const RangePicker = React.forwardRef<HTMLDivElement, RangePickerProps>(
 
     const applyPreset = (preset: Preset) => {
       const [presetStart, presetEnd] = preset.value ?? [null, null];
-      // A preset replaces a pick left after its first click.
       setAnchor(null);
       onChange?.(
         [presetStart, presetEnd],

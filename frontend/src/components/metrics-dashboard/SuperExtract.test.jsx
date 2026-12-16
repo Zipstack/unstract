@@ -493,13 +493,13 @@ describe("fillTrend", () => {
       start_date: "2026-08-15T00:00:00+00:00",
       end_date: "2026-12-15T00:00:00+00:00",
       daily_trend: [
-        { date: "2026-09-01", completed: 4 },
+        { date: "2026-10-01", completed: 4 },
         { date: "2026-11-01", completed: 2 },
       ],
     };
     expect(fillTrend(usage).map((d) => [d.period, d.completed])).toEqual([
-      ["2026-09", 4],
-      ["2026-10", 0],
+      ["2026-09", 0],
+      ["2026-10", 4],
       ["2026-11", 2],
       ["2026-12", 0],
     ]);

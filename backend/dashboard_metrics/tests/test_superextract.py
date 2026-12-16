@@ -1,4 +1,4 @@
-"""SuperExtract usage on the dashboard (UN-4772).
+"""SuperExtract usage on the dashboard.
 
 DB-backed Django ``TestCase`` → auto-marked ``integration`` by ``backend/conftest.py``.
 """
