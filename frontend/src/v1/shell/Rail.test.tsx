@@ -284,8 +284,11 @@ describe("Rail", () => {
       expect(store.getState().state).toBe("collapsed");
     });
 
-    it("ignores ⌘ and Ctrl held together", async () => {
-      onPlatform("MacIntel");
+    it.each([
+      "MacIntel",
+      "Win32",
+    ])("ignores ⌘ and Ctrl held together on %s", async (platform) => {
+      onPlatform(platform);
       const { user, store } = setup();
       await user.keyboard("{Meta>}{Control>}b{/Control}{/Meta}");
       expect(store.getState().state).toBe("expanded");
