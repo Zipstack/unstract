@@ -450,7 +450,62 @@ def promote_all_organizations() -> int:
     return promoted
 
 
-def _over_budget_rows(now, limit: int, exclude_ids=()) -> list:
+#: When the sweep last SAW `AGENT_KV_EXTRACTION_ENABLED` off.
+_STOP_SEEN_KEY = "agent_kv:extraction_stopped_seen_at"
+
+
+def _stop_memory_seconds() -> int:
+    """How long that mark is kept: the WIDEST budget any organisation can have.
+
+    A ceiling of 1 derives the longest one, and a lowered ceiling is exactly
+    the case that gets the longest legitimate drain -- so anything shorter
+    would stop protecting the tenants with the most to lose first.
+    """
+    return max(
+        settings.AGENT_KV_MAX_QUEUE_WAIT_SECONDS,
+        queue_bounds.wait_budget_seconds(1),
+    )
+
+
+def _stop_seen_at(now) -> float | None:
+    """Record or read the master stop, for the budget arms to subtract.
+
+    Gating those arms on the stop froze nothing: both wait clocks kept
+    running underneath, so the FIRST tick after an operator turned extraction
+    back on found every paused job past its budget and did what this phase
+    does -- wrote FAILED and DELETED the staged document. A stop `sample.env`
+    calls reversible destroyed the work it was pulled to preserve, and this
+    module's own comment promised the opposite.
+
+    Observed HERE because nothing in the process sees the flip: the setting is
+    read from the environment and the sweep is the only thing on a timer. The
+    mark is written on every tick the stop is on, so it names the END of the
+    pause to within one tick, and it expires on its own -- a stop long past
+    suppresses nothing and needs no second key to clear it.
+
+    A cache this loses degrades to the old behaviour rather than to a new one.
+
+    EPOCH SECONDS, not a datetime: the cache backend is not required to
+    preserve a Python type, and this one hands a `datetime` back as an ISO
+    string -- which compares against a `datetime` with a TypeError, failing
+    the whole phase on every tick. Anything that will not read as a number is
+    treated as absent, so a value written by an older build is ignored rather
+    than crashing the sweep that inherits it.
+    """
+    from django.core.cache import cache
+
+    if not settings.AGENT_KV_EXTRACTION_ENABLED:
+        cache.set(_STOP_SEEN_KEY, now.timestamp(), timeout=_stop_memory_seconds())
+        # The arms are gated on the stop anyway; nothing reads this value.
+        return None
+    try:
+        raw = cache.get(_STOP_SEEN_KEY)
+        return None if raw is None else float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _over_budget_rows(now, limit: int, exclude_ids=(), stopped_at=None) -> list:
     """Queued rows past THEIR OWN organisation's wait budget, oldest first.
 
     `exclude_ids` are the rows the TTL arm already holds. A row past both its
@@ -505,6 +560,15 @@ def _over_budget_rows(now, limit: int, exclude_ids=()) -> list:
             )
             continue
         cutoff = now - timedelta(seconds=budget)
+        if stopped_at is not None and stopped_at >= cutoff.timestamp():
+            # The paused time is not subtracted, it is simply not charged:
+            # every row gets a full budget from the resume, which is what
+            # "resume when it is turned back on" has to mean if it is to mean
+            # anything. Per organisation, because the budget is -- an earlier
+            # draft also short-circuited the whole function against the
+            # NARROWEST budget, which changed no outcome this one does not
+            # already reach and gave the rule a second place to drift.
+            continue
         rows += list(
             AgentKVJob.objects.filter(
                 Q(organization_id=org_id)
@@ -540,6 +604,7 @@ def fail_expired_queued_jobs() -> int:
     keeps its `input_ref`, so it stays in the TTL candidate set.
     """
     now = timezone.now()
+    stopped_at = _stop_seen_at(now)
     # The TTL arm, and it is deliberately NOT gated on the master stop below.
     # A queued row past its own `expires_at` has an unreadable result whatever
     # the operator does next, and its staged customer document is being held
@@ -566,11 +631,14 @@ def fail_expired_queued_jobs() -> int:
         # then this phase wrote FAILED and `_drop_staged_input` DELETED the
         # document: the freeze destroying what it promised to preserve. A job
         # frozen by a deliberate pause has not waited too long for a SLOT --
-        # it is waiting for the operator.
+        # it is waiting for the operator. `stopped_at` is what carries that
+        # across the RESUME, where gating alone left the first tick after it
+        # doing exactly what the gate was there to stop.
         expired += _over_budget_rows(
             now,
             _EXPIRE_BATCH_LIMIT - len(expired),
             exclude_ids=[job.id for job in expired],
+            stopped_at=stopped_at,
         )
     failed = 0
     for job in expired:
@@ -775,6 +843,28 @@ def _org_queue_bounds(organization_id, *, strict: bool = False) -> tuple[int, in
 def queue_depth(organization_id) -> int:
     """How many of this organisation's jobs are waiting for a slot."""
     return AgentKVJob.objects.filter(organization_id=organization_id, **QUEUED).count()
+
+
+def queued_ahead_of(organization_id, created_at) -> int:
+    """How many of this organisation's queued jobs were created before this one.
+
+    The ADMISSION check, where `queue_depth` is the advisory one. `queue_has_room`
+    runs before the row exists, so concurrent submits all read the same count and
+    all pass it -- the bound is then exceeded by however many were in flight, and
+    the overflow is staged documents that the wait budget fails hours later.
+
+    Re-asking after the row lands fixes that, but only if each submitter gets a
+    stable answer: a plain re-count tells every one of them the queue is over,
+    and they all back out of a queue that had room for some. Counting the rows
+    AHEAD instead ranks them by the order they arrived, so exactly the first
+    `bound` are admitted and the rest are refused -- the same rows the bound
+    would have admitted had the submits been serial.
+    """
+    return (
+        AgentKVJob.objects.filter(organization_id=organization_id, **QUEUED)
+        .filter(created_at__lt=created_at)
+        .count()
+    )
 
 
 def queue_has_room(organization_id) -> tuple[bool, int]:

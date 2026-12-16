@@ -257,6 +257,9 @@ def test_key_rate_limited_429s(m_keys, m_plugin, m_rate):
 # hand the caller a 202 followed by a queue-timeout failure instead of a 429
 # they can act on.
 # ---------------------------------------------------------------------------
+# The post-save admission re-count. 0 = "the queue had room", which is the
+# state these tests set up; depth admission has its own tests below.
+@mock.patch.object(ev, "queued_ahead_of", return_value=0)
 @mock.patch.object(ev, "queue_has_room", return_value=(True, 35))
 @mock.patch.object(ev, "dispatch_job")
 @mock.patch.object(AgentKVJob, "save", autospec=True)
@@ -268,7 +271,7 @@ def test_key_rate_limited_429s(m_keys, m_plugin, m_rate):
 @mock.patch.object(AgentKVKey, "objects")
 def test_a_full_ceiling_queues_the_job_instead_of_refusing_it(
     m_keys, m_plugin, m_rate, m_serializer_cls, m_limiter, m_stage, m_save, m_dispatch
-, m_room):
+, m_room, m_ahead):
     m_keys.get.return_value = kv_key()
     _mock_serializer(m_serializer_cls)
     m_limiter.acquire_slot.return_value = SlotDecision(
@@ -288,6 +291,9 @@ def test_a_full_ceiling_queues_the_job_instead_of_refusing_it(
     assert not m_dispatch.called
 
 
+# The post-save admission re-count. 0 = "the queue had room", which is the
+# state these tests set up; depth admission has its own tests below.
+@mock.patch.object(ev, "queued_ahead_of", return_value=0)
 @mock.patch.object(ev, "queue_has_room", return_value=(True, 35))
 @mock.patch.object(ev, "dispatch_job")
 @mock.patch.object(AgentKVJob, "save", autospec=True)
@@ -299,7 +305,7 @@ def test_a_full_ceiling_queues_the_job_instead_of_refusing_it(
 @mock.patch.object(AgentKVKey, "objects")
 def test_a_queued_job_persists_what_it_needs_to_be_dispatched_later(
     m_keys, m_plugin, m_rate, m_serializer_cls, m_limiter, m_stage, m_save, m_dispatch
-, m_room):
+, m_room, m_ahead):
     """The schema and options exist only in this request. A queued row without
     them could never be dispatched, and the job would sit until it timed out.
     """

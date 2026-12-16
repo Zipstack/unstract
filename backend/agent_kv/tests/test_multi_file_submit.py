@@ -449,6 +449,9 @@ def test_one_file_through_the_files_field_still_gets_the_batch_body(
     assert resp.data["batch_id"]
 
 
+# The post-save admission re-count. 0 = "the queue had room", which is the
+# state these tests set up; depth admission has its own tests below.
+@mock.patch.object(ev, "queued_ahead_of", return_value=0)
 @mock.patch.object(ev, "queue_has_room", return_value=(True, 35))
 @mock.patch.object(ev, "dispatch_job")
 @mock.patch.object(AgentKVJob, "save", autospec=True)
@@ -460,7 +463,7 @@ def test_one_file_through_the_files_field_still_gets_the_batch_body(
 @mock.patch.object(AgentKVKey, "objects")
 def test_a_batch_beyond_the_ceiling_queues_the_rest_rather_than_refusing_it(
     m_keys, m_plugin, m_rate, m_serializer_cls, m_limiter, m_stage, m_save, m_dispatch
-, m_room):
+, m_room, m_ahead):
     """The whole reason queueing had to land before multi-file.
 
     With a ceiling of 2 and a batch of 5, refusing on a full ceiling would

@@ -50,7 +50,11 @@ from agent_kv.openapi_schema import (
     STATUS_SCHEMA,
     SUBMIT_SCHEMA,
 )
-from agent_kv.queueing import promote_after_release, queue_has_room
+from agent_kv.queueing import (
+    promote_after_release,
+    queue_has_room,
+    queued_ahead_of,
+)
 from agent_kv.rate_limiter import AgentKVConcurrencyLimiter, check_key_rate
 from agent_kv.storage import delete_job_files, document_name, stage_input
 from unstract.agent_kv_schema.compile import SchemaError, compile_schema
@@ -261,6 +265,21 @@ def _never_dispatched(job) -> bool:
         AgentKVJob.objects.filter(id=job.id)
         .exclude(dispatched_at__isnull=True, stage="")
         .exists()
+    )
+
+
+def _queue_full_message(depth_bound: int) -> str:
+    """The depth refusal, named by the bound that actually applied.
+
+    `depth_bound`, not `settings.AGENT_KV_MAX_QUEUED_PER_ORG`: the gate is this
+    organisation's DERIVED bound, which a rate-limit row may have moved, and
+    quoting the installation default contradicted the refusal the caller had
+    just received. Shared by the two places that refuse on depth, so they
+    cannot drift into naming different numbers for one bound.
+    """
+    return (
+        f"This organisation already has {depth_bound} jobs waiting for a "
+        f"concurrency slot; retry once some have run"
     )
 
 
@@ -862,6 +881,9 @@ def _accept_one_file(
             )
         return {"job": job, "queued": False, "error": full}
     queued = not decision.acquired
+    #: This organisation's depth bound, read by the check below and re-read by
+    #: the admission check after the row lands. 0 until a queued job asks.
+    depth_bound = 0
 
     # The queue needs a DEPTH bound, not just the per-job wait budget: nothing
     # else limited how MANY jobs wait. Accepting one is not free -- the
@@ -879,15 +901,7 @@ def _accept_one_file(
         # _a_depth_query` holds this.
         has_room, depth_bound = queue_has_room(job.organization_id)
         if not has_room:
-            # `depth_bound`, not `settings.AGENT_KV_MAX_QUEUED_PER_ORG`: the
-            # gate is this organisation's DERIVED bound, which a rate-limit row
-            # may have moved, and quoting the installation default contradicted
-            # the refusal the caller had just received.
-            full = (
-                f"This organisation already has "
-                f"{depth_bound} jobs waiting for a "
-                f"concurrency slot; retry once some have run"
-            )
+            full = _queue_full_message(depth_bound)
             if not accepted_any:
                 raise QueueFull(full)
             return {"job": job, "queued": False, "error": full}
@@ -948,6 +962,34 @@ def _accept_one_file(
         if error is not None:
             return {"job": job, "queued": False, "error": error}
     else:
+        # ADMISSION, where the check above the staging block is advisory.
+        # `queue_has_room` counts before this row exists, so every concurrent
+        # submit arriving at a nearly full queue reads the same count and all
+        # of them pass -- the bound is exceeded by however many were in flight,
+        # and the excess is staged documents the wait budget fails hours later,
+        # which is the whole harm the bound was added to prevent.
+        #
+        # Counting the rows AHEAD of this one, rather than re-counting the
+        # queue, is what makes the answer stable: a plain re-count tells every
+        # racer the queue is over and they all back out of a queue that had
+        # room for some. By arrival order exactly the first `depth_bound` are
+        # admitted -- the rows a serial sequence of the same submits would
+        # have admitted.
+        #
+        # The document IS staged by now, so a refusal here paid for an upload
+        # it then discards. Reserving before the fetch instead would hold a
+        # place across a `presigned` download, and a crash mid-download would
+        # leak it until it timed out; the row is the reservation, and it costs
+        # nothing to abandon.
+        if depth_bound > 0 and (
+            queued_ahead_of(job.organization_id, job.created_at) >= depth_bound
+        ):
+            full = _queue_full_message(depth_bound)
+            _abandon_job(job, org_id, full, job_saved=True)
+            if not accepted_any:
+                raise QueueFull(full)
+            return {"job": job, "queued": False, "error": full}
+
         # Promote once now that the row exists. The slot was refused back at
         # `acquire_slot`, but the row that makes this job visible to a promoter
         # is only written above -- after a presigned fetch of up to

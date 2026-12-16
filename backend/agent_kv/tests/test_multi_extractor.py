@@ -14,6 +14,7 @@ addressed to CHILD ids through the internal views, then the public reads.
 
 import os
 import uuid
+from datetime import timedelta
 from unittest import mock
 
 import django
@@ -32,7 +33,7 @@ from utils.user_context import UserContext  # noqa: E402
 
 from agent_kv import execution_views as ev  # noqa: E402
 from agent_kv import internal_views as iv  # noqa: E402
-from agent_kv import maintenance, multi  # noqa: E402
+from agent_kv import maintenance, multi, queueing  # noqa: E402
 from agent_kv.models import AgentKVJob, AgentKVJobLog, AgentKVKey, JobStatus  # noqa: E402
 from agent_kv.rate_limiter import (  # noqa: E402
     AgentKVConcurrencyLimiter,
@@ -476,6 +477,34 @@ class TestFollowerRelease(MultiExtractorTestCase):
         follower = AgentKVJob.objects.get(id=children["table"].id)
         assert follower.status == JobStatus.PENDING
         assert follower.task_id is None
+
+    def test_a_follower_past_its_result_window_is_failed_not_dispatched(self):
+        """A follower holds no slot while it waits for its leader, so a capacity
+        shortage or a pause can carry it past `expires_at`. `JobResultView`
+        refuses a result past that window, so dispatching one spends an
+        extraction and bills for it with nowhere for the caller to read it --
+        the same trade `promote_for_organization` refuses for a queued job.
+
+        It has to be FAILED here, not merely skipped: the expiry sweep selects
+        waiting followers on `queued_at`, which is stamped only on a SLOT
+        refusal, so a follower still waiting for its leader is invisible to it
+        and would sit PENDING for good with its parent never rolling up.
+        """
+        _, children = self.parent_and_children(self.submit())
+        follower = children["table"]
+        AgentKVJob.objects.filter(id=follower.id).update(
+            expires_at=timezone.now() - timedelta(seconds=1)
+        )
+        before = list(self.dispatched)
+
+        self.stage(children["kv"], "document_processing", "done")
+        maintenance.run_sweep()
+
+        assert self.dispatched == before, "an expired follower was still dispatched"
+        row = AgentKVJob.objects.get(id=follower.id)
+        assert row.status == JobStatus.FAILED
+        assert row.error == queueing.QUEUE_EXPIRED_ERROR
+        assert row.task_id is None
 
     def test_the_leaders_slot_is_freed_before_its_follower_asks_for_one(self):
         """At a ceiling of 1 this ordering is the difference between a job that

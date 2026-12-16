@@ -468,7 +468,15 @@ def test_a_follower_refused_a_slot_gives_its_claim_back(m_objects, m_limiter, m_
     Fails if the claim is not rolled back.
     """
     parent = mock.Mock(id=uuid.uuid4(), hitl_queue_name="", hitl_packet_id="")
-    child = mock.Mock(id=uuid.uuid4(), organization_id=12, dispatch_spec={})
+    # `expires_at` is set on every real row at creation, and `dispatch_child`
+    # reads it to refuse a follower whose result window has closed. These
+    # followers are inside theirs.
+    child = mock.Mock(
+        id=uuid.uuid4(),
+        organization_id=12,
+        dispatch_spec={},
+        expires_at=timezone.now() + timedelta(days=7),
+    )
     m_objects.filter.return_value.update.return_value = 1  # the claim lands
     m_limiter.acquire_slot.return_value = SlotDecision(acquired=False)
 
@@ -506,7 +514,15 @@ def test_a_child_whose_enqueue_did_not_land_gives_its_slot_back(
     counts a child that never ran as dispatched.
     """
     parent = mock.Mock(id=uuid.uuid4(), hitl_queue_name="", hitl_packet_id="")
-    child = mock.Mock(id=uuid.uuid4(), organization_id=12, dispatch_spec={})
+    # `expires_at` is set on every real row at creation, and `dispatch_child`
+    # reads it to refuse a follower whose result window has closed. These
+    # followers are inside theirs.
+    child = mock.Mock(
+        id=uuid.uuid4(),
+        organization_id=12,
+        dispatch_spec={},
+        expires_at=timezone.now() + timedelta(days=7),
+    )
     m_objects.filter.return_value.update.return_value = 1  # the claim lands
     m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
 
@@ -530,7 +546,15 @@ def test_a_leader_whose_slot_the_caller_holds_is_not_acquired_twice(
     Fails if `slot_held` stops being honoured.
     """
     parent = mock.Mock(id=uuid.uuid4(), hitl_queue_name="", hitl_packet_id="")
-    child = mock.Mock(id=uuid.uuid4(), organization_id=12, dispatch_spec={})
+    # `expires_at` is set on every real row at creation, and `dispatch_child`
+    # reads it to refuse a follower whose result window has closed. These
+    # followers are inside theirs.
+    child = mock.Mock(
+        id=uuid.uuid4(),
+        organization_id=12,
+        dispatch_spec={},
+        expires_at=timezone.now() + timedelta(days=7),
+    )
     m_objects.filter.return_value.update.return_value = 1
     m_dispatch.return_value = True
 
@@ -2162,6 +2186,9 @@ def test_a_newly_queued_job_is_promoted_once_immediately(settings):
     with mock.patch.object(
         ev.AgentKVConcurrencyLimiter, "acquire_slot", return_value=queued
     ), mock.patch.object(ev, "queue_has_room", return_value=(True, 35)), mock.patch.object(
+        # The post-save admission re-count; this test's queue has room.
+        ev, "queued_ahead_of", return_value=0
+    ), mock.patch.object(
         ev, "stage_input", return_value="ref"
     ), mock.patch.object(
         ev.queueing, "payload_for", return_value={}
@@ -2448,3 +2475,100 @@ def test_a_row_the_ttl_arm_holds_is_not_counted_again_by_the_budget_arm(
     # organisation with nothing left to give holding a slot in the org slice.
     assert len(excludes) == 2, excludes
     assert all(list(kw["id__in"]) == [ttl_row.id] for kw in excludes), excludes
+
+
+def test_a_submit_that_lost_the_depth_race_is_refused_after_its_row_lands():
+    """`queue_has_room` counts before the row exists, so every concurrent submit
+    arriving at a nearly full queue reads the same count and all of them pass.
+    The bound is then exceeded by however many were in flight, and the excess is
+    staged documents the wait budget fails hours later -- the exact harm the
+    bound was added to prevent, reached through the one path that does not go
+    near it.
+
+    Re-asked after the row lands, counting the rows AHEAD of this one so the
+    answer is stable: a plain re-count would tell every racer the queue is over
+    and they would all back out of a queue that had room for some.
+    """
+    with mock.patch.object(
+        ev.AgentKVConcurrencyLimiter,
+        "acquire_slot",
+        return_value=SlotDecision(acquired=False, limit_type="organization"),
+    ), mock.patch.object(
+        ev, "queue_has_room", return_value=(True, 2)
+    ), mock.patch.object(
+        # Two already queued ahead of this row, at a bound of two: the count
+        # the pre-check could not have seen.
+        ev,
+        "queued_ahead_of",
+        return_value=2,
+    ), mock.patch.object(
+        ev, "stage_input", return_value="ref"
+    ), mock.patch.object(
+        ev.queueing, "payload_for", return_value={}
+    ), mock.patch.object(
+        ev.AgentKVJob, "save"
+    ), mock.patch.object(
+        ev.AgentKVJob, "mark_terminal", return_value=True
+    ) as m_mark, mock.patch.object(
+        ev, "promote_after_release"
+    ) as m_promote:
+        out = _accept(
+            accepted_any=True,  # a batch: the refusal rides in this file's entry
+
+            spec={
+                "upload": mock.MagicMock(),
+                "url": "",
+                "pages_total": 1,
+                "pages_selected": 1,
+            },
+            entry={"adapters": {}, "name": "kv", "keys": {}},
+        )
+
+    assert out["queued"] is False
+    assert "waiting for a concurrency slot" in out["error"]
+    # The row LANDED before it was refused, so it has to be terminalized --
+    # left PENDING it would be a queue entry past the bound, which is the
+    # defect rather than the fix.
+    m_mark.assert_called_once()
+    assert m_mark.call_args.args[2] == JobStatus.FAILED
+    # The slot released by `_abandon_job` is offered on, as it is after every
+    # other release. The promotion to NOT make is this file's own, which
+    # `queued is False` above already says did not happen.
+    m_promote.assert_called_once_with(12)
+
+
+def test_work_paused_by_the_master_stop_is_not_expired_on_resume():
+    """Gating the budget arms on the stop froze nothing: both wait clocks kept
+    running underneath, so the FIRST tick after an operator turned extraction
+    back on found every paused job past its budget and did what this phase does
+    -- wrote FAILED and DELETED the staged document. `sample.env` calls the stop
+    reversible, and this module's own comment promised these rows resume.
+
+    Driven through `fail_expired_queued_jobs` rather than `_over_budget_rows`,
+    because the mark is written on one call and read on another through a cache
+    that need not preserve a Python type -- which is where this first broke.
+    """
+    job = _queued_job()
+
+    with override_settings(AGENT_KV_EXTRACTION_ENABLED=False):
+        with mock.patch.object(AgentKVJob, "objects") as m_objects:
+            _wire_expiry(m_objects, rows=[job])
+            assert queueing.fail_expired_queued_jobs() == 0
+
+    # Extraction back on, same tick's worth of rows: the pause does not count.
+    with mock.patch.object(AgentKVJob, "mark_terminal", return_value=True) as m_mark:
+        with mock.patch.object(AgentKVJob, "objects") as m_objects:
+            _wire_expiry(m_objects, rows=[job])
+            assert queueing.fail_expired_queued_jobs() == 0
+    m_mark.assert_not_called()
+
+    # And it is a pause, not an amnesty: once the mark is older than the
+    # budget the arms run again, or a stop nobody ever lifts would be a
+    # permanent stay of execution.
+    from django.core.cache import cache
+
+    cache.set(queueing._STOP_SEEN_KEY, (timezone.now() - timedelta(days=30)).timestamp())
+    with mock.patch.object(AgentKVJob, "mark_terminal", return_value=True):
+        with mock.patch.object(AgentKVJob, "objects") as m_objects:
+            _wire_expiry(m_objects, rows=[job])
+            assert queueing.fail_expired_queued_jobs() == 1

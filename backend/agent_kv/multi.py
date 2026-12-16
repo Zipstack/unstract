@@ -171,6 +171,42 @@ def dispatch_child(child, *, parent, slot_held: bool = False) -> bool:
         )
         return False
 
+    # EXPIRY, before the claim and for the reason the queue promoter checks it.
+    # A follower holds no slot while it waits for its leader, so a capacity
+    # shortage or a pause can carry it past `expires_at` -- and `JobResultView`
+    # refuses a result past that window, so dispatching one spends an
+    # extraction and bills for it with nowhere for the caller to read it.
+    #
+    # FAILED here rather than left for the sweep. The expiry phase selects
+    # waiting followers on `queued_at IS NOT NULL`, and that column is stamped
+    # only when a SLOT is refused -- a follower still waiting for its leader
+    # has none, so refusing to dispatch and walking away would leave it PENDING
+    # with nothing in the system able to reap it and its parent never rolling
+    # up. `require` carries the whole predicate into the UPDATE, so a child a
+    # concurrent caller has already claimed is never failed out from under it;
+    # the in-memory read is only a filter that keeps this off the common path.
+    if child.expires_at is not None and child.expires_at < timezone.now():
+        from agent_kv.queueing import QUEUE_EXPIRED_ERROR
+
+        if AgentKVJob.mark_terminal(
+            child.id,
+            child.organization_id,
+            JobStatus.FAILED,
+            error=QUEUE_EXPIRED_ERROR,
+            require={
+                "status": JobStatus.PENDING,
+                "task_id__isnull": True,
+                "expires_at__lt": timezone.now(),
+            },
+        ):
+            logger.info(
+                "agent-kv: child %s of job %s outlived its result window before "
+                "a slot; failed rather than dispatched",
+                child.id,
+                parent.id,
+            )
+        return False
+
     claim = uuid.uuid4()
     claimed = AgentKVJob.objects.filter(
         id=child.id, status=JobStatus.PENDING, task_id__isnull=True
