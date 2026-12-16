@@ -962,28 +962,12 @@ def _accept_one_file(
         if error is not None:
             return {"job": job, "queued": False, "error": error}
     else:
-        # ADMISSION, where the check above the staging block is advisory.
-        # `queue_has_room` counts before this row exists, so every concurrent
-        # submit arriving at a nearly full queue reads the same count and all
-        # of them pass -- the bound is exceeded by however many were in flight,
-        # and the excess is staged documents the wait budget fails hours later,
-        # which is the whole harm the bound was added to prevent.
-        #
-        # Counting the rows AHEAD of this one, rather than re-counting the
-        # queue, is what makes the answer stable: a plain re-count tells every
-        # racer the queue is over and they all back out of a queue that had
-        # room for some. By arrival order exactly the first `depth_bound` are
-        # admitted -- the rows a serial sequence of the same submits would
-        # have admitted.
-        #
-        # The document IS staged by now, so a refusal here paid for an upload
-        # it then discards. Reserving before the fetch instead would hold a
-        # place across a `presigned` download, and a crash mid-download would
-        # leak it until it timed out; the row is the reservation, and it costs
-        # nothing to abandon.
-        if depth_bound > 0 and (
-            queued_ahead_of(job.organization_id, job.created_at) >= depth_bound
-        ):
+        # Admission re-count: the check above ran before this row existed --
+        # see `queued_ahead_of`. The row is the reservation, so a refusal here
+        # costs only the upload; reserving before the fetch would hold a place
+        # across a `presigned` download and leak it on a crash.
+        ahead = queued_ahead_of(job.organization_id, job.created_at)
+        if depth_bound > 0 and ahead is not None and ahead >= depth_bound:
             full = _queue_full_message(depth_bound)
             _abandon_job(job, org_id, full, job_saved=True)
             if not accepted_any:

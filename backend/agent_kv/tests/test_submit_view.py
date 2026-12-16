@@ -257,8 +257,7 @@ def test_key_rate_limited_429s(m_keys, m_plugin, m_rate):
 # hand the caller a 202 followed by a queue-timeout failure instead of a 429
 # they can act on.
 # ---------------------------------------------------------------------------
-# The post-save admission re-count. 0 = "the queue had room", which is the
-# state these tests set up; depth admission has its own tests below.
+# Not this test's subject: this queue has room.
 @mock.patch.object(ev, "queued_ahead_of", return_value=0)
 @mock.patch.object(ev, "queue_has_room", return_value=(True, 35))
 @mock.patch.object(ev, "dispatch_job")
@@ -291,8 +290,6 @@ def test_a_full_ceiling_queues_the_job_instead_of_refusing_it(
     assert not m_dispatch.called
 
 
-# The post-save admission re-count. 0 = "the queue had room", which is the
-# state these tests set up; depth admission has its own tests below.
 @mock.patch.object(ev, "queued_ahead_of", return_value=0)
 @mock.patch.object(ev, "queue_has_room", return_value=(True, 35))
 @mock.patch.object(ev, "dispatch_job")

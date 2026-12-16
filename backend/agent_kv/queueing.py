@@ -468,40 +468,35 @@ def _stop_memory_seconds() -> int:
 
 
 def _stop_seen_at(now) -> float | None:
-    """Record or read the master stop, for the budget arms to subtract.
-
-    Gating those arms on the stop froze nothing: both wait clocks kept
-    running underneath, so the FIRST tick after an operator turned extraction
-    back on found every paused job past its budget and did what this phase
-    does -- wrote FAILED and DELETED the staged document. A stop `sample.env`
-    calls reversible destroyed the work it was pulled to preserve, and this
-    module's own comment promised the opposite.
+    """Record or read the master stop. The budget arms skip any budget that
+    began before this mark, so a pause is not charged as wait time.
 
     Observed HERE because nothing in the process sees the flip: the setting is
     read from the environment and the sweep is the only thing on a timer. The
     mark is written on every tick the stop is on, so it names the END of the
-    pause to within one tick, and it expires on its own -- a stop long past
-    suppresses nothing and needs no second key to clear it.
+    pause to within one tick, and it expires on its own.
 
-    A cache this loses degrades to the old behaviour rather than to a new one.
+    NOTHING escapes, and the caller's TTL arm is why: that arm is deliberately
+    ungated and must reclaim a document past its retention window whatever
+    Redis is doing, so a cache failure that propagated from here would take
+    the one phase that can reclaim those rows down with it. Returning `None`
+    loses only the pause credit, degrading to the behaviour before this mark
+    existed.
 
     EPOCH SECONDS, not a datetime: the cache backend is not required to
     preserve a Python type, and this one hands a `datetime` back as an ISO
-    string -- which compares against a `datetime` with a TypeError, failing
-    the whole phase on every tick. Anything that will not read as a number is
-    treated as absent, so a value written by an older build is ignored rather
-    than crashing the sweep that inherits it.
+    string. Anything that will not read as a number is treated as absent.
     """
     from django.core.cache import cache
 
-    if not settings.AGENT_KV_EXTRACTION_ENABLED:
-        cache.set(_STOP_SEEN_KEY, now.timestamp(), timeout=_stop_memory_seconds())
-        # The arms are gated on the stop anyway; nothing reads this value.
-        return None
     try:
+        if not settings.AGENT_KV_EXTRACTION_ENABLED:
+            cache.set(_STOP_SEEN_KEY, now.timestamp(), timeout=_stop_memory_seconds())
+            # The arms are gated on the stop anyway; nothing reads this value.
+            return None
         raw = cache.get(_STOP_SEEN_KEY)
         return None if raw is None else float(raw)
-    except (TypeError, ValueError):
+    except Exception:
         return None
 
 
@@ -845,8 +840,15 @@ def queue_depth(organization_id) -> int:
     return AgentKVJob.objects.filter(organization_id=organization_id, **QUEUED).count()
 
 
-def queued_ahead_of(organization_id, created_at) -> int:
+def queued_ahead_of(organization_id, created_at) -> int | None:
     """How many of this organisation's queued jobs were created before this one.
+
+    `None` when the count could not be taken, which the caller admits on.
+    Non-raising for the reason `queue_has_room` below states at length: both
+    run outside `_accept_one_file`'s try, so an exception here takes down a
+    batch whose earlier files are already staged, dispatched and billed, and
+    the caller gets a 500 carrying none of their handles. Refusing instead
+    would discard this file's own paid upload over a transient lookup.
 
     The ADMISSION check, where `queue_depth` is the advisory one. `queue_has_room`
     runs before the row exists, so concurrent submits all read the same count and
@@ -860,11 +862,20 @@ def queued_ahead_of(organization_id, created_at) -> int:
     `bound` are admitted and the rest are refused -- the same rows the bound
     would have admitted had the submits been serial.
     """
-    return (
-        AgentKVJob.objects.filter(organization_id=organization_id, **QUEUED)
-        .filter(created_at__lt=created_at)
-        .count()
-    )
+    try:
+        return (
+            AgentKVJob.objects.filter(organization_id=organization_id, **QUEUED)
+            .filter(created_at__lt=created_at)
+            .count()
+        )
+    except Exception:
+        logger.warning(
+            "agent-kv could not re-count the queue ahead of job in "
+            "organization %s; admitting it on the advisory check",
+            organization_id,
+            exc_info=True,
+        )
+        return None
 
 
 def queue_has_room(organization_id) -> tuple[bool, int]:

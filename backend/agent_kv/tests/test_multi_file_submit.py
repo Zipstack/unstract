@@ -449,8 +449,6 @@ def test_one_file_through_the_files_field_still_gets_the_batch_body(
     assert resp.data["batch_id"]
 
 
-# The post-save admission re-count. 0 = "the queue had room", which is the
-# state these tests set up; depth admission has its own tests below.
 @mock.patch.object(ev, "queued_ahead_of", return_value=0)
 @mock.patch.object(ev, "queue_has_room", return_value=(True, 35))
 @mock.patch.object(ev, "dispatch_job")

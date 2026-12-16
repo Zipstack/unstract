@@ -479,16 +479,10 @@ class TestFollowerRelease(MultiExtractorTestCase):
         assert follower.task_id is None
 
     def test_a_follower_past_its_result_window_is_failed_not_dispatched(self):
-        """A follower holds no slot while it waits for its leader, so a capacity
-        shortage or a pause can carry it past `expires_at`. `JobResultView`
-        refuses a result past that window, so dispatching one spends an
-        extraction and bills for it with nowhere for the caller to read it --
-        the same trade `promote_for_organization` refuses for a queued job.
-
-        It has to be FAILED here, not merely skipped: the expiry sweep selects
-        waiting followers on `queued_at`, which is stamped only on a SLOT
-        refusal, so a follower still waiting for its leader is invisible to it
-        and would sit PENDING for good with its parent never rolling up.
+        """A follower past its result window must not be dispatched (billed,
+        with nowhere to read the result), and must be FAILED here rather than
+        skipped -- a follower waiting on its leader has no `queued_at`, so no
+        sweep can reap it. See the comment on `dispatch_child`.
         """
         _, children = self.parent_and_children(self.submit())
         follower = children["table"]

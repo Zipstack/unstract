@@ -2572,3 +2572,79 @@ def test_work_paused_by_the_master_stop_is_not_expired_on_resume():
         with mock.patch.object(AgentKVJob, "objects") as m_objects:
             _wire_expiry(m_objects, rows=[job])
             assert queueing.fail_expired_queued_jobs() == 1
+
+
+def test_a_re_count_that_fails_admits_the_file_instead_of_losing_the_batch():
+    """`queued_ahead_of` runs OUTSIDE `_accept_one_file`'s try, beside
+    `queue_has_room`, which is non-raising for exactly this reason: an
+    exception here aborts a batch whose earlier files are already staged,
+    dispatched and billed, and the caller gets a 500 carrying none of their
+    handles. Admitting is the right failure: this file's upload is paid for
+    too, and the advisory check already passed.
+    """
+    with mock.patch.object(AgentKVJob, "objects") as m_objects:
+        m_objects.filter.side_effect = RuntimeError("statement cancelled")
+        assert queueing.queued_ahead_of(12, timezone.now()) is None
+
+
+def test_a_cache_outage_does_not_stop_the_retention_arm():
+    """The TTL arm is deliberately ungated -- a row past `expires_at` holds a
+    customer document past the window the docs state, and `run_ttl_cleanup`
+    cannot reclaim it because that phase wants TERMINAL rows. Reading the
+    pause mark happens first, so a cache that raises took the one phase that
+    can reclaim those rows down with it.
+    """
+    job = _queued_job()
+    job.expires_at = timezone.now() - timedelta(days=1)
+
+    def route(*args, **kwargs):
+        qs = mock.MagicMock()
+        qs.exclude.return_value = qs
+        qs.order_by.return_value.__getitem__.return_value = [job]
+        return qs
+
+    with mock.patch("django.core.cache.cache.get", side_effect=RuntimeError("redis")):
+        with mock.patch.object(AgentKVJob, "mark_terminal", return_value=True) as m_mark:
+            with mock.patch.object(queueing, "_drop_staged_input"):
+                with mock.patch.object(queueing, "dispatch_terminal_webhook"):
+                    with mock.patch.object(AgentKVJob, "objects") as m_objects:
+                        m_objects.filter.side_effect = route
+                        assert queueing.fail_expired_queued_jobs() == 1
+
+    assert m_mark.call_args.kwargs["error"] == queueing.QUEUE_EXPIRED_ERROR
+
+
+# A re-count that could not answer must ADMIT, not refuse: the helper returns
+# None on a lookup failure and the wiring has to honour it, or a transient
+# database error throws away an upload the caller has already paid for.
+def test_a_submit_whose_re_count_fails_is_queued_not_refused():
+    settings.AGENT_KV_QUEUEING_ENABLED = True
+    queued = SlotDecision(acquired=False, limit_type="organization")
+
+    with mock.patch.object(
+        ev.AgentKVConcurrencyLimiter, "acquire_slot", return_value=queued
+    ), mock.patch.object(
+        ev, "queue_has_room", return_value=(True, 1)
+    ), mock.patch.object(
+        ev, "queued_ahead_of", return_value=None
+    ), mock.patch.object(
+        ev, "stage_input", return_value="ref"
+    ), mock.patch.object(
+        ev.queueing, "payload_for", return_value={}
+    ), mock.patch.object(
+        ev.AgentKVJob, "save"
+    ), mock.patch.object(
+        ev, "promote_after_release"
+    ):
+        out = _accept(
+            spec={
+                "upload": mock.MagicMock(),
+                "url": "",
+                "pages_total": 1,
+                "pages_selected": 1,
+            },
+            entry={"adapters": {}, "name": "kv", "keys": {}},
+        )
+
+    assert out["queued"] is True
+    assert out["error"] is None
