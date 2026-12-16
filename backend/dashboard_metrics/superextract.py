@@ -27,6 +27,7 @@ from django.db.models import (
     Exists,
     FloatField,
     Func,
+    Max,
     Min,
     OuterRef,
     Q,
@@ -74,7 +75,9 @@ def _usage_value(key: str) -> Coalesce:
     """A number from the job's ``usage_summary``, 0 when it has none.
 
     A kv+table job cancelled midway has no summary of its own, and its result
-    endpoint adds up the extractors that finished. The fallback does the same.
+    endpoint adds up the extractors that finished (``multi.summed_usage``). The
+    fallback does the same: when they report 0 pages, because the cancelled one
+    read the document, its own page count stands in.
     A value that is not a number counts as missing.
     """
     json_type = Func(
@@ -94,8 +97,16 @@ def _usage_value(key: str) -> Coalesce:
         .order_by()
         .values("parent_id")
         .annotate(total=Sum(value))
-        .values("total")
     )
+    if key == "pages":
+        from_children = from_children.annotate(
+            total_or_document=Case(
+                When(total=0, then=Cast(Max("pages_total"), FloatField())),
+                default="total",
+            )
+        ).values("total_or_document")
+    else:
+        from_children = from_children.values("total")
     return Coalesce(value, Subquery(from_children), 0.0)
 
 

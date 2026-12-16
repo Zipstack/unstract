@@ -10,6 +10,7 @@ from unittest import mock
 from account_usage.models import PageUsage
 from account_v2.models import Organization
 from agent_kv.models import AgentKVJob, AgentKVKey, JobStatus
+from agent_kv.multi import children_of, summed_usage
 from celery.exceptions import SoftTimeLimitExceeded
 from django.core.management import CommandError, call_command
 from django.db import DatabaseError, connection
@@ -161,6 +162,19 @@ class TotalsTests(_Base):
         totals = self._usage()["totals"]
         self.assertEqual((totals["jobs"], totals["pages"]), (1, 5))
         self.assertAlmostEqual(totals["cost"], 0.4)
+
+    def test_a_cancelled_job_whose_table_run_finished_counts_the_document(self) -> None:
+        """``kv`` read the document and was cancelled; ``table`` reports 0 pages."""
+        job = self._multi(
+            status=JobStatus.CANCELLED, kv=None, table=usage(0, 0.3), pages_total=4
+        )
+        AgentKVJob.objects.filter(parent=job).update(pages_total=4)
+        self._aggregate()
+        expected = summed_usage(children_of(job))
+        totals = self._usage()["totals"]
+        self.assertEqual(expected["pages"], 4)
+        self.assertEqual(totals["pages"], expected["pages"])
+        self.assertAlmostEqual(totals["cost"], expected["total_cost"])
 
     def test_the_overview_carries_the_same_totals(self) -> None:
         self._job(summary=usage(3, 0.5))

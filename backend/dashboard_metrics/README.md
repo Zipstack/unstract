@@ -219,7 +219,7 @@ The dashboard reads from **pre-aggregated tables** (`event_metrics_hourly`, `eve
   its LLM calls were recorded.
 - **A kv+table job is one job.** Only the parent row is counted; its child rows are
   its runs. A cancelled parent has no summary of its own, so its finished runs are
-  added up instead.
+  added up instead; if they report 0 pages, the document's page count is used.
 - **Filed under the hour or day the job was created**, once it has finished.
 - **`tag` is `<extractor>:<API key id>`.** The other metrics leave it empty.
 - **A recount replaces the stored rows**, lower values included, because job rows are
