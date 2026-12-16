@@ -261,26 +261,34 @@ describe("Rail", () => {
     expect(railShortcutLabel("")).toBe("Ctrl+B");
   });
 
+  /** A keydown as a browser sends it (bubbling, cancelable), dispatched on `target`. */
+  const keydown = (init: KeyboardEventInit, target: EventTarget = window) => {
+    const event = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      ...init,
+    });
+    act(() => {
+      target.dispatchEvent(event);
+    });
+    return event;
+  };
+  const CTRL_B = { key: "b", code: "KeyB", ctrlKey: true } as const;
+
   describe("the platform's modifier", () => {
     const onPlatform = (platform: string) =>
       vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
     afterEach(() => vi.restoreAllMocks());
 
-    it("toggles on ⌘B on Apple platforms, and ignores Ctrl+B there", async () => {
-      onPlatform("MacIntel");
+    it.each([
+      ["MacIntel", "Meta", "Control"],
+      ["Win32", "Control", "Meta"],
+    ])("on %s toggles on %s+B and ignores %s+B", async (platform, used, ignored) => {
+      onPlatform(platform);
       const { user, store } = setup();
-      await user.keyboard("{Control>}b{/Control}");
+      await user.keyboard(`{${ignored}>}b{/${ignored}}`);
       expect(store.getState().state).toBe("expanded");
-      await user.keyboard("{Meta>}b{/Meta}");
-      expect(store.getState().state).toBe("collapsed");
-    });
-
-    it("toggles on Ctrl+B elsewhere, and ignores the Meta key there", async () => {
-      onPlatform("Win32");
-      const { user, store } = setup();
-      await user.keyboard("{Meta>}b{/Meta}");
-      expect(store.getState().state).toBe("expanded");
-      await user.keyboard("{Control>}b{/Control}");
+      await user.keyboard(`{${used}>}b{/${used}}`);
       expect(store.getState().state).toBe("collapsed");
     });
 
@@ -294,83 +302,43 @@ describe("Rail", () => {
       expect(store.getState().state).toBe("expanded");
     });
 
-    it("reads the physical B key, so a non-Latin layout toggles too", () => {
+    it.each([
+      {
+        layout: "B by position on a non-Latin layout",
+        key: "и",
+        code: "KeyB",
+        state: "collapsed",
+      },
+      {
+        layout: "b typed by another key",
+        key: "b",
+        code: "KeyN",
+        state: "collapsed",
+      },
+      {
+        layout: "x typed by the B key",
+        key: "x",
+        code: "KeyB",
+        state: "expanded",
+      },
+    ])("$layout leaves the rail $state", ({ key, code, state }) => {
       onPlatform("Linux x86_64");
       const { store } = setup();
-      act(() => {
-        window.dispatchEvent(
-          new KeyboardEvent("keydown", {
-            key: "и",
-            code: "KeyB",
-            ctrlKey: true,
-          }),
-        );
-      });
-      expect(store.getState().state).toBe("collapsed");
-    });
-
-    it("toggles on the key that types b on another Latin layout", () => {
-      onPlatform("Linux x86_64");
-      const { store } = setup();
-      act(() => {
-        window.dispatchEvent(
-          new KeyboardEvent("keydown", {
-            key: "b",
-            code: "KeyN",
-            ctrlKey: true,
-          }),
-        );
-      });
-      expect(store.getState().state).toBe("collapsed");
-    });
-
-    it("ignores the physical B key where it types another Latin letter", () => {
-      onPlatform("Linux x86_64");
-      const { store } = setup();
-      act(() => {
-        window.dispatchEvent(
-          new KeyboardEvent("keydown", {
-            key: "x",
-            code: "KeyB",
-            ctrlKey: true,
-          }),
-        );
-      });
-      expect(store.getState().state).toBe("expanded");
+      keydown({ key, code, ctrlKey: true });
+      expect(store.getState().state).toBe(state);
     });
   });
 
   it("ignores a held Ctrl+B's repeated keydowns", () => {
     const { store } = setup();
-    const press = (repeat: boolean) =>
-      act(() => {
-        window.dispatchEvent(
-          new KeyboardEvent("keydown", {
-            key: "b",
-            code: "KeyB",
-            ctrlKey: true,
-            repeat,
-          }),
-        );
-      });
-    press(false);
-    press(true);
+    keydown({ ...CTRL_B, repeat: false });
+    keydown({ ...CTRL_B, repeat: true });
     expect(store.getState().state).toBe("collapsed");
   });
 
   it("prevents the browser's own Ctrl+B", () => {
     setup();
-    const event = new KeyboardEvent("keydown", {
-      key: "b",
-      code: "KeyB",
-      ctrlKey: true,
-      bubbles: true,
-      cancelable: true,
-    });
-    act(() => {
-      window.dispatchEvent(event);
-    });
-    expect(event.defaultPrevented).toBe(true);
+    expect(keydown(CTRL_B).defaultPrevented).toBe(true);
   });
 
   it("ignores B with Alt or Shift, or without a modifier", async () => {
@@ -392,83 +360,56 @@ describe("Rail", () => {
 
   it("does not toggle on Ctrl+B inside a contenteditable", () => {
     const { store } = setup();
-    const editor = screen.getByTestId("editor");
     const inner = document.createElement("p");
-    editor.append(inner);
-    act(() => {
-      inner.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "b",
-          code: "KeyB",
-          ctrlKey: true,
-          bubbles: true,
-        }),
-      );
-    });
+    screen.getByTestId("editor").append(inner);
+    keydown(CTRL_B, inner);
     expect(store.getState().state).toBe("expanded");
   });
-
-  /** A cancelable Ctrl+B on window, as a browser sends it. */
-  const ctrlB = () =>
-    new KeyboardEvent("keydown", {
-      key: "b",
-      code: "KeyB",
-      ctrlKey: true,
-      bubbles: true,
-      cancelable: true,
-    });
 
   it("ignores a Ctrl+B another handler has already claimed", () => {
     const { store } = setup();
     const claim = (event: Event) => event.preventDefault();
     document.addEventListener("keydown", claim);
     try {
-      act(() => {
-        document.body.dispatchEvent(ctrlB());
-      });
+      keydown(CTRL_B, document.body);
     } finally {
       document.removeEventListener("keydown", claim);
     }
     expect(store.getState().state).toBe("expanded");
   });
 
-  it("ignores Ctrl+B while the Platform flyout is open, and toggles again once it closes", async () => {
-    const { user, store } = setup();
-    await user.click(screen.getByRole("button", { name: "Platform" }));
-    expect(screen.getByRole("menu")).toBeInTheDocument();
+  it.each([
+    {
+      layer: "the Platform flyout",
+      drawer: false,
+      opener: "Platform",
+      role: "menu",
+      name: "Platform",
+    },
+    {
+      layer: "a modal dialog",
+      drawer: true,
+      opener: "Open details",
+      role: "dialog",
+      name: "Edit details",
+    },
+  ] as const)("ignores Ctrl+B while $layer is open, and toggles again once it closes", async ({
+    drawer,
+    opener,
+    role,
+    name,
+  }) => {
+    const { user, store } = setup({ drawer });
+    await user.click(screen.getByRole("button", { name: opener }));
+    expect(screen.getByRole(role, { name })).toBeInTheDocument();
     await user.keyboard("{Control>}b{/Control}");
     expect(store.getState().state).toBe("expanded");
     // Ignored, so not prevented either: the key stays the page's.
-    const event = ctrlB();
-    act(() => {
-      window.dispatchEvent(event);
-    });
-    expect(event.defaultPrevented).toBe(false);
+    expect(keydown(CTRL_B).defaultPrevented).toBe(false);
     expect(store.getState().state).toBe("expanded");
 
     await user.keyboard("{Escape}");
-    expect(screen.queryByRole("menu")).toBeNull();
-    await user.keyboard("{Control>}b{/Control}");
-    expect(store.getState().state).toBe("collapsed");
-  });
-
-  it("ignores Ctrl+B while a modal dialog is open, and toggles again once it closes", async () => {
-    const { user, store } = setup({ drawer: true });
-    await user.click(screen.getByRole("button", { name: "Open details" }));
-    expect(
-      screen.getByRole("dialog", { name: "Edit details" }),
-    ).toBeInTheDocument();
-    await user.keyboard("{Control>}b{/Control}");
-    expect(store.getState().state).toBe("expanded");
-    const event = ctrlB();
-    act(() => {
-      window.dispatchEvent(event);
-    });
-    expect(event.defaultPrevented).toBe(false);
-    expect(store.getState().state).toBe("expanded");
-
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole(role)).toBeNull();
     await user.keyboard("{Control>}b{/Control}");
     expect(store.getState().state).toBe("collapsed");
   });
