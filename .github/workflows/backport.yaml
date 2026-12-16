@@ -30,6 +30,7 @@ jobs:
   pick:
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    environment: release-bot
     timeout-minutes: 30 # = backport.py PICK_TIMEOUT
     permissions:
       contents: read
@@ -95,7 +96,7 @@ jobs:
         with:
           webhook-type: incoming-webhook
           payload: |
-            { "text": ${{ toJSON(steps.pick.outputs.conflicts) }} }
+            { "text": ${{ toJSON(format('{0} · <{1}/{2}/actions/runs/{3}|Backport run>', steps.pick.outputs.conflicts, github.server_url, github.repository, github.run_id)) }} }
         env:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
 
@@ -104,6 +105,7 @@ jobs:
       github.event_name == 'pull_request_target' && startsWith(github.event.pull_request.head.ref, 'backport/')
       && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    environment: release-bot
     timeout-minutes: 20
     permissions:
       contents: read
