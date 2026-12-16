@@ -1,0 +1,57 @@
+# Migrations of installed packages that someone has read for changes the previous
+# release cannot live with. A line here exempts that migration from every rule, so it
+# needs a code owner's review. test_migration_compat.py prints the lines to add after
+# a dependency bump.
+third-party  admin.0001_initial
+third-party  admin.0002_logentry_remove_auto_add
+third-party  admin.0003_logentry_add_action_flag_choices
+third-party  auth.0001_initial
+third-party  auth.0002_alter_permission_name_max_length
+third-party  auth.0003_alter_user_email_max_length
+third-party  auth.0004_alter_user_username_opts
+third-party  auth.0005_alter_user_last_login_null
+third-party  auth.0006_require_contenttypes_0002
+third-party  auth.0007_alter_validators_add_error_messages
+third-party  auth.0008_alter_user_username_max_length
+third-party  auth.0009_alter_user_last_name_max_length
+third-party  auth.0010_alter_group_name_max_length
+third-party  auth.0011_update_proxy_permissions
+third-party  auth.0012_alter_user_first_name_max_length
+third-party  contenttypes.0001_initial
+third-party  contenttypes.0002_remove_content_type_name
+third-party  django_celery_beat.0001_initial
+third-party  django_celery_beat.0002_auto_20161118_0346
+third-party  django_celery_beat.0003_auto_20161209_0049
+third-party  django_celery_beat.0004_auto_20170221_0000
+third-party  django_celery_beat.0005_add_solarschedule_events_choices
+third-party  django_celery_beat.0006_auto_20180210_1226
+third-party  django_celery_beat.0006_auto_20180322_0932
+third-party  django_celery_beat.0006_periodictask_priority
+third-party  django_celery_beat.0007_auto_20180521_0826
+third-party  django_celery_beat.0008_auto_20180914_1922
+third-party  django_celery_beat.0009_periodictask_headers
+third-party  django_celery_beat.0010_auto_20190429_0326
+third-party  django_celery_beat.0011_auto_20190508_0153
+third-party  django_celery_beat.0012_periodictask_expire_seconds
+third-party  django_celery_beat.0013_auto_20200609_0727
+third-party  django_celery_beat.0014_remove_clockedschedule_enabled
+third-party  django_celery_beat.0015_edit_solarschedule_events_choices
+third-party  django_celery_beat.0016_alter_crontabschedule_timezone
+third-party  django_celery_beat.0017_alter_crontabschedule_month_of_year
+third-party  django_celery_beat.0018_improve_crontab_helptext
+third-party  sessions.0001_initial
+third-party  social_django.0001_initial
+third-party  social_django.0002_add_related_name
+third-party  social_django.0003_alter_email_max_length
+third-party  social_django.0004_auto_20160423_0400
+third-party  social_django.0005_auto_20160727_2333
+third-party  social_django.0006_partial
+third-party  social_django.0007_code_timestamp
+third-party  social_django.0008_partial_timestamp
+third-party  social_django.0009_auto_20191118_0520
+third-party  social_django.0010_uid_db_index
+third-party  social_django.0011_alter_id_fields
+third-party  social_django.0012_usersocialauth_extra_data_new
+third-party  social_django.0013_migrate_extra_data
+third-party  social_django.0014_remove_usersocialauth_extra_data
+third-party  social_django.0015_rename_extra_data_new_usersocialauth_extra_data
