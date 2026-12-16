@@ -697,31 +697,30 @@ describe("Dashboard", () => {
     }
   });
 
-  it("keeps 31 picked days within the deployment tab's limit", async () => {
+  it("says when 31 picked days are over the deployment tab's limit", async () => {
     respond(USED);
+    const answer = get.getMockImplementation();
+    get.mockImplementation((url) =>
+      url.includes("/metrics/workflow-token-usage/")
+        ? Promise.resolve({ data: { deployments: [], range_truncated: true } })
+        : answer(url),
+    );
     renderDashboard();
     const trigger = await screen.findByRole("tab", { name: /Deployment/ });
     fireEvent.mouseDown(trigger, { button: 0 });
     fireEvent.click(trigger);
-    const day = (n) => daysAgo(n).startOf("day");
-    const loaded = async (from, to) => {
-      get.mockClear();
-      await pick(day(from), day(to));
-      const { searchParams } = new URL(
-        requests("/metrics/workflow-token-usage/")[0],
-        "http://x",
-      );
-      return ["start_date", "end_date"].map((k) => dayjs(searchParams.get(k)));
-    };
+    get.mockClear();
 
-    // Sent whole, up to the last day's midnight.
-    const [start, end] = await loaded(35, 5);
-    expect([start.isSame(day(35)), end.isSame(day(5))]).toEqual([true, true]);
-    // Shorter: all of the last day. Longer: left for the server to limit.
-    for (const from of [34, 60]) {
-      const [, last] = await loaded(from, 5);
-      expect(last.isSame(day(5).endOf("day"), "second")).toBe(true);
-    }
+    const day = (n) => daysAgo(n).startOf("day");
+    await pick(day(35), day(5));
+    const { searchParams } = new URL(
+      requests("/metrics/workflow-token-usage/")[0],
+      "http://x",
+    );
+    // All of the last day; the server drops the start and says so.
+    const end = dayjs(searchParams.get("end_date"));
+    expect(end.isSame(day(5).endOf("day"), "second")).toBe(true);
+    expect(screen.getByText(/limited to the last 30 days/)).toBeInTheDocument();
   });
 
   const past = [daysAgo(20), daysAgo(10)].map((d) => d.startOf("day"));

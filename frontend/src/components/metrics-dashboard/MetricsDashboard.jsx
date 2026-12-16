@@ -95,17 +95,6 @@ function DashboardButtons() {
   );
 }
 
-/**
- * The end of a range on the deployment tab, whose API drops the start of a range
- * over 30 days. 31 picked days fit only up to midnight of the last one.
- */
-function deploymentEnd([start, end]) {
-  const limit = start?.add(30, "day");
-  return end?.isAfter(limit) && !end.startOf("day").isAfter(limit)
-    ? limit
-    : end;
-}
-
 function MetricsDashboard() {
   const navigate = useNavigate();
   const { sessionDetails } = useSessionStore();
@@ -304,7 +293,7 @@ function MetricsDashboard() {
           <Col xs={24}>
             <DeploymentUsageTable
               startDate={dateRange[0]?.toISOString()}
-              endDate={deploymentEnd(dateRange)?.toISOString()}
+              endDate={dateRange[1]?.toISOString()}
               refetchRef={deploymentRefetchRef}
             />
           </Col>
