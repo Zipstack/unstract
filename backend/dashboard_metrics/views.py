@@ -2,7 +2,7 @@
 
 import logging
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from agent_kv.models import JobExtractor
@@ -735,10 +735,11 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
         if source == "hourly" and start_date < timezone.now() - hourly_kept:
             source = "daily"
         ts_field = self._get_timestamp_field(source)
+        # Rows carry the start of their UTC hour, which a +05:30 midnight falls inside.
+        first_hour = start_date.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
         queryset = self._get_source_queryset(source).filter(
             **{
-                # Rows carry the start of their hour.
-                f"{ts_field}__gte": start_date.replace(minute=0, second=0, microsecond=0)
+                f"{ts_field}__gte": first_hour
                 if source == "hourly"
                 else start_date.date(),
                 f"{ts_field}__lte": end_date if source == "hourly" else end_date.date(),

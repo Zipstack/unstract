@@ -308,13 +308,24 @@ class BreakdownTests(_Base):
         self._job(status=JobStatus.FAILED)
         self._aggregate()
 
-        self.assertEqual(
-            [
-                (p["date"], p["completed"], p["failed"], p["pages"])
-                for p in self._usage()["daily_trend"]
-            ],
-            [("2026-11-17", 1, 0, 1), ("2026-11-18", 1, 1, 2)],
-        )
+        hours = {
+            "start_date": (NOW - timedelta(hours=23)).isoformat(),
+            "end_date": NOW.isoformat(),
+        }
+        for trend, expected in (
+            (
+                self._usage()["daily_trend"],
+                [("2026-11-17", 1, 0, 1), ("2026-11-18", 1, 1, 2)],
+            ),
+            (
+                self._get("superextract", **hours)["daily_trend"],
+                [("2026-11-18", 1, 1, 2)],
+            ),
+        ):
+            self.assertEqual(
+                [(p["date"], p["completed"], p["failed"], p["pages"]) for p in trend],
+                expected,
+            )
 
 
 class RangeTests(_Base):
@@ -377,6 +388,13 @@ class RangeTests(_Base):
             ("superextract_pages", 2),
             [(row["metric_name"], row["total_value"]) for row in totals],
         )
+
+    def test_a_day_starting_mid_utc_hour_keeps_its_first_jobs(self) -> None:
+        self._job(summary=usage(2, 0.2), at=datetime(2026, 11, 16, 18, 40, tzinfo=UTC))
+        call_command("backfill_metrics", days=3)
+        params = {"start_date": "2026-11-17T00:00:00+05:30", "end_date": NOW.isoformat()}
+        data = self._get("superextract", **params)
+        self.assertEqual((data["source"], data["totals"]["pages"]), ("hourly", 2))
 
     def test_a_reversed_range_is_refused(self) -> None:
         response = self._request(
