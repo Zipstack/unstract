@@ -275,12 +275,14 @@ only when a v1 page first renders.
   false and changes nothing.
 - `VITE_V1_DEV_ROUTES=true` (the E2E image, or `.env` locally) registers the
   demo pages (`/:orgName/v1-demo`, `/:orgName/v1-demo-review`, and their v0
-  stand-ins `/:orgName/v0-demo…`), and in a cloud build the LLMWhisperer one
+  stand-ins `/:orgName/v0-demo…`), and the LLMWhisperer one
   (`/llm-whisperer/:orgName/v1-demo`, stand-in
   `/llm-whisperer/:orgName/v0-demo`), which renders in the LLMWhisperer
-  shell. It also renders declared pages as v1 before
-  they go live: set `localStorage["unstract.v1.preview"] = '["UN05"]'`, then
-  reload (it is read when the app loads).
+  shell. That v1 page is registered only in a cloud build; its v0 stand-in
+  is routed in every dev-routes build, so elsewhere it stays on v0. It also
+  renders declared pages as v1 before they go live: set
+  `localStorage["unstract.v1.preview"] = '["UN05"]'`, then reload (it is
+  read when the app loads).
 - `VITE_DISTRIBUTION` (`oss` by default, `cloud` or `onprem`) selects
   the build's distribution; entries whose `distributions` omit it are ignored.
   An unknown value fails `vite build`. P0-T07's plugin manifest (UN-4286)
