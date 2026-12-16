@@ -1,6 +1,7 @@
 import axios, {
   type AxiosInstance,
   type InternalAxiosRequestConfig,
+  isAxiosError,
   isCancel,
 } from "axios";
 import { currentOrganizationId, expireSession } from "./context";
@@ -78,6 +79,32 @@ function addHeaders(
   return config;
 }
 
+/**
+ * A download (`responseType: "arraybuffer"` or `"blob"`) gets its error body
+ * as bytes. Read a JSON one back into an object, so the error's kind and
+ * message come from it as they would for any other request.
+ */
+async function readBinaryErrorBody(error: unknown): Promise<void> {
+  if (!isAxiosError(error) || !error.response) {
+    return;
+  }
+  const { response } = error;
+  const data: unknown = response.data;
+  let body: string;
+  if (data instanceof ArrayBuffer) {
+    body = new TextDecoder().decode(data);
+  } else if (data instanceof Blob) {
+    body = await data.text();
+  } else {
+    return;
+  }
+  try {
+    response.data = JSON.parse(body);
+  } catch {
+    // Not JSON: the error keeps its status and the kind's default message.
+  }
+}
+
 export type HttpClientOptions = Readonly<{
   /** False for a call whose 401 means "signed out" rather than an expired session. Default true. */
   expiresSession?: boolean;
@@ -90,10 +117,11 @@ export function createHttpClient({
   const client = axios.create();
   let expired = false;
   client.interceptors.request.use(addHeaders);
-  client.interceptors.response.use(undefined, (error: unknown) => {
+  client.interceptors.response.use(undefined, async (error: unknown) => {
     if (isCancel(error)) {
       return Promise.reject(error);
     }
+    await readBinaryErrorBody(error);
     const apiError = toApiError(error);
     // Once per page load, so concurrent 401s redirect once; the handler leaves the page.
     if (expiresSession && apiError.kind === "unauthenticated" && !expired) {
