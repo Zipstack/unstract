@@ -254,7 +254,7 @@ on every submit:
 | Role | Adapter type | What it does |
 |---|---|---|
 | `llm` | `LLM` | The quality-critical model — structure detection and extraction for `table`; extraction and the challenger pass for `kv`. |
-| `lite_llm` | `LLM` | Per-page presence detection — table presence for `table`, key presence for `kv`. Runs once per page, so this is the cost-critical one; a cheap fast model belongs here. |
+| `lite_llm` | `LLM` | The cheap, high-volume checks, so a fast low-cost model belongs here. For `table`, finding the pages that hold the table, about one call per page, and with `image` priority the cell check and highlight matching in §3g. For `kv`, QA's check that a reformatted value (a date, a number, an amount) is really on the page; with `image` priority, the vision check in §3g instead. `kv` has no presence step. |
 | `x2text` | `X2TEXT` | OCR. An LLMWhisperer adapter, which also carries the endpoint — there is no separate base-URL field. |
 
 Each id is validated at submit, against **your organization** and against the
@@ -841,9 +841,15 @@ What changes with `image`:
   are still caught. The vision check uses the `lite_llm` adapter and asks about
   the pending values together, not one call per value. It is billed like any
   other LLM call.
-- **`table`**: table detection and extraction read the image; extraction gets
-  no OCR text at all. A further vision pass (on the `lite_llm` adapter) checks
-  the extracted cells against the image. It fixes misreads and fills cells the
+- **`table`**: table detection and row extraction read the image. Detection has
+  the OCR text as a cross-reference; row extraction gets none, except that a page
+  whose answer is cut off at the model's output limit is read again from its OCR
+  text. On tables with nested sub-tables, and on some rent rolls without them, a
+  follow-up pass that fills empty cells and adds missed rows also reads the OCR
+  text. When rows are grouped, the group names usually come from the OCR text, and
+  a page with no rows read from its image can be searched there for missing units.
+  A further vision pass (on the `lite_llm` adapter) checks the extracted cells
+  against the image. It fixes misreads and fills cells the
   extraction left empty. It does not apply a change that swaps a cell for a
   different value (usually a neighbouring row's), breaks a row's arithmetic (a
   quantity that no longer gives quantity × price = total), or only changes
@@ -863,9 +869,7 @@ What changes with `image`:
   pass matches each row to its OCR lines. With `text` priority, `table`
   highlights stay free (§3).
 - **Expect more LLM cost and time** than with `text`: image-read values, the
-  vision check and the `table` cell pass are all extra model work. On a clean
-  two-page invoice with highlights on, `table` cost about 40% more (about $0.12
-  against $0.085) and the job took 5 to 15 seconds longer.
+  vision check and the `table` cell pass are all extra model work.
 - **Use `image` for documents the OCR reads badly.** On a document it reads well,
   `text` gives the same values for more money.
 
