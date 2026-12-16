@@ -8,7 +8,7 @@
 # owner's review.
 # "third-party" lines are migrations of installed packages that someone has read; the
 # test prints the lines to add after a dependency bump.
-# released-through: origin/release/0.193 @ 3691e17fe
+# released-through: origin/release/0.193 @ 671a7903e
 cd708fd4eb9fafe018890c3a4d9a3290ce6fca0cd82be57d9e4b23599c722994  account_usage/migrations/0001_initial.py
 3255691b846d2623ee96594824dff04d3824b16a7a1fc89a69116acc20a1597c  account_usage/migrations/0002_alter_pageusage_pages_processed.py
 c8726cf9b89a42098c4ae4790865c2d500aa18d5ea7390dbaf2f10c0b38e3575  account_usage/migrations/0003_add_performance_indexes.py
@@ -88,6 +88,7 @@ e090e98508af32779153c176eacf822a70c481f678bfca618797d3ccf1124a95  inbox/migratio
 7835987f6ada0c4284951088c26b4a2c94361cf1ebd4e8b27d1f3951ce499b22  notification_v2/migrations/0001_initial.py
 ac31418be94ca40be4f664cc85b2afaf41eb1bb488ae06aa058650487dc898f0  notification_v2/migrations/0002_notification_batching.py
 5902f47d1d347d2cee7211e000c62e2c04eaa222428ca5225c1ff853547351c1  notification_v2/migrations/0003_alter_notificationbuffer_organization.py
+1b9a599dfb983ff13c4e0da58d5f1c23f2e8c496bb5f1880cc361d5634b7be10  notification_v2/migrations/0004_agent_kv_key_notifications.py
 1a2c6fa2cc79eae74bd2d81504c957c93d8f2531cf779b48307b6b7b4965f490  pg_queue/migrations/0001_initial_squashed.py
 2afbd90aed7a86f05a765a5e58e13549cdedbb329a73b6f7e1d8f8534923a1a0  pg_queue/migrations/0002_pgqueuemessage_available_at.py
 b3dd1abd293ec3293d30ce3c1d487a361982fe0cbaab68ef6ce6818fda9cfc7d  pg_queue/migrations/0003_pgperiodictask.py
