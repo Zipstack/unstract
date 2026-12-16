@@ -558,6 +558,40 @@ class TestFollowerRelease(MultiExtractorTestCase):
 
         assert [n for n, _ in self.dispatched] == ["kv", "table"]
 
+    def _pages_counted_by_leader(self):
+        return {name: kw["pages_counted_by_leader"] for name, kw in self.dispatched}
+
+    def test_a_follower_of_finished_ocr_is_told_its_pages_are_counted(self):
+        _, children = self.parent_and_children(self.submit())
+
+        self.stage(children["kv"], "document_processing", "done")
+
+        assert self._pages_counted_by_leader() == {"kv": False, "table": True}
+
+    def test_a_completed_leader_counts_the_pages_without_a_stage_report(self):
+        _, children = self.parent_and_children(self.submit())
+
+        self.finalize(children["kv"], result={"record": {}})
+
+        assert self._pages_counted_by_leader() == {"kv": False, "table": True}
+
+    def test_a_leader_that_failed_before_ocr_leaves_the_pages_to_the_follower(self):
+        _, children = self.parent_and_children(self.submit())
+
+        self.finalize(children["kv"], success=False, error="engine crashed")
+
+        assert self._pages_counted_by_leader() == {"kv": False, "table": False}
+
+    def test_another_jobs_finished_ocr_does_not_count_these_pages(self):
+        _, other = self.parent_and_children(self.submit())
+        self.finalize(other["kv"], result={"record": {}})
+        self.dispatched.clear()
+        _, children = self.parent_and_children(self.submit())
+
+        self.finalize(children["kv"], success=False, error="engine crashed")
+
+        assert self._pages_counted_by_leader() == {"kv": False, "table": False}
+
     def test_the_sweep_releases_a_follower_whose_trigger_was_lost(self):
         _, children = self.parent_and_children(self.submit())
         AgentKVJob.objects.filter(id=children["kv"].id).update(
@@ -707,6 +741,38 @@ class TestRollUp(MultiExtractorTestCase):
             "output_tokens": 15,
             "total_cost": 0.75,
         }
+
+    def test_a_leader_that_stopped_after_ocr_still_counts_the_document_once(self):
+        """`kv` reports no usage when it fails, and `table` read its OCR."""
+        parent, children = self.parent_and_children(self.submit())
+        self.stage(children["kv"], "document_processing", "done")
+        AgentKVJob.objects.filter(parent=parent).update(pages_total=3)
+
+        self.finalize(children["kv"], success=False, error="kv broke")
+        self.finalize(
+            children["table"],
+            result={"tables": []},
+            usage={"pages": 0, "input_tokens": 50},
+        )
+
+        parent.refresh_from_db()
+        assert parent.usage_summary == {"pages": 3, "input_tokens": 50}
+
+    def test_a_table_result_kept_after_a_cancel_counts_the_document(self):
+        parent, children = self.parent_and_children(self.submit())
+        self.stage(children["kv"], "document_processing", "done")
+        AgentKVJob.objects.filter(parent=parent).update(pages_total=3)
+        ev.JobCancelView.as_view()(self._authed("post"), job_id=parent.id)
+
+        self.finalize(
+            children["table"],
+            result={"tables": []},
+            usage={"pages": 0, "input_tokens": 50},
+        )
+
+        usage = self.result(parent.id).data["usage_summary"]
+        assert usage["total"] == {"pages": 3, "input_tokens": 50}
+        assert usage["by_extractor"]["table"]["pages"] == 0
 
     def test_the_result_is_keyed_by_extractor_with_per_extractor_usage(self):
         parent, _ = self._run_both()
@@ -926,6 +992,24 @@ class TestReviewPush(MultiExtractorTestCase):
         args, kwargs = m_push.call_args
         assert args[0].id == parent.id
         assert kwargs["review_text"] == "THE OCR TEXT"
+
+    def test_the_kv_ocr_text_is_pushed_whichever_child_finishes_last(self):
+        """`table` returns a spreadsheet's text without line numbers."""
+        kv = {"record": {}, "_review_text": "L1:    Mug"}
+        table = {"tables": [], "_review_text": "Mug"}
+
+        for order in (("kv", "table"), ("table", "kv")):
+            with self.subTest(order=order):
+                resp = self.submit(hitl_queue_name="q1")
+                _, children = self.parent_and_children(resp)
+                self.stage(children["kv"], "document_processing", "done")
+                with mock.patch.object(multi, "push_completed_job") as m_push:
+                    for name in order:
+                        self.finalize(
+                            children[name], result=dict({"kv": kv, "table": table}[name])
+                        )
+
+                assert m_push.call_args.kwargs["review_text"] == "L1:    Mug"
 
     def test_an_unreadable_result_is_not_pushed_for_review(self):
         resp = self.submit(hitl_queue_name="q1")

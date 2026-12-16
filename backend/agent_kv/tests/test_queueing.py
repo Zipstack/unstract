@@ -8,6 +8,7 @@ slot back, that the queue is bounded, and that the sweep's never-dispatched
 phase no longer eats the queue.
 """
 
+import contextlib
 import os
 import uuid
 from datetime import timedelta
@@ -54,6 +55,26 @@ def _org_ceiling_from_settings():
         side_effect=lambda org_id, **kw: settings.AGENT_KV_CONCURRENT_LIMIT,
     ) as m:
         yield m
+
+
+@contextlib.contextmanager
+def _terminal_write_without_a_database():
+    """`mark_terminal` opens a transaction and notifies (main, #2653).
+
+    The tests below mock `AgentKVJob.objects` and have no database, so the real
+    `atomic()` raises before the UPDATE they are asserting on ever runs.
+    Stubbing the three collaborators keeps the assertion on the write itself
+    rather than giving this whole file a database it does not otherwise need --
+    the notification behaviour has its own suite, against a real one.
+    """
+    with (
+        mock.patch(
+            "agent_kv.models.transaction.atomic", lambda: contextlib.nullcontext()
+        ),
+        mock.patch("agent_kv.models.transaction.get_rollback", return_value=False),
+        mock.patch("agent_kv.notifications.notify_terminal"),
+    ):
+        yield
 
 
 def _queued_job(**kw):
@@ -711,7 +732,10 @@ def test_a_terminal_transition_clears_the_dispatch_payload():
     which is exactly the case that would keep the payload for the row's full
     audit lifetime.
     """
-    with mock.patch.object(AgentKVJob, "objects") as m_objects:
+    with (
+        mock.patch.object(AgentKVJob, "objects") as m_objects,
+        _terminal_write_without_a_database(),
+    ):
         chain = m_objects.filter.return_value.exclude.return_value
         chain.update.return_value = 1
         AgentKVJob.mark_terminal(uuid.uuid4(), 12, JobStatus.CANCELLED)
@@ -1836,7 +1860,8 @@ def test_a_failed_dispatch_terminalizes_the_job_it_just_claimed(
     )
     _wire_one_real_row(m_objects, job, row)
 
-    assert queueing.promote_for_organization(job.organization_id, budget=1) == 0
+    with _terminal_write_without_a_database():
+        assert queueing.promote_for_organization(job.organization_id, budget=1) == 0
 
     # The claim landed, so the row is past the QUEUED shape...
     assert row.columns["dispatched_at"] is not None
@@ -1864,7 +1889,10 @@ def test_the_queued_shape_is_unsatisfiable_once_the_claim_has_run():
         dispatch_payload=None,
     )
 
-    with mock.patch.object(AgentKVJob, "objects") as m_objects:
+    with (
+        mock.patch.object(AgentKVJob, "objects") as m_objects,
+        _terminal_write_without_a_database(),
+    ):
         m_objects.filter.side_effect = lambda **kw: _Qs(row).filter(**kw)
         assert (
             AgentKVJob.mark_terminal(

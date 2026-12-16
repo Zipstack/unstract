@@ -311,7 +311,8 @@ AGENT_KV_MAX_FILE_SIZE_MB = int(os.environ.get("AGENT_KV_MAX_FILE_SIZE_MB", 50))
 
 #: Test/dev only: waive the https-and-public-host rule on `webhook_url` at
 #: SUBMIT, matching the waiver `workers/ide_callback/agent_kv_tasks.py` already
-#: reads at delivery. One switch, honoured on both sides.
+#: reads at delivery. One switch, honoured on both sides. It also applies when a
+#: key's notification is saved, but not when the notification worker sends it.
 #:
 #: Needed because submit-side validation and the delivery guard have to agree:
 #: with the check only at the sink, the e2e webhook scenario could post to a

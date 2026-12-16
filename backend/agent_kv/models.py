@@ -3,7 +3,7 @@ import uuid
 
 from account_v2.models import User
 from django.core.validators import MinValueValidator
-from django.db import models, transaction
+from django.db import DatabaseError, models, transaction
 from django.db.models.signals import post_delete
 from django.dispatch import receiver
 from django.utils import timezone
@@ -712,11 +712,21 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
             fields["result_ref"] = result_ref
         if usage_summary is not None:
             fields["usage_summary"] = usage_summary
+        from agent_kv.notifications import notify_terminal
+
         rows = cls.objects.filter(id=job_id, organization_id=organization_id)
         if require:
             rows = rows.filter(**require)
-        updated = rows.exclude(status__in=list(cls.TERMINAL)).update(**fields)
-        return updated == 1
+        # One transaction, so a job cannot finish and lose its notifications.
+        with transaction.atomic():
+            updated = rows.exclude(status__in=list(cls.TERMINAL)).update(**fields)
+            if updated != 1:
+                return False
+            notify_terminal(job_id)
+            if transaction.get_rollback():
+                # `atomic` would undo the status without raising.
+                raise DatabaseError(f"could not finish job {job_id}")
+        return True
 
 
 class JobLogLevel(models.TextChoices):
@@ -726,7 +736,7 @@ class JobLogLevel(models.TextChoices):
 
 
 class AgentKVJobLog(models.Model):
-    """One line of a job's execution log, as the executor reported it.
+    """One line of a job's execution log.
 
     Read back by `GET <job_id>/logs`. Ordered by `id`, which is also the
     caller's cursor. Org scoping goes through the job, which every read and
@@ -749,6 +759,11 @@ class AgentKVJobLog(models.Model):
     class Meta:
         db_table = "agent_kv_job_log"
         indexes = [models.Index(fields=["job", "id"], name="agent_kv_job_log_job_id_idx")]
+
+    @property
+    def extractor(self) -> str | None:
+        """Whose run the line is from. None for one about a whole multi-extractor job."""
+        return None if self.job.is_multi else self.job.extractor
 
 
 class AgentKVHitlConfig(DefaultOrganizationMixin, BaseModel):

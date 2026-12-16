@@ -1086,6 +1086,7 @@ def _apply_agentic_lookups(
             "original": result.get("original"),
             "enriched": result.get("enriched"),
             "error": result.get("error"),
+            "meta": _lookup_meta(result.get("meta")),
         }
         for result in data.get("results") or []
     ]
@@ -1156,10 +1157,22 @@ def _lookups_failed(
             "original": None,
             "enriched": None,
             "error": reason,
+            "meta": _lookup_meta(link.get("config")),
         }
         for link in lookup_links
     ]
     return {**structured_output, "metadata": metadata}
+
+
+# Which look-up ran on a field, as Prompt Studio's ``lookup_outputs`` names it
+# (``meta`` there): the same keys, so a client reads both alike.
+_LOOKUP_META_KEYS = ("lookup_id", "version_id", "lookup_name", "lookup_version")
+
+
+def _lookup_meta(source: dict | None) -> dict:
+    """The look-up's id, name and version from a result's meta or a link's config."""
+    source = source or {}
+    return {key: source.get(key) for key in _LOOKUP_META_KEYS}
 
 
 def _lookup_status(result: dict) -> str:

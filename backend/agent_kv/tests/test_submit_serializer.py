@@ -1060,9 +1060,7 @@ def test_the_submit_check_matches_what_the_sink_allows():
 
     from agent_kv import execution_serializers
 
-    source = inspect.getsource(
-        execution_serializers.SubmitSerializer.validate_webhook_url
-    )
+    source = inspect.getsource(execution_serializers.check_webhook_url)
 
     assert 'allowed_schemes=("https",)' in source
     # DNS stays off the request thread; `getaddrinfo` honours no timeout.

@@ -11,6 +11,7 @@ from agent_kv.constants import (
     EXECUTION_SOURCE,
     EXTRACTOR_ROUTES,
     INCLUDE_REVIEW_TEXT_PARAM,
+    PAGES_COUNTED_BY_LEADER_PARAM,
 )
 from agent_kv.models import AgentKVJob, JobStatus
 from unstract.sdk1.execution.context import ExecutionContext
@@ -175,6 +176,7 @@ def dispatch_job(
     custom_data: dict | None = None,
     task_id: uuid.UUID | None = None,
     include_review_text: bool | None = None,
+    pages_counted_by_leader: bool = False,
 ) -> bool:
     """Enqueue one extractor run for ``job``. False means nothing was enqueued.
 
@@ -194,6 +196,8 @@ def dispatch_job(
     queue or a review packet". A multi-extractor child names neither -- its
     parent owns the push -- but its OCR text is what the parent's review
     record needs.
+
+    ``pages_counted_by_leader``: see ``PAGES_COUNTED_BY_LEADER_PARAM``.
     """
     executor_name, operation = EXTRACTOR_ROUTES[extractor]
     if include_review_text is None:
@@ -263,6 +267,7 @@ def dispatch_job(
                 "max_pages": settings.AGENT_KV_MAX_PAGES,
                 "pages_total": job.pages_total,
                 INCLUDE_REVIEW_TEXT_PARAM: include_review_text,
+                PAGES_COUNTED_BY_LEADER_PARAM: pages_counted_by_leader,
             },
         )
         # Last check before spending money. A cancel can land between the
