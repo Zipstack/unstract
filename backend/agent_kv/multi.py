@@ -90,7 +90,6 @@ DISPATCH_FAILED_ERROR = "Job could not be dispatched; nothing was billed."
 #: carries each child's own.
 _SUMMED_USAGE_KEYS = ("pages", "input_tokens", "output_tokens", "total_cost")
 
-#: A child that reported the shared OCR pass finished.
 OCR_DONE = Q(**{f"stages__{OCR_STAGE_NAME}__status": "done"})
 
 
