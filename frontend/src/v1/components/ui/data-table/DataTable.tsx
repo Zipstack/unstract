@@ -18,6 +18,7 @@ import { Pagination } from "@v1/components/ui/navigation";
 import { Checkbox } from "@v1/components/ui/toggles";
 import { cn } from "@v1/lib/cn";
 import { PORTAL_CONTAINER_ID } from "@v1/lib/portal";
+import { STATE_TEST_IDS } from "@v1/lib/testIds";
 import { ArrowDown, ArrowUp, ChevronRight, ChevronsUpDown } from "lucide-react";
 import {
   Fragment,
@@ -785,7 +786,11 @@ export function DataTable<TRow>({
   let body: ReactNode;
   if (loading) {
     body = (
-      <tbody aria-hidden data-slot="data-table-skeleton">
+      <tbody
+        aria-hidden
+        data-slot="data-table-skeleton"
+        data-testid={STATE_TEST_IDS.loading}
+      >
         {Array.from({ length: skeletonRows }, (_, r) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: static placeholder rows.
           <tr key={r} className="ui:h-14">
@@ -911,7 +916,12 @@ export function DataTable<TRow>({
         </BulkBar>
       )}
       {error && (
-        <InlineAlert kind="error" title={error.title} onRetry={error.onRetry}>
+        <InlineAlert
+          kind="error"
+          title={error.title}
+          onRetry={error.onRetry}
+          data-testid={STATE_TEST_IDS.error}
+        >
           {error.message}
         </InlineAlert>
       )}
