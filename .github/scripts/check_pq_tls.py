@@ -3,17 +3,30 @@
 
 Two rules, checked over every file git tracks under the repository root:
 
-1. A Dockerfile stage built `FROM python:<tag>` must use a tag on a Debian
-   release in ALLOWED_DEBIAN_RELEASES (for example `3.12-slim-trixie`). Debian
-   trixie ships OpenSSL 3.5, whose default TLS client offers the hybrid
-   X25519MLKEM768 key exchange; bookworm ships OpenSSL 3.0, which does not. A
-   tag with no release name, such as `3.12-slim`, floats to whatever release
-   Docker Hub picks next, so it is refused too.
+1. A Dockerfile (or Containerfile) stage built `FROM python:<tag>` must use a
+   tag on a Debian release in ALLOWED_DEBIAN_RELEASES (for example
+   `3.12-slim-trixie`). Debian trixie ships OpenSSL 3.5, whose default TLS
+   client offers the hybrid X25519MLKEM768 key exchange; bookworm ships
+   OpenSSL 3.0, which does not. A tag with no release name, such as
+   `3.12-slim`, floats to whatever release Docker Hub picks next, so it is
+   refused too.
 2. Packages that bundle their own TLS library must stay at or above the release
    that first offers the hybrid group (FLOORS). Every resolved version in a
    `uv.lock` is checked, and so is every direct requirement in a
    `pyproject.toml` or a `requirements*.txt` (images that `pip install` one
-   have no lock file): its lower bound must be the floor or higher.
+   have no lock file): its lower bound must be the floor or higher. A
+   `name @ <url>` requirement has no version to compare, so it is refused too.
+
+Known limits:
+- Rule 1 checks images whose name (the last part of the path) is `python`,
+  from any registry. An image that carries Python under another name (uv,
+  distroless) is not checked.
+- A requirements line that does not start with a package name, such as a
+  bare URL or `-e git+https://...#egg=grpcio`, is not checked.
+- Dockerfile heredocs (`RUN <<EOT ... EOT`) are not parsed: a body line that
+  looks like an instruction is read as one. That can refuse a Dockerfile that
+  is fine, or let a later `FROM` go unchecked by taking it for a stage that a
+  body line named.
 
 Standard library only, so CI runs it with any Python 3.11+.
 Exit status: 0 when clean; 1 when anything is refused or a tracked file cannot
@@ -52,7 +65,21 @@ FLOORS = {
     ),
 }
 
-DOCKERFILE_NAME = re.compile(r"(^|\.)dockerfile($|\.)", re.IGNORECASE)
+DOCKERFILE_NAME = re.compile(r"(^|[.-])(docker|container)file($|[.-])", re.IGNORECASE)
+# Names that match DOCKERFILE_NAME but are not Dockerfiles: ignore files, and
+# docs, configs and requirements files that name one (`lint-dockerfile.yml`).
+NOT_DOCKERFILE_SUFFIXES = (
+    ".dockerignore",
+    ".containerignore",
+    ".md",
+    ".txt",
+    ".yml",
+    ".yaml",
+    ".json",
+    ".toml",
+    ".py",
+    ".sh",
+)
 REQUIREMENTS_NAME = re.compile(r"^requirements.*\.txt$")
 LOWER_BOUND_OPS = {">=", ">", "==", "===", "~="}
 
@@ -143,9 +170,16 @@ def tracked_files(root: Path) -> list[str]:
 
 
 def is_dockerfile(path: str) -> bool:
-    """True for Dockerfile, *.Dockerfile and Dockerfile.* (not .dockerignore)."""
+    """True for Dockerfile or Containerfile, alone or joined by `.` or `-`.
+
+    So `backend.Dockerfile`, `Dockerfile.dev`, `Dockerfile-dev` and
+    `app.Containerfile` count. See NOT_DOCKERFILE_SUFFIXES for the names that
+    do not.
+    """
     name = os.path.basename(path)
-    return bool(DOCKERFILE_NAME.search(name)) and not name.endswith(".dockerignore")
+    if name.lower().endswith(NOT_DOCKERFILE_SUFFIXES):
+        return False
+    return bool(DOCKERFILE_NAME.search(name))
 
 
 # --- rule 1: Dockerfile base images -----------------------------------------
@@ -353,7 +387,7 @@ def requirement_floor_ok(spec: str, floor: str) -> bool:
     for clause in spec.split(","):
         match = _CLAUSE.match(clause)
         if not match:
-            continue  # e.g. a direct URL (`name @ https://...`): no floor
+            continue  # a clause this check cannot read: it sets no floor
         op, version = match.groups()
         if op in LOWER_BOUND_OPS and at_least(version.rstrip(".*"), floor):
             return True
@@ -374,7 +408,7 @@ def _requirements(data: dict) -> Iterator[str]:
 
 
 def check_pyproject(path: str, text: str) -> list[Finding]:
-    """Findings for every direct FLOORS requirement that allows a lower version."""
+    """Findings for every direct FLOORS requirement not held at or above its floor."""
     findings: list[Finding] = []
     try:
         data = tomllib.loads(text)
@@ -407,7 +441,7 @@ def check_requirements_txt(path: str, text: str) -> list[Finding]:
 
 
 def _requirement_problem(requirement: str) -> str | None:
-    """Why one PEP 508 requirement allows a FLOORS package below its floor."""
+    """Why a PEP 508 requirement does not hold a FLOORS package at or above its floor."""
     match = _REQ.match(requirement)
     if not match:
         return None
@@ -415,6 +449,12 @@ def _requirement_problem(requirement: str) -> str | None:
     if name not in FLOORS:
         return None
     floor, why = FLOORS[name]
+    if match.group(2).strip().startswith("@"):
+        return (
+            f"requirement '{requirement}' is a direct URL, so the {name} version "
+            f"cannot be checked against its floor {floor} ({why}). Declare it "
+            f"as '{name}>={floor}' or a pin at or above it."
+        )
     if requirement_floor_ok(match.group(2), floor):
         return None
     return (

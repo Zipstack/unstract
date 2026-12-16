@@ -262,6 +262,41 @@ def test_claude_still_routes_to_converse_with_guardrail() -> None:
     assert "messages" in req["body"]
 
 
+def test_claude_listed_on_mantle_still_goes_to_bedrock_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Claude id LiteLLM lists under `bedrock_mantle/` must not reach Mantle.
+
+    LiteLLM's remote registry lists `bedrock_mantle/anthropic.claude-opus-5`
+    (added here, since the bundled one does not), so a registry lookup alone
+    sends this id to `bedrock-mantle.../v1/chat/completions`. AWS rejects that
+    for Claude with "does not support the '/v1/chat/completions' API".
+    """
+    import litellm
+
+    monkeypatch.setitem(
+        litellm.model_cost,
+        "bedrock_mantle/anthropic.claude-opus-5",
+        {"litellm_provider": "bedrock_mantle", "mode": "chat"},
+    )
+    # A bare Claude 4+ id needs an inference profile in `model_id`; LiteLLM
+    # puts that in the request path in place of the model id.
+    req = _complete(
+        {
+            **_BASE,
+            "model": "anthropic.claude-opus-5",
+            "model_id": "us.anthropic.claude-opus-5",
+            "max_tokens": 64,
+        }
+    )
+
+    assert req["url"] == (
+        "https://bedrock-runtime.us-east-1.amazonaws.com/model/"
+        "us.anthropic.claude-opus-5/converse"
+    )
+    assert "/us-east-1/bedrock/aws4_request" in req["headers"]["Authorization"]
+
+
 def test_mantle_cost_is_resolvable() -> None:
     """A model string LiteLLM cannot price records usage at $0 silently.
 
