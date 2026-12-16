@@ -1546,8 +1546,10 @@ under `extractors.table`:
   `values`, `page_number`, `line_start` or `line_end`. `_parent_id` is added when
   the row can be matched to the one it came from.
 
-Two lines of a page that say exactly the same are two rows. A rent roll is the
-exception: the same unit listed twice on a page is returned once.
+Lines of a page that say exactly the same are normally returned as separate rows.
+Some can still come back as one: lines that follow each other in a table with
+subtables, lines on either side of a page break, and lines the scan makes hard to
+read. In a rent roll, the same unit listed twice on a page is always one row.
 
 `headers` is the canonical column list the engine settled on; `table_pages` are the
 1-based pages the rows came from; and `row_count` is the number of rows extracted. A
