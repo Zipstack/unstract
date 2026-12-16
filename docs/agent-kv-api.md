@@ -1581,7 +1581,8 @@ from `timing`, which is an internal structure rather than a contract. There is *
 > your fields to the document's columns, such as `{"rent": "Monthly Rent"}`, with
 > `null` for a field that has no single source column. Without `json_structure`
 > nothing is renamed, so each column maps to itself. A subtable is a nested object of
-> the same form.
+> the same form. Columns a row carries under `extra_data` are grouped the same way, as
+> `{"extra_data": {"Notes": "extra_data.Notes"}}`.
 
 ## 6. Cancel — `POST /api/v1/agentic-extract/{job_id}/cancel`
 
