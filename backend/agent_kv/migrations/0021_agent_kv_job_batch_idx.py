@@ -29,9 +29,9 @@ transaction block, so the whole thing errors and does nothing. For a one-liner,
 drop the `SET` and qualify the TABLE -- `ON unstract.agent_kv_job (...)`. Note it
 is the table, NOT the index: `CREATE INDEX` takes a bare index name (the index
 is always created in the schema of its parent table), so the identifier that
-resolves against `search_path` here is the table. The runtime DROP hint below
-qualifies the index name instead, which is correct for `DROP INDEX` and does
-not carry over to this statement.
+resolves against `search_path` here is the table. The runtime DROP hint in
+`_index_guard` qualifies the index name instead, which is correct for
+`DROP INDEX` and does not carry over to this statement.
 
 The definition check also fires on a database that applied an **earlier,
 pre-split `0019`** -- the version of that migration which created this index
@@ -60,67 +60,40 @@ rather than trusting a green rollout.
 
 from django.db import migrations, models
 
+from agent_kv.migrations._index_guard import assert_index_matches
+
 INDEX_NAME = "agent_kv_job_batch_idx"
 
 # PARTIAL. `batch_id` is NULL for every single-document submit -- the legacy
 # `file` form -- on the one table this app has that grows without bound, so a
 # full index would carry an entry per non-batch job to serve a lookup that can
 # never match one. The predicate must be spelled exactly as Postgres renders
-# it back, since the assertion below compares `pg_get_indexdef` output.
+# it back, since `_index_guard`'s assertion compares `pg_get_indexdef` output.
 INDEX_DEF_SUFFIX = "USING btree (batch_id) WHERE (batch_id IS NOT NULL)"
-
-# IF NOT EXISTS matches on name alone, so a hand-built index with different
-# columns would be kept while Django recorded this definition into model
-# state. An interrupted CONCURRENTLY build likewise leaves an INVALID index
-# that costs on every write and is never read. Fail loudly on both rather
-# than diverge silently. Same guard as agent_kv 0014.
-_ASSERT_INDEX_MATCHES = f"""
-DO $$
-DECLARE
-    idx_def text;
-    idx_valid boolean;
-    drop_hint text;
-BEGIN
-    -- Schema-QUALIFIED, and deliberately without a `SET search_path`
-    -- alongside it. A bare index name resolves against the session's
-    -- `search_path`, which for an operator pasting this out of a migration
-    -- failure is almost never the schema the index is in -- so it matches
-    -- nothing, reports success, and the next `migrate` stops here again.
-    --
-    -- Qualifying the name fixes that on its own. Prefixing a `SET` would
-    -- break it instead: `psql -c` runs multiple statements in ONE
-    -- transaction, and `DROP INDEX CONCURRENTLY cannot run inside a
-    -- transaction block`, so the pasted hint would error and drop nothing.
-    -- Verified both ways against pg15.
-    drop_hint := format(
-        'DROP INDEX CONCURRENTLY IF EXISTS %I.%I;',
-        current_schema(), '{INDEX_NAME}'
-    );
-    SELECT pg_get_indexdef(i.indexrelid), i.indisvalid INTO idx_def, idx_valid
-    FROM pg_class c
-    JOIN pg_namespace n ON n.oid = c.relnamespace
-    JOIN pg_index i ON i.indexrelid = c.oid
-    WHERE c.relname = '{INDEX_NAME}' AND n.nspname = current_schema();
-
-    IF idx_def IS NULL THEN
-        RAISE EXCEPTION 'Index {INDEX_NAME} is missing from schema % after CREATE INDEX.', current_schema();
-    END IF;
-
-    IF NOT idx_valid THEN
-        RAISE EXCEPTION 'Index {INDEX_NAME} exists but is INVALID (a prior CREATE INDEX CONCURRENTLY was interrupted). Drop it and re-run: %', drop_hint;
-    END IF;
-
-    IF idx_def NOT LIKE '%{INDEX_DEF_SUFFIX}' THEN
-        RAISE EXCEPTION 'Index {INDEX_NAME} exists with an unexpected definition (%), expected {INDEX_DEF_SUFFIX}. Drop it and re-run: %', idx_def, drop_hint;
-    END IF;
-END
-$$;
-"""
 
 
 class Migration(migrations.Migration):
     # CREATE / DROP INDEX CONCURRENTLY cannot run inside a transaction block.
     atomic = False
+
+    # `RunPython` is read as a data migration because the guard cannot see
+    # what a function does. This one WRITES NOTHING: it reads
+    # `pg_get_indexdef` and `pg_index.indisvalid` out of the system catalogue
+    # for the index the operation above just built, and raises if the answer
+    # is not what the model declares. No released table is read or written, no
+    # row is touched, and the previous release cannot observe it at all.
+    # `_index_guard`'s docstring says why this is not the `DO $$` block its
+    # released siblings use.
+    backward_compat_waivers = [
+        {
+            "op": "0.db.1",
+            "rule": "data-migration",
+            "reason": (
+                "Reads the system catalogue to assert the index just built "
+                "matches the model; writes no table and touches no row."
+            ),
+        },
+    ]
 
     dependencies = [
         ("agent_kv", "0020_agent_kv_job_hitl_packet_id"),
@@ -137,8 +110,12 @@ class Migration(migrations.Migration):
                     ),
                     reverse_sql=f"DROP INDEX CONCURRENTLY IF EXISTS {INDEX_NAME};",
                 ),
-                migrations.RunSQL(
-                    sql=_ASSERT_INDEX_MATCHES, reverse_sql=migrations.RunSQL.noop
+                # The assertion is `RunPython`, not a `DO $$` block: see
+                # `_index_guard`. Reverse is a no-op -- the DROP above is
+                # already `IF EXISTS`, so there is nothing left to assert.
+                migrations.RunPython(
+                    assert_index_matches(INDEX_NAME, INDEX_DEF_SUFFIX),
+                    migrations.RunPython.noop,
                 ),
             ],
             state_operations=[
