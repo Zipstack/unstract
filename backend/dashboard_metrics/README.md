@@ -439,7 +439,7 @@ The `aggregate_metrics_from_sources` task:
 
 ```python
 # Query windows
-hourly_start = end_date - timedelta(hours=24)                 # Last 24 hours
+hourly_start = truncate_to_hour(end_date - 24 hours)          # Last 24 hours, whole buckets
 daily_start = truncate_to_day(end_date - source_window_days)  # 2 days, 7 on reconcile
 monthly_start = first_of_previous_month                       # summed from daily
 ```

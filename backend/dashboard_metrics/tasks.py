@@ -1192,8 +1192,10 @@ def _run_aggregation(
     source_window_days = _validate_source_window(source_window_days)
     end_date = timezone.now()
 
+    # Hourly and daily start on a whole bucket: the upsert replaces the stored row,
+    # so a partly covered bucket would be rewritten with a partial count.
     # Monthly spans the current and previous month.
-    hourly_start = end_date - timedelta(hours=24)
+    hourly_start = _truncate_to_hour(end_date - timedelta(hours=24))
     daily_start = truncate_to_day(end_date - timedelta(days=source_window_days))
     monthly_start = _truncate_to_month(
         _truncate_to_month(end_date) - timedelta(days=1)

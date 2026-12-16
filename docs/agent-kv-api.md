@@ -254,7 +254,7 @@ on every submit:
 | Role | Adapter type | What it does |
 |---|---|---|
 | `llm` | `LLM` | The quality-critical model — structure detection and extraction for `table`; extraction and the challenger pass for `kv`. |
-| `lite_llm` | `LLM` | Per-page presence detection — table presence for `table`, key presence for `kv`. Runs once per page, so this is the cost-critical one; a cheap fast model belongs here. |
+| `lite_llm` | `LLM` | The cheap, high-volume checks, so a fast low-cost model belongs here. For `table`, finding the pages that hold the table, about one call per page, and with `image` priority the cell check and highlight matching in §3g. For `kv`, QA's check that a reformatted value (a date, a number, an amount) is really on the page; with `image` priority, the vision check in §3g instead. `kv` has no presence step. |
 | `x2text` | `X2TEXT` | OCR. An LLMWhisperer adapter, which also carries the endpoint — there is no separate base-URL field. |
 
 Each id is validated at submit, against **your organization** and against the
@@ -346,11 +346,11 @@ choice and LLM spend sit on your account**, per job.
 
 | Option | Notes |
 |---|---|
-| `instructions` | Free-text extraction guidance handed to the engine. |
-| `json_structure` | Free-text description of the row structure to return. |
-| `enable_header_mapping` | Default **off**. **Changes the result shape** — see [§5](#5-result--get-apiv1agentic-extractjob_idresult). |
+| `instructions` | Free-text guidance for turning the extracted rows into `json_structure`. Without `json_structure` it has no effect. |
+| `json_structure` | Free-text description of the row structure to return. **Changes the row shape** — see [§5](#5-result--get-apiv1agentic-extractjob_idresult). |
+| `enable_header_mapping` | Default **off**. Returns which source column each output field came from. **Changes the result shape** — see [§5](#5-result--get-apiv1agentic-extractjob_idresult). |
 | `enable_highlight` | Default **off**. Adds `output.highlight_data`, one coordinate structure mirroring `output.tables` — see [§5a](#5a-highlight-and-confidence-data). Same LLMWhisperer requirement and the same `AGENT_KV_HIGHLIGHT_ENABLED` gate as `kv`. **Free here too with `text` priority**, for the same reason: the OCR call already requests the line metadata, and rows cite their own lines. **With `image` priority it costs one `lite_llm` call per page**: rows read from the image cite no lines, so the engine's row-to-line validator runs to match them (§3g). **Nothing returned for spreadsheet inputs** — the engine's workbook path requests no highlights, so `highlight_data` is absent even with the option on. |
-| ~~`enable_word_confidence`~~ | **Not supported on `table`** — sending it is a 400 naming the field, not a silent ignore. Per-word confidence is attached using a value's line numbers; `kv` carries them on each key, table rows do not. Use `kv` if you need it. |
+| ~~`enable_word_confidence`~~ | **Not supported on `table`** — sending it is a 400 naming the field, not a silent ignore. Use `kv` if you need it. |
 | `correct_number_separators` | Default **off**. Re-reads thousands/decimal separators in numeric cells. |
 | `number_format` | `US` (default) \| `EU`. Which convention `correct_number_separators` assumes. |
 
@@ -841,9 +841,15 @@ What changes with `image`:
   are still caught. The vision check uses the `lite_llm` adapter and asks about
   the pending values together, not one call per value. It is billed like any
   other LLM call.
-- **`table`**: table detection and extraction read the image; extraction gets
-  no OCR text at all. A further vision pass (on the `lite_llm` adapter) checks
-  the extracted cells against the image. It fixes misreads and fills cells the
+- **`table`**: table detection and row extraction read the image. Detection has
+  the OCR text as a cross-reference; row extraction gets none, except that a page
+  whose answer is cut off at the model's output limit is read again from its OCR
+  text. On tables with nested sub-tables, and on some rent rolls without them, a
+  follow-up pass that fills empty cells and adds missed rows also reads the OCR
+  text. When rows are grouped, the group names usually come from the OCR text, and
+  a page with no rows read from its image can be searched there for missing units.
+  A further vision pass (on the `lite_llm` adapter) checks the extracted cells
+  against the image. It fixes misreads and fills cells the
   extraction left empty. It does not apply a change that swaps a cell for a
   different value (usually a neighbouring row's), breaks a row's arithmetic (a
   quantity that no longer gives quantity × price = total), or only changes
@@ -863,9 +869,7 @@ What changes with `image`:
   pass matches each row to its OCR lines. With `text` priority, `table`
   highlights stay free (§3).
 - **Expect more LLM cost and time** than with `text`: image-read values, the
-  vision check and the `table` cell pass are all extra model work. On a clean
-  two-page invoice with highlights on, `table` cost about 40% more (about $0.12
-  against $0.085) and the job took 5 to 15 seconds longer.
+  vision check and the `table` cell pass are all extra model work.
 - **Use `image` for documents the OCR reads badly.** On a document it reads well,
   `text` gives the same values for more money.
 
@@ -994,7 +998,11 @@ lines.
 
 - A line carries step names, reason codes, counts and timings, **never document
   content**.
-- Only the `kv` extractor writes a log today; a `table` job's log is empty.
+- `table` logs its main steps with row and page counts, and how the job ended.
+  Checking cells appears only with `extraction_priority: "image"`, and shaping the
+  output only with `json_structure`. If the job completes, the pages it could not
+  process are listed as warnings. The stage is `table_extraction`, and empty on the
+  last line. LLM retries are not logged.
 - A job keeps at most 5,000 lines; past that, later lines are dropped.
 - The log lives as long as the result: past `expires_at`, or after a `DELETE`, it is
   deleted with the job's files and this endpoint returns 404. An unknown job id, or
@@ -1240,6 +1248,8 @@ completed, failed and cancelled — so a client branches on one key. They descri
 the job; each extractor keeps its own `success` inside its own block.
 `usage_summary.total` is the billing figure; `by_extractor` exists so a
 multi-extractor job can be attributed. With one extractor they are the same numbers.
+A spreadsheet (`.xlsx`, `.xls`) counts as **one page** per extractor, whatever its
+length.
 In `cost_summary.agents`, keys that QA or the challenger re-extract are counted
 under `kv_qa_reextract`, `kv_challenger_reextract` and
 `kv_array_challenger_reextract`, not under `kv_extractor`.
@@ -1330,22 +1340,37 @@ was read from.
 #### `table` — one structure for the table
 
 `output.highlight_data` mirrors the structure of `output.tables`, so a client
-can walk both in step: a list with one element per row, each a dict of the same
-column keys, whose leaf value is the coordinate list described above (the rows
-of a span share one coordinate list). A row the engine could not place is
-`null`.
+can walk both in step: a list with one element per row, nested the same way as the
+row, whose leaf value is the coordinate list described above (the rows of a span
+share one coordinate list). A row the engine could not place is `null`.
 
 ```json
 {
-  "tables": [{"Name": "Acme Corp", "Rent": "1000"}],
+  "tables": [
+    {
+      "values": {"Name": "Acme Corp", "Rent": "1000"},
+      "subtables": {},
+      "page_number": 1,
+      "line_start": 5,
+      "line_end": 5,
+      "_parent_id": "9556d163a1d9"
+    }
+  ],
   "highlight_data": [
     {
-      "Name": [[0, 38, 12, 792, {"offset": 0, "width": 612, "page_width": 612}]],
-      "Rent": [[0, 38, 12, 792, {"offset": 0, "width": 612, "page_width": 612}]]
+      "values": {
+        "Name": [[0, 38, 12, 792, {"offset": 0, "width": 612, "page_width": 612}]],
+        "Rent": [[0, 38, 12, 792, {"offset": 0, "width": 612, "page_width": 612}]]
+      },
+      "subtables": {},
+      "_parent_id": [[0, 38, 12, 792, {"offset": 0, "width": 612, "page_width": 612}]]
     }
   ]
 }
 ```
+
+`page_number`, `line_start` and `line_end` are left out of `highlight_data`. With
+`json_structure` the rows are flat (§5), and so are the highlight entries.
 
 With `enable_header_mapping` on, `output.tables` is `{"header_mapping": …,
 "rows": [...]}`; `highlight_data` still mirrors the **rows**, so index it
@@ -1472,10 +1497,19 @@ under `extractors.table`:
   "status": "completed",
   "extractors": {
     "table": {
-      "tables": [{"unit": "A1", "rent": 1200}],
+      "tables": [
+        {
+          "values": {"Unit": "A1", "Rent": "1200"},
+          "subtables": {},
+          "page_number": 1,
+          "line_start": 12,
+          "line_end": 12,
+          "_parent_id": "9556d163a1d9"
+        }
+      ],
       "page_count": 3,
       "table_pages": [1, 2],
-      "headers": ["unit", "rent"],
+      "headers": ["Unit", "Rent"],
       "row_count": 1,
       "detected": true,
       "reason": "",
@@ -1491,10 +1525,36 @@ under `extractors.table`:
 }
 ```
 
-`tables` carries one object per extracted row; `headers` is the canonical column list
-the engine settled on; `table_pages` are the 1-based pages the rows came from; and
-`row_count` is the number of rows extracted. `timing` rides inside the extractor block,
-and `parse_failures` appears only when some page failed to parse.
+`tables` carries one object per extracted row. Its shape depends on
+`json_structure`:
+
+* **Without `json_structure`** (above), the columns are inside `values`, under the
+  table's own headers, and every cell is the text as extracted.
+
+  | Key | Meaning |
+  |---|---|
+  | `values` | `{column: text}` for the row. |
+  | `subtables` | `{name: [entries]}` for tables nested under the row, such as a unit's charges. `{}` when there are none. |
+  | `page_number` | The 1-based page the row is on. |
+  | `line_start`, `line_end` | The lines of the OCR text the row was read from, numbered through the whole document. `0` when the row was read from the page image (§3g) and not matched to a line. Not reliable for a spreadsheet, whose text has no line numbers. |
+  | `_parent_id` | An id for the row, new on every run. Rows split out of one parent row share it. |
+
+  A row can carry more keys, such as `line_ranges`, `extra_data` or
+  `source_context`. Ignore the ones you do not use.
+* **With `json_structure`**, each row is the flat object you described, such as
+  `{"unit": "A1", "rent": 1200, "_parent_id": "9556d163a1d9"}`. It carries no
+  `values`, `page_number`, `line_start` or `line_end`. `_parent_id` is added when
+  the row can be matched to the one it came from.
+
+Two lines of a page that say exactly the same are two rows. A rent roll is the
+exception: the same unit listed twice on a page is returned once.
+
+`headers` is the canonical column list the engine settled on; `table_pages` are the
+1-based pages the rows came from; and `row_count` is the number of rows extracted. A
+spreadsheet has no pages, so there `page_count`, `table_pages` and `page_number` count
+the sections of about 60 lines the engine reads it in, not billed pages. `timing` rides
+inside the extractor block, and `parse_failures` appears only when some page failed to
+parse. A page listed there can still have rows, when only part of it was read.
 
 **`detected` / `reason` — why an empty result is empty.** A run that finds nothing is
 a *successful* run, and it bills: the detection agents have already been paid for by
@@ -1529,6 +1589,13 @@ from `timing`, which is an internal structure rather than a contract. There is *
 > `{"header_mapping": {...}, "rows": [...]}`. That is a breaking shape change between
 > two settings of one option: a client that sets the flag must read `tables.rows`
 > instead of iterating `tables`.
+>
+> `header_mapping` is `{output field: source column}`. With `json_structure` it maps
+> your fields to the document's columns, such as `{"rent": "Monthly Rent"}`, with
+> `null` for a field that has no single source column. Without `json_structure`
+> nothing is renamed, so each column maps to itself. A subtable is a nested object of
+> the same form. Columns a row carries under `extra_data` are grouped the same way, as
+> `{"extra_data": {"Notes": "extra_data.Notes"}}`.
 
 ## 6. Cancel — `POST /api/v1/agentic-extract/{job_id}/cancel`
 
