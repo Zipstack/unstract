@@ -297,6 +297,7 @@ export const LLM_WHISPERER: ShellProduct = {
           id: "lw-account",
           label: "My Account",
           v0Path: "/llm-whisperer/:orgName/account",
+          page: { key: "LW05", pattern: "/llm-whisperer/:orgName/account" },
           plugin: true,
         }),
       ],
