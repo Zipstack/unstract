@@ -11,9 +11,29 @@ class Migration(migrations.Migration):
         ("notification_v2", "0003_alter_notificationbuffer_organization"),
     ]
 
-    # The foreign key is enforced on purpose: a release without this column cannot
-    # delete a SuperExtract key that has a notification (the request fails), which
-    # is better than leaving behind a row that holds a credential and is on no screen.
+    backward_compat_waivers = [
+        {
+            "op": "0",
+            "rule": "implicit-index",
+            "reason": (
+                "The table holds one row per notification a user set up, so the index "
+                "build is short. The constraint is kept on purpose: the previous "
+                "release cannot delete a SuperExtract key that has a notification, "
+                "which only a user does and rarely, and that is better than leaving "
+                "behind a row that holds a credential and is on no screen."
+            ),
+        },
+        {
+            "op": "2",
+            "rule": "add-unique",
+            "reason": (
+                "agent_kv_key is added by this migration, so it is NULL in every "
+                "existing row and in every row the previous release writes, and "
+                "NULLs never conflict. The index is built on the same small table."
+            ),
+        },
+    ]
+
     operations = [
         migrations.AddField(
             model_name="notification",
