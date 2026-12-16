@@ -1547,9 +1547,15 @@ under `extractors.table`:
   the row can be matched to the one it came from.
 
 Lines of a page that say exactly the same are normally returned as separate rows.
-Some can still come back as one: lines that follow each other in a table with
-subtables, lines on either side of a page break, and lines the scan makes hard to
-read. In a rent roll, the same unit listed twice on a page is always one row.
+Some can still come back as one:
+
+* lines with other text between them, such as a note, a subtotal or a heading. The
+  second one may be a payment slip or a summary that prints the row again;
+* lines that follow each other in a table with subtables;
+* lines on either side of a page break;
+* lines the scan makes hard to read.
+
+In a rent roll, lines that say exactly the same for one unit are one row.
 
 `headers` is the canonical column list the engine settled on; `table_pages` are the
 1-based pages the rows came from; and `row_count` is the number of rows extracted. A
