@@ -1524,7 +1524,7 @@ under `extractors.table`:
   | `values` | `{column: text}` for the row. |
   | `subtables` | `{name: [entries]}` for tables nested under the row, such as a unit's charges. `{}` when there are none. |
   | `page_number` | The 1-based page the row is on. |
-  | `line_start`, `line_end` | The lines of the OCR text the row was read from, numbered through the whole document. `0` when the row was read from the page image (§3g) and not matched to a line. |
+  | `line_start`, `line_end` | The lines of the OCR text the row was read from, numbered through the whole document. `0` when the row was read from the page image (§3g) and not matched to a line. Not reliable for a spreadsheet, whose text has no line numbers. |
   | `_parent_id` | An id for the row, new on every run. Rows split out of one parent row share it. |
 
   A row can carry more keys, such as `line_ranges`, `extra_data` or
@@ -1537,11 +1537,12 @@ under `extractors.table`:
 Two lines of a page that say exactly the same are two rows. A rent roll is the
 exception: the same unit listed twice on a page is returned once.
 
-`headers` is the canonical column list the engine settled on; `table_pages` are the 1-based pages the rows came from; and
-`row_count` is the number of rows extracted. A spreadsheet has no pages, so there
-`page_count`, `table_pages` and `page_number` count the sections of about 60 lines
-the engine reads it in, not billed pages. `timing` rides inside the extractor block,
-and `parse_failures` appears only when some page failed to parse.
+`headers` is the canonical column list the engine settled on; `table_pages` are the
+1-based pages the rows came from; and `row_count` is the number of rows extracted. A
+spreadsheet has no pages, so there `page_count`, `table_pages` and `page_number` count
+the sections of about 60 lines the engine reads it in, not billed pages. `timing` rides
+inside the extractor block, and `parse_failures` appears only when some page failed to
+parse.
 
 **`detected` / `reason` — why an empty result is empty.** A run that finds nothing is
 a *successful* run, and it bills: the detection agents have already been paid for by
