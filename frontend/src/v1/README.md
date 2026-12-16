@@ -325,12 +325,13 @@ a login.
   one v1 page to the next; the page itself starts clean because
   its component changes, and a new pathname clears an error.
 - **Products and their rails.** `shell/destinations.ts` declares each
-  product (`DOCUMENT_STUDIO`, `LLM_WHISPERER`): its name, mark and rail
-  groups. Every LLMWhisperer destination (Dashboard, API Keys, Playground,
+  product (`DOCUMENT_STUDIO`, `LLM_WHISPERER`): its name, mark, rail
+  groups and search source (see Search and notifications). Every LLMWhisperer destination (Dashboard, API Keys, Playground,
   My Account) is `plugin: true`, so it shows only when a plugin lists its id
   in the registry's `rail`; without the cloud plugins its rail is empty. A
   destination's `description` is optional: without one the expanded rail
-  shows no tooltip and the collapsed rail's tooltip is the label alone.
+  shows no tooltip and the collapsed rail's tooltip is the label alone, for a
+  link or a flyout (`railItemTooltip` in `shell/RailItem.tsx`).
 - **Switching organisation keeps the product.** The organisation switcher
   lands on the same section in the new organisation, so an LLMWhisperer page
   lands on the same LLMWhisperer section (`landingPath` in
