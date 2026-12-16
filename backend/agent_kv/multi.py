@@ -141,8 +141,7 @@ def dispatch_child(child, *, parent) -> bool:
             adapters=child.adapters or {},
             custom_data=child.custom_data,
             task_id=claim,
-            # The parent owns the review push. Every child is asked for the OCR
-            # text, and `park_review_text` keeps `kv`'s.
+            # The parent owns the review push.
             include_review_text=bool(parent.hitl_queue_name),
         )
     except Exception:

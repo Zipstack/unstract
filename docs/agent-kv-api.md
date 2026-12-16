@@ -1542,7 +1542,7 @@ exception: the same unit listed twice on a page is returned once.
 spreadsheet has no pages, so there `page_count`, `table_pages` and `page_number` count
 the sections of about 60 lines the engine reads it in, not billed pages. `timing` rides
 inside the extractor block, and `parse_failures` appears only when some page failed to
-parse.
+parse. A page listed there can still have rows, when only part of it was read.
 
 **`detected` / `reason` — why an empty result is empty.** A run that finds nothing is
 a *successful* run, and it bills: the detection agents have already been paid for by
