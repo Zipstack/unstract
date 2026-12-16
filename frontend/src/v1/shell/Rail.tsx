@@ -34,7 +34,7 @@ export function railShortcutLabel(platform: string): string {
   return isApplePlatform(platform) ? "⌘B" : "Ctrl+B";
 }
 
-/** With both held the press is another shortcut's: macOS binds Ctrl+⌘ ones itself. */
+/** With both held the press is another shortcut's, so the rail leaves it alone. */
 function hasShortcutModifier(event: KeyboardEvent): boolean {
   return isApplePlatform()
     ? event.metaKey && !event.ctrlKey
