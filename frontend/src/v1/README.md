@@ -255,8 +255,11 @@ only when a v1 page first renders.
   `admin` page shipped to `oss`, a page on `/landing` or `/setOrg` (the guard
   sends users there), or `toggle` on any page but Human Review (UN11, D14) and
   its demo stand-in. `llm-whisperer` is a reserved first segment
-  (`RESERVED_FIRST_SEGMENTS` in `app/registry/patterns.ts`): no organisation
-  takes that name, so `/:orgName/...` never overlaps `/llm-whisperer/...`.
+  (`RESERVED_FIRST_SEGMENTS` in `app/registry/patterns.ts`, from
+  `LLM_WHISPERER_PREFIX` in `lib/organizations.ts`), so the validator treats
+  `/:orgName/...` and `/llm-whisperer/...` as disjoint. It is a reservation
+  by v0's cloud router, which serves `/llm-whisperer/...` ahead of
+  `/:orgName/`; the backend does not refuse an organisation of that name.
 - Human Review's old-version preference is per user, per browser, in
   localStorage (`unstract.v1.oldVersion.<userId>`). `setOldVersion(on)` sets
   it, and the switch then moves the user to the mapped screen without a

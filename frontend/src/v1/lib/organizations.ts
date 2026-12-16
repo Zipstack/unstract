@@ -65,11 +65,13 @@ export function organizationInitials(name: string): string {
 }
 
 /**
- * The first path segment of every LLMWhisperer page; never an organisation
- * name. `app/registry/patterns.ts` reserves it too, but `lib/` cannot import
- * `app/`.
+ * The first path segment of every LLMWhisperer page, defined once here: the
+ * registry reserves it (`app/registry/patterns.ts`) and the app frames pages
+ * under it in LLMWhisperer's shell (`app/V1App.tsx`). It is a reservation by
+ * v0's cloud router, which serves it ahead of `/:orgName/`; the backend does
+ * not stop an organisation taking the name.
  */
-const LLM_WHISPERER_PREFIX = "llm-whisperer";
+export const LLM_WHISPERER_PREFIX = "llm-whisperer";
 
 /**
  * Where the app lands after switching: the same section in the new
