@@ -60,8 +60,8 @@ put Retry or Undo in the drawer (an `InlineAlert`), not only on a toast.
 - Other props (`data-testid`, `id`, `ref`, `aria-*`, `onOpenAutoFocus`) go to
   the panel, except `aria-label`: the title names it. `onEscapeKeyDown` and `onInteractOutside` run first and may keep
   it open. Not `onCloseAutoFocus`: the drawer returns focus itself.
-- Loading and error are the body's content: a `Skeleton`, or an
-  `InlineAlert` with `onRetry`. A page passes its `QueryView` as the children.
+- Loading and error are the body's content: a page passes its `QueryView` as
+  the children.
 - The body is a tab stop, so the keyboard can scroll it.
 - `DrawerSection`: `title` (shown upper-case) and `meta` (a note at its
   right, only with a title). A rule separates sections.

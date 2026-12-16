@@ -7,13 +7,18 @@ import { pipelineService } from "../pipeline-service";
 import { CreateNotification } from "./CreateNotification";
 import { DisplayNotifications } from "./DisplayNotifications";
 
-function NotificationModal({ open, setOpen, type, id }) {
+/**
+ * `service` replaces the calls to the general notifications API, for a resource
+ * whose notifications have their own endpoint.
+ */
+function NotificationModal({ open, setOpen, type, id, service }) {
   const [isForm, setIsForm] = useState(false);
   const [rows, setRows] = useState([]);
   const [isTableLoading, setIsTableLoading] = useState(false);
   const [isFormSubmitLoading, setIsFormSubmitLoading] = useState(false);
   const [editDetails, setEditDetails] = useState(null);
-  const pipelineApiService = pipelineService();
+  const defaultService = pipelineService();
+  const pipelineApiService = service ?? defaultService;
   const { setAlertDetails } = useAlertStore();
   const handleException = useExceptionHandler();
 
@@ -178,6 +183,12 @@ NotificationModal.propTypes = {
   setOpen: PropTypes.func.isRequired,
   type: PropTypes.string.isRequired,
   id: PropTypes.string,
+  service: PropTypes.shape({
+    getNotifications: PropTypes.func.isRequired,
+    createNotification: PropTypes.func.isRequired,
+    updateNotification: PropTypes.func.isRequired,
+    deleteNotification: PropTypes.func.isRequired,
+  }),
 };
 
 export { NotificationModal };
