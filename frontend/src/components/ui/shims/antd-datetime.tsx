@@ -98,8 +98,9 @@ interface RangePickerProps
   /** Fired once the range is complete, as antd does. */
   onOk?: (value: RangeValue) => void;
   /**
-   * Fired when the user opens or closes the calendar. A call-site that passes it
-   * resets `value` on close, so an unfinished pick is dropped here as well.
+   * Fired when the user opens or dismisses the calendar, not when a finished
+   * range or a preset closes it. A call-site that passes it resets `value` on
+   * dismissal, so an unfinished pick is dropped here as well.
    */
   onOpenChange?: (open: boolean) => void;
   showTime?: boolean;
@@ -315,9 +316,7 @@ function applyInstant(clone: MomentLike, millis: number): MomentLike | null {
  *                      block future dates; ignoring it let users query
  *                      tomorrow. Mapped onto the inputs' min/max, which is
  *                      what a native input can enforce.
- *   - `allowClear`   — antd defaults to true. MetricsDashboard passes false
- *                      because its handler ignores anything that is not a
- *                      complete pair, so a cleared range would freeze the UI.
+ *   - `allowClear`   — antd defaults to true. MetricsDashboard passes false.
  *   - `onOk`         — antd fires this on the popup's confirm button. There is
  *                      no popup here, so it fires when a range becomes
  *                      complete, which is when the call-site expects it.
@@ -390,6 +389,8 @@ const RangePicker = React.forwardRef<HTMLDivElement, RangePickerProps>(
 
     const applyPreset = (preset: Preset) => {
       const [presetStart, presetEnd] = preset.value ?? [null, null];
+      // A preset replaces a pick left after its first click.
+      setAnchor(null);
       onChange?.(
         [presetStart, presetEnd],
         [toInputValue(presetStart, type), toInputValue(presetEnd, type)],

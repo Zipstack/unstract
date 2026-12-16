@@ -231,7 +231,7 @@ The dashboard reads from **pre-aggregated tables** (`event_metrics_hourly`, `eve
 - **History needs one backfill after the first deploy**, because scheduled runs reach
   back days, not weeks. This runs none of the other metrics' queries:
   `python manage.py backfill_metrics --start-date=2026-10-01 --superextract-only`
-- **After a rollback**, the previous UI shows these rows as unnamed tiles. Deleting
+- **After a rollback**, the previous UI shows these rows as tiles titled with the raw metric name. Deleting
   `metric_name LIKE 'superextract_%'` from the three tables is safe: the same backfill
   restores them after rolling forward.
 - `/summary/` computes its average, minimum and maximum per stored row, so per tag
@@ -946,7 +946,7 @@ DASHBOARD_CACHE_TTL_SERIES = 1800          # 30 minutes
 - **Component**: `MetricsSummary` → `frontend/src/components/metrics-dashboard/MetricsSummary.jsx`
 - **Hook**: `useMetricsOverview(startDate, endDate)`
 - **API**: `GET /metrics/overview/?start_date=...&end_date=...`
-- **DB**: `event_metrics_daily` (8-90d range) or `event_metrics_hourly` (≤7d) or `event_metrics_monthly` (>90d)
+- **DB**: `event_metrics_daily` (8-90d range) or `event_metrics_hourly` (≤7d, starting within the 30-day hourly retention; daily otherwise) or `event_metrics_monthly` (>90d)
 - **Response field**: `totals[]` — one entry per metric, `SUM(metric_value)` over the date range
 
 | Card | `metric_name` in DB | Display |

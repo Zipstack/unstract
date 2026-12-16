@@ -140,8 +140,7 @@ class RecentActivityQuerySerializer(serializers.Serializer):
     """Query parameters for the paged form of ``recent-activity/`` (DG-02).
 
     Passing any of these with a value switches the endpoint to the paged
-    response. Without them, the endpoint answers exactly as before, from
-    ``limit`` alone.
+    response. Without them, the endpoint uses ``limit`` alone.
     """
 
     PAGED_PARAMS = frozenset(

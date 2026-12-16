@@ -25,6 +25,7 @@ from workflow_manager.workflow_v2.models.execution import WorkflowExecution
 from workflow_manager.workflow_v2.models.workflow import Workflow
 
 from dashboard_metrics import superextract, tasks
+from dashboard_metrics.internal_views import AggregateMetricsAPIView
 from dashboard_metrics.management.commands import backfill_metrics
 from dashboard_metrics.models import (
     EventMetricsDaily,
@@ -261,6 +262,39 @@ class RangeTests(_Base):
         )
         self.assertEqual((data["source"], data["totals"]["pages"]), ("daily", 2))
 
+    def test_a_tag_filter_does_not_reach_other_queries(self) -> None:
+        self._job(summary=usage(2, 0.2))
+        self._job(extractor="table", summary=usage(3, 0.3))
+        self._aggregate()
+        params = {
+            "start_date": (NOW - timedelta(days=2)).isoformat(),
+            "end_date": NOW.isoformat(),
+        }
+        tag = superextract.make_tag("kv", self.key.id)
+
+        def pages(**filters) -> float:
+            response = self._request("summary", **params, **filters)
+            return next(
+                row["total_value"]
+                for row in response.data["summary"]
+                if row["metric_name"] == "superextract_pages"
+            )
+
+        self.assertEqual(pages(tag=tag), 2)
+        self.assertEqual(pages(), 5)
+        self.assertEqual(pages(tag=tag), 2)
+
+    def test_its_cached_reply_is_not_the_overviews(self) -> None:
+        self._job(summary=usage(2, 0.2))
+        self._aggregate()
+        dates = {
+            "start_date": (NOW - timedelta(days=30)).isoformat(),
+            "end_date": NOW.isoformat(),
+        }
+        self._get("overview", **dates)
+        reply = self._get("superextract", refresh="false", **dates)
+        self.assertEqual(reply["totals"]["pages"], 2)
+
     def test_a_malformed_date_is_refused(self) -> None:
         for name in ("start_date", "end_date"):
             with self.subTest(name=name):
@@ -401,6 +435,10 @@ class RecountTests(_Base):
         first, second = (q["sql"] for q in queries.captured_queries[:2])
         self.assertTrue(first.startswith("SAVEPOINT"), first)
         self.assertIn("pg_advisory_xact_lock", second)
+
+    def test_the_lock_is_released_per_organization_under_atomic_requests(self) -> None:
+        view = AggregateMetricsAPIView.as_view()
+        self.assertIn("default", view._non_atomic_requests)
 
     def test_the_end_time_is_read_after_waiting_for_the_lock(self) -> None:
         self._job(summary=usage(2, 0.2), at=NOW + timedelta(minutes=10))
@@ -592,6 +630,15 @@ class BackfillTests(_Base):
         self.assertEqual(self._usage(60)["totals"]["pages"], 2)
         self.assertEqual(self._usage(120)["totals"]["pages"], 2)
 
+    def test_flags_that_leave_nothing_to_do_are_refused(self) -> None:
+        with self.assertRaisesMessage(CommandError, "Nothing to do"):
+            call_command(
+                "backfill_metrics",
+                superextract_only=True,
+                skip_hourly=True,
+                skip_daily=True,
+            )
+
     def test_backfill_counts_jobs_created_since_it_started(self) -> None:
         self._job(summary=usage(1, 0.1))
         self._job(summary=usage(2, 0.2), at=NOW + timedelta(minutes=10))
@@ -604,7 +651,9 @@ class BackfillTests(_Base):
             backfill_metrics.Command, "_collect_metrics", side_effect=slow
         ):
             call_command("backfill_metrics", days=5)
-        self.assertEqual(self._usage()["totals"]["pages"], 3)
+        for days in (7, 30):  # hourly, daily
+            with self.subTest(days=days):
+                self.assertEqual(self._usage(days)["totals"]["pages"], 3)
 
     def test_a_failure_keeps_the_organizations_other_metrics(self) -> None:
         PageUsage.objects.create(

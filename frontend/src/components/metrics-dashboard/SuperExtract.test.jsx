@@ -67,7 +67,7 @@ vi.mock("@/components/ui/shims/antd-datetime", () => ({
 const { MetricsDashboard } = await import("./MetricsDashboard.jsx");
 const { MetricsSummary } = await import("./MetricsSummary.jsx");
 const { RecentActivity } = await import("./RecentActivity.jsx");
-const { fillTrend, SuperExtractUsage } = await import(
+const { fillTrend, formatPeriod, SuperExtractUsage } = await import(
   "./SuperExtractUsage.jsx"
 );
 
@@ -456,6 +456,51 @@ describe("fillTrend", () => {
       ["2026-12", 0],
     ]);
   });
+
+  it("labels periods in UTC", () => {
+    vi.stubEnv("TZ", "America/New_York");
+    try {
+      expect(new Date("2026-11-18").getDate()).toBe(17);
+      expect(formatPeriod("2026-11-18")).toBe("Nov 18");
+      expect(formatPeriod("2026-11")).toBe("Nov 2026");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([
+    ["2026-08-15", "Sep 2026"],
+    ["2026-08-01", "Aug 2026"],
+    ["2026-12-31", "Jan 2027"],
+  ])("names the whole months counted from %s", async (start, first) => {
+    const monthly = {
+      ...USAGE,
+      source: "monthly",
+      start_date: `${start}T00:00:00+00:00`,
+      end_date: "2027-04-15T00:00:00+00:00",
+    };
+    const note = `Showing whole months, ${first} to Apr 2027`;
+    get.mockResolvedValueOnce({ data: monthly });
+    const { unmount } = render(
+      <SuperExtractUsage
+        startDate={monthly.start_date}
+        endDate={monthly.end_date}
+      />,
+    );
+    expect(await screen.findByText(note)).toBeInTheDocument();
+    unmount();
+    window.sessionStorage.clear();
+
+    get.mockResolvedValueOnce({ data: { ...monthly, totals: row({}) } });
+    render(
+      <SuperExtractUsage
+        startDate={monthly.start_date}
+        endDate={monthly.end_date}
+      />,
+    );
+    expect(await screen.findByText(/No finished/)).toBeInTheDocument();
+    expect(screen.getByText(note)).toBeInTheDocument();
+  });
 });
 
 describe("Dashboard", () => {
@@ -626,6 +671,48 @@ describe("Dashboard", () => {
     expect(ends[0].isSame(day(3).endOf("day"), "second")).toBe(true);
     // Today ends now.
     expect(Math.abs(ends[1].diff(dayjs(), "minute"))).toBe(0);
+  });
+
+  it("keeps a preset at its own length", async () => {
+    respond(USED);
+    renderDashboard();
+    await openTab();
+    get.mockClear();
+
+    const preset = picker.presets.find((p) => p.label === "Last 7 Days");
+    // The preset is made when the page renders and picked later.
+    const [from, to] = preset.value.map((at) => at.subtract(2, "second"));
+    await pick(from, to);
+    const sent = new URL(requests("/metrics/superextract/")[0], "http://x")
+      .searchParams;
+    expect(sent.get("start_date")).toBe(from.format());
+    expect(sent.get("end_date")).toBe(to.format());
+  });
+
+  it.each([
+    ["reply", "resolve", { data: { totals: OTHER_TOTALS, daily_trend: [] } }],
+    ["failure", "reject", new Error("late")],
+  ])("keeps the tiles of a new range when an old %s arrives", async (_, how, value) => {
+    respond(OTHER_TOTALS);
+    renderDashboard();
+    await screen.findByRole("tab", { name: /Overview/ });
+    const answer = get.getMockImplementation();
+    const late = [];
+    get.mockImplementation((url) =>
+      url.includes("/metrics/overview/")
+        ? new Promise((resolve, reject) => late.push({ resolve, reject }))
+        : answer(url),
+    );
+    await refresh();
+
+    respond(USED);
+    await pick(daysAgo(7), daysAgo(0));
+    expect(screen.getByText("SuperExtract Jobs")).toBeInTheDocument();
+
+    // The tiles' request is sent first, then the charts'.
+    await act(async () => late[0][how](value));
+    expect(screen.getByText("SuperExtract Jobs")).toBeInTheDocument();
+    expect(screen.queryByText("Error loading metrics")).toBeNull();
   });
 
   it("drops an unfinished pick when the calendar closes", async () => {

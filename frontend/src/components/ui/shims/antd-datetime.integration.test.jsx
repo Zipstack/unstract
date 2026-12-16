@@ -69,6 +69,30 @@ describe("an unfinished pick", () => {
     // A new start, not the end of the range begun before closing.
     expect(onChange.mock.calls.at(-1)[0][1]).toBeNull();
   });
+
+  it("is dropped when a preset is chosen instead", async () => {
+    const onChange = vi.fn();
+    const range = [dayjs("2026-03-01"), dayjs("2026-03-31")];
+    render(
+      <RangePicker
+        value={range}
+        onChange={onChange}
+        presets={[{ label: "March", value: range }]}
+      />,
+    );
+    const pick = async (day) => {
+      const cells = await screen.findAllByText(day, { selector: "button" });
+      fireEvent.click(cells[0]);
+    };
+    const trigger = screen.getByRole("button", { name: /2026-03-01/ });
+    fireEvent.click(trigger);
+    await pick("10");
+    fireEvent.click(screen.getByRole("button", { name: "March" }));
+
+    fireEvent.click(trigger);
+    await pick("12");
+    expect(onChange.mock.calls.at(-1)[0][1]).toBeNull();
+  });
 });
 
 /**

@@ -175,7 +175,8 @@ class Command(BaseCommand):
             action="store_true",
             help=(
                 "Recount only the SuperExtract metrics, for the organizations that "
-                "have jobs in the range. Runs none of the other source queries."
+                "have jobs since the first day of the range's first month. Runs none "
+                "of the other source queries."
             ),
         )
 
@@ -188,6 +189,12 @@ class Command(BaseCommand):
         skip_monthly = options["skip_monthly"]
         active_only = options["active_only"]
         superextract_only = options["superextract_only"]
+
+        if superextract_only and skip_hourly and skip_daily:
+            raise CommandError(
+                "Nothing to do: SuperExtract's monthly rows are rebuilt with its "
+                "daily ones. Drop --skip-daily."
+            )
 
         start_date, end_date = self._resolve_window(
             days, options["start_date"], options["end_date"]

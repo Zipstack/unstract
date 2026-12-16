@@ -124,6 +124,24 @@ function formatPeriod(period) {
   });
 }
 
+/**
+ * The whole months a range over 90 days covers, as axis labels.
+ *
+ * A stored month counts when its first day is in the range.
+ *
+ * @param {Object} usage - Response of /metrics/superextract/
+ * @return {string[]} First and last month
+ */
+function coveredMonths(usage) {
+  const first = new Date(usage.start_date.slice(0, 10));
+  if (first.getUTCDate() > 1) {
+    first.setUTCMonth(first.getUTCMonth() + 1, 1);
+  }
+  return [first.toISOString(), usage.end_date].map((date) =>
+    formatPeriod(date.slice(0, 7)),
+  );
+}
+
 function TrendTooltip({ active, payload, label, format }) {
   if (!active || !payload?.length) {
     return null;
@@ -316,17 +334,29 @@ function SuperExtractUsage({
       />
     );
   }
+  const monthsNote = data?.source === "monthly" && (
+    <Alert
+      type="info"
+      showIcon
+      message={`Showing whole months, ${coveredMonths(data).join(" to ")}`}
+      description="Ranges over 90 days are counted by month. A month is included when the range contains its first day."
+    />
+  );
   if (!data?.totals?.jobs) {
     return (
-      <Empty
-        description="No finished SuperExtract jobs in this period"
-        className="metrics-empty"
-      />
+      <div className="superextract-tab">
+        {monthsNote}
+        <Empty
+          description="No finished SuperExtract jobs in this period"
+          className="metrics-empty"
+        />
+      </div>
     );
   }
 
   return (
     <div className="superextract-tab">
+      {monthsNote}
       <Alert
         type="info"
         showIcon
@@ -367,4 +397,4 @@ SuperExtractUsage.propTypes = {
   staleRef: PropTypes.shape({ current: PropTypes.bool }),
 };
 
-export { fillTrend, hasSuperExtract, SuperExtractUsage };
+export { fillTrend, formatPeriod, hasSuperExtract, SuperExtractUsage };

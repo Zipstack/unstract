@@ -22,9 +22,14 @@ function useMetricsOverview(startDate = null, endDate = null) {
   const axiosPrivate = useAxiosPrivate();
   const { sessionDetails } = useSessionStore();
   const orgId = sessionDetails?.orgId;
+  // Only the newest request may set state: a slow refresh can answer after the
+  // range has changed.
+  const latest = useRef(0);
 
   const fetchOverview = useCallback(
     async (skipCache = false) => {
+      latest.current += 1;
+      const request = latest.current;
       // Guard: don't fetch if orgId is not available
       if (!orgId) {
         setLoading(false);
@@ -62,13 +67,19 @@ function useMetricsOverview(startDate = null, endDate = null) {
           params.toString() ? `?${params}` : ""
         }`;
         const response = await axiosPrivate.get(url);
-        setData(response.data);
-        // Cache the response
-        setCache("overview", cacheParams, response.data);
+        if (request === latest.current) {
+          setData(response.data);
+          // Cache the response
+          setCache("overview", cacheParams, response.data);
+        }
       } catch (err) {
-        setError(err.response?.data?.message || "Failed to fetch overview");
+        if (request === latest.current) {
+          setError(err.response?.data?.message || "Failed to fetch overview");
+        }
       } finally {
-        setLoading(false);
+        if (request === latest.current) {
+          setLoading(false);
+        }
       }
     },
     [axiosPrivate, orgId, startDate, endDate],

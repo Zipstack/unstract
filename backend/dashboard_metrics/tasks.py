@@ -281,8 +281,8 @@ def _months_missing_days(month_start: date) -> list[str]:
     at once. Counted per tenant it would instead flag every organisation that was
     merely idle that day, which is normal and constant.
 
-    That grain is also the limit: one row from any tenant for any metric marks a
-    date covered, so a day lost by a single tenant or a single metric is invisible
+    That grain is also the limit: one row from any tenant for any metric other than
+    SuperExtract's marks a date covered, so a day lost by a single tenant or a single metric is invisible
     here. `_pairs_the_rollup_would_lower` is what covers that case, and only where a
     stored total actually falls — neither check sees a partial loss on a month with
     no stored total.

@@ -350,7 +350,7 @@ def recent_jobs(org_id: str, limit: int) -> list[dict[str, Any]]:
 
 def _activity_row(job: AgentKVJob) -> dict[str, Any]:
     ran = job.dispatched_at and job.completed_at
-    # The job's own endpoints return 404 from then on.
+    # The job's result and logs return 404 from then on.
     gone = job.files_purged or (job.expires_at and job.expires_at < timezone.now())
     return {
         "id": str(job.id),

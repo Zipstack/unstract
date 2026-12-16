@@ -271,6 +271,19 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
 
         return queryset
 
+    def _uses_bucket_cache(self, source: str, params: dict) -> bool:
+        """Whether the hourly bucket cache can answer this query.
+
+        Its keys do not include the project or tag, so a filtered query would
+        store partial buckets for everyone else.
+        """
+        return (
+            source == "hourly"
+            and BUCKET_CACHE_ENABLED
+            and not params.get("project")
+            and params.get("tag") is None
+        )
+
     def _fetch_hourly_with_bucket_cache(
         self,
         org_id: str,
@@ -313,12 +326,6 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
 
             if metric_name:
                 qs = qs.filter(metric_name=metric_name)
-
-            if params.get("project"):
-                qs = qs.filter(project=params["project"])
-
-            if "tag" in params and params["tag"] is not None:
-                qs = qs.filter(tag=params["tag"])
 
             all_db_records = list(
                 qs.values(
@@ -386,7 +393,7 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
         source = self._select_source(params)
 
         # Use bucket caching for hourly source (best cache reuse)
-        if source == "hourly" and BUCKET_CACHE_ENABLED:
+        if self._uses_bucket_cache(source, params):
             records = self._fetch_hourly_with_bucket_cache(
                 org_id, params, params.get("metric_name")
             )
@@ -503,7 +510,7 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
         granularity = params.get("granularity", Granularity.DAY)
 
         # Use bucket caching for hourly source (best cache reuse)
-        if source == "hourly" and BUCKET_CACHE_ENABLED:
+        if self._uses_bucket_cache(source, params):
             records = self._fetch_hourly_with_bucket_cache(
                 org_id, params, params.get("metric_name")
             )

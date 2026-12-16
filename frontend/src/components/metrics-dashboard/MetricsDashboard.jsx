@@ -168,10 +168,15 @@ function MetricsDashboard() {
   const handleDateChange = useCallback((dates) => {
     setPickedRange(dates);
     if (dates?.[0] && dates[1]) {
-      // A picked day arrives as its midnight; the range includes all of it.
-      const now = dayjs();
-      const end = dates[1].endOf("day");
-      setDateRange([dates[0], end.isAfter(now) ? now : end]);
+      // A picked day arrives as its midnight; the range includes all of it. A
+      // preset ends now, and stays as it is: one second longer would put its 30
+      // days over the deployment tab's limit.
+      let end = dates[1];
+      if (end.isSame(end.startOf("day"))) {
+        const now = dayjs();
+        end = end.endOf("day").isAfter(now) ? now : end.endOf("day");
+      }
+      setDateRange([dates[0], end]);
     }
   }, []);
 
@@ -193,7 +198,7 @@ function MetricsDashboard() {
     refetchSubscription();
     deploymentRefetchRef.current?.();
     // Stays set until a fresh reply arrives, so a tab that is closed now, or
-    // left before the reply, does not come back with cached figures.
+    // left before the reply, does not come back with the cached figures.
     superExtractStaleRef.current = true;
     superExtractRefetchRef.current?.();
   }, [refetchOverview, refetchChart, refetchActivity, refetchSubscription]);
