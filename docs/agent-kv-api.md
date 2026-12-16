@@ -2753,8 +2753,8 @@ full concurrency ceiling:
 | Over `AGENT_KV_KEY_RATE_LIMIT_PER_MINUTE` | `key_rate_limit_exceeded` |
 | Limiter backend unreachable | `limiter_unavailable` |
 | Queue at the organisation's derived depth bound | `queue_full` |
-| At the org ceiling with queueing disabled | `org_concurrency_limit_exceeded` |
-| At the platform ceiling with queueing disabled | `platform_concurrency_limit_exceeded` |
+| At the org ceiling, queueing disabled or several extractors named | `org_concurrency_limit_exceeded` |
+| At the platform ceiling, queueing disabled or several extractors named | `platform_concurrency_limit_exceeded` |
 
 The body **shape** is unchanged. A client matching the literal string
 `"error"`, or matching on `detail` text, needs updating; one branching on the

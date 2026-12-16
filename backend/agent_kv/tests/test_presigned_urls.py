@@ -1099,3 +1099,40 @@ def test_a_multi_extractor_submit_takes_its_slot_before_the_download(
     assert m_limiter.release.call_count == 1
     assert m_limiter.release.call_args.args[1] == m_limiter.acquire_slot.call_args.args[1]
     m_promote.assert_called_once()
+
+
+@mock.patch.object(ev, "_entry_options", return_value={})
+@mock.patch.object(ev, "_document_for")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@override_settings(AGENT_KV_QUEUEING_ENABLED=True)
+def test_a_multi_extractor_submit_is_refused_rather_than_queued(
+    m_limiter, m_document_for, m_options
+):
+    """Pins the exception the docs now describe, with queueing ON.
+
+    Nine operator texts said these two codes cannot be sent while queueing is
+    enabled, and an on-call rule read a rate of them as the rollback lever
+    being set somewhere. A multi-extractor job cannot be queued -- the child
+    that would wait is the OCR leader, the promoter has no payload for it, and
+    `waiting_followers()` requires a sibling that has already finished OCR --
+    so the refusal is real and the texts were wrong.
+
+    Fails if the multi path ever learns to queue, which is the point: the
+    section in `docs/AGENT_KV_RATE_LIMITING.md` has to go at the same time.
+    """
+    m_limiter.acquire_slot.return_value = SlotDecision(
+        acquired=False, limit_type="org", limit=5
+    )
+    with pytest.raises(ev.ConcurrencyLimited) as caught:
+        ev._accept_multi(
+            agent_kv_key=kv_key(),
+            org_id="o",
+            v=_multi_v(),
+            hitl=ResolvedHitl(queue_name="", rules=None, ttl_hours=None),
+            spec={"upload": None, "url": URL, "pages_total": None},
+        )
+    # `get_codes()` rather than an attribute: the code lives on the rendered
+    # `ErrorDetail`, which is what the handler puts in `errors[0].code`.
+    assert caught.value.get_codes() == "org_concurrency_limit_exceeded"
+    # Refused BEFORE the fetch, so nothing was pulled through this worker.
+    m_document_for.assert_not_called()

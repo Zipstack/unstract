@@ -1499,8 +1499,16 @@ def test_the_internal_dispatching_routes_are_exempted_too():
     promoting anything, leaving the whole backlog to the sweep -- which is not
     scheduled in this repo, so on a self-hosted install it would never drain.
 
-    `stage` is the control: it only records, so it must stay inside whatever
-    transaction the deployment wants.
+    `stage` dispatches too, which is the one that does not look like it: the
+    OCR leader's `document_processing` report is what releases every other
+    extractor of a multi-extractor job (`on_child_stage` ->
+    `release_followers` -> `dispatch_child` -> `dispatch_job`). This test
+    asserted the opposite until round 8 -- "stage only records" -- which would
+    have stalled a multi-extractor job at its leader's OCR with the followers'
+    claims written and no executor able to read them.
+
+    `ttl-cleanup` is the control: it deletes expired results and dispatches
+    nothing, so it must stay inside whatever transaction the deployment wants.
     """
     from django.urls import get_resolver, reverse
 
@@ -1520,9 +1528,13 @@ def test_the_internal_dispatching_routes_are_exempted_too():
         "the sweep promotes, which dispatches, so it must not run inside "
         "ATOMIC_REQUESTS"
     )
-    assert not exempt("agent_kv_internal_stage", **job), (
-        "stage only records; exempting it opts out of a transaction the "
-        "deployment may want for no reason"
+    assert exempt("agent_kv_internal_stage", **job), (
+        "the leader's OCR stage report releases the other extractors, which "
+        "dispatches, so stage must not run inside ATOMIC_REQUESTS either"
+    )
+    assert not exempt("agent_kv_internal_ttl_cleanup"), (
+        "ttl-cleanup dispatches nothing; exempting it opts out of a "
+        "transaction the deployment may want for no reason"
     )
 
 
