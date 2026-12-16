@@ -72,7 +72,9 @@ const { fillTrend, formatPeriod, SuperExtractUsage } = await import(
   "./SuperExtractUsage.jsx"
 );
 
-const { useSuperExtractUsage } = await import("../../hooks/useMetricsData");
+const { useMetricsOverview, useSuperExtractUsage } = await import(
+  "../../hooks/useMetricsData"
+);
 
 const metric = (metric_name, total_value) => ({ metric_name, total_value });
 const OTHER_TOTALS = [metric("pages_processed", 500), metric("llm_usage", 9)];
@@ -141,7 +143,7 @@ const USAGE = {
       }),
     },
   ],
-  daily_trend: [{ date: "2026-11-17T00:00:00+00:00", ...row(USED_TOTALS) }],
+  daily_trend: [{ date: "2026-11-17", ...row(USED_TOTALS) }],
 };
 
 const COLUMNS = ["Jobs", "Completed", "Failed", "Cancelled", "Pages", "Cost"];
@@ -407,6 +409,28 @@ describe("SuperExtract tab", () => {
     clock.mockRestore();
   });
 
+  it("keeps a slower overview load from undoing a refresh", async () => {
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => ++now);
+    const replies = [];
+    get.mockImplementation(
+      () => new Promise((resolve) => replies.push(resolve)),
+    );
+    const load = () =>
+      renderHook(() => useMetricsOverview(USAGE.start_date, USAGE.end_date));
+    const fresh = { totals: SUPEREXTRACT_TOTALS, daily_trend: [] };
+
+    const { result, unmount } = load();
+    act(() => void result.current.refetch());
+    await act(async () => replies[1]({ data: fresh }));
+    await act(async () =>
+      replies[0]({ data: { totals: [], daily_trend: [] } }),
+    );
+    unmount();
+    expect(load().result.current.data).toEqual(fresh);
+    clock.mockRestore();
+  });
+
   it.each([
     ["reply", "resolve", { data: { ...USAGE, totals: row({}) } }],
     ["failure", "reject", new Error("late")],
@@ -455,8 +479,8 @@ describe("fillTrend", () => {
       start_date: `${start}T00:30:00${offset}`,
       end_date: `${end}T23:30:00${offset}`,
       daily_trend: [
-        { date: "2026-11-11T00:00:00+00:00", completed: 3 },
-        { date: "2026-11-13T00:00:00+00:00", completed: 1 },
+        { date: "2026-11-11", completed: 3 },
+        { date: "2026-11-13", completed: 1 },
       ],
     };
     expect(fillTrend(usage).map((d) => d.period.slice(5))).toEqual(days);
@@ -469,8 +493,8 @@ describe("fillTrend", () => {
       start_date: "2026-08-15T00:00:00+00:00",
       end_date: "2026-12-15T00:00:00+00:00",
       daily_trend: [
-        { date: "2026-09-01T00:00:00+00:00", completed: 4 },
-        { date: "2026-11-01T00:00:00+00:00", completed: 2 },
+        { date: "2026-09-01", completed: 4 },
+        { date: "2026-11-01", completed: 2 },
       ],
     };
     expect(fillTrend(usage).map((d) => [d.period, d.completed])).toEqual([
@@ -672,14 +696,15 @@ describe("Dashboard", () => {
     await openTab();
     showOverview();
     await refresh();
-    await pick(daysAgo(7), daysAgo(0));
+    const recent = [daysAgo(7), daysAgo(0)];
+    await pick(...recent);
     await openTab();
     get.mockClear();
 
     await pick(...past);
     expect(requests("/metrics/superextract/")).toHaveLength(1);
     expect(requests("/metrics/superextract/")[0]).toContain("refresh=true");
-    await pick(daysAgo(7), daysAgo(0));
+    await pick(...recent);
     expect(requests("/metrics/superextract/")).toHaveLength(1);
   });
 
@@ -802,6 +827,18 @@ describe("Dashboard", () => {
     expect(picker.value).toEqual(complete);
   });
 
+  it("drops an unfinished pick when the tab changes", async () => {
+    respond(USED);
+    renderDashboard();
+    await screen.findByText("SuperExtract Jobs");
+    const complete = picker.value;
+
+    await pick(daysAgo(7), null);
+    expect(picker.value[1]).toBeNull();
+    await openTab();
+    expect(picker.value).toEqual(complete);
+  });
+
   it("shows a new overview error after the charts' was closed", async () => {
     get.mockRejectedValue(new Error("boom"));
     renderDashboard();
@@ -833,6 +870,21 @@ describe("Dashboard", () => {
 
     expect(
       await screen.findByText("Failed to fetch overview"),
+    ).toBeInTheDocument();
+  });
+
+  it("says when recent activity cannot be loaded", async () => {
+    respond(OTHER_TOTALS);
+    const answer = get.getMockImplementation();
+    get.mockImplementation((url) =>
+      url.includes("/metrics/recent-activity/")
+        ? Promise.reject(new Error("boom"))
+        : answer(url),
+    );
+    renderDashboard();
+
+    expect(
+      await screen.findByText("Failed to fetch activity"),
     ).toBeInTheDocument();
   });
 

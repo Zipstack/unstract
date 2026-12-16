@@ -245,15 +245,16 @@ class TotalsTests(_Base):
     def test_the_row_count_is_the_jobs_behind_the_value(self) -> None:
         self._job(summary=usage(3, 0.5))
         self._job(summary=usage(3, 0.5))
+        self._job(summary=usage(0, 0.3))
         self._job(status=JobStatus.FAILED)
         self._aggregate()
         self.assertEqual(
             dict(EventMetricsDaily.objects.values_list("metric_name", "metric_count")),
             {
-                "superextract_jobs_completed": 2,
+                "superextract_jobs_completed": 3,
                 "superextract_jobs_failed": 1,
                 "superextract_pages": 2,
-                "superextract_cost": 2,
+                "superextract_cost": 3,
             },
         )
 
@@ -266,6 +267,11 @@ class TotalsTests(_Base):
         for days in (30, 120):  # daily, monthly
             with self.subTest(days=days):
                 self.assertEqual(self._usage(days)["totals"]["pages"], 5)
+
+    def test_the_reconcile_pass_reaches_an_organization_gone_quiet(self) -> None:
+        self._job(summary=usage(2, 0.2), at=NOW.replace(day=1))
+        self._aggregate(source_window_days=tasks.DASHBOARD_RECONCILE_WINDOW_DAYS)
+        self.assertEqual(self._usage(120)["totals"]["pages"], 2)
 
     def test_no_jobs_stores_nothing_and_returns_empty(self) -> None:
         self._aggregate()
@@ -304,7 +310,7 @@ class BreakdownTests(_Base):
 
         self.assertEqual(
             [
-                (p["date"][:10], p["completed"], p["failed"], p["pages"])
+                (p["date"], p["completed"], p["failed"], p["pages"])
                 for p in self._usage()["daily_trend"]
             ],
             [("2026-11-17", 1, 0, 1), ("2026-11-18", 1, 1, 2)],
@@ -315,12 +321,16 @@ class RangeTests(_Base):
     def test_a_short_range_past_the_hourly_retention_reads_daily(self) -> None:
         self._job(summary=usage(2, 0.2), at=NOW - timedelta(days=33))
         call_command("backfill_metrics", days=62, skip_hourly=True)
-        data = self._get(
-            "superextract",
-            start_date=(NOW - timedelta(days=35)).isoformat(),
-            end_date=(NOW - timedelta(days=31)).isoformat(),
-        )
-        self.assertEqual((data["source"], data["totals"]["pages"]), ("daily", 2))
+        for start, end in ((35, 31), (34, 28)):
+            with self.subTest(start=start, end=end):
+                data = self._get(
+                    "superextract",
+                    start_date=(NOW - timedelta(days=start)).isoformat(),
+                    end_date=(NOW - timedelta(days=end)).isoformat(),
+                )
+                self.assertEqual(
+                    (data["source"], data["totals"]["pages"]), ("daily", 2)
+                )
 
     def test_a_tag_filter_does_not_reach_other_queries(self) -> None:
         self._job(summary=usage(2, 0.2))
@@ -361,6 +371,20 @@ class RangeTests(_Base):
             with self.subTest(filters=filters):
                 summary = self._get("summary", **params, **filters)["summary"]
                 self.assertEqual([row["total_value"] for row in summary], [2])
+        self.assertEqual(self._get("superextract", **params)["totals"]["pages"], 2)
+        totals = self._get("overview", **params)["totals"]
+        self.assertIn(
+            ("superextract_pages", 2),
+            [(row["metric_name"], row["total_value"]) for row in totals],
+        )
+
+    def test_a_reversed_range_is_refused(self) -> None:
+        response = self._request(
+            "superextract",
+            start_date=NOW.isoformat(),
+            end_date=(NOW - timedelta(days=1)).isoformat(),
+        )
+        self.assertEqual(response.status_code, 400)
 
     def test_its_cached_reply_is_not_the_overviews(self) -> None:
         self._job(summary=usage(2, 0.2))

@@ -739,8 +739,9 @@ Override with `?source=hourly|daily|monthly`
 latest `limit` file executions and SuperExtract jobs (default 10, at most 50),
 newest first, and nothing else. The v0 dashboard uses this form. A SuperExtract
 job has `type: "superextract"`, its `extractor`, its document name as
-`file_name`, the job ID as both IDs, and its own status names (`FAILED`,
-`CANCELLED`, …). The paged form lists file executions only.
+`file_name` (`Job <id>` once the job has expired or its files were deleted), the
+job ID as both IDs, and its own status names (`FAILED`, `CANCELLED`, …). The
+paged form lists file executions only.
 
 ```json
 {

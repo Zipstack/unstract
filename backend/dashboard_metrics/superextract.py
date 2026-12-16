@@ -306,7 +306,7 @@ def usage_breakdown(metrics: QuerySet, ts_field: str) -> dict[str, Any]:
             totals,
             by_extractor[extractor],
             by_key[key_id],
-            by_day[row["day"].isoformat()],
+            by_day[row["day"].isoformat()[:10]],
         ):
             group[field] += row["value"]
 

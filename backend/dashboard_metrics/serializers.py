@@ -210,7 +210,7 @@ class _SuperExtractByKeySerializer(_SuperExtractFiguresSerializer):
 
 
 class _SuperExtractTrendSerializer(_SuperExtractFiguresSerializer):
-    date = serializers.DateTimeField()
+    date = serializers.DateField()
 
 
 class SuperExtractUsageSerializer(serializers.Serializer):

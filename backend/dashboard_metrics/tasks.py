@@ -1204,7 +1204,8 @@ def _run_aggregation(
     # The reconcile pass recounts whole months, so a first deploy or a long
     # failure does not leave the month's SuperExtract total short.
     superextract_daily_start = daily_start
-    if source_window_days >= DASHBOARD_RECONCILE_WINDOW_DAYS:
+    reconciling = source_window_days >= DASHBOARD_RECONCILE_WINDOW_DAYS
+    if reconciling:
         superextract_daily_start = daily_start.replace(day=1)
 
     stats = {
@@ -1218,6 +1219,10 @@ def _run_aggregation(
 
     # Pre-filter to orgs with recent activity to reduce DB load.
     active_org_ids = _active_org_ids(end_date, daily_start)
+    if reconciling:
+        active_org_ids |= superextract.organizations_with_jobs_since(
+            superextract_daily_start
+        )
     # No total_orgs here: a full count of the organization table, on every run of
     # every tier, whose only consumer was this log line.
     logger.info("Aggregation (%s): %d active orgs", tier.value, len(active_org_ids))

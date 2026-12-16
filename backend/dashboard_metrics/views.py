@@ -62,7 +62,7 @@ logger = logging.getLogger(__name__)
 # Bucket caching for better cache reuse across overlapping queries
 BUCKET_CACHE_ENABLED = settings.DASHBOARD_BUCKET_CACHE_ENABLED
 
-# Metrics that use histogram type; everything else is a counter.
+# Histogram metrics among those the live endpoints serve; the rest are counters.
 _HISTOGRAM_METRICS = frozenset({"llm_usage", "pages_processed", "failed_pages"})
 
 
@@ -374,7 +374,7 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
         Automatically selects the optimal data source (hourly/daily/monthly)
         based on the date range, or use ?source= to override.
 
-        Uses bucket-based caching for hourly data to maximize cache reuse
+        Uses bucket-based caching for unfiltered hourly data to maximize cache reuse
         across overlapping queries.
 
         Query Parameters:
@@ -441,7 +441,6 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
             summary_list.sort(key=lambda x: x["metric_name"])
 
         else:
-            # Use standard queryset for daily/monthly (existing behavior)
             queryset = self._get_source_queryset(source)
             queryset = self._apply_source_filters(queryset, params, source)
 
@@ -490,7 +489,7 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
         Automatically selects the optimal data source (hourly/daily/monthly)
         based on the date range, or use ?source= to override.
 
-        Uses bucket-based caching for hourly data to maximize cache reuse
+        Uses bucket-based caching for unfiltered hourly data to maximize cache reuse
         across overlapping queries.
 
         Query Parameters:
@@ -570,7 +569,6 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
             series_data.sort(key=lambda x: (x["period"], x["metric_name"]))
 
         else:
-            # Use standard queryset for daily/monthly (existing behavior)
             queryset = self._get_source_queryset(source)
             queryset = self._apply_source_filters(queryset, params, source)
             ts_field = self._get_timestamp_field(source)
@@ -739,7 +737,8 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
         ts_field = self._get_timestamp_field(source)
         queryset = self._get_source_queryset(source).filter(
             **{
-                f"{ts_field}__gte": start_date
+                # Rows carry the start of their hour.
+                f"{ts_field}__gte": start_date.replace(minute=0, second=0, microsecond=0)
                 if source == "hourly"
                 else start_date.date(),
                 f"{ts_field}__lte": end_date if source == "hourly" else end_date.date(),
@@ -841,7 +840,7 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
         Over 90 days, ``daily_trend`` has one entry per month.
 
         Query Parameters:
-            start_date, end_date: As for ``overview``, but 400 when malformed
+            start_date, end_date: As for ``overview``, but 400 when malformed or reversed
             refresh: If "true", bypass cache
 
         Returns:
@@ -855,6 +854,8 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
             except ValueError as e:
                 raise ValidationError({name: "Not an ISO 8601 date."}) from e
         start_date, end_date, source, queryset = self._overview_metrics(request)
+        if start_date > end_date:
+            raise ValidationError({"start_date": "Must not be after end_date."})
         return Response(
             {
                 "start_date": start_date.isoformat(),

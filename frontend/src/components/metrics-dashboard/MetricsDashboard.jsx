@@ -146,6 +146,7 @@ function MetricsDashboard() {
   const {
     data: activityData,
     loading: activityLoading,
+    error: activityError,
     refetch: refetchActivity,
   } = useRecentActivity(5);
 
@@ -186,6 +187,15 @@ function MetricsDashboard() {
       if (!open) {
         setPickedRange(dateRange);
       }
+    },
+    [dateRange],
+  );
+
+  // The picker closes without onOpenChange when the new tab has no picker.
+  const handleTabChange = useCallback(
+    (key) => {
+      setPickedRange(dateRange);
+      setActiveTab(key);
     },
     [dateRange],
   );
@@ -364,10 +374,21 @@ function MetricsDashboard() {
             />
           )}
 
+          {activityError && (
+            <Alert
+              message="Error loading recent activity"
+              description={activityError}
+              type="error"
+              showIcon
+              closable
+              className="metrics-error"
+            />
+          )}
+
           <Tabs
             items={tabItems}
             activeKey={activeTab}
-            onChange={setActiveTab}
+            onChange={handleTabChange}
             tabBarExtraContent={
               <Space>
                 {activeTab !== "subscription" && (
