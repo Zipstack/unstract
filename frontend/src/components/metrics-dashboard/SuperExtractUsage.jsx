@@ -298,12 +298,12 @@ function SuperExtractUsage({
   startDate,
   endDate,
   refetchRef = null,
-  refreshedAtRef = null,
+  refreshRef = null,
 }) {
   const { data, loading, error, refetch } = useSuperExtractUsage(
     startDate,
     endDate,
-    refreshedAtRef,
+    refreshRef,
   );
   // Here, not in the trend, which unmounts while a new range loads.
   const [measure, setMeasure] = useState("jobs");
@@ -397,7 +397,7 @@ SuperExtractUsage.propTypes = {
   startDate: PropTypes.string.isRequired,
   endDate: PropTypes.string.isRequired,
   refetchRef: PropTypes.shape({ current: PropTypes.func }),
-  refreshedAtRef: PropTypes.shape({ current: PropTypes.number }),
+  refreshRef: PropTypes.shape({ current: PropTypes.object }),
 };
 
 export { fillTrend, formatPeriod, hasSuperExtract, SuperExtractUsage };

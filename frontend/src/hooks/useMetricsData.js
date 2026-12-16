@@ -8,6 +8,18 @@ import { useAxiosPrivate } from "./useAxiosPrivate";
 const errorDetail = (err) => err.response?.data?.errors?.[0]?.detail;
 
 /**
+ * The last press of Refresh: `at` is when (ms), and nothing cached before it is
+ * used. `pending` is true until one request has skipped the server cache for it.
+ */
+const NOT_REFRESHED = { at: 0, pending: false };
+
+function takePendingRefresh(refreshRef) {
+  const { at, pending } = refreshRef.current;
+  refreshRef.current = { at, pending: false };
+  return pending;
+}
+
+/**
  * Hook for fetching metrics overview (quick stats for a date range).
  * Uses localStorage caching with TTL matching backend.
  *
@@ -25,8 +37,7 @@ function useMetricsOverview(startDate = null, endDate = null) {
   // Only the newest request may set state: a slow refresh can answer after the
   // range has changed.
   const latest = useRef(0);
-  // When Refresh was last pressed. Anything cached before that is not used.
-  const refreshedAt = useRef(0);
+  const refreshRef = useRef(NOT_REFRESHED);
 
   const fetchOverview = useCallback(async () => {
     latest.current += 1;
@@ -40,7 +51,7 @@ function useMetricsOverview(startDate = null, endDate = null) {
     setError(null);
     const cacheParams = { org: orgId, startDate, endDate };
 
-    const cached = getCached("overview", cacheParams, refreshedAt.current);
+    const cached = getCached("overview", cacheParams, refreshRef.current.at);
     if (cached) {
       setData(cached);
       setLoading(false);
@@ -58,7 +69,7 @@ function useMetricsOverview(startDate = null, endDate = null) {
       if (endDate) {
         params.append("end_date", endDate);
       }
-      if (refreshedAt.current) {
+      if (takePendingRefresh(refreshRef)) {
         params.append("refresh", "true");
       }
 
@@ -93,7 +104,7 @@ function useMetricsOverview(startDate = null, endDate = null) {
 
   // refetch bypasses cache
   const refetch = useCallback(() => {
-    refreshedAt.current = Date.now();
+    refreshRef.current = { at: Date.now(), pending: true };
     return fetchOverview();
   }, [fetchOverview]);
 
@@ -110,14 +121,13 @@ const LOADING = { data: null, loading: true, error: "" };
  *
  * @param {string} startDate - Start date (ISO 8601)
  * @param {string} endDate - End date (ISO 8601)
- * @param {Object} refreshedAtRef - When Refresh was last pressed (ms, 0 for
- *   never). Anything cached before that is not used. Kept by the caller, so it
- *   outlives a closed tab.
+ * @param {Object} sharedRefreshRef - The last Refresh, as in NOT_REFRESHED. Kept by
+ *   the caller, so it outlives a closed tab.
  * @return {Object} { data, loading, error, refetch }
  */
-function useSuperExtractUsage(startDate, endDate, refreshedAtRef = null) {
-  const ownRefreshedAt = useRef(0);
-  const refreshedAt = refreshedAtRef ?? ownRefreshedAt;
+function useSuperExtractUsage(startDate, endDate, sharedRefreshRef = null) {
+  const ownRefreshRef = useRef(NOT_REFRESHED);
+  const refreshRef = sharedRefreshRef ?? ownRefreshRef;
   const [state, setState] = useState(LOADING);
   const axiosPrivate = useAxiosPrivate();
   const orgId = useSessionStore().sessionDetails?.orgId;
@@ -135,7 +145,11 @@ function useSuperExtractUsage(startDate, endDate, refreshedAtRef = null) {
     }
 
     const cacheParams = { org: orgId, startDate, endDate };
-    const cached = getCached("superextract", cacheParams, refreshedAt.current);
+    const cached = getCached(
+      "superextract",
+      cacheParams,
+      refreshRef.current.at,
+    );
     if (cached) {
       setState({ range, data: cached, loading: false, error: "" });
       return;
@@ -148,7 +162,7 @@ function useSuperExtractUsage(startDate, endDate, refreshedAtRef = null) {
         start_date: startDate,
         end_date: endDate,
       });
-      if (refreshedAt.current) {
+      if (takePendingRefresh(refreshRef)) {
         params.append("refresh", "true");
       }
       const { data } = await axiosPrivate.get(
@@ -168,16 +182,16 @@ function useSuperExtractUsage(startDate, endDate, refreshedAtRef = null) {
         });
       }
     }
-  }, [axiosPrivate, orgId, startDate, endDate, range, refreshedAt]);
+  }, [axiosPrivate, orgId, startDate, endDate, range, refreshRef]);
 
   useEffect(() => {
     fetchUsage();
   }, [fetchUsage]);
 
   const refetch = useCallback(() => {
-    refreshedAt.current = Date.now();
+    refreshRef.current = { at: Date.now(), pending: true };
     return fetchUsage();
-  }, [fetchUsage, refreshedAt]);
+  }, [fetchUsage, refreshRef]);
 
   // Until the new range starts loading, the state still holds the last one's.
   const current = state.range === range ? state : LOADING;
@@ -386,6 +400,7 @@ function useSubscriptionUsage() {
 }
 
 export {
+  NOT_REFRESHED,
   useDeploymentUsage,
   useMetricsOverview,
   useRecentActivity,

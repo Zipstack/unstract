@@ -78,9 +78,8 @@ const { fillTrend, formatPeriod, SuperExtractUsage } = await import(
   "./SuperExtractUsage.jsx"
 );
 
-const { useMetricsOverview, useSuperExtractUsage } = await import(
-  "../../hooks/useMetricsData"
-);
+const { NOT_REFRESHED, useMetricsOverview, useSuperExtractUsage } =
+  await import("../../hooks/useMetricsData");
 
 const metric = (metric_name, total_value) => ({ metric_name, total_value });
 const OTHER_TOTALS = [metric("pages_processed", 500), metric("llm_usage", 9)];
@@ -386,10 +385,10 @@ describe("SuperExtract tab", () => {
     get.mockImplementation(
       () => new Promise((resolve) => replies.push(resolve)),
     );
-    const refreshedAt = { current: 0 };
+    const refresh = { current: NOT_REFRESHED };
     const load = () =>
       renderHook(() =>
-        useSuperExtractUsage(USAGE.start_date, USAGE.end_date, refreshedAt),
+        useSuperExtractUsage(USAGE.start_date, USAGE.end_date, refresh),
       );
     const reply = (index, data) => act(async () => replies[index]({ data }));
     const old = { ...USAGE, totals: row({}) };
@@ -407,7 +406,7 @@ describe("SuperExtract tab", () => {
     window.sessionStorage.clear();
     const third = load();
     third.unmount();
-    refreshedAt.current = Date.now();
+    refresh.current = { at: Date.now(), pending: true };
     await reply(2, old);
     const fourth = load();
     expect(fourth.result.current.loading).toBe(true);
@@ -680,11 +679,49 @@ describe("Dashboard", () => {
     await openTab();
     expect(requests("/metrics/superextract/")).toHaveLength(1);
     expect(requests("/metrics/superextract/")[0]).toContain("refresh=true");
+  });
 
-    // The server may hold another range's older reply too.
-    await pick(daysAgo(7), daysAgo(0));
-    expect(requests("/metrics/superextract/")).toHaveLength(2);
-    expect(requests("/metrics/superextract/")[1]).toContain("refresh=true");
+  it("skips the server cache only once per refresh", async () => {
+    respond(USED);
+    renderDashboard();
+    await openTab();
+    for (let press = 0; press < 2; press += 1) {
+      await refresh();
+      get.mockClear();
+      await pick(daysAgo(7 + press), daysAgo(0));
+      for (const path of ["/metrics/overview/", "/metrics/superextract/"]) {
+        expect(requests(path)).toHaveLength(1);
+        expect(requests(path)[0]).not.toContain("refresh");
+      }
+      get.mockClear();
+    }
+  });
+
+  it("keeps 31 picked days within the deployment tab's limit", async () => {
+    respond(USED);
+    renderDashboard();
+    const trigger = await screen.findByRole("tab", { name: /Deployment/ });
+    fireEvent.mouseDown(trigger, { button: 0 });
+    fireEvent.click(trigger);
+    const day = (n) => daysAgo(n).startOf("day");
+    const loaded = async (from, to) => {
+      get.mockClear();
+      await pick(day(from), day(to));
+      const { searchParams } = new URL(
+        requests("/metrics/workflow-token-usage/")[0],
+        "http://x",
+      );
+      return ["start_date", "end_date"].map((k) => dayjs(searchParams.get(k)));
+    };
+
+    // Sent whole, up to the last day's midnight.
+    const [start, end] = await loaded(35, 5);
+    expect([start.isSame(day(35)), end.isSame(day(5))]).toEqual([true, true]);
+    // Shorter: all of the last day. Longer: left for the server to limit.
+    for (const from of [34, 60]) {
+      const [, last] = await loaded(from, 5);
+      expect(last.isSame(day(5).endOf("day"), "second")).toBe(true);
+    }
   });
 
   const past = [daysAgo(20), daysAgo(10)].map((d) => d.startOf("day"));
@@ -709,7 +746,6 @@ describe("Dashboard", () => {
 
     await pick(...past);
     expect(requests("/metrics/superextract/")).toHaveLength(1);
-    expect(requests("/metrics/superextract/")[0]).toContain("refresh=true");
     await pick(...recent);
     expect(requests("/metrics/superextract/")).toHaveLength(1);
   });
@@ -759,7 +795,6 @@ describe("Dashboard", () => {
 
     await openTab();
     expect(requests("/metrics/superextract/")).toHaveLength(1);
-    expect(requests("/metrics/superextract/")[0]).toContain("refresh=true");
   });
 
   it("includes all of the last picked day", async () => {

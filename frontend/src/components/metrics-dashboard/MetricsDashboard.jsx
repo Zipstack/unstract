@@ -21,6 +21,7 @@ import { Typography } from "@/components/ui/shims/antd-typography";
 import { EmptyPlaceholder } from "../../assets";
 import { evictExpiredCache } from "../../helpers/metricsCache";
 import {
+  NOT_REFRESHED,
   useMetricsOverview,
   useRecentActivity,
   useSubscriptionUsage,
@@ -94,6 +95,17 @@ function DashboardButtons() {
   );
 }
 
+/**
+ * The end of a range on the deployment tab, whose API drops the start of a range
+ * over 30 days. 31 picked days fit only up to midnight of the last one.
+ */
+function deploymentEnd([start, end]) {
+  const limit = start?.add(30, "day");
+  return end?.isAfter(limit) && !end.startOf("day").isAfter(limit)
+    ? limit
+    : end;
+}
+
 function MetricsDashboard() {
   const navigate = useNavigate();
   const { sessionDetails } = useSessionStore();
@@ -160,7 +172,7 @@ function MetricsDashboard() {
   // Ref to deployment usage refetch (exposed by DeploymentUsageTable)
   const deploymentRefetchRef = useRef(null);
   const superExtractRefetchRef = useRef(null);
-  const superExtractRefreshedAtRef = useRef(0);
+  const superExtractRefreshRef = useRef(NOT_REFRESHED);
 
   // Active tab (controls date picker visibility)
   const [activeTab, setActiveTab] = useState("overview");
@@ -208,7 +220,7 @@ function MetricsDashboard() {
     refetchSubscription();
     deploymentRefetchRef.current?.();
     // Set here too, for a tab that is closed now.
-    superExtractRefreshedAtRef.current = Date.now();
+    superExtractRefreshRef.current = { at: Date.now(), pending: true };
     superExtractRefetchRef.current?.();
   }, [refetchOverview, refetchChart, refetchActivity, refetchSubscription]);
 
@@ -292,7 +304,7 @@ function MetricsDashboard() {
           <Col xs={24}>
             <DeploymentUsageTable
               startDate={dateRange[0]?.toISOString()}
-              endDate={dateRange[1]?.toISOString()}
+              endDate={deploymentEnd(dateRange)?.toISOString()}
               refetchRef={deploymentRefetchRef}
             />
           </Col>
@@ -320,7 +332,7 @@ function MetricsDashboard() {
           startDate={dateRange[0]?.format()}
           endDate={dateRange[1]?.format()}
           refetchRef={superExtractRefetchRef}
-          refreshedAtRef={superExtractRefreshedAtRef}
+          refreshRef={superExtractRefreshRef}
         />
       ),
     });
