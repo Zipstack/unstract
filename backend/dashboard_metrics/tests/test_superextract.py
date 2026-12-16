@@ -395,7 +395,9 @@ class RecountTests(_Base):
 
     def test_the_lock_is_the_first_thing_in_the_transaction(self) -> None:
         with CaptureQueriesContext(connection) as queries:
-            tasks.aggregate_superextract(str(self.org.id), hourly_start=NOW, daily_start=NOW)
+            tasks.aggregate_superextract(
+                str(self.org.id), hourly_start=NOW, daily_start=NOW
+            )
         first, second = (q["sql"] for q in queries.captured_queries[:2])
         self.assertTrue(first.startswith("SAVEPOINT"), first)
         self.assertIn("pg_advisory_xact_lock", second)
@@ -407,12 +409,14 @@ class RecountTests(_Base):
             self.now.return_value = NOW + timedelta(minutes=15)
 
         with mock.patch.object(superextract, "lock_rows", side_effect=wait):
-            tasks.aggregate_superextract(str(self.org.id), hourly_start=NOW, daily_start=NOW)
+            tasks.aggregate_superextract(
+                str(self.org.id), hourly_start=NOW, daily_start=NOW
+            )
         self.assertEqual(self._usage()["totals"]["pages"], 2)
 
 
 class MonthlyOwnershipTests(_Base):
-    """Only ``rebuild_months`` writes these metrics' monthly rows."""
+    """Only ``aggregate_superextract`` writes these metrics' monthly rows."""
 
     MONTH = datetime(2026, 10, 1, tzinfo=UTC).date()
 
@@ -566,7 +570,8 @@ class BackfillTests(_Base):
         Organization.objects.create(
             name="org-b", display_name="Org B", organization_id="org-b"
         )
-        self._job(summary=usage(2, 0.2), at=NOW - timedelta(days=40))
+        # Before the start date: its month is recounted in full.
+        self._job(summary=usage(2, 0.2), at=datetime(2026, 10, 1, 9, tzinfo=UTC))
         recount = mock.patch.object(
             backfill_metrics,
             "aggregate_superextract",

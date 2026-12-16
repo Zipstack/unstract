@@ -352,6 +352,37 @@ describe("SuperExtract tab", () => {
     });
   });
 
+  it("keeps a slower load from undoing a refresh", async () => {
+    const replies = [];
+    get.mockImplementation(
+      () => new Promise((resolve) => replies.push(resolve)),
+    );
+    const staleRef = { current: false };
+    const load = () =>
+      renderHook(() =>
+        useSuperExtractUsage(USAGE.start_date, USAGE.end_date, staleRef),
+      );
+    const reply = (index, data) => act(async () => replies[index]({ data }));
+    const old = { ...USAGE, totals: row({}) };
+
+    const { result, unmount } = load();
+    act(() => void result.current.refetch());
+    await reply(1, USAGE);
+    await reply(0, old);
+    unmount();
+    const second = load();
+    expect(second.result.current.data).toEqual(USAGE);
+    second.unmount();
+
+    // Refresh with the tab closed while its first load is still out.
+    window.sessionStorage.clear();
+    const third = load();
+    third.unmount();
+    staleRef.current = true;
+    await reply(2, old);
+    expect(staleRef.current).toBe(true);
+  });
+
   it.each([
     ["reply", "resolve", { data: { ...USAGE, totals: row({}) } }],
     ["failure", "reject", new Error("late")],
