@@ -581,7 +581,7 @@ def test_the_queue_wait_budget_admits_a_full_batch_draining_at_worst_case():
     # neither. Only this line fails when the constant drifts from the executor
     # limit it is supposed to track, which is the drift that silently shortens
     # every tenant's budget below a real extraction's sanctioned runtime.
-    assert queue_bounds.WORST_CASE_EXTRACTION_SECONDS == 3600, (
+    assert queue_bounds._WORST_CASE_DEFAULT_SECONDS == 3600, (
         "WORST_CASE_EXTRACTION_SECONDS must track EXECUTOR_TASK_TIME_LIMIT "
         "(3600s, workers/sample.env). Lowering it shortens every queue wait "
         "budget below what one sanctioned extraction may take, so the tail of a "
@@ -1074,6 +1074,41 @@ def test_the_queue_index_covers_exactly_the_queue_predicate():
     assert index.fields == ["organization", "created_at"]
 
 
+def test_the_waiting_child_index_covers_exactly_the_follower_predicate():
+    """`agent_kv_job_waiting_child_idx` must stay identical to
+    `queueing.WAITING_FOLLOWER`.
+
+    The expiry sweep grew this second arm and ran it unindexed on the table
+    this PR indexes everywhere else. Nothing existing covers it: the queued
+    partial index excludes followers by `dispatch_payload IS NOT NULL` (a
+    child carries `dispatch_spec` and never a payload) and the batch index
+    excludes them because children get no `batch_id`, so the best plan was a
+    BitmapOr over `agent_kv_job_parent_idx` -- every multi-extractor child row
+    ever created, on a table retained for audit indefinitely.
+
+    Same silence as the sibling above: a partial index whose predicate drifts
+    from the query is never used, the planner falls back to a scan, and
+    nothing reports it.
+    """
+    from agent_kv.models import AgentKVJob
+
+    index = next(
+        i
+        for i in AgentKVJob._meta.indexes
+        if i.name == "agent_kv_job_waiting_child_idx"
+    )
+
+    from django.db.models import Q
+
+    assert set(index.condition.children) == set(
+        Q(**queueing.WAITING_FOLLOWER).children
+    )
+    # `created_at` alone, and deliberately NOT organisation-leading: this
+    # sweep is installation-wide and orders by `created_at` with a LIMIT, so
+    # an organisation-leading key would make the index unusable here.
+    assert index.fields == ["created_at"]
+
+
 @mock.patch.object(queueing, "_drop_staged_input")
 @mock.patch.object(queueing, "dispatch_terminal_webhook")
 @mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
@@ -1303,6 +1338,112 @@ def test_the_wait_budget_is_clamped_to_the_result_ttl(
     # visible, and the expiry sweep's TTL arm is what stops the tail outliving
     # its own result.
     assert depth == 200
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("7200", 7200),
+        ("1800", 1800),
+        ("", 3600),
+        ("not-a-number", 3600),
+        ("0", 3600),
+        ("-5", 3600),
+    ],
+)
+def test_the_worst_case_follows_the_executor_limit_it_credits(raw, expected):
+    """Hard-coded at 3600 while five texts credited it to this variable.
+
+    An operator who raised `EXECUTOR_TASK_TIME_LIMIT` got every queue wait
+    budget silently disagreeing with it, so a sanctioned extraction could
+    outlive the budget and the tail of a batch was FAILED with its documents
+    deleted while capacity drained normally.
+
+    The junk/zero/negative cases return the default rather than raising: this
+    is evaluated while `settings/base.py` is still loading, and taking the
+    whole backend down over a malformed optional tuning variable is the worse
+    failure.
+    """
+    with mock.patch.dict(os.environ, {"EXECUTOR_TASK_TIME_LIMIT": raw}, clear=False):
+        assert queue_bounds._worst_case_seconds() == expected
+
+
+def test_the_budget_moves_with_the_executor_limit():
+    """The constant following the variable is only useful if the DERIVATION
+    does -- both bounds read it, so both have to move."""
+    with mock.patch.object(queue_bounds, "WORST_CASE_EXTRACTION_SECONDS", 7200):
+        assert queue_bounds.wait_budget_seconds(5) == 7 * 7200
+        assert queue_bounds.drain_seconds(10, 5) == 2 * 7200
+
+
+@mock.patch("agent_kv.multi.release_followers_for_organization", return_value=0)
+@mock.patch.object(queueing, "promote_for_organization")
+@mock.patch.object(queueing, "_global_limit", return_value=10)
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_freed_platform_slot_promotes_another_organisation(
+    m_objects, m_limit, m_promote, m_followers
+):
+    """A slot the PLATFORM ceiling was holding belongs to whoever is waiting.
+
+    Every call site passes the finalizing job's own organisation, which is
+    right when the per-org ceiling refused the queue. When the platform cap is
+    the binding constraint the slot is platform capacity: a tenant sitting
+    under its own ceiling and blocked only by that cap was never promoted by
+    any release at all, so its queue moved solely on the sweep -- which is not
+    scheduled in this repo.
+    """
+    mine, other = uuid.uuid4(), uuid.uuid4()
+    # Nothing queued for the releasing org; one other org is waiting.
+    m_promote.side_effect = [0, 1]
+    (
+        m_objects.filter.return_value.exclude.return_value.values.return_value.annotate.return_value.order_by.return_value.values_list.return_value
+    ) = [other]
+
+    assert queueing.promote_after_release(mine) == 1
+
+    # Tried its own queue first, then handed the slot on.
+    assert [c.args[0] for c in m_promote.call_args_list] == [mine, other]
+    # One slot freed, one promotion: this is a hand-on, not a drain.
+    assert m_promote.call_args_list[-1].kwargs["budget"] == 1
+    # The releasing org is excluded from the cross-org read: the caller has
+    # already tried it and learned it has nothing queued.
+    assert m_objects.filter.return_value.exclude.call_args.kwargs == {
+        "organization_id": mine
+    }
+
+
+@mock.patch("agent_kv.multi.release_followers_for_organization", return_value=0)
+@mock.patch.object(queueing, "promote_for_organization", return_value=0)
+@mock.patch.object(queueing, "_global_limit", return_value=0)
+@mock.patch.object(AgentKVJob, "objects")
+def test_no_platform_ceiling_means_no_cross_organisation_promotion(
+    m_objects, m_limit, m_promote, m_followers
+):
+    """`0` means no platform cap, so it cannot have been the binding
+    constraint and there is no platform slot to hand anywhere.
+
+    Without this guard every finalize on a default install -- where
+    `AGENT_KV_GLOBAL_CONCURRENT_LIMIT` defaults to 0 -- would run an extra
+    grouped aggregate over the whole queue, in request, to learn nothing.
+    """
+    queueing.promote_after_release(uuid.uuid4())
+
+    assert m_promote.call_count == 1, "it went looking for another org's queue"
+    assert not m_objects.filter.return_value.exclude.called
+
+
+@mock.patch("agent_kv.multi.release_followers_for_organization", return_value=0)
+@mock.patch.object(queueing, "promote_for_organization", return_value=1)
+@mock.patch.object(queueing, "_global_limit", return_value=10)
+@mock.patch.object(AgentKVJob, "objects")
+def test_an_organisation_that_used_the_slot_does_not_also_hand_it_on(
+    m_objects, m_limit, m_promote, m_followers
+):
+    """Otherwise one freed slot promotes two jobs and the ceiling is breached."""
+    assert queueing.promote_after_release(uuid.uuid4()) == 1
+
+    assert m_promote.call_count == 1
+    assert not m_objects.filter.return_value.exclude.called
 
 
 def test_a_derived_depth_never_needs_the_clamp(

@@ -313,12 +313,67 @@ def promote_after_release(organization_id) -> int:
 
         if multi.release_followers_for_organization(organization_id, limit=1):
             return 1
-        return promote_for_organization(organization_id, budget=1)
+        promoted = promote_for_organization(organization_id, budget=1)
+        if promoted:
+            return promoted
+        # The freed slot may not belong to THIS organisation. Every call site
+        # passes the finalizing job's own org, which is right when the per-org
+        # ceiling was what refused the queue -- but when the PLATFORM ceiling
+        # is the binding constraint the slot is platform capacity, and it
+        # belongs to whichever organisation is waiting on it. A tenant sitting
+        # under its own ceiling, blocked only by the platform cap, was
+        # therefore never promoted by any release: its queue moved solely on
+        # the sweep, which is not scheduled in this repo at all.
+        #
+        # Only when a platform ceiling is actually configured (`0` means no
+        # platform cap, so there is nothing for it to have been the binding
+        # constraint OF), and only when this organisation took nothing --
+        # otherwise the slot is spoken for and this would over-promote.
+        if _global_limit() > 0:
+            return _promote_another_organization(organization_id)
+        return 0
     except Exception:
         logger.exception(
             "agent-kv queue promotion failed for organization %s", organization_id
         )
         return 0
+
+
+def _promote_another_organization(exclude_organization_id) -> int:
+    """Give one freed PLATFORM slot to the organisation waiting longest.
+
+    One, because one slot was freed, and `budget=1` for the same reason --
+    this is not a drain, it is handing on a single slot the releasing
+    organisation had no queue for.
+
+    Ordered by each organisation's OLDEST queued job, the same fairness
+    `promote_all_organizations` applies and for the same reason: an unordered
+    read lets Postgres return whichever organisation it likes, and it tends to
+    return the same one tick after tick.
+
+    `exclude_organization_id` is the releasing organisation, which the caller
+    has already tried and which has nothing queued -- including it would spend
+    a query re-learning that.
+    """
+    org_ids = list(
+        AgentKVJob.objects.filter(**QUEUED)
+        .exclude(organization_id=exclude_organization_id)
+        .values("organization_id")
+        .annotate(oldest=Min("created_at"))
+        .order_by("oldest")
+        .values_list("organization_id", flat=True)[:1]
+    )
+    for org_id in org_ids:
+        # Guarded for the reason `promote_all_organizations` documents: this
+        # runs on a terminal path whose own accounting is already done, and a
+        # failure to drain someone else's backlog must not surface there.
+        try:
+            return promote_for_organization(org_id, budget=1)
+        except Exception:
+            logger.exception(
+                "agent-kv cross-organisation promotion failed for org %s", org_id
+            )
+    return 0
 
 
 def promote_all_organizations() -> int:

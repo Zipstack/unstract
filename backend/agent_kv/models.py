@@ -394,6 +394,37 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
                 ),
             ),
             #
+            # The expiry sweep's OTHER arm: a multi-extractor follower that
+            # was offered a slot and refused one. The index above cannot serve
+            # it -- its `dispatch_payload IS NOT NULL` predicate excludes
+            # children, which carry `dispatch_spec` and never a payload -- and
+            # the batch index cannot either, since children get no `batch_id`.
+            # Without this the best plan was a BitmapOr over
+            # `agent_kv_job_parent_idx`, which matches every multi-extractor
+            # child row ever created, on a table retained for audit
+            # indefinitely.
+            #
+            # `created_at` alone, NOT organisation-leading like the index
+            # above: that one serves `promote_for_organization`, which filters
+            # by organisation, while this sweep is installation-wide and
+            # orders by `created_at` with a LIMIT. Leading with
+            # `organization_id` would make it unusable for its own query.
+            #
+            # The condition MUST stay identical to `queueing.WAITING_FOLLOWER`
+            # -- `test_the_waiting_child_index_covers_exactly_the_follower_predicate`
+            # fails when it drifts, for the reason the index above gives.
+            models.Index(
+                fields=["created_at"],
+                name="agent_kv_job_waiting_child_idx",
+                condition=models.Q(
+                    status=JobStatus.PENDING,
+                    dispatched_at__isnull=True,
+                    task_id__isnull=True,
+                    parent__isnull=False,
+                    queued_at__isnull=False,
+                ),
+            ),
+            #
             # `GET /batches/{batch_id}`: equality on a UUID, so one column is
             # enough to make the lookup selective. The organisation predicate
             # the view adds for tenancy filters the handful of rows this

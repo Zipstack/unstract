@@ -147,6 +147,12 @@ completion, so the tail of a 32-file batch waits `ceil(32 / 5)` = 7 extraction
 cycles, and one agentic extraction is sanctioned up to
 `EXECUTOR_TASK_TIME_LIMIT` (3600s) because it runs LLM inference.
 
+That variable is **read from the backend's own environment**, so the budget
+follows it. If you raise it for the worker pool, set it on the backend too:
+otherwise this budget goes on assuming 3600s while extractions are sanctioned
+for longer, and the tail of a full batch is failed — and its staged documents
+deleted — while the queue is draining exactly as configured.
+
 **A queued job is not a stuck job.** The sweep's never-dispatched phase would
 otherwise fail every one of them after an hour — which is exactly what a queued
 row looks like. `dispatch_payload IS NOT NULL` is what distinguishes them.

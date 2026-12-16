@@ -403,6 +403,12 @@ AGENT_KV_KEY_RATE_LIMIT_PER_MINUTE = int(
 # importable into settings -- MAX_FILES_ALLOWED lives on the submit serializer
 # and EXECUTOR_TASK_TIME_LIMIT is a worker env var -- so they are restated here
 # once rather than inlined twice.
+# `WORST_CASE_EXTRACTION_SECONDS` is no longer one of the restatements: it
+# READS `EXECUTOR_TASK_TIME_LIMIT` from the environment (via `os.environ`, not
+# settings, because this module imports that one). A deployment that sets the
+# variable on its workers alone still leaves it on the executor's own 3600s
+# default -- `queue_bounds._worst_case_seconds` says so, and so do both
+# sample.env files and the rate-limiting runbook.
 # The derivation itself lives in `agent_kv.queue_bounds` -- arithmetic only, no
 # Django imports -- because `queueing.py` has to compute these same two bounds
 # for an organisation whose `AgentKVOrganizationRateLimit` row OVERRIDES the
