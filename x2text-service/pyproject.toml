@@ -27,5 +27,10 @@ deploy = [
 ]
 dev = ["debugpy>=1.8.14"]
 
+[tool.uv]
+# grpcio comes in through the OTLP exporter. The floor keeps it on 1.83+,
+# whose TLS channels offer the hybrid post-quantum group X25519MLKEM768.
+constraint-dependencies = ["grpcio>=1.83.0"]
+
 [tool.uv.sources]
 unstract-core = { path = "../unstract/core", editable = true }
