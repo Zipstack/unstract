@@ -213,13 +213,16 @@ because spend was running away would have kept paying for up to
 time until the backlog drained.
 
 Queued rows keep their `dispatch_payload`, so setting it back to `true` resumes
-them where they stopped. The sweep's queue-expiry phase is gated on the same
-flag, deliberately: its clock is `created_at` and it deletes the staged
-document, so leaving it running meant the freeze held each row in place while
-its budget ran out underneath it and then destroyed the very documents the
-freeze was preserving. The cost is that a stop left on indefinitely accumulates
-queued rows and their staged inputs — reversible, which the alternative was not.
-Nothing bills while the flag is off.
+them where they stopped. The sweep's **wait-budget** expiry stands down with the
+flag — that clock is `created_at`, so leaving it running would let the freeze
+itself run each row out of budget and then delete its staged document.
+
+**The TTL arm does not stand down.** A queued row that passes its own
+`expires_at` (submit + `AGENT_KV_RESULT_TTL_DAYS`, 7 days by default) is still
+set `FAILED` and its staged document still deleted, during the stop. The
+retention promise is not the operator's to suspend. **So a stop is only
+reversible inside that window**: left on longer, it loses the tail of the
+backlog it was preserving. Nothing bills while the flag is off.
 
 ## When Redis is unreachable
 
