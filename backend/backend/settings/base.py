@@ -461,15 +461,15 @@ AGENT_KV_MAX_QUEUE_WAIT_SECONDS = int(
 # DERIVED FROM THE WAIT BUDGET, because the two answer the same question and a
 # number picked independently contradicts it. The queue advances one job per
 # completion, so in AGENT_KV_MAX_QUEUE_WAIT_SECONDS at most
-# `ceiling * (wait / EXECUTOR_TASK_TIME_LIMIT)` jobs can be promoted -- 35 at
-# the defaults. Admitting more than that is admitting work the budget will
-# fail: at 200, a caller submitting six 32-file batches got 202 for all 192 and
-# roughly 165 came back FAILED hours later, each having already committed its
-# document to object storage, while the system drained normally.
+# `drain_rate * (wait / EXECUTOR_TASK_TIME_LIMIT)` jobs can be promoted -- 32 at
+# the defaults, the drain rate being the lower of the ceiling and the executor
+# pool. Admitting more than that is admitting work the budget will fail: at 200,
+# a caller submitting six 32-file batches got 202 for all 192 and roughly 165
+# came back FAILED hours later, each having already committed its document to
+# object storage, while the system drained normally.
 #
-# 35 still never refuses one full 32-file batch for depth, which is the
-# documented maximum. The "six batches" figure the old default was justified by
-# was never derived from anything.
+# 32 still never refuses one full 32-file batch for depth, which is the
+# documented maximum.
 #
 # A deployment whose extractions finish well inside EXECUTOR_TASK_TIME_LIMIT
 # drains faster than this and can raise it; that is what the env var is for.

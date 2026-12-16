@@ -355,11 +355,9 @@ def page_counts(f, start: int, end: int | None) -> tuple[int | None, int | None]
     # the agents look at. So pages 1-5 of a 400-page document costs 400 pages
     # of OCR and is billed for 400.
     #
-    # It also disagreed with the worker, which has always refused on
-    # `pages_total` (cloud `api_binding.py`). The caller got a 202, a
-    # concurrency slot and a staged upload, and then a failure -- the worst of
-    # both, since the refusal still arrived but only after the request looked
-    # accepted. Caught in review on #2317 / unstract-cloud#1828.
+    # The worker refuses on `pages_total` too (cloud `api_binding.py`), so
+    # accepting here only moves the refusal past the 202, the concurrency slot
+    # and the staged upload.
     if pages_total > settings.AGENT_KV_MAX_PAGES:
         raise UploadRefused(
             f"Document has {pages_total} pages; max is "

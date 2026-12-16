@@ -920,6 +920,29 @@ class TestPublicSurface(MultiExtractorTestCase):
         assert out.status_code == 204
         assert set(AgentKVJob.objects.values_list("files_purged", flat=True)) == {True}
 
+    def test_delete_cancels_the_children_too(self):
+        """DELETE is a cancel plus a purge, so it owes the children the same cancel.
+
+        The parent is stamped DISPATCHED the moment its leader is, so a guard on
+        the parent's own dispatch state never fires here: the children stayed
+        non-terminal, kept their slots and kept billing, and the parent was by
+        then cancelled, so `release_followers` could not reach them either.
+        """
+        resp = self.submit()
+        parent, children = self.parent_and_children(resp)
+
+        out = ev.JobStatusView.as_view()(self._authed("delete"), job_id=parent.id)
+
+        assert out.status_code == 204
+        statuses = set(
+            AgentKVJob.objects.filter(parent=parent).values_list("status", flat=True)
+        )
+        assert statuses == {JobStatus.CANCELLED}
+        # Same split as the cancel path: the follower never ran, so its slot is
+        # free; the leader is running and its slot belongs to its finalize.
+        assert str(children["table"].id) in self.released
+        assert str(children["kv"].id) not in self.released
+
     def test_the_log_merges_the_children_and_names_the_extractor(self):
         resp = self.submit()
         parent, children = self.parent_and_children(resp)

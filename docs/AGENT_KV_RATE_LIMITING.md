@@ -22,14 +22,18 @@ their behaviours are opposites.
 | Concurrent extractions | one organization | 5 | **Queues.** The job is accepted `PENDING` and dispatched when a slot frees |
 | Concurrent extractions | the whole installation | disabled (`0`) | Queues, exactly as above |
 | Requests per minute | one API key | 60 | **Refuses** with a `429` (`key_rate_limit_exceeded`) |
-| Jobs waiting for a slot | one organization | 35 at a ceiling of 5, derived | **Refuses** with a `429` (`queue_full`). The queue needs a depth bound as well as a time bound: accepting a job stages its document to object storage, so an unbounded backlog is committed storage for work that may never run |
+| Jobs waiting for a slot | one organization | 32 at the defaults, derived | **Refuses** with a `429` (`queue_full`). The queue needs a depth bound as well as a time bound: accepting a job stages its document to object storage, so an unbounded backlog is committed storage for work that may never run |
 
-The depth and wait bounds are **derived from that organization's own ceiling**,
-not fixed: a tenant pinned to a ceiling of 1 gets a depth of 32 and a 32-hour
-wait budget, while one at 50 gets 50 and one hour. Lowering a ceiling *raises*
-the wait budget, because fewer slots mean a legitimate batch takes longer to
-drain. `agent_kv/queue_bounds.py` is the one definition; the settings and the
-runtime both read it.
+The depth and wait bounds are **derived, not fixed**, from the rate at which
+that organization's queue actually drains: the LOWER of its own ceiling and the
+executor pool's `WORKER_PG_QUEUE_CONSUMER_CONCURRENCY` (default 4, read from the
+backend's own environment). Lowering a ceiling below the pool *raises* the wait
+budget, because fewer slots mean a legitimate batch takes longer to drain;
+raising it above the pool changes neither bound, because the pool is then what
+drains the queue. At the defaults — ceiling 5, pool 4 — that is a depth of 32
+and an eight-hour budget; a tenant pinned to a ceiling of 1 gets a depth of 32
+and a 32-hour budget. `agent_kv/queue_bounds.py` is the one definition; the
+settings and the runtime both read it.
 
 **The five `429` codes**, which `errors[0].code` distinguishes:
 `key_rate_limit_exceeded`, `queue_full`, `limiter_unavailable`,
@@ -142,11 +146,12 @@ takes organizations in order of their oldest queued job.
 A queued job that waits longer than `AGENT_KV_MAX_QUEUE_WAIT_SECONDS` is failed
 with a clear error, because a queue without a bound means a batch submitted
 into a saturated organization sits until the result TTL reaps it with the
-caller told nothing. The default is **seven hours**, derived from how long a
+caller told nothing. The default is **eight hours**, derived from how long a
 full batch legitimately takes to drain: the queue advances one job per
-completion, so the tail of a 32-file batch waits `ceil(32 / 5)` = 7 extraction
-cycles, and one agentic extraction is sanctioned up to
-`EXECUTOR_TASK_TIME_LIMIT` (3600s) because it runs LLM inference.
+completion at the drain rate above, so at the default pool of 4 the tail of a
+32-file batch waits `ceil(32 / 4)` = 8 extraction cycles, and one agentic
+extraction is sanctioned up to `EXECUTOR_TASK_TIME_LIMIT` (3600s) because it
+runs LLM inference.
 
 That variable is **read from the backend's own environment**, so the budget
 follows it. If you raise it for the worker pool, set it on the backend too:

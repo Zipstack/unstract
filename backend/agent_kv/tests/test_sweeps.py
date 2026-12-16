@@ -93,8 +93,15 @@ def _post(path, body=None):
 # other phase's identical-shaped chain aliasing it.
 
 
-def _phase4_queries(queue_expired=(), queued_orgs=()):
-    """Phase 4's two `objects.filter` calls, in the order the sweep makes them.
+def _phase4_queries(queue_expired=(), queued_orgs=(), over_budget_orgs=()):
+    """Phase 4's three `objects.filter` calls, in the order the sweep makes them.
+
+    THREE, not two: the expiry phase selects its TTL rows globally and then asks
+    which ORGANISATIONS hold rows past their own wait budget -- `_over_budget_rows`
+    replaced one narrowest-budget slice with a per-organisation select, because
+    the single slice filled with rows inside their own budget and skipped them.
+    `over_budget_orgs` is empty by default, so that select answers "none" and
+    makes no follow-up call.
 
     Declared once and appended to every `side_effect` list in this module.
     These lists are keyed on call ORDER, so a new phase that is wired in one
@@ -104,6 +111,11 @@ def _phase4_queries(queue_expired=(), queued_orgs=()):
     """
     expired_qs = mock.MagicMock()
     expired_qs.order_by.return_value.__getitem__.return_value = list(queue_expired)
+    over_budget_qs = mock.MagicMock()
+    (
+        over_budget_qs.values.return_value.annotate.return_value.order_by.return_value
+        .values_list.return_value.__getitem__.return_value
+    ) = list(over_budget_orgs)
     orgs_qs = mock.MagicMock()
     # The chain the promoter ACTUALLY makes, which is
     # `.values(...).annotate(...).order_by(...).values_list(...)[:n]` -- FIFO
@@ -121,7 +133,7 @@ def _phase4_queries(queue_expired=(), queued_orgs=()):
         orgs_qs.values.return_value.annotate.return_value.order_by.return_value
         .values_list.return_value.__getitem__.return_value
     ) = list(queued_orgs)
-    return [expired_qs, orgs_qs]
+    return [expired_qs, over_budget_qs, orgs_qs]
 
 
 def _wire_sweep_phases(

@@ -119,8 +119,16 @@ def _queued_job(**kw):
 
 
 def _wire_candidates(m_objects, jobs):
-    """`filter(...).order_by(...)[:n]` -> the given jobs."""
+    """`filter(...).exclude(...).order_by(...)[:n]` -> the given jobs.
+
+    The `exclude` is the expiry guard, and it is in BOTH chains -- the select
+    and the claim -- so it returns the same queryset either way and every
+    assertion below still reads off `qs`.
+    `test_an_expired_row_is_excluded_from_both_the_select_and_the_claim` is
+    what pins what it excludes.
+    """
     qs = mock.MagicMock()
+    qs.exclude.return_value = qs
     qs.order_by.return_value.__getitem__.return_value = list(jobs)
     m_objects.filter.return_value = qs
     return qs
@@ -333,11 +341,40 @@ def test_promote_after_release_never_raises(m_promote):
 # The queue bound. Without it a batch submitted into a saturated organisation
 # sits until the result TTL reaps it, with the caller told nothing.
 # ---------------------------------------------------------------------------
+def _wire_expiry(m_objects, rows, org_id=12):
+    """Route `fail_expired_queued_jobs`'s three selects onto scripted results.
+
+    In order: the global TTL select, the organisation select inside
+    `_over_budget_rows`, and that organisation's own rows at its own cutoff.
+    The TTL select returns nothing, so every row here arrives by the budget
+    arm -- which is what makes the `QUEUE_TIMEOUT_ERROR` assertions meaningful.
+    `filter(id=...)` is `_drop_staged_input`'s and is not one of the three.
+    """
+    predicates = []
+
+    def route(*args, **kwargs):
+        qs = mock.MagicMock()
+        if kwargs:
+            return qs
+        predicates.append(args)
+        if len(predicates) == 1:
+            qs.order_by.return_value.__getitem__.return_value = []
+        elif len(predicates) == 2:
+            (
+                qs.values.return_value.annotate.return_value.order_by.return_value.values_list.return_value.__getitem__.return_value
+            ) = [org_id]
+        else:
+            qs.order_by.return_value.__getitem__.return_value = list(rows)
+        return qs
+
+    m_objects.filter.side_effect = route
+
+
 @mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
 @mock.patch.object(AgentKVJob, "objects")
 def test_expired_queued_jobs_are_failed_with_their_own_reason(m_objects, m_mark):
     job = _queued_job()
-    _wire_candidates(m_objects, [job])
+    _wire_expiry(m_objects, rows=[job])
     frozen = timezone.now()
 
     with mock.patch.object(timezone, "now", return_value=frozen):
@@ -365,15 +402,36 @@ def test_expired_queued_jobs_are_failed_with_their_own_reason(m_objects, m_mark)
     # against the queue budget and terminalized healthy jobs mid-run.
     from django.db.models import Q
 
-    # FOUR arms, in this order: the two TTL arms are built first because they
-    # are the ones the master stop does not remove, and the two budget arms
-    # are OR-ed on only while extraction is enabled.
-    (predicate,) = m_objects.filter.call_args_list[0].args
-    assert predicate == (
+    # TWO queries, not one four-arm predicate. The TTL arm is global -- it
+    # needs no per-organisation lookup and the master stop does not remove it.
+    # The budget arms are selected PER ORGANISATION against that
+    # organisation's own cutoff, because one global slice taken at the
+    # narrowest budget fills with rows that are inside their own and are then
+    # skipped, so a few slow-ceiling tenants can starve the phase entirely.
+    (ttl_predicate,) = m_objects.filter.call_args_list[0].args
+    assert ttl_predicate == (
         Q(**queueing.QUEUED, expires_at__lt=frozen)
         | Q(**queueing.WAITING_FOLLOWER, expires_at__lt=frozen)
-        | Q(**queueing.QUEUED, created_at__lt=cutoff)
+    )
+    # The narrowest budget still decides which organisations are worth a
+    # lookup, and both arms carry the clock each one needs: a queued job
+    # joined the queue at `created_at`, a follower only once a refusal stamped
+    # `queued_at`. Charging a follower from `created_at` billed its leader's
+    # OCR pass against the queue budget and terminalized healthy jobs mid-run.
+    (org_predicate,) = m_objects.filter.call_args_list[1].args
+    assert org_predicate == (
+        Q(**queueing.QUEUED, created_at__lt=cutoff)
         | Q(**queueing.WAITING_FOLLOWER, queued_at__lt=cutoff)
+    )
+    # Then that organisation's own rows, at ITS budget -- here the same figure,
+    # since the test organisation has no rate-limit row.
+    (row_predicate,) = m_objects.filter.call_args_list[2].args
+    assert row_predicate == (
+        Q(organization_id=12)
+        & (
+            Q(**queueing.QUEUED, created_at__lt=cutoff)
+            | Q(**queueing.WAITING_FOLLOWER, queued_at__lt=cutoff)
+        )
     )
     # Its own message, not phase 1's "never dispatched" -- which would send an
     # operator hunting for a lost dispatch that never happened.
@@ -1795,10 +1853,19 @@ class _Qs:
 
     def exclude(self, **kwargs):
         matched = self.matched
-        for key, values in kwargs.items():
-            assert key.endswith("__in"), key
-            if self.row.columns.get(key[: -len("__in")]) in values:
-                matched = False
+        for key, value in kwargs.items():
+            if key.endswith("__in"):
+                if self.row.columns.get(key[: -len("__in")]) in value:
+                    matched = False
+            elif key.endswith("__lt"):
+                # Django's NULL semantics, which the expiry guard depends on:
+                # `NULL < x` is unknown, so a row with no `expires_at` is NOT
+                # excluded and is still promoted.
+                actual = self.row.columns.get(key[: -len("__lt")])
+                if actual is not None and actual < value:
+                    matched = False
+            else:
+                raise AssertionError(f"_Qs.exclude does not model {key}")
         return _Qs(self.row, matched)
 
     def update(self, **fields):
@@ -1820,6 +1887,9 @@ def _wire_one_real_row(m_objects, job, row):
     def route(**kwargs):
         if "id" not in kwargs:
             qs = mock.MagicMock()
+            # The expiry guard sits between `filter` and `order_by` in both
+            # chains; returning the same queryset keeps either shape working.
+            qs.exclude.return_value = qs
             qs.order_by.return_value.__getitem__.return_value = [job]
             return qs
         return _Qs(row).filter(**kwargs)
@@ -2199,3 +2269,129 @@ def test_an_abandoned_submit_still_drains_when_the_status_write_raises(
     m_limiter.release.assert_called_once_with("12", str(job.id))
     # And the drain still happened, downstream of the contained failure.
     m_promote.assert_called_once_with(job.organization_id)
+
+
+# ---------------------------------------------------------------------------
+# Three ways a promoter or the expiry phase leaves capacity or work stranded.
+# Reported by greptile on #2623.
+# ---------------------------------------------------------------------------
+@mock.patch.object(queueing, "dispatch_job")
+@mock.patch.object(queueing, "AgentKVConcurrencyLimiter")
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_queued_job_past_its_retention_window_is_not_promoted(
+    m_objects, m_limiter, m_dispatch, settings
+):
+    """`expires_at` is the retention window, and `JobResultView` refuses a result
+    past it -- so promoting such a row spends an extraction the caller can never
+    fetch, and the staged document may already be gone. A queued row can reach it
+    while the master stop holds promotion, and a completion landing between that
+    moment and the next expiry tick is what would promote it.
+    """
+    settings.AGENT_KV_EXTRACTION_ENABLED = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
+    job = _queued_job()
+    row = _Row(
+        id=job.id,
+        organization_id=job.organization_id,
+        status=JobStatus.PENDING,
+        dispatched_at=None,
+        dispatch_payload={"schema": {}},
+        expires_at=timezone.now() - timedelta(seconds=1),
+    )
+    _wire_one_real_row(m_objects, job, row)
+
+    assert queueing.promote_for_organization(job.organization_id, budget=1) == 0
+
+    # The claim matched nothing, so nothing was dispatched and nothing billed.
+    assert row.columns["dispatch_payload"] == {"schema": {}}
+    assert not m_dispatch.called
+
+
+@mock.patch.object(queueing, "dispatch_job")
+@mock.patch.object(queueing, "AgentKVConcurrencyLimiter")
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_job_with_no_expiry_is_still_promoted(
+    m_objects, m_limiter, m_dispatch, settings
+):
+    """The guard above is `exclude(expires_at__lt=...)`, and SQL `NULL < x` is not
+    true -- so a row with no stamped window is not excluded by it. Were it an
+    `expires_at__gte` filter instead, every such row would silently stop being
+    promoted.
+    """
+    settings.AGENT_KV_EXTRACTION_ENABLED = True
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
+    job = _queued_job()
+    row = _Row(
+        id=job.id,
+        organization_id=job.organization_id,
+        status=JobStatus.PENDING,
+        dispatched_at=None,
+        dispatch_payload={"schema": {}},
+        expires_at=None,
+    )
+    _wire_one_real_row(m_objects, job, row)
+
+    assert queueing.promote_for_organization(job.organization_id, budget=1) == 1
+    assert m_dispatch.called
+
+
+@mock.patch.object(queueing, "promote_for_organization")
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_freed_platform_slot_is_offered_past_a_saturated_organisation(
+    m_objects, m_promote
+):
+    """A zero from one organisation means IT is at its ceiling, not that the
+    platform is. Stopping at the longest-waiting one left the slot just freed idle
+    until the next sweep tick whenever that organisation was itself saturated.
+    """
+    qs = mock.MagicMock()
+    (
+        qs.exclude.return_value.values.return_value.annotate.return_value.order_by.return_value.values_list.return_value.__getitem__.return_value
+    ) = [11, 22, 33]
+    m_objects.filter.return_value = qs
+    # The first has no room; the second does.
+    m_promote.side_effect = [0, 1, 0]
+
+    assert queueing._promote_another_organization(99) == 1
+
+    assert [c.args[0] for c in m_promote.call_args_list] == [11, 22]
+    # One slot was freed, so one job is promoted -- never a drain of someone
+    # else's backlog on a terminal request path.
+    assert all(c.kwargs["budget"] == 1 for c in m_promote.call_args_list)
+
+
+@mock.patch.object(queueing, "_org_queue_bounds")
+@mock.patch.object(AgentKVJob, "objects")
+def test_one_organisations_unresolvable_budget_does_not_stop_the_others(
+    m_objects, m_bounds
+):
+    """The budget lookup is per organisation, so a failure says nothing about any
+    single job -- and must not cost the other organisations their tick. Before the
+    per-organisation select this was a per-ROW skip inside one global slice, so a
+    failing lookup burned a slice entry per row and the phase could make no
+    progress at all.
+    """
+    now = timezone.now()
+    job = _queued_job()
+    calls = []
+
+    def route(*args, **kwargs):
+        qs = mock.MagicMock()
+        calls.append(args)
+        if len(calls) == 1:
+            (
+                qs.values.return_value.annotate.return_value.order_by.return_value.values_list.return_value.__getitem__.return_value
+            ) = [11, 22]
+        else:
+            qs.order_by.return_value.__getitem__.return_value = [job]
+        return qs
+
+    m_objects.filter.side_effect = route
+    m_bounds.side_effect = [RuntimeError("redis down"), (7200, 32)]
+
+    rows = queueing._over_budget_rows(now, 100)
+
+    assert rows == [job]
+    # Organisation 11 was skipped whole and 22 was still asked.
+    assert [c.args[0] for c in m_bounds.call_args_list] == [11, 22]
+    assert all(c.kwargs["strict"] is True for c in m_bounds.call_args_list)

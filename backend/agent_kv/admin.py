@@ -13,14 +13,8 @@ class AgentKVOrganizationRateLimitAdmin(admin.ModelAdmin):
     ]
     list_filter = ["created_at", "modified_at"]
     search_fields = ["organization__name", "organization__organization_id"]
-    # `organization` is editable=False (server-managed). Listing it here is
-    # what makes it VISIBLE on the change form -- Django excludes a
-    # non-editable field from the form itself, so omitting it raises nothing
-    # and simply hides which organisation the row belongs to. (An earlier
-    # comment claimed a FieldError at page load; building the form without it
-    # raises none.)
-    #
-    # The consequence either way is that this screen can change an existing
-    # row's limit but cannot create a row for an organisation -- use
-    # `agent_kv_set_org_limit` for that.
+    # `organization` is editable=False (server-managed), and Django excludes a
+    # non-editable field from the form, so listing it here is what makes it
+    # VISIBLE on the change form. Either way this screen can change an existing
+    # row's limit but cannot create a row -- use `agent_kv_set_org_limit`.
     readonly_fields = ["organization", "created_at", "modified_at"]

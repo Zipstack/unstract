@@ -49,7 +49,8 @@ class QueueFull(RateLimited):
 
     NOT `AGENT_KV_MAX_QUEUED_PER_ORG` -- that is the installation default, and
     an `AgentKVOrganizationRateLimit` row moves the real bound away from it
-    (ceiling 1 refuses at 32, ceiling 10 at 40, the default at 35). The refusal
+    (it is the lower of the ceiling and the executor pool that sets it, so at
+    the default pool of 4 every ceiling from 4 up refuses at 32). The refusal
     message carries the number that actually applied, because quoting the
     installation figure contradicted the refusal the caller had just received.
 

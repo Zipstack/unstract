@@ -513,7 +513,11 @@ SUBMIT_SCHEMA = extend_schema_view(
                     resource_type_field_name=None,
                 ),
                 description="Accepted. `file` answers the flat job handle; "
-                "`files` and/or `presigned_urls` answer the batch handle.",
+                "`files` and/or `presigned_urls` answer the batch handle -- "
+                "EXCEPT a multi-extractor submit, which answers the flat handle "
+                "carrying its parent's id whichever part named the document, "
+                "because its extractors are one job. Several extractors with "
+                "several documents is refused with a 400.",
             ),
             400: OpenApiResponse(
                 ErrorResponse,

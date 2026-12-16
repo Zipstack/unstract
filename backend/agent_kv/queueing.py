@@ -98,6 +98,11 @@ QUEUE_TIMEOUT_ERROR = "Job waited too long for a free concurrency slot"
 QUEUE_EXPIRED_ERROR = "Job expired before a concurrency slot became free"
 
 #: Organisations considered per sweep tick.
+#: How many organisations one freed PLATFORM slot is offered to before giving
+#: up and leaving it to the sweep. More than one because the first may be at
+#: its own ceiling; bounded because this runs on a terminal request path.
+_CROSS_ORG_ATTEMPTS = 5
+
 _PROMOTE_ORG_LIMIT = 100
 
 #: Jobs promoted per organisation per tick. Separate from the figure above
@@ -155,9 +160,18 @@ def promote_for_organization(organization_id, budget: int = 1) -> int:
     # With `[:budget]`, a row skipped as `already_held` spent the budget and the
     # slot it did not use sat idle until the next completion -- which is the
     # ordinary two-concurrent-promoter case, not a rare one.
-    candidates = AgentKVJob.objects.filter(
-        organization_id=organization_id, **QUEUED
-    ).order_by("created_at")[: budget * _CANDIDATE_OVERFETCH]
+    # EXPIRED ROWS ARE NOT PROMOTED. `expires_at` is the retention window, and
+    # `JobResultView` refuses a result past it -- so dispatching one spends an
+    # extraction the caller can never fetch. A queued row can reach it while
+    # the master stop holds promotion (the TTL arm of the expiry sweep does not
+    # stand down), and between it passing and the next sweep tick a completion
+    # would otherwise promote it. Left for `fail_expired_queued_jobs`, which is
+    # what terminalizes them and drops the staged document.
+    candidates = (
+        AgentKVJob.objects.filter(organization_id=organization_id, **QUEUED)
+        .exclude(expires_at__lt=timezone.now())
+        .order_by("created_at")[: budget * _CANDIDATE_OVERFETCH]
+    )
 
     for job in candidates:
         if promoted >= budget:
@@ -190,8 +204,12 @@ def promote_for_organization(organization_id, budget: int = 1) -> int:
             # which is the correct phase: it HAS been dispatched. Phase 2
             # selects PENDING alongside DISPATCHED/RUNNING for exactly this
             # window -- see `maintenance._STUCK_STATUSES`.
-            claimed = AgentKVJob.objects.filter(id=job.id, **QUEUED).update(
-                dispatch_payload=None, dispatched_at=timezone.now()
+            # The expiry re-check rides along with the claim, for the same
+            # reason the status does: the select above can be a tick old.
+            claimed = (
+                AgentKVJob.objects.filter(id=job.id, **QUEUED)
+                .exclude(expires_at__lt=timezone.now())
+                .update(dispatch_payload=None, dispatched_at=timezone.now())
             )
         except Exception:
             # The slot is already acquired. Letting this escape leaves it held
@@ -369,18 +387,27 @@ def _promote_another_organization(exclude_organization_id) -> int:
         .values("organization_id")
         .annotate(oldest=Min("created_at"))
         .order_by("oldest")
-        .values_list("organization_id", flat=True)[:1]
+        .values_list("organization_id", flat=True)[:_CROSS_ORG_ATTEMPTS]
     )
     for org_id in org_ids:
         # Guarded for the reason `promote_all_organizations` documents: this
         # runs on a terminal path whose own accounting is already done, and a
         # failure to drain someone else's backlog must not surface there.
         try:
-            return promote_for_organization(org_id, budget=1)
+            promoted = promote_for_organization(org_id, budget=1)
         except Exception:
             logger.exception(
                 "agent-kv cross-organisation promotion failed for org %s", org_id
             )
+            continue
+        # A zero here means THAT organisation is at its own ceiling, not that
+        # the platform is: the slot just freed is still free, and the next
+        # organisation waiting may have room for it. Taking only the
+        # longest-waiting one left a freed platform slot idle until the next
+        # sweep tick whenever that organisation was itself saturated --
+        # `promote_all_organizations` documents the same trap for its slice.
+        if promoted:
+            return promoted
     return 0
 
 
@@ -423,6 +450,68 @@ def promote_all_organizations() -> int:
     return promoted
 
 
+def _over_budget_rows(now, limit: int) -> list:
+    """Queued rows past THEIR OWN organisation's wait budget, oldest first.
+
+    Grouped by organisation because the budget IS per organisation, and one
+    global slice cannot be: taken against the narrowest budget any organisation
+    could have, it fills with rows that are still inside their own, which the
+    loop then skips -- so a few slow-ceiling tenants' healthy backlog can
+    occupy the whole slice on every tick and the rows that really have expired
+    are never reached, which is the liveness this phase exists to provide.
+    `promote_all_organizations` groups by organisation against the same trap.
+
+    A budget that will not resolve skips the ORGANISATION rather than the row:
+    the lookup is per organisation, so a failure says nothing about any single
+    job, and the next tick re-evaluates all of them.
+    """
+    if limit <= 0:
+        return []
+    narrowest = min(
+        settings.AGENT_KV_MAX_QUEUE_WAIT_SECONDS,
+        queue_bounds.wait_budget_seconds(queue_bounds.MAX_FILES_PER_SUBMIT),
+    )
+    # The narrowest budget still decides which organisations are WORTH a
+    # lookup; it no longer decides which rows are returned.
+    floor = now - timedelta(seconds=narrowest)
+    org_ids = list(
+        AgentKVJob.objects.filter(
+            Q(**QUEUED, created_at__lt=floor) | Q(**WAITING_FOLLOWER, queued_at__lt=floor)
+        )
+        .values("organization_id")
+        .annotate(oldest=Min("created_at"))
+        .order_by("oldest")
+        .values_list("organization_id", flat=True)[:_PROMOTE_ORG_LIMIT]
+    )
+    rows: list = []
+    for org_id in org_ids:
+        try:
+            # STRICT for the reason the loop below gives: this selects rows for
+            # a write that deletes a document.
+            budget = _org_queue_bounds(org_id, strict=True)[0]
+        except Exception:
+            logger.warning(
+                "agent-kv could not resolve the wait budget for organization "
+                "%s; leaving its queued jobs alone this tick",
+                org_id,
+                exc_info=True,
+            )
+            continue
+        cutoff = now - timedelta(seconds=budget)
+        rows += list(
+            AgentKVJob.objects.filter(
+                Q(organization_id=org_id)
+                & (
+                    Q(**QUEUED, created_at__lt=cutoff)
+                    | Q(**WAITING_FOLLOWER, queued_at__lt=cutoff)
+                )
+            ).order_by("created_at")[: limit - len(rows)]
+        )
+        if len(rows) >= limit:
+            break
+    return rows
+
+
 def fail_expired_queued_jobs() -> int:
     """Terminalize queued jobs that waited past `AGENT_KV_MAX_QUEUE_WAIT_SECONDS`.
 
@@ -456,8 +545,10 @@ def fail_expired_queued_jobs() -> int:
     # results are gone when it lifts -- and the retention promise is not the
     # operator's to suspend. What the gate was protecting is narrower than
     # what it covered: see the budget arms below.
-    predicate = Q(**QUEUED, expires_at__lt=now) | Q(
-        **WAITING_FOLLOWER, expires_at__lt=now
+    expired = list(
+        AgentKVJob.objects.filter(
+            Q(**QUEUED, expires_at__lt=now) | Q(**WAITING_FOLLOWER, expires_at__lt=now)
+        ).order_by("created_at")[:_EXPIRE_BATCH_LIMIT]
     )
     if settings.AGENT_KV_EXTRACTION_ENABLED:
         # The budget arms DO stand down under the stop, which is what the gate
@@ -467,21 +558,7 @@ def fail_expired_queued_jobs() -> int:
         # document: the freeze destroying what it promised to preserve. A job
         # frozen by a deliberate pause has not waited too long for a SLOT --
         # it is waiting for the operator.
-        #
-        # The NARROWEST budget any organisation could have decides what the
-        # query selects; each candidate is then re-checked against ITS OWN
-        # budget below.
-        narrowest = min(
-            settings.AGENT_KV_MAX_QUEUE_WAIT_SECONDS,
-            queue_bounds.wait_budget_seconds(queue_bounds.MAX_FILES_PER_SUBMIT),
-        )
-        cutoff = now - timedelta(seconds=narrowest)
-        predicate |= Q(**QUEUED, created_at__lt=cutoff) | Q(
-            **WAITING_FOLLOWER, queued_at__lt=cutoff
-        )
-    expired = AgentKVJob.objects.filter(predicate).order_by("created_at")[
-        :_EXPIRE_BATCH_LIMIT
-    ]
+        expired += _over_budget_rows(now, _EXPIRE_BATCH_LIMIT - len(expired))
     failed = 0
     for job in expired:
         # Which arm selected this row. A TTL-expired row needs no budget
@@ -546,11 +623,8 @@ def _org_queue_bounds(organization_id, *, strict: bool = False) -> tuple[int, in
     Both bounds answer "how much can this organisation's queue actually
     drain", and the answer depends on ITS ceiling -- which an
     `AgentKVOrganizationRateLimit` row may LOWER well below the installation
-    default. Reading the settings directly instead admitted a tenant pinned to
-    a ceiling of 1 against a budget computed for 5: 35 jobs accepted with a
-    202 against 7 the budget could drain, and ~25 of a full batch came back
-    FAILED hours later while capacity drained exactly as designed, each having
-    already committed its document.
+    default, so reading the settings directly admits more than that
+    organisation can drain and fails the excess hours later.
 
     **An explicitly configured value wins, for every organisation.** Detected
     two ways, in order: the `*_PINNED` flags `settings/base.py` records from
@@ -571,11 +645,10 @@ def _org_queue_bounds(organization_id, *, strict: bool = False) -> tuple[int, in
     `strict=True` is for a caller whose decision is IRREVERSIBLE.
     `fail_expired_queued_jobs` is the case: the fallback is the installation
     ceiling, and a row that LOWERS a tenant's ceiling RAISES its wait budget
-    (fewer slots, longer legitimate drain), so on a Redis or database hiccup a
-    ceiling-1 tenant's 32h budget silently became the default 7h -- and the
-    jobs still draining normally inside it were written FAILED and their
-    documents DELETED. There is no undo for that, and the fallback was invisible
-    in the outcome. Raising instead lets that caller skip the tick and retry.
+    (fewer slots, longer legitimate drain), so falling back SHORTENS the budget
+    and fails jobs that are draining normally -- and this caller's write
+    (FAILED, staged document deleted) has no undo. Raising instead lets that
+    caller skip the tick and retry.
     """
     installation = settings.AGENT_KV_CONCURRENT_LIMIT
     configured_wait = settings.AGENT_KV_MAX_QUEUE_WAIT_SECONDS
@@ -583,9 +656,9 @@ def _org_queue_bounds(organization_id, *, strict: bool = False) -> tuple[int, in
 
     # Explicit first, inferred second. An operator who pinned a bound to exactly
     # the figure the installation default derives -- the likely pin, since
-    # `sample.env` carries those numbers commented out and pinning begins by
-    # uncommenting one -- was read as "not configured" by the comparison alone,
-    # and had the value re-derived per organisation: the opposite of pinning.
+    # `sample.env` carries those numbers commented out -- reads as "not
+    # configured" to the comparison alone, and has the value re-derived per
+    # organisation: the opposite of pinning.
     # The comparison stays as the fallback because `override_settings` and a
     # value `cloud.py` assigns set no environment variable, so neither sets the
     # flag. See the flags' own comment in `settings/base.py`.
@@ -696,10 +769,10 @@ def queue_has_room(organization_id) -> tuple[bool, int]:
 
     Returns the bound, not just the verdict, because the caller's 429 has to
     name the number that actually refused it. Interpolating
-    `settings.AGENT_KV_MAX_QUEUED_PER_ORG` instead told a tenant pinned to a
-    ceiling of 1 that it had "35 jobs waiting" while the refusal fired at 32,
-    and a tenant at 10 that it had 35 while the bound was 40 -- a backpressure
-    signal naming a number the caller can neither reach nor rely on.
+    `settings.AGENT_KV_MAX_QUEUED_PER_ORG` instead names the installation
+    figure, which a row that moves the organisation's ceiling moves the real
+    bound away from -- a backpressure signal naming a number the caller can
+    neither reach nor rely on.
 
     Counted per organisation, not globally: the ceiling that the queue waits
     on is per organisation, so one tenant's backlog must not refuse another's

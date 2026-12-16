@@ -171,9 +171,8 @@ class AgentKVConcurrencyLimiter:
     # Trim stale slots, count, and claim a slot in ONE atomic server-side
     # step. A client-side ``ZCARD`` followed by ``ZADD`` is a check-then-act
     # race: N simultaneous submits all observe ``count < limit`` and all get
-    # accepted (caught live in the Task 13b run: 6 concurrent submits against
-    # a limit of 5 produced six 202s). Redis runs a script atomically, so at
-    # most ``limit`` members can ever be added.
+    # accepted. Redis runs a script atomically, so at most ``limit`` members
+    # can ever be added.
     #
     # The PLATFORM ceiling is checked in the same script, which is what makes
     # it exact. `api_v2` checks its global limit outside its per-org lock and

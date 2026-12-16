@@ -1645,21 +1645,30 @@ class JobStatusView(APIView):
                 # `_never_dispatched` re-reads `dispatched_at` from the DB: the
                 # `job` here predates `mark_terminal`, and a dispatch can
                 # complete in that gap (see that function).
+                freed = False
                 if _never_dispatched(job):
                     AgentKVConcurrencyLimiter.release(
                         str(job.organization_id), str(job.id)
                     )
-                    if job.is_multi:
-                        multi.cancel_children(job)
-                    # Drain one, as cancel and finalize do after THEIR release.
-                    # Without this a slot freed here waited a sweep tick, and
-                    # these two blocks are otherwise the same routine twice --
-                    # the next edit to either would have to re-derive which was
-                    # right. Never raises.
-                    #
-                    # AFTER `cancel_children`, deliberately: each child release
-                    # frees a slot, and promoting first would run against a
-                    # ceiling that still counted them.
+                    freed = True
+                # A SIBLING of the release above, never nested inside it, for
+                # the reason `CancelView` gives at its own copy: the parent row
+                # is stamped DISPATCHED the moment its leader is, so nesting
+                # this makes `cancel_children` unreachable for every multi job
+                # that dispatched anything -- and a DELETEd parent's children
+                # keep running, billing and holding their slots, with the
+                # parent now cancelled so `release_followers` cannot reach
+                # them either.
+                if job.is_multi and multi.cancel_children(job):
+                    freed = True
+                # Drain one, as cancel and finalize do after THEIR release.
+                # Without this a slot freed here waited a sweep tick.
+                # Never raises.
+                #
+                # AFTER `cancel_children`, deliberately: each child release
+                # frees a slot, and promoting first would run against a
+                # ceiling that still counted them.
+                if freed:
                     promote_after_release(job.organization_id)
                 # This request owns the terminal notification: no fresh finalize
                 # can follow a cancel that won, so nothing else will send it.
