@@ -18,9 +18,10 @@ const axiosPrivate = { get };
 vi.mock("../../hooks/useAxiosPrivate", () => ({
   useAxiosPrivate: () => axiosPrivate,
 }));
+let orgId = "org_test";
 vi.mock("../../store/session-store", () => ({
   useSessionStore: () => ({
-    sessionDetails: { orgId: "org_test", orgName: "acme" },
+    sessionDetails: { orgId, orgName: "acme" },
   }),
 }));
 vi.mock("react-router-dom", async () => ({
@@ -210,6 +211,7 @@ describe("SuperExtract tab", () => {
     renderTab();
 
     await screen.findByText("Billing key");
+    expect(screen.queryByText(/Showing whole months/)).toBeNull();
     const cells = (testId) =>
       within(screen.getByTestId(testId))
         .getAllByRole("row")
@@ -352,15 +354,34 @@ describe("SuperExtract tab", () => {
     });
   });
 
+  it("does not reuse another organization's figures", async () => {
+    get.mockResolvedValue({ data: USAGE });
+    const { result, rerender } = renderHook(() =>
+      useSuperExtractUsage(USAGE.start_date, USAGE.end_date),
+    );
+    await waitFor(() => expect(result.current.data).toBe(USAGE));
+    orgId = "org_other";
+    try {
+      rerender();
+      expect(result.current.data).toBeNull();
+      await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+      expect(get.mock.calls[1][0]).toContain("/org_other/");
+    } finally {
+      orgId = "org_test";
+    }
+  });
+
   it("keeps a slower load from undoing a refresh", async () => {
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => ++now);
     const replies = [];
     get.mockImplementation(
       () => new Promise((resolve) => replies.push(resolve)),
     );
-    const staleRef = { current: false };
+    const refreshedAt = { current: 0 };
     const load = () =>
       renderHook(() =>
-        useSuperExtractUsage(USAGE.start_date, USAGE.end_date, staleRef),
+        useSuperExtractUsage(USAGE.start_date, USAGE.end_date, refreshedAt),
       );
     const reply = (index, data) => act(async () => replies[index]({ data }));
     const old = { ...USAGE, totals: row({}) };
@@ -378,9 +399,12 @@ describe("SuperExtract tab", () => {
     window.sessionStorage.clear();
     const third = load();
     third.unmount();
-    staleRef.current = true;
+    refreshedAt.current = Date.now();
     await reply(2, old);
-    expect(staleRef.current).toBe(true);
+    const fourth = load();
+    expect(fourth.result.current.loading).toBe(true);
+    expect(get.mock.calls.at(-1)[0]).toContain("refresh=true");
+    clock.mockRestore();
   });
 
   it.each([
@@ -471,6 +495,7 @@ describe("fillTrend", () => {
   it.each([
     ["2026-08-15", "Sep 2026"],
     ["2026-08-01", "Aug 2026"],
+    ["2026-08-31", "Sep 2026"],
     ["2026-12-31", "Jan 2027"],
   ])("names the whole months counted from %s", async (start, first) => {
     const monthly = {
@@ -626,10 +651,60 @@ describe("Dashboard", () => {
     expect(requests("/metrics/superextract/")).toHaveLength(1);
     expect(requests("/metrics/superextract/")[0]).toContain("refresh=true");
 
-    // Only until the fresh reply: later loads use the caches again.
+    // The server may hold another range's older reply too.
     await pick(daysAgo(7), daysAgo(0));
     expect(requests("/metrics/superextract/")).toHaveLength(2);
-    expect(requests("/metrics/superextract/")[1]).not.toContain("refresh");
+    expect(requests("/metrics/superextract/")[1]).toContain("refresh=true");
+  });
+
+  const past = [daysAgo(20), daysAgo(10)].map((d) => d.startOf("day"));
+  const showOverview = () => {
+    const overview = screen.getByRole("tab", { name: /Overview/ });
+    fireEvent.mouseDown(overview, { button: 0 });
+    fireEvent.click(overview);
+  };
+
+  it("reloads a range seen before a refresh made on another tab", async () => {
+    respond(USED);
+    renderDashboard();
+    await screen.findByRole("tab", { name: /SuperExtract/ });
+    await pick(...past);
+    await openTab();
+    showOverview();
+    await refresh();
+    await pick(daysAgo(7), daysAgo(0));
+    await openTab();
+    get.mockClear();
+
+    await pick(...past);
+    expect(requests("/metrics/superextract/")).toHaveLength(1);
+    expect(requests("/metrics/superextract/")[0]).toContain("refresh=true");
+    await pick(daysAgo(7), daysAgo(0));
+    expect(requests("/metrics/superextract/")).toHaveLength(1);
+  });
+
+  it("keeps a refreshed overview that arrives after the range changed", async () => {
+    respond(OTHER_TOTALS);
+    renderDashboard();
+    await screen.findByRole("tab", { name: /Overview/ });
+    await pick(...past);
+    const late = [];
+    get.mockImplementation((url) =>
+      url.includes("/metrics/overview/")
+        ? new Promise((resolve) => late.push(resolve))
+        : Promise.resolve({ data: { activity: [] } }),
+    );
+    await refresh();
+
+    respond(OTHER_TOTALS);
+    await pick(daysAgo(7), daysAgo(0));
+    await act(async () => late[0]({ data: { totals: USED, daily_trend: [] } }));
+    expect(screen.queryByText("SuperExtract Jobs")).toBeNull();
+    get.mockClear();
+
+    await pick(...past);
+    expect(screen.getByText("SuperExtract Jobs")).toBeInTheDocument();
+    expect(requests("/metrics/overview/")).toHaveLength(0);
   });
 
   it.each([

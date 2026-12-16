@@ -159,7 +159,7 @@ function MetricsDashboard() {
   // Ref to deployment usage refetch (exposed by DeploymentUsageTable)
   const deploymentRefetchRef = useRef(null);
   const superExtractRefetchRef = useRef(null);
-  const superExtractStaleRef = useRef(false);
+  const superExtractRefreshedAtRef = useRef(0);
 
   // Active tab (controls date picker visibility)
   const [activeTab, setActiveTab] = useState("overview");
@@ -197,9 +197,8 @@ function MetricsDashboard() {
     refetchActivity();
     refetchSubscription();
     deploymentRefetchRef.current?.();
-    // Stays set until a fresh reply arrives, so a tab that is closed now, or
-    // left before the reply, does not come back with the cached figures.
-    superExtractStaleRef.current = true;
+    // Set here too, for a tab that is closed now.
+    superExtractRefreshedAtRef.current = Date.now();
     superExtractRefetchRef.current?.();
   }, [refetchOverview, refetchChart, refetchActivity, refetchSubscription]);
 
@@ -311,7 +310,7 @@ function MetricsDashboard() {
           startDate={dateRange[0]?.format()}
           endDate={dateRange[1]?.format()}
           refetchRef={superExtractRefetchRef}
-          staleRef={superExtractStaleRef}
+          refreshedAtRef={superExtractRefreshedAtRef}
         />
       ),
     });

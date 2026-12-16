@@ -801,10 +801,8 @@ def _prefetch_cross_org_metrics(
     Returns {} on failure, so the run falls back to the per-org queries and
     behaves exactly as before. The failure is not counted in ``errors``, because
     the fallback still produces the metric, but it sets ``stats["prefetch_failed"]``
-    so a run that keeps falling back is visible in its result and log level. The query runs in its own atomic block
-    (a savepoint inside a request transaction under DJANGO_ATOMIC_REQUESTS), so
-    a database error is rolled back rather than leaving the transaction aborted
-    for the fallback.
+    so a run that keeps falling back is visible in its result and log level. The query runs in its own atomic block,
+    so a database error is rolled back before the fallback runs.
 
     Returns:
         {metric_name: {granularity: {"start", "end", "rows": {org_id: rows}}}}
@@ -968,6 +966,7 @@ def _aggregate_org(
     *,
     hourly_start: datetime,
     daily_start: datetime,
+    superextract_daily_start: datetime,
     end_date: datetime,
     tier: AggregationTier,
     stats: dict[str, Any],
@@ -994,7 +993,9 @@ def _aggregate_org(
         upserted = aggregate_superextract(
             str(org.id),
             hourly_start=hourly_start if _writes_hourly(tier) else None,
-            daily_start=daily_start if _writes_daily_monthly(tier) else None,
+            daily_start=(
+                superextract_daily_start if _writes_daily_monthly(tier) else None
+            ),
         )
     except SoftTimeLimitExceeded:
         raise
@@ -1200,6 +1201,11 @@ def _run_aggregation(
     monthly_start = _truncate_to_month(
         _truncate_to_month(end_date) - timedelta(days=1)
     ).date()
+    # The reconcile pass recounts whole months, so a first deploy or a long
+    # failure does not leave the month's SuperExtract total short.
+    superextract_daily_start = daily_start
+    if source_window_days >= DASHBOARD_RECONCILE_WINDOW_DAYS:
+        superextract_daily_start = daily_start.replace(day=1)
 
     stats = {
         "hourly": {"upserted": 0},
@@ -1236,6 +1242,7 @@ def _run_aggregation(
                 org,
                 hourly_start=hourly_start,
                 daily_start=daily_start,
+                superextract_daily_start=superextract_daily_start,
                 end_date=end_date,
                 tier=tier,
                 stats=stats,

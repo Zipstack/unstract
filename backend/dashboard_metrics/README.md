@@ -228,8 +228,9 @@ The dashboard reads from **pre-aggregated tables** (`event_metrics_hourly`, `eve
 - **Their monthly rows are replaced too**, by the sum of the daily rows, for every month
   a run recounts. The fleet-wide rollup skips them. `backfill_metrics` recounts whole
   months, even when the range covers only part of one.
-- **History needs one backfill after the first deploy**, because scheduled runs reach
-  back days, not weeks. This runs none of the other metrics' queries:
+- **History needs one backfill after the first deploy.** The daily reconcile pass
+  recounts whole months, but only those its 7-day window touches, and hourly rows
+  reach back 24 hours. This runs none of the other metrics' queries:
   `python manage.py backfill_metrics --start-date=2026-10-01 --superextract-only`
 - **After a rollback**, the previous UI shows these rows as tiles titled with the raw metric name. Deleting
   `metric_name LIKE 'superextract_%'` from the three tables is safe: the same backfill

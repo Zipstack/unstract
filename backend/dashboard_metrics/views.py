@@ -51,6 +51,7 @@ from .serializers import (
     EventMetricsHourlySerializer,
     MetricsQuerySerializer,
     RecentActivityQuerySerializer,
+    SuperExtractUsageSerializer,
 )
 from .services import MetricsQueryService
 from .superextract import recent_jobs, usage_breakdown
@@ -251,7 +252,10 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
 
         queryset = queryset.filter(
             **{
-                f"{ts_field}__gte": params["start_date"]
+                # From the start of the hour, as the bucket cache does.
+                f"{ts_field}__gte": params["start_date"].replace(
+                    minute=0, second=0, microsecond=0
+                )
                 if source == "hourly"
                 else params["start_date"].date(),
                 f"{ts_field}__lte": params["end_date"]
@@ -804,6 +808,31 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
             status=status.HTTP_200_OK,
         )
 
+    @extend_schema(
+        operation_id="metrics_superextract",
+        tags=["dashboard-metrics"],
+        parameters=[
+            OpenApiParameter(
+                "start_date",
+                OpenApiTypes.DATETIME,
+                description="Default: 7 days before end_date.",
+            ),
+            OpenApiParameter(
+                "end_date", OpenApiTypes.DATETIME, description="Default: now."
+            ),
+            OpenApiParameter(
+                "refresh", OpenApiTypes.BOOL, description="true bypasses the cache."
+            ),
+        ],
+        request=None,
+        responses={
+            200: SuperExtractUsageSerializer,
+            400: ValidationErrorResponseSerializer,
+            401: ErrorResponse401Serializer,
+            403: ErrorResponse403Serializer,
+            429: ErrorResponse429Serializer,
+        },
+    )
     @action(detail=False, methods=["get"], url_path="superextract")
     @cache_metrics_response(endpoint="superextract")
     def superextract(self, request: Request) -> Response:

@@ -214,7 +214,7 @@ class Command(BaseCommand):
 
         self.stdout.write(f"Backfill period: {start_date.date()} to {end_date.date()}")
 
-        if skip_daily and not skip_monthly:
+        if skip_daily and not skip_monthly and not superextract_only:
             self.stdout.write(
                 self.style.WARNING(
                     "--skip-daily without --skip-monthly: the daily tier is left "

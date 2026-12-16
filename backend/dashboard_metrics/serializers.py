@@ -189,6 +189,44 @@ class RecentActivityQuerySerializer(serializers.Serializer):
         return _default_date_range(attrs)
 
 
+class _SuperExtractFiguresSerializer(serializers.Serializer):
+    jobs = serializers.IntegerField()
+    completed = serializers.IntegerField()
+    failed = serializers.IntegerField()
+    cancelled = serializers.IntegerField()
+    pages = serializers.IntegerField()
+    cost = serializers.FloatField()
+
+
+class _SuperExtractByExtractorSerializer(_SuperExtractFiguresSerializer):
+    extractor = serializers.CharField()
+
+
+class _SuperExtractByKeySerializer(_SuperExtractFiguresSerializer):
+    api_key_id = serializers.UUIDField(
+        allow_null=True, help_text="Null for the jobs of all deleted keys together."
+    )
+    api_key_name = serializers.CharField(allow_null=True)
+
+
+class _SuperExtractTrendSerializer(_SuperExtractFiguresSerializer):
+    date = serializers.DateTimeField()
+
+
+class SuperExtractUsageSerializer(serializers.Serializer):
+    """Response of the superextract endpoint, for the API schema only."""
+
+    start_date = serializers.DateTimeField()
+    end_date = serializers.DateTimeField()
+    source = serializers.ChoiceField(choices=["hourly", "daily", "monthly"])
+    totals = _SuperExtractFiguresSerializer()
+    by_extractor = _SuperExtractByExtractorSerializer(many=True)
+    by_api_key = _SuperExtractByKeySerializer(many=True)
+    daily_trend = _SuperExtractTrendSerializer(
+        many=True, help_text="One entry per month when source is monthly."
+    )
+
+
 class EventMetricsHourlySerializer(serializers.ModelSerializer):
     """Model serializer for EventMetricsHourly records."""
 

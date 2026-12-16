@@ -25,65 +25,61 @@ function useMetricsOverview(startDate = null, endDate = null) {
   // Only the newest request may set state: a slow refresh can answer after the
   // range has changed.
   const latest = useRef(0);
+  // When Refresh was last pressed. Anything cached before that is not used.
+  const refreshedAt = useRef(0);
 
-  const fetchOverview = useCallback(
-    async (skipCache = false) => {
-      latest.current += 1;
-      const request = latest.current;
-      // Guard: don't fetch if orgId is not available
-      if (!orgId) {
+  const fetchOverview = useCallback(async () => {
+    latest.current += 1;
+    const request = latest.current;
+    // Guard: don't fetch if orgId is not available
+    if (!orgId) {
+      setLoading(false);
+      return;
+    }
+
+    setError(null);
+    const cacheParams = { org: orgId, startDate, endDate };
+
+    const cached = getCached("overview", cacheParams, refreshedAt.current);
+    if (cached) {
+      setData(cached);
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
+    const requestedAt = Date.now();
+
+    try {
+      const params = new URLSearchParams();
+      if (startDate) {
+        params.append("start_date", startDate);
+      }
+      if (endDate) {
+        params.append("end_date", endDate);
+      }
+      if (refreshedAt.current) {
+        params.append("refresh", "true");
+      }
+
+      const url = `/api/v1/unstract/${orgId}/metrics/overview/${
+        params.toString() ? `?${params}` : ""
+      }`;
+      const response = await axiosPrivate.get(url);
+      setCache("overview", cacheParams, response.data, requestedAt);
+      if (request === latest.current) {
+        setData(response.data);
+      }
+    } catch (err) {
+      if (request === latest.current) {
+        setError(err.response?.data?.message || "Failed to fetch overview");
+      }
+    } finally {
+      if (request === latest.current) {
         setLoading(false);
-        return;
       }
-
-      setError(null);
-      const cacheParams = { org: orgId, startDate, endDate };
-
-      // Check cache first (unless skip requested)
-      if (!skipCache) {
-        const cached = getCached("overview", cacheParams);
-        if (cached) {
-          setData(cached);
-          setLoading(false);
-          return;
-        }
-      }
-
-      setLoading(true);
-
-      try {
-        const params = new URLSearchParams();
-        if (startDate) {
-          params.append("start_date", startDate);
-        }
-        if (endDate) {
-          params.append("end_date", endDate);
-        }
-        if (skipCache) {
-          params.append("refresh", "true");
-        }
-
-        const url = `/api/v1/unstract/${orgId}/metrics/overview/${
-          params.toString() ? `?${params}` : ""
-        }`;
-        const response = await axiosPrivate.get(url);
-        if (request === latest.current) {
-          setData(response.data);
-          // Cache the response
-          setCache("overview", cacheParams, response.data);
-        }
-      } catch (err) {
-        if (request === latest.current) {
-          setError(err.response?.data?.message || "Failed to fetch overview");
-        }
-      } finally {
-        if (request === latest.current) {
-          setLoading(false);
-        }
-      }
-    },
-    [axiosPrivate, orgId, startDate, endDate],
-  );
+    }
+  }, [axiosPrivate, orgId, startDate, endDate]);
 
   useEffect(() => {
     if (orgId) {
@@ -96,7 +92,10 @@ function useMetricsOverview(startDate = null, endDate = null) {
   }, [orgId, startDate, endDate]);
 
   // refetch bypasses cache
-  const refetch = useCallback(() => fetchOverview(true), [fetchOverview]);
+  const refetch = useCallback(() => {
+    refreshedAt.current = Date.now();
+    return fetchOverview();
+  }, [fetchOverview]);
 
   return { data, loading, error, refetch };
 }
@@ -111,11 +110,14 @@ const LOADING = { data: null, loading: true, error: "" };
  *
  * @param {string} startDate - Start date (ISO 8601)
  * @param {string} endDate - End date (ISO 8601)
- * @param {Object} staleRef - While true, loads skip the caches; a fresh reply
- *   sets it to false
+ * @param {Object} refreshedAtRef - When Refresh was last pressed (ms, 0 for
+ *   never). Anything cached before that is not used. Kept by the caller, so it
+ *   outlives a closed tab.
  * @return {Object} { data, loading, error, refetch }
  */
-function useSuperExtractUsage(startDate, endDate, staleRef = null) {
+function useSuperExtractUsage(startDate, endDate, refreshedAtRef = null) {
+  const ownRefreshedAt = useRef(0);
+  const refreshedAt = refreshedAtRef ?? ownRefreshedAt;
   const [state, setState] = useState(LOADING);
   const axiosPrivate = useAxiosPrivate();
   const orgId = useSessionStore().sessionDetails?.orgId;
@@ -124,60 +126,58 @@ function useSuperExtractUsage(startDate, endDate, staleRef = null) {
   // they load.
   const latest = useRef(0);
 
-  const fetchUsage = useCallback(
-    async (skipCache = false) => {
-      latest.current += 1;
-      const request = latest.current;
-      if (!orgId || !startDate || !endDate) {
-        setState({ range, data: null, loading: false, error: "" });
-        return;
-      }
+  const fetchUsage = useCallback(async () => {
+    latest.current += 1;
+    const request = latest.current;
+    if (!orgId || !startDate || !endDate) {
+      setState({ range, data: null, loading: false, error: "" });
+      return;
+    }
 
-      const cacheParams = { org: orgId, startDate, endDate };
-      const cached = skipCache ? null : getCached("superextract", cacheParams);
-      if (cached) {
-        setState({ range, data: cached, loading: false, error: "" });
-        return;
-      }
+    const cacheParams = { org: orgId, startDate, endDate };
+    const cached = getCached("superextract", cacheParams, refreshedAt.current);
+    if (cached) {
+      setState({ range, data: cached, loading: false, error: "" });
+      return;
+    }
 
-      setState({ range, ...LOADING });
-      try {
-        const params = new URLSearchParams({
-          start_date: startDate,
-          end_date: endDate,
+    setState({ range, ...LOADING });
+    const requestedAt = Date.now();
+    try {
+      const params = new URLSearchParams({
+        start_date: startDate,
+        end_date: endDate,
+      });
+      if (refreshedAt.current) {
+        params.append("refresh", "true");
+      }
+      const { data } = await axiosPrivate.get(
+        `/api/v1/unstract/${orgId}/metrics/superextract/?${params}`,
+      );
+      setCache("superextract", cacheParams, data, requestedAt);
+      if (request === latest.current) {
+        setState({ range, data, loading: false, error: "" });
+      }
+    } catch (err) {
+      if (request === latest.current) {
+        setState({
+          range,
+          data: null,
+          loading: false,
+          error: errorDetail(err) || "Failed to fetch SuperExtract usage",
         });
-        if (skipCache) {
-          params.append("refresh", "true");
-        }
-        const { data } = await axiosPrivate.get(
-          `/api/v1/unstract/${orgId}/metrics/superextract/?${params}`,
-        );
-        if (request === latest.current) {
-          setCache("superextract", cacheParams, data);
-          if (skipCache && staleRef) {
-            staleRef.current = false;
-          }
-          setState({ range, data, loading: false, error: "" });
-        }
-      } catch (err) {
-        if (request === latest.current) {
-          setState({
-            range,
-            data: null,
-            loading: false,
-            error: errorDetail(err) || "Failed to fetch SuperExtract usage",
-          });
-        }
       }
-    },
-    [axiosPrivate, orgId, startDate, endDate, range, staleRef],
-  );
+    }
+  }, [axiosPrivate, orgId, startDate, endDate, range, refreshedAt]);
 
   useEffect(() => {
-    fetchUsage(Boolean(staleRef?.current));
-  }, [fetchUsage, staleRef]);
+    fetchUsage();
+  }, [fetchUsage]);
 
-  const refetch = useCallback(() => fetchUsage(true), [fetchUsage]);
+  const refetch = useCallback(() => {
+    refreshedAt.current = Date.now();
+    return fetchUsage();
+  }, [fetchUsage, refreshedAt]);
 
   // Until the new range starts loading, the state still holds the last one's.
   const current = state.range === range ? state : LOADING;

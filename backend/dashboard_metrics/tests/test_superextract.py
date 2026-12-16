@@ -5,6 +5,7 @@ DB-backed Django ``TestCase`` → auto-marked ``integration`` by ``backend/conft
 
 import uuid
 from datetime import UTC, datetime, timedelta
+from io import StringIO
 from unittest import mock
 
 from account_usage.models import PageUsage
@@ -12,13 +13,15 @@ from account_v2.models import Organization
 from agent_kv.models import AgentKVJob, AgentKVKey, JobStatus
 from agent_kv.multi import children_of, summed_usage
 from celery.exceptions import SoftTimeLimitExceeded
+from django.core.cache import cache
 from django.core.management import CommandError, call_command
 from django.db import DatabaseError, connection
 from django.db.models import Sum
 from django.test import TestCase
-from django.test.utils import CaptureQueriesContext
+from django.test.utils import CaptureQueriesContext, override_settings
 from django.urls import resolve
 from permissions.tests.base import CoOwnerOrgTestMixin
+from rest_framework import serializers
 from rest_framework.test import APIRequestFactory, force_authenticate
 from utils.user_context import UserContext
 from workflow_manager.file_execution.models import WorkflowFileExecution
@@ -33,6 +36,7 @@ from dashboard_metrics.models import (
     EventMetricsHourly,
     EventMetricsMonthly,
 )
+from dashboard_metrics.serializers import SuperExtractUsageSerializer
 from dashboard_metrics.views import DashboardMetricsViewSet
 
 # Mid-month and mid-hour, so a run's 24-hour window starts inside an hour.
@@ -48,8 +52,23 @@ def usage(pages: float, cost: float) -> dict:
     }
 
 
+# Redis entries outlive a test run, and organization ids repeat between runs.
+@override_settings(
+    CACHES={
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "superextract-tests",
+        }
+    }
+)
 class _Base(CoOwnerOrgTestMixin, TestCase):
     def setUp(self) -> None:
+        cache.clear()
+        redis = mock.patch(
+            "dashboard_metrics.cache._get_redis_client", return_value=None
+        )
+        redis.start()
+        self.addCleanup(redis.stop)
         self._seed_org()
         self.key = self._key("invoices")
         clock = mock.patch("django.utils.timezone.now", return_value=NOW)
@@ -176,6 +195,23 @@ class TotalsTests(_Base):
         self.assertEqual(totals["pages"], expected["pages"])
         self.assertAlmostEqual(totals["cost"], expected["total_cost"])
 
+    def test_a_cancelled_job_with_no_finished_run_counts_no_pages(self) -> None:
+        job = self._multi(status=JobStatus.CANCELLED, kv=None, table=None, pages_total=4)
+        AgentKVJob.objects.filter(parent=job).update(pages_total=4)
+        self._aggregate()
+        self.assertIsNone(summed_usage(children_of(job)))
+        totals = self._usage()["totals"]
+        self.assertEqual((totals["cancelled"], totals["pages"]), (1, 0))
+
+    def test_only_pages_fall_back_to_the_document(self) -> None:
+        job = self._multi(
+            status=JobStatus.CANCELLED, kv=None, table=usage(0, 0), pages_total=4
+        )
+        AgentKVJob.objects.filter(parent=job).update(pages_total=4)
+        self._aggregate()
+        totals = self._usage()["totals"]
+        self.assertEqual((totals["pages"], totals["cost"]), (4, 0))
+
     def test_the_overview_carries_the_same_totals(self) -> None:
         self._job(summary=usage(3, 0.5))
         self._job(status=JobStatus.FAILED, api_key=self._key("receipts"))
@@ -216,10 +252,20 @@ class TotalsTests(_Base):
             {
                 "superextract_jobs_completed": 2,
                 "superextract_jobs_failed": 1,
-                "superextract_pages": 3,
-                "superextract_cost": 3,
+                "superextract_pages": 2,
+                "superextract_cost": 2,
             },
         )
+
+    def test_the_reconcile_pass_recounts_the_whole_month(self) -> None:
+        self._job(summary=usage(2, 0.2), at=NOW.replace(day=1))
+        self._job(summary=usage(3, 0.3))
+        self._aggregate()
+        self.assertEqual(self._usage(120)["totals"]["pages"], 3)
+        self._aggregate(source_window_days=tasks.DASHBOARD_RECONCILE_WINDOW_DAYS)
+        for days in (30, 120):  # daily, monthly
+            with self.subTest(days=days):
+                self.assertEqual(self._usage(days)["totals"]["pages"], 5)
 
     def test_no_jobs_stores_nothing_and_returns_empty(self) -> None:
         self._aggregate()
@@ -286,17 +332,35 @@ class RangeTests(_Base):
         }
         tag = superextract.make_tag("kv", self.key.id)
 
-        def pages(**filters) -> float:
-            response = self._request("summary", **params, **filters)
-            return next(
-                row["total_value"]
-                for row in response.data["summary"]
-                if row["metric_name"] == "superextract_pages"
-            )
+        def pages(action: str, **filters) -> float:
+            params["metric_name"] = "superextract_pages"
+            data = self._get(action, **params, **filters)
+            if action == "summary":
+                return sum(row["total_value"] for row in data["summary"])
+            return sum(p["value"] for s in data["series"] for p in s["data"])
 
-        self.assertEqual(pages(tag=tag), 2)
-        self.assertEqual(pages(), 5)
-        self.assertEqual(pages(tag=tag), 2)
+        for action in ("summary", "series"):
+            with self.subTest(action=action):
+                self.assertEqual(pages(action, tag=tag), 2)
+                self.assertEqual(pages(action, project="other"), 0)
+                self.assertEqual(pages(action), 5)
+                self.assertEqual(pages(action, tag=tag), 2)
+                self.assertEqual(pages(action, project="other"), 0)
+
+    def test_a_filter_keeps_the_first_partial_hour(self) -> None:
+        self._job(summary=usage(2, 0.2), at=NOW - timedelta(hours=5))
+        self._aggregate()
+        params = {
+            # The job's hour bucket starts before the range does.
+            "start_date": (NOW - timedelta(hours=5, minutes=5)).isoformat(),
+            "end_date": NOW.isoformat(),
+            "metric_name": "superextract_pages",
+        }
+        tag = superextract.make_tag("kv", self.key.id)
+        for filters in ({}, {"tag": tag}, {"project": "default"}):
+            with self.subTest(filters=filters):
+                summary = self._get("summary", **params, **filters)["summary"]
+                self.assertEqual([row["total_value"] for row in summary], [2])
 
     def test_its_cached_reply_is_not_the_overviews(self) -> None:
         self._job(summary=usage(2, 0.2))
@@ -308,6 +372,22 @@ class RangeTests(_Base):
         self._get("overview", **dates)
         reply = self._get("superextract", refresh="false", **dates)
         self.assertEqual(reply["totals"]["pages"], 2)
+
+    def test_the_reply_matches_its_schema(self) -> None:
+        self._job(summary=usage(2, 0.2))
+        self._aggregate()
+        data = self._usage()
+
+        def check(serializer, value) -> None:
+            if isinstance(serializer, serializers.ListSerializer):
+                self.assertTrue(value)
+                serializer, value = serializer.child, value[0]
+            self.assertEqual(set(value), set(serializer.fields))
+            for name, field in serializer.fields.items():
+                if isinstance(field, serializers.BaseSerializer):
+                    check(field, value[name])
+
+        check(SuperExtractUsageSerializer(), data)
 
     def test_a_malformed_date_is_refused(self) -> None:
         for name in ("start_date", "end_date"):
@@ -488,7 +568,6 @@ class MonthlyOwnershipTests(_Base):
         self._row(EventMetricsDaily, 1, date=self.MONTH)
         stored = self._row(EventMetricsMonthly, 2, month=self.MONTH)
         result = self._aggregate()
-        # Not reported as lowered: the backfill it names cannot clear that.
         self.assertNotIn("needs_daily_repair", result["monthly"])
         stored.delete()
         self._aggregate()
@@ -643,6 +722,19 @@ class BackfillTests(_Base):
         )
         self.assertEqual(self._usage(60)["totals"]["pages"], 2)
         self.assertEqual(self._usage(120)["totals"]["pages"], 2)
+
+    def test_skipping_daily_warns_of_a_frozen_rollup_only_for_other_metrics(self) -> None:
+        for only, warned in ((True, False), (False, True)):
+            with self.subTest(superextract_only=only):
+                out = StringIO()
+                call_command(
+                    "backfill_metrics",
+                    days=5,
+                    skip_daily=True,
+                    superextract_only=only,
+                    stdout=out,
+                )
+                self.assertEqual("will freeze" in out.getvalue(), warned)
 
     def test_flags_that_leave_nothing_to_do_are_refused(self) -> None:
         with self.assertRaisesMessage(CommandError, "Nothing to do"):

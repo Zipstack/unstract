@@ -158,12 +158,13 @@ def collect(
         )
         .values("period", "extractor", "api_key_id")
         .annotate(
-            jobs=Count("id"),
             completed=Count("id", filter=Q(status=JobStatus.COMPLETED)),
             failed=Count("id", filter=Q(status=JobStatus.FAILED)),
             cancelled=Count("id", filter=Q(status=JobStatus.CANCELLED)),
             pages=Sum("job_pages"),
             cost=Sum("job_cost"),
+            pages_jobs=Count("id", filter=Q(job_pages__gt=0)),
+            cost_jobs=Count("id", filter=Q(job_cost__gt=0)),
         )
         .order_by("period")
     )
@@ -179,7 +180,9 @@ def collect(
                     MetricType.HISTOGRAM if metric_name in _SUMMED else MetricType.COUNTER
                 ),
                 "value": row[field],
-                "count": row["jobs"] if metric_name in _SUMMED else row[field],
+                # Only jobs with usage: the others are in no hourly row of their own,
+                # so counting them would make the tiers disagree.
+                "count": row[f"{field}_jobs" if metric_name in _SUMMED else field],
             }
     return aggregated
 
