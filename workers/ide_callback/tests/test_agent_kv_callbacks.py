@@ -319,8 +319,7 @@ class TestAgentKvError:
         What actually changed is that the cause is now recoverable. The common
         case is a kombu deserialization failure: the executor raised a
         cloud-plugin exception class that this OSS image cannot import, so the
-        result backend HAS the error and this process cannot read it. The job
-        used to fail with nothing anywhere saying why.
+        result backend HAS the error and this process cannot read it.
 
         `exc_info` is asserted, not just the message: without the traceback the
         log says a lookup failed but not what failed, which for an unimportable

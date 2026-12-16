@@ -58,6 +58,7 @@ def serve():
         server = Server((address, 0), Handler)
         if cert:
             ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
             ctx.load_cert_chain(*cert)
             ctx.sni_callback = lambda _sock, name, _ctx: sni.append(name)
             server.socket = ctx.wrap_socket(server.socket, server_side=True)
