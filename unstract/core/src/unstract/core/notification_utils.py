@@ -189,10 +189,8 @@ def send_webhook_request(
         response.raise_for_status()
 
         if not (200 <= response.status_code < 300):
-            error_msg = (
-                f"Request to {url} failed with status code {response.status_code}. "
-                f"Response: {response.text}"
-            )
+            # Without the body, which could echo the request's credential.
+            error_msg = f"Request to {url} failed with status code {response.status_code}"
             logger.error(error_msg)
             raise requests.exceptions.HTTPError(error_msg, response=response)
 

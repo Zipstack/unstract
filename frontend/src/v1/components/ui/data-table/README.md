@@ -28,7 +28,7 @@ const columns: DataTableColumn<Deployment>[] = [
   rowActions={(d) => [{ id: "edit", label: "Edit", onSelect: () => edit(d) }]}
   getRowTone={(d) => (d.lastRunFailed ? "failure" : "default")}
   loading={query.isPending}
-  error={query.isError ? { title: "Could not load deployments", onRetry: query.refetch } : null}
+  error={query.isError ? { title: "Could not load deployments", onRetry: query.refetch } : null} // a 403: NoPermission instead (screen-states README)
   filtered={search !== ""}
   toolbar={<Toolbar />}
   empty={<EmptyState … />}
@@ -130,7 +130,8 @@ const columns: DataTableColumn<Deployment>[] = [
 - **States**: loading (skeleton rows and a "Loading …" status), empty
   (`empty`), no results (`noResults`, while `filtered`), partial selection,
   all selected, error (`error`, an `InlineAlert` with Retry above the table;
-  with no rows, nothing under it).
+  with no rows, nothing under it). Loading and error carry the
+  `STATE_TEST_IDS` ids the E2E five-state helper looks for.
 
 ## Keyboard and screen readers
 

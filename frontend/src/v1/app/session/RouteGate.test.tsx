@@ -8,6 +8,7 @@ import {
   PluginProvider,
 } from "@v1/lib/plugins";
 import { useSession } from "@v1/lib/session";
+import { STATE_TEST_IDS } from "@v1/lib/testIds";
 import { currentOrganizationId } from "@v1/services/context";
 import type { SearchResponse } from "@v1/services/globalSearch";
 import {
@@ -304,6 +305,7 @@ describe("RouteGate", () => {
     mockApi(...sessionHandlers(member, { organizations, ...options }));
     renderGate("authenticated");
     expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.getByTestId(STATE_TEST_IDS.error)).toHaveTextContent(message);
     expect(screen.queryByTestId("where")).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
     expect(signOutAndLeave).toHaveBeenCalledTimes(1);
@@ -311,6 +313,28 @@ describe("RouteGate", () => {
     expect(
       screen.queryByRole("button", { name: "Sign out" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("offers sign-out when the organisation list answers 403", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    mockApi(
+      http.get("/api/v1/organization", () =>
+        HttpResponse.json(
+          {},
+          { status: 403, headers: { "X-Request-ID": "req-list" } },
+        ),
+      ),
+      ...sessionHandlers(member),
+    );
+    renderGate("authenticated");
+    expect(
+      await screen.findByRole("button", { name: "Sign out" }),
+    ).toBeInTheDocument();
+    // Support needs the refused request's id.
+    expect(screen.getByTestId(STATE_TEST_IDS.error)).toHaveTextContent(
+      "Request ID req-list",
+    );
+    expect(screen.queryByTestId(STATE_TEST_IDS.noPermission)).toBeNull();
   });
 
   it("renders a guest page for a guest, and sends a signed-in user into the app", async () => {
@@ -371,6 +395,7 @@ describe("RouteGate", () => {
     renderGate("authenticated", { wrap });
     await vi.waitFor(() => expect(started).toHaveBeenCalled());
     expect(screen.queryByText(/page for/)).not.toBeInTheDocument();
+    expect(screen.getByTestId(STATE_TEST_IDS.loading)).toBeInTheDocument();
     release();
     expect(await screen.findByText(/entitled:/)).toBeInTheDocument();
   });
@@ -387,6 +412,9 @@ describe("RouteGate", () => {
     expect(
       await screen.findByText("This page could not be loaded."),
     ).toBeInTheDocument();
+    expect(screen.getByTestId(STATE_TEST_IDS.error)).toHaveTextContent(
+      "This page could not be loaded.",
+    );
     expect(screen.queryByText(/page for/)).not.toBeInTheDocument();
     expect(report).toHaveBeenCalledTimes(1);
   });

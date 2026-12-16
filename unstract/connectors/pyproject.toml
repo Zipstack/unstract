@@ -36,7 +36,7 @@ dependencies = [
     "adlfs~=2026.8.0",          # For AzureCloudStorage
     "Office365-REST-Python-Client~=2.6.0",  # For SharePoint/OneDrive
     # Database connectors
-    "psycopg2-binary==2.9.9",                     # For Postgres, Redshift
+    "psycopg2-binary==2.9.13",                     # For Postgres, Redshift
     "snowflake-connector-python[pandas]~=4.6.0", # For Snowflake
     "google-cloud-bigquery==3.11.4",              # For Bigquery
     "pymssql==2.3.4",                             # For MSSQL

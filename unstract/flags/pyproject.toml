@@ -6,7 +6,9 @@ authors = [{ name = "Zipstack Inc.", email = "devsupport@zipstack.com" }]
 requires-python = ">=3.12,<3.13"
 readme = "README.md"
 #license = {text = "MIT"}
-dependencies = ["grpcio>=1.60.0", "grpcio-tools>=1.60.0", "protobuf>=4.25.0"]
+# Floor keeps every image that installs this package on grpcio 1.83+, whose TLS
+# channels offer the hybrid post-quantum group X25519MLKEM768.
+dependencies = ["grpcio>=1.83.0", "grpcio-tools>=1.60.0", "protobuf>=4.25.0"]
 
 # [build-system]
 # requires = ["hatchling"]
