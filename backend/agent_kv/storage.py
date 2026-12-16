@@ -185,8 +185,8 @@ def _review_text_ref(org_id: str, job_id: str) -> str:
 def write_review_text(org_id: str, job_id: str, text: str) -> None:
     """Park a multi-extractor job's OCR text until its review push runs.
 
-    Only `kv` returns the OCR text, and the parent pushes only once EVERY child
-    is terminal, which may be long after the `kv` child's finalize is gone. So
+    The text is the `kv` child's, and the parent pushes only once EVERY child is
+    terminal, which may be long after that child's finalize is gone. So
     the text is written under the PARENT's own directory, where nothing serves
     it to the API caller, and `delete_job_files` reaps it with that directory.
     """
