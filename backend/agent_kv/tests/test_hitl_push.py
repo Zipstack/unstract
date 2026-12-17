@@ -1313,6 +1313,36 @@ class TestAReviewAppThatCannotRouteAPacket:
         assert "no queue was named" in decision
         assert len(decision) <= 512, "the column is CharField(max_length=512)"
 
+    def test_a_long_rules_reason_under_the_prefix_still_fits_the_column(self, _rows):
+        """The rules gate DOES run on this branch -- `packet_kwarg` is cleared.
+
+        So the recorded text is the fallback prefix on top of a reason
+        `_rules_decision` had already bounded at the column width, and the
+        composed value is longer than either. `_record` catches the `DataError`
+        that causes, which drops the whole UPDATE: `hitl_pushed` and
+        `hitl_queue_class` go with it, and a job that WAS pushed reads as never
+        attempted. The sibling above passes vacuously because it carries no
+        rules, so the prefix is the entire decision there.
+        """
+        older = mock.MagicMock()
+        older.enqueue_api_record = _without_packet_id()
+        older.should_push_record.return_value = (True, "matched: " + "x" * 600)
+        with mock.patch.object(hitl, "_review_plugin", return_value=older):
+            job = _job(
+                queue="high-value-invoices",
+                hitl_packet_id="pkt_4f2a",
+                hitl_rules={"mode": "all"},
+            )
+            assert hitl.push_completed_job(job, {}) is True
+
+        written = _rows.objects.filter.return_value.update.call_args.kwargs
+        assert written["hitl_pushed"] is True
+        decision = written["hitl_push_decision"]
+        assert len(decision) <= 512, "the column is CharField(max_length=512)"
+        # Cut from the right: the prefix is the only record anywhere that the
+        # packet was dropped, while the reason is recoverable from the rules.
+        assert decision.startswith("packet 'pkt_4f2a' could not be routed")
+
 @pytest.mark.parametrize(
     ("input_name", "shown"),
     [

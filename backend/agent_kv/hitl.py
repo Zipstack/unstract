@@ -555,6 +555,11 @@ def push_completed_job(
         # return an empty one when no rules were carried -- which is exactly the
         # case a dropped packet produces, so appending to it would discard this.
         decision = f"{packet_fallback}. {decision}" if decision else packet_fallback
+        # Truncated after the prefix, not only inside `_rules_decision`: an
+        # over-long value makes `_record` drop the whole UPDATE, `hitl_pushed`
+        # included, so a job that WAS pushed reads as never attempted. Cut from
+        # the right -- the prefix is what a caller can learn nowhere else.
+        decision = decision[:_DECISION_MAX]
     if not selected:
         # INFO, not WARNING: a rule declining a job is the feature working.
         # The reason is stored as well, because the log line is gone by the

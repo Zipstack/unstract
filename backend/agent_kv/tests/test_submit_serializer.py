@@ -1713,3 +1713,39 @@ class TestCorrectFromCustomDataThroughTheSerializer:
         leaf = {"description": "One of: {{custom_data.codes}}"}
 
         assert self._submit(leaf, {"codes": "x" * 600}).errors == {}
+
+
+#: Spliced out of the encoded payload and replaced by the raw leaf text under
+#: test. A sentinel rather than string formatting, because the payload is
+#: mostly braces and escaping them all hides what is being sent.
+_LEAF = "__leaf__"
+
+
+@pytest.mark.parametrize(
+    "leaf,expected",
+    [
+        ('{"description": "x\\u0000y"}', "must not contain NUL"),
+        ('{"description": "d", "aliases": [1e400]}', "Infinity or NaN"),
+        ('{"description": "x\\ud800y"}', "unpaired surrogates"),
+    ],
+    ids=["nul-in-a-description", "inf-in-an-alias", "surrogate-in-a-description"],
+)
+@override_settings(AGENT_KV_KV_EXTRACTOR_ENABLED=True)
+def test_an_extractor_schema_postgres_cannot_store_is_a_400_not_a_500(leaf, expected):
+    """`keys` reaches the `jsonb` `dispatch_payload` of a QUEUED job unwalked.
+
+    The compiler is no defence against any of these: it accepts a NUL in a
+    description, and it *drops* a non-string alias while `queueing.payload_for`
+    stores the raw spec the caller sent. So the value reaches the column and
+    `job.save()` raises -- which makes this a 500 for the submit that happens
+    to be queued and a 202 for the one that got a slot, from one request.
+
+    Written as raw JSON because that is the only form these values have: each
+    is produced by `json.loads` of text a caller can send, and none can be
+    written as a Python literal that survives the trip.
+    """
+    entry = {"name": "kv", "keys": {"keys": {"a": _LEAF}}, "adapters": TABLE_ADAPTERS}
+    raw = json.dumps([entry]).replace(f'"{_LEAF}"', leaf)
+    s = SubmitSerializer(data=_data(extractors=raw))
+    assert not s.is_valid()
+    assert expected in _errs(s)

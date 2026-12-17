@@ -1325,6 +1325,12 @@ class SubmitSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 f"at most {len(SUPPORTED_EXTRACTORS)} extractors per job, one of each"
             )
+        # Guarded once over the decoded document: `keys` is a `JSONField` and
+        # `options` a `DictField`, both stored unwalked in the `jsonb`
+        # `dispatch_payload` of a QUEUED job. Ungated, a NUL in a leaf
+        # description is a 202 while the organisation has a free slot and a 500
+        # once it is at its ceiling -- one request, split by capacity.
+        reject_unstorable_json(entries, "extractors")
 
         validated = []
         for i, entry in enumerate(entries):
