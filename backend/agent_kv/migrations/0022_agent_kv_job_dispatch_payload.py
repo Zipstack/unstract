@@ -5,7 +5,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("agent_kv", "0017_agent_kv_org_rate_limit"),
+        ("agent_kv", "0021_agent_kv_org_rate_limit"),
     ]
 
     operations = [

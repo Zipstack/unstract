@@ -3,7 +3,7 @@
 `queueing.fail_expired_queued_jobs` grew a second arm this round --
 `WAITING_FOLLOWER`, a multi-extractor child that has been offered a slot and
 refused one -- and it ran unindexed on a table this PR indexes everywhere
-else. `0022_agent_kv_job_queued_idx` was added with the explicit argument that
+else. `0026_agent_kv_job_queued_idx` was added with the explicit argument that
 the promoter must not scan the backlog it is draining; the expiry runs on the
 same tick and got no equivalent.
 
@@ -21,7 +21,7 @@ an org-leading key is right there, while this sweep is installation-wide and
 orders by `created_at` with a LIMIT. Leading with `organization_id` would make
 this index unusable for the very query it exists for.
 
-See `0021_agent_kv_job_batch_idx` for the CONCURRENTLY/entrypoint hazard that
+See `0025_agent_kv_job_batch_idx` for the CONCURRENTLY/entrypoint hazard that
 the guard below exists for, and `0022` for the full operator runbook: the same
 `IF NOT EXISTS`-matches-on-name-alone and INVALID-after-interrupted-build
 traps apply here unchanged.
@@ -74,7 +74,7 @@ class Migration(migrations.Migration):
     ]
 
     dependencies = [
-        ("agent_kv", "0025_agent_kv_job_queued_at"),
+        ("agent_kv", "0027_agent_kv_job_queued_at"),
     ]
 
     operations = [

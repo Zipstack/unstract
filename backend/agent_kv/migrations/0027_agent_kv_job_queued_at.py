@@ -5,7 +5,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("agent_kv", "0024_merge_superextract_and_queueing"),
+        ("agent_kv", "0026_agent_kv_job_queued_idx"),
     ]
 
     operations = [

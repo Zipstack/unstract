@@ -96,7 +96,7 @@ class Migration(migrations.Migration):
     ]
 
     dependencies = [
-        ("agent_kv", "0020_agent_kv_job_hitl_packet_id"),
+        ("agent_kv", "0024_agent_kv_job_hitl_packet_id"),
     ]
 
     operations = [

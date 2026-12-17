@@ -13,7 +13,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("agent_kv", "0019_agent_kv_job_batch_id"),
+        ("agent_kv", "0023_agent_kv_job_batch_id"),
     ]
 
     operations = [

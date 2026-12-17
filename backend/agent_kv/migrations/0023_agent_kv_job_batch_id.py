@@ -26,7 +26,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("agent_kv", "0018_agent_kv_job_dispatch_payload"),
+        ("agent_kv", "0022_agent_kv_job_dispatch_payload"),
     ]
 
     operations = [

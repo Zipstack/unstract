@@ -10,7 +10,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
     dependencies = [
         ("account_v2", "0013_user_sessions_revoked_at"),
-        ("agent_kv", "0016_agentkvjob_hitl_pushed"),
+        ("agent_kv", "0020_agent_kv_job_org_created_idx"),
     ]
 
     operations = [

@@ -35,7 +35,7 @@ default schema and reports success, leaving the index in place.
 
 **And that does NOT stop the deploy** -- `entrypoint.sh` has no `set -e`, so the
 pods come up green on a half-migrated schema and every later migration in the
-project silently never applies. `0021_agent_kv_job_batch_idx` explains the chain
+project silently never applies. `0025_agent_kv_job_batch_idx` explains the chain
 in full; check `showmigrations` after any deploy that touches this.
 
 Run these in an INTERACTIVE `psql` session, where each statement is its own
@@ -100,7 +100,7 @@ class Migration(migrations.Migration):
     ]
 
     dependencies = [
-        ("agent_kv", "0021_agent_kv_job_batch_idx"),
+        ("agent_kv", "0025_agent_kv_job_batch_idx"),
     ]
 
     operations = [
