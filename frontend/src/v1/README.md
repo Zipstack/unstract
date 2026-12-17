@@ -254,12 +254,17 @@ only when a v1 page first renders.
   to the other version, a page without a component, an unknown `access`, an
   `admin` page shipped to `oss`, a page on `/landing` or `/setOrg` (the guard
   sends users there), or `toggle` on any page but Human Review (UN11, D14) and
-  its demo stand-in. `llm-whisperer` is a reserved first segment
-  (`RESERVED_FIRST_SEGMENTS` in `app/registry/patterns.ts`, from
-  `LLM_WHISPERER_PREFIX` in `lib/organizations.ts`), so the validator treats
-  `/:orgName/...` and `/llm-whisperer/...` as disjoint. It is a reservation
-  by v0's cloud router, which serves `/llm-whisperer/...` ahead of
-  `/:orgName/`; the backend does not refuse an organisation of that name.
+  its demo stand-in. `llm-whisperer` and `verticals` are reserved first
+  segments (`RESERVED_FIRST_SEGMENTS` in `app/registry/patterns.ts`, from
+  `LLM_WHISPERER_PREFIX` and `API_HUB_PREFIX` in `lib/organizations.ts`), so
+  the validator treats `/:orgName/...` as disjoint from `/llm-whisperer/...`
+  and `/verticals/...`. It is a reservation by v0's cloud router, which
+  serves both ahead of `/:orgName/`; the backend does not refuse an
+  organisation of either name.
+- Page keys are UN01–UN20 (Document Studio), LW01–LW07 (LLMWhisperer),
+  AH01–AH07 (API Hub) and `DEMO-…`. API Hub's pages keep their v0 URLs (D15)
+  and are cloud only; each one's host page (`pages/hub/`) renders a
+  `page.hub-*` slot that the cloud plugin fills.
 - Human Review's old-version preference is per user, per browser, in
   localStorage (`unstract.v1.oldVersion.<userId>`). `setOldVersion(on)` sets
   it, and the switch then moves the user to the mapped screen without a
@@ -314,9 +319,11 @@ a login.
 
 - **What mounts it.** `RouteGate` wraps a signed-in page in `AppShell` with
   the product `V1App`'s `shellProduct(entry)` picks: LLMWhisperer when every
-  `v1Routes` pattern starts with `/llm-whisperer/:orgName/`, Document Studio
-  when every one starts with `/:orgName/`. A guest page, one outside an
-  organisation, or one whose routes span both prefixes gets `null` and
+  `v1Routes` pattern starts with `/llm-whisperer/:orgName/`, API Hub when
+  every one is `/verticals` or below it, Document Studio when every one
+  starts with `/:orgName/`. API Hub's URLs carry no organisation (D15); its
+  shell takes the organisation from the session. A guest page, one outside
+  these prefixes, or one whose routes span two of them gets `null` and
   renders without a shell. The shell sits inside the gates, so a
   gate that withholds the page (cloud's entitlement screen, no permission)
   shows without the shell; the page's error boundary and loading state sit
@@ -325,23 +332,35 @@ a login.
   one v1 page to the next; the page itself starts clean because
   its component changes, and a new pathname clears an error.
 - **Products and their rails.** `shell/destinations.ts` declares each
-  product (`DOCUMENT_STUDIO`, `LLM_WHISPERER`): its name, mark, rail
+  product (`DOCUMENT_STUDIO`, `LLM_WHISPERER`, `API_HUB`): its name, mark, rail
   groups and search source (see Search and notifications). Every LLMWhisperer destination (Dashboard, API Keys, Playground,
-  My Account) is `plugin: true`, so it shows only when a plugin lists its id
-  in the registry's `rail`; without the cloud plugins its rail is empty. A
+  My Account) and every API Hub one (Home, Subscriptions, Administration) is
+  `plugin: true`, so it shows only when a plugin lists its id in the
+  registry's `rail`; without the cloud plugins their rails are empty. A
+  `staffOnly` destination (API Hub's Administration) shows only when the
+  session's `user.isStaff` is true. API Hub's `mark` is null: the cloud
+  product switcher draws it, and without one the top bar shows the name
+  alone.
+- **One active item.** The rail marks one item active: of those the
+  pathname is under (by `v0Path`, `activeOn`, or a flyout row's), the one
+  whose matching pattern has the most segments (`activeItemId`). So API
+  Hub's Home (`/verticals`) is active on an API's pages but gives way to
+  Subscriptions on `/verticals/subscriptions`. A
   destination's `description` is optional: without one the expanded rail
   shows no tooltip and the collapsed rail's tooltip is the label alone, for a
   link or a flyout (`railItemTooltip` in `shell/RailItem.tsx`).
 - **Switching organisation keeps the product.** The organisation switcher
   lands on the same section in the new organisation, so an LLMWhisperer page
   lands on the same LLMWhisperer section (`landingPath` in
-  `lib/organizations.ts`).
+  `lib/organizations.ts`). An API Hub page keeps its section, as its URL has
+  no organisation.
 - **Two bars or three.** A page shows its title in a `ContextBar` (two bars:
   top bar and context bar) and, if it has tabs, adds a `TabBar` (three bars).
   The context bar keeps its 52 even when no page fills it; the tab bar takes
   room only while one is mounted.
-- **`ContextBar`** (`title`, optional `back: { to, label }`, `subtitle`,
-  `actions`) renders the page's `<h1>`, so a page in the shell has no `<h1>`
+- **`ContextBar`** (`title`, optional `icon` (a Lucide glyph before the
+  title, as API Hub's top-level pages draw it), `back: { to, label }`,
+  `subtitle`, `actions`) renders the page's `<h1>`, so a page in the shell has no `<h1>`
   of its own. **`TabBar`** (`label`, `tabs`, `value`, `onValueChange`) only
   draws the tabs; the page renders the selected tab's content and, where a
   tab is a route, drives `value` from the URL and navigates on change (see
@@ -395,8 +414,8 @@ a login.
   it. RouteGate passes `search`, the P2-T10 `GlobalSearch` over the shell
   product's `search` source, which greys out each result no v1 page or route
   can open yet. A product whose `search` is null gets no search: no trigger
-  and no ⌘K or "/" shortcut. LLMWhisperer's is null until the portal has a
-  `SearchSource`. Nothing passes
+  and no ⌘K or "/" shortcut. LLMWhisperer's and API Hub's are null until
+  each has a `SearchSource`. Nothing passes
   `notifications` until P2-T11, so it does not show yet.
 - **Plugin routes (R6).** `pluginRoutes()` stays unmounted: no plugin
   declares a route yet, and mounting them means teaching `VersionSwitch` to
@@ -430,10 +449,10 @@ Every folder may import from itself. Test files (`*.test.ts(x)`,
 
 - `types.ts` names every slot and its props. Adding a slot is one line there.
 - A plugin is `plugins/<id>/manifest.ts` exporting `manifest` (`satisfies PluginManifest`), with `distributions` (`cloud`, `onprem`) and lazy `slots` and `routes`. The folder name is the id. A manifest may only `import type`: the build check loads it without bundling.
-- A manifest's optional `rail` lists the left-rail destinations it provides (ids from `RAIL_DESTINATIONS` in `lib/rail.ts`). The registry's `rail` is their union over this distribution's plugins; the shell shows a plugin-only destination (Agentic Studio, Human Review, and LLMWhisperer's Dashboard, API Keys, Playground and My Account, which the cloud `llm-whisperer` plugin provides) only when it is there. The check fails on an unknown id or one two plugins declare, and `plugin-matrix.json` lists each plugin's `rail`.
+- A manifest's optional `rail` lists the left-rail destinations it provides (ids from `RAIL_DESTINATIONS` in `lib/rail.ts`). The registry's `rail` is their union over this distribution's plugins; the shell shows a plugin-only destination (Agentic Studio, Human Review, LLMWhisperer's Dashboard, API Keys, Playground and My Account, which the cloud `llm-whisperer` plugin provides, and API Hub's Home, Subscriptions and Administration, which the cloud API Hub plugin provides) only when it is there. The check fails on an unknown id or one two plugins declare, and `plugin-matrix.json` lists each plugin's `rail`.
 - `<Slot id props fallback />` shows the fallback when no plugin fills the slot, silently. While a filler loads it shows `loading` if given, else the fallback; a route gate passes `loading` so the page does not show before the gate decides. A filler that fails to load or render shows `failed` if given, else the fallback (a route gate passes `failed`, so it never fails open), and is logged; outside a route gate, which shows its own alert, it also raises an error notification; each slot has its own error boundary. A failed load is reported once per slot until a load succeeds, and the slot waits 30 seconds (`SLOT_RETRY_MS`) before fetching the chunk again. A render error is reported each time a boundary catches one.
 - `VITE_DISTRIBUTION` (`oss`, the default, `cloud` or `onprem`) picks the plugins the build offers. The frontend Dockerfile takes it as a build arg in both the `development` and `builder` stages, and `vite build` fails on any other value.
-- Every build runs `scripts/v1-plugins.mjs`. It fails on a slot filled twice, two routes the router would match for the same URL (by two plugins, or by a plugin and a page in the v1 route registry, demo pages included; params, case and a final `*` count, and a `:param` first segment never takes the reserved `llm-whisperer`, via the registry's `patternsOverlap`) or a plugin with no distribution in any distribution, naming both owners. It writes `plugin-matrix.json` to the build output: the build's `distribution` and the plugins this build carries. The cloud overlay removes plugins outside the target distribution first, so the matrix of an OSS image is empty. `node scripts/v1-plugins.mjs` prints the matrix.
+- Every build runs `scripts/v1-plugins.mjs`. It fails on a slot filled twice, two routes the router would match for the same URL (by two plugins, or by a plugin and a page in the v1 route registry, demo pages included; params, case and a final `*` count, and a `:param` first segment never takes the reserved `llm-whisperer` or `verticals`, via the registry's `patternsOverlap`) or a plugin with no distribution in any distribution, naming both owners. It writes `plugin-matrix.json` to the build output: the build's `distribution` and the plugins this build carries. The cloud overlay removes plugins outside the target distribution first, so the matrix of an OSS image is empty. `node scripts/v1-plugins.mjs` prints the matrix.
 - `plugin-matrix.json` also has `distributions` (for `oss`, `cloud` and `onprem`, the ids among this build's manifests) and `plugins` (each one's distributions, slots and routes). In a built image only `distributions[distribution]` is meaningful: the overlay has already removed the other distributions' plugins.
 - The check also fails on a slot id or distribution the contract does not define, a slot value or route `load` that is not a function, a route without a string `path`, a route path the route registry's `patternProblem` rejects (for example `:id?`, or no leading `/`), and a `plugins/` folder with no `manifest.ts`. tsc never sees an overlaid manifest, so these run-time checks stand in for `satisfies PluginManifest`. A manifest that fails to resolve an import is told it may only `import type`.
 - v0's optional-plugin stub skips `src/v1`, so a missing module in v1 fails the build.

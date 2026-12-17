@@ -15,7 +15,11 @@ import type { SearchRoute } from "@v1/services/globalSearch";
  * A registry page key: `PageKey` in app/registry/types.ts, restated because
  * the shell may not import app/. app/api.test.ts checks the two agree.
  */
-export type SearchPageKey = `UN${string}` | `LW${string}` | `DEMO-${string}`;
+export type SearchPageKey =
+  | `UN${string}`
+  | `LW${string}`
+  | `AH${string}`
+  | `DEMO-${string}`;
 
 /**
  * (page key, v1 pattern, params) -> URL, or null when the page is not

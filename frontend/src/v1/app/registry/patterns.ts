@@ -1,6 +1,6 @@
 /** Route-pattern helpers for the registry: the subset of React Router patterns it accepts. */
 
-import { LLM_WHISPERER_PREFIX } from "@v1/lib/organizations";
+import { API_HUB_PREFIX, LLM_WHISPERER_PREFIX } from "@v1/lib/organizations";
 
 const PARAM = /^:[A-Za-z_]\w*$/;
 const STATIC = /^[A-Za-z0-9._~-]+$/;
@@ -46,6 +46,7 @@ export function paramNames(pattern: string): string[] {
  */
 export const RESERVED_FIRST_SEGMENTS: readonly string[] = [
   LLM_WHISPERER_PREFIX,
+  API_HUB_PREFIX,
 ];
 
 const isReserved = (segment: string) =>
