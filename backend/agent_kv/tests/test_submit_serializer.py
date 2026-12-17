@@ -46,6 +46,7 @@ from agent_kv.execution_serializers import (  # noqa: E402
     ExtractorSerializer,
     KVOptionsSerializer,
     SubmitSerializer,
+    reject_unstorable_json,
 )
 
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")
@@ -1749,3 +1750,20 @@ def test_an_extractor_schema_postgres_cannot_store_is_a_400_not_a_500(leaf, expe
     s = SubmitSerializer(data=_data(extractors=raw))
     assert not s.is_valid()
     assert expected in _errs(s)
+
+
+def test_a_document_too_deep_to_re_encode_is_a_400_not_a_500():
+    """`RecursionError` is a `RuntimeError`, so neither clause of the guard
+    catches it by type and an escape is a 500 on input the caller controls --
+    the hazard `validate_extractors` already handles on the parse side.
+
+    Driven by making the encoder raise, because on CPython 3.12 it cannot: the
+    encoder and the decoder share one recursion budget and both stop at depth
+    9997, so any document that parsed can be re-encoded. A test asserting a
+    boundary depth would be asserting a fixture that does not exist.
+    """
+    with mock.patch.object(json, "dumps", side_effect=RecursionError):
+        with pytest.raises(serializers.ValidationError) as caught:
+            reject_unstorable_json({"a": 1}, "extractors")
+
+    assert "nested too deeply" in str(caught.value)

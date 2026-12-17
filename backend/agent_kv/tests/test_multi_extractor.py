@@ -1096,3 +1096,89 @@ class TestReviewPush(MultiExtractorTestCase):
 
         m_push.assert_not_called()
         assert self.storage.parked == {}
+
+
+_PRESIGNED_URL = (
+    "https://acme.s3.amazonaws.com/in/doc.pdf?X-Amz-Signature=deadbeef"
+)
+
+
+class TestAFetchedDocumentIsDropped(MultiExtractorTestCase):
+    """`_accept_one_file` closes a fetched document in a `finally`; this path
+    closed it only when a gate refused one, so an accepted submit held it to
+    the end of the request -- which runs on into a sync wait of up to
+    `AGENT_KV_MAX_TIMEOUT_SECONDS`.
+
+    `TemporaryUploadedFile` unlinks on close and its `tempfile` finalizer
+    unlinks again when the last reference dies, so this is about WHEN the
+    space comes back, not whether.
+    """
+
+    def submit_presigned(self, fetched, **over):
+        with (
+            mock.patch.object(ev, "SubmitSerializer") as m_cls,
+            mock.patch.object(ev.presigned, "fetch", return_value=fetched),
+            mock.patch.object(ev, "validated_upload"),
+            mock.patch.object(ev, "page_counts", return_value=(3, 3)),
+        ):
+            v = _validated(file=None, **over)
+            m_cls.return_value.is_valid.return_value = True
+            m_cls.return_value.validated_data = v
+            m_cls.return_value.file_specs = [
+                {
+                    "upload": None,
+                    "url": _PRESIGNED_URL,
+                    "pages_total": None,
+                    "pages_selected": None,
+                }
+            ]
+            req = APIRequestFactory().post(
+                "/api/v1/agentic-extract/", {}, format="multipart"
+            )
+            req.META["HTTP_AUTHORIZATION"] = f"Bearer {self.key.key}"
+            return ev.SubmitView.as_view()(req)
+
+    @staticmethod
+    def _fetched():
+        fetched = mock.Mock(name="fetched", size=1024)
+        fetched.name = "doc.pdf"
+        return fetched
+
+    def test_it_is_dropped_once_every_child_is_staged(self):
+        fetched = self._fetched()
+
+        resp = self.submit_presigned(fetched)
+
+        assert resp.status_code == 202, resp.data
+        fetched.close.assert_called_once_with()
+
+    def test_it_is_dropped_when_staging_fails(self):
+        fetched = self._fetched()
+
+        with mock.patch.object(ev, "stage_input", side_effect=RuntimeError("bucket")):
+            resp = self.submit_presigned(fetched)
+
+        assert resp.status_code == 500
+        fetched.close.assert_called_once_with()
+
+    def test_an_uploaded_document_is_left_to_the_request(self):
+        """Django's upload handling owns it; closing one we did not fetch
+        would take a file the request may still read."""
+        upload = mock.Mock(name="upload", size=1024)
+        upload.name = "doc.pdf"
+
+        with mock.patch.object(ev, "SubmitSerializer") as m_cls:
+            v = _validated(file=upload)
+            m_cls.return_value.is_valid.return_value = True
+            m_cls.return_value.validated_data = v
+            m_cls.return_value.file_specs = [
+                {"upload": upload, "url": None, "pages_total": 3, "pages_selected": 3}
+            ]
+            req = APIRequestFactory().post(
+                "/api/v1/agentic-extract/", {}, format="multipart"
+            )
+            req.META["HTTP_AUTHORIZATION"] = f"Bearer {self.key.key}"
+            resp = ev.SubmitView.as_view()(req)
+
+        assert resp.status_code == 202, resp.data
+        assert upload.close.call_count == 0

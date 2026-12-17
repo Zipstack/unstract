@@ -499,19 +499,30 @@ def reject_unstorable_json(value, field_name: str) -> str:
         # either, but `json.loads` produces them from overflow, and the
         # default `allow_nan` would then re-emit the non-standard `Infinity`.
         encoded = json.dumps(value, allow_nan=False)
+        # A lone surrogate survives `json.loads`, and the default
+        # `ensure_ascii` re-escapes it, so it survives the dump above too --
+        # it fails only when the value itself is encoded on the way to the
+        # column. Re-dumping without the escaping is what surfaces it.
+        json.dumps(value, ensure_ascii=False).encode("utf-8")
+    # BEFORE the `ValueError` clause: it is a subclass of one.
+    except UnicodeEncodeError as e:
+        raise serializers.ValidationError(
+            f"{field_name} must not contain unpaired surrogates"
+        ) from e
     except ValueError as e:
         raise serializers.ValidationError(
             f"{field_name} must not contain Infinity or NaN"
         ) from e
-    # A lone surrogate survives `json.loads`, and the default `ensure_ascii`
-    # re-escapes it, so it survives the dump above too -- it fails only when
-    # the value itself is encoded on the way to the column. Re-dumping
-    # without the escaping is what surfaces it.
-    try:
-        json.dumps(value, ensure_ascii=False).encode("utf-8")
-    except UnicodeEncodeError as e:
+    except RecursionError as e:
+        # A `RuntimeError`, so neither clause above catches it, and an escape
+        # here is a 500 on a document the caller controls -- the same hazard
+        # `validate_extractors` already handles on the parse side. Insurance
+        # rather than a live bug: measured on CPython 3.12 the encoder and the
+        # decoder share one budget and both stop at depth 9997, so anything
+        # that parsed can be re-encoded. An interpreter where they differ
+        # would reopen it, and this costs one clause.
         raise serializers.ValidationError(
-            f"{field_name} must not contain unpaired surrogates"
+            f"{field_name} is nested too deeply to validate"
         ) from e
     if _contains_nul(value):
         raise serializers.ValidationError(f"{field_name} must not contain NUL")

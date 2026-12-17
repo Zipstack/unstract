@@ -1333,14 +1333,22 @@ def _accept_multi(
             ),
         )
 
+    # A document we FETCHED is ours to close; an uploaded one is the request's
+    # and is left alone. `TemporaryUploadedFile` does unlink on close, and its
+    # `tempfile` finalizer unlinks again when the last reference dies -- so
+    # this is about WHEN, not whether. Released as soon as staging is done,
+    # because the request runs on from there into a sync wait of up to
+    # `AGENT_KV_MAX_TIMEOUT_SECONDS`, and leaving it to the frame holds a file
+    # of up to `AGENT_KV_MAX_FILE_SIZE_MB` open for all of it, once per
+    # in-flight submit. `_accept_one_file` closes it in a `finally` for the
+    # same reason.
+    fetched = None
     try:
         # `_document_for` FETCHES for a presigned spec, and `presigned.fetch`
         # raises. Uncaught here, every caller-side condition -- an expired
         # signature, a 403, a 404, a deadline, a read timeout -- became a bare
         # 500 "A server error occurred", where the single-extractor path
-        # answers with the reason. The fetched temporary file leaked with it:
-        # nothing else deletes one, since it was not made by Django's upload
-        # handling.
+        # answers with the reason.
         try:
             upload, doc_error = _document_for(spec, v)
         except presigned.PresignedFetchError as refusal:
@@ -1357,6 +1365,7 @@ def _accept_multi(
             if upload is not None:
                 upload.close()
             raise ValidationError({"presigned_urls": [doc_error]})
+        fetched = upload if (spec["url"] and upload is not None) else None
         common = {
             "api_key": agent_kv_key,
             "organization_id": agent_kv_key.organization_id,
@@ -1410,6 +1419,8 @@ def _accept_multi(
         # for SLOT_TTL_SECONDS (6h).
         AgentKVConcurrencyLimiter.release(org_id, str(leader_id))
         promote_after_release(agent_kv_key.organization_id)
+        if fetched is not None:
+            fetched.close()
         raise
 
     staged = []
@@ -1445,6 +1456,10 @@ def _accept_multi(
             {"job_id": str(parent.id), "status": "failed", "error": message},
             status=500,
         )
+    finally:
+        # Staging is the last read of the document; see `fetched` above.
+        if fetched is not None:
+            fetched.close()
 
     if not multi.dispatch_child(leader, parent=parent, slot_held=True):
         # The leader is FAILED and its slot released (`dispatch_child`). A job
