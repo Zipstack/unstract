@@ -439,6 +439,10 @@ class TestChallengeRetryTypeConversion:
     def test_second_answer_not_found_is_null(self, output_type, replies, second_answer):
         assert self._run(output_type, replies, second_answer) is None
 
+    @pytest.mark.parametrize("answer", ["NA.", "'NA'"])
+    def test_repeated_not_found_answer_is_null(self, answer):
+        assert self._run(PSKeys.TEXT, [answer], answer) is None
+
     def test_kept_first_answer_is_not_converted_again(self):
         assert self._run(PSKeys.NUMBER, ["12", "12"], None) == 12.0
 

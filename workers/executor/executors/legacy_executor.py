@@ -1653,13 +1653,13 @@ class LegacyExecutor(BaseExecutor):
         first_answer = structured_output.get(prompt_name)
         try:
             challenger.run()
-            if structured_output.get(prompt_name) != first_answer:
-                self._convert_challenged_answer(
-                    output=output,
-                    structured_output=structured_output,
-                    llm=llm,
-                    metadata=metadata,
-                )
+            self._convert_challenged_answer(
+                output=output,
+                first_answer=first_answer,
+                structured_output=structured_output,
+                llm=llm,
+                metadata=metadata,
+            )
         except LegacyExecutorError as e:
             # Flush before bubbling so partial rows survive.
             e.partial_usage_records = (
@@ -1674,6 +1674,7 @@ class LegacyExecutor(BaseExecutor):
     @staticmethod
     def _convert_challenged_answer(
         output: dict[str, Any],
+        first_answer: Any,
         structured_output: dict[str, Any],
         llm: Any,
         metadata: dict[str, Any],
@@ -1688,7 +1689,7 @@ class LegacyExecutor(BaseExecutor):
         # The retry prompt asks for 'NA', quotes included, when nothing is found.
         if answer.strip(" \n\t'\"`.").lower() == "na":
             structured_output[prompt_name] = None
-        else:
+        elif answer != first_answer:
             LegacyExecutor._apply_type_conversion(
                 output=output,
                 answer=answer,
