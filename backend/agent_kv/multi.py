@@ -151,40 +151,25 @@ def dispatch_child(child, *, parent, slot_held: bool = False) -> bool:
     leader fails the whole job while a failed follower is just one extractor
     that did not run.
     """
-    # The master stop, BEFORE the claim. `sample.env` calls
-    # `AGENT_KV_EXTRACTION_ENABLED` "the lever to reach for" and promises
-    # nothing further is dispatched or billed, but its only enforcement sites
-    # were submit validation and the queue promoter. Every in-flight
-    # multi-extractor job kept starting NEW extractor runs through this
-    # function -- from each stage report, and from every sweep tick -- so an
-    # operator pulling the lever during a spend incident did not get a stop.
+    # EXPIRY FIRST -- before the master stop below, and before the claim. A
+    # follower holds no slot while it waits for its leader, so a capacity
+    # shortage or a pause can carry it past `expires_at`, and `JobResultView`
+    # refuses a result past that window: dispatching one spends an extraction
+    # and bills for it with nowhere for the caller to read it.
     #
-    # Left waiting, not failed, and unclaimed so nothing has to be rolled
-    # back: the stop is reversible by design, and the queue promoter freezes
-    # its rows the same way so they resume when it is turned back on.
-    if not settings.AGENT_KV_EXTRACTION_ENABLED:
-        logger.info(
-            "agent-kv: AGENT_KV_EXTRACTION_ENABLED is off; child %s of job %s "
-            "left waiting rather than dispatched",
-            child.id,
-            parent.id,
-        )
-        return False
-
-    # EXPIRY, before the claim and for the reason the queue promoter checks it.
-    # A follower holds no slot while it waits for its leader, so a capacity
-    # shortage or a pause can carry it past `expires_at` -- and `JobResultView`
-    # refuses a result past that window, so dispatching one spends an
-    # extraction and bills for it with nowhere for the caller to read it.
+    # Ahead of the stop because the retention promise is not the operator's to
+    # suspend -- the rule `fail_expired_queued_jobs`'s TTL arm already follows.
+    # A follower frozen by the stop never reaches the slot refusal that stamps
+    # `queued_at`, and that column is what `WAITING_FOLLOWER` selects on while
+    # `QUEUED` wants a `dispatch_payload` no child carries. Check the stop
+    # first and nothing in the system can reclaim the document: both sweep
+    # arms miss the row and `run_ttl_cleanup` skips anything not terminal.
     #
-    # FAILED here rather than left for the sweep. The expiry phase selects
-    # waiting followers on `queued_at IS NOT NULL`, and that column is stamped
-    # only when a SLOT is refused -- a follower still waiting for its leader
-    # has none, so refusing to dispatch and walking away would leave it PENDING
-    # with nothing in the system able to reap it and its parent never rolling
-    # up. `require` carries the whole predicate into the UPDATE, so a child a
-    # concurrent caller has already claimed is never failed out from under it;
-    # the in-memory read is only a filter that keeps this off the common path.
+    # FAILED here rather than left for the sweep, for that same `queued_at`
+    # reason. `require` carries the whole predicate into the UPDATE, so a child
+    # a concurrent caller has already claimed is never failed out from under
+    # it; the in-memory read is only a filter that keeps this off the common
+    # path.
     if child.expires_at is not None and child.expires_at < timezone.now():
         from agent_kv.queueing import QUEUE_EXPIRED_ERROR
 
@@ -205,6 +190,24 @@ def dispatch_child(child, *, parent, slot_held: bool = False) -> bool:
                 child.id,
                 parent.id,
             )
+        return False
+
+    # The master stop, BEFORE the claim. `sample.env` calls
+    # `AGENT_KV_EXTRACTION_ENABLED` "the lever to reach for" and promises
+    # nothing further is dispatched or billed; this is the enforcement site
+    # that catches a multi-extractor job already in flight when it comes down,
+    # which submit validation and the queue promoter cannot see.
+    #
+    # Left waiting, not failed, and unclaimed so nothing has to be rolled
+    # back: the stop is reversible by design, and the queue promoter freezes
+    # its rows the same way so they resume when it is turned back on.
+    if not settings.AGENT_KV_EXTRACTION_ENABLED:
+        logger.info(
+            "agent-kv: AGENT_KV_EXTRACTION_ENABLED is off; child %s of job %s "
+            "left waiting rather than dispatched",
+            child.id,
+            parent.id,
+        )
         return False
 
     claim = uuid.uuid4()

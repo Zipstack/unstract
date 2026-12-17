@@ -500,6 +500,43 @@ class TestFollowerRelease(MultiExtractorTestCase):
         assert row.error == queueing.QUEUE_EXPIRED_ERROR
         assert row.task_id is None
 
+    def test_a_follower_that_expires_under_the_stop_is_still_failed(self):
+        """The retention promise is not the operator's to suspend.
+
+        The two tests above cover each condition alone, and together they left
+        a hole. The stop returned BEFORE the expiry check, so a follower whose
+        leader finished while the lever was down kept `queued_at` NULL -- and
+        that column is exactly what `WAITING_FOLLOWER` selects on, while
+        `QUEUED` wants a `dispatch_payload` a child never carries. Neither arm
+        of `fail_expired_queued_jobs` could see the row, and `run_ttl_cleanup`
+        skips anything not TERMINAL. Nothing in the system could reclaim the
+        document, which sat past its retention window for as long as the
+        operator left the stop on.
+
+        Failing it costs nothing the stop protects: past `expires_at` the
+        result is unreadable anyway, so there is no extraction to spend and
+        nothing to roll back when the lever comes up.
+        """
+        _, children = self.parent_and_children(self.submit())
+        follower = children["table"]
+        AgentKVJob.objects.filter(id=follower.id).update(
+            expires_at=timezone.now() - timedelta(seconds=1)
+        )
+        before = list(self.dispatched)
+
+        with override_settings(AGENT_KV_EXTRACTION_ENABLED=False):
+            self.stage(children["kv"], "document_processing", "done")
+            maintenance.run_sweep()
+
+        assert self.dispatched == before, "an expired follower was dispatched"
+        row = AgentKVJob.objects.get(id=follower.id)
+        assert row.status == JobStatus.FAILED, (
+            "left PENDING with queued_at NULL, which no sweep arm selects and "
+            "run_ttl_cleanup skips: the document is held past its window"
+        )
+        assert row.error == queueing.QUEUE_EXPIRED_ERROR
+        assert row.queued_at is None, "the stop returns before the slot refusal"
+
     def test_the_leaders_slot_is_freed_before_its_follower_asks_for_one(self):
         """At a ceiling of 1 this ordering is the difference between a job that
         finishes and one that fails on the wait budget.

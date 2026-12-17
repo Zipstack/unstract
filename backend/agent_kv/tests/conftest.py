@@ -3,8 +3,21 @@
 import pytest
 from django.core.cache import cache
 from django.test import override_settings
+from django.urls import get_resolver
 
 from agent_kv import queueing
+
+# Force the root URLconf to import HERE, before any `override_settings` below
+# is active. Django resolves it lazily, and these tests reach it on the 500
+# path, so the first test to take that path imports `api_v2.urls` -- and
+# `api_v2.rate_limiter` calls `get_redis_connection("default")` at MODULE
+# level, which raises `NotImplementedError` against the LocMem cache this file
+# installs. (`agent_kv.rate_limiter` wraps the same call in a function for
+# exactly this reason.) In a whole-suite run an earlier module has already
+# imported it under the real cache, which is why the failure appeared only
+# when this package was run on its own -- including from the pre-commit
+# test-selection hook.
+get_resolver().url_patterns
 
 #: Same rationale as `test_rate_limiter.py`'s own override, plus one this suite
 #: learned the hard way: **the unit tier runs with no Redis at all**, so the

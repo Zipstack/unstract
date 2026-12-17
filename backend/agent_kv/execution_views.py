@@ -1894,17 +1894,9 @@ class JobCancelView(APIView):
             # so without this release its slot would leak until the 6h TTL.
             # That is what this release is for, and all it is for.
             #
-            # It used to fire for ANY non-terminal job, including one
-            # mid-run. Nothing revokes a running executor -- `job.task_id`
-            # is written at dispatch and never read again -- so the engine
-            # kept running, kept calling LLMs and kept billing while its
-            # slot was handed to the next submit. Submit-then-cancel in a
-            # loop therefore ran arbitrarily many concurrent extractions
-            # against a ceiling of `AGENT_KV_CONCURRENT_LIMIT`, all paid for.
-            #
-            # Narrowing loses nothing: a mid-run cancel's slot is released
-            # by `FinalizeView`'s `finally` when the executor's callback
-            # lands, and `release()` is idempotent (zrem).
+            # Only a job that never dispatched releases a slot here; see
+            # `JobStatusView.delete` for why the mid-run case must not, and
+            # what releases it instead.
             freed = False
             if _never_dispatched(job):
                 AgentKVConcurrencyLimiter.release(str(job.organization_id), str(job.id))

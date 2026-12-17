@@ -777,7 +777,7 @@
         "type": "object"
       },
       "ResultResponse": {
-        "description": "A terminal job's result.\n\n`success` describes the **job** and is the one key to branch on. A\ncancelled job whose extraction had already finished and been billed\ncarries `success: true` with `status: \"cancelled\"`; a job that failed at a\nlater stage having completed its extraction carries `success: false` with\n`extraction_salvaged: true`. See `docs/agent-kv-api.md` \u00a77.3.\n\nThe optional blocks respond to the three query flags, and the `hitl_*` and\n`custom_data` echoes live on the job row rather than in the stored result,\nso they survive a purge.",
+        "description": "A terminal job's result.\n\n`success` describes the **job** and is the one key to branch on. A\ncancelled job whose extraction had already finished and been billed\ncarries `success: true` with `status: \"cancelled\"`; a job that failed at a\nlater stage having completed its extraction carries `success: false` with\n`extraction_salvaged: true`. See `docs/agent-kv-api.md` \u00a75.\n\nThe optional blocks respond to the three query flags, and the `hitl_*` and\n`custom_data` echoes live on the job row rather than in the stored result,\nso they survive a purge.",
         "properties": {
           "custom_data": {},
           "error": {

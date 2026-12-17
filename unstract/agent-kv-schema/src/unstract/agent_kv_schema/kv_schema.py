@@ -141,21 +141,8 @@ def _parse_aliases(raw: Any, path: str) -> list[str]:
     """Validate and normalise a leaf's `aliases`.
 
     Strict about the type, like `_dedup` above and `_constraints` in
-    `compile.py`, and for a sharper reason than tidiness: this used to be
-    `list(node.get("aliases", []))`, which
-
-    * turned the single most likely author mistake, `"aliases": "Vendor"`,
-      into SIX one-character aliases -- under the ten-alias cap, so it
-      compiled and submitted clean, and every one of them would now reach the
-      prompt;
-    * turned `"aliases": {"Vendor": 1}` into `["Vendor"]`, reading a key out
-      of a mapping nobody meant as a list; and
-    * raised `TypeError` on `"aliases": 5`, which `compile_schema` does not
-      catch (it maps `ValueError`), so a one-character typo in a submitted
-      schema was a 500 rather than a 400.
-
-    None of that mattered while nothing read the field. It matters now that
-    the prompt does.
+    `compile.py`, and for a sharper reason than tidiness now that the prompt
+    reads the field.
 
     Normalisation is whitespace-stripping and exact de-duplication, both for
     the prompt's sake: a repeated alias is repeated instruction, and a

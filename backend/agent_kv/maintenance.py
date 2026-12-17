@@ -74,11 +74,11 @@ _CACHE_SWEEP_LIMIT = 500
 #: accepted -- the queue would work for an hour and then start killing its own
 #: backlog. Queued jobs have their own bound and their own error; see
 #: `queueing.fail_expired_queued_jobs`.
-_NEVER_DISPATCHED = {
-    "status": JobStatus.PENDING,
-    "dispatched_at__isnull": True,
-    "dispatch_payload__isnull": True,
-}
+#: DERIVED from `queueing.QUEUED`, not restated beside it. The two are the
+#: same predicate differing in that one column, so deriving is what makes the
+#: coupling structural: a key added to `QUEUED` reaches this phase instead of
+#: silently leaving it selecting a shape the queue no longer means.
+_NEVER_DISPATCHED = {**queueing.QUEUED, "dispatch_payload__isnull": True}
 
 #: Phase 2's candidates. DISPATCHED/RUNNING is the ordinary case; the PENDING
 #: arm is the promoter's claim window.

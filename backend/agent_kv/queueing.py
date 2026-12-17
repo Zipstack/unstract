@@ -606,14 +606,8 @@ def fail_expired_queued_jobs() -> int:
     # past the window the docs state. `run_ttl_cleanup` cannot reclaim it --
     # that phase filters on TERMINAL status and these rows are PENDING -- so
     # while this function returned 0 under the stop, NOTHING in the system
-    # could reclaim them.
-    #
-    # This replaces a trade recorded here that does not hold: gating the whole
-    # phase was justified as "reversible, and the alternative is not". A stop
-    # left on past AGENT_KV_RESULT_TTL_DAYS is not reversible -- those jobs'
-    # results are gone when it lifts -- and the retention promise is not the
-    # operator's to suspend. What the gate was protecting is narrower than
-    # what it covered: see the budget arms below.
+    # could reclaim them. The retention promise is not the operator's to
+    # suspend. What the stop IS for is narrower: see the budget arms below.
     expired = list(
         AgentKVJob.objects.filter(
             Q(**QUEUED, expires_at__lt=now) | Q(**WAITING_FOLLOWER, expires_at__lt=now)

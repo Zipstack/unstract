@@ -231,7 +231,7 @@ class ResultResponse(serializers.Serializer):
     cancelled job whose extraction had already finished and been billed
     carries `success: true` with `status: "cancelled"`; a job that failed at a
     later stage having completed its extraction carries `success: false` with
-    `extraction_salvaged: true`. See `docs/agent-kv-api.md` §7.3.
+    `extraction_salvaged: true`. See `docs/agent-kv-api.md` §5.
 
     The optional blocks respond to the three query flags, and the `hitl_*` and
     `custom_data` echoes live on the job row rather than in the stored result,

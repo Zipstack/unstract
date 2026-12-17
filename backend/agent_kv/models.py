@@ -474,13 +474,11 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
         only when both are empty, and `hitl_packet_id` is the
         highest-precedence of the four review sources.
 
-        One predicate with one home, because four sites spread across three
-        modules each asked this question and three of them asked it as
-        `hitl_queue_name` alone. A multi-extractor job routed by packet was
-        therefore never pushed and never logged: its OCR text was fetched and
-        discarded, its roll-up skipped the push, and its document was never
-        staged for the reviewer to look at. Reading a bare `hitl_queue_name`
-        anywhere outside this property is how that returns.
+        One predicate with one home, because this question was asked at four
+        sites across three modules and three of them asked it as
+        `hitl_queue_name` alone, so a packet-routed job was silently never
+        pushed. Reading a bare `hitl_queue_name` anywhere outside this
+        property is how that returns.
 
         Callers fetching with `.only()` must include BOTH columns.
         """

@@ -60,7 +60,7 @@ class ArraySpec:
     #: read by nothing beyond `compile._reject_unknown_key_columns` checking
     #: the name resolves -- so declaring it on a stored schema now CHANGES
     #: extraction output: rows agreeing on the key column collapse even where
-    #: other cells differ. See `docs/agent-kv-api.md` 6.2.
+    #: other cells differ. See `docs/agent-kv-api.md` §13.
     key_column: str = ""
     required: bool = False
     #: Collapse rows identical in EVERY extracted cell? Declared per array as

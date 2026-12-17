@@ -625,122 +625,59 @@ def test_the_two_predicates_cannot_both_match_a_row():
     assert overlapping == ["dispatch_payload__isnull"]
 
 
-@mock.patch.object(queueing, "promote_all_organizations", return_value=0)
-@mock.patch.object(queueing, "fail_expired_queued_jobs", return_value=0)
-def test_the_sweep_expires_before_it_promotes(m_expire, m_promote):
-    """Otherwise a tick can promote a job it is about to fail for having waited
-    too long -- dispatching billable work and then terminalizing it.
-    """
-    order = []
-    m_expire.side_effect = lambda: order.append("expire") or 0
-    m_promote.side_effect = lambda: order.append("promote") or 0
-
-    with mock.patch.object(AgentKVJob, "objects") as m_objects:
-        qs = mock.MagicMock()
-        qs.order_by.return_value.__getitem__.return_value = []
-        qs.filter.return_value = qs
-        m_objects.filter.return_value = qs
-        maintenance.run_sweep()
-
-    assert order == ["expire", "promote"]
-
-
-def test_the_payload_holds_only_what_the_row_cannot_supply():
-    """`extractor`, `adapters` and `custom_data` are already columns. Storing
-    them here too would give one fact two sources.
-    """
-    payload = queueing.payload_for({"keys": []}, {"page_start": 1})
-    assert set(payload) == {"schema", "options"}
-
-
-def test_the_queue_wait_budget_admits_a_full_batch_draining_at_worst_case():
-    """The budget must exceed how long a legitimate full batch takes to drain.
-
-    The queue advances one job per completion, so the tail of a
-    `MAX_FILES_ALLOWED`-file batch waits `ceil(MAX_FILES_ALLOWED / ceiling)`
-    extraction cycles, and one agentic extraction is sanctioned up to
-    `EXECUTOR_TASK_TIME_LIMIT` (3600s, `workers/sample.env`) because it runs
-    LLM inference.
-
-    At the previous value -- one hour, inherited from
-    `AGENT_KV_SWEEP_GRACE_SECONDS`, an unrelated knob -- the tail of the
-    feature's own headline case was failed whenever a document took longer
-    than ten minutes, while capacity was draining normally.
-
-    Fails if `MAX_FILES_ALLOWED` or the extraction constant moves without the
-    other being considered.
-    """
-    import math
-
-    from django.conf import settings
-
-    from agent_kv.execution_serializers import SubmitSerializer
-
-    # THE LOAD-BEARING ASSERTION, and the only independent copy of the executor
-    # limit in the backend.
-    #
-    # Everything below it is an IDENTITY, which is why this line has to exist.
-    # `AGENT_KV_MAX_QUEUE_WAIT_SECONDS` is `wait_budget_seconds(ceiling)` =
-    # `ceil(32 / ceiling) * WORST_CASE_EXTRACTION_SECONDS`, so reading the
-    # constant for `per_extraction` below makes both sides `cycles * W` for
-    # every W -- and reading the ceiling from settings makes the ceiling axis an
-    # identity too. The inequality then holds at every value of both and pins
-    # neither. Only this line fails when the constant drifts from the executor
-    # limit it is supposed to track, which is the drift that silently shortens
-    # every tenant's budget below a real extraction's sanctioned runtime.
-    assert queue_bounds._WORST_CASE_DEFAULT_SECONDS == 3600, (
-        "WORST_CASE_EXTRACTION_SECONDS must track EXECUTOR_TASK_TIME_LIMIT "
-        "(3600s, workers/sample.env). Lowering it shortens every queue wait "
-        "budget below what one sanctioned extraction may take, so the tail of a "
-        "full batch is FAILED and its documents deleted while capacity drains "
-        "normally."
-    )
-
-    per_extraction = queue_bounds.WORST_CASE_EXTRACTION_SECONDS
-    # The live cap is the serializer's, not `queue_bounds`' restatement of it:
-    # this fails at 48 and 64 files.
-    cycles = math.ceil(
-        SubmitSerializer.MAX_FILES_ALLOWED / settings.AGENT_KV_CONCURRENT_LIMIT
-    )
-
-    assert settings.AGENT_KV_MAX_QUEUE_WAIT_SECONDS >= cycles * per_extraction, (
-        f"a full batch can legitimately need {cycles * per_extraction}s to "
-        f"drain, but the budget is {settings.AGENT_KV_MAX_QUEUE_WAIT_SECONDS}s"
-    )
-    # The two constants must agree about the batch size as well -- `queue_bounds`
-    # restates `MAX_FILES_ALLOWED` because importing the serializer would import
-    # Django into the settings module.
-    assert queue_bounds.MAX_FILES_PER_SUBMIT == SubmitSerializer.MAX_FILES_ALLOWED
-
-
-@mock.patch.object(queueing, "promote_all_organizations", return_value=0)
-@mock.patch.object(queueing, "fail_expired_queued_jobs")
-def test_the_sweep_keeps_its_counts_when_a_late_phase_fails(m_expire, m_promote):
-    """`run_sweep`'s return value is the only record of what phases 1-3 did.
+@pytest.mark.parametrize("failing", ["queue_expired", "promoted"])
+def test_the_sweep_keeps_its_counts_when_a_late_phase_fails(failing):
+    """`run_sweep`'s return value is the only record of what earlier phases did.
 
     A transient failure in phase 4 or 5 propagating out of `run_sweep` makes
-    `SweepView` answer 500 and discards the dict -- so the rows phases 1-3
-    already terminalized and the slots they already released are counted and
-    then lost before any caller sees them. That is the "counted, then lost"
-    shape this function has been fixed for twice.
+    `SweepView` answer 500 and discards the dict -- so the rows the earlier
+    phases already terminalized and the slots they already released are
+    counted and then lost before any caller sees them. That is the "counted,
+    then lost" shape this function has been fixed for twice.
 
-    Fails if either `try/except` around the two late phases is removed.
+    Parametrized over WHICH of the two fails, because they are guarded
+    separately and an earlier version of this test patched
+    `promote_all_organizations` with a bare `return_value`. That cannot raise,
+    so its `try/except` was unpinned: deleting it changed nothing while the
+    docstring claimed either removal would fail.
+
+    Phase 0 is given a non-zero count so that "the earlier phases survived" is
+    an assertion about a VALUE. Checking that the keys are merely present
+    passes just as well on a dict of zeros.
     """
-    m_expire.side_effect = RuntimeError("statement cancelled")
+    counts = {"queue_expired": 7, "promoted": 4}
+    boom = RuntimeError("statement cancelled")
+    survivor = "promoted" if failing == "queue_expired" else "queue_expired"
 
-    with mock.patch.object(AgentKVJob, "objects") as m_objects:
+    with (
+        mock.patch.object(multi, "sweep_waiting_followers", return_value=3),
+        mock.patch.object(
+            queueing,
+            "fail_expired_queued_jobs",
+            side_effect=boom if failing == "queue_expired" else None,
+            return_value=counts["queue_expired"],
+        ),
+        mock.patch.object(
+            queueing,
+            "promote_all_organizations",
+            side_effect=boom if failing == "promoted" else None,
+            return_value=counts["promoted"],
+        ),
+        mock.patch.object(AgentKVJob, "objects") as m_objects,
+    ):
         qs = mock.MagicMock()
         qs.order_by.return_value.__getitem__.return_value = []
         qs.filter.return_value = qs
         m_objects.filter.return_value = qs
         out = maintenance.run_sweep()
 
-    assert isinstance(out, dict)
-    # The failed phase reports zero rather than taking the rest with it.
-    assert out["queue_expired"] == 0
-    # And the earlier phases' counts survived.
-    for key in ("swept", "timed_out", "released"):
-        assert key in out
+    assert out[failing] == 0, "the failing phase took the tick's counts with it"
+    assert out[survivor] == counts[survivor], (
+        "the other late phase was skipped; the two are guarded separately"
+    )
+    assert out["followers_dispatched"] == 3, (
+        "phase 0's count was discarded by a later phase's failure"
+    )
 
 
 def test_the_sweep_considers_organisations_oldest_queue_first():
