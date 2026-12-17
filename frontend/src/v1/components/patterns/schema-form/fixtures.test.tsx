@@ -205,7 +205,7 @@ describe("schema fixtures", () => {
     expect(count("workflow-endpoint")).toBe(4);
   });
 
-  it("orders the file source settings as v0's object template did", () => {
+  it("orders the file source settings", () => {
     const fileSource = ALL.find(
       (f) => f.endpoint === "workflow-endpoint" && f.id === "src/file",
     );

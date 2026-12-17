@@ -268,7 +268,7 @@ describe("withDefaults", () => {
     expect(twice.max_tokens).toBe(4096);
   });
 
-  it("drops a required field's blank default, as v0's removeBlankDefault does", () => {
+  it("drops a required field's blank default", () => {
     expect(withDefaults(OPENAI, {})).not.toHaveProperty("adapter_name");
     expect(
       withDefaults({ properties: { a: { type: "string", default: "" } } }, {}),
