@@ -16,6 +16,9 @@ export type Distribution = "oss" | PluginDistribution;
 export const SLOT_IDS = [
   "prompt-studio.lookups",
   "prompt-studio.cloud-tools",
+  "prompt-studio.settings.summarized-extraction",
+  "prompt-studio.settings.llm-challenge",
+  "prompt-studio.settings.highlighting",
   "workflows.human-review",
   "account-menu.plan-billing",
   "shell.product-switcher",
@@ -43,13 +46,44 @@ export type GateSlotId = (typeof GATE_SLOT_IDS)[number];
 
 export type GateProps = Readonly<{ children: ReactNode }>;
 
+/**
+ * A Prompt Studio Settings section (Summarized Extraction, LLM Challenge,
+ * Highlighting). The filler renders the whole section, heading included,
+ * with `id={anchorId}`. It saves only its own fields through
+ * `PATCH prompt-studio/{toolId}/` and writes the response to the project's
+ * cached detail (after cancelling any read of it in flight, so an older read
+ * cannot land on top), so other sections see it. It reports unsaved changes, and
+ * `false` when it unmounts, so the tab asks before they are lost and only then.
+ */
+export type SettingsSectionProps = Readonly<{
+  toolId: string;
+  /** Show the saved values without save controls (public share). */
+  readOnly: boolean;
+  /** The id the section's root element takes, so the section list can link to it. */
+  anchorId: string;
+  onDirtyChange: (dirty: boolean) => void;
+}>;
+
+/** The Prompt Studio Settings tab's slots. */
+export type SettingsSlotId = Extract<
+  SlotId,
+  `prompt-studio.settings.${string}`
+>;
+
+/** Non-gate slots whose host passes props: every settings slot gets SettingsSectionProps. */
+type HostProps = { [K in SettingsSlotId]: SettingsSectionProps };
+
 /*
  * The props a filler receives; the host passes them.
- * ponytail: props are empty until the host page that renders each slot is
- * built; that task adds the fields it passes.
+ * ponytail: any other slot's props stay empty until the host page that
+ * renders it is built; that task adds the slot to HostProps.
  */
 export type SlotProps = {
-  [K in SlotId]: K extends GateSlotId ? GateProps : Record<string, never>;
+  [K in SlotId]: K extends GateSlotId
+    ? GateProps
+    : K extends keyof HostProps
+      ? HostProps[K]
+      : Record<string, never>;
 };
 
 export type ComponentLoader<P> = () => Promise<{ default: ComponentType<P> }>;
