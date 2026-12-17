@@ -27,6 +27,7 @@ from django.db.utils import DatabaseError, OperationalError
 from django.utils import timezone
 from workflow_manager.workflow_v2.models.execution import WorkflowExecution
 
+from . import superextract
 from .models import (
     EventMetricsDaily,
     EventMetricsHourly,
@@ -253,6 +254,7 @@ def _pairs_the_rollup_would_lower(month_start: date) -> list[tuple]:
     # place by the upsert, which is why NULL is not a lowering.
     lowered = (
         EventMetricsMonthly._base_manager.filter(month__gte=month_start)
+        .exclude(metric_name__in=superextract.METRIC_FIELDS)
         .annotate(new_total=new_total)
         .filter(new_total__lt=F("metric_value"))
         # The full conflict key, not just (org, month): the comparison is per metric,
@@ -279,8 +281,8 @@ def _months_missing_days(month_start: date) -> list[str]:
     at once. Counted per tenant it would instead flag every organisation that was
     merely idle that day, which is normal and constant.
 
-    That grain is also the limit: one row from any tenant for any metric marks a
-    date covered, so a day lost by a single tenant or a single metric is invisible
+    That grain is also the limit: one row from any tenant for any metric other than
+    SuperExtract's marks a date covered, so a day lost by a single tenant or a single metric is invisible
     here. `_pairs_the_rollup_would_lower` is what covers that case, and only where a
     stored total actually falls — neither check sees a partial loss on a month with
     no stored total.
@@ -296,6 +298,8 @@ def _months_missing_days(month_start: date) -> list[str]:
         # lets today's row cancel exactly one missing earlier day, which hides the
         # single-missing-day case entirely once the day's first run has landed.
         EventMetricsDaily._base_manager.filter(date__gte=month_start, date__lte=yesterday)
+        # A backfill can store these for days it does not store any other metric.
+        .exclude(metric_name__in=superextract.METRIC_FIELDS)
         .annotate(month=TruncMonth("date"))
         .values("month")
         .annotate(days=Count("date", distinct=True))
@@ -365,6 +369,8 @@ def _rollup_monthly_from_daily(month_start: date, skip: set | None = None) -> in
         # re-inserted every run. Latent — but this reads the column, not a loop var.
         EventMetricsDaily._base_manager.filter(date__gte=month_start)
         .exclude(organization_id__isnull=True)
+        # aggregate_superextract writes these.
+        .exclude(metric_name__in=superextract.METRIC_FIELDS)
         .annotate(month=TruncMonth("date"))
         .values("organization_id", "month", "metric_name", "project", "tag")
         .annotate(
@@ -795,10 +801,8 @@ def _prefetch_cross_org_metrics(
     Returns {} on failure, so the run falls back to the per-org queries and
     behaves exactly as before. The failure is not counted in ``errors``, because
     the fallback still produces the metric, but it sets ``stats["prefetch_failed"]``
-    so a run that keeps falling back is visible in its result and log level. The query runs in its own atomic block
-    (a savepoint inside a request transaction under DJANGO_ATOMIC_REQUESTS), so
-    a database error is rolled back rather than leaving the transaction aborted
-    for the fallback.
+    so a run that keeps falling back is visible in its result and log level. The query runs in its own atomic block,
+    so a database error is rolled back before the fallback runs.
 
     Returns:
         {metric_name: {granularity: {"start", "end", "rows": {org_id: rows}}}}
@@ -913,11 +917,56 @@ def _collect_org_metrics(
     return hourly_agg, daily_agg, errors
 
 
+def aggregate_superextract(
+    org_id: str,
+    *,
+    hourly_start: datetime | None,
+    daily_start: datetime | None,
+    until: datetime | None = None,
+) -> dict[str, int]:
+    """Recount one org's SuperExtract jobs and replace the stored rows.
+
+    A ``None`` start skips that tier. Both starts are widened to a whole bucket,
+    because a bucket is replaced by its recount. Monthly follows daily. All of
+    it is atomic, so a reader never sees a job's usage missing.
+
+    The recount runs to now, or to ``until`` if that is earlier. Now is read
+    under the lock: an earlier end would undo a run that finished since.
+
+    Returns:
+        Rows upserted per tier
+    """
+    upserted = {"hourly": 0, "daily": 0, "monthly": 0}
+    with transaction.atomic():
+        superextract.lock_rows(org_id)
+        end_date = timezone.now()
+        if until is not None:
+            end_date = min(until, end_date)
+        if hourly_start is not None:
+            start = _truncate_to_hour(hourly_start)
+            rows = superextract.collect(org_id, start, end_date, Granularity.HOUR)
+            superextract.drop_stale(org_id, rows, start, end_date, Granularity.HOUR)
+            upserted["hourly"] = _bulk_upsert_hourly(rows)
+        if daily_start is not None:
+            start = truncate_to_day(daily_start)
+            rows = superextract.collect(org_id, start, end_date, Granularity.DAY)
+            months = superextract.drop_stale(
+                org_id, rows, start, end_date, Granularity.DAY
+            )
+            months |= {date.fromisoformat(key[1]).replace(day=1) for key in rows}
+            upserted["daily"] = _bulk_upsert_daily(rows)
+            monthly = superextract.rebuild_months(org_id, months)
+            if monthly:
+                upserted["monthly"] = _upsert_monthly(monthly)
+    return upserted
+
+
 def _aggregate_org(
     org: Organization,
     *,
     hourly_start: datetime,
     daily_start: datetime,
+    superextract_daily_start: datetime,
     end_date: datetime,
     tier: AggregationTier,
     stats: dict[str, Any],
@@ -940,11 +989,28 @@ def _aggregate_org(
     if daily_agg:
         stats["daily"]["upserted"] += _bulk_upsert_daily(daily_agg)
 
+    try:
+        upserted = aggregate_superextract(
+            str(org.id),
+            hourly_start=hourly_start if _writes_hourly(tier) else None,
+            daily_start=(
+                superextract_daily_start if _writes_daily_monthly(tier) else None
+            ),
+        )
+    except SoftTimeLimitExceeded:
+        raise
+    except Exception:
+        logger.exception("Error aggregating SuperExtract jobs for org %s", org.id)
+        stats["errors"] += 1
+    else:
+        for granularity, count in upserted.items():
+            stats[granularity]["upserted"] += count
+
     stats["orgs_processed"] += 1
 
 
 def _active_org_ids(end_date: datetime, window_start: datetime) -> set:
-    """Organizations with execution or page activity in the prefilter lookback.
+    """Organizations with execution, page or SuperExtract activity in the lookback.
 
     Never narrower than the caller's own query window: a widened
     source_window_days must not be prefiltered back down to the default
@@ -952,6 +1018,8 @@ def _active_org_ids(end_date: datetime, window_start: datetime) -> set:
 
     Page usage is unioned in because Prompt Studio records pages without a
     workflow execution; an org using only Prompt Studio would get no rows.
+    SuperExtract jobs are too: one that fails early, or reads its document from
+    the OCR cache, records neither.
     """
     cutoff = min(
         window_start,
@@ -970,7 +1038,7 @@ def _active_org_ids(end_date: datetime, window_start: datetime) -> set:
             )
         ).values_list("id", flat=True)
     )
-    return executing | paging
+    return executing | paging | superextract.organizations_with_jobs_since(cutoff)
 
 
 def _build_result(
@@ -1097,7 +1165,7 @@ def _roll_up_monthly(monthly_start: date, stats: dict[str, Any]) -> None:
     )
 
     try:
-        stats["monthly"]["upserted"] = _rollup_monthly_from_daily(
+        stats["monthly"]["upserted"] += _rollup_monthly_from_daily(
             monthly_start, skip=set(lowered_pairs)
         )
     except SoftTimeLimitExceeded:
@@ -1125,12 +1193,20 @@ def _run_aggregation(
     source_window_days = _validate_source_window(source_window_days)
     end_date = timezone.now()
 
+    # Hourly and daily start on a whole bucket: the upsert replaces the stored row,
+    # so a partly covered bucket would be rewritten with a partial count.
     # Monthly spans the current and previous month.
-    hourly_start = end_date - timedelta(hours=24)
+    hourly_start = _truncate_to_hour(end_date - timedelta(hours=24))
     daily_start = truncate_to_day(end_date - timedelta(days=source_window_days))
     monthly_start = _truncate_to_month(
         _truncate_to_month(end_date) - timedelta(days=1)
     ).date()
+    # The reconcile pass recounts whole months, so a first deploy or a long
+    # failure does not leave the month's SuperExtract total short.
+    superextract_daily_start = daily_start
+    reconciling = source_window_days >= DASHBOARD_RECONCILE_WINDOW_DAYS
+    if reconciling:
+        superextract_daily_start = daily_start.replace(day=1)
 
     stats = {
         "hourly": {"upserted": 0},
@@ -1143,6 +1219,10 @@ def _run_aggregation(
 
     # Pre-filter to orgs with recent activity to reduce DB load.
     active_org_ids = _active_org_ids(end_date, daily_start)
+    if reconciling:
+        active_org_ids |= superextract.organizations_with_jobs_since(
+            superextract_daily_start
+        )
     # No total_orgs here: a full count of the organization table, on every run of
     # every tier, whose only consumer was this log line.
     logger.info("Aggregation (%s): %d active orgs", tier.value, len(active_org_ids))
@@ -1167,6 +1247,7 @@ def _run_aggregation(
                 org,
                 hourly_start=hourly_start,
                 daily_start=daily_start,
+                superextract_daily_start=superextract_daily_start,
                 end_date=end_date,
                 tier=tier,
                 stats=stats,

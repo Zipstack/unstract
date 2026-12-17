@@ -242,8 +242,8 @@ class DocumentsProcessedByOrgTests(_Seed, TestCase):
         self.assertEqual([r.levelname for r in completed], ["WARNING"])
 
     def test_a_database_error_in_the_prefetch_does_not_abort_the_run(self) -> None:
-        # Inside a request transaction (DJANGO_ATOMIC_REQUESTS) a failed statement
-        # aborts the transaction; the fallback must still be able to query.
+        # A failed statement aborts the enclosing transaction (here the test's);
+        # the fallback must still be able to query.
         expected = self._run()
         self.assertTrue(expected["hourly"] and expected["daily"])
         EventMetricsHourly._base_manager.all().delete()
