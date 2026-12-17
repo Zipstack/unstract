@@ -23,6 +23,7 @@ if not apps.ready:
 
 from datetime import UTC, datetime, timedelta  # noqa: E402
 
+from django.db.models import Q  # noqa: E402
 from django.utils import timezone  # noqa: E402
 from rest_framework.exceptions import NotFound, PermissionDenied  # noqa: E402
 
@@ -156,7 +157,7 @@ class TestLogQuerysetIsGated:
         assert rows.objects.filter.call_args.kwargs == {"job": job}
 
     def test_a_multi_extractor_job_selects_its_children_s_lines(self):
-        """The parent runs nothing and writes no lines; its children do."""
+        """And its own, which say what happened to the job as a whole."""
         view = job_views.AgentKVJobLogViewSet()
         view.kwargs = {"pk": JOB_ID}
         job = AgentKVJob(id=JOB_ID, extractor="multi")
@@ -164,7 +165,9 @@ class TestLogQuerysetIsGated:
             with mock.patch.object(job_views, "assert_logs_retained"):
                 with mock.patch.object(job_log, "AgentKVJobLog") as rows:
                     view.get_queryset()
-        assert rows.objects.filter.call_args.kwargs == {"job__parent_id": JOB_ID}
+        assert rows.objects.filter.call_args.args == (
+            Q(job__parent_id=JOB_ID) | Q(job=job),
+        )
 
 
 class TestOrgScopingOfLogRows:

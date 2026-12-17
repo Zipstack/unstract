@@ -4,16 +4,16 @@ A submit naming more than one extractor (`kv` and `table` today) is accepted as
 a parent row plus one child row per extractor. The design rule is that **a child
 is an ordinary single-extractor job**: its own id, staged input, executor run,
 stage reports, execution log, finalize, result file, concurrency slot and TTL,
-all through the code that already runs a single-extractor job. That is why the
-executors, the callback worker and the internal API needed no change -- they
-are given a child's id and cannot tell it from any other job.
+all through the code that already runs a single-extractor job.
 
 What makes a child a child is only that:
 
 * the caller never addresses it -- every public lookup filters
   ``parent__isnull=True``, so a child id is a 404 on the public API;
 * it owns no webhook and no review push (``webhook_url`` and
-  ``hitl_queue_name`` are blank on the row); and
+  ``hitl_queue_name`` are blank on the row);
+* a follower is told when its leader finished OCR, so that it does not report
+  the document's pages again (``_ocr_done_by_sibling``); and
 * its terminal transition is reported here (``on_child_terminal``), so the
   parent can roll up.
 
@@ -90,6 +90,8 @@ DISPATCH_FAILED_ERROR = "Job could not be dispatched; nothing was billed."
 #: carries each child's own.
 _SUMMED_USAGE_KEYS = ("pages", "input_tokens", "output_tokens", "total_cost")
 
+OCR_DONE = Q(**{f"stages__{OCR_STAGE_NAME}__status": "done"})
+
 
 def leader_of(names: Iterable[str]) -> str:
     """The extractor that runs the shared OCR pass for a job naming ``names``."""
@@ -108,6 +110,20 @@ def children_of(parent) -> list:
 # --------------------------------------------------------------------------
 # Dispatch
 # --------------------------------------------------------------------------
+
+
+def _ocr_done_by_sibling(child) -> bool:
+    """Whether another extractor of this job finished the shared OCR.
+
+    COMPLETED counts too: a completed leader ran OCR even if its stage report
+    was lost. A leader that failed before finishing OCR does not, so the
+    follower then reports its own pages.
+    """
+    return (
+        AgentKVJob.objects.filter(parent_id=child.parent_id)
+        .filter(Q(status=JobStatus.COMPLETED) | OCR_DONE)
+        .exists()
+    )
 
 
 def dispatch_child(child, *, parent) -> bool:
@@ -141,10 +157,9 @@ def dispatch_child(child, *, parent) -> bool:
             adapters=child.adapters or {},
             custom_data=child.custom_data,
             task_id=claim,
-            # The parent owns the review push, and only `kv` returns the OCR
-            # text it needs; asking every child is harmless, since an
-            # executor that does not produce it ignores the param.
+            # The parent owns the review push.
             include_review_text=bool(parent.hitl_queue_name),
+            pages_counted_by_leader=_ocr_done_by_sibling(child),
         )
     except Exception:
         logger.exception(
@@ -232,8 +247,12 @@ def on_child_terminal(child) -> RolledUp | None:
 
 
 def park_review_text(child, text: str | None) -> None:
-    """Keep a child's OCR text for its parent's review push, if it will have one."""
-    if not text or child.parent_id is None:
+    """Keep `kv`'s OCR text for its parent's review push, if it will have one.
+
+    Not `table`'s: for a spreadsheet its text has no line numbers, and `kv`'s
+    citations point at them.
+    """
+    if not text or child.parent_id is None or child.extractor != V1_EXTRACTOR_NAME:
         return
     parent = AgentKVJob.objects.filter(id=child.parent_id).only("hitl_queue_name").first()
     if parent is None or not parent.hitl_queue_name:
@@ -268,11 +287,10 @@ def _outcome(children) -> tuple[str, str]:
 def summed_usage(children) -> dict | None:
     """The job's total across its children, or None when none reported any.
 
-    Pages are summed too, and that is correct for what each child reports:
-    a child reports the pages IT sent to OCR. Today each extractor OCRs on its
-    own and is billed for it, so the sum is what was billed. Once a follower
-    reads the leader's cached OCR it must report the pages it actually OCR'd
-    -- zero on a cache hit -- and the sum stays the billing figure.
+    Pages are summed too. A follower that reads the leader's OCR from the
+    cache reports 0 (``_ocr_done_by_sibling``), so the document counts once. A
+    leader that failed or was cancelled after OCR reports no usage at all; the
+    document's own page count then stands in for it.
     """
     usages = [c.usage_summary for c in children if isinstance(c.usage_summary, dict)]
     if not usages:
@@ -282,6 +300,8 @@ def summed_usage(children) -> dict | None:
         values = [u[key] for u in usages if isinstance(u.get(key), (int, float))]
         if values:
             total[key] = sum(values)
+    if total.get("pages") == 0 and children[0].pages_total:
+        total["pages"] = children[0].pages_total
     return total
 
 
@@ -403,10 +423,7 @@ def waiting_followers():
     """Undispatched children whose leader has finished OCR or finished outright."""
     progressed_sibling = AgentKVJob.objects.filter(
         parent_id=OuterRef("parent_id")
-    ).filter(
-        Q(status__in=list(AgentKVJob.TERMINAL))
-        | Q(**{f"stages__{OCR_STAGE_NAME}__status": "done"})
-    )
+    ).filter(Q(status__in=list(AgentKVJob.TERMINAL)) | OCR_DONE)
     return (
         AgentKVJob.objects.filter(
             parent__isnull=False, status=JobStatus.PENDING, task_id__isnull=True

@@ -42,8 +42,8 @@ class AgentKVJobViewSet(viewsets.ReadOnlyModelViewSet):
 
     ``IsAuthenticated`` alone, deliberately **not** ``IsOrganizationAdmin`` as
     the key viewset uses. A key grants extraction and is a credential; a job log
-    carries step names, reason codes, counts and timings and never document
-    content, so it is the same class of thing as the existing Logs screen and
+    carries step names, reason codes, counts, timings and notification names and
+    never document content, so it is the same class of thing as the existing Logs screen and
     is gated the same way. Requiring admin would mean nobody doing QA or support
     could read a failing job without being handed an admin role.
     """
@@ -106,5 +106,4 @@ class AgentKVJobLogViewSet(viewsets.ReadOnlyModelViewSet):
         # ``OrganizationFilterBackend`` discovers ``job__organization`` by BFS
         # and fails closed if it ever cannot. ``test_job_log_views`` pins that
         # discovered path so a field reorder cannot quietly change it.
-        # A multi-extractor job's lines are its children's (`job_log.lines_of`).
         return job_log.lines_of(job).select_related("job")
