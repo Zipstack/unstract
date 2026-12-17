@@ -208,10 +208,24 @@ describe("registryProblems", () => {
   });
 
   it("rejects malformed page keys", () => {
-    for (const page of ["UN5", "UN21", "UNKNOWN", "LW08", "DEMO-"] as const) {
+    for (const page of [
+      "UN5",
+      "UN21",
+      "UNKNOWN",
+      "LW08",
+      "AH00",
+      "AH08",
+      "DEMO-",
+    ] as const) {
       expect(problemsOf({ ...base, page })).toEqual([
-        `${page}: not a page key (UN01–UN20, LW01–LW07 or DEMO-…)`,
+        `${page}: not a page key (UN01–UN20, LW01–LW07, AH01–AH07 or DEMO-…)`,
       ]);
+    }
+  });
+
+  it("accepts API Hub page keys AH01 to AH07", () => {
+    for (const page of ["AH01", "AH07"] as const) {
+      expect(problemsOf({ ...base, page })).toEqual([]);
     }
   });
 
@@ -270,6 +284,9 @@ describe("patterns", () => {
     ["/x/:o/a", "/x/llm-whisperer/a", true],
     ["/*", "/llm-whisperer/:o/a", true],
     ["/llm-whisperer/:o/a", "/llm-whisperer/:o/a", true],
+    ["/:o", "/verticals", false],
+    ["/:o/subscriptions", "/verticals/subscriptions", false],
+    ["/verticals", "/verticals/subscriptions", false],
   ])("%s and %s overlap: %s", (a, b, expected) => {
     expect(patternsOverlap(a, b)).toBe(expected);
     expect(patternsOverlap(b, a)).toBe(expected);

@@ -35,11 +35,16 @@ export const ROUTE_ACCESS = [
 export type RouteAccess = (typeof ROUTE_ACCESS)[number];
 
 /**
- * Target page key: UN01 to UN20 (Unstract), LW01 to LW07 (LLMWhisperer), or a
- * development-only demo page (`DEMO-…`) that is live only when
- * VITE_V1_DEV_ROUTES is on. The exact format is checked by registryProblems.
+ * Target page key: UN01 to UN20 (Unstract), LW01 to LW07 (LLMWhisperer),
+ * AH01 to AH07 (API Hub), or a development-only demo page (`DEMO-…`) that is
+ * live only when VITE_V1_DEV_ROUTES is on. The exact format is checked by
+ * registryProblems.
  */
-export type PageKey = `UN${string}` | `LW${string}` | `DEMO-${string}`;
+export type PageKey =
+  | `UN${string}`
+  | `LW${string}`
+  | `AH${string}`
+  | `DEMO-${string}`;
 
 /**
  * One v1 page. Route patterns are absolute React Router patterns

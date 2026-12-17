@@ -8,6 +8,8 @@ export type TestUser = Readonly<{
   id: string;
   email: string;
   displayName: string;
+  /** Zipstack staff (`is_staff`); absent means not staff. */
+  isStaff?: boolean;
 }>;
 
 export type TestOrganization = Readonly<{
@@ -69,7 +71,7 @@ export function toV1Session({
       name: user.displayName,
       role,
       isAdmin: role === "admin",
-      isStaff: false,
+      isStaff: user.isStaff === true,
     },
     organization: {
       id: organization.id,

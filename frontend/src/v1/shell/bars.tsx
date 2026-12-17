@@ -1,5 +1,6 @@
 import { Tabs, TabsList, TabsTrigger } from "@v1/components/ui/navigation";
 import { SHELL_ICONS } from "@v1/lib/icons";
+import type { LucideIcon } from "lucide-react";
 import {
   createContext,
   type ReactNode,
@@ -121,6 +122,8 @@ function ShellBar({
 
 export type ContextBarProps = Readonly<{
   title: string;
+  /** The page's glyph before the title, as on API Hub's top-level pages. */
+  icon?: LucideIcon;
   /** Where Back goes, and its accessible name, e.g. { to: "/acme/tools", label: "Back to Prompt Studio" }. */
   back?: Readonly<{ to: string; label: string }>;
   /** Chips and meta beside the title. */
@@ -132,11 +135,12 @@ export type ContextBarProps = Readonly<{
 const BackIcon = SHELL_ICONS.back;
 
 /**
- * Nav 2 (frame 586:78): Back, the page's <h1>, its chips and meta, then the
- * actions on the right.
+ * Nav 2 (frame 586:78): Back, the page's icon and <h1>, its chips and meta,
+ * then the actions on the right.
  */
 export function ContextBar({
   title,
+  icon: Icon,
   back,
   subtitle,
   actions,
@@ -159,6 +163,12 @@ export function ContextBar({
           >
             <BackIcon aria-hidden className="ui:size-4" />
           </Link>
+        )}
+        {Icon && (
+          <Icon
+            aria-hidden
+            className="ui:size-4.5 ui:shrink-0 ui:text-sidebar-foreground"
+          />
         )}
         <h1 className="ui:min-w-0 ui:truncate ui:text-body ui:font-semibold ui:text-sidebar-foreground">
           {title}
