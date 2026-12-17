@@ -37,7 +37,8 @@ class NotificationViewSet(viewsets.ModelViewSet):
     ]
 
     def get_queryset(self):
-        queryset = Notification.objects.all()
+        # Admin-only: see agent_kv.notification_views.
+        queryset = Notification.objects.filter(agent_kv_key__isnull=True)
         pipeline_uuid = self.kwargs.get(NotificationUrlConstant.PIPELINE_UID)
         api_uuid = self.kwargs.get(NotificationUrlConstant.API_UID)
 

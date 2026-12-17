@@ -8,12 +8,13 @@ This module provides a metrics dashboard for monitoring document processing, API
 
 ### What It Does
 - Tracks **12 metrics**: documents processed, pages processed, LLM calls, challenges, summarization calls, API requests, ETL executions, LLM costs, prompt executions, failed pages, HITL reviews, and HITL completions
-- Aggregates data from 4 source tables into 3 pre-computed tables (hourly/daily/monthly)
+- Tracks SuperExtract jobs, pages and cost by extractor and API key (see [SuperExtract](#superextract-un-4772))
+- Aggregates data from 5 source tables into 3 pre-computed tables (hourly/daily/monthly)
 - Provides REST API endpoints with Redis caching for fast dashboard rendering
 
 ### Data Flow
 ```
-Source Tables (usage_v2, page_usage, workflow_execution, workflow_file_execution)
+Source Tables (usage_v2, page_usage, workflow_execution, workflow_file_execution, agent_kv_job)
        ↓ [PG scheduler fires; hourly tier every 15 min, daily+monthly hourly at :20]
        ↓ [worker-pg-metrics drains dashboard_metric_events → POSTs the internal API]
 Aggregated Tables (EventMetricsHourly → Daily → Monthly)
@@ -27,6 +28,7 @@ Frontend Dashboard (MetricsSummary, MetricsChart, MetricsTable)
 | File | Purpose |
 |------|---------|
 | `services.py` | Queries source tables (9 methods, one per metric) |
+| `superextract.py` | SuperExtract usage: source queries and breakdowns |
 | `tasks.py` | The aggregation and cleanup task bodies (run by both transports) |
 | `internal_views.py` | Internal API the PG consumer POSTs to, which calls `tasks.py` |
 | `views.py` | REST API endpoints |
@@ -169,7 +171,7 @@ The dashboard reads from **pre-aggregated tables** (`event_metrics_hourly`, `eve
 - No expensive joins — each aggregated row is self-contained with `metric_name`, `metric_value`, and `metric_count`.
 
 **No Impact on Source Tables:**
-- The aggregation task only runs `SELECT` queries against source tables (`usage_v2`, `page_usage`, `workflow_execution`, `workflow_file_execution`). It never modifies them.
+- The aggregation task only runs `SELECT` queries against source tables (`usage_v2`, `page_usage`, `workflow_execution`, `workflow_file_execution`, `agent_kv_job`). It never modifies them.
 - Source table performance is unaffected by the dashboard feature. If the aggregation task is slow or fails, source tables continue working normally.
 
 **Failure Resilience:**
@@ -199,6 +201,43 @@ The dashboard reads from **pre-aggregated tables** (`event_metrics_hourly`, `eve
 | `failed_pages` | Histogram | Pages that failed during processing | count |
 | `hitl_reviews` | Counter | HITL (Human-in-the-Loop) reviews initiated | count |
 | `hitl_completions` | Counter | HITL reviews completed | count |
+
+### SuperExtract (UN-4772)
+
+| Metric Name | Type | Description |
+|-------------|------|-------------|
+| `superextract_jobs_completed` / `_failed` / `_cancelled` | Counter | Finished jobs, by outcome |
+| `superextract_pages` | Histogram | Sum of `usage_summary.pages` |
+| `superextract_cost` | Histogram | Sum of `usage_summary.total_cost` (USD) |
+
+- **Already counted elsewhere.** The same runs are in `pages_processed` and
+  `llm_usage`. Never add these metrics to those.
+- **Pages and cost are as reported by each job**, so they match the job's own
+  `usage_summary`. They can differ from `pages_processed` and `llm_usage`: a document
+  read from the OCR cache reports its pages but writes no `page_usage` row, and a
+  failed job reports only the extractors that finished in a kv+table job, although
+  its LLM calls were recorded.
+- **A kv+table job is one job.** Only the parent row is counted; its child rows are
+  its runs. A cancelled parent has no summary of its own, so its finished runs are
+  added up instead; if they report 0 pages, the document's page count is used.
+- **Filed under the hour or day the job was created**, once it has finished.
+- **`tag` is `<extractor>:<API key id>`.** The other metrics leave it empty.
+- **A recount replaces the stored rows**, lower values included, because job rows are
+  never deleted. Deleting an API key clears it from its jobs, which then show under
+  "Deleted keys".
+- **Their monthly rows are replaced too**, by the sum of the daily rows, for every month
+  a run recounts. The fleet-wide rollup skips them. `backfill_metrics` recounts whole
+  months, even when the range covers only part of one.
+- **History needs one backfill after the first deploy.** The daily reconcile pass
+  recounts whole months, but only those its 7-day window touches, and hourly rows
+  reach back 24 hours. This runs none of the other metrics' queries:
+  `python manage.py backfill_metrics --start-date=2026-10-01 --superextract-only`
+- **After a rollback**, the previous UI shows these rows as tiles titled with the raw metric name. Deleting
+  `metric_name LIKE 'superextract_%'` from the three tables is safe: the same backfill
+  restores them after rolling forward.
+- `/summary/` computes its average, minimum and maximum per stored row, so per tag
+  here, and `/series/` returns one series per tag.
+- `/live-summary/` and `/live-series/` do not include these metrics.
 
 ### Metric Types: Counter vs Histogram
 
@@ -395,7 +434,8 @@ The `aggregate_metrics_from_sources` task:
    a monthly row the daily tier no longer produces is left in place. A total that is
    too low is recoverable with `backfill_metrics`; a deleted one is not, because the daily
    rows that would rebuild it are exactly what is missing. `backfill_metrics` never lowers
-   a stored value, so a total that is too high needs a manual correction
+   a stored value, so a total that is too high needs a manual correction.
+   [SuperExtract](#superextract-un-4772) rows are replaced instead, lower values included
 5. **Uses `_base_manager`** to bypass Django's organization filter in Celery context
 
 ```python
@@ -610,11 +650,12 @@ Base URL: `/api/v1/unstract/<org_id>/metrics/`
 | Endpoint | Method | Description | Data Source |
 |----------|--------|-------------|-------------|
 | `/overview/` | GET | Last 7 days summary + daily trend | `EventMetricsHourly` |
+| `/superextract/` | GET | SuperExtract usage by extractor, API key and day (month over 90 days) | Auto-selected table |
 | `/summary/` | GET | Summary stats for date range | Auto-selected table |
 | `/series/` | GET | Time series for date range | Auto-selected table |
 | `/live-summary/` | GET | Summary from source tables | Source tables directly |
 | `/live-series/` | GET | Time series from source tables | Source tables directly |
-| `/recent-activity/` | GET | Latest file executions; paged with counts on request | Source tables directly |
+| `/recent-activity/` | GET | Latest file executions and SuperExtract jobs; paged file executions with counts on request | Source tables directly |
 | `/attention/` | GET | Open items that need attention | Source tables directly |
 | `/attribution/` | GET | Failed pages by source and by day | Source tables directly |
 | `/health/` | GET | Health check | DB + Cache |
@@ -694,9 +735,13 @@ Override with `?source=hourly|daily|monthly`
 `@extend_schema` annotation on `DashboardMetricsViewSet.recent_activity`
 (operation `metrics_recent_activity`).
 
-**Default form.** With none of the parameters below, the response is exactly
-what it has always been: the latest `limit` file executions (default 10, at
-most 50), newest first, and nothing else. The v0 dashboard uses this form.
+**Default form.** With none of the parameters below, the response is the
+latest `limit` file executions and SuperExtract jobs (default 10, at most 50),
+newest first, and nothing else. The v0 dashboard uses this form. A SuperExtract
+job has `type: "superextract"`, its `extractor`, its document name as
+`file_name` (`Job <id>` once the job has expired or its files were deleted), the
+job ID as both IDs, and its own status names (`FAILED`, `CANCELLED`, …). The
+paged form lists file executions only.
 
 ```json
 {
@@ -903,7 +948,7 @@ DASHBOARD_CACHE_TTL_SERIES = 1800          # 30 minutes
 - **Component**: `MetricsSummary` → `frontend/src/components/metrics-dashboard/MetricsSummary.jsx`
 - **Hook**: `useMetricsOverview(startDate, endDate)`
 - **API**: `GET /metrics/overview/?start_date=...&end_date=...`
-- **DB**: `event_metrics_daily` (8-90d range) or `event_metrics_hourly` (≤7d) or `event_metrics_monthly` (>90d)
+- **DB**: `event_metrics_daily` (8-90d range) or `event_metrics_hourly` (≤7d, starting within the 30-day hourly retention; daily otherwise) or `event_metrics_monthly` (>90d)
 - **Response field**: `totals[]` — one entry per metric, `SUM(metric_value)` over the date range
 
 | Card | `metric_name` in DB | Display |
@@ -913,6 +958,9 @@ DASHBOARD_CACHE_TTL_SERIES = 1800          # 30 minutes
 | LLM Calls | `llm_calls` | Sum of `metric_value` |
 | Prompt Executions | `prompt_executions` | Sum of `metric_value` |
 | LLM Usage Cost | `llm_usage` | Sum of `metric_value` ($ prefix) |
+| SuperExtract Jobs | `superextract_jobs_*` | Sum of the three, with the split below it |
+| SuperExtract Pages | `superextract_pages` | Sum of `metric_value` |
+| SuperExtract Cost | `superextract_cost` | Sum of `metric_value` ($ prefix) |
 
 Cards appear in priority order. Only metrics with data show up.
 
@@ -942,15 +990,18 @@ Users toggle metrics via Filter dropdown.
 - **Component**: `RecentActivity` → `frontend/src/components/metrics-dashboard/RecentActivity.jsx`
 - **Hook**: `useRecentActivity(5)`
 - **API**: `GET /metrics/recent-activity/?limit=5`
-- **DB**: `workflow_execution` + `workflow_file_execution` + `usage` (live queries, no pre-aggregation)
+- **DB**: `workflow_execution` + `workflow_file_execution` + `usage`, and `agent_kv_job` (live queries, no pre-aggregation)
 
 | Field | Source |
 |---|---|
-| Type (ETL / API / Workflow) | Determined by pipeline/api_deployment FK presence |
+| Type (ETL / API / Workflow / SuperExtract) | Determined by pipeline/api_deployment FK presence; SuperExtract rows are `agent_kv_job` |
 | Status tag | `workflow_execution.status` |
 | File name | `workflow_file_execution.file_name` |
 | Token count | `SUM(usage.total_tokens)` per execution |
 | Time ago | Relative time from `workflow_file_execution.created_at` |
+
+SuperExtract rows take all of these from `agent_kv_job`: `status`, `input_name`, the
+tokens in `usage_summary`, and `created_at`.
 
 ### Usage by Deployment Tab
 
@@ -973,6 +1024,18 @@ Sub-tabs: API, ETL, TASK, WF (each fetched independently with per-tab caching)
 
 Sorted by tokens descending.
 
+### SuperExtract Tab
+
+Shown only when the selected range or the last 30 days has SuperExtract usage, or
+while it is open.
+
+- **Component**: `SuperExtractUsage` → `frontend/src/components/metrics-dashboard/SuperExtractUsage.jsx`
+- **Hook**: `useSuperExtractUsage(startDate, endDate)`
+- **API**: `GET /metrics/superextract/?start_date=...&end_date=...`
+- **DB**: the same table the overview picks for the range, so both show the same totals
+
+A trend of jobs, pages or cost, then one table by extractor and one by API key.
+
 ### Data Hooks
 
 Located in `frontend/src/hooks/useMetricsData.js`:
@@ -980,6 +1043,7 @@ Located in `frontend/src/hooks/useMetricsData.js`:
 | Hook | Endpoint | Purpose |
 |------|----------|---------|
 | `useMetricsOverview` | `/overview/` | Summary cards + chart data |
+| `useSuperExtractUsage` | `/superextract/` | SuperExtract tab |
 | `useRecentActivity` | `/recent-activity/` | Live recent processing events |
 | `useWorkflowTokenUsage` | `/workflow-token-usage/` | Per-workflow LLM token breakdown |
 
@@ -1109,10 +1173,11 @@ caveats that do not fit one line):
   --dry-run         Show what would be done
   --skip-hourly     Skip the HOUR source queries, not just their upsert
   --skip-daily      Leave the daily tier short; the rollup then freezes the month
-  --skip-monthly    Largely a no-op inside the rollup window
+  --skip-monthly    Largely a no-op inside the rollup window, and for SuperExtract
+  --superextract-only  Recount only SuperExtract, for organizations with jobs
 ```
 
-It never lowers a stored `metric_value`. HITL TTL cleanup expires approved reviews and
+It never lowers a stored `metric_value`, except on SuperExtract rows. HITL TTL cleanup expires approved reviews and
 deleting a workflow removes its executions, so a recount can come out below what
 was aggregated at the time; the stored row is kept and the run logs how many. The
 scheduled aggregator still rewrites rows inside its own window. Monthly is summed from
@@ -1199,6 +1264,7 @@ backend/dashboard_metrics/
 ├── models.py                   # EventMetricsHourly/Daily/Monthly models
 ├── serializers.py              # DRF serializers
 ├── services.py                 # MetricsQueryService (source table queries)
+├── superextract.py             # SuperExtract usage queries
 ├── tasks.py                    # Task bodies (aggregation, cleanup) — both transports
 ├── internal_urls.py            # Internal API routes (PG transport)
 ├── internal_views.py           # Internal API views the PG consumer POSTs to
