@@ -959,7 +959,12 @@ Users toggle metrics via Filter dropdown.
 - **Component**: `DeploymentUsageTable` → `frontend/src/components/metrics-dashboard/LLMUsageTable.jsx`
 - **Hook**: `useDeploymentUsage(deploymentType, startDate, endDate)`
 - **API**: `GET /metrics/workflow-token-usage/?start_date=...&end_date=...&deployment_type=API`
-- **DB**: `workflow_execution` → deployment table → `usage` (3-table join per type)
+- **DB**: `workflow_execution` → deployment table → `usage` (3-table join per type).
+  Runs, LLM usage and pages are each grouped per deployment in SQL, so no run ids
+  are loaded into Python however many runs the range holds (UN-4563).
+- **Range**: trimmed to 30 days by default. Pass `max_range_days` (1 to 90) to serve
+  a longer range. A trimmed range ends at `end_date` and sets `range_truncated`; the
+  response echoes `max_range_days`.
 
 Sub-tabs: API, ETL, TASK, WF (each fetched independently with per-tab caching)
 

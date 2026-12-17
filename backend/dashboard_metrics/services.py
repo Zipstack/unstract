@@ -10,16 +10,18 @@ to bypass the UserContext filter when running from Celery tasks.
 
 from collections import defaultdict
 from collections.abc import Iterable
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from account_usage.models import PageUsage
 from account_v2.models import Organization
 from api_v2.models import APIDeployment
-from django.db.models import CharField, Count, OuterRef, Q, Subquery, Sum
+from django.db import connection
+from django.db.models import CharField, Count, Max, Min, OuterRef, Q, Subquery, Sum
 from django.db.models.functions import Cast, Coalesce, TruncDay, TruncHour, TruncWeek
 from pipeline_v2.models import Pipeline
 from usage_v2.models import Usage
+from utils.user_context import UserContext
 from workflow_manager.execution.enum import ExecutionEntity
 from workflow_manager.file_execution.models import WorkflowFileExecution
 from workflow_manager.workflow_v2.models.execution import WorkflowExecution
@@ -27,6 +29,61 @@ from workflow_manager.workflow_v2.models.workflow import Workflow
 
 from dashboard_metrics.models import ActivitySurface, Granularity
 from unstract.core.data_models import ExecutionStatus
+
+# platform-service writes page_usage.created_at as naive local time, which can
+# read up to a timezone offset earlier than the run it belongs to.
+PAGE_USAGE_CLOCK_SLACK = timedelta(days=1)
+
+
+# Usage by deployment (UN-4563). Static SQL: every value is a bound parameter.
+# usage.execution_id and page_usage.run_id are varchar, so they are matched to
+# the uuid primary keys as text, as the ORM lookups they replace did.
+_PIPELINE_LLM_USAGE_SQL = """
+    SELECT we.pipeline_id, SUM(u.total_tokens), SUM(u.cost_in_dollars), COUNT(u.id)
+    FROM usage u
+    JOIN workflow_execution we ON u.execution_id = we.id::text
+    WHERE we.created_at >= %(start)s AND we.created_at <= %(end)s
+      AND we.pipeline_id = ANY(%(dep_ids)s::uuid[])
+      AND u.organization_id = %(org_pk)s
+      AND u.usage_type = 'llm'
+      AND u.created_at >= %(start)s AND u.created_at <= %(end)s
+    GROUP BY we.pipeline_id
+"""
+_WF_LLM_USAGE_SQL = """
+    SELECT we.workflow_id, SUM(u.total_tokens), SUM(u.cost_in_dollars), COUNT(u.id)
+    FROM usage u
+    JOIN workflow_execution we ON u.execution_id = we.id::text
+    WHERE we.created_at >= %(start)s AND we.created_at <= %(end)s
+      AND we.pipeline_id IS NULL
+      AND we.workflow_id = ANY(%(dep_ids)s::uuid[])
+      AND u.organization_id = %(org_pk)s
+      AND u.usage_type = 'llm'
+      AND u.created_at >= %(start)s AND u.created_at <= %(end)s
+    GROUP BY we.workflow_id
+"""
+_PIPELINE_PAGES_SQL = """
+    SELECT we.pipeline_id, SUM(pu.pages_processed)
+    FROM page_usage pu
+    JOIN workflow_file_execution wfe ON pu.run_id = wfe.id::text
+    JOIN workflow_execution we ON wfe.workflow_execution_id = we.id
+    WHERE we.created_at >= %(start)s AND we.created_at <= %(end)s
+      AND we.pipeline_id = ANY(%(dep_ids)s::uuid[])
+      AND pu.organization_id = %(org_identifier)s
+      AND pu.created_at >= %(pages_from)s
+    GROUP BY we.pipeline_id
+"""
+_WF_PAGES_SQL = """
+    SELECT we.workflow_id, SUM(pu.pages_processed)
+    FROM page_usage pu
+    JOIN workflow_file_execution wfe ON pu.run_id = wfe.id::text
+    JOIN workflow_execution we ON wfe.workflow_execution_id = we.id
+    WHERE we.created_at >= %(start)s AND we.created_at <= %(end)s
+      AND we.pipeline_id IS NULL
+      AND we.workflow_id = ANY(%(dep_ids)s::uuid[])
+      AND pu.organization_id = %(org_identifier)s
+      AND pu.created_at >= %(pages_from)s
+    GROUP BY we.workflow_id
+"""
 
 
 def _get_hitl_queue_model():
@@ -918,109 +975,111 @@ class MetricsQueryService:
         return dep_names, exec_filter
 
     @staticmethod
-    def _build_exec_stats(
-        exec_rows: list[dict], dep_field: str
-    ) -> tuple[dict[str, str], dict[str, dict[str, Any]]]:
-        """Build exec->deployment mapping and per-deployment stats."""
-        exec_to_dep: dict[str, str] = {}
-        dep_exec_stats: dict[str, dict[str, Any]] = {}
-        status_counters = {
-            ExecutionStatus.COMPLETED.value: "completed",
-            ExecutionStatus.ERROR.value: "failed",
+    def _get_exec_stats_by_deployment(
+        exec_qs, dep_field: str
+    ) -> dict[str, dict[str, Any]]:
+        """Run counts and first/last run time per deployment, grouped in SQL."""
+        rows = (
+            exec_qs.order_by()
+            .values(dep_field)
+            .annotate(
+                total=Count("id"),
+                completed=Count("id", filter=Q(status=ExecutionStatus.COMPLETED.value)),
+                failed=Count("id", filter=Q(status=ExecutionStatus.ERROR.value)),
+                first_execution_at=Min("created_at"),
+                last_execution_at=Max("created_at"),
+            )
+        )
+        return {
+            str(row[dep_field]): {
+                "total": row["total"],
+                "completed": row["completed"],
+                "failed": row["failed"],
+                "first_execution_at": row["first_execution_at"],
+                "last_execution_at": row["last_execution_at"],
+            }
+            for row in rows
         }
 
-        def _default_stats() -> dict[str, Any]:
-            return {
-                "total": 0,
-                "completed": 0,
-                "failed": 0,
-                "first_execution_at": None,
-                "last_execution_at": None,
+    @staticmethod
+    def _run_queries(
+        deployment_type: str,
+    ) -> tuple[str, str]:
+        """The LLM-usage and pages queries for a deployment type.
+
+        Workflow runs are the ones with no pipeline, grouped by workflow; the
+        other types group by pipeline. Mirrors ``_get_deployment_names``.
+        """
+        if deployment_type == ExecutionEntity.WORKFLOW.value:
+            return _WF_LLM_USAGE_SQL, _WF_PAGES_SQL
+        return _PIPELINE_LLM_USAGE_SQL, _PIPELINE_PAGES_SQL
+
+    @staticmethod
+    def _get_llm_usage_by_deployment(
+        organization: Organization,
+        deployment_type: str,
+        dep_ids: list[str],
+        start_date: datetime,
+        end_date: datetime,
+    ) -> dict[str, dict[str, Any]]:
+        """LLM tokens, cost and calls per deployment, aggregated in SQL.
+
+        Joins ``usage`` to the runs in the range instead of loading the run ids
+        into Python, so the query size does not grow with the number of runs.
+        The organization condition on ``usage`` lets the planner read only this
+        organization's rows (``idx_usage_org_created``). PostgreSQL only.
+        """
+        sql, _ = MetricsQueryService._run_queries(deployment_type)
+        params = {
+            "start": start_date,
+            "end": end_date,
+            "dep_ids": dep_ids,
+            "org_pk": organization.pk,
+        }
+        with connection.cursor() as cursor:
+            cursor.execute(sql, params)
+            rows = cursor.fetchall()
+        return {
+            str(dep_id): {
+                "total_tokens": int(tokens or 0),
+                "total_cost": float(cost or 0),
+                "call_count": int(calls or 0),
             }
-
-        for e in exec_rows:
-            exec_id = str(e["id"])
-            dep_id = str(e[dep_field])
-            exec_to_dep[exec_id] = dep_id
-
-            stats = dep_exec_stats.setdefault(dep_id, _default_stats())
-            stats["total"] += 1
-
-            counter_key = status_counters.get(str(e["status"] or ""))
-            if counter_key:
-                stats[counter_key] += 1
-
-            ts = e["created_at"]
-            if not ts:
-                continue
-            first = stats["first_execution_at"]
-            last = stats["last_execution_at"]
-            stats["first_execution_at"] = ts if first is None else min(first, ts)
-            stats["last_execution_at"] = ts if last is None else max(last, ts)
-
-        return exec_to_dep, dep_exec_stats
+            for dep_id, tokens, cost, calls in rows
+        }
 
     @staticmethod
     def _get_pages_by_deployment(
-        exec_rows: list[dict], exec_to_dep: dict[str, str]
+        organization: Organization,
+        deployment_type: str,
+        dep_ids: list[str],
+        start_date: datetime,
+        end_date: datetime,
     ) -> dict[str, int]:
-        """Query pages processed, aggregated by deployment.
+        """Pages processed per deployment, aggregated in SQL.
 
-        Two queries:
-        1. WorkflowFileExecution → map file_exec_id to workflow_execution_id
-        2. PageUsage → aggregate pages by file_exec_id, then map to deployment
+        ``page_usage.run_id`` holds the file execution id, so pages reach their
+        deployment through ``workflow_file_execution`` and the run. The
+        organization and ``created_at`` conditions on ``page_usage`` let the
+        planner read only this organization's rows from about when the range
+        began (``idx_page_usage_created_org``). A page is recorded after its run
+        starts, but platform-service stamps ``page_usage.created_at`` in its
+        local time, so the bound starts a day early; the join to the runs in
+        the range decides which pages count. ``page_usage.organization_id``
+        holds the string identifier, not the primary key. PostgreSQL only.
         """
-        exec_ids = [e["id"] for e in exec_rows]
-        if not exec_ids:
-            return {}
-
-        # Map file_execution_id → workflow_execution_id
-        file_exec_map: dict[str, str] = {}
-        for fid, weid in WorkflowFileExecution.objects.filter(
-            workflow_execution_id__in=exec_ids,
-        ).values_list("id", "workflow_execution_id"):
-            file_exec_map[str(fid)] = str(weid)
-
-        if not file_exec_map:
-            return {}
-
-        page_rows = (
-            PageUsage.objects.filter(
-                run_id__in=list(file_exec_map.keys()),
-            )
-            .values("run_id")
-            .annotate(pages=Sum("pages_processed"))
-        )
-
-        dep_pages: dict[str, int] = {}
-        for row in page_rows:
-            we_id = file_exec_map.get(row["run_id"])
-            dep_id = exec_to_dep.get(we_id) if we_id else None
-            if dep_id:
-                dep_pages[dep_id] = dep_pages.get(dep_id, 0) + (row["pages"] or 0)
-        return dep_pages
-
-    @staticmethod
-    def _aggregate_usage_by_deployment(
-        usage_rows: list[dict], exec_to_dep: dict[str, str]
-    ) -> dict[str, dict[str, Any]]:
-        """Aggregate LLM token usage by deployment."""
-        dep_agg: dict[str, dict[str, Any]] = {}
-        for row in usage_rows:
-            dep_id = exec_to_dep.get(row["execution_id"])
-            if not dep_id:
-                continue
-            if dep_id not in dep_agg:
-                dep_agg[dep_id] = {
-                    "total_tokens": 0,
-                    "total_cost": 0,
-                    "call_count": 0,
-                }
-            agg = dep_agg[dep_id]
-            agg["total_tokens"] += row["total_tokens"] or 0
-            agg["total_cost"] += row["total_cost"] or 0
-            agg["call_count"] += row["call_count"] or 0
-        return dep_agg
+        _, sql = MetricsQueryService._run_queries(deployment_type)
+        params = {
+            "start": start_date,
+            "end": end_date,
+            "dep_ids": dep_ids,
+            "org_identifier": organization.organization_id,
+            "pages_from": start_date - PAGE_USAGE_CLOCK_SLACK,
+        }
+        with connection.cursor() as cursor:
+            cursor.execute(sql, params)
+            rows = cursor.fetchall()
+        return {str(dep_id): int(pages or 0) for dep_id, pages in rows}
 
     @staticmethod
     def get_deployment_usage(
@@ -1040,6 +1099,9 @@ class MetricsQueryService:
         Also includes execution status counts, pages processed (via
         page_usage), and execution date range per deployment.
 
+        Needs the request's organization in ``UserContext``: it scopes the
+        deployments, usage and pages. Without one it returns an empty list.
+
         Args:
             deployment_type: One of API, ETL, TASK, WF
             start_date: Start of date range
@@ -1052,54 +1114,38 @@ class MetricsQueryService:
         dep_names, exec_filter = MetricsQueryService._get_deployment_names(
             deployment_type
         )
-        if not dep_names:
+        organization = UserContext.get_organization()
+        if not dep_names or organization is None:
             return []
 
-        # Step 2: Get executions with status and timestamp
+        # Step 2: Run counts per deployment. Every query below groups in SQL,
+        # so no run ids are loaded into Python (UN-4563): a busy org has about
+        # a million runs in 90 days.
         dep_field = (
             "workflow_id"
             if deployment_type == ExecutionEntity.WORKFLOW.value
             else "pipeline_id"
         )
         # exec_filter already scopes to org-owned deployment IDs
-        exec_rows = list(
-            WorkflowExecution.objects.filter(
-                created_at__gte=start_date,
-                created_at__lte=end_date,
-                **exec_filter,
-            ).values("id", dep_field, "status", "created_at")
+        exec_qs = WorkflowExecution.objects.filter(
+            created_at__gte=start_date,
+            created_at__lte=end_date,
+            **exec_filter,
         )
-        if not exec_rows:
+        dep_exec_stats = MetricsQueryService._get_exec_stats_by_deployment(
+            exec_qs, dep_field
+        )
+        if not dep_exec_stats:
             return []
 
-        # Step 3: Build exec->deployment mapping and stats
-        exec_to_dep, dep_exec_stats = MetricsQueryService._build_exec_stats(
-            exec_rows, dep_field
+        # Steps 3-5: LLM usage and pages per deployment, only for deployments
+        # that ran in the range
+        dep_ids = list(dep_exec_stats)
+        dep_agg = MetricsQueryService._get_llm_usage_by_deployment(
+            organization, deployment_type, dep_ids, start_date, end_date
         )
-
-        # Step 4: Query LLM usage
-        # Use _get_usage_queryset() to bypass DefaultOrganizationManagerMixin
-        # which auto-filters by UserContext and can return empty results.
-        usage_rows = list(
-            _get_usage_queryset()
-            .filter(
-                execution_id__in=list(exec_to_dep.keys()),
-                usage_type="llm",
-                created_at__gte=start_date,
-                created_at__lte=end_date,
-            )
-            .values("execution_id")
-            .annotate(
-                total_tokens=Sum("total_tokens"),
-                total_cost=Sum("cost_in_dollars"),
-                call_count=Count("id"),
-            )
-        )
-
-        # Step 5: Query pages and aggregate usage
-        dep_pages = MetricsQueryService._get_pages_by_deployment(exec_rows, exec_to_dep)
-        dep_agg = MetricsQueryService._aggregate_usage_by_deployment(
-            usage_rows, exec_to_dep
+        dep_pages = MetricsQueryService._get_pages_by_deployment(
+            organization, deployment_type, dep_ids, start_date, end_date
         )
 
         # Ensure all deployments with executions appear in results

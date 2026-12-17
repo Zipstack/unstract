@@ -1047,6 +1047,8 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
             start_date: Start of date range (ISO 8601)
             end_date: End of date range (ISO 8601)
             deployment_type: One of API, ETL, TASK, WF (default: API)
+            max_range_days: Longest range served, 1 to 90 days (default: 30).
+                A longer range is trimmed and range_truncated is set.
             refresh: If "true", bypass cache and fetch fresh data
 
         Returns:
@@ -1068,6 +1070,7 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
                 "end_date": params["end_date"].isoformat(),
                 "deployment_type": params["deployment_type"],
                 "range_truncated": params["range_truncated"],
+                "max_range_days": params["max_range_days"],
                 "deployments": data,
             }
         )
