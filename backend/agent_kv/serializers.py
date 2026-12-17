@@ -20,7 +20,7 @@ from utils.user_context import UserContext
 from agent_kv.models import AgentKVKey
 
 
-def _masked(key) -> str:
+def masked(key) -> str:
     """Last four characters only -- enough to tell two keys apart, useless to a
     reader. Same shape as ``PlatformApiKeyListSerializer.get_key``.
     """
@@ -45,7 +45,7 @@ class AgentKVKeyListSerializer(serializers.ModelSerializer):
         ]
 
     def get_key(self, obj):
-        return _masked(obj.key)
+        return masked(obj.key)
 
     def get_created_by_email(self, obj):
         # The FK is `on_delete=SET_NULL`, so a key outlives the admin who made
