@@ -354,6 +354,95 @@ class TestChallengeIntegration:
         mock_challenge_cls.assert_not_called()
 
 
+class TestChallengeRetryTypeConversion:
+    """An accepted second answer gets the same type conversion as a first one."""
+
+    @staticmethod
+    def _run(output_type, replies, second_answer):
+        """Run one prompt whose challenge stores ``second_answer``.
+
+        ``replies`` are the LLM's, in order: the extraction, its type
+        conversion, then the conversion of the second answer if there is one.
+        """
+        executor = _get_executor()
+        ctx = _make_context(
+            output_type=output_type, enable_challenge=True, challenge_llm="ch-llm-1"
+        )
+        llm = _mock_llm()
+        llm.complete.side_effect = [
+            {PSKeys.RESPONSE: MagicMock(text=reply)} for reply in replies
+        ]
+
+        def challenge_cls(*, output, structured_output, metadata, **_):
+            def run():
+                if second_answer is not None:
+                    structured_output[output[PSKeys.NAME]] = second_answer
+                metadata["challenge_data"] = {
+                    output[PSKeys.NAME]: {
+                        "result": structured_output[output[PSKeys.NAME]]
+                    }
+                }
+
+            return MagicMock(run=run)
+
+        patches = _standard_patches(executor, llm)
+        with (
+            patches["_get_prompt_deps"],
+            patches["shim"],
+            patches["index_key"],
+            patch(
+                "executor.executors.plugins.loader.ExecutorPluginLoader.get",
+                side_effect=lambda name: challenge_cls if name == "challenge" else None,
+            ),
+        ):
+            result = executor._handle_answer_prompt(ctx)
+
+        assert result.success
+        assert llm.complete.call_count == len(replies)
+        answer = result.data["output"]["field1"]
+        log = result.data["metadata"]["challenge_data"]["field1"]["result"]
+        assert log == answer
+        return answer
+
+    @pytest.mark.parametrize(
+        ("output_type", "replies", "second_answer", "expected"),
+        [
+            (PSKeys.NUMBER, ["12", "12", "1250"], "1,250", 1250.0),
+            (PSKeys.BOOLEAN, ["No", "no", "yes"], "Yes, it is signed", True),
+            (PSKeys.BOOLEAN, ["Yes", "yes", "no"], "It is not signed", False),
+            (
+                PSKeys.DATE,
+                ["1 May", "2026-05-01", "2026-05-02"],
+                "2 May 2026",
+                "2026-05-02",
+            ),
+            (PSKeys.EMAIL, ["a@x.com", "a@x.com", "b@x.com"], "It is b@x.com", "b@x.com"),
+            (PSKeys.TEXT, ["Acme"], "Acme Ltd", "Acme Ltd"),
+        ],
+    )
+    def test_second_answer_is_converted(
+        self, output_type, replies, second_answer, expected
+    ):
+        answer = self._run(output_type, replies, second_answer)
+        assert answer == expected
+        assert type(answer) is type(expected)
+
+    @pytest.mark.parametrize("second_answer", ["NA", "na\n", "'NA'", '"NA".', "NA."])
+    @pytest.mark.parametrize(
+        ("output_type", "replies"),
+        [
+            (PSKeys.NUMBER, ["12", "12"]),
+            (PSKeys.BOOLEAN, ["Yes", "yes"]),
+            (PSKeys.TEXT, ["Acme"]),
+        ],
+    )
+    def test_second_answer_not_found_is_null(self, output_type, replies, second_answer):
+        assert self._run(output_type, replies, second_answer) is None
+
+    def test_kept_first_answer_is_not_converted_again(self):
+        assert self._run(PSKeys.NUMBER, ["12", "12"], None) == 12.0
+
+
 # ---------------------------------------------------------------------------
 # 3. Evaluation plugin integration
 # ---------------------------------------------------------------------------
