@@ -595,22 +595,35 @@ it("locks the form while Retry reads the list again", async () => {
   ).toBeEnabled();
 });
 
-it("drops the out-of-date warning once a later Apply's read succeeds", async () => {
+it("allows no further Apply until the list is read again", async () => {
   let readFails = true;
   const { user, dialog } = await stagePartlySavedApply(async () =>
     readFails ? unavailable() : HttpResponse.json(promotedAccess),
   );
   await user.click(within(dialog).getByRole("button", { name: "Apply" }));
-  await within(dialog).findByText(/could not be read again/);
+  const alert = await within(dialog).findByRole("alert");
+  await within(alert).findByText(/could not be read again/);
+  // The saved promotion would be sent again and refused.
+  expect(within(dialog).getByRole("button", { name: "Apply" })).toBeDisabled();
+  expect(
+    within(dialog).getByRole("switch", {
+      name: "Share with everyone in Example Org",
+    }),
+  ).toBeDisabled();
 
   readFails = false;
-  await user.click(within(dialog).getByRole("button", { name: "Apply" }));
+  await user.click(within(alert).getByRole("button", { name: "Retry" }));
   await waitFor(() =>
     expect(rowNames(dialog)).toContain("linuslinus@example.comCo-owner"),
   );
-  const alert = within(dialog).getByRole("alert");
-  expect(alert).toHaveTextContent("The list shows the access as it is now.");
-  expect(alert).not.toHaveTextContent("could not be read again");
+  expect(
+    within(dialog).getByRole("switch", {
+      name: "Share with everyone in Example Org",
+    }),
+  ).toBeEnabled();
+  expect(within(dialog).getByRole("alert")).not.toHaveTextContent(
+    "could not be read again",
+  );
 });
 
 it("starts a fresh draft when the dialog moves to another resource", async () => {

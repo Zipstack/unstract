@@ -108,7 +108,7 @@ describe("toShareAccess", () => {
   });
 });
 
-/** Where each adapter reads, shares and changes owners, as v0 calls them. */
+/** Where each adapter reads, shares and changes owners. */
 const PATHS: readonly (readonly [
   keyof typeof shareAdapters,
   `/${string}`,

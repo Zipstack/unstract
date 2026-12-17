@@ -140,7 +140,9 @@ export function ShareAccessDialog({
             allowOrgShare={allowOrgShare}
             canEdit={canEdit}
             applying={apply.isPending}
-            locked={retrying}
+            // Against a list from before the partly saved Apply, another
+            // Apply would resend the saved steps, which the backend refuses.
+            locked={retrying || refreshFailed}
             error={
               applyError ? (
                 <ApplyFailed
@@ -233,7 +235,7 @@ function ApplyFailed({
     "No changes were saved; your changes are still here to try again.";
   if (error.applied > 0) {
     detail = refreshFailed
-      ? `${saved} The access list could not be read again, so it may be out of date.`
+      ? `${saved} The access list could not be read again, so it may be out of date. Retry reads it; until then it can't be changed.`
       : `${saved} The list shows the access as it is now.`;
   }
   return (
