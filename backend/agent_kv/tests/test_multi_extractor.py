@@ -503,15 +503,12 @@ class TestFollowerRelease(MultiExtractorTestCase):
     def test_a_follower_that_expires_under_the_stop_is_still_failed(self):
         """The retention promise is not the operator's to suspend.
 
-        The two tests above cover each condition alone, and together they left
-        a hole. The stop returned BEFORE the expiry check, so a follower whose
-        leader finished while the lever was down kept `queued_at` NULL -- and
-        that column is exactly what `WAITING_FOLLOWER` selects on, while
-        `QUEUED` wants a `dispatch_payload` a child never carries. Neither arm
-        of `fail_expired_queued_jobs` could see the row, and `run_ttl_cleanup`
-        skips anything not TERMINAL. Nothing in the system could reclaim the
-        document, which sat past its retention window for as long as the
-        operator left the stop on.
+        A follower frozen by the stop never reaches the slot refusal that
+        stamps `queued_at`, and that column is what `WAITING_FOLLOWER` selects
+        on while `QUEUED` wants a `dispatch_payload` no child carries. So
+        unless it is failed here, neither arm of `fail_expired_queued_jobs`
+        can see the row and `run_ttl_cleanup` skips anything not TERMINAL:
+        nothing in the system reclaims the document.
 
         Failing it costs nothing the stop protects: past `expires_at` the
         result is unreadable anyway, so there is no extraction to spend and
