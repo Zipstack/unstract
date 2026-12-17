@@ -515,12 +515,10 @@ def reject_unstorable_json(value, field_name: str) -> str:
         ) from e
     except RecursionError as e:
         # A `RuntimeError`, so neither clause above catches it, and an escape
-        # here is a 500 on a document the caller controls -- the same hazard
-        # `validate_extractors` already handles on the parse side. Insurance
-        # rather than a live bug: measured on CPython 3.12 the encoder and the
-        # decoder share one budget and both stop at depth 9997, so anything
-        # that parsed can be re-encoded. An interpreter where they differ
-        # would reopen it, and this costs one clause.
+        # here is a 500 on a document the caller controls. Insurance rather
+        # than a live bug -- on CPython 3.12 anything that parsed can be
+        # re-encoded; `test_a_document_too_deep_to_re_encode_is_a_400_not_a_500`
+        # carries the measurement and why it is not asserted as a depth.
         raise serializers.ValidationError(
             f"{field_name} is nested too deeply to validate"
         ) from e
@@ -1188,23 +1186,12 @@ class SubmitSerializer(serializers.Serializer):
     def validate_hitl_packet_id(self, value):
         """A packet's short id: letters, digits, hyphens and underscores.
 
-        Ported from `api_v2.serializers.validate_hitl_packet_id`, with three
-        differences:
-
-        * **The message tells the truth.** That one says "maximum 100
-          characters" while enforcing 16, so a caller shortening a 20-character
-          id to 100 gets the same refusal twice. The length is stated from the
-          field's own `max_length` rather than written out, so the two cannot
-          drift again.
-        * **Gated on `AGENT_KV_HITL_ENABLED`**, like the two fields above,
-          rather than on `apps.is_installed("pluggable_apps.manual_review_v2")`.
-          The flag is this endpoint's own switch and the installed-app check
-          would admit the field on a deployment that has the app but has not
-          enabled review -- where it would be accepted and never pushed.
-        * **No whitespace strip.** `CharField` trims first, so an
-          all-whitespace value arrives here as `""` and is read as "named
-          none" -- the same as omitting the field. The "cannot be empty or
-          whitespace only" branch there is unreachable here.
+        Gated on `AGENT_KV_HITL_ENABLED`, like the two fields above, rather
+        than on whether the review app is installed: the flag is this
+        endpoint's own switch, and a deployment that has the app but has not
+        enabled review would otherwise accept the field and never push it. The
+        length in the message is read from the field's own `max_length`, so it
+        cannot drift from what is enforced.
 
         Not validated against the packets that actually exist: that lookup
         belongs to the review app, happens at finalize, and a packet can be
