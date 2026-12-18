@@ -1,3 +1,4 @@
+import { spreadsheetFormatOf } from "@v1";
 import { ChevronLeft, ChevronRight, FileText } from "lucide-react";
 import { Button } from "@/components/ui/shims/antd-button";
 import { Space } from "@/components/ui/shims/antd-layout";
@@ -9,7 +10,7 @@ import "@react-pdf-viewer/core/lib/styles/index.css";
 import "@react-pdf-viewer/default-layout/lib/styles/index.css";
 import "@react-pdf-viewer/page-navigation/lib/styles/index.css";
 import PropTypes from "prop-types";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import "./DocumentManager.css";
 
@@ -24,6 +25,7 @@ import { useSessionStore } from "../../../store/session-store";
 import { DocumentViewer } from "../document-viewer/DocumentViewer";
 import { ManageDocsModal } from "../manage-docs-modal/ManageDocsModal";
 import { PdfViewer } from "../pdf-viewer/PdfViewer";
+import { SheetPreview } from "../sheet-preview/SheetPreview";
 import { TextViewer } from "../text-viewer/TextViewer";
 import { TextViewerPre } from "../text-viewer-pre/TextViewerPre";
 
@@ -113,6 +115,12 @@ function DocumentManager({ generateIndex, handleUpdateTool, handleDocChange }) {
 
   const [blobFileUrl, setBlobFileUrl] = useState("");
   const [fileData, setFileData] = useState({});
+  // An Excel file's original bytes, for the spreadsheet preview, tagged with
+  // the document they belong to so a late download never shows on another.
+  const [sheetFile, setSheetFile] = useState(null);
+  const [isSheetLoading, setIsSheetLoading] = useState(false);
+  const selectedDocIdRef = useRef(selectedDoc?.document_id);
+  selectedDocIdRef.current = selectedDoc?.document_id;
 
   useEffect(() => {
     // Convert blob URL to an object URL
@@ -199,6 +207,8 @@ function DocumentManager({ generateIndex, handleUpdateTool, handleDocChange }) {
     if (viewType === viewTypes.original) {
       setFileUrl("");
       setFileErrMsg("");
+      setSheetFile(null);
+      setIsSheetLoading(false);
     }
 
     if (viewType === viewTypes.extract) {
@@ -269,12 +279,64 @@ function DocumentManager({ generateIndex, handleUpdateTool, handleDocChange }) {
         // data is text, not base64
         setFileUrl("");
         setFileData({ blob: null, mimeType });
-        // Auto-switch to Raw View for non-PDF files
-        setActiveKey("2");
+        const format = canFetchOriginal
+          ? spreadsheetFormatOf(mimeType, selectedDoc?.document_name)
+          : null;
+        if (format) {
+          // Excel: preview the original file instead of the placeholder text.
+          fetchSpreadsheet(
+            selectedDoc?.document_id,
+            selectedDoc?.document_name,
+            format,
+          );
+        } else {
+          // Auto-switch to Raw View for non-PDF files
+          setActiveKey("2");
+        }
       }
     } else if (viewType === viewTypes.extract) {
       setExtractTxt(data?.data);
     }
+  };
+
+  // The original-file endpoint is on the private API only, and Simple Prompt
+  // Studio has its own document API; both keep the Raw View fallback.
+  const canFetchOriginal =
+    !isPublicSource && !(isSimplePromptStudio && getDocumentsSps);
+
+  const fetchSpreadsheet = (docId, docName, format) => {
+    setIsSheetLoading(true);
+    axiosPrivate({
+      url: `/api/v1/unstract/${sessionDetails?.orgId}/prompt-studio/${details?.tool_id}/document/?document_id=${docId}`,
+      method: "GET",
+      responseType: "arraybuffer",
+    })
+      .then((res) => {
+        if (selectedDocIdRef.current !== docId) {
+          return;
+        }
+        setSheetFile({
+          docId,
+          source: {
+            kind: "spreadsheet",
+            data: res.data,
+            format,
+            name: docName,
+          },
+        });
+      })
+      .catch(() => {
+        if (selectedDocIdRef.current === docId) {
+          setFileErrMsg(
+            "The spreadsheet couldn't be downloaded. The Raw View tab shows the extracted text.",
+          );
+        }
+      })
+      .finally(() => {
+        if (selectedDocIdRef.current === docId) {
+          setIsSheetLoading(false);
+        }
+      });
   };
 
   const handleGetDocsError = (err, viewType) => {
@@ -361,7 +423,17 @@ function DocumentManager({ generateIndex, handleUpdateTool, handleDocChange }) {
     }
   };
 
+  const sheetSource =
+    sheetFile?.docId === selectedDoc?.document_id ? sheetFile.source : null;
+
   const renderDoc = (docName, fileUrl, highlightData) => {
+    if (sheetSource) {
+      return (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <SheetPreview key={sheetFile.docId} source={sheetSource} />
+        </div>
+      );
+    }
     // Use mimeType from response for rendering decisions
     if (fileData.mimeType === "application/pdf") {
       return <PdfViewer fileUrl={fileUrl} highlightData={highlightData} />;
@@ -488,10 +560,13 @@ function DocumentManager({ generateIndex, handleUpdateTool, handleDocChange }) {
       {activeKey === "1" && (
         <DocumentViewer
           doc={selectedDoc?.document_name}
-          isLoading={isDocLoading}
+          isLoading={isDocLoading || isSheetLoading}
           isContentAvailable={
             fileUrl?.length > 0 ||
-            (fileData.mimeType && fileData.mimeType !== "application/pdf")
+            sheetSource !== null ||
+            (!fileErrMsg &&
+              fileData.mimeType &&
+              fileData.mimeType !== "application/pdf")
           }
           setOpenManageDocsModal={setOpenManageDocsModal}
           errMsg={fileErrMsg}

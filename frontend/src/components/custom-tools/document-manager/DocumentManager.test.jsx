@@ -1,0 +1,180 @@
+import { act, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+/**
+ * How the document pane shows an Excel file: it downloads the original bytes
+ * and hands them to the spreadsheet preview, instead of the old placeholder
+ * text and the jump to Raw View, which other non-PDF files keep.
+ */
+const XLSX =
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+const axiosPrivate = vi.fn();
+const store = {
+  selectedDoc: { document_id: "doc-1", document_name: "book.xlsx" },
+  listOfDocs: [],
+  details: { tool_id: "tool-1" },
+  indexDocs: [],
+  isSimplePromptStudio: false,
+  isPublicSource: false,
+  refreshRawView: false,
+  selectedHighlight: null,
+};
+
+vi.mock("../../../hooks/useAxiosPrivate", () => ({
+  useAxiosPrivate: () => axiosPrivate,
+}));
+vi.mock("../../../hooks/usePostHogEvents", () => ({
+  default: () => ({ setPostHogCustomEvent: vi.fn() }),
+}));
+vi.mock("../../../store/custom-tool-store", () => ({
+  useCustomToolStore: () => store,
+}));
+vi.mock("../../../store/session-store", () => ({
+  useSessionStore: () => ({ sessionDetails: { orgId: "org_test" } }),
+}));
+vi.mock("react-router-dom", async () => ({
+  ...(await vi.importActual("react-router-dom")),
+  useParams: () => ({ id: "tool-1" }),
+}));
+vi.mock("../pdf-viewer/PdfViewer", () => ({
+  PdfViewer: () => <div>pdf viewer</div>,
+}));
+vi.mock("../manage-docs-modal/ManageDocsModal", () => ({
+  ManageDocsModal: () => null,
+}));
+vi.mock("../sheet-preview/SheetPreview", () => ({
+  SheetPreview: ({ source }) => (
+    <div data-testid="sheet-preview">
+      {`${source.format} ${source.name} ${source.data.byteLength}`}
+    </div>
+  ),
+}));
+
+const { DocumentManager } = await import("./DocumentManager");
+
+const BYTES = new ArrayBuffer(5);
+
+/** Replies like the backend: `fetch_contents_ide` for each view type, the original file for /document/. */
+function backend({
+  originalType,
+  original = Promise.resolve({ data: BYTES }),
+}) {
+  axiosPrivate.mockImplementation(({ url }) => {
+    if (url.includes("/document/")) {
+      return original;
+    }
+    if (url.includes("view_type=ORIGINAL")) {
+      return Promise.resolve({
+        data: { data: "Preview not available", mime_type: originalType },
+      });
+    }
+    return Promise.resolve({ data: { data: "extracted text" } });
+  });
+}
+
+function renderManager() {
+  return render(
+    <DocumentManager
+      generateIndex={vi.fn()}
+      handleUpdateTool={vi.fn()}
+      handleDocChange={vi.fn()}
+    />,
+  );
+}
+
+function documentRequests() {
+  return axiosPrivate.mock.calls
+    .map(([options]) => options)
+    .filter(({ url }) => url.includes("/document/"));
+}
+
+beforeEach(() => {
+  axiosPrivate.mockReset();
+  store.selectedDoc = { document_id: "doc-1", document_name: "book.xlsx" };
+  store.isPublicSource = false;
+  store.isSimplePromptStudio = false;
+});
+
+describe("DocumentManager with an Excel document", () => {
+  it("previews the original file and stays on the document tab", async () => {
+    backend({ originalType: XLSX });
+    renderManager();
+
+    expect(await screen.findByTestId("sheet-preview")).toHaveTextContent(
+      "xlsx book.xlsx 5",
+    );
+    expect(documentRequests()).toEqual([
+      {
+        url: "/api/v1/unstract/org_test/prompt-studio/tool-1/document/?document_id=doc-1",
+        method: "GET",
+        responseType: "arraybuffer",
+      },
+    ]);
+    expect(screen.queryByText("extracted text")).not.toBeInTheDocument();
+  });
+
+  it("places a file libmagic only calls a container by its name", async () => {
+    store.selectedDoc = { document_id: "doc-1", document_name: "old.xls" };
+    backend({ originalType: "application/CDFV2" });
+    renderManager();
+
+    expect(await screen.findByTestId("sheet-preview")).toHaveTextContent(
+      "xls old.xls 5",
+    );
+  });
+
+  it("says so when the download fails", async () => {
+    backend({
+      originalType: XLSX,
+      original: Promise.reject(new Error("network")),
+    });
+    renderManager();
+
+    expect(
+      await screen.findByText(
+        "The spreadsheet couldn't be downloaded. The Raw View tab shows the extracted text.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("sheet-preview")).not.toBeInTheDocument();
+  });
+
+  it("drops a download that lands after the user moved to another document", async () => {
+    let finish;
+    backend({
+      originalType: XLSX,
+      original: new Promise((resolve) => {
+        finish = resolve;
+      }),
+    });
+    const view = renderManager();
+    await waitFor(() => expect(documentRequests()).toHaveLength(1));
+
+    store.selectedDoc = { document_id: "doc-2", document_name: "notes.csv" };
+    backend({ originalType: "text/csv" });
+    view.rerender(
+      <DocumentManager
+        generateIndex={vi.fn()}
+        handleUpdateTool={vi.fn()}
+        handleDocChange={vi.fn()}
+      />,
+    );
+    await act(async () => {
+      finish({ data: BYTES });
+    });
+
+    expect(await screen.findByText("extracted text")).toBeInTheDocument();
+    expect(screen.queryByTestId("sheet-preview")).not.toBeInTheDocument();
+  });
+});
+
+describe("DocumentManager with other non-PDF documents", () => {
+  it("keeps the jump to Raw View for a CSV", async () => {
+    store.selectedDoc = { document_id: "doc-1", document_name: "rows.csv" };
+    backend({ originalType: "text/csv" });
+    renderManager();
+
+    expect(await screen.findByText("extracted text")).toBeInTheDocument();
+    expect(documentRequests()).toHaveLength(0);
+  });
+});
