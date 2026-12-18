@@ -253,10 +253,6 @@ function SheetGrid({ sheet, index, readBlock, scrollRef }: SheetGridProps) {
     }
     const blocks = blocksRef.current;
     const chars = charsRef.current;
-    let cachedChars = 0;
-    for (const count of chars.values()) {
-      cachedChars += count;
-    }
     for (const key of wanted) {
       const cached = blocks.get(key);
       if (cached !== undefined) {
@@ -283,7 +279,11 @@ function SheetGrid({ sheet, index, readBlock, scrollRef }: SheetGridProps) {
           }
           blocks.set(key, cells);
           chars.set(key, size);
-          cachedChars += size;
+          // Counted afresh: replies from earlier scrolls land in between.
+          let cachedChars = 0;
+          for (const count of chars.values()) {
+            cachedChars += count;
+          }
           while (
             blocks.size > MAX_CACHED_BLOCKS ||
             (cachedChars > MAX_CACHED_CHARS && blocks.size > 1)
