@@ -2,6 +2,8 @@
 
 from dataclasses import FrozenInstanceError
 
+import logging
+
 import pytest
 
 from unstract.agent_kv_schema import (
@@ -10,6 +12,9 @@ from unstract.agent_kv_schema import (
     SchemaError,
     compile_schema,
 )
+from unstract.agent_kv_schema import kv_schema
+from unstract.agent_kv_schema.kv_schema import compile_all
+from unstract.agent_kv_schema.kv_schema import MAX_ALIAS_LEN
 
 VALID = {
     "quotation_number": {"description": "The quote number", "required": True},
@@ -519,6 +524,325 @@ class TestASchemaMustNameSomething:
         """A table-only schema declares no scalar leaf and is still a schema."""
         compiled = compile_schema({"rows": {"_array": {"sku": {"description": "s"}}}})
         assert not compiled.key_specs and len(compiled.array_specs) == 1
+
+
+# ---------------------------------------------------------------------------
+# `aliases` and `_key`: the two attributes this compiler has always accepted
+# and validated while nothing downstream read either. The cloud engine's
+# prompt generator and its row dedup now do, so the shape of what reaches them
+# is part of the contract. Neither had a single test before.
+# ---------------------------------------------------------------------------
+def _leaf_with(**attrs) -> dict:
+    return {"vendor_name": {"description": "Who issued it", **attrs}}
+
+
+def test_aliases_reach_the_compiled_leaf():
+    out = compile_schema(_leaf_with(aliases=["Supplier", "Issued by"]))
+
+    assert out.key_specs[0].aliases == ["Supplier", "Issued by"]
+
+
+def test_a_leaf_with_no_aliases_compiles_to_an_empty_list():
+    # The default has to stay a list, NOT None: the prompt generator iterates
+    # it. The old name said `none`, which is the one thing it must not be.
+    assert compile_schema(_leaf_with()).key_specs[0].aliases == []
+
+
+def test_aliases_as_a_bare_string_is_refused_rather_than_split_into_letters():
+    # The single most likely author mistake. `list("Supplier")` is eight
+    # one-character aliases, under the ten-alias cap, so it used to compile --
+    # and every one of those letters reached the prompt.
+    with pytest.raises(SchemaError, match="must be a list of strings"):
+        compile_schema(_leaf_with(aliases="Supplier"))
+
+
+def test_aliases_as_a_mapping_is_refused_rather_than_read_for_its_keys():
+    """Refused EARLIER, by the leaf/interior rule, and that is worth pinning.
+
+    `list({"Supplier": 1})` is `["Supplier"]` -- a mapping read for its keys,
+    which is the other half of the bare-string mistake -- but it never reaches
+    the alias check: a node whose `aliases` value is an object mixes object
+    children with scalar attributes, so the walk rejects the node itself.
+
+    So the guard in `_parse_aliases` is genuinely unreachable for this one
+    shape. Asserted here rather than left implied, because the obvious reading
+    of that guard is that it is what refuses this, and a later change to the
+    leaf/interior rule is what would make it true.
+    """
+    with pytest.raises(SchemaError, match="mixes object children"):
+        compile_schema(_leaf_with(aliases={"Supplier": 1}))
+
+
+def test_a_non_iterable_aliases_is_a_schema_error_not_a_crash():
+    # `list(5)` raises TypeError, which `compile_schema` does not catch -- so
+    # this was a 500 on the submit endpoint rather than a 400.
+    with pytest.raises(SchemaError, match="must be a list of strings"):
+        compile_schema(_leaf_with(aliases=5))
+
+
+@pytest.mark.parametrize("entry", [1, None, True, ["Supplier"], {"a": 1}])
+def test_a_non_string_alias_entry_is_dropped(entry, caplog):
+    """Inverted deliberately: this used to assert a 400.
+
+    `list(node.get("aliases", []))` on the merge base kept a non-string entry
+    as-is, so `["Supplier", 1234]` compiled and submitted clean -- it is the
+    compatibility case, not one of the already-broken shapes. The whole-value
+    type checks above stay strict, because those really did produce garbage
+    aliases or a 500.
+    """
+    with caplog.at_level(logging.WARNING):
+        out = compile_schema(_leaf_with(aliases=["Supplier", entry]))
+
+    assert out.key_specs[0].aliases == ["Supplier"]
+    assert "non-string alias" in caplog.text
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\t\n"])
+def test_a_blank_alias_is_dropped_rather_than_refused(blank, caplog):
+    """Inverted deliberately: this used to assert a 400.
+
+    `aliases` was read by NOTHING before this release, so `["   "]` compiled
+    and extracted fine on the merge base -- a customer's stored schema. The
+    field's type and length were never published, so there was nothing to have
+    complied with, and refusing it here turns a working pipeline into a hard
+    failure on upgrade. Nothing on a page is labelled with whitespace, so
+    dropping it loses the author nothing; the warning is how they find out.
+
+    The shape that IS refused is the whole-value type: a bare string or a
+    mapping produced garbage aliases and `5` produced a 500, so those were
+    already broken and the author has to see it. A non-string ENTRY is not in
+    that set -- it submitted clean on the merge base -- so it is dropped with a
+    warning like a blank, which `test_a_non_string_alias_entry_is_dropped`
+    pins.
+    """
+    with caplog.at_level(logging.WARNING):
+        out = compile_schema(_leaf_with(aliases=["Supplier", blank]))
+
+    assert out.key_specs[0].aliases == ["Supplier"]
+    assert "blank alias" in caplog.text
+
+
+def test_an_over_long_alias_is_truncated_rather_than_refused(caplog):
+    """`MAX_ALIAS_LEN` is net-new in this release, so it must not reject a
+    schema that compiled without it. Truncated at the cap, because the cap
+    exists to bound a prompt insertion and truncation does bound it.
+    """
+    long_alias = "X" * 150
+
+    with caplog.at_level(logging.WARNING):
+        out = compile_schema(_leaf_with(aliases=[long_alias]))
+
+    assert out.key_specs[0].aliases == ["X" * MAX_ALIAS_LEN]
+    assert "truncated 1 alias" in caplog.text
+
+
+def test_alias_warnings_are_one_per_leaf_not_one_per_entry(caplog):
+    """The warning count must not track the number of offending ENTRIES.
+
+    `max_aliases` is applied to the SURVIVORS, so dropped blanks are bounded by
+    nothing except AGENT_KV_MAX_SCHEMA_BYTES -- tens of thousands of them fit
+    inside it on a submit that is then accepted. One line per entry made an
+    accepted request an unbounded log write, so the counts are tallied and
+    reported once per leaf.
+    """
+    many = 500
+
+    with caplog.at_level(logging.WARNING):
+        out = compile_schema(
+            _leaf_with(aliases=["Supplier"] + [""] * many + ["Y" * 150] * many)
+        )
+
+    assert out.key_specs[0].aliases == ["Supplier", "Y" * MAX_ALIAS_LEN]
+    lines = [r for r in caplog.records if "alias" in r.getMessage()]
+    # Two kinds of problem on one leaf, so two lines -- not 1000.
+    assert len(lines) == 2, [r.getMessage() for r in lines]
+    assert f"dropped {many} blank" in caplog.text
+    assert f"truncated {many} alias" in caplog.text
+
+
+def test_an_alias_at_the_cap_is_untouched():
+    """The boundary: the cap is inclusive, so exactly MAX_ALIAS_LEN is fine
+    and nothing is logged about it.
+    """
+    exact = "Y" * MAX_ALIAS_LEN
+
+    out = compile_schema(_leaf_with(aliases=[exact]))
+
+    assert out.key_specs[0].aliases == [exact]
+
+
+def test_aliases_are_stripped_and_exactly_deduplicated():
+    out = compile_schema(
+        _leaf_with(aliases=["  Supplier  ", "Supplier", "Issued by", "Supplier"])
+    )
+
+    # Order is the author's, first occurrence wins.
+    assert out.key_specs[0].aliases == ["Supplier", "Issued by"]
+
+
+def test_the_alias_cap_counts_distinct_aliases_not_repeats():
+    # Eleven entries, one distinct label: under the cap, because the cap bounds
+    # what reaches the prompt.
+    out = compile_schema(_leaf_with(aliases=["Supplier"] * 11))
+
+    assert out.key_specs[0].aliases == ["Supplier"]
+
+
+def test_too_many_distinct_aliases_is_refused():
+    caps = SchemaCaps()
+    too_many = [f"Label {n}" for n in range(caps.max_aliases + 1)]
+
+    with pytest.raises(SchemaError, match=f"max_aliases={caps.max_aliases}"):
+        compile_schema(_leaf_with(aliases=too_many))
+
+
+
+
+def test_aliases_on_an_array_column_are_compiled_too():
+    # Array columns walk through the same leaf compiler, and the dedup and
+    # prompt paths both read the column specs -- so a column alias has to
+    # arrive the same way a scalar's does.
+    out = compile_schema(
+        {
+            "line_items": {
+                "description": "One row per line",
+                "_array": {"sku": {"description": "SKU", "aliases": ["Item code"]}},
+            }
+        }
+    )
+
+    assert out.array_specs[0].item_specs[0].aliases == ["Item code"]
+
+
+def test_the_key_column_reaches_the_compiled_array():
+    assert compile_schema(VALID).array_specs[0].key_column == "sku"
+
+
+def test_an_array_with_no_key_column_compiles_to_positional():
+    out = compile_schema(
+        {"rows": {"description": "r", "_array": {"a": {"description": "A"}}}}
+    )
+
+    assert out.array_specs[0].key_column == ""
+
+
+def test_the_key_column_is_stripped():
+    out = compile_schema(
+        {
+            "rows": {
+                "description": "r",
+                "_key": "  sku  ",
+                "_array": {"sku": {"description": "SKU"}},
+            }
+        }
+    )
+
+    assert out.array_specs[0].key_column == "sku"
+
+
+@pytest.mark.parametrize("bad", [5, ["sku"], {"sku": 1}, None, True])
+def test_a_non_string_key_column_is_refused_by_name(bad):
+    """Not left to the unknown-column check.
+
+    `str(raw)` accepted anything, and the name it produced -- `"5"`,
+    `"{'sku': 1}"` -- was then rejected with a message quoting that rendering
+    back at the author instead of naming the real problem.
+    """
+    with pytest.raises(SchemaError, match="_key must be a column name"):
+        compile_schema(
+            {
+                "rows": {
+                    "description": "r",
+                    "_key": bad,
+                    "_array": {"sku": {"description": "SKU"}},
+                }
+            }
+        )
+
+
+def test_declaring_a_key_without_dedup_says_what_it_turned_on(caplog):
+    """`_key` silently widens what `_dedup` collapses, so it says so.
+
+    Without a key, two rows merge only when every column matches. With one,
+    they merge when the key alone matches -- so an author who declared `_key`
+    purely to name row identity starts losing rows that differ elsewhere, and
+    the evidence is rows that are absent rather than rows that are wrong.
+    `_dedup` defaults to true, so nothing in the schema records that choice.
+    """
+    spec = {
+        "invoices": {
+            "description": "One row per invoice",
+            "_key": "invoice_no",
+            "_array": {
+                "invoice_no": {"description": "Invoice number"},
+                "amount": {"description": "Total", "format": "currency"},
+            },
+        }
+    }
+    with caplog.at_level(logging.INFO):
+        compile_all(spec)
+
+    said = [r.getMessage() for r in caplog.records if "_dedup" in r.getMessage()]
+    assert len(said) == 1
+    assert "invoices" in said[0]
+    assert "invoice_no" in said[0]
+
+
+def test_declaring_both_is_silent_because_the_author_chose(caplog):
+    """An explicit `_dedup` is a decision, so there is nothing to warn about --
+    either value. A warning on the explicit case would train authors to ignore
+    it, which is how the implicit case stops being noticed.
+    """
+    for dedup in (True, False):
+        caplog.clear()
+        spec = {
+            "invoices": {
+                "description": "One row per invoice",
+                "_key": "invoice_no",
+                "_dedup": dedup,
+                "_array": {
+                    "invoice_no": {"description": "Invoice number"},
+                    "amount": {"description": "Total", "format": "currency"},
+                },
+            }
+        }
+        with caplog.at_level(logging.INFO):
+            compile_all(spec)
+        assert not [r for r in caplog.records if "_dedup" in r.getMessage()]
+
+
+def test_alias_warnings_are_bounded_per_compile(caplog):
+    """The per-leaf tally bounds lines per leaf; nothing bounded the leaves.
+
+    `_enforce_shape_caps` is what limits leaf count and it runs AFTER the walk,
+    by necessity -- the walk is what produces the specs it counts. So the only
+    bound in force during the walk is `AGENT_KV_MAX_SCHEMA_BYTES`, and a
+    256 KiB payload of ~1,300 offending leaves emitted ~2,600 WARNING records
+    (~100 KB of message text) before being refused for `max_leaves=200`. At 60
+    submits/min from one key inside its own quota that is ~156,000 warning
+    lines a minute.
+
+    Asserted as an upper bound derived from the budget, not as a magic number.
+    """
+    keys = {
+        f"k{i}": {"description": "d", "aliases": ["", "Y" * 150]}
+        for i in range(600)
+    }
+    with caplog.at_level(logging.WARNING):
+        with pytest.raises(SchemaError):
+            compile_schema({"keys": keys})
+
+    records = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    # Two lines per narrating leaf (blanks + truncated), plus one summary.
+    assert len(records) <= kv_schema._NARRATION_BUDGET * 2 + 1, (
+        f"{len(records)} warning records for one refused request"
+    )
+    # The suppressed ones are still accounted for, so the bound does not hide
+    # the scale of the problem from whoever reads the log.
+    assert any("further node" in r.getMessage() for r in records)
+    assert any("600" in r.getMessage() or "57" in r.getMessage() for r in records) or any(
+        "suppressed" in r.getMessage() for r in records
+    )
 
 
 def test_correct_from_custom_data_reaches_the_key_spec():

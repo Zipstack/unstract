@@ -7,9 +7,12 @@ import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { resolveUrl } from "@v1/app/api";
 import type { PageKey, RouteAccess } from "@v1/app/registry/types";
 import { V1ErrorBoundary } from "@v1/app/V1ErrorBoundary";
-import { NoPermission } from "@v1/components/patterns/NoPermission";
 import { QueryView } from "@v1/components/patterns/QueryView";
-import { InlineAlert, SkeletonText } from "@v1/components/ui/feedback";
+import {
+  ErrorState,
+  LoadingDetail,
+  NoPermission,
+} from "@v1/components/patterns/screen-states";
 import { identifyUser } from "@v1/lib/analytics";
 import {
   CHOOSE_ORGANIZATION_PATH,
@@ -26,7 +29,13 @@ import {
   sessionKeys,
   signOutAndLeave,
 } from "@v1/services/session";
-import { AppShell, DOCUMENT_STUDIO, type UrlResolver } from "@v1/shell";
+import {
+  AppShell,
+  DOCUMENT_STUDIO,
+  SIDEBAR_ICON_BUTTON_CLASS,
+  type UrlResolver,
+} from "@v1/shell";
+import { GlobalSearch } from "@v1/shell/search";
 import { useOldVersionStore } from "@v1/stores/oldVersion";
 import { type JSX, type ReactNode, Suspense, useEffect, useState } from "react";
 import { Navigate, useLocation, useParams } from "react-router-dom";
@@ -34,14 +43,14 @@ import { type GuardDecision, guardRoute } from "./guard";
 
 const LOADING = (
   <div className="ui:p-6">
-    <SkeletonText />
+    <LoadingDetail />
   </div>
 );
 
 // A gate whose plugin fails to load stays closed rather than skip its check.
 const GATE_FAILED = (
   <div className="ui:p-6">
-    <InlineAlert
+    <ErrorState
       title="This page could not be loaded."
       onRetry={() => window.location.reload()}
       retryLabel="Reload"
@@ -137,6 +146,12 @@ function SignedIn({
         product={DOCUMENT_STUDIO}
         resolveUrl={resolveRailUrl}
         pluginDestinations={registry.rail}
+        search={
+          <GlobalSearch
+            resolveUrl={resolveUrl}
+            triggerClassName={SIDEBAR_ICON_BUTTON_CLASS}
+          />
+        }
       >
         {framed}
       </AppShell>
@@ -235,7 +250,10 @@ const NO_ACCESS = {
 } as const;
 
 /** Signed in with no organisation to enter: signing in again starts afresh. */
-function NoAccess({ kind }: Readonly<{ kind: keyof typeof NO_ACCESS }>) {
+function NoAccess({
+  kind,
+  requestId,
+}: Readonly<{ kind: keyof typeof NO_ACCESS; requestId?: string }>) {
   const [leaving, setLeaving] = useState(false);
   // One sign-out per page: a second click could skip the provider's sign-out.
   const signOut = () => {
@@ -247,8 +265,9 @@ function NoAccess({ kind }: Readonly<{ kind: keyof typeof NO_ACCESS }>) {
   }
   return (
     <div className="ui:p-6">
-      <InlineAlert
+      <ErrorState
         title={NO_ACCESS[kind]}
+        requestId={requestId}
         onRetry={signOut}
         retryLabel="Sign out"
       />
@@ -272,7 +291,14 @@ function Stopped({ load }: Readonly<{ load: Stop }>): JSX.Element {
         />
       );
     default:
-      return <NoAccess kind={load.kind} />;
+      return (
+        <NoAccess
+          kind={load.kind}
+          requestId={
+            load.kind === "access-removed" ? load.requestId : undefined
+          }
+        />
+      );
   }
 }
 

@@ -123,7 +123,7 @@ def _activity_rows(
     """Serialize file executions as activity rows, with tokens and cost.
 
     ``with_surface`` adds the DG-03 ``surface`` field. The default response
-    leaves it out, so it stays byte-identical for existing callers.
+    leaves it out.
     """
     results = []
     for execution in executions:

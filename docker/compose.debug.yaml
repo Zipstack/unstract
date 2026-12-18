@@ -21,7 +21,7 @@ services:
 
   backend:
     ports:
-      - "5678:5678"
+      - "127.0.0.1:5678:5678"
     command: [
       "uv run python -Xfrozen_modules=off -m debugpy --listen 0.0.0.0:5678 .venv/bin/gunicorn
         --bind 0.0.0.0:8000
@@ -35,7 +35,7 @@ services:
 
   runner:
     ports:
-      - "5679:5679"
+      - "127.0.0.1:5679:5679"
     command: [
       "uv run python -Xfrozen_modules=off -m debugpy --listen 0.0.0.0:5679 .venv/bin/gunicorn
         --bind 0.0.0.0:5002
@@ -50,8 +50,8 @@ services:
 
   platform-service:
     ports:
-      - "3001:3001"
-      - "5680:5680"
+      - "127.0.0.1:3001:3001"
+      - "127.0.0.1:5680:5680"
     command: [
       "uv run python -Xfrozen_modules=off -m debugpy --listen 0.0.0.0:5680 .venv/bin/gunicorn
         --bind 0.0.0.0:3001
@@ -71,7 +71,7 @@ services:
   worker-pg-fileproc:
     user: root
     ports:
-      - "5682:5682"
+      - "127.0.0.1:5682:5682"
     entrypoint: ["bash", "-c"]
     # Wrap the PG consumer, NOT `celery -A worker worker` (UN-4046). This
     # override REPLACES the base file's command, so a Celery invocation here
@@ -88,7 +88,7 @@ services:
   worker-pg-callback:
     user: root
     ports:
-      - "5683:5683"
+      - "127.0.0.1:5683:5683"
     entrypoint: ["bash", "-c"]
     # Wrap the PG consumer, NOT `celery -A worker worker` (UN-4046). This
     # override REPLACES the base file's command, so a Celery invocation here
@@ -105,7 +105,7 @@ services:
   worker-pg-orchestrator-api:
     user: root
     ports:
-      - "5684:5684"
+      - "127.0.0.1:5684:5684"
     entrypoint: ["bash", "-c"]
     # Wrap the PG consumer, NOT `celery -A worker worker` (UN-4046). This
     # override REPLACES the base file's command, so a Celery invocation here
@@ -122,7 +122,7 @@ services:
   worker-pg-orchestrator-general:
     user: root
     ports:
-      - "5685:5685"
+      - "127.0.0.1:5685:5685"
     entrypoint: ["bash", "-c"]
     # Wrap the PG consumer, NOT `celery -A worker worker` (UN-4046). This
     # override REPLACES the base file's command, so a Celery invocation here
@@ -139,7 +139,7 @@ services:
   worker-pg-notification:
     user: root
     ports:
-      - "5686:5686"
+      - "127.0.0.1:5686:5686"
     entrypoint: ["bash", "-c"]
     # Wrap the PG consumer, NOT `celery -A worker worker` (UN-4046). This
     # override REPLACES the base file's command, so a Celery invocation here
@@ -156,7 +156,7 @@ services:
   worker-log-stream-consumer:
     user: root
     ports:
-      - "5687:5687"
+      - "127.0.0.1:5687:5687"
     entrypoint: ["bash", "-c"]
     # Wrap the PG consumer, NOT `celery -A worker worker` (UN-4046). This
     # override REPLACES the base file's command, so a Celery invocation here
@@ -173,7 +173,7 @@ services:
   worker-pg-scheduler:
     user: root
     ports:
-      - "5688:5688"
+      - "127.0.0.1:5688:5688"
     entrypoint: ["bash", "-c"]
     # Wrap the PG consumer, NOT `celery -A worker worker` (UN-4046). This
     # override REPLACES the base file's command, so a Celery invocation here

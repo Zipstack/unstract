@@ -1,9 +1,12 @@
 import { useCommandPaletteShortcut } from "@v1/components/ui/menu";
+import { underModalLayer } from "@v1/shell/modalLayer";
 import { useEffect, useRef } from "react";
 
 /*
  * The search shortcuts: ⌘K on a Mac, Ctrl+K elsewhere (the command palette's own shortcut), and "/" when
  * the user is not typing in a field. Neither touches Ctrl/⌘+B, the rail's.
+ * Neither opens search over a modal dialog or menu: choosing a result there
+ * would leave the page under it.
  */
 
 /** Apple platforms use ⌘ for shortcuts. */
@@ -30,13 +33,18 @@ export function isEditableTarget(target: EventTarget | null): boolean {
 }
 
 /**
- * Calls `onOpen` on ⌘K / Ctrl+K and on "/" outside editable fields. Mount it
- * once, beside the panel (the GlobalSearch component does).
+ * Calls `onOpen` on ⌘K / Ctrl+K and on "/" outside editable fields, unless a
+ * modal layer is open. Mount it once, beside the panel (the GlobalSearch
+ * component does).
  */
 export function useGlobalSearchShortcut(onOpen: () => void): void {
-  useCommandPaletteShortcut(onOpen);
   const latest = useRef(onOpen);
   latest.current = onOpen;
+  useCommandPaletteShortcut(() => {
+    if (!underModalLayer()) {
+      latest.current();
+    }
+  });
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (
@@ -46,7 +54,8 @@ export function useGlobalSearchShortcut(onOpen: () => void): void {
         event.ctrlKey ||
         event.metaKey ||
         event.altKey ||
-        isEditableTarget(event.target)
+        isEditableTarget(event.target) ||
+        underModalLayer()
       ) {
         return;
       }
