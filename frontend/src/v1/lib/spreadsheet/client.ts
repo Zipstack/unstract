@@ -3,7 +3,9 @@
  * worker per open file, sends it the bytes, and turns its replies into
  * promises. Every request has a deadline: past it the worker is terminated,
  * which is the one reliable way to stop SheetJS mid-parse, and every request
- * still waiting fails with a timeout. The worker and SheetJS load on first
+ * still waiting fails with a timeout. The worker runs one request at a time,
+ * so a deadline starts when every earlier request has been answered: a read
+ * queued behind a long "Load all" is not timed while it waits. The worker and SheetJS load on first
  * use, so a page that never opens a spreadsheet never downloads either.
  */
 import {
@@ -81,7 +83,9 @@ function copyOf(data: ArrayBuffer | Uint8Array): ArrayBuffer {
 interface Pending {
   resolve: (reply: WorkerReply & { ok: true }) => void;
   reject: (error: SpreadsheetError) => void;
-  timer: ReturnType<typeof setTimeout>;
+  timeout: number;
+  /** Set once the request is the oldest still waiting. */
+  timer: ReturnType<typeof setTimeout> | null;
 }
 
 export function openSpreadsheet(
@@ -121,10 +125,23 @@ export function openSpreadsheet(
     worker?.terminate();
     worker = null;
     for (const entry of pending.values()) {
-      clearTimeout(entry.timer);
+      if (entry.timer !== null) {
+        clearTimeout(entry.timer);
+      }
       entry.reject(new SpreadsheetError(reason));
     }
     pending.clear();
+  };
+
+  /** Starts the deadline of the oldest request still waiting. */
+  const timeOldest = () => {
+    const oldest = pending.values().next().value;
+    if (oldest && oldest.timer === null) {
+      oldest.timer = setTimeout(
+        () => shutDown({ kind: "timeout" }),
+        oldest.timeout,
+      );
+    }
   };
 
   const send = (
@@ -141,8 +158,8 @@ export function openSpreadsheet(
     }
     const target = worker;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => shutDown({ kind: "timeout" }), timeout);
-      pending.set(request.id, { resolve, reject, timer });
+      pending.set(request.id, { resolve, reject, timeout, timer: null });
+      timeOldest();
       target.postMessage(request, transfer);
     });
   };
@@ -163,7 +180,10 @@ export function openSpreadsheet(
         return;
       }
       pending.delete(reply.id);
-      clearTimeout(entry.timer);
+      if (entry.timer !== null) {
+        clearTimeout(entry.timer);
+      }
+      timeOldest();
       if (reply.ok) {
         entry.resolve(reply);
       } else {

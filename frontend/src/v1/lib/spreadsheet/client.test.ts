@@ -4,6 +4,7 @@ import { CLOSED_MESSAGE, openSpreadsheet, type WorkerLike } from "./client";
 import { createSpreadsheetHost } from "./host";
 import { MAX_FILE_BYTES } from "./limits";
 import {
+  type SheetMeta,
   SpreadsheetError,
   type SpreadsheetFailure,
   type SpreadsheetSource,
@@ -173,6 +174,48 @@ describe("openSpreadsheet", () => {
     expect(await waiting).toEqual({ kind: "timeout" });
     expect(worker.terminated).toBe(true);
     expect(await failureOf(handle.loadAll(0))).toEqual({ kind: "timeout" });
+  });
+
+  it("times a request from when the ones before it are answered", async () => {
+    vi.useFakeTimers();
+    const worker = new FakeWorker(false);
+    const handle = openSpreadsheet(source(), {
+      createWorker: () => worker,
+      timeouts: { open: 50, rows: 100, loadAll: 600 },
+    });
+    const sheet: SheetMeta = {
+      name: "Data",
+      kind: "grid",
+      hidden: false,
+      rowCount: 1,
+      columnCount: 1,
+      totalRows: 1,
+      truncated: false,
+      merges: [],
+      columnWidths: {},
+      rowHeights: {},
+    };
+    worker.reply({ id: 0, ok: true, type: "open", info: { sheets: [sheet] } });
+    await handle.info;
+    const loaded = handle.loadAll(0);
+    const rows = handle.rows({
+      sheet: 0,
+      rowStart: 0,
+      rowEnd: 1,
+      columnStart: 0,
+      columnEnd: 1,
+    });
+    // The read waits behind the load: past its own 100 ms it is not timed.
+    vi.advanceTimersByTime(500);
+    expect(worker.terminated).toBe(false);
+    worker.reply({ id: 1, ok: true, type: "loadAll", sheet });
+    await loaded;
+    vi.advanceTimersByTime(99);
+    expect(worker.terminated).toBe(false);
+    const waiting = failureOf(rows);
+    vi.advanceTimersByTime(1);
+    expect(await waiting).toEqual({ kind: "timeout" });
+    expect(worker.terminated).toBe(true);
   });
 
   it("fails everything when the worker cannot load or crashes", async () => {

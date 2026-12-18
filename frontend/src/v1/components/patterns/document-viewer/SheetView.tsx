@@ -45,6 +45,8 @@ const HEADER_PX = 24;
 export const BLOCK_ROWS = 100;
 export const BLOCK_COLUMNS = 50;
 const MAX_CACHED_BLOCKS = 200;
+/** Characters of cell text kept per sheet, whatever the number of blocks. */
+export const MAX_CACHED_CHARS = 20_000_000;
 
 /** Excel's name for a 0-based column: A, …, Z, AA, … */
 export function columnName(index: number): string {
@@ -84,16 +86,18 @@ function firstShown(sheets: readonly SheetMeta[]): number {
 const panel =
   "ui:flex ui:h-full ui:min-h-48 ui:flex-col ui:items-center ui:justify-center ui:gap-1 ui:p-6 ui:text-center ui:text-body ui:text-muted-foreground";
 
+/** What a sheet with no cells to show says, by kind; a grid's is an empty one. */
+const SHEET_MESSAGES: Record<SheetMeta["kind"], readonly [string, string]> = {
+  chart: ["This sheet is a chart", "Charts can't be previewed."],
+  unreadable: [
+    "This sheet couldn't be read",
+    "The file names it, but it holds nothing the viewer can read.",
+  ],
+  grid: ["This sheet is empty", "There are no cells to show."],
+};
+
 function SheetMessage({ sheet }: { sheet: SheetMeta }) {
-  const [title, detail] =
-    sheet.kind === "chart"
-      ? ["This sheet is a chart", "Charts can't be previewed."]
-      : sheet.kind === "unreadable"
-        ? [
-            "This sheet couldn't be read",
-            "The file names it, but it holds nothing the viewer can read.",
-          ]
-        : ["This sheet is empty", "There are no cells to show."];
+  const [title, detail] = SHEET_MESSAGES[sheet.kind];
   return (
     <div className={panel}>
       <p className="ui:m-0 ui:text-section-title ui:text-foreground">{title}</p>
@@ -113,7 +117,9 @@ function TruncationNotice({
   const canLoadAll = sheet.rowCount < MAX_LOAD_ALL_ROWS;
   const loadAll = () => {
     setLoading(true);
-    onLoadAll().finally(() => setLoading(false));
+    const done = () => setLoading(false);
+    // A failed load is the viewer's to report; the button only stops spinning.
+    onLoadAll().then(done, done);
   };
   return (
     <InlineAlert
@@ -149,7 +155,6 @@ interface SheetGridProps {
   sheet: SheetMeta;
   index: number;
   readBlock: SheetViewProps["readBlock"];
-  onKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
   scrollRef: Ref<HTMLElement>;
 }
 
@@ -159,18 +164,23 @@ interface SheetGridProps {
  * block at a time. The row and column headers sit outside the scrolling body
  * and follow it, so they stay in view on both axes.
  */
-function SheetGrid({
-  sheet,
-  index,
-  readBlock,
-  onKeyDown,
-  scrollRef,
-}: SheetGridProps) {
+function SheetGrid({ sheet, index, readBlock, scrollRef }: SheetGridProps) {
   const bodyRef = useRef<HTMLElement | null>(null);
   const columnHeaderRef = useRef<HTMLDivElement | null>(null);
   const rowHeaderRef = useRef<HTMLDivElement | null>(null);
   const blocksRef = useRef(new Map<string, Block>());
+  const charsRef = useRef(new Map<string, number>());
   const [, setVersion] = useState(0);
+  // A block that arrives after the grid is gone has nothing to redraw. One
+  // that arrives after a scroll still does, so this is not tied to the
+  // visible range.
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const { rowCount, columnCount, rowHeights, columnWidths, merges } = sheet;
   const rowStarts = useMemo(
@@ -204,13 +214,25 @@ function SheetGrid({
   const firstColumn = visibleColumns[0]?.index ?? 0;
   const lastColumn = visibleColumns.at(-1)?.index ?? -1;
 
-  // Fetch the blocks the visible cells fall in that are not cached yet.
+  const visibleMerges = useMemo(
+    () =>
+      merges.filter(
+        (merge: CellRange) =>
+          merge.bottom >= firstRow &&
+          merge.top <= lastRow &&
+          merge.right >= firstColumn &&
+          merge.left <= lastColumn,
+      ),
+    [merges, firstRow, lastRow, firstColumn, lastColumn],
+  );
+
+  // Fetch the blocks the visible cells fall in that are not cached yet, and
+  // those holding the text of visible merges, which is in their top-left cell.
   useEffect(() => {
     if (lastRow < firstRow || lastColumn < firstColumn) {
       return;
     }
-    const blocks = blocksRef.current;
-    let live = true;
+    const wanted = new Set<string>();
     for (
       let br = Math.floor(firstRow / BLOCK_ROWS);
       br <= Math.floor(lastRow / BLOCK_ROWS);
@@ -221,44 +243,76 @@ function SheetGrid({
         bc <= Math.floor(lastColumn / BLOCK_COLUMNS);
         bc += 1
       ) {
-        const key = `${br}:${bc}`;
-        const cached = blocks.get(key);
-        if (cached !== undefined) {
-          // Most recently used last, so the oldest is evicted first.
-          blocks.delete(key);
-          blocks.set(key, cached);
-          continue;
-        }
-        blocks.set(key, "pending");
-        readBlock({
-          sheet: index,
-          rowStart: br * BLOCK_ROWS,
-          rowEnd: (br + 1) * BLOCK_ROWS,
-          columnStart: bc * BLOCK_COLUMNS,
-          columnEnd: (bc + 1) * BLOCK_COLUMNS,
-        }).then(
-          (cells) => {
-            blocks.set(key, cells);
-            while (blocks.size > MAX_CACHED_BLOCKS) {
-              const oldest = blocks.keys().next().value;
-              if (oldest === undefined) {
-                break;
-              }
-              blocks.delete(oldest);
-            }
-            if (live) {
-              setVersion((version) => version + 1);
-            }
-          },
-          // A failed block stays out of the cache; the viewer shows the failure.
-          () => blocks.delete(key),
-        );
+        wanted.add(`${br}:${bc}`);
       }
     }
-    return () => {
-      live = false;
-    };
-  }, [index, readBlock, firstRow, lastRow, firstColumn, lastColumn]);
+    for (const merge of visibleMerges) {
+      wanted.add(
+        `${Math.floor(merge.top / BLOCK_ROWS)}:${Math.floor(merge.left / BLOCK_COLUMNS)}`,
+      );
+    }
+    const blocks = blocksRef.current;
+    const chars = charsRef.current;
+    let cachedChars = 0;
+    for (const count of chars.values()) {
+      cachedChars += count;
+    }
+    for (const key of wanted) {
+      const cached = blocks.get(key);
+      if (cached !== undefined) {
+        // Most recently used last, so the oldest is evicted first.
+        blocks.delete(key);
+        blocks.set(key, cached);
+        continue;
+      }
+      const [br, bc] = key.split(":").map(Number);
+      blocks.set(key, "pending");
+      readBlock({
+        sheet: index,
+        rowStart: br * BLOCK_ROWS,
+        rowEnd: (br + 1) * BLOCK_ROWS,
+        columnStart: bc * BLOCK_COLUMNS,
+        columnEnd: (bc + 1) * BLOCK_COLUMNS,
+      }).then(
+        (cells) => {
+          let size = 0;
+          for (const row of cells) {
+            for (const text of row) {
+              size += text.length;
+            }
+          }
+          blocks.set(key, cells);
+          chars.set(key, size);
+          cachedChars += size;
+          while (
+            blocks.size > MAX_CACHED_BLOCKS ||
+            (cachedChars > MAX_CACHED_CHARS && blocks.size > 1)
+          ) {
+            const oldest = blocks.keys().next().value;
+            if (oldest === undefined || oldest === key) {
+              break;
+            }
+            blocks.delete(oldest);
+            cachedChars -= chars.get(oldest) ?? 0;
+            chars.delete(oldest);
+          }
+          if (mountedRef.current) {
+            setVersion((version) => version + 1);
+          }
+        },
+        // A failed block stays out of the cache; the viewer shows the failure.
+        () => blocks.delete(key),
+      );
+    }
+  }, [
+    index,
+    readBlock,
+    firstRow,
+    lastRow,
+    firstColumn,
+    lastColumn,
+    visibleMerges,
+  ]);
 
   const textAt = (row: number, column: number): string => {
     const block = blocksRef.current.get(
@@ -282,13 +336,6 @@ function SheetGrid({
     }
   }, []);
 
-  const visibleMerges = merges.filter(
-    (merge: CellRange) =>
-      merge.bottom >= firstRow &&
-      merge.top <= lastRow &&
-      merge.right >= firstColumn &&
-      merge.left <= lastColumn,
-  );
   const header =
     "ui:absolute ui:box-border ui:flex ui:items-center ui:justify-center ui:border-r ui:border-b ui:border-border ui:bg-muted ui:text-caption ui:text-muted-foreground";
   const cell =
@@ -351,14 +398,12 @@ function SheetGrid({
           ))}
         </div>
       </div>
-      {/* biome-ignore lint/a11y/noNoninteractiveElementInteractions: the keys belong to the focusable scroll region */}
       <section
         ref={mergeRefs(bodyRef, scrollRef)}
         aria-label={`Sheet ${sheet.name}`}
         // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrollable region must be focusable
         tabIndex={0}
         onScroll={onScroll}
-        onKeyDown={onKeyDown}
         className={cn(
           "ui:absolute ui:right-0 ui:bottom-0 ui:overflow-auto ui:focus-visible:focus-ring",
           X,
@@ -459,7 +504,19 @@ export function SheetView({
 }: SheetViewProps) {
   const [active, setActive] = useState(() => firstShown(sheets));
   const scrollRef = useRef<HTMLElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  // Set by a keyboard switch, whose focused grid goes with the old sheet.
+  const refocusRef = useRef(false);
   const sheet = sheets[active] ?? sheets[0];
+
+  // After the render a keyboard switch causes, focus what replaced the grid.
+  useEffect(() => {
+    if (!refocusRef.current) {
+      return;
+    }
+    refocusRef.current = false;
+    (scrollRef.current ?? panelRef.current)?.focus();
+  });
 
   useImperativeHandle(
     ref,
@@ -480,6 +537,7 @@ export function SheetView({
     if (modifier && (event.key === "PageUp" || event.key === "PageDown")) {
       event.preventDefault();
       const step = event.key === "PageUp" ? -1 : 1;
+      refocusRef.current = true;
       setActive((current) =>
         Math.min(Math.max(current + step, 0), sheets.length - 1),
       );
@@ -502,9 +560,11 @@ export function SheetView({
       className="ui:h-full ui:min-h-0"
     >
       <TabsContent
+        ref={panelRef}
         value={String(active)}
-        // The cells' own region takes focus; the panel need not.
+        // Focused only after a keyboard switch to a sheet with no cells.
         tabIndex={-1}
+        onKeyDown={keyDown}
         className="ui:flex ui:min-h-0 ui:flex-1 ui:flex-col"
       >
         {showGrid && sheet.truncated && (
@@ -522,7 +582,6 @@ export function SheetView({
             sheet={sheet}
             index={active}
             readBlock={readBlock}
-            onKeyDown={keyDown}
             scrollRef={scrollRef}
           />
         ) : (
