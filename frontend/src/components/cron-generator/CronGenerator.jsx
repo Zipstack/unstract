@@ -70,6 +70,12 @@ function describe(expression) {
   if (!expression) {
     return { ok: false, text: "Enter a cron expression." };
   }
+  if (expression.trim().split(/\s+/).length !== 5) {
+    return {
+      ok: false,
+      text: "Enter five fields: minute, hour, day of month, month, day of week.",
+    };
+  }
   try {
     return { ok: true, text: cronstrue.toString(expression) };
   } catch {
