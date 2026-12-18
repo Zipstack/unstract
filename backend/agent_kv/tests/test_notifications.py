@@ -488,6 +488,10 @@ class TestDelivery(KeyNotificationTestCase):
             assert TOKEN not in out.content.decode()
         out = post(HTTP_AUTHORIZATION="Bearer service-key")
         assert out.json()["headers"]["Authorization"] == f"Bearer {TOKEN}"
+        # Through every middleware, with nothing filtered by level.
+        assert "/buffer/target/" in self.caplog.text
+        for secret in (TOKEN, "service-key"):
+            assert secret not in self.caplog.text
 
     def test_two_notifications_on_one_url_are_not_sent_together(self):
         for name in ("one", "two"):
