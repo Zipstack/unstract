@@ -117,8 +117,8 @@ export async function getConnector(
 
 /**
  * `POST test_connectors/`: tests settings that are not saved yet. The OAuth
- * key travels inside the metadata here, and the server then tests the cached
- * tokens alone.
+ * key travels inside the metadata here; the server tests the settings together
+ * with the cached tokens.
  */
 export async function testConnector(
   input: Omit<ConnectorInput, "connector_name">,
