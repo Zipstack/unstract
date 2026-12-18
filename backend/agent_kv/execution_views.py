@@ -967,21 +967,16 @@ def _accept_one_file(
         ahead = queued_ahead_of(job.organization_id, job.created_at)
         if depth_bound > 0 and ahead is not None and ahead >= depth_bound:
             full = _queue_full_message(depth_bound)
-            # Refuse by CLAIMING the row, and lose the race rather than win it.
-            #
-            # The row has matched `queueing.QUEUED` since `job.save()` above, so
-            # a promoter -- another request's `promote_after_release`, or a
-            # sweep tick -- can take it in this window, keyed on this same job
-            # id. `_abandon_job` would then ZREM the slot that promoter just
-            # acquired for the job it is already running, handing the
-            # organisation an extra lane, and terminalize a row whose executor
-            # is billing, while the caller is told the queue was full.
-            #
-            # `require=QUEUED` is the promoter's own claim predicate re-stated
-            # in the write, the way the sweep states its selection in
-            # `fail_expired_queued_jobs` and for the same reason.
+            # Refuse by CLAIMING the row, and lose the race rather than win
+            # it. The row has matched `queueing.QUEUED` since `job.save()`
+            # above, so a promoter can take it in this window keyed on this
+            # same job id: an unguarded refusal would ZREM the slot that
+            # promoter just acquired and terminalize a row whose executor is
+            # billing. `require=QUEUED` is the promoter's own claim predicate
+            # re-stated in the write, as `fail_expired_queued_jobs` states its
+            # selection.
             try:
-                promoter_won = not AgentKVJob.mark_terminal(
+                claimed = AgentKVJob.mark_terminal(
                     job.id,
                     job.organization_id,
                     JobStatus.FAILED,
@@ -989,34 +984,32 @@ def _accept_one_file(
                     require=queueing.QUEUED,
                 )
             except Exception:
-                # Contained for the reason `_abandon_job` contains its own
-                # status write, which this path no longer goes through: a
-                # dropped connection mid-batch would otherwise abort the whole
-                # submit, so every file already dispatched and billed loses its
-                # `job_id` and the caller gets a 500 with no `batch_id`.
+                # Contained as `_abandon_job` contains its own write: a dropped
+                # connection must not abort the batch.
                 logger.exception(
-                    "agent-kv could not refuse over-depth job %s; the sweep "
-                    "will reconcile it",
+                    "agent-kv could not refuse over-depth job %s; it stays "
+                    "queued and the sweep reconciles it",
                     job.id,
                 )
-                # The write never landed, so no promoter won on it. Refuse as
-                # this path did before, and let the sweep reconcile a row left
-                # non-terminal.
-                promoter_won = False
-            if promoter_won:
-                # A promoter got there first: the job is dispatched and running
-                # on a slot of its own. It is accepted work, so it is reported
-                # as accepted -- refusing it here is what would strand it.
+                claimed = None
+            if claimed:
+                # No release: a queued job holds no slot (`queued` is
+                # `not decision.acquired`), which is why the refusal has to be
+                # guarded -- the only id in the ZSET under this job's name
+                # belongs to a promoter. Promotion is offered on, as after
+                # every other refusal, because the row just left the queue.
+                promote_after_release(job.organization_id)
+                if not accepted_any:
+                    raise QueueFull(full)
+                return {"job": job, "queued": False, "error": full}
+            if claimed is False:
+                # A promoter got there first: dispatched and running on a slot
+                # of its own, so it is accepted work.
                 return {"job": job, "queued": False, "error": None}
-            # No release: a queued job holds no slot (`queued` is
-            # `not decision.acquired`), which is why the refusal above has to
-            # be guarded -- the only id in the ZSET under this job's name
-            # belongs to a promoter. Promotion is still offered on, as it is
-            # after every other refusal, because the row just left the queue.
-            promote_after_release(job.organization_id)
-            if not accepted_any:
-                raise QueueFull(full)
-            return {"job": job, "queued": False, "error": full}
+            # `None` -- the refusal was never confirmed, so the row may still
+            # be QUEUED and a promoter may still dispatch it. Reported as
+            # accepted for that reason: calling it refused is what gets the
+            # document extracted twice, once here and once on the retry.
 
         # Promote once now that the row exists. The slot was refused back at
         # `acquire_slot`, but the row that makes this job visible to a promoter

@@ -2599,11 +2599,9 @@ def test_a_refusal_that_lost_the_row_to_a_promoter_does_not_fail_a_running_job()
 
 
 def test_a_refusal_whose_status_write_fails_does_not_abort_the_batch():
-    """Contained the way `_abandon_job` contains its own write.
+    """A failed refusal write must preserve earlier batch handles, and the job.
 
-    This path no longer goes through it, and a dropped connection escaping here
-    costs every file already dispatched its `job_id` and the caller its
-    `batch_id`.
+    See `_accept_one_file`.
     """
     with mock.patch.object(
         ev.AgentKVConcurrencyLimiter,
@@ -2635,7 +2633,10 @@ def test_a_refusal_whose_status_write_fails_does_not_abort_the_batch():
             entry={"adapters": {}, "name": "kv", "keys": {}},
         )
 
-    assert "waiting for a concurrency slot" in out["error"]
+    # The row is still QUEUED, so a promoter can dispatch it. Reporting the
+    # refusal would bill the document twice, once here and once on the retry.
+    assert out["error"] is None
+    assert out["queued"] is True
 
 
 def test_work_paused_by_the_master_stop_is_not_expired_on_resume():
