@@ -59,6 +59,8 @@ export function Dropzone({
   const descriptionId = useId();
   const disabled = Boolean(disabledReason);
   const caption = disabledReason || description;
+  // The icon and prompt fade while disabled; the reason stays readable.
+  const dimmed = disabled && "ui:opacity-60";
 
   const open = () => {
     if (!disabled) {
@@ -80,7 +82,13 @@ export function Dropzone({
   };
 
   const onDragOver = (event: DragEvent<HTMLButtonElement>) => {
+    // Prevented even while disabled: a drop only arrives after a prevented
+    // dragover, and without one the browser opens the file in the tab.
     event.preventDefault();
+    if (disabled) {
+      // No copy cursor over a zone that refuses the drop.
+      event.dataTransfer.dropEffect = "none";
+    }
     setOver(!disabled);
   };
   const onDrop = (event: DragEvent<HTMLButtonElement>) => {
@@ -101,7 +109,7 @@ export function Dropzone({
       data-over={over || undefined}
       data-disabled={disabled || undefined}
       className={cn(
-        "ui:rounded-lg ui:border ui:border-dashed ui:border-border ui:bg-muted ui:transition-colors ui:motion-reduce:transition-none ui:data-over:border-primary ui:data-over:bg-primary-muted ui:data-disabled:opacity-60",
+        "ui:rounded-lg ui:border ui:border-dashed ui:border-border ui:bg-muted ui:transition-colors ui:motion-reduce:transition-none ui:data-over:border-primary ui:data-over:bg-primary-muted",
         className,
       )}
     >
@@ -119,12 +127,20 @@ export function Dropzone({
         onDrop={onDrop}
         className="ui:flex ui:w-full ui:cursor-pointer ui:flex-col ui:items-center ui:gap-1.5 ui:rounded-lg ui:border-0 ui:bg-transparent ui:px-6 ui:py-5 ui:text-center ui:focus-visible:focus-ring ui:aria-disabled:cursor-not-allowed"
       >
-        <span className="ui:flex ui:size-10 ui:items-center ui:justify-center ui:rounded-2xl ui:bg-primary-muted ui:text-muted-foreground">
+        <span
+          className={cn(
+            "ui:flex ui:size-10 ui:items-center ui:justify-center ui:rounded-xl ui:bg-primary-muted ui:text-muted-foreground",
+            dimmed,
+          )}
+        >
           <UploadIcon aria-hidden className="ui:size-4.5" />
         </span>
         <span
           id={labelId}
-          className="ui:text-body-small ui:font-medium ui:text-foreground"
+          className={cn(
+            "ui:text-body-small ui:font-medium ui:text-foreground",
+            dimmed,
+          )}
         >
           {label}
         </span>

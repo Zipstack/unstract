@@ -15,7 +15,11 @@ describe("formatFileSize", () => {
   it.each([
     [0, "0 B"],
     [512, "512 B"],
+    [1023, "1023 B"],
     [1536, "2 KB"],
+    // Rounding up to 1024 of a unit carries into the next unit.
+    [1024 * 1024 - 1, "1 MB"],
+    [1024 * 1024 * 1024 - 1, "1 GB"],
     [1024 * 1024 * 1.25, "1.3 MB"],
     [200 * 1024 * 1024, "200 MB"],
     [3 * 1024 * 1024 * 1024, "3 GB"],
@@ -68,6 +72,16 @@ describe("partitionFiles", () => {
       { file: txt, code: "type", reason: "b.txt is not a supported type." },
       { file: big, code: "size", reason: "c.pdf is larger than 1 KB." },
     ]);
+  });
+
+  it("accepts a file exactly at the size limit", () => {
+    const exact = file("a.pdf", 1024);
+    const over = file("b.pdf", 1025);
+    const { accepted, rejected } = partitionFiles([exact, over], {
+      maxSize: 1024,
+    });
+    expect(accepted).toEqual([exact]);
+    expect(rejected).toEqual([expect.objectContaining({ file: over })]);
   });
 
   it("keeps only the first file when one is allowed", () => {

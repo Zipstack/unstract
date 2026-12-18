@@ -2,7 +2,7 @@ import { screen, within } from "@testing-library/react";
 import { renderV1 } from "@v1/test";
 import { type JSX, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
-import type { FileQueueItem } from "./files";
+import type { FileQueueItem, FileStatus } from "./files";
 import { MultiFileQueue } from "./MultiFileQueue";
 
 const ITEMS: readonly FileQueueItem[] = [
@@ -150,6 +150,152 @@ describe("MultiFileQueue retry", () => {
     screen.getByRole("button", { name: "Retry lease.pdf" }).focus();
     await user.keyboard("{Enter}");
     expect(onRetry).toHaveBeenCalledWith("d");
+  });
+});
+
+type FocusHarnessProps = Readonly<{
+  /** The status a retried row moves to. */
+  retryTo?: FileStatus;
+  /** The status a removed or cancelled row moves to; left out, it leaves. */
+  removeTo?: FileStatus;
+  /** False leaves out Remove and Cancel. */
+  removable?: boolean;
+}>;
+
+/** A consumer that changes the row as told, to see where focus lands. */
+function FocusHarness({
+  retryTo = "queued",
+  removeTo,
+  removable = true,
+}: FocusHarnessProps): JSX.Element {
+  const [items, setItems] = useState(ITEMS);
+  const move = (id: string, status: FileStatus) =>
+    setItems((current) =>
+      current.map((item) =>
+        item.id === id
+          ? { ...item, status, progress: undefined, error: undefined }
+          : item,
+      ),
+    );
+  const remove = (id: string) =>
+    removeTo
+      ? move(id, removeTo)
+      : setItems((current) => current.filter((item) => item.id !== id));
+  return (
+    <MultiFileQueue
+      aria-label="Uploads"
+      items={items}
+      onRetry={(id) => move(id, retryTo)}
+      onRemove={removable ? remove : undefined}
+    />
+  );
+}
+
+const press = async (
+  user: ReturnType<typeof renderV1>["user"],
+  name: string,
+) => {
+  screen.getByRole("button", { name }).focus();
+  await user.keyboard("{Enter}");
+};
+
+describe("MultiFileQueue focus", () => {
+  it("moves to the row's Remove when Retry goes away", async () => {
+    const { user } = renderV1(<FocusHarness />);
+    await press(user, "Retry contract.pdf");
+    expect(statusOf("contract.pdf")).toBe("queued");
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Remove contract.pdf" }),
+    );
+  });
+
+  it("moves to Cancel when a retried row starts uploading", async () => {
+    const { user } = renderV1(<FocusHarness retryTo="uploading" />);
+    await press(user, "Retry contract.pdf");
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Cancel contract.pdf" }),
+    );
+  });
+
+  it("moves to Retry when a cancelled upload is marked failed", async () => {
+    const { user } = renderV1(<FocusHarness removeTo="failed" />);
+    await press(user, "Cancel scan.pdf");
+    expect(statusOf("scan.pdf")).toBe("failed");
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Retry scan.pdf" }),
+    );
+  });
+
+  it("moves to the next row with a button when the row keeps none", async () => {
+    const { user } = renderV1(<FocusHarness removable={false} />);
+    await press(user, "Retry contract.pdf");
+    // scan.pdf is uploading with no Cancel, so lease.pdf is next.
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Retry lease.pdf" }),
+    );
+  });
+
+  it("moves to the next row's first button when a row is removed", async () => {
+    const { user } = renderV1(<FocusHarness />);
+    await press(user, "Remove invoice.pdf");
+    expect(screen.queryByText("invoice.pdf")).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Retry contract.pdf" }),
+    );
+  });
+
+  it("moves to the list when the last row is removed", async () => {
+    const { user } = renderV1(<FocusHarness />);
+    await press(user, "Remove notes.txt");
+    expect(screen.queryByText("notes.txt")).not.toBeInTheDocument();
+    const list = screen.getByRole("list", { name: "Uploads" });
+    expect(document.activeElement).toBe(list);
+    expect(list).toHaveAttribute("tabindex", "-1");
+  });
+
+  it("still moves focus when the consumer changes the row after another render", async () => {
+    const queue = (items: readonly FileQueueItem[]) => (
+      <MultiFileQueue
+        aria-label="Uploads"
+        items={items}
+        onRetry={vi.fn()}
+        onRemove={vi.fn()}
+      />
+    );
+    const { user, rerender } = renderV1(queue(ITEMS));
+    await press(user, "Retry lease.pdf");
+    // Another row ticks before the upload call returns.
+    const ticked = ITEMS.map((item) =>
+      item.id === "c" ? { ...item, progress: 60 } : item,
+    );
+    rerender(queue(ticked));
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Retry lease.pdf" }),
+    );
+    rerender(
+      queue(
+        ticked.map((item) =>
+          item.id === "d"
+            ? { ...item, status: "queued", error: undefined }
+            : item,
+        ),
+      ),
+    );
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Remove lease.pdf" }),
+    );
+  });
+
+  it("leaves focus alone while the used button stays", async () => {
+    const onRetry = vi.fn();
+    const { user } = renderV1(
+      <MultiFileQueue aria-label="Uploads" items={ITEMS} onRetry={onRetry} />,
+    );
+    await press(user, "Retry lease.pdf");
+    expect(onRetry).toHaveBeenCalledWith("d");
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Retry lease.pdf" }),
+    );
   });
 });
 

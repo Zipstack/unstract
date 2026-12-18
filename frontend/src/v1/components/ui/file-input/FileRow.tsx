@@ -16,7 +16,7 @@ export type FileRowProps = Readonly<{
   /** MIME type, when known. */
   type?: string;
   status: FileRowStatus;
-  /** Why it failed or was not accepted; shown under the name. */
+  /** Why it failed or was not accepted; shown under the size. */
   error?: string;
   /** Shows Retry on a failed row. */
   onRetry?: () => void;

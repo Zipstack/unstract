@@ -39,7 +39,10 @@ export type RejectionCode = "type" | "size" | "count";
 export type RejectedFile = Readonly<{
   file: File;
   code: RejectionCode;
-  /** A sentence naming the file, ready to show. */
+  /**
+   * A sentence ready to show. The type and size reasons name the file; the
+   * count reason ("Only one file can be added.") does not.
+   */
   reason: string;
 }>;
 
@@ -51,6 +54,9 @@ export type FilePartition = Readonly<{
 const KB = 1024;
 const UNITS = ["KB", "MB", "GB"] as const;
 
+const rounded = (value: number, unit: number) =>
+  unit === 0 ? Math.round(value) : Number(value.toFixed(1));
+
 /** "512 B", "2 KB", "1.3 MB", "200 MB". */
 export function formatFileSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < KB) {
@@ -58,12 +64,12 @@ export function formatFileSize(bytes: number): string {
   }
   let value = bytes / KB;
   let unit = 0;
-  while (value >= KB && unit < UNITS.length - 1) {
+  // Carry on the rounded value, so 1,048,575 bytes reads "1 MB", not "1024 KB".
+  while (rounded(value, unit) >= KB && unit < UNITS.length - 1) {
     value /= KB;
     unit += 1;
   }
-  const shown = unit === 0 ? Math.round(value) : Number(value.toFixed(1));
-  return `${shown} ${UNITS[unit]}`;
+  return `${rounded(value, unit)} ${UNITS[unit]}`;
 }
 
 function extensionOf(name: string): string {
@@ -204,7 +210,7 @@ const SUMMARY_ORDER: readonly FileStatus[] = [
   "rejected",
 ];
 
-/** "5 files: 1 uploaded, 1 uploading, 2 failed"; the queue announces it. */
+/** "4 files: 1 uploaded, 1 uploading, 2 failed"; the queue announces it. */
 export function queueSummary(items: readonly FileQueueItem[]): string {
   if (items.length === 0) {
     return "No files";

@@ -1,4 +1,4 @@
-import { fireEvent, screen } from "@testing-library/react";
+import { createEvent, fireEvent, screen } from "@testing-library/react";
 import { renderV1 } from "@v1/test";
 import { createRef } from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -15,6 +15,21 @@ const spyPicker = () =>
 
 const zone = () =>
   screen.getByRole("button", { name: "Drag & drop files here, or browse" });
+const frame = () => zone().closest("[data-slot=dropzone]");
+
+/**
+ * Fires a dragover and returns it, to read `dropEffect` afterwards. The
+ * transfer starts at "copy", as an OS file drag does; happy-dom's own
+ * DataTransfer starts at "none" and would hide whether the zone set it.
+ */
+const dragOver = (): DragEvent => {
+  const event = createEvent.dragOver(zone()) as DragEvent;
+  Object.defineProperty(event, "dataTransfer", {
+    value: { files: [], dropEffect: "copy" },
+  });
+  fireEvent(zone(), event);
+  return event;
+};
 
 describe("Dropzone keyboard and picker", () => {
   it("is reached with Tab and opens the picker on Enter and on Space", async () => {
@@ -88,11 +103,32 @@ describe("Dropzone drop", () => {
 
   it("marks itself while a file is dragged over it", () => {
     renderV1(<Dropzone onFiles={vi.fn()} />);
-    const frame = zone().closest("[data-slot=dropzone]");
     fireEvent.dragOver(zone(), { dataTransfer: { files: [] } });
-    expect(frame).toHaveAttribute("data-over");
+    expect(frame()).toHaveAttribute("data-over");
     fireEvent.dragLeave(zone());
-    expect(frame).not.toHaveAttribute("data-over");
+    expect(frame()).not.toHaveAttribute("data-over");
+  });
+
+  it("prevents dragover, so the browser delivers the drop to it", () => {
+    renderV1(<Dropzone onFiles={vi.fn()} />);
+    const event = dragOver();
+    expect(event.defaultPrevented).toBe(true);
+    expect(event.dataTransfer?.dropEffect).toBe("copy");
+  });
+
+  it("clears the mark on drop, where no dragleave follows", () => {
+    renderV1(<Dropzone onFiles={vi.fn()} />);
+    fireEvent.dragOver(zone(), { dataTransfer: { files: [] } });
+    expect(frame()).toHaveAttribute("data-over");
+    fireEvent.drop(zone(), { dataTransfer: { files: [pdf()] } });
+    expect(frame()).not.toHaveAttribute("data-over");
+  });
+
+  it("ignores a drop that carries no files", () => {
+    const onFiles = vi.fn();
+    renderV1(<Dropzone onFiles={onFiles} />);
+    fireEvent.drop(zone(), { dataTransfer: { files: [] } });
+    expect(onFiles).not.toHaveBeenCalled();
   });
 
   it("takes one file when multiple is off", () => {
@@ -134,5 +170,28 @@ describe("Dropzone while uploads are refused", () => {
     // Default prevented, so the browser does not open the file in the tab.
     expect(dropped).toBe(false);
     expect(onFiles).not.toHaveBeenCalled();
+  });
+
+  it("prevents dragover without lighting up or offering a copy cursor", () => {
+    renderV1(
+      <Dropzone onFiles={vi.fn()} disabledReason="Add an LLM profile first" />,
+    );
+    const event = dragOver();
+    expect(event.defaultPrevented).toBe(true);
+    expect(event.dataTransfer?.dropEffect).toBe("none");
+    expect(frame()).not.toHaveAttribute("data-over");
+  });
+
+  it("keeps the reason undimmed while the icon and prompt fade", () => {
+    renderV1(
+      <Dropzone onFiles={vi.fn()} disabledReason="Add an LLM profile first" />,
+    );
+    expect(frame()).not.toHaveClass("ui:opacity-60");
+    expect(screen.getByText("Add an LLM profile first")).not.toHaveClass(
+      "ui:opacity-60",
+    );
+    expect(screen.getByText("Drag & drop files here, or browse")).toHaveClass(
+      "ui:opacity-60",
+    );
   });
 });

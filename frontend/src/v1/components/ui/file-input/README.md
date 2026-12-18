@@ -32,7 +32,7 @@ const [items, setItems] = useState<readonly FileQueueItem[]>([]);
 <MultiFileQueue
   aria-label="Uploads"
   items={items}
-  onRetry={(id) => setItems((current) => current.map((item) => (item.id === id ? { ...item, status: "queued", error: undefined } : item)))}
+  onRetry={(id) => setItems((current) => current.map((item) => (item.id === id ? { ...item, status: "queued", progress: undefined, error: undefined } : item)))}
   onRemove={(id) => setItems((current) => current.filter((item) => item.id !== id))}
 />
 ```
@@ -41,8 +41,10 @@ const [items, setItems] = useState<readonly FileQueueItem[]>([]);
 
 - `onFiles(accepted, rejected)` (required) runs once per pick or drop. Each
   `RejectedFile` has `file`, `code` (`type`, `size` or `count`) and `reason`,
-  a sentence naming the file ("scan.pdf is larger than 200 MB."). Show
-  rejections as `rejected` rows; reword them from `code` if the page needs to.
+  a sentence ready to show. The `type` and `size` reasons name the file
+  ("scan.pdf is larger than 200 MB."); the `count` reason ("Only one file can
+  be added.") does not. Show rejections as `rejected` rows; reword them from
+  `code` if the page needs to.
 - `accept` takes the picker's syntax (`.pdf`, `image/*`, `application/json`,
   comma-separated) and is checked again on drop, where the browser does not
   apply it. `maxSize` is in bytes. `multiple` defaults to true; when false
@@ -71,8 +73,12 @@ const [items, setItems] = useState<readonly FileQueueItem[]>([]);
   only. Changing only that item is what lets a failed file retry alone while
   the rest of the queue runs on; the test in `MultiFileQueue.test.tsx` pins it.
 - `onRemove(id)` shows Remove on every row and Cancel on uploading rows.
+- When Retry, Remove or Cancel takes its own button away (the row leaves,
+  or changes status and redraws), focus moves to that row's first remaining
+  button, else the first button in a later row, else the list. The consumer
+  does not manage focus.
 - Name it with `aria-label` or `aria-labelledby`; the types require one.
-- A polite live region announces a summary on every change ("5 files: 1
+- A polite live region announces a summary on every change ("4 files: 1
   uploaded, 1 uploading, 2 failed"). Rows do not announce on their own.
 - `data-testid` lands on the list; each row's `<li>` gets
   `<id>-item-<item id>`.
@@ -97,10 +103,11 @@ arrive another way (paste). `matchesAccept`, `formatFileSize` ("412 KB",
 
 ## Tests
 
-`Dropzone.test.tsx` covers the keyboard (Tab, Enter, Space), the picker, drops,
-rejections and the disabled zone. `MultiFileQueue.test.tsx` covers rows,
-retry isolation, remove and cancel, and the live summary. `files.test.ts`
-covers the helpers. `markup.test.tsx` snapshots every gallery entry into
+`Dropzone.test.tsx` covers the keyboard (Tab, Enter, Space), the picker,
+dragover and drops, rejections and the disabled zone. `MultiFileQueue.test.tsx`
+covers rows, retry isolation, remove and cancel, where focus lands after each,
+and the live summary. `UploadProgressRow.test.tsx` covers the percentage.
+`files.test.ts` covers the helpers. `markup.test.tsx` snapshots every gallery entry into
 `__snapshots__/markup.md` and runs the accessibility scan on each in Light,
 Dark and Unstract. The entries are in `file-input.gallery.tsx`. The drag-over
 highlight has no prop, so the gallery cannot show it; the Dropzone test
