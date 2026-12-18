@@ -160,7 +160,7 @@ export function ResourceList<TRow>(
     return (
       <div className="ui:flex ui:min-h-0 ui:flex-1 ui:flex-col">
         <ContextBar title={title} />
-        <NoPermission />
+        <NoPermission heading="h2" />
       </div>
     );
   }

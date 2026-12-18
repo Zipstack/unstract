@@ -152,6 +152,14 @@ describe("states", () => {
     expect(
       screen.getByRole("heading", { level: 1, name: "API deployments" }),
     ).toBeInTheDocument();
+    // One page title: the access message sits under it.
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    expect(
+      screen.getByRole("heading", {
+        level: 2,
+        name: "You don't have access to this page",
+      }),
+    ).toBeInTheDocument();
     expect(screen.queryByRole("table")).toBeNull();
     expect(
       screen.queryByRole("button", { name: "New API deployment" }),
