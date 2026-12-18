@@ -1,0 +1,218 @@
+/*
+ * Pure helpers behind the file inputs: sizes in words, the picker's `accept`
+ * rule applied to dropped files, and the queue's item shape.
+ */
+
+export type FileStatus =
+  | "queued"
+  | "uploading"
+  | "done"
+  | "failed"
+  | "rejected";
+
+/** One row of a `MultiFileQueue`. The consumer owns the list and its updates. */
+export type FileQueueItem = Readonly<{
+  id: string;
+  name: string;
+  /** Bytes. */
+  size: number;
+  /** MIME type, when known; picks the type icon with the extension. */
+  type?: string;
+  status: FileStatus;
+  /** 0 to 100 while uploading; leave it out while the total is unknown. */
+  progress?: number | null;
+  /** Why it failed or was not accepted. */
+  error?: string;
+}>;
+
+export type FileLimits = Readonly<{
+  /** The picker's `accept` syntax: ".pdf,image/*,application/json". */
+  accept?: string;
+  /** Bytes. */
+  maxSize?: number;
+  /** False keeps only the first accepted file. Default true. */
+  multiple?: boolean;
+}>;
+
+export type RejectionCode = "type" | "size" | "count";
+
+export type RejectedFile = Readonly<{
+  file: File;
+  code: RejectionCode;
+  /** A sentence naming the file, ready to show. */
+  reason: string;
+}>;
+
+export type FilePartition = Readonly<{
+  accepted: readonly File[];
+  rejected: readonly RejectedFile[];
+}>;
+
+const KB = 1024;
+const UNITS = ["KB", "MB", "GB"] as const;
+
+/** "512 B", "2 KB", "1.3 MB", "200 MB". */
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < KB) {
+    return `${Number.isFinite(bytes) && bytes > 0 ? bytes : 0} B`;
+  }
+  let value = bytes / KB;
+  let unit = 0;
+  while (value >= KB && unit < UNITS.length - 1) {
+    value /= KB;
+    unit += 1;
+  }
+  const shown = unit === 0 ? Math.round(value) : Number(value.toFixed(1));
+  return `${shown} ${UNITS[unit]}`;
+}
+
+function extensionOf(name: string): string {
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+}
+
+/** The browser's `accept` rule, for files that arrive by drop. */
+export function matchesAccept(file: File, accept: string | undefined): boolean {
+  const tokens = (accept ?? "")
+    .split(",")
+    .map((token) => token.trim().toLowerCase())
+    .filter(Boolean);
+  if (tokens.length === 0) {
+    return true;
+  }
+  const extension = extensionOf(file.name);
+  const type = file.type.toLowerCase();
+  return tokens.some((token) => {
+    if (token.startsWith(".")) {
+      return extension !== "" && token === `.${extension}`;
+    }
+    if (token.endsWith("/*")) {
+      return type.startsWith(token.slice(0, -1));
+    }
+    return type === token;
+  });
+}
+
+function rejection(file: File, limits: FileLimits): RejectedFile | null {
+  if (!matchesAccept(file, limits.accept)) {
+    return {
+      file,
+      code: "type",
+      reason: `${file.name} is not a supported type.`,
+    };
+  }
+  if (limits.maxSize !== undefined && file.size > limits.maxSize) {
+    return {
+      file,
+      code: "size",
+      reason: `${file.name} is larger than ${formatFileSize(limits.maxSize)}.`,
+    };
+  }
+  return null;
+}
+
+/** Splits incoming files into those to add and those refused, with why. */
+export function partitionFiles(
+  files: readonly File[],
+  limits: FileLimits,
+): FilePartition {
+  const single = limits.multiple === false;
+  return files.reduce<FilePartition>(
+    ({ accepted, rejected }, file) => {
+      const refused = rejection(file, limits);
+      if (refused) {
+        return { accepted, rejected: [...rejected, refused] };
+      }
+      if (single && accepted.length > 0) {
+        const extra: RejectedFile = {
+          file,
+          code: "count",
+          reason: "Only one file can be added.",
+        };
+        return { accepted, rejected: [...rejected, extra] };
+      }
+      return { accepted: [...accepted, file], rejected };
+    },
+    { accepted: [], rejected: [] },
+  );
+}
+
+export type FileKind =
+  | "document"
+  | "image"
+  | "spreadsheet"
+  | "archive"
+  | "data"
+  | "other";
+
+const KIND_BY_EXTENSION: Readonly<Record<string, FileKind>> = {
+  pdf: "document",
+  doc: "document",
+  docx: "document",
+  odt: "document",
+  rtf: "document",
+  txt: "document",
+  md: "document",
+  ppt: "document",
+  pptx: "document",
+  png: "image",
+  jpg: "image",
+  jpeg: "image",
+  gif: "image",
+  webp: "image",
+  bmp: "image",
+  tif: "image",
+  tiff: "image",
+  svg: "image",
+  csv: "spreadsheet",
+  tsv: "spreadsheet",
+  xls: "spreadsheet",
+  xlsx: "spreadsheet",
+  ods: "spreadsheet",
+  zip: "archive",
+  gz: "archive",
+  tar: "archive",
+  "7z": "archive",
+  json: "data",
+  xml: "data",
+  yaml: "data",
+  yml: "data",
+};
+
+/** Which type icon a file gets, from its MIME type or else its extension. */
+export function fileKind(name: string, type = ""): FileKind {
+  if (type.toLowerCase().startsWith("image/")) {
+    return "image";
+  }
+  return KIND_BY_EXTENSION[extensionOf(name)] ?? "other";
+}
+
+/** The words for each status, in the order the summary counts them. */
+export const STATUS_TEXT: Readonly<Record<FileStatus, string>> = {
+  done: "Uploaded",
+  uploading: "Uploading",
+  queued: "Queued",
+  failed: "Failed",
+  rejected: "Not accepted",
+};
+
+const SUMMARY_ORDER: readonly FileStatus[] = [
+  "done",
+  "uploading",
+  "queued",
+  "failed",
+  "rejected",
+];
+
+/** "5 files: 1 uploaded, 1 uploading, 2 failed"; the queue announces it. */
+export function queueSummary(items: readonly FileQueueItem[]): string {
+  if (items.length === 0) {
+    return "No files";
+  }
+  const parts = SUMMARY_ORDER.flatMap((status) => {
+    const count = items.filter((item) => item.status === status).length;
+    return count > 0 ? [`${count} ${STATUS_TEXT[status].toLowerCase()}`] : [];
+  });
+  const noun = items.length === 1 ? "file" : "files";
+  return `${items.length} ${noun}: ${parts.join(", ")}`;
+}
