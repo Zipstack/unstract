@@ -21,6 +21,26 @@ export {
   clearBrowserStorage,
   clearUserLocalStorage,
 } from "@v1/lib/browserStorage";
+// The spreadsheet parser, shared with v0's Prompt Studio preview.
+export {
+  openSpreadsheet,
+  type SpreadsheetHandle,
+} from "@v1/lib/spreadsheet/client";
+export { spreadsheetFormatOf } from "@v1/lib/spreadsheet/format";
+export {
+  MAX_FILE_BYTES,
+  MAX_LOAD_ALL_ROWS,
+  MAX_UNPACKED_BYTES,
+} from "@v1/lib/spreadsheet/limits";
+export {
+  type BlockRequest,
+  type CellRange,
+  type SheetMeta,
+  SpreadsheetError,
+  type SpreadsheetFailure,
+  type SpreadsheetFormat,
+  type SpreadsheetSource,
+} from "@v1/lib/spreadsheet/types";
 export {
   followRefusalLogout,
   signOutWhenSignedOutElsewhere,
