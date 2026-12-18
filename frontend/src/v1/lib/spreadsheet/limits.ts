@@ -17,6 +17,9 @@ export const DEFAULT_SHEET_ROWS = 10_000;
 /** Rows "Load all" reads from one sheet; past this it stays cut short. */
 export const MAX_LOAD_ALL_ROWS = 500_000;
 
+/** Cells one block read may return; the viewer reads 100 x 50 at a time. */
+export const MAX_BLOCK_CELLS = 50_000;
+
 /** Merged ranges kept per sheet; a file may declare millions. */
 export const MAX_MERGES = 10_000;
 

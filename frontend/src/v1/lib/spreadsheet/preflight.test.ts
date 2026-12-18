@@ -60,6 +60,20 @@ describe("preflight", () => {
     });
   });
 
+  it("refuses a zip whose local headers alone declare too much", async () => {
+    const bomb = workbookBytes(sampleWorkbook(), "xlsx").slice();
+    const view = new DataView(bomb.buffer);
+    for (let at = 0; at + 30 <= bomb.byteLength; at += 1) {
+      if (view.getUint32(at, true) === 0x04034b50) {
+        view.setUint32(at + 22, 60 * 1024 * 1024, true);
+      }
+    }
+    expect(await preflight(bomb, "xlsx")).toEqual({
+      kind: "too-large",
+      limit: "unpacked",
+    });
+  });
+
   it("refuses a broken zip", async () => {
     const broken = workbookBytes(sampleWorkbook(), "xlsx").slice(0, 200);
     expect(await preflight(broken, "xlsx")).toEqual({ kind: "unsupported" });

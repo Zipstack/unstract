@@ -17,6 +17,7 @@ import {
   DEFAULT_SHEET_ROWS,
   EXCEL_MAX_COLUMNS,
   EXCEL_MAX_ROWS,
+  MAX_BLOCK_CELLS,
   MAX_MERGES,
 } from "./limits";
 import type {
@@ -154,25 +155,26 @@ function toParsedSheet(
   if (sheet["!type"] === "chart") {
     return { meta: emptyMeta(name, "chart", hidden), cells: [] };
   }
-  // Read with a row limit, SheetJS sets `!ref` to the cells it actually read
-  // and keeps the range the file claims in `!fullref`. A claim can be
-  // anything, so the sheet only counts as cut short when the limit was
-  // reached; its claimed length is then the best total there is.
+  // Read with a row limit, SheetJS keeps the range the file claims in
+  // `!fullref`. For an xlsx, `!ref` then spans only the cells it read, so
+  // rows past the limit beyond a gap leave no trace but that claim. The sheet
+  // counts as cut short when the limit was reached or the claim goes past
+  // it; the grid itself never grows to a claim, which can be anything.
   const shown = extent(sheet["!ref"]);
-  const truncated = shown.rows >= sheetRows;
-  const totalRows = truncated
-    ? Math.max(extent(sheet["!fullref"]).rows, shown.rows)
-    : shown.rows;
+  const claimed = extent(sheet["!fullref"]);
+  const cut = shown.rows >= sheetRows || claimed.rows > sheetRows;
+  const totalRows = cut ? Math.max(claimed.rows, shown.rows) : shown.rows;
+  const rows = shown.rows;
   return {
     meta: {
       name,
       kind: "grid",
       hidden,
-      rowCount: shown.rows,
+      rowCount: rows,
       columnCount: shown.columns,
       totalRows,
-      truncated: truncated && totalRows > shown.rows,
-      merges: clippedMerges(sheet, shown.rows, shown.columns),
+      truncated: totalRows > rows,
+      merges: clippedMerges(sheet, rows, shown.columns),
       columnWidths: sizes(
         sheet["!cols"],
         shown.columns,
@@ -181,7 +183,7 @@ function toParsedSheet(
       ),
       rowHeights: sizes(
         sheet["!rows"],
-        shown.rows,
+        rows,
         (entry: { hpx?: number }) => entry.hpx,
         MAX_ROW_PX,
       ),
@@ -246,7 +248,11 @@ export function cellText(cell: CellObject | undefined): string {
   return String(value);
 }
 
-/** The display text of a block of cells, clipped to the sheet. */
+/**
+ * The display text of a block of cells, clipped to the sheet. A block past
+ * MAX_BLOCK_CELLS is refused: the viewer asks for small ones, and one cell
+ * string per cell of a whole sheet would exhaust the worker's memory.
+ */
 export function readBlock(
   sheet: ParsedSheet,
   request: Omit<BlockRequest, "sheet">,
@@ -256,6 +262,9 @@ export function readBlock(
   const rowEnd = clamp(request.rowEnd, rowStart, rowCount);
   const columnStart = clamp(request.columnStart, 0, columnCount);
   const columnEnd = clamp(request.columnEnd, columnStart, columnCount);
+  if ((rowEnd - rowStart) * (columnEnd - columnStart) > MAX_BLOCK_CELLS) {
+    throw new RangeError("block too large");
+  }
   const rows: string[][] = [];
   for (let r = rowStart; r < rowEnd; r += 1) {
     const source = sheet.cells[r];
