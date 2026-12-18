@@ -512,6 +512,41 @@ describe("ProfileFlowDialog: connectors", () => {
     ]);
   });
 
+  it("puts the server's connector name error beside the Name field", async () => {
+    connectorApi();
+    mockApi(
+      http.post(path("/connector/"), () =>
+        HttpResponse.json(
+          {
+            type: "validation_error",
+            errors: [
+              {
+                code: "unique",
+                detail: "Name already used.",
+                attr: "connector_name",
+              },
+            ],
+          },
+          { status: 400 },
+        ),
+      ),
+    );
+    const { user, onSaved } = renderDialog({
+      target: CONNECTOR,
+      providerId: MINIO_ID,
+    });
+    await user.type(await screen.findByLabelText("Access key *"), "AK");
+    await user.click(screen.getByRole("button", { name: "Save connector" }));
+    const name = screen.getByLabelText("Name *");
+    await waitFor(() =>
+      expect(name).toHaveAccessibleDescription(
+        expect.stringContaining("Name already used."),
+      ),
+    );
+    expect(screen.queryByText("Could not save")).not.toBeInTheDocument();
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
   it("signs in through the popup, then tests with the key inside and saves with it in the query", async () => {
     const calls = connectorApi();
     const { popup, open } = fakePopup();

@@ -317,6 +317,27 @@ function settingsQuery(
 const nameOf = (values: Readonly<Record<string, unknown>>, field: string) =>
   typeof values[field] === "string" ? (values[field] as string).trim() : "";
 
+/** The server's `connector_name` errors, under the form's `connectorName`. */
+async function withFormNames<T>(save: Promise<T>): Promise<T> {
+  try {
+    return await save;
+  } catch (error) {
+    if (!(error instanceof ApiError) || !error.fieldErrors.connector_name) {
+      throw error;
+    }
+    const { connector_name, ...rest } = error.fieldErrors;
+    throw new ApiError({
+      kind: error.kind,
+      message: error.message,
+      status: error.status,
+      fieldErrors: { ...rest, connectorName: connector_name },
+      formErrors: error.formErrors,
+      requestId: error.requestId,
+      cause: error.cause,
+    });
+  }
+}
+
 /** The typed bridge from the flow's views to the adapter or connector services. */
 export function profileApi(target: ProfileTarget): ProfileApi {
   const texts = profileTexts(target);
@@ -387,11 +408,15 @@ export function profileApi(target: ProfileTarget): ProfileApi {
     },
     create: async (input) =>
       fromConnector(
-        await createConnector(body(input), { oauthKey: input.oauthKey }),
+        await withFormNames(
+          createConnector(body(input), { oauthKey: input.oauthKey }),
+        ),
       ),
     update: async (id, input) =>
       fromConnector(
-        await updateConnector(id, body(input), { oauthKey: input.oauthKey }),
+        await withFormNames(
+          updateConnector(id, body(input), { oauthKey: input.oauthKey }),
+        ),
       ),
     remove: (id) => deleteConnector(id),
   };
