@@ -230,6 +230,22 @@ describe("readBlock", () => {
     ).toHaveLength(100);
   });
 
+  it("cuts a long cell's text", () => {
+    const [long] = parseWorkbook(
+      workbookBytes(
+        bookWith(utils.aoa_to_sheet([["x".repeat(5_000)]])),
+        "xlsx",
+      ),
+    ).sheets;
+    const [[text]] = readBlock(long, {
+      rowStart: 0,
+      rowEnd: 1,
+      columnStart: 0,
+      columnEnd: 1,
+    });
+    expect(text).toBe("x".repeat(1_000));
+  });
+
   it("shows a boolean as Excel does", () => {
     const last = sheet.meta.rowCount - 1;
     expect(
