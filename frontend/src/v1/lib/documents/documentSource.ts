@@ -1,4 +1,5 @@
 import type { DocumentSource } from "@v1/lib/pdf/types";
+import { spreadsheetFormatOf } from "@v1/lib/spreadsheet/format";
 import type { SpreadsheetFormat } from "@v1/lib/spreadsheet/types";
 
 /** A document's original bytes, as the backend sent them. */
@@ -19,47 +20,11 @@ export type DocumentKind =
 
 const BY_TYPE: Readonly<Record<string, DocumentKind>> = {
   "application/pdf": { kind: "pdf" },
-  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
-    kind: "spreadsheet",
-    format: "xlsx",
-  },
-  "application/vnd.ms-excel.sheet.macroenabled.12": {
-    kind: "spreadsheet",
-    format: "xlsm",
-  },
-  "application/vnd.ms-excel": { kind: "spreadsheet", format: "xls" },
-  "application/vnd.oasis.opendocument.spreadsheet": {
-    kind: "spreadsheet",
-    format: "ods",
-  },
   "text/plain": { kind: "text" },
   "text/csv": { kind: "text" },
   "image/jpeg": { kind: "image" },
   "image/png": { kind: "image" },
 };
-
-/**
- * Containers that libmagic reports for more than one format: an Office file
- * it can't place (a CFB is also a .doc, a zip also a .docx). The name decides.
- */
-const CONTAINER_TYPES = new Set([
-  "application/cdfv2",
-  "application/x-ole-storage",
-  "application/zip",
-  "application/octet-stream",
-]);
-
-const BY_EXTENSION: Readonly<Record<string, SpreadsheetFormat>> = {
-  xlsx: "xlsx",
-  xlsm: "xlsm",
-  xls: "xls",
-  ods: "ods",
-};
-
-function extensionOf(name: string | undefined): string {
-  const dot = name?.lastIndexOf(".") ?? -1;
-  return dot < 0 || name === undefined ? "" : name.slice(dot + 1).toLowerCase();
-}
 
 /**
  * Which viewer shows a file of this type, or null when none can (a Word or
@@ -71,15 +36,11 @@ export function documentKindOf(
   contentType: string,
   name?: string,
 ): DocumentKind | null {
-  const type = contentType.split(";")[0].trim().toLowerCase();
-  const known = BY_TYPE[type];
+  const known = BY_TYPE[contentType.split(";")[0].trim().toLowerCase()];
   if (known) {
     return known;
   }
-  if (!CONTAINER_TYPES.has(type)) {
-    return null;
-  }
-  const format = BY_EXTENSION[extensionOf(name)];
+  const format = spreadsheetFormatOf(contentType, name);
   return format ? { kind: "spreadsheet", format } : null;
 }
 
