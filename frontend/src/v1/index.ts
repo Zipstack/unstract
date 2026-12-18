@@ -21,9 +21,7 @@ export {
   clearBrowserStorage,
   clearUserLocalStorage,
 } from "@v1/lib/browserStorage";
-// The spreadsheet parser, shared with v0's Prompt Studio preview so both
-// versions read files the same way and enforce the same limits. Light: the
-// worker and SheetJS load only when a spreadsheet is opened.
+// The spreadsheet parser, shared with v0's Prompt Studio preview.
 export {
   openSpreadsheet,
   type SpreadsheetHandle,

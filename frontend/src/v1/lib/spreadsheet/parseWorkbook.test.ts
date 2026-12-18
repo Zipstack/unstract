@@ -77,6 +77,29 @@ describe("parseWorkbook", () => {
     ]);
   });
 
+  it.each([
+    "xlsx",
+    "xls",
+    "ods",
+  ] as const)("cuts short a sparse %s whose later rows sit past the limit", (format) => {
+    const sheet = utils.aoa_to_sheet([["first"]]);
+    utils.sheet_add_aoa(sheet, [["far"]], { origin: "A20001" });
+    const bytes = workbookBytes(bookWith(sheet), format);
+    const [parsed] = parseWorkbook(bytes, 10_000).sheets;
+    expect(parsed.meta).toMatchObject({ totalRows: 20_001, truncated: true });
+
+    const all = parseSheet(bytes, 0, 500_000);
+    expect(all.meta).toMatchObject({ rowCount: 20_001, truncated: false });
+    expect(
+      readBlock(all, {
+        rowStart: 20_000,
+        rowEnd: 20_001,
+        columnStart: 0,
+        columnEnd: 1,
+      }),
+    ).toEqual([["far"]]);
+  });
+
   it("reads one sheet again with a higher limit", () => {
     const bytes = workbookBytes(sampleWorkbook(100), "xlsx");
     const sheet = parseSheet(bytes, 0, 1000);
@@ -107,13 +130,27 @@ describe("parseWorkbook", () => {
           ),
     );
     const [parsed] = parseWorkbook(crafted).sheets;
-    // The claimed size neither inflates the grid nor marks it as cut short.
+    // The claim does not inflate the grid. Past the row limit it is the only
+    // trace of sparse rows, so "Load all rows" is offered.
     expect(parsed.meta).toMatchObject({
       rowCount: 1,
       columnCount: 2,
-      totalRows: 1,
-      truncated: false,
+      totalRows: 1_048_576,
+      truncated: true,
     });
+    // Within the limit, a claim never marks a sheet as cut short.
+    const [small] = parseWorkbook(
+      withEntryText(
+        workbookBytes(bookWith(utils.aoa_to_sheet([["a"]])), "xlsx"),
+        "xl/worksheets/sheet1.xml",
+        (xml) =>
+          xml.replace(
+            /<dimension ref="[^"]*"\/>/,
+            '<dimension ref="A1:A500"/>',
+          ),
+      ),
+    ).sheets;
+    expect(small.meta.truncated).toBe(false);
     expect(parsed.meta.merges).toEqual([
       { top: 0, left: 0, bottom: 0, right: 1 },
     ]);
@@ -174,6 +211,23 @@ describe("readBlock", () => {
         columnEnd: 2,
       }),
     ).toEqual([[]]);
+  });
+
+  it("refuses a block past the cell budget", () => {
+    const wide = utils.aoa_to_sheet([["a"]]);
+    utils.sheet_add_aoa(wide, [["z"]], { origin: "Z5000" });
+    const [big] = parseWorkbook(workbookBytes(bookWith(wide), "xlsx")).sheets;
+    const whole = {
+      rowStart: 0,
+      rowEnd: big.meta.rowCount,
+      columnStart: 0,
+      columnEnd: big.meta.columnCount,
+    };
+    expect(big.meta.rowCount * big.meta.columnCount).toBeGreaterThan(50_000);
+    expect(() => readBlock(big, whole)).toThrow(RangeError);
+    expect(
+      readBlock(big, { ...whole, rowEnd: 100, columnEnd: 26 }),
+    ).toHaveLength(100);
   });
 
   it("shows a boolean as Excel does", () => {

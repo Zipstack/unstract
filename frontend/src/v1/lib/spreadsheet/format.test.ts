@@ -32,6 +32,10 @@ describe("spreadsheetFormatOf", () => {
     expect(spreadsheetFormatOf("application/CDFV2", "letter.doc")).toBeNull();
     expect(spreadsheetFormatOf("application/zip")).toBeNull();
     expect(spreadsheetFormatOf("application/zip", "xlsx")).toBeNull();
+    expect(
+      spreadsheetFormatOf("application/octet-stream", "book.constructor"),
+    ).toBeNull();
+    expect(spreadsheetFormatOf("toString")).toBeNull();
   });
 
   it("refuses other types, whatever the name", () => {
