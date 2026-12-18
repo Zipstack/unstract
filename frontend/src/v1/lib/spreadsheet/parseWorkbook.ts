@@ -18,6 +18,7 @@ import {
   EXCEL_MAX_COLUMNS,
   EXCEL_MAX_ROWS,
   MAX_BLOCK_CELLS,
+  MAX_CELL_TEXT,
   MAX_MERGES,
 } from "./limits";
 import type {
@@ -249,9 +250,10 @@ export function cellText(cell: CellObject | undefined): string {
 }
 
 /**
- * The display text of a block of cells, clipped to the sheet. A block past
- * MAX_BLOCK_CELLS is refused: the viewer asks for small ones, and one cell
- * string per cell of a whole sheet would exhaust the worker's memory.
+ * The display text of a block of cells, clipped to the sheet, each cut to
+ * MAX_CELL_TEXT characters. A block past MAX_BLOCK_CELLS is refused: the
+ * viewer asks for small ones, and one string per cell of a whole sheet would
+ * exhaust the worker's memory.
  */
 export function readBlock(
   sheet: ParsedSheet,
@@ -270,7 +272,7 @@ export function readBlock(
     const source = sheet.cells[r];
     const row: string[] = [];
     for (let c = columnStart; c < columnEnd; c += 1) {
-      row.push(cellText(source?.[c]));
+      row.push(cellText(source?.[c]).slice(0, MAX_CELL_TEXT));
     }
     rows.push(row);
   }
