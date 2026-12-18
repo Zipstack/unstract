@@ -309,6 +309,54 @@ describe("SheetPreview", () => {
     expect(firstBlockReads()).toBe(2);
   });
 
+  it("keeps to the budget when blocks arrive after later scrolls", async () => {
+    const long = "x".repeat(1_000);
+    let release = () => undefined;
+    const held = new Promise((resolve) => {
+      release = resolve;
+    });
+    const sheets = [sheet({ rowCount: 5000, columnCount: 3 })];
+    const { open, handles } = opener(Promise.resolve({ sheets }));
+    open.mockImplementationOnce(() => {
+      const handle = {
+        info: Promise.resolve({ sheets }),
+        rows: vi.fn(async (request) => {
+          await held;
+          return (await cellsOf(request)).map((row) => row.map(() => long));
+        }),
+        loadAll: vi.fn(),
+        destroy: vi.fn(),
+      };
+      handles.push(handle);
+      return handle;
+    });
+    const { container } = await renderPreview(open);
+    const body = container.querySelector("section");
+    const scrollToBlock = async (block) => {
+      await act(async () => {
+        body.scrollTop = 24 * (block * 100 + 50);
+        fireEvent.scroll(body);
+        await Promise.resolve();
+      });
+    };
+    // Every read is still on its way when the next scroll starts its own.
+    for (let block = 1; block <= 4; block += 1) {
+      await scrollToBlock(block);
+    }
+    await act(async () => {
+      release();
+      await held;
+      for (let i = 0; i < 10; i += 1) {
+        await Promise.resolve();
+      }
+    });
+    const firstBlockReads = () =>
+      handles[0].rows.mock.calls.filter(([request]) => request.rowStart === 0)
+        .length;
+    await scrollToBlock(0);
+    expect(firstBlockReads()).toBe(2);
+  });
+
   it("says so for an empty sheet", async () => {
     const { open } = opener(
       Promise.resolve({ sheets: [sheet({ rowCount: 0, columnCount: 0 })] }),
