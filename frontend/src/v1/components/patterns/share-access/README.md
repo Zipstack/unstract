@@ -1,8 +1,7 @@
 # Share access
 
-One share dialog for every shareable resource (P2-T06, UN-4348; frames L08,
-and A08, G04 and the 08 frame on pages 13 to 16). Import from
-`@v1/components/patterns/share-access`.
+One share dialog for every shareable resource (design frames L08, A08, G04).
+Import from `@v1/components/patterns/share-access`.
 
 ```tsx
 import { ShareAccessDialog } from "@v1/components/patterns/share-access";
@@ -33,7 +32,7 @@ the dialog is otherwise the same everywhere.
 | `share(id, update)` | `POST <resource>/{id}/share/` with only the axes given (`sharedUsers`, `sharedGroups`, `sharedToOrg`) |
 | `addOwner(id, userId)` / `removeOwner(id, userId)` | `POST <resource>/{id}/owners/`, `DELETE <resource>/{id}/owners/{userId}/` |
 
-`shareAdapters` has one for each resource v0 shares: `adapter` (LLMs,
+`shareAdapters` has one for each shareable resource: `adapter` (LLMs,
 embeddings, vector DBs, text extractors), `connector`, `promptStudio`,
 `workflow`, `pipeline` (ETL and task pipelines) and `apiDeployment`. A new
 shareable resource adds one there: backend URLs live only in `services/`.
@@ -91,7 +90,7 @@ shareable resource adds one there: backend URLs live only in `services/`.
 
 - `PrincipalPicker`: the people and group `MultiSelect`, values
   `user:<id>` / `group:<id>` (`parsePrincipal`). Leave `groups` out for a
-  people-only picker, as a group's Add members does (P3-T07).
+  people-only picker.
 - `ShareAccessForm`: the dialog body and footer over loaded data (the
   gallery renders it).
 - `useShareAccess(adapter, id, enabled)` and `useApplyShare(adapter, id)`:

@@ -23,7 +23,7 @@ const GROUPS: readonly OrgGroup[] = [
   { id: 12, name: "Finance", memberCount: 6 },
 ];
 
-/** Frame L08: the creator, a co-owner and a group. */
+/** Mirrors design frame L08. */
 const SHARED: ShareAccess = {
   owners: [
     { id: "1", email: "jagadeeswaran@zipstack.com" },
