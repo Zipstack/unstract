@@ -1,3 +1,4 @@
+import type { SpreadsheetSource } from "@v1/lib/spreadsheet/types";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 
 /** Where a document comes from: fetched by pdf.js, or bytes already in memory. */
@@ -47,8 +48,14 @@ export interface TextSource {
   id?: string;
 }
 
+export type { SpreadsheetSource };
+
 /** Anything the document viewer shows. */
-export type DocumentSource = PdfSource | ImageSource | TextSource;
+export type DocumentSource =
+  | PdfSource
+  | ImageSource
+  | TextSource
+  | SpreadsheetSource;
 
 export function isPdfSource(
   source: DocumentSource | null,

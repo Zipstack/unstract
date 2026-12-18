@@ -1,5 +1,6 @@
 import { useElementSize } from "@v1/hooks/useElementSize";
 import { usePdfDocument } from "@v1/hooks/usePdfDocument";
+import { useSpreadsheet } from "@v1/hooks/useSpreadsheet";
 import { cn } from "@v1/lib/cn";
 import type { Highlight } from "@v1/lib/pdf/highlights";
 import { viewerKeyAction } from "@v1/lib/pdf/keyboard";
@@ -33,6 +34,7 @@ import {
 } from "react";
 import { ImageView } from "./ImageView";
 import { PdfPageList, type PdfPageListHandle } from "./PdfPageList";
+import { SheetView } from "./SheetView";
 import { type TextLineHighlight, TextView } from "./TextView";
 import { ViewerStatus } from "./ViewerStatus";
 import { ViewerToolbar } from "./ViewerToolbar";
@@ -48,7 +50,7 @@ export interface DocumentViewerHandle {
 }
 
 export interface DocumentViewerProps {
-  /** A PDF (URL or bytes), an image, or text. */
+  /** A PDF (URL or bytes), an image, text, or a spreadsheet. */
   source: DocumentSource | null;
   /** Page highlights, for a PDF or an image. */
   highlights?: readonly Highlight[];
@@ -118,8 +120,8 @@ function initialZoomState(
 
 /**
  * A document with a toolbar. A PDF is loaded and rendered page by page, an
- * image as a single page, and text line by line; PDFs and images share zoom
- * and highlights. Keys while the content has focus: PageUp/PageDown,
+ * image as a single page, text line by line, and a spreadsheet as a grid with
+ * a tab per sheet; PDFs and images share zoom and highlights. Keys while the content has focus: PageUp/PageDown,
  * Home/End, + and −.
  */
 export function DocumentViewer({
@@ -136,6 +138,9 @@ export function DocumentViewer({
 }: DocumentViewerProps) {
   const { state, retry, submitPassword } = usePdfDocument(
     isPdfSource(source) ? source : null,
+  );
+  const spreadsheet = useSpreadsheet(
+    source?.kind === "spreadsheet" ? source : null,
   );
   // An image's size is known once it loads; kept with its URL so a new image
   // never borrows the last one's.
@@ -162,7 +167,9 @@ export function DocumentViewer({
       ? pdfSourceKey(source)
       : source.kind === "image"
         ? `image:${source.url}`
-        : `text:${source.id ?? source.text}`;
+        : source.kind === "spreadsheet"
+          ? `spreadsheet:${objectKey(source.data)}`
+          : `text:${source.id ?? source.text}`;
   const [shownSourceKey, setShownSourceKey] = useState(sourceKey);
   if (shownSourceKey !== sourceKey) {
     setShownSourceKey(sourceKey);
@@ -186,7 +193,11 @@ export function DocumentViewer({
   const measured = zoomState.mode === "custom" || bodySize !== null;
   const pdfShown = pdfReady && measured;
   // When the content can take scroll requests.
-  const ready = pdfShown || kind === "text" || imageSize !== null;
+  const ready =
+    pdfShown ||
+    kind === "text" ||
+    imageSize !== null ||
+    (kind === "spreadsheet" && spreadsheet.state.status === "ready");
   // Zoom needs a size to zoom from: a key pressed before then would leave the
   // fit mode and the content would never be fitted.
   const zoomable = pdfReady || imageSize !== null;
@@ -196,16 +207,18 @@ export function DocumentViewer({
   const readyRef = useRef(ready);
   const sourceKeyRef = useRef(sourceKey);
   // An image is one page, so a highlight on any other page can never be
-  // scrolled to: the request is dropped instead of waiting for ever.
+  // scrolled to, and a spreadsheet has no highlights at all: the request is
+  // dropped instead of waiting for ever.
   const offPageRef = useRef<(id: string) => boolean>(() => false);
   useLayoutEffect(() => {
     readyRef.current = ready;
     sourceKeyRef.current = sourceKey;
     offPageRef.current = (id) =>
-      kind === "image" &&
-      (highlights ?? []).some(
-        (highlight) => highlight.id === id && highlight.page !== 0,
-      );
+      kind === "spreadsheet" ||
+      (kind === "image" &&
+        (highlights ?? []).some(
+          (highlight) => highlight.id === id && highlight.page !== 0,
+        ));
   }, [ready, sourceKey, kind, highlights]);
 
   const zoom = useMemo(() => {
@@ -385,6 +398,29 @@ export function DocumentViewer({
         onKeyDown={onKeyDown}
       />
     );
+  } else if (source.kind === "spreadsheet") {
+    const sheetState = spreadsheet.state;
+    content =
+      sheetState.status === "ready" ? (
+        <SheetView
+          key={sourceKey}
+          ref={listRef}
+          sheets={sheetState.sheets}
+          readBlock={spreadsheet.rows}
+          onLoadAll={spreadsheet.loadAll}
+          onKeyDown={onKeyDown}
+        />
+      ) : (
+        <ViewerStatus
+          state={
+            sheetState.status === "failed"
+              ? { status: "sheet-failed", failure: sheetState.failure }
+              : sheetState
+          }
+          onRetry={spreadsheet.retry}
+          onSubmitPassword={submitPassword}
+        />
+      );
   } else if (source.kind === "image") {
     const { url } = source;
     content = (

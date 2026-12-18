@@ -1,4 +1,6 @@
 import type { PdfDocumentState } from "@v1/hooks/usePdfDocument";
+import { MAX_FILE_BYTES, MAX_UNPACKED_BYTES } from "@v1/lib/spreadsheet/limits";
+import type { SpreadsheetFailure } from "@v1/lib/spreadsheet/types";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 
 /**
@@ -7,7 +9,8 @@ import { type FormEvent, useEffect, useId, useRef, useState } from "react";
  */
 export type ViewerStatusState =
   | Exclude<PdfDocumentState, { status: "ready" }>
-  | { status: "no-text" };
+  | { status: "no-text" }
+  | { status: "sheet-failed"; failure: SpreadsheetFailure };
 
 export interface ViewerStatusProps {
   state: ViewerStatusState;
@@ -65,6 +68,8 @@ export function ViewerStatus({
           </button>
         </div>
       );
+    case "sheet-failed":
+      return <SheetFailure failure={state.failure} onRetry={onRetry} />;
     case "password":
       return (
         <PasswordPrompt
@@ -73,6 +78,59 @@ export function ViewerStatus({
         />
       );
   }
+}
+
+const megabytes = (bytes: number): string => `${bytes / (1024 * 1024)} MB`;
+
+/** Why a spreadsheet can't be shown; a retry only where one could help. */
+function SheetFailure({
+  failure,
+  onRetry,
+}: {
+  failure: SpreadsheetFailure;
+  onRetry: () => void;
+}) {
+  let heading: string;
+  let detail: string;
+  let retry = false;
+  switch (failure.kind) {
+    case "encrypted":
+      heading = "This spreadsheet is password-protected";
+      detail = "Password-protected spreadsheets can't be previewed.";
+      break;
+    case "too-large":
+      heading = "This spreadsheet is too large to preview";
+      detail =
+        failure.limit === "file"
+          ? `Files over ${megabytes(MAX_FILE_BYTES)} can't be previewed.`
+          : `It unpacks to more than ${megabytes(MAX_UNPACKED_BYTES)}, which is too much to preview.`;
+      break;
+    case "unsupported":
+      heading = "This file can't be previewed";
+      detail = "It isn't a spreadsheet the viewer can read, or it is damaged.";
+      break;
+    case "timeout":
+      heading = "The spreadsheet took too long to open";
+      detail = "It may be too large or too complex to preview.";
+      retry = true;
+      break;
+    case "failed":
+      heading = "The spreadsheet didn't load";
+      detail = failure.message;
+      retry = true;
+      break;
+  }
+  return (
+    <div className={panel} role="alert">
+      <p className={title}>{heading}</p>
+      <p>{detail}</p>
+      {retry && (
+        <button type="button" className={button} onClick={onRetry}>
+          Retry
+        </button>
+      )}
+    </div>
+  );
 }
 
 function PasswordPrompt({

@@ -1,0 +1,436 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { SheetMeta } from "@v1/lib/spreadsheet/types";
+import {
+  expectNoA11yViolations,
+  installResizeObserver,
+  stubLayout,
+} from "@v1/test";
+import { createRef } from "react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { PdfPageListHandle } from "./PdfPageList";
+import {
+  BLOCK_COLUMNS,
+  BLOCK_ROWS,
+  columnName,
+  MAX_CACHED_CHARS,
+  SheetView,
+} from "./SheetView";
+
+function sheet(overrides: Partial<SheetMeta> = {}): SheetMeta {
+  return {
+    name: "Data",
+    kind: "grid",
+    hidden: false,
+    rowCount: 300,
+    columnCount: 8,
+    totalRows: 300,
+    truncated: false,
+    merges: [],
+    columnWidths: {},
+    rowHeights: {},
+    ...overrides,
+  };
+}
+
+/** Cells named after their position, as the worker would send them. */
+const readBlock = vi.fn(
+  async ({
+    rowStart,
+    rowEnd,
+    columnStart,
+    columnEnd,
+  }: {
+    rowStart: number;
+    rowEnd: number;
+    columnStart: number;
+    columnEnd: number;
+  }) =>
+    Array.from({ length: rowEnd - rowStart }, (_, r) =>
+      Array.from(
+        { length: columnEnd - columnStart },
+        (_, c) => `${columnName(columnStart + c)}${rowStart + r + 1}`,
+      ),
+    ),
+);
+
+async function renderSheets(
+  sheets: readonly SheetMeta[],
+  props: Partial<Parameters<typeof SheetView>[0]> = {},
+) {
+  const onLoadAll = vi.fn(async () => undefined);
+  const onKeyDown = vi.fn();
+  const ref = createRef<PdfPageListHandle>();
+  const result = render(
+    <SheetView
+      ref={ref}
+      sheets={sheets}
+      readBlock={readBlock}
+      onLoadAll={onLoadAll}
+      onKeyDown={onKeyDown}
+      {...props}
+    />,
+  );
+  // Let the fetched blocks arrive.
+  await act(async () => {
+    await Promise.resolve();
+  });
+  return { ...result, onLoadAll, onKeyDown, ref };
+}
+
+beforeEach(() => {
+  readBlock.mockClear();
+  installResizeObserver();
+  stubLayout();
+});
+
+describe("columnName", () => {
+  it("names columns as Excel does", () => {
+    expect(
+      [0, 1, 25, 26, 27, 51, 52, 701, 702, 16_383].map(columnName),
+    ).toEqual(["A", "B", "Z", "AA", "AB", "AZ", "BA", "ZZ", "AAA", "XFD"]);
+  });
+});
+
+describe("SheetView", () => {
+  it("shows the cells in view, with column letters and row numbers", async () => {
+    await renderSheets([sheet()]);
+    const table = screen.getByRole("table", { name: "Data" });
+    expect(table.getAttribute("aria-rowcount")).toBe("300");
+    expect(table.getAttribute("aria-colcount")).toBe("8");
+    expect(within(table).getByText("A1")).toBeTruthy();
+    expect(within(table).getByText("C2")).toBeTruthy();
+    expect(screen.getByText("D")).toBeTruthy();
+    expect(screen.getAllByText("1").length).toBeGreaterThan(0);
+    const firstRow = within(table).getAllByRole("row")[0];
+    expect(firstRow.getAttribute("aria-rowindex")).toBe("1");
+    expect(
+      within(firstRow).getAllByRole("cell")[0].getAttribute("aria-colindex"),
+    ).toBe("1");
+  });
+
+  it("fetches each block once, in block-sized windows", async () => {
+    const { rerender, onLoadAll } = await renderSheets([sheet()]);
+    expect(readBlock).toHaveBeenCalledWith({
+      sheet: 0,
+      rowStart: 0,
+      rowEnd: BLOCK_ROWS,
+      columnStart: 0,
+      columnEnd: BLOCK_COLUMNS,
+    });
+    const calls = readBlock.mock.calls.length;
+    rerender(
+      <SheetView
+        sheets={[sheet()]}
+        readBlock={readBlock}
+        onLoadAll={onLoadAll}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(readBlock.mock.calls.length).toBe(calls);
+  });
+
+  it("fetches the blocks a scroll brings into view", async () => {
+    const { container } = await renderSheets([sheet({ rowCount: 5000 })]);
+    const body = container.querySelector("section");
+    if (!body) {
+      throw new Error("no scroll body");
+    }
+    await act(async () => {
+      body.scrollTop = 3000;
+      fireEvent.scroll(body);
+      await Promise.resolve();
+    });
+    expect(readBlock).toHaveBeenCalledWith(
+      expect.objectContaining({ rowStart: BLOCK_ROWS, rowEnd: 2 * BLOCK_ROWS }),
+    );
+  });
+
+  it("draws a block that arrives after a scroll", async () => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const slow = vi.fn(async (request: Parameters<typeof readBlock>[0]) => {
+      await held;
+      return readBlock(request);
+    });
+    const { container } = await renderSheets([sheet({ rowCount: 5000 })], {
+      readBlock: slow,
+    });
+    const body = container.querySelector("section");
+    if (!body) {
+      throw new Error("no scroll body");
+    }
+    // A small scroll stays in the first block, which is still on its way.
+    await act(async () => {
+      body.scrollTop = 24;
+      fireEvent.scroll(body);
+      await Promise.resolve();
+    });
+    expect(screen.queryByText("A2")).toBeNull();
+    await act(async () => {
+      release();
+      await held;
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByText("A2")).toBeTruthy();
+  });
+
+  it("fetches the block holding a visible merge's text", async () => {
+    // A tall merge whose first cell, row 151, is in a block out of view.
+    const { container } = await renderSheets([
+      sheet({
+        rowCount: 5000,
+        merges: [{ top: 150, left: 0, bottom: 400, right: 1 }],
+      }),
+    ]);
+    const body = container.querySelector("section");
+    if (!body) {
+      throw new Error("no scroll body");
+    }
+    await act(async () => {
+      body.scrollTop = 24 * 350;
+      fireEvent.scroll(body);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(readBlock).toHaveBeenCalledWith(
+      expect.objectContaining({ rowStart: BLOCK_ROWS, columnStart: 0 }),
+    );
+    expect(container.querySelector("[data-merge]")?.textContent).toBe("A151");
+  });
+
+  it("drops the oldest blocks once their text passes the budget", async () => {
+    // Every cell holds 1,000 characters, so each block holds 5,000,000.
+    const long = "x".repeat(1_000);
+    const heavy = vi.fn(async (request: Parameters<typeof readBlock>[0]) =>
+      (await readBlock(request)).map((row) => row.map(() => long)),
+    );
+    const { container } = await renderSheets(
+      [sheet({ rowCount: 5000, columnCount: 3 })],
+      { readBlock: heavy },
+    );
+    const body = container.querySelector("section");
+    if (!body) {
+      throw new Error("no scroll body");
+    }
+    const scrollToBlock = async (block: number) => {
+      await act(async () => {
+        body.scrollTop = 24 * (block * BLOCK_ROWS + 50);
+        fireEvent.scroll(body);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+    };
+    for (let block = 1; block <= MAX_CACHED_CHARS / 5_000_000; block += 1) {
+      await scrollToBlock(block);
+    }
+    const firstBlockReads = () =>
+      heavy.mock.calls.filter(([request]) => request.rowStart === 0).length;
+    expect(firstBlockReads()).toBe(1);
+    await scrollToBlock(0);
+    expect(firstBlockReads()).toBe(2);
+  });
+
+  it("keeps to the budget when blocks arrive after later scrolls", async () => {
+    const long = "x".repeat(1_000);
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const heavy = vi.fn(async (request: Parameters<typeof readBlock>[0]) => {
+      await held;
+      return (await readBlock(request)).map((row) => row.map(() => long));
+    });
+    const { container } = await renderSheets(
+      [sheet({ rowCount: 5000, columnCount: 3 })],
+      { readBlock: heavy },
+    );
+    const body = container.querySelector("section");
+    if (!body) {
+      throw new Error("no scroll body");
+    }
+    const scrollToBlock = async (block: number) => {
+      await act(async () => {
+        body.scrollTop = 24 * (block * BLOCK_ROWS + 50);
+        fireEvent.scroll(body);
+        await Promise.resolve();
+      });
+    };
+    // Every read is still on its way when the next scroll starts its own.
+    for (let block = 1; block <= MAX_CACHED_CHARS / 5_000_000; block += 1) {
+      await scrollToBlock(block);
+    }
+    await act(async () => {
+      release();
+      await held;
+      for (let i = 0; i < 10; i += 1) {
+        await Promise.resolve();
+      }
+    });
+    const firstBlockReads = () =>
+      heavy.mock.calls.filter(([request]) => request.rowStart === 0).length;
+    await scrollToBlock(0);
+    expect(firstBlockReads()).toBe(2);
+  });
+
+  it("draws a merged range as one box with its first cell's text", async () => {
+    const { container } = await renderSheets([
+      sheet({
+        merges: [
+          { top: 0, left: 0, bottom: 1, right: 2 },
+          { top: 900, left: 0, bottom: 901, right: 1 },
+        ],
+      }),
+    ]);
+    const merges = container.querySelectorAll("[data-merge]");
+    // The far one is out of view.
+    expect(merges).toHaveLength(1);
+    expect(merges[0].textContent).toBe("A1");
+    expect((merges[0] as HTMLElement).style.getPropertyValue("--w")).toBe(
+      `${3 * 96}px`,
+    );
+    expect((merges[0] as HTMLElement).style.getPropertyValue("--h")).toBe(
+      `${2 * 24}px`,
+    );
+  });
+
+  it("uses the widths and heights the file sets", async () => {
+    const { container } = await renderSheets([
+      sheet({ columnWidths: { 0: 150 }, rowHeights: { 0: 40 } }),
+    ]);
+    const cell = container.querySelector(
+      'td[aria-colindex="1"]',
+    ) as HTMLElement;
+    expect(cell.style.getPropertyValue("--w")).toBe("150px");
+    expect(cell.style.getPropertyValue("--h")).toBe("40px");
+  });
+
+  it("offers Load all for a cut-short sheet", async () => {
+    const { onLoadAll } = await renderSheets([
+      sheet({ rowCount: 10_000, totalRows: 25_000, truncated: true }),
+    ]);
+    expect(
+      screen.getByText("Showing the first 10,000 of 25,000 rows"),
+    ).toBeTruthy();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Load all rows" }),
+    );
+    expect(onLoadAll).toHaveBeenCalledWith(0);
+  });
+
+  it("says when a sheet is too long to load in full", async () => {
+    await renderSheets([
+      sheet({ rowCount: 500_000, totalRows: 900_000, truncated: true }),
+    ]);
+    expect(screen.getByText(/can't be previewed in full/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Load all rows" })).toBeNull();
+  });
+
+  it("switches sheets by tab and by Ctrl+PageUp/PageDown", async () => {
+    const { onKeyDown } = await renderSheets([
+      sheet(),
+      sheet({ name: "Second" }),
+      sheet({ name: "Chart", kind: "chart", rowCount: 0, columnCount: 0 }),
+    ]);
+    await userEvent.click(screen.getByRole("tab", { name: "Second" }));
+    expect(screen.getByRole("table", { name: "Second" })).toBeTruthy();
+    expect(readBlock).toHaveBeenCalledWith(
+      expect.objectContaining({ sheet: 1 }),
+    );
+
+    const body = screen.getByRole("region", { name: "Sheet Second" });
+    fireEvent.keyDown(body, { key: "PageDown", ctrlKey: true });
+    expect(screen.getByText("This sheet is a chart")).toBeTruthy();
+    // The grid went with its sheet; focus moves on, so the keys keep working.
+    const panel = document.activeElement as HTMLElement;
+    expect(panel.getAttribute("role")).toBe("tabpanel");
+    fireEvent.keyDown(panel, { key: "PageUp", ctrlKey: true });
+    expect(document.activeElement).toBe(
+      screen.getByRole("region", { name: "Sheet Second" }),
+    );
+    fireEvent.keyDown(document.activeElement as HTMLElement, {
+      key: "PageUp",
+      ctrlKey: true,
+    });
+    expect(document.activeElement).toBe(
+      screen.getByRole("region", { name: "Sheet Data" }),
+    );
+    await userEvent.click(screen.getByRole("tab", { name: "Data" }));
+    fireEvent.keyDown(screen.getByRole("region", { name: "Sheet Data" }), {
+      key: "PageUp",
+      metaKey: true,
+    });
+    expect(
+      screen.getByRole("tab", { name: "Data" }).getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(onKeyDown).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(screen.getByRole("region", { name: "Sheet Data" }), {
+      key: "PageDown",
+    });
+    expect(onKeyDown).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens on the first sheet Excel would show, and marks hidden ones", async () => {
+    await renderSheets([
+      sheet({ name: "Secret", hidden: true }),
+      sheet({ name: "Shown" }),
+    ]);
+    expect(
+      screen.getByRole("tab", { name: "Shown" }).getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(
+      screen.getByRole("tab", { name: "Secret" }).getAttribute("title"),
+    ).toBe("Secret (hidden in Excel)");
+  });
+
+  it("explains sheets with nothing to show", async () => {
+    await renderSheets([
+      sheet({ name: "Empty", rowCount: 0, columnCount: 0 }),
+      sheet({ name: "Odd", kind: "unreadable", rowCount: 0, columnCount: 0 }),
+    ]);
+    expect(screen.getByText("This sheet is empty")).toBeTruthy();
+    await userEvent.click(screen.getByRole("tab", { name: "Odd" }));
+    expect(screen.getByText("This sheet couldn't be read")).toBeTruthy();
+  });
+
+  it("scrolls to the top on a page request and declines highlights", async () => {
+    const { ref, container } = await renderSheets([sheet()]);
+    const body = container.querySelector("section") as HTMLElement;
+    body.scrollTop = 500;
+    act(() => ref.current?.scrollToPage(3));
+    expect(body.scrollTop).toBe(0);
+    expect(ref.current?.scrollToHighlight("x")).toBe(false);
+  });
+
+  it("leaves cells blank when a block fails", async () => {
+    const failing = vi.fn(async () => {
+      throw new Error("gone");
+    });
+    await renderSheets([sheet()], { readBlock: failing });
+    expect(failing).toHaveBeenCalled();
+    expect(screen.queryByText("A1")).toBeNull();
+  });
+
+  it("renders nothing for a workbook with no sheets", async () => {
+    const { container } = await renderSheets([]);
+    expect(container.innerHTML).toBe("");
+  });
+
+  it("has no accessibility violations", async () => {
+    const { container } = await renderSheets([
+      sheet({ rowCount: 10_000, totalRows: 20_000, truncated: true }),
+      sheet({ name: "Other" }),
+    ]);
+    await expectNoA11yViolations(container);
+  });
+});
