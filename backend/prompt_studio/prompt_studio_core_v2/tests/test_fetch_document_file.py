@@ -265,6 +265,10 @@ class FetchDocumentFileTest(TestCase):
         response = self._get("00000000-0000-0000-0000-000000000000")
         assert response.status_code == 404
 
+    def test_malformed_document_id_is_400(self):
+        response = self._get("abc")
+        assert response.status_code == 400, response.data
+
     def test_missing_document_id_is_400(self):
         view = PromptStudioCoreView.as_view({"get": "fetch_document_file"})
         request = APIRequestFactory().get("/")
@@ -337,8 +341,7 @@ def test_open_original_file_rejects_non_bare_names(file_name: str) -> None:
 
 
 def test_v0_preview_recognises_mixed_case_xlsm_as_excel() -> None:
-    # fetch_file_contents compared the libmagic spelling against a lower-case
-    # literal, so an xlsm fell through to InvalidFileType.
+    # Mixed-case xlsm MIME types use the Excel preview message.
     fs = MagicMock(name="fs")
     fs.mime_type.return_value = XLSM_MIME
     with (

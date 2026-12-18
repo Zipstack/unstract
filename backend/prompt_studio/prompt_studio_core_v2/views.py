@@ -1057,7 +1057,10 @@ class PromptStudioCoreView(
         custom_tool = self.get_object()
         serializer = FileInfoIdeSerializer(data=request.GET)
         serializer.is_valid(raise_exception=True)
-        document_id: str = serializer.validated_data.get("document_id")
+        document_id = validated_uuid(
+            serializer.validated_data.get(ToolStudioPromptKeys.DOCUMENT_ID),
+            ToolStudioPromptKeys.DOCUMENT_ID,
+        )
         document: DocumentManager = _scoped_document(document_id, custom_tool)
         file_name: str = document.document_name
 

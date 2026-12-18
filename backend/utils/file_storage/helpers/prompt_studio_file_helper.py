@@ -214,6 +214,10 @@ class PromptStudioFileHelper:
             storage_type=StorageType.PERMANENT,
             env_name=FileStorageKeys.PERMANENT_REMOTE_STORAGE,
         )
+        # get_storage is typed as the base FileStorage, whose mime_type has no
+        # legacy_storage_path.
+        if not isinstance(fs_instance, PermanentFileStorage):
+            raise TypeError("Prompt Studio documents need permanent storage.")
         file_path, legacy_file_path = PromptStudioFileHelper._resolve_file_paths(
             fs_instance=fs_instance,
             org_id=org_id,
