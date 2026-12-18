@@ -14,6 +14,7 @@ from notification.providers.base_provider import (
 )
 from shared.infrastructure.logging import WorkerLogger
 
+from unstract.core.network.ssrf import DEFAULT_ALLOWED_SCHEMES
 from unstract.core.notification_utils import (
     build_webhook_headers,
     send_webhook_request,
@@ -98,6 +99,7 @@ class WebhookProvider(BaseNotificationProvider):
                 - timeout: Request timeout in seconds (default: 10)
                 - max_retries: Maximum retry attempts (default: None)
                 - retry_delay: Delay between retries in seconds (default: 10)
+                - allowed_schemes: URL schemes that may be sent to (default: http, https)
                 - authorization_type: Authorization type (BEARER, API_KEY, etc.)
                 - authorization_key: Authorization key/token
                 - authorization_header: Custom header name (for CUSTOM_HEADER)
@@ -141,6 +143,9 @@ class WebhookProvider(BaseNotificationProvider):
                     max_retries=max_retries,
                     retry_delay=retry_delay,
                     current_retry=0,
+                    allowed_schemes=prepared_data.get(
+                        "allowed_schemes", DEFAULT_ALLOWED_SCHEMES
+                    ),
                 )
 
                 if result.get("success"):

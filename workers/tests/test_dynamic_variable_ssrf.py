@@ -24,6 +24,8 @@ from executor.executors.variable_replacement import (
     VariableReplacementHelper,
 )
 
+from unstract.core.network import pinned
+
 BLOCKED_URLS = [
     "http://169.254.169.254/latest/meta-data/",  # cloud metadata
     "http://127.0.0.1:8000/internal/",
@@ -485,13 +487,13 @@ def test_refusal_log_reads_allow_private_case_and_space_insensitively(
 def _pinned_addresses():
     """Patch the adapter so a test can see which address the POST is pinned to."""
     seen = []
-    real = vr._PinnedAdapter
+    real = pinned.PinnedAdapter
 
     def spy(address):
         seen.append(address)
         return real(address)
 
-    return seen, patch.object(vr, "_PinnedAdapter", side_effect=spy)
+    return seen, patch.object(pinned, "PinnedAdapter", side_effect=spy)
 
 
 def test_connection_is_pinned_to_the_checked_address(monkeypatch):
@@ -564,11 +566,11 @@ def test_pinned_adapter_dials_the_address_and_keeps_the_host(monkeypatch):
     try:
         with requests.Session() as session:
             session.trust_env = False
-            adapter = vr._PinnedAdapter("127.0.0.1")
+            adapter = pinned.PinnedAdapter("127.0.0.1")
             session.mount("http://", adapter)
             url = f"http://does-not-resolve.invalid:{port}/x"
             response = session.post(
-                url, data="d", headers={"Host": vr._host_header(url)}, timeout=5
+                url, data="d", headers={"Host": pinned._host_header(url)}, timeout=5
             )
     finally:
         server.shutdown()
@@ -577,7 +579,7 @@ def test_pinned_adapter_dials_the_address_and_keeps_the_host(monkeypatch):
 
 
 def test_pinned_adapter_verifies_tls_against_the_url_host():
-    adapter = vr._PinnedAdapter("93.184.216.34")
+    adapter = pinned.PinnedAdapter("93.184.216.34")
     request = requests.Request("POST", "https://api.example.com/x").prepare()
     host_params, pool_kwargs = adapter.build_connection_pool_key_attributes(request, True)
     assert host_params["host"] == "93.184.216.34"
@@ -599,7 +601,7 @@ def test_a_host_exempted_by_no_proxy_is_still_pinned(monkeypatch):
 def test_pinned_tls_names_drop_a_trailing_dot():
     # urllib3 strips the dot from SNI only; a dotted assert_hostname would
     # fail verification against the host's own certificate.
-    adapter = vr._PinnedAdapter("93.184.216.34")
+    adapter = pinned.PinnedAdapter("93.184.216.34")
     request = requests.Request("POST", "https://api.example.com./x").prepare()
     _, pool_kwargs = adapter.build_connection_pool_key_attributes(request, True)
     assert pool_kwargs["server_hostname"] == "api.example.com"
@@ -624,8 +626,8 @@ def test_dials_addresses_in_the_order_urllib3_would(
     monkeypatch, has_ipv6, addresses, expected
 ):
     # Unpinned, urllib3 dials only IPv4 on a worker without IPv6.
-    monkeypatch.setattr(vr.urllib3_connection, "HAS_IPV6", has_ipv6)
-    assert vr._dial_order(addresses) == expected
+    monkeypatch.setattr(pinned.urllib3_connection, "HAS_IPV6", has_ipv6)
+    assert pinned.dial_order(addresses) == expected
 
 
 def _serve(tls_dir=None):
@@ -760,7 +762,7 @@ def test_pinned_read_timeout_names_the_host_not_the_address():
 
 def test_fetch_skips_ipv6_addresses_on_a_worker_without_ipv6(monkeypatch):
     monkeypatch.setattr("socket.getaddrinfo", _REAL_GETADDRINFO)
-    monkeypatch.setattr(vr.urllib3_connection, "HAS_IPV6", False)
+    monkeypatch.setattr(pinned.urllib3_connection, "HAS_IPV6", False)
     server, _ = _serve()
     port = server.server_address[1]
     dialled = []

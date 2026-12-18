@@ -528,6 +528,7 @@ class TestExecutionOrchestrator:
         result = orchestrator.execute(self._make_context(executor_name="nonexistent"))
         assert result.success is False
         assert "nonexistent" in result.error
+        assert result.metadata["internal_error"] is True
 
     def test_executor_exception_returns_failure(self: Self) -> None:
         """Unhandled executor exception is wrapped in failure result."""
@@ -539,6 +540,7 @@ class TestExecutionOrchestrator:
         assert result.success is False
         assert "RuntimeError" in result.error
         assert "kaboom" in result.error
+        assert result.metadata["internal_error"] is True
 
     def test_exception_result_has_elapsed_metadata(self: Self) -> None:
         """Failure from exception includes elapsed_seconds metadata."""
@@ -581,6 +583,7 @@ class TestExecutionOrchestrator:
         result = orchestrator.execute(self._make_context(executor_name="graceful_fail"))
         assert result.success is False
         assert result.error == "LLM rate limited"
+        assert "internal_error" not in result.metadata
 
 
 # ---- Phase 1G: ExecutorToolShim ----
