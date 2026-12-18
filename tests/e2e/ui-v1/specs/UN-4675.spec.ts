@@ -3,11 +3,6 @@
  * gallery (`/:orgName/v1-demo-viewer`). The gallery builds a two-sheet xlsx
  * in the browser and hands it to the viewer, so the real worker and SheetJS
  * parse it: no fixture files, no seeded data.
- *
- *   - The workbook opens with Excel's formatting, cut short at 10,000 rows,
- *     and "Load all rows" reads the rest.
- *   - Sheets switch by tab.
- *   - Scrolling through the rows stays smooth while the worker sends blocks.
  */
 
 import {
@@ -19,7 +14,7 @@ import {
 } from "../contract/viewer-gallery.ts";
 import { DIST, expect, test } from "../fixtures/index.ts";
 
-/** As P1-T21: 30 fps median and no visible pause at p95, headless Chromium. */
+/** Frame-time limits for headless Chromium: 30 fps median, no visible pause at p95. */
 const MEDIAN_FRAME_MS = 34;
 const P95_FRAME_MS = 100;
 const SCROLL_FRAMES = 240;

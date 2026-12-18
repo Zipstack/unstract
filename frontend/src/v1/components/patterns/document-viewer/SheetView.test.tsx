@@ -9,7 +9,13 @@ import {
 import { createRef } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PdfPageListHandle } from "./PdfPageList";
-import { BLOCK_COLUMNS, BLOCK_ROWS, columnName, SheetView } from "./SheetView";
+import {
+  BLOCK_COLUMNS,
+  BLOCK_ROWS,
+  columnName,
+  MAX_CACHED_CHARS,
+  SheetView,
+} from "./SheetView";
 
 function sheet(overrides: Partial<SheetMeta> = {}): SheetMeta {
   return {
@@ -142,6 +148,98 @@ describe("SheetView", () => {
     );
   });
 
+  it("draws a block that arrives after a scroll", async () => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const slow = vi.fn(async (request: Parameters<typeof readBlock>[0]) => {
+      await held;
+      return readBlock(request);
+    });
+    const { container } = await renderSheets([sheet({ rowCount: 5000 })], {
+      readBlock: slow,
+    });
+    const body = container.querySelector("section");
+    if (!body) {
+      throw new Error("no scroll body");
+    }
+    // A small scroll stays in the first block, which is still on its way.
+    await act(async () => {
+      body.scrollTop = 24;
+      fireEvent.scroll(body);
+      await Promise.resolve();
+    });
+    expect(screen.queryByText("A2")).toBeNull();
+    await act(async () => {
+      release();
+      await held;
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByText("A2")).toBeTruthy();
+  });
+
+  it("fetches the block holding a visible merge's text", async () => {
+    // A tall merge whose first cell, row 151, is in a block out of view.
+    const { container } = await renderSheets([
+      sheet({
+        rowCount: 5000,
+        merges: [{ top: 150, left: 0, bottom: 400, right: 1 }],
+      }),
+    ]);
+    const body = container.querySelector("section");
+    if (!body) {
+      throw new Error("no scroll body");
+    }
+    await act(async () => {
+      body.scrollTop = 24 * 350;
+      fireEvent.scroll(body);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(readBlock).toHaveBeenCalledWith(
+      expect.objectContaining({ rowStart: BLOCK_ROWS, columnStart: 0 }),
+    );
+    expect(container.querySelector("[data-merge]")?.textContent).toBe("A151");
+  });
+
+  it("drops the oldest blocks once their text passes the budget", async () => {
+    // Every cell holds 1,000 characters, so each block holds 5,000,000.
+    const long = "x".repeat(1_000);
+    const heavy = vi.fn(async (request: Parameters<typeof readBlock>[0]) =>
+      (await readBlock(request)).map((row) => row.map(() => long)),
+    );
+    const { container } = await renderSheets(
+      [sheet({ rowCount: 5000, columnCount: 3 })],
+      { readBlock: heavy },
+    );
+    const body = container.querySelector("section");
+    if (!body) {
+      throw new Error("no scroll body");
+    }
+    const scrollToBlock = async (block: number) => {
+      await act(async () => {
+        body.scrollTop = 24 * (block * BLOCK_ROWS + 50);
+        fireEvent.scroll(body);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+    };
+    for (let block = 1; block <= MAX_CACHED_CHARS / 5_000_000; block += 1) {
+      await scrollToBlock(block);
+    }
+    const firstBlockReads = () =>
+      heavy.mock.calls.filter(([request]) => request.rowStart === 0).length;
+    expect(firstBlockReads()).toBe(1);
+    await scrollToBlock(0);
+    expect(firstBlockReads()).toBe(2);
+  });
+
   it("draws a merged range as one box with its first cell's text", async () => {
     const { container } = await renderSheets([
       sheet({
@@ -210,7 +308,20 @@ describe("SheetView", () => {
     const body = screen.getByRole("region", { name: "Sheet Second" });
     fireEvent.keyDown(body, { key: "PageDown", ctrlKey: true });
     expect(screen.getByText("This sheet is a chart")).toBeTruthy();
-    // Past the last sheet stays on it; the region is gone, so go back by tab.
+    // The grid went with its sheet; focus moves on, so the keys keep working.
+    const panel = document.activeElement as HTMLElement;
+    expect(panel.getAttribute("role")).toBe("tabpanel");
+    fireEvent.keyDown(panel, { key: "PageUp", ctrlKey: true });
+    expect(document.activeElement).toBe(
+      screen.getByRole("region", { name: "Sheet Second" }),
+    );
+    fireEvent.keyDown(document.activeElement as HTMLElement, {
+      key: "PageUp",
+      ctrlKey: true,
+    });
+    expect(document.activeElement).toBe(
+      screen.getByRole("region", { name: "Sheet Data" }),
+    );
     await userEvent.click(screen.getByRole("tab", { name: "Data" }));
     fireEvent.keyDown(screen.getByRole("region", { name: "Sheet Data" }), {
       key: "PageUp",
