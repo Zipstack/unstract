@@ -240,6 +240,48 @@ describe("SheetView", () => {
     expect(firstBlockReads()).toBe(2);
   });
 
+  it("keeps to the budget when blocks arrive after later scrolls", async () => {
+    const long = "x".repeat(1_000);
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const heavy = vi.fn(async (request: Parameters<typeof readBlock>[0]) => {
+      await held;
+      return (await readBlock(request)).map((row) => row.map(() => long));
+    });
+    const { container } = await renderSheets(
+      [sheet({ rowCount: 5000, columnCount: 3 })],
+      { readBlock: heavy },
+    );
+    const body = container.querySelector("section");
+    if (!body) {
+      throw new Error("no scroll body");
+    }
+    const scrollToBlock = async (block: number) => {
+      await act(async () => {
+        body.scrollTop = 24 * (block * BLOCK_ROWS + 50);
+        fireEvent.scroll(body);
+        await Promise.resolve();
+      });
+    };
+    // Every read is still on its way when the next scroll starts its own.
+    for (let block = 1; block <= MAX_CACHED_CHARS / 5_000_000; block += 1) {
+      await scrollToBlock(block);
+    }
+    await act(async () => {
+      release();
+      await held;
+      for (let i = 0; i < 10; i += 1) {
+        await Promise.resolve();
+      }
+    });
+    const firstBlockReads = () =>
+      heavy.mock.calls.filter(([request]) => request.rowStart === 0).length;
+    await scrollToBlock(0);
+    expect(firstBlockReads()).toBe(2);
+  });
+
   it("draws a merged range as one box with its first cell's text", async () => {
     const { container } = await renderSheets([
       sheet({
