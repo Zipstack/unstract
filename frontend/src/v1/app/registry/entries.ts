@@ -23,10 +23,14 @@ export const REGISTERED_PAGES: readonly PageKey[] = [];
 export const DEMO_PAGES: readonly RegistryEntry[] = [
   {
     page: "DEMO-PAGE",
-    v1Routes: ["/:orgName/v1-demo"],
+    // `/profiles` mounts the profile flows.
+    v1Routes: ["/:orgName/v1-demo", "/:orgName/v1-demo/profiles"],
     replaces: ["/:orgName/v0-demo"],
     access: "authenticated",
-    toV0: { "/:orgName/v1-demo": "/:orgName/v0-demo" },
+    toV0: {
+      "/:orgName/v1-demo": "/:orgName/v0-demo",
+      "/:orgName/v1-demo/profiles": "/:orgName/v0-demo",
+    },
     toV1: { "/:orgName/v0-demo": "/:orgName/v1-demo" },
     toggle: false,
     distributions: ["oss", "cloud", "onprem"],
