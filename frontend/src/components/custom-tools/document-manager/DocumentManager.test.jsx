@@ -1,11 +1,7 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-/**
- * How the document pane shows an Excel file: it downloads the original bytes
- * and hands them to the spreadsheet preview, instead of the old placeholder
- * text and the jump to Raw View, which other non-PDF files keep.
- */
+/** Tests original-file downloads and spreadsheet previews. */
 const XLSX =
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
@@ -217,6 +213,45 @@ describe("DocumentManager with an Excel document", () => {
 
     expect(await screen.findByText("extracted text")).toBeInTheDocument();
     expect(screen.queryByTestId("sheet-preview")).not.toBeInTheDocument();
+  });
+});
+
+describe("DocumentManager switching documents", () => {
+  it("ignores a late reply for a spreadsheet the user has left", async () => {
+    let finish;
+    const lateOriginal = new Promise((resolve) => {
+      finish = resolve;
+    });
+    axiosPrivate.mockImplementation(({ url }) => {
+      if (url.includes("document_id=doc-1&view_type=ORIGINAL")) {
+        return lateOriginal;
+      }
+      if (url.includes("view_type=ORIGINAL")) {
+        return Promise.resolve({
+          // "%PDF-" in base64.
+          data: { data: "JVBERi0=", mime_type: "application/pdf" },
+        });
+      }
+      return Promise.resolve({ data: { data: "extracted text" } });
+    });
+    const view = renderManager();
+
+    store.selectedDoc = { document_id: "doc-2", document_name: "scan.pdf" };
+    view.rerender(
+      <DocumentManager
+        generateIndex={vi.fn()}
+        handleUpdateTool={vi.fn()}
+        handleDocChange={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText("pdf viewer")).toBeInTheDocument();
+    await act(async () => {
+      finish({ data: { data: "Preview not available", mime_type: XLSX } });
+    });
+
+    expect(screen.getByText("pdf viewer")).toBeInTheDocument();
+    expect(documentRequests()).toHaveLength(0);
+    expect(screen.getByText("PDF View")).toBeInTheDocument();
   });
 });
 

@@ -115,8 +115,7 @@ function DocumentManager({ generateIndex, handleUpdateTool, handleDocChange }) {
 
   const [blobFileUrl, setBlobFileUrl] = useState("");
   const [fileData, setFileData] = useState({});
-  // An Excel file's original bytes, for the spreadsheet preview, tagged with
-  // the document they belong to so a late download never shows on another.
+  // Tagged with its document so a late download never shows on another.
   const [sheetFile, setSheetFile] = useState(null);
   const [isSheetLoading, setIsSheetLoading] = useState(false);
   const selectedDocIdRef = useRef(selectedDoc?.document_id);
@@ -230,17 +229,28 @@ function DocumentManager({ generateIndex, handleUpdateTool, handleDocChange }) {
   };
 
   const handleGetDocumentsReq = (getDocsFunc, viewType) => {
-    getDocsFunc(details?.tool_id, selectedDoc?.document_id, viewType)
+    const docId = selectedDoc?.document_id;
+    // A reply for a document the user has left would overwrite the one they
+    // moved to, or start its spreadsheet download and spinner.
+    const isCurrent = () => selectedDocIdRef.current === docId;
+    getDocsFunc(details?.tool_id, docId, viewType)
       .then((res) => {
+        if (!isCurrent()) {
+          return;
+        }
         const data = res?.data || "";
         const mimeType = res?.data?.mime_type || "";
         processGetDocsResponse(data, viewType, mimeType);
       })
       .catch((err) => {
-        handleGetDocsError(err, viewType);
+        if (isCurrent()) {
+          handleGetDocsError(err, viewType);
+        }
       })
       .finally(() => {
-        handleLoadingStateUpdate(viewType, false);
+        if (isCurrent()) {
+          handleLoadingStateUpdate(viewType, false);
+        }
       });
   };
 
@@ -447,8 +457,7 @@ function DocumentManager({ generateIndex, handleUpdateTool, handleDocChange }) {
   const sheetSource =
     sheetFile?.docId === selectedDoc?.document_id ? sheetFile.source : null;
 
-  // The first tab names what it shows: a spreadsheet's preview, or its
-  // download error, sits there in place of a PDF.
+  // The first tab's label names what it shows.
   const isSpreadsheetDoc =
     canFetchOriginal &&
     spreadsheetFormatOf(fileData.mimeType ?? "", selectedDoc?.document_name) !==

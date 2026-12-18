@@ -175,6 +175,140 @@ describe("SheetPreview", () => {
     );
   });
 
+  it("keeps the sheet keys working after a keyboard switch", async () => {
+    const { open } = opener(
+      Promise.resolve({
+        sheets: [
+          sheet({ name: "One" }),
+          sheet({ name: "Chart", kind: "chart", rowCount: 0, columnCount: 0 }),
+        ],
+      }),
+    );
+    await renderPreview(open);
+    fireEvent.keyDown(screen.getByRole("region", { name: "Sheet One" }), {
+      key: "PageDown",
+      ctrlKey: true,
+    });
+    expect(screen.getByText("This sheet is a chart")).toBeInTheDocument();
+    // The grid went with its sheet; focus moves to the panel, so the keys still work.
+    expect(document.activeElement).toBe(screen.getByRole("tabpanel"));
+    fireEvent.keyDown(document.activeElement, { key: "PageUp", ctrlKey: true });
+    expect(document.activeElement).toBe(
+      screen.getByRole("region", { name: "Sheet One" }),
+    );
+  });
+
+  it("draws a block that arrives after a scroll", async () => {
+    let release = () => undefined;
+    const held = new Promise((resolve) => {
+      release = resolve;
+    });
+    const { open, handles } = opener(
+      Promise.resolve({ sheets: [sheet({ rowCount: 5000 })] }),
+    );
+    open.mockImplementationOnce(() => {
+      const handle = {
+        info: Promise.resolve({ sheets: [sheet({ rowCount: 5000 })] }),
+        rows: vi.fn(async (request) => {
+          await held;
+          return cellsOf(request);
+        }),
+        loadAll: vi.fn(),
+        destroy: vi.fn(),
+      };
+      handles.push(handle);
+      return handle;
+    });
+    const { container } = await renderPreview(open);
+    const body = container.querySelector("section");
+    // A small scroll stays in the first block, which is still on its way.
+    await act(async () => {
+      body.scrollTop = 24;
+      fireEvent.scroll(body);
+      await Promise.resolve();
+    });
+    expect(screen.queryByText("A2")).not.toBeInTheDocument();
+    await act(async () => {
+      release();
+      await held;
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByText("A2")).toBeInTheDocument();
+  });
+
+  it("fetches the block holding a visible merge's text", async () => {
+    // A tall merge whose first cell, row 151, is in a block out of view.
+    const { open, handles } = opener(
+      Promise.resolve({
+        sheets: [
+          sheet({
+            rowCount: 5000,
+            merges: [{ top: 150, left: 0, bottom: 400, right: 1 }],
+          }),
+        ],
+      }),
+    );
+    const { container } = await renderPreview(open);
+    const body = container.querySelector("section");
+    await act(async () => {
+      body.scrollTop = 24 * 350;
+      fireEvent.scroll(body);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(handles[0].rows).toHaveBeenCalledWith(
+      expect.objectContaining({ rowStart: 100, columnStart: 0 }),
+    );
+    expect(container.querySelector("[data-merge]")).toHaveTextContent("A151");
+  });
+
+  it("drops the oldest blocks once their text passes the budget", async () => {
+    // Every cell holds 1,000 characters, so each block holds 5,000,000; the
+    // budget of 20,000,000 keeps four.
+    const long = "x".repeat(1_000);
+    const { open, handles } = opener(
+      Promise.resolve({ sheets: [sheet({ rowCount: 5000, columnCount: 3 })] }),
+    );
+    open.mockImplementationOnce(() => {
+      const handle = {
+        info: Promise.resolve({
+          sheets: [sheet({ rowCount: 5000, columnCount: 3 })],
+        }),
+        rows: vi.fn(async (request) =>
+          (await cellsOf(request)).map((row) => row.map(() => long)),
+        ),
+        loadAll: vi.fn(),
+        destroy: vi.fn(),
+      };
+      handles.push(handle);
+      return handle;
+    });
+    const { container } = await renderPreview(open);
+    const body = container.querySelector("section");
+    const scrollToBlock = async (block) => {
+      await act(async () => {
+        body.scrollTop = 24 * (block * 100 + 50);
+        fireEvent.scroll(body);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+    };
+    for (let block = 1; block <= 4; block += 1) {
+      await scrollToBlock(block);
+    }
+    const firstBlockReads = () =>
+      handles[0].rows.mock.calls.filter(([request]) => request.rowStart === 0)
+        .length;
+    expect(firstBlockReads()).toBe(1);
+    await scrollToBlock(0);
+    expect(firstBlockReads()).toBe(2);
+  });
+
   it("says so for an empty sheet", async () => {
     const { open } = opener(
       Promise.resolve({ sheets: [sheet({ rowCount: 0, columnCount: 0 })] }),

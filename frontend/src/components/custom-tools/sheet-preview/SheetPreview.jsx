@@ -12,10 +12,11 @@ import { useSpreadsheet } from "./useSpreadsheet";
 const DEFAULT_COLUMN_PX = 96;
 const DEFAULT_ROW_PX = 24;
 const HEADER_PX = 24;
-/** Cells fetched from the worker at a time, and blocks kept per sheet. */
 const BLOCK_ROWS = 100;
 const BLOCK_COLUMNS = 50;
 const MAX_CACHED_BLOCKS = 200;
+/** Characters of cell text kept per sheet, whatever the number of blocks. */
+const MAX_CACHED_CHARS = 20_000_000;
 
 /** Excel's name for a 0-based column: A, …, Z, AA, … */
 function columnName(index) {
@@ -131,7 +132,9 @@ function TruncationNotice({ sheet, onLoadAll }) {
   const canLoadAll = sheet.rowCount < MAX_LOAD_ALL_ROWS;
   const loadAll = () => {
     setLoading(true);
-    onLoadAll().finally(() => setLoading(false));
+    const done = () => setLoading(false);
+    // A failed load is the preview's to report; the button only stops spinning.
+    onLoadAll().then(done, done);
   };
   return (
     <output className="m-2 flex items-start gap-2 rounded-md border border-border bg-muted px-3 py-2 text-sm">
@@ -176,12 +179,23 @@ const bodyCell =
  * block at a time. The row and column headers sit outside the scrolling body
  * and follow it, so they stay in view on both axes.
  */
-function SheetGrid({ sheet, index, readBlock, onKeyDown }) {
+function SheetGrid({ sheet, index, readBlock }) {
   const bodyRef = useRef(null);
   const columnHeaderRef = useRef(null);
   const rowHeaderRef = useRef(null);
   const blocksRef = useRef(new Map());
+  const charsRef = useRef(new Map());
   const [, setVersion] = useState(0);
+  // A block that arrives after the grid is gone has nothing to redraw. One
+  // that arrives after a scroll still does, so this is not tied to the
+  // visible range.
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const { rowCount, columnCount, rowHeights, columnWidths, merges } = sheet;
   const rowStarts = useMemo(
@@ -215,13 +229,25 @@ function SheetGrid({ sheet, index, readBlock, onKeyDown }) {
   const firstColumn = visibleColumns[0]?.index ?? 0;
   const lastColumn = visibleColumns.at(-1)?.index ?? -1;
 
-  // Fetch the blocks the visible cells fall in that are not cached yet.
+  const visibleMerges = useMemo(
+    () =>
+      merges.filter(
+        (merge) =>
+          merge.bottom >= firstRow &&
+          merge.top <= lastRow &&
+          merge.right >= firstColumn &&
+          merge.left <= lastColumn,
+      ),
+    [merges, firstRow, lastRow, firstColumn, lastColumn],
+  );
+
+  // Fetch the blocks the visible cells fall in that are not cached yet, and
+  // those holding the text of visible merges, which is in their top-left cell.
   useEffect(() => {
     if (lastRow < firstRow || lastColumn < firstColumn) {
-      return undefined;
+      return;
     }
-    const blocks = blocksRef.current;
-    let live = true;
+    const wanted = new Set();
     for (
       let br = Math.floor(firstRow / BLOCK_ROWS);
       br <= Math.floor(lastRow / BLOCK_ROWS);
@@ -232,44 +258,76 @@ function SheetGrid({ sheet, index, readBlock, onKeyDown }) {
         bc <= Math.floor(lastColumn / BLOCK_COLUMNS);
         bc += 1
       ) {
-        const key = `${br}:${bc}`;
-        const cached = blocks.get(key);
-        if (cached !== undefined) {
-          // Most recently used last, so the oldest is evicted first.
-          blocks.delete(key);
-          blocks.set(key, cached);
-          continue;
-        }
-        blocks.set(key, "pending");
-        readBlock({
-          sheet: index,
-          rowStart: br * BLOCK_ROWS,
-          rowEnd: (br + 1) * BLOCK_ROWS,
-          columnStart: bc * BLOCK_COLUMNS,
-          columnEnd: (bc + 1) * BLOCK_COLUMNS,
-        }).then(
-          (cells) => {
-            blocks.set(key, cells);
-            while (blocks.size > MAX_CACHED_BLOCKS) {
-              const oldest = blocks.keys().next().value;
-              if (oldest === undefined) {
-                break;
-              }
-              blocks.delete(oldest);
-            }
-            if (live) {
-              setVersion((version) => version + 1);
-            }
-          },
-          // A failed block stays out of the cache; the preview shows the failure.
-          () => blocks.delete(key),
-        );
+        wanted.add(`${br}:${bc}`);
       }
     }
-    return () => {
-      live = false;
-    };
-  }, [index, readBlock, firstRow, lastRow, firstColumn, lastColumn]);
+    for (const merge of visibleMerges) {
+      wanted.add(
+        `${Math.floor(merge.top / BLOCK_ROWS)}:${Math.floor(merge.left / BLOCK_COLUMNS)}`,
+      );
+    }
+    const blocks = blocksRef.current;
+    const chars = charsRef.current;
+    let cachedChars = 0;
+    for (const count of chars.values()) {
+      cachedChars += count;
+    }
+    for (const key of wanted) {
+      const cached = blocks.get(key);
+      if (cached !== undefined) {
+        // Most recently used last, so the oldest is evicted first.
+        blocks.delete(key);
+        blocks.set(key, cached);
+        continue;
+      }
+      const [br, bc] = key.split(":").map(Number);
+      blocks.set(key, "pending");
+      readBlock({
+        sheet: index,
+        rowStart: br * BLOCK_ROWS,
+        rowEnd: (br + 1) * BLOCK_ROWS,
+        columnStart: bc * BLOCK_COLUMNS,
+        columnEnd: (bc + 1) * BLOCK_COLUMNS,
+      }).then(
+        (cells) => {
+          let size = 0;
+          for (const row of cells) {
+            for (const text of row) {
+              size += text.length;
+            }
+          }
+          blocks.set(key, cells);
+          chars.set(key, size);
+          cachedChars += size;
+          while (
+            blocks.size > MAX_CACHED_BLOCKS ||
+            (cachedChars > MAX_CACHED_CHARS && blocks.size > 1)
+          ) {
+            const oldest = blocks.keys().next().value;
+            if (oldest === undefined || oldest === key) {
+              break;
+            }
+            blocks.delete(oldest);
+            cachedChars -= chars.get(oldest) ?? 0;
+            chars.delete(oldest);
+          }
+          if (mountedRef.current) {
+            setVersion((version) => version + 1);
+          }
+        },
+        // A failed block stays out of the cache; the preview shows the failure.
+        () => blocks.delete(key),
+      );
+    }
+  }, [
+    index,
+    readBlock,
+    firstRow,
+    lastRow,
+    firstColumn,
+    lastColumn,
+    visibleMerges,
+  ]);
 
   const textAt = (row, column) => {
     const block = blocksRef.current.get(
@@ -293,13 +351,6 @@ function SheetGrid({ sheet, index, readBlock, onKeyDown }) {
     }
   }, []);
 
-  const visibleMerges = merges.filter(
-    (merge) =>
-      merge.bottom >= firstRow &&
-      merge.top <= lastRow &&
-      merge.right >= firstColumn &&
-      merge.left <= lastColumn,
-  );
   const totalWidth = columns.getTotalSize();
 
   return (
@@ -347,14 +398,12 @@ function SheetGrid({ sheet, index, readBlock, onKeyDown }) {
           ))}
         </div>
       </div>
-      {/* biome-ignore lint/a11y/noNoninteractiveElementInteractions: the keys belong to the focusable scroll region */}
       <section
         ref={bodyRef}
         aria-label={`Sheet ${sheet.name}`}
         // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrollable region must be focusable
         tabIndex={0}
         onScroll={onScroll}
-        onKeyDown={onKeyDown}
         className="absolute right-0 bottom-0 overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         style={{ left: rowHeaderPx, top: HEADER_PX }}
       >
@@ -426,7 +475,6 @@ SheetGrid.propTypes = {
   sheet: PropTypes.object.isRequired,
   index: PropTypes.number.isRequired,
   readBlock: PropTypes.func.isRequired,
-  onKeyDown: PropTypes.func.isRequired,
 };
 
 /**
@@ -437,12 +485,26 @@ SheetGrid.propTypes = {
 function SheetTabs({ sheets, readBlock, onLoadAll }) {
   const [active, setActive] = useState(() => firstShown(sheets));
   const sheet = sheets[active] ?? sheets[0];
+  const panelRef = useRef(null);
+  // Set by a keyboard switch, whose focused grid goes with the old sheet.
+  const refocusRef = useRef(false);
+
+  // After the render a keyboard switch causes, focus what replaced the grid.
+  useEffect(() => {
+    if (!refocusRef.current) {
+      return;
+    }
+    refocusRef.current = false;
+    const panel = panelRef.current;
+    (panel?.querySelector("section") ?? panel)?.focus();
+  });
 
   const keyDown = (event) => {
     const modifier = event.ctrlKey || event.metaKey;
     if (modifier && (event.key === "PageUp" || event.key === "PageDown")) {
       event.preventDefault();
       const step = event.key === "PageUp" ? -1 : 1;
+      refocusRef.current = true;
       setActive((current) =>
         Math.min(Math.max(current + step, 0), sheets.length - 1),
       );
@@ -457,10 +519,15 @@ function SheetTabs({ sheets, readBlock, onLoadAll }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      {/* biome-ignore lint/a11y/noNoninteractiveElementInteractions: keys from the focused cells or sheet message bubble here, which outlives a sheet switch */}
       <div
+        ref={panelRef}
         role="tabpanel"
         aria-label={sheet.name}
-        className="flex min-h-0 flex-1 flex-col"
+        // Focused only after a keyboard switch to a sheet with no cells.
+        tabIndex={-1}
+        onKeyDown={keyDown}
+        className="flex min-h-0 flex-1 flex-col outline-none"
       >
         {showGrid && sheet.truncated && (
           <TruncationNotice
@@ -477,7 +544,6 @@ function SheetTabs({ sheets, readBlock, onLoadAll }) {
             sheet={sheet}
             index={active}
             readBlock={readBlock}
-            onKeyDown={keyDown}
           />
         ) : (
           <div className="min-h-0 flex-1">

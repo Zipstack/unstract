@@ -17,9 +17,8 @@ function failureOf(error) {
 
 /**
  * Opens a spreadsheet in its worker (the parser shared with v1) and tracks it
- * through loading, failure and ready. It reopens when the source object
- * changes or on retry; the worker stops when the source changes or the
- * component unmounts. A request that times out or finds the worker gone fails
+ * through loading, failure and ready. A request that times out or finds the
+ * worker gone fails
  * the whole spreadsheet, since the worker that held it no longer exists.
  *
  * `source` is `{ kind: "spreadsheet", data, format, name }`, or null.
