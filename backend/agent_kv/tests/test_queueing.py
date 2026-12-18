@@ -662,11 +662,6 @@ def test_the_queue_wait_budget_admits_a_full_batch_draining_at_worst_case():
     `EXECUTOR_TASK_TIME_LIMIT` (3600s, `workers/sample.env`) because it runs
     LLM inference.
 
-    At the previous value -- one hour, inherited from
-    `AGENT_KV_SWEEP_GRACE_SECONDS`, an unrelated knob -- the tail of the
-    feature's own headline case was failed whenever a document took longer
-    than ten minutes, while capacity was draining normally.
-
     Fails if `MAX_FILES_ALLOWED` or the extraction constant moves without the
     other being considered.
     """
@@ -686,8 +681,7 @@ def test_the_queue_wait_budget_admits_a_full_batch_draining_at_worst_case():
     # every W -- and reading the ceiling from settings makes the ceiling axis an
     # identity too. The inequality then holds at every value of both and pins
     # neither. Only this line fails when the constant drifts from the executor
-    # limit it is supposed to track, which is the drift that silently shortens
-    # every tenant's budget below a real extraction's sanctioned runtime.
+    # limit it is supposed to track.
     assert queue_bounds._WORST_CASE_DEFAULT_SECONDS == 3600, (
         "WORST_CASE_EXTRACTION_SECONDS must track EXECUTOR_TASK_TIME_LIMIT "
         "(3600s, workers/sample.env). Lowering it shortens every queue wait "
@@ -2324,7 +2318,6 @@ def test_an_abandoned_submit_still_drains_when_the_status_write_raises(
 
 # ---------------------------------------------------------------------------
 # Three ways a promoter or the expiry phase leaves capacity or work stranded.
-# Reported by greptile on #2623.
 # ---------------------------------------------------------------------------
 @mock.patch.object(queueing, "dispatch_job")
 @mock.patch.object(queueing, "AgentKVConcurrencyLimiter")
@@ -2458,8 +2451,7 @@ def test_a_row_the_ttl_arm_holds_is_not_counted_again_by_the_budget_arm(
     """A row past BOTH its retention window and its budget satisfies both arms.
     Counted twice it spends two of the tick's `_EXPIRE_BATCH_LIMIT` positions on
     one job, so a tick that looks full has terminalized half as many rows and the
-    rest wait a tick for nothing -- the starvation the per-organisation select was
-    added to end, reintroduced through the batch limit instead of the slice.
+    rest wait a tick for nothing.
     """
     ttl_row = _queued_job()
     excludes = []
@@ -2487,12 +2479,11 @@ def test_a_row_the_ttl_arm_holds_is_not_counted_again_by_the_budget_arm(
     with mock.patch.object(timezone, "now", return_value=timezone.now()):
         queueing.fail_expired_queued_jobs()
 
-    # Both budget-arm queries carry the TTL arm's row, and neither excludes
-    # anything else -- an empty list here is the defect, not a tidier query.
-    # BOTH budget-arm queries: the organisation select and that organisation's
-    # rows. Excluding in only one still spends the position -- the org select
-    # alone leaves the row re-selected, the row select alone leaves an
-    # organisation with nothing left to give holding a slot in the org slice.
+    # Both budget-arm queries -- the organisation select and that
+    # organisation's rows -- exclude the TTL row and nothing else. Excluding in
+    # only one still spends the position: the org select alone leaves the row
+    # re-selected, the row select alone leaves an emptied organisation holding
+    # a slice.
     assert len(excludes) == 2, excludes
     assert all(list(kw["id__in"]) == [ttl_row.id] for kw in excludes), excludes
 

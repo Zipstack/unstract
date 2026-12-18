@@ -1667,17 +1667,10 @@ class JobStatusView(APIView):
                 # so without this release its slot would leak until the 6h TTL.
                 # That is what this release is for, and all it is for.
                 #
-                # It used to fire for ANY non-terminal job, including one
-                # mid-run. Nothing revokes a running executor -- `job.task_id`
-                # is written at dispatch and never read again -- so the engine
-                # kept running, kept calling LLMs and kept billing while its
-                # slot was handed to the next submit. Submit-then-cancel in a
-                # loop therefore ran arbitrarily many concurrent extractions
-                # against a ceiling of `AGENT_KV_CONCURRENT_LIMIT`, all paid for.
-                #
-                # Narrowing loses nothing: a mid-run cancel's slot is released
-                # by `FinalizeView`'s `finally` when the executor's callback
-                # lands, and `release()` is idempotent (zrem).
+                # Narrowing to a never-dispatched job loses nothing: a
+                # mid-run cancel's slot is released by `FinalizeView`'s
+                # `finally` when the executor's callback lands, and `release()`
+                # is idempotent (zrem).
                 #
                 # Guarded on `won` so a lost race (a concurrent cancel or
                 # finalize terminalized it first) does not release a slot that
@@ -1727,8 +1720,8 @@ class JobStatusView(APIView):
         #    whatever the row's status and whatever the deletes below go on to
         #    do. It is what `attach_result_to_cancelled` and `JobResultView`
         #    consult to refuse a purged job, and inferring it later from the ref
-        #    columns is exactly the mistake that sank three earlier attempts at
-        #    this fix (see the field's comment in models.py).
+        #    columns is what this column exists to prevent (see the field's
+        #    comment in models.py).
         #
         # 2. The row must be re-read, for the same reason the lost-race branch
         #    above used to re-read it, plus a new one:
