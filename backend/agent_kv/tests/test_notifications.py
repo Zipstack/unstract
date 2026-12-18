@@ -748,7 +748,7 @@ class TestEveryTerminalPath(MultiExtractorTestCase):
     def test_a_job_that_could_not_be_dispatched(self):
         job = self.submit_one(status=JobStatus.PENDING)
         self.assert_one(
-            lambda: ev._fail_job_response(job, str(self.org.id), "no", job_saved=True),
+            lambda: ev._abandon_job(job, str(self.org.id), "no", job_saved=True),
             job,
             "ERROR",
         )
