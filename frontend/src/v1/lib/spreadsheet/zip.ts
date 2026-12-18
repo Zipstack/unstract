@@ -1,8 +1,9 @@
 /*
  * Just enough of the zip format to judge a file before SheetJS unpacks it:
- * the sizes its entries declare, and one small entry's text. The declared
- * sizes are what a zip bomb lies about least cheaply, since SheetJS trusts
- * them too; a file that understates them is caught by the worker's timeout.
+ * the sizes its entries declare, and one small entry's text. SheetJS
+ * allocates each entry's buffer from the size its local header declares, so
+ * both headers are read and the larger size counts. A file that understates
+ * them is caught by the worker's timeout.
  */
 
 const EOCD_SIGNATURE = 0x06054b50;
@@ -13,6 +14,9 @@ const MAX_COMMENT = 0xffff;
 /** A field at its maximum means the real value is in a zip64 record. */
 const ZIP64_U16 = 0xffff;
 const ZIP64_U32 = 0xffffffff;
+/** The extra-field record that carries 64-bit sizes. */
+const ZIP64_EXTRA_ID = 0x0001;
+const LOCAL_HEADER_SIZE = 30;
 
 export interface ZipEntry {
   readonly name: string;
@@ -24,7 +28,7 @@ export interface ZipEntry {
 
 export interface ZipDirectory {
   readonly entries: readonly ZipEntry[];
-  /** The sum of every entry's declared uncompressed size. */
+  /** The sum of every entry's declared uncompressed size, the largest its headers give. */
   readonly unpackedBytes: number;
 }
 
@@ -39,6 +43,48 @@ export class ZipError extends Error {
     this.name = "ZipError";
     this.problem = problem;
   }
+}
+
+/**
+ * The uncompressed size a zip64 extra-field record declares, or 0 when the
+ * field has none. SheetJS reads it whatever the header's own size says.
+ */
+function zip64ExtraSize(view: DataView, start: number, length: number): number {
+  const stop = start + length;
+  let at = start;
+  while (at + 4 <= stop) {
+    const size = view.getUint16(at + 2, true);
+    if (view.getUint16(at, true) === ZIP64_EXTRA_ID) {
+      if (size < 8 || at + 12 > stop) {
+        throw new ZipError("malformed");
+      }
+      return (
+        view.getUint32(at + 8, true) * 2 ** 32 + view.getUint32(at + 4, true)
+      );
+    }
+    at += 4 + size;
+  }
+  return 0;
+}
+
+/** The uncompressed size a local header declares, in its own field or a zip64 record. */
+function localUncompressedSize(view: DataView, at: number): number {
+  if (
+    at + LOCAL_HEADER_SIZE > view.byteLength ||
+    view.getUint32(at, true) !== LOCAL_SIGNATURE
+  ) {
+    throw new ZipError("malformed");
+  }
+  const nameLength = view.getUint16(at + 26, true);
+  const extraLength = view.getUint16(at + 28, true);
+  const extraStart = at + LOCAL_HEADER_SIZE + nameLength;
+  if (extraStart + extraLength > view.byteLength) {
+    throw new ZipError("malformed");
+  }
+  return Math.max(
+    view.getUint32(at + 22, true),
+    zip64ExtraSize(view, extraStart, extraLength),
+  );
 }
 
 function findEndRecord(view: DataView): number {
@@ -98,14 +144,19 @@ export function readZipDirectory(bytes: Uint8Array): ZipDirectory {
     if (next > end) {
       throw new ZipError("malformed");
     }
+    const declared = Math.max(
+      uncompressedSize,
+      zip64ExtraSize(view, nameStart + nameLength, extraLength),
+      localUncompressedSize(view, localOffset),
+    );
     entries.push({
       name: decoder.decode(bytes.subarray(nameStart, nameStart + nameLength)),
       method: view.getUint16(at + 10, true),
       compressedSize,
-      uncompressedSize,
+      uncompressedSize: declared,
       localOffset,
     });
-    unpackedBytes += uncompressedSize;
+    unpackedBytes += declared;
     at = next;
   }
   return { entries, unpackedBytes };
@@ -154,13 +205,16 @@ export async function readZipEntry(
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const at = entry.localOffset;
   if (
-    at + 30 > view.byteLength ||
+    at + LOCAL_HEADER_SIZE > view.byteLength ||
     view.getUint32(at, true) !== LOCAL_SIGNATURE
   ) {
     throw new ZipError("malformed");
   }
   const start =
-    at + 30 + view.getUint16(at + 26, true) + view.getUint16(at + 28, true);
+    at +
+    LOCAL_HEADER_SIZE +
+    view.getUint16(at + 26, true) +
+    view.getUint16(at + 28, true);
   const stop = start + entry.compressedSize;
   if (stop > view.byteLength) {
     throw new ZipError("malformed");
