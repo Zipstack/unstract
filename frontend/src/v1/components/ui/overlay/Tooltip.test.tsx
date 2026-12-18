@@ -44,6 +44,25 @@ describe("Tooltip", () => {
     expect(copyButton()).toHaveAccessibleDescription("Copy endpoint");
   });
 
+  it("never shows while disabled, and shows once enabled, on the same trigger", async () => {
+    const tip = (disabled: boolean) => (
+      <Tooltip content="Copy endpoint" disabled={disabled}>
+        <IconButton aria-label="Copy" icon={ACTION_ICONS.copy} />
+      </Tooltip>
+    );
+    const { rerender } = renderV1(tip(true));
+    const copy = copyButton();
+    act(() => copy.focus());
+    await act(() => vi.advanceTimersByTimeAsync(TOOLTIP_DELAY_MS));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(copy).not.toHaveAccessibleDescription();
+    rerender(tip(false));
+    expect(copyButton()).toBe(copy);
+    act(() => copy.blur());
+    act(() => copy.focus());
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Copy endpoint");
+  });
+
   it("does not show on focus the keyboard did not bring", () => {
     const onFocus = vi.fn();
     renderV1(

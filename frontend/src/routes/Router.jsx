@@ -297,6 +297,14 @@ function Router() {
                       path=":orgName/v0-demo-review"
                       element={<V0DemoReviewPage />}
                     />
+                    <Route
+                      path="llm-whisperer/:orgName/v0-demo"
+                      element={
+                        <h1 data-testid="v0-demo-llmw">
+                          v0 LLMWhisperer demo page
+                        </h1>
+                      }
+                    />
                   </>
                 )}
               </Route>
