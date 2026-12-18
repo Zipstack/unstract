@@ -177,8 +177,15 @@ def dispatch_job(
     task_id: uuid.UUID | None = None,
     include_review_text: bool | None = None,
     pages_counted_by_leader: bool = False,
-) -> None:
-    """Enqueue one extractor run for ``job``.
+) -> bool:
+    """Enqueue one extractor run for ``job``. False means nothing was enqueued.
+
+    The two outcomes MUST stay distinguishable to the caller. While this
+    returned `None` for both, the promoter could not tell a dispatch from a
+    no-op: it counted the no-op as a promotion and left the concurrency slot
+    held, with no finalize coming to release it because nothing was enqueued.
+    `multi.dispatch_child` documents itself as returning "True only when THIS
+    call enqueued it", which it cannot honour without this.
 
     ``task_id`` is supplied when the caller has already CLAIMED the dispatch
     with it (``agent_kv.multi.dispatch_child``): the claim is an UPDATE that
@@ -186,14 +193,19 @@ def dispatch_job(
     one the run carries. Omitted, a fresh task id is generated.
 
     ``include_review_text`` overrides the default of "this job names a review
-    queue". A multi-extractor child names none -- its parent owns the push --
-    but its OCR text is what the parent's review record needs.
+    queue or a review packet". A multi-extractor child names neither -- its
+    parent owns the push -- but its OCR text is what the parent's review
+    record needs.
 
     ``pages_counted_by_leader``: see ``PAGES_COUNTED_BY_LEADER_PARAM``.
     """
     executor_name, operation = EXTRACTOR_ROUTES[extractor]
     if include_review_text is None:
-        include_review_text = bool(job.hitl_queue_name)
+        # `hitl_packet_id` is the fourth, highest-precedence review source this
+        # PR adds. A job routed by packet alone names no queue, so computing
+        # the default from `hitl_queue_name` alone would withhold the OCR text
+        # from exactly the reviews that were routed most deliberately.
+        include_review_text = bool(job.hitl_queue_name or job.hitl_packet_id)
     org_id = str(job.organization_id)
     # Everything that can fail — platform-key lookup, context construction,
     # and the enqueue call itself — lives inside this try so no internal
@@ -274,7 +286,7 @@ def dispatch_job(
                 "agent-kv: job %s was terminalized before dispatch; not enqueueing",
                 job.id,
             )
-            return
+            return False
 
         cb_kwargs = {"callback_kwargs": {"job_id": str(job.id), "org_id": org_id}}
         _dispatcher().dispatch_with_callback(
@@ -320,6 +332,11 @@ def dispatch_job(
             "(task is queued; the sweep will reconcile)",
             job.id,
         )
+    # The task IS on the queue. Reached whether or not the bookkeeping landed,
+    # deliberately: losing the bookkeeping is recoverable by the sweep, while
+    # reporting a dispatch that happened as a no-op would have the caller
+    # release a slot the executor is about to use.
+    return True
 
 
 def _record_dispatch(job) -> None:
