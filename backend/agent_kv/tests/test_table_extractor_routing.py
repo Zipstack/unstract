@@ -342,6 +342,7 @@ def test_validate_is_not_a_public_route_on_this_deployment():
     names = {p.name for p in execution_urls.urlpatterns}
     assert names == {
         "agent_kv_submit",
+        "agent_kv_batch_status",
         "agent_kv_status",
         "agent_kv_result",
         "agent_kv_cancel",
@@ -548,3 +549,57 @@ def test_a_wiring_fault_is_logged_once_per_process_not_once_per_submit(caplog):
         r for r in caplog.records if "AGENT_KV_STILL_DOES_NOT_EXIST" in r.getMessage()
     ]
     assert len(fired) == 1, [r.getMessage() for r in fired]
+
+
+def test_the_master_stop_refuses_every_routed_extractor():
+    """`AGENT_KV_EXTRACTION_ENABLED=false` must stop ALL of them.
+
+    Derived from `EXTRACTOR_ROUTES` rather than naming `kv` and `table`,
+    because the defect this guards against is precisely an extractor that
+    nothing stops: `table` is `_UNGATED` by decision, so no combination of
+    per-extractor flags refuses everything, and the clamp warning in
+    `settings/base.py` points operators at this setting as the way to stop
+    agentic extraction. Before queueing, `AGENT_KV_CONCURRENT_LIMIT=0` really
+    did refuse every submit; this is the lever that replaces it.
+
+    Every per-extractor flag is forced ON here, so the only thing that can
+    produce an empty result is the master stop being honoured ahead of the
+    table.
+    """
+    from agent_kv.constants import EXTRACTOR_ROUTES
+    from agent_kv.execution_serializers import (
+        _EXTRACTOR_ENABLE_FLAGS,
+        _UNGATED,
+        enabled_extractors,
+    )
+
+    flags_on = {
+        gate: True
+        for gate in _EXTRACTOR_ENABLE_FLAGS.values()
+        if isinstance(gate, str)
+    }
+    with override_settings(AGENT_KV_EXTRACTION_ENABLED=False, **flags_on):
+        assert enabled_extractors() == ()
+    # ... and with it on, the routed set is accepted as each gate decides,
+    # so the stop is a stop and not a permanent refusal.
+    with override_settings(AGENT_KV_EXTRACTION_ENABLED=True, **flags_on):
+        assert set(enabled_extractors()) == set(EXTRACTOR_ROUTES)
+
+
+def test_the_master_stop_exists_in_the_real_settings_module():
+    """Same trap as the gate-setting test above: `override_settings`
+    fabricates the attribute, so a settings module that never declares
+    `AGENT_KV_EXTRACTION_ENABLED` would pass every test that overrides it
+    while `enabled_extractors()` raised `AttributeError` in production.
+    """
+    import backend.settings.base as base
+
+    assert hasattr(base, "AGENT_KV_EXTRACTION_ENABLED"), (
+        "AGENT_KV_EXTRACTION_ENABLED is read by `enabled_extractors()` and "
+        "named in the AGENT_KV_CONCURRENT_LIMIT clamp warning, but the "
+        "settings module does not define it."
+    )
+    assert base.AGENT_KV_EXTRACTION_ENABLED is True, (
+        "the master stop must default to ON -- defaulting it off would "
+        "silently disable agentic extraction on every existing deployment."
+    )

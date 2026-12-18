@@ -16,7 +16,7 @@ from django.db.models.expressions import CombinedExpression
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from agent_kv import job_log, multi
+from agent_kv import job_log, multi, queueing
 from agent_kv.dispatch import dispatch_terminal_webhook
 from agent_kv.hitl import pop_review_text, push_completed_job
 from agent_kv.maintenance import run_sweep, run_ttl_cleanup
@@ -341,7 +341,7 @@ class FinalizeView(APIView):
         result = body.get("result") or {}
         review_text = pop_review_text(result, job_id)
         result_ref = write_result(org_id, str(job_id), result)
-        if job.parent_id and not job.hitl_queue_name:
+        if job.parent_id and not job.routes_to_review:
             # A multi-extractor child owns no review push; its parent does,
             # once every child is done. The record needs the document's OCR
             # text, so `kv`'s is parked for the parent -- BEFORE the child
@@ -366,7 +366,10 @@ class FinalizeView(APIView):
             # job the API would still call RUNNING. Never raises -- the
             # extraction is already stored and billed, and a push failure must
             # not turn a paid result into a job failure (see `hitl`).
-            if job.hitl_queue_name:
+            # Either opt-in routes a review copy. `push_completed_job`'s own
+            # guard handles the neither-set case, and a packet with no queue
+            # is a destination in its own right.
+            if job.routes_to_review:
                 push_completed_job(job, result, review_text=review_text)
             return True, False
         return False, _attach_or_discard(
@@ -608,6 +611,17 @@ class FinalizeView(APIView):
                     webhook_enqueued = dispatch_terminal_webhook(job, job.status.lower())
                     self._drop_staged_input(job, job_id, org_id)
                     if job.parent_id:
+                        # Released BEFORE the parent report, which dispatches
+                        # this job's followers. A follower now takes its slot
+                        # at dispatch, so reporting first asked for a slot
+                        # this very job was still holding: at a ceiling of 1
+                        # the follower was refused, left waiting, and no
+                        # release path could ever reach it -- it then failed
+                        # on the wait budget after its leader had run and been
+                        # billed. The `finally` below still releases, and
+                        # `release` is an idempotent ZREM, so the guarantee
+                        # that a slot is freed on every exit is unchanged.
+                        AgentKVConcurrencyLimiter.release(org_id, str(job_id))
                         rolled_up = self._report_to_parent(job)
             elif job is not None and success and job.status == JobStatus.CANCELLED:
                 # The job was already CANCELLED when this request read it, and
@@ -620,6 +634,16 @@ class FinalizeView(APIView):
                 result_attached = self._salvage(job_id, org_id, body)
         finally:
             AgentKVConcurrencyLimiter.release(org_id, str(job_id))
+            # A freed slot is the moment a queued job can run, so promote here
+            # rather than waiting for the sweep: a sweep-only queue would add
+            # up to a whole tick of latency to every job in it.
+            #
+            # Inside the `finally` with the release, so the two cannot drift
+            # apart, and swallowing its own failures (see
+            # `promote_after_release`) because this job's own accounting is
+            # already done and must not be turned into an error by a failure
+            # to drain someone else's backlog. The sweep is the backstop.
+            queueing.promote_after_release(org_id)
 
         if job is None:
             logger.warning(
