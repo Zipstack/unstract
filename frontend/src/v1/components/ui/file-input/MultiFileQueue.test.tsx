@@ -1,7 +1,9 @@
-import { screen, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { ConfirmHost, confirm } from "@v1/components/ui/dialog";
+import { ANSWER_GUARD_MS } from "@v1/components/ui/dialog/ConfirmHost";
 import { renderV1 } from "@v1/test";
-import { type JSX, useState } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { type JSX, useRef, useState } from "react";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { FileQueueItem, FileStatus } from "./files";
 import { MultiFileQueue } from "./MultiFileQueue";
 
@@ -160,6 +162,8 @@ type FocusHarnessProps = Readonly<{
   removeTo?: FileStatus;
   /** False leaves out Remove and Cancel. */
   removable?: boolean;
+  /** The starting rows; default `ITEMS`. */
+  start?: readonly FileQueueItem[];
 }>;
 
 /** A consumer that changes the row as told, to see where focus lands. */
@@ -167,8 +171,9 @@ function FocusHarness({
   retryTo = "queued",
   removeTo,
   removable = true,
+  start = ITEMS,
 }: FocusHarnessProps): JSX.Element {
-  const [items, setItems] = useState(ITEMS);
+  const [items, setItems] = useState(start);
   const move = (id: string, status: FileStatus) =>
     setItems((current) =>
       current.map((item) =>
@@ -198,6 +203,29 @@ const press = async (
   screen.getByRole("button", { name }).focus();
   await user.keyboard("{Enter}");
 };
+
+/** A queue whose consumer has not changed any row yet. */
+const queue = (items: readonly FileQueueItem[]) => (
+  <MultiFileQueue
+    aria-label="Uploads"
+    items={items}
+    onRetry={vi.fn()}
+    onRemove={vi.fn()}
+  />
+);
+
+/** scan.pdf's upload moves on: a render that changes no other row. */
+const TICKED = ITEMS.map((item) =>
+  item.id === "c" ? { ...item, progress: 60 } : item,
+);
+
+/** `items` with row `id` sent back to the queue, as a consumer does on Retry. */
+const retried = (items: readonly FileQueueItem[], id: string) =>
+  items.map((item) =>
+    item.id === id
+      ? { ...item, status: "queued" as const, error: undefined }
+      : item,
+  );
 
 describe("MultiFileQueue focus", () => {
   it("moves to the row's Remove when Retry goes away", async () => {
@@ -244,8 +272,17 @@ describe("MultiFileQueue focus", () => {
     );
   });
 
-  it("moves to the list when the last row is removed", async () => {
+  it("moves to the previous row's first button when the last row is removed", async () => {
     const { user } = renderV1(<FocusHarness />);
+    await press(user, "Remove notes.txt");
+    expect(screen.queryByText("notes.txt")).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Retry lease.pdf" }),
+    );
+  });
+
+  it("moves to the list when the only row is removed", async () => {
+    const { user } = renderV1(<FocusHarness start={ITEMS.slice(4)} />);
     await press(user, "Remove notes.txt");
     expect(screen.queryByText("notes.txt")).not.toBeInTheDocument();
     const list = screen.getByRole("list", { name: "Uploads" });
@@ -254,33 +291,14 @@ describe("MultiFileQueue focus", () => {
   });
 
   it("still moves focus when the consumer changes the row after another render", async () => {
-    const queue = (items: readonly FileQueueItem[]) => (
-      <MultiFileQueue
-        aria-label="Uploads"
-        items={items}
-        onRetry={vi.fn()}
-        onRemove={vi.fn()}
-      />
-    );
     const { user, rerender } = renderV1(queue(ITEMS));
     await press(user, "Retry lease.pdf");
     // Another row ticks before the upload call returns.
-    const ticked = ITEMS.map((item) =>
-      item.id === "c" ? { ...item, progress: 60 } : item,
-    );
-    rerender(queue(ticked));
+    rerender(queue(TICKED));
     expect(document.activeElement).toBe(
       screen.getByRole("button", { name: "Retry lease.pdf" }),
     );
-    rerender(
-      queue(
-        ticked.map((item) =>
-          item.id === "d"
-            ? { ...item, status: "queued", error: undefined }
-            : item,
-        ),
-      ),
-    );
+    rerender(queue(retried(TICKED, "d")));
     expect(document.activeElement).toBe(
       screen.getByRole("button", { name: "Remove lease.pdf" }),
     );
@@ -296,6 +314,125 @@ describe("MultiFileQueue focus", () => {
     expect(document.activeElement).toBe(
       screen.getByRole("button", { name: "Retry lease.pdf" }),
     );
+  });
+
+  it("leaves focus on the page when the user moved it there and the button stays", async () => {
+    const { user, rerender } = renderV1(queue(ITEMS));
+    await press(user, "Retry lease.pdf");
+    (document.activeElement as HTMLElement).blur();
+    expect(document.activeElement).toBe(document.body);
+    rerender(queue(TICKED));
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("forgets the button once the user clicks outside the list", async () => {
+    const { user, rerender } = renderV1(
+      <>
+        <p>Elsewhere</p>
+        {queue(ITEMS)}
+      </>,
+    );
+    await press(user, "Retry lease.pdf");
+    await user.click(screen.getByText("Elsewhere"));
+    expect(document.activeElement).toBe(document.body);
+    rerender(
+      <>
+        <p>Elsewhere</p>
+        {queue(retried(TICKED, "d"))}
+      </>,
+    );
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("moves focus after a click that did not focus the button", () => {
+    const { rerender } = renderV1(queue(ITEMS));
+    fireEvent.click(screen.getByRole("button", { name: "Retry lease.pdf" }));
+    expect(document.activeElement).toBe(document.body);
+    rerender(queue(TICKED));
+    expect(document.activeElement).toBe(document.body);
+    rerender(queue(retried(TICKED, "d")));
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Remove lease.pdf" }),
+    );
+  });
+
+  it("leaves focus where the consumer moved it", async () => {
+    function Moving(): JSX.Element {
+      const [items, setItems] = useState(ITEMS);
+      const field = useRef<HTMLInputElement | null>(null);
+      return (
+        <>
+          <input aria-label="Batch name" ref={field} />
+          <MultiFileQueue
+            aria-label="Uploads"
+            items={items}
+            onRemove={(id) => {
+              field.current?.focus();
+              setItems((current) => current.filter((item) => item.id !== id));
+            }}
+          />
+        </>
+      );
+    }
+    const { user } = renderV1(<Moving />);
+    await press(user, "Remove invoice.pdf");
+    expect(screen.queryByText("invoice.pdf")).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(
+      screen.getByRole("textbox", { name: "Batch name" }),
+    );
+  });
+
+  it("lands in the queue after a Remove that asks first, with renders while it asks", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    function Asking({ progress }: { progress: number }): JSX.Element {
+      const [items, setItems] = useState(ITEMS);
+      return (
+        <>
+          <MultiFileQueue
+            aria-label="Uploads"
+            items={items.map((item) =>
+              item.id === "c" ? { ...item, progress } : item,
+            )}
+            onRemove={async (id) => {
+              const ok = await confirm({
+                title: "Remove the file?",
+                description: "It leaves the batch.",
+                confirmLabel: "Remove file",
+              });
+              if (ok) {
+                setItems((current) => current.filter((item) => item.id !== id));
+              }
+            }}
+          />
+          <ConfirmHost />
+        </>
+      );
+    }
+    const { user, rerender } = renderV1(<Asking progress={40} />, {
+      // A modal dialog sets pointer-events: none on <body>.
+      userEventOptions: { pointerEventsCheck: 0 },
+    });
+    await press(user, "Remove invoice.pdf");
+    const dialog = await screen.findByRole("alertdialog", {
+      name: "Remove the file?",
+    });
+    vi.setSystemTime(Date.now() + ANSWER_GUARD_MS);
+    // Another row ticks while the dialog holds focus.
+    rerender(<Asking progress={60} />);
+    await user.click(
+      within(dialog).getByRole("button", { name: "Remove file" }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByText("invoice.pdf")).not.toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Remove contract.pdf" }),
+      );
+    });
   });
 });
 

@@ -23,6 +23,8 @@ describe("formatFileSize", () => {
     [1024 * 1024 * 1.25, "1.3 MB"],
     [200 * 1024 * 1024, "200 MB"],
     [3 * 1024 * 1024 * 1024, "3 GB"],
+    // GB is the largest unit; a terabyte stays in it.
+    [1024 ** 4, "1024 GB"],
   ])("%d bytes reads %s", (bytes, text) => {
     expect(formatFileSize(bytes)).toBe(text);
   });

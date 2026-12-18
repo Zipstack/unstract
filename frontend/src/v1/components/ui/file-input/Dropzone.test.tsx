@@ -16,6 +16,13 @@ const spyPicker = () =>
 const zone = () =>
   screen.getByRole("button", { name: "Drag & drop files here, or browse" });
 const frame = () => zone().closest("[data-slot=dropzone]");
+/** The tile around the upload glyph. */
+const iconTile = () => zone().querySelector("svg")?.parentElement ?? null;
+/** The element's opacity classes, any variant included. */
+const fades = (element: Element | null) =>
+  Array.from(element?.classList ?? []).filter((name) =>
+    name.includes("opacity"),
+  );
 
 /**
  * Fires a dragover and returns it, to read `dropEffect` afterwards. The
@@ -186,12 +193,23 @@ describe("Dropzone while uploads are refused", () => {
     renderV1(
       <Dropzone onFiles={vi.fn()} disabledReason="Add an LLM profile first" />,
     );
-    expect(frame()).not.toHaveClass("ui:opacity-60");
-    expect(screen.getByText("Add an LLM profile first")).not.toHaveClass(
-      "ui:opacity-60",
+    expect(fades(frame())).toEqual([]);
+    expect(fades(screen.getByText("Add an LLM profile first"))).toEqual([]);
+    expect(fades(iconTile())).toEqual(["ui:opacity-60"]);
+    expect(
+      fades(screen.getByText("Drag & drop files here, or browse")),
+    ).toEqual(["ui:opacity-60"]);
+  });
+
+  it("fades nothing while enabled", () => {
+    renderV1(
+      <Dropzone onFiles={vi.fn()} description="Supports PDF · up to 200 MB" />,
     );
-    expect(screen.getByText("Drag & drop files here, or browse")).toHaveClass(
-      "ui:opacity-60",
-    );
+    expect(fades(frame())).toEqual([]);
+    expect(fades(iconTile())).toEqual([]);
+    expect(
+      fades(screen.getByText("Drag & drop files here, or browse")),
+    ).toEqual([]);
+    expect(fades(screen.getByText("Supports PDF · up to 200 MB"))).toEqual([]);
   });
 });
