@@ -39,10 +39,9 @@ export function paramNames(pattern: string): string[] {
 }
 
 /**
- * Product prefixes reserved as a first segment. v0's cloud router serves them
- * ahead of `/:orgName/`, so an organisation with that name would be
- * unreachable there; the backend does not refuse the name, so this is a
- * reservation, not a guarantee.
+ * Product prefixes reserved as a first segment. Only this registry reserves
+ * them: the backend does not refuse an organisation of that name, and v0's
+ * router still matches some `/:orgName/...` routes under them.
  */
 export const RESERVED_FIRST_SEGMENTS: readonly string[] = [
   LLM_WHISPERER_PREFIX,
