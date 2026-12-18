@@ -980,13 +980,30 @@ def _accept_one_file(
             # `require=QUEUED` is the promoter's own claim predicate re-stated
             # in the write, the way the sweep states its selection in
             # `fail_expired_queued_jobs` and for the same reason.
-            if not AgentKVJob.mark_terminal(
-                job.id,
-                job.organization_id,
-                JobStatus.FAILED,
-                error=full,
-                require=queueing.QUEUED,
-            ):
+            try:
+                promoter_won = not AgentKVJob.mark_terminal(
+                    job.id,
+                    job.organization_id,
+                    JobStatus.FAILED,
+                    error=full,
+                    require=queueing.QUEUED,
+                )
+            except Exception:
+                # Contained for the reason `_abandon_job` contains its own
+                # status write, which this path no longer goes through: a
+                # dropped connection mid-batch would otherwise abort the whole
+                # submit, so every file already dispatched and billed loses its
+                # `job_id` and the caller gets a 500 with no `batch_id`.
+                logger.exception(
+                    "agent-kv could not refuse over-depth job %s; the sweep "
+                    "will reconcile it",
+                    job.id,
+                )
+                # The write never landed, so no promoter won on it. Refuse as
+                # this path did before, and let the sweep reconcile a row left
+                # non-terminal.
+                promoter_won = False
+            if promoter_won:
                 # A promoter got there first: the job is dispatched and running
                 # on a slot of its own. It is accepted work, so it is reported
                 # as accepted -- refusing it here is what would strand it.

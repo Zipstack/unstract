@@ -2549,16 +2549,10 @@ def test_a_submit_that_lost_the_depth_race_is_refused_after_its_row_lands():
 
 
 def test_a_refusal_that_lost_the_row_to_a_promoter_does_not_fail_a_running_job():
-    """The row is visible to promoters from `job.save()`, before admission ends.
+    """A lost admission claim must leave the job and its slot alone.
 
-    A promoter -- another request's `promote_after_release`, or a sweep tick --
-    claims it on the same job id this submit would abandon, so an unguarded
-    refusal releases the slot the promoter just acquired and terminalizes a job
-    whose executor is already running and billing, while the caller is told the
-    queue was full.
-
-    `require=QUEUED` makes the refusal lose instead. Fails if the guard is
-    dropped: the release fires on a job this request no longer owns.
+    See `_accept_one_file`. Fails if the guard is dropped: the release fires
+    on a job this request no longer owns.
     """
     with mock.patch.object(
         ev.AgentKVConcurrencyLimiter,
@@ -2596,14 +2590,52 @@ def test_a_refusal_that_lost_the_row_to_a_promoter_does_not_fail_a_running_job()
     # The refusal was attempted, and guarded on the promoter's own predicate.
     assert m_mark.call_args.kwargs["require"] == queueing.QUEUED
 
-    # THE LOAD-BEARING ASSERTION. The slot carrying this job id is the
-    # promoter's; releasing it hands the organisation a lane it never freed and
-    # the running extraction loses its accounting.
+    # THE LOAD-BEARING ASSERTION: the slot under this job id is the promoter's.
     m_release.assert_not_called()
 
     # And the caller is told what is true: the job is dispatched, not refused.
     assert out["error"] is None
     assert out["queued"] is False
+
+
+def test_a_refusal_whose_status_write_fails_does_not_abort_the_batch():
+    """Contained the way `_abandon_job` contains its own write.
+
+    This path no longer goes through it, and a dropped connection escaping here
+    costs every file already dispatched its `job_id` and the caller its
+    `batch_id`.
+    """
+    with mock.patch.object(
+        ev.AgentKVConcurrencyLimiter,
+        "acquire_slot",
+        return_value=SlotDecision(acquired=False, limit_type="organization"),
+    ), mock.patch.object(
+        ev, "queue_has_room", return_value=(True, 2)
+    ), mock.patch.object(
+        ev, "queued_ahead_of", return_value=2
+    ), mock.patch.object(
+        ev, "stage_input", return_value="ref"
+    ), mock.patch.object(
+        ev.queueing, "payload_for", return_value={}
+    ), mock.patch.object(
+        ev.AgentKVJob, "save"
+    ), mock.patch.object(
+        ev.AgentKVJob, "mark_terminal", side_effect=RuntimeError("connection lost")
+    ), mock.patch.object(
+        ev, "promote_after_release"
+    ):
+        out = _accept(
+            accepted_any=True,  # files already dispatched in this batch
+            spec={
+                "upload": mock.MagicMock(),
+                "url": "",
+                "pages_total": 1,
+                "pages_selected": 1,
+            },
+            entry={"adapters": {}, "name": "kv", "keys": {}},
+        )
+
+    assert "waiting for a concurrency slot" in out["error"]
 
 
 def test_work_paused_by_the_master_stop_is_not_expired_on_resume():
