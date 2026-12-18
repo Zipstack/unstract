@@ -4,7 +4,7 @@
  * reads files written by LibreOffice the same way; files saved by Excel itself
  * are still to be checked by hand.
  */
-import { CFB, type CellObject, utils, type WorkBook, write } from "xlsx";
+import { type CellObject, CFB, utils, type WorkBook, write } from "xlsx";
 
 export type FixtureFormat = "xlsx" | "xlsm" | "xls" | "ods";
 

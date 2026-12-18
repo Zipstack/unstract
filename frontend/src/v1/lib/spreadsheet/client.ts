@@ -15,8 +15,8 @@ import {
 import {
   type BlockRequest,
   type SheetMeta,
-  type SpreadsheetFailure,
   SpreadsheetError,
+  type SpreadsheetFailure,
   type SpreadsheetSource,
   type WorkbookInfo,
   type WorkerReply,
