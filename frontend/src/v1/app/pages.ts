@@ -12,6 +12,12 @@ type PageComponent = LazyExoticComponent<() => JSX.Element>;
 export const PAGE_COMPONENTS: Readonly<
   Partial<Record<PageKey, PageComponent>>
 > = {
+  AH02: lazy(() =>
+    import("@v1/pages/hub").then((m) => ({ default: m.HubHomePage })),
+  ),
+  AH07: lazy(() =>
+    import("@v1/pages/hub").then((m) => ({ default: m.HubSubscriptionsPage })),
+  ),
   "DEMO-PAGE": lazy(() =>
     import("@v1/pages/demo").then((m) => ({ default: m.DemoPage })),
   ),

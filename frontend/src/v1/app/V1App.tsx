@@ -7,8 +7,8 @@
  * one QueryClient and the plugin slots. The ConfirmHost mounts beside each
  * page, inside its gate, so confirm content can use the page's session and
  * route. Each page renders behind its session guard (`app/session/`), and a
- * signed-in organisation page inside the shell (`shell/`) of the product its
- * routes belong to, which RouteGate mounts inside the gates.
+ * signed-in page inside the shell (`shell/`) of the product its routes belong
+ * to, which RouteGate mounts inside the gates.
  */
 
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -18,13 +18,18 @@ import { RouteGate } from "@v1/app/session/RouteGate";
 import { ThemeProvider } from "@v1/app/theme/ThemeProvider";
 import { type ConfirmError, ConfirmHost } from "@v1/components/ui/dialog";
 import { Toaster } from "@v1/components/ui/feedback";
-import { LLM_WHISPERER_PREFIX } from "@v1/lib/organizations";
+import { API_HUB_PREFIX, LLM_WHISPERER_PREFIX } from "@v1/lib/organizations";
 import { PluginProvider } from "@v1/lib/plugins";
 import { PluginSlot } from "@v1/plugins";
 import { onSessionExpired } from "@v1/services/context";
 import { isCancelled, toApiError } from "@v1/services/errors";
 import { signOutAndLeave } from "@v1/services/session";
-import { DOCUMENT_STUDIO, LLM_WHISPERER, type ShellProduct } from "@v1/shell";
+import {
+  API_HUB,
+  DOCUMENT_STUDIO,
+  LLM_WHISPERER,
+  type ShellProduct,
+} from "@v1/shell";
 import { type JSX, Suspense, useEffect } from "react";
 import { Route, Routes, useLocation } from "react-router-dom";
 import { PAGE_COMPONENTS } from "./pages";
@@ -36,13 +41,20 @@ export const v1QueryClient = createQueryClient();
 
 const PRODUCT_PREFIXES = [
   [LLM_WHISPERER, `/${LLM_WHISPERER_PREFIX}/:orgName/`],
+  [API_HUB, `/${API_HUB_PREFIX}/`],
   [DOCUMENT_STUDIO, "/:orgName/"],
 ] as const;
 
+/** The pattern is the prefix itself (without its final `/`) or lies below it. */
+const within = (path: string, prefix: string): boolean =>
+  path.startsWith(prefix) || `${path}/` === prefix;
+
 /**
  * The product whose shell frames this page, or null for a page outside any
- * shell. A page is framed when it is signed in and every route sits inside an
- * organisation under one product's prefix: the rail and top bar need both.
+ * shell. A page is framed when it is signed in and every route sits under one
+ * product's prefix. The prefixes of Document Studio and LLMWhisperer hold the
+ * organisation; API Hub's URLs have none, and its shell takes the
+ * organisation from the session.
  */
 export function shellProduct(entry: RegistryEntry): ShellProduct | null {
   const routes = entry.v1Routes;
@@ -50,7 +62,7 @@ export function shellProduct(entry: RegistryEntry): ShellProduct | null {
     return null;
   }
   const found = PRODUCT_PREFIXES.find(([, prefix]) =>
-    routes.every((path) => path.startsWith(prefix)),
+    routes.every((path) => within(path, prefix)),
   );
   return found ? found[0] : null;
 }

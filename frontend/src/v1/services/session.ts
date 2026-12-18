@@ -62,7 +62,10 @@ const GUEST: SessionLoad = { kind: "guest" };
 const ACCESS_REMOVED: SessionLoad = { kind: "access-removed" };
 
 /** Query keys: the session is one per browser, not per organisation. */
-export const sessionKeys = { current: () => ["session"] as const };
+export const sessionKeys = {
+  current: () => ["session"] as const,
+  organization: () => ["session-organization"] as const,
+};
 
 // Its 401 means signed out, not an expired session, so it sends no one to sign in.
 const sessionProbe = createHttpClient({ expiresSession: false });
@@ -85,6 +88,13 @@ async function getSessionReply(signal?: AbortSignal) {
     }
     throw error;
   }
+}
+
+/** The id of the session's organisation now; null when signed out or none is set. */
+export async function currentSessionOrganization({
+  signal,
+}: SignalOnly = {}): Promise<string | null> {
+  return (await getSessionReply(signal))?.organization_id ?? null;
 }
 
 async function getProfile(org: string, signal?: AbortSignal) {

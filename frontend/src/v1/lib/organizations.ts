@@ -67,17 +67,24 @@ export function organizationInitials(name: string): string {
 /**
  * The first path segment of every LLMWhisperer page, defined once here: the
  * registry reserves it (`app/registry/patterns.ts`) and the app frames pages
- * under it in LLMWhisperer's shell (`app/V1App.tsx`). It is a reservation by
- * v0's cloud router, which serves it ahead of `/:orgName/`; the backend does
- * not stop an organisation taking the name.
+ * under it in LLMWhisperer's shell (`app/V1App.tsx`). The backend does not
+ * stop an organisation taking the name.
  */
 export const LLM_WHISPERER_PREFIX = "llm-whisperer";
+
+/**
+ * The first path segment of every API Hub page, reserved and used the same
+ * way. API Hub URLs carry no organisation (D15).
+ */
+export const API_HUB_PREFIX = "verticals";
 
 /**
  * Where the app lands after switching: the same section in the new
  * organisation, else its dashboard, in the same product. Paths are
  * `/<org name>/<section>/...`, or `/llm-whisperer/<org name>/<section>/...`
- * on an LLMWhisperer page (prefix in any case, as the router matches it).
+ * on an LLMWhisperer page (prefix in any case, as the router matches it). An
+ * API Hub page (`/verticals/<section>/...`) keeps its section: its URL has no
+ * organisation.
  * ponytail: keeps only the section, since a record id below it belongs to the
  * old organisation; ask the route registry which sections exist once it does.
  */
@@ -87,6 +94,11 @@ export function landingPath(
   toOrg: string,
 ): string {
   const segments = pathname.split("/").filter(Boolean);
+  if (segments[0]?.toLowerCase() === API_HUB_PREFIX) {
+    return segments[1]
+      ? `/${API_HUB_PREFIX}/${segments[1]}`
+      : `/${API_HUB_PREFIX}`;
+  }
   const inLlmWhisperer = segments[0]?.toLowerCase() === LLM_WHISPERER_PREFIX;
   const [org, section] = inLlmWhisperer ? segments.slice(1) : segments;
   const prefix = inLlmWhisperer ? `/${LLM_WHISPERER_PREFIX}` : "";

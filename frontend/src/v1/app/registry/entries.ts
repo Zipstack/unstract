@@ -8,8 +8,33 @@
 
 import type { PageKey, RegistryEntry } from "./types";
 
+/**
+ * An API Hub page: cloud only, its v1 URL the same as v0's (D15). Its host
+ * page renders a `page.hub-*` slot that the cloud plugin fills.
+ */
+function apiHubPage(
+  page: PageKey,
+  path: string,
+  registeredBy: string,
+): RegistryEntry {
+  return {
+    page,
+    v1Routes: [path],
+    replaces: [path],
+    access: "authenticated",
+    toV0: { [path]: path },
+    toV1: { [path]: path },
+    toggle: false,
+    distributions: ["cloud"],
+    registeredBy,
+  };
+}
+
 /** Every declared v1 page, live or not. */
-export const PAGES: readonly RegistryEntry[] = [];
+export const PAGES: readonly RegistryEntry[] = [
+  apiHubPage("AH02", "/verticals", "PA-T02"),
+  apiHubPage("AH07", "/verticals/subscriptions", "PA-T07"),
+];
 
 /** The pages users get as v1 (D9): a page's go-live task adds its key here. */
 export const REGISTERED_PAGES: readonly PageKey[] = [];

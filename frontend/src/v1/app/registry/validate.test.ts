@@ -37,6 +37,14 @@ describe("the app's registry", () => {
     expect(live("onprem")).not.toContain("DEMO-LLMW");
   });
 
+  it("ships every API Hub page to cloud only", () => {
+    const hub = PAGES.filter((p) => p.page.startsWith("AH"));
+    expect(hub.length).toBeGreaterThan(0);
+    expect(
+      hub.filter((p) => p.distributions.join() !== "cloud").map((p) => p.page),
+    ).toEqual([]);
+  });
+
   // The guard sends users to these v0 pages; a v1 page there would redirect to itself.
   it("leaves the sign-in and organisation picker pages to v0", () => {
     const targets = [SIGN_IN_PATH, CHOOSE_ORGANIZATION_PATH];
@@ -196,10 +204,24 @@ describe("registryProblems", () => {
   });
 
   it("rejects malformed page keys", () => {
-    for (const page of ["UN5", "UN21", "UNKNOWN", "LW08", "DEMO-"] as const) {
+    for (const page of [
+      "UN5",
+      "UN21",
+      "UNKNOWN",
+      "LW08",
+      "AH00",
+      "AH08",
+      "DEMO-",
+    ] as const) {
       expect(problemsOf({ ...base, page })).toEqual([
-        `${page}: not a page key (UN01–UN20, LW01–LW07 or DEMO-…)`,
+        `${page}: not a page key (UN01–UN20, LW01–LW07, AH01–AH07 or DEMO-…)`,
       ]);
+    }
+  });
+
+  it("accepts API Hub page keys AH01 to AH07", () => {
+    for (const page of ["AH01", "AH07"] as const) {
+      expect(problemsOf({ ...base, page })).toEqual([]);
     }
   });
 
@@ -258,6 +280,9 @@ describe("patterns", () => {
     ["/x/:o/a", "/x/llm-whisperer/a", true],
     ["/*", "/llm-whisperer/:o/a", true],
     ["/llm-whisperer/:o/a", "/llm-whisperer/:o/a", true],
+    ["/:o", "/verticals", false],
+    ["/:o/subscriptions", "/verticals/subscriptions", false],
+    ["/verticals", "/verticals/subscriptions", false],
   ])("%s and %s overlap: %s", (a, b, expected) => {
     expect(patternsOverlap(a, b)).toBe(expected);
     expect(patternsOverlap(b, a)).toBe(expected);

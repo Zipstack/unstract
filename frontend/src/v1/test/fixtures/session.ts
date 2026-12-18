@@ -18,6 +18,7 @@ export type SessionHandlerOptions = Readonly<{
   current?: string | null;
   /** What the organisation list answers. Default the fixture's organisation. */
   organizations?: readonly Organization[];
+  /** Default the fixture user's. */
   isStaff?: boolean;
   /** Records each request, as `METHOD path`. */
   seen?: string[];
@@ -67,7 +68,11 @@ export function sessionHandlers(
     });
   return [
     answer("/api/v1/session", "get", () =>
-      sessionReply(session, current, options.isStaff ?? false),
+      sessionReply(
+        session,
+        current,
+        options.isStaff ?? session.user.isStaff ?? false,
+      ),
     ),
     answer("/api/v1/organization", "get", () => ({ organizations })),
     answer("/api/v1/organization/:id/set", "post", () => ({})),
