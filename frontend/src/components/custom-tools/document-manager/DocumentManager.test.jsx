@@ -112,6 +112,8 @@ describe("DocumentManager with an Excel document", () => {
       },
     ]);
     expect(screen.queryByText("extracted text")).not.toBeInTheDocument();
+    expect(screen.getByText("Spreadsheet View")).toBeInTheDocument();
+    expect(screen.queryByText("PDF View")).not.toBeInTheDocument();
   });
 
   it("downloads the file once when the pane fetches the same document again", async () => {
@@ -226,5 +228,7 @@ describe("DocumentManager with other non-PDF documents", () => {
 
     expect(await screen.findByText("extracted text")).toBeInTheDocument();
     expect(documentRequests()).toHaveLength(0);
+    expect(screen.getByText("PDF View")).toBeInTheDocument();
+    expect(screen.queryByText("Spreadsheet View")).not.toBeInTheDocument();
   });
 });

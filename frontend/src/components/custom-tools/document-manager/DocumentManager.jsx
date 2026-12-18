@@ -447,6 +447,29 @@ function DocumentManager({ generateIndex, handleUpdateTool, handleDocChange }) {
   const sheetSource =
     sheetFile?.docId === selectedDoc?.document_id ? sheetFile.source : null;
 
+  // The first tab names what it shows: a spreadsheet's preview, or its
+  // download error, sits there in place of a PDF.
+  const isSpreadsheetDoc =
+    canFetchOriginal &&
+    spreadsheetFormatOf(fileData.mimeType ?? "", selectedDoc?.document_name) !==
+      null;
+  const originalViewLabel = isSpreadsheetDoc ? "Spreadsheet View" : "PDF View";
+  const tabItems = items.map((item) => {
+    if (item.key !== "1") {
+      return item;
+    }
+    return {
+      ...item,
+      label: isSimplePromptStudio ? (
+        <Tooltip title={originalViewLabel}>
+          <FileText />
+        </Tooltip>
+      ) : (
+        originalViewLabel
+      ),
+    };
+  });
+
   const renderDoc = (docName, fileUrl, highlightData) => {
     if (sheetSource) {
       return (
@@ -476,7 +499,7 @@ function DocumentManager({ generateIndex, handleUpdateTool, handleDocChange }) {
         <div className="tools-main-tabs">
           <Tabs
             activeKey={activeKey}
-            items={items}
+            items={tabItems}
             onChange={handleActiveKeyChange}
             data-testid="doc-manager-tabs"
             moreIcon={<></>}
