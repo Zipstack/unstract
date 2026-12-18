@@ -14,6 +14,7 @@ from rest_framework.test import APIRequestFactory  # noqa: E402
 
 from agent_kv import execution_views as ev  # noqa: E402
 from agent_kv.models import AgentKVKey  # noqa: E402
+from agent_kv.rate_limiter import RateDecision  # noqa: E402
 from agent_kv.tests._factories import kv_key  # noqa: E402
 
 
@@ -102,7 +103,10 @@ def test_validate_no_key_returns_403():
 # ---------------------------------------------------------------------------
 # (4) Over rate limit -> 429
 # ---------------------------------------------------------------------------
-@mock.patch("agent_kv.execution_views.check_key_rate", return_value=False)
+@mock.patch(
+    "agent_kv.execution_views.check_key_rate",
+    return_value=RateDecision(allowed=False, limit_type="key", retry_after=5),
+)
 @mock.patch.object(AgentKVKey, "objects")
 def test_validate_over_rate_limit_returns_429(m_keys, m_check_rate):
     # A concrete id, because the rate limiter is keyed on it.
