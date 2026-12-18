@@ -285,15 +285,9 @@ def fetch(url: str, *, batch_deadline: float | None = None) -> TemporaryUploaded
                     # tell the two apart. Host only -- `safe` keeps the object
                     # key, which is the customer's filename.
                     #
-                    # BOTH numbers are measured, not reconstructed. Elapsed was
-                    # `_DEADLINE_SECONDS + (now - deadline)`, which is the real
-                    # elapsed time only when the per-fetch bound won: for a
-                    # late file in a slow batch it reported ~60s for a fetch
-                    # that had run microseconds, against a budget (60s) that
-                    # was not the one exceeded (180s). An operator then read 32
-                    # identical 60-second timeouts and concluded every origin
-                    # was trickling, when one slow origin had spent the shared
-                    # budget -- the one diagnosis this line exists to prevent.
+                    # BOTH numbers are measured, not reconstructed, so a
+                    # late file in a slow batch is not reported as a trickling
+                    # origin against a budget that was not the one exceeded.
                     logger.warning(
                         "agent-kv presigned fetch exceeded the %ss %s deadline "
                         "for host %s after %s bytes in %.1fs",

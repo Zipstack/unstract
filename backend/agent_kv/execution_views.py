@@ -292,21 +292,19 @@ def _abandon_job(job, org_id: str, message: str, *, job_saved: bool) -> None:
     matches zero rows), but ``job_saved`` keeps the write guard's intent
     (only terminalize rows that exist) obvious at the call site.
 
+    Not the queued admission refusal, which holds no slot and must lose a race
+    to a promoter rather than release one: see `_accept_one_file`.
+
     The single entry point for post-acquire submit cleanup, and deliberately
     cleanup only: a multi-file submit owes the same cleanup for one failed file
     while still answering 202 for the files that were accepted, so the message
     goes into that file's entry in the batch body rather than into a response.
     The one path that still answers 500 builds that body itself.
     """
-    # Release FIRST, and never let the status write stop it. "Always releases"
-    # above was not true while the release sat after `mark_terminal`: a failed
-    # status write -- a dropped connection mid-batch is the realistic one, since
-    # this runs on the error path -- skipped the release AND raised out of the
-    # handler. That cost the organisation a slot for `SLOT_TTL_SECONDS` (6h) and
-    # aborted the whole submit, so documents already staged, dispatched and
-    # billed lost their `job_id`s and the caller got a bare 500 with no
-    # `batch_id` -- exactly what `_batch_response` exists to prevent.
-    # `release` is itself non-raising (`rate_limiter` logs and swallows).
+    # Release FIRST, and contain the status write below: a failure there must
+    # cost neither the slot (held for `SLOT_TTL_SECONDS`, 6h) nor the rest of
+    # the batch. `release` is itself non-raising (`rate_limiter` logs and
+    # swallows).
     AgentKVConcurrencyLimiter.release(org_id, str(job.id))
     if job_saved:
         try:
@@ -969,7 +967,36 @@ def _accept_one_file(
         ahead = queued_ahead_of(job.organization_id, job.created_at)
         if depth_bound > 0 and ahead is not None and ahead >= depth_bound:
             full = _queue_full_message(depth_bound)
-            _abandon_job(job, org_id, full, job_saved=True)
+            # Refuse by CLAIMING the row, and lose the race rather than win it.
+            #
+            # The row has matched `queueing.QUEUED` since `job.save()` above, so
+            # a promoter -- another request's `promote_after_release`, or a
+            # sweep tick -- can take it in this window, keyed on this same job
+            # id. `_abandon_job` would then ZREM the slot that promoter just
+            # acquired for the job it is already running, handing the
+            # organisation an extra lane, and terminalize a row whose executor
+            # is billing, while the caller is told the queue was full.
+            #
+            # `require=QUEUED` is the promoter's own claim predicate re-stated
+            # in the write, the way the sweep states its selection in
+            # `fail_expired_queued_jobs` and for the same reason.
+            if not AgentKVJob.mark_terminal(
+                job.id,
+                job.organization_id,
+                JobStatus.FAILED,
+                error=full,
+                require=queueing.QUEUED,
+            ):
+                # A promoter got there first: the job is dispatched and running
+                # on a slot of its own. It is accepted work, so it is reported
+                # as accepted -- refusing it here is what would strand it.
+                return {"job": job, "queued": False, "error": None}
+            # No release: a queued job holds no slot (`queued` is
+            # `not decision.acquired`), which is why the refusal above has to
+            # be guarded -- the only id in the ZSET under this job's name
+            # belongs to a promoter. Promotion is still offered on, as it is
+            # after every other refusal, because the row just left the queue.
+            promote_after_release(job.organization_id)
             if not accepted_any:
                 raise QueueFull(full)
             return {"job": job, "queued": False, "error": full}

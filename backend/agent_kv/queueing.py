@@ -1,15 +1,8 @@
 """Server-side queueing for Agent-KV submits.
 
-Before this, the concurrency ceiling was enforced by REFUSING work: the sixth
-concurrent submit got a 429 and the caller had to hold the backlog itself and
-retry. Nothing queued server-side. That made a multi-file submit close to
-useless -- a 32-file batch against a ceiling of 5 would have had 27 files
-rejected at the door -- and it pushed a bounded-pool implementation into every
-client.
-
-So the ceiling now means "concurrently EXTRACTING" rather than "submitted". A
-submit that cannot get a slot is accepted and left `PENDING` with its dispatch
-payload, and a promoter dispatches it when a slot frees.
+The ceiling means "concurrently EXTRACTING", not "submitted". A submit that
+cannot get a slot is accepted and left `PENDING` with its dispatch payload, and
+a promoter dispatches it when a slot frees.
 
 **Two promotion triggers, deliberately.** Finalize promotes immediately after
 it releases a slot, which is what keeps queue latency near zero; the sweep
