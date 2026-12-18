@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { RouteAccess } from "@v1/app/registry/types";
 import {
@@ -8,9 +8,14 @@ import {
   PluginProvider,
 } from "@v1/lib/plugins";
 import { useSession } from "@v1/lib/session";
+import { STATE_TEST_IDS } from "@v1/lib/testIds";
 import { currentOrganizationId } from "@v1/services/context";
+import type { SearchResponse } from "@v1/services/globalSearch";
+import { SIDEBAR_ICON_BUTTON_CLASS } from "@v1/shell";
+import { UNAVAILABLE_HINT } from "@v1/shell/search/GlobalSearchPanel";
 import { useOldVersionStore } from "@v1/stores/oldVersion";
 import {
+  apiPath,
   DEFAULT_SESSION,
   HttpResponse,
   http,
@@ -41,6 +46,25 @@ vi.mock("@v1/shell/TopBar", async (actual) => {
         throw new Error("top bar bug");
       }
       return real.TopBar(props);
+    },
+  };
+});
+// Off by default: the real registry declares no page yet, so it resolves
+// nothing. On, it fills the route's pattern with the params it is given, to
+// show the shell passes the registry's resolver and the result's params.
+const resolver = vi.hoisted(() => ({ resolvesAll: false }));
+vi.mock("@v1/app/api", async (actual) => {
+  const real = await actual<typeof import("@v1/app/api")>();
+  return {
+    ...real,
+    resolveUrl: (...args: Parameters<typeof real.resolveUrl>) => {
+      const [, pattern, params] = args;
+      return resolver.resolvesAll
+        ? pattern.replace(
+            /:(\w+)/g,
+            (slot, name: string) => params[name] ?? slot,
+          )
+        : real.resolveUrl(...args);
     },
   };
 });
@@ -276,6 +300,7 @@ describe("RouteGate", () => {
     mockApi(...sessionHandlers(member, { organizations, ...options }));
     renderGate("authenticated");
     expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.getByTestId(STATE_TEST_IDS.error)).toHaveTextContent(message);
     expect(screen.queryByTestId("where")).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
     expect(signOutAndLeave).toHaveBeenCalledTimes(1);
@@ -283,6 +308,28 @@ describe("RouteGate", () => {
     expect(
       screen.queryByRole("button", { name: "Sign out" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("offers sign-out when the organisation list answers 403", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    mockApi(
+      http.get("/api/v1/organization", () =>
+        HttpResponse.json(
+          {},
+          { status: 403, headers: { "X-Request-ID": "req-list" } },
+        ),
+      ),
+      ...sessionHandlers(member),
+    );
+    renderGate("authenticated");
+    expect(
+      await screen.findByRole("button", { name: "Sign out" }),
+    ).toBeInTheDocument();
+    // Support needs the refused request's id.
+    expect(screen.getByTestId(STATE_TEST_IDS.error)).toHaveTextContent(
+      "Request ID req-list",
+    );
+    expect(screen.queryByTestId(STATE_TEST_IDS.noPermission)).toBeNull();
   });
 
   it("renders a guest page for a guest, and sends a signed-in user into the app", async () => {
@@ -343,6 +390,7 @@ describe("RouteGate", () => {
     renderGate("authenticated", { wrap });
     await vi.waitFor(() => expect(started).toHaveBeenCalled());
     expect(screen.queryByText(/page for/)).not.toBeInTheDocument();
+    expect(screen.getByTestId(STATE_TEST_IDS.loading)).toBeInTheDocument();
     release();
     expect(await screen.findByText(/entitled:/)).toBeInTheDocument();
   });
@@ -359,6 +407,9 @@ describe("RouteGate", () => {
     expect(
       await screen.findByText("This page could not be loaded."),
     ).toBeInTheDocument();
+    expect(screen.getByTestId(STATE_TEST_IDS.error)).toHaveTextContent(
+      "This page could not be loaded.",
+    );
     expect(screen.queryByText(/page for/)).not.toBeInTheDocument();
     expect(report).toHaveBeenCalledTimes(1);
   });
@@ -396,6 +447,106 @@ describe("RouteGate shell", () => {
     expect(banner).toBeInTheDocument();
     expect(rail).toBeInTheDocument();
     expect(main).toContainElement(content);
+  });
+
+  it("puts global search in the top bar, styled for it", async () => {
+    mockApi(...sessionHandlers(member));
+    renderGate("authenticated", { shell: true });
+    await screen.findByText("page for Ada in Example Org");
+    const trigger = within(shellParts().banner as HTMLElement).getByRole(
+      "button",
+      { name: "Search" },
+    );
+    for (const name of SIDEBAR_ICON_BUTTON_CLASS.split(" ")) {
+      expect(trigger).toHaveClass(name);
+    }
+  });
+
+  // ⌘K on a Mac is the shortcut hook's (shortcut.test.tsx): happy-dom is not
+  // an Apple platform, so here Ctrl+K is the modifier shortcut.
+  it("mounts search once: one trigger, and Ctrl+K or / opens one panel", async () => {
+    mockApi(...sessionHandlers(member));
+    renderGate("authenticated", { shell: true });
+    await screen.findByText("page for Ada in Example Org");
+    expect(screen.getAllByRole("button", { name: "Search" })).toHaveLength(1);
+    const palettes = () => screen.queryAllByRole("dialog", { name: "Search" });
+
+    fireEvent.keyDown(document.body, { key: "k", code: "KeyK", ctrlKey: true });
+    expect(palettes()).toHaveLength(1);
+    await userEvent.keyboard("{Escape}");
+    expect(palettes()).toHaveLength(0);
+
+    fireEvent.keyDown(document.body, { key: "/" });
+    expect(palettes()).toHaveLength(1);
+  });
+
+  it("does not open search over an open menu", async () => {
+    mockApi(...sessionHandlers(member));
+    renderGate("authenticated", { shell: true });
+    await screen.findByText("page for Ada in Example Org");
+    await userEvent.click(screen.getByRole("button", { name: "Account menu" }));
+    await screen.findByRole("menu");
+
+    fireEvent.keyDown(document.body, { key: "/" });
+    fireEvent.keyDown(document.body, { key: "k", code: "KeyK", ctrlKey: true });
+    expect(screen.queryByRole("dialog", { name: "Search" })).toBeNull();
+  });
+
+  const searchAnswer: SearchResponse = {
+    query: "inv",
+    groups: [
+      {
+        type: "workflow",
+        label: "Workflows",
+        has_more: false,
+        results: [
+          {
+            type: "workflow",
+            id: "w1",
+            name: "Invoice to ERP sync",
+            context: null,
+            match: "name",
+            route: { key: "workflow.detail", params: { id: "w1" } },
+          },
+        ],
+      },
+    ],
+    failed_types: [],
+  };
+  async function searchInShell() {
+    mockApi(
+      ...sessionHandlers(member),
+      http.get(`*${apiPath(member, "/search/")}`, () =>
+        HttpResponse.json(searchAnswer),
+      ),
+    );
+    renderGate("authenticated", { shell: true });
+    await screen.findByText("page for Ada in Example Org");
+    await userEvent.click(screen.getByRole("button", { name: "Search" }));
+    await userEvent.keyboard("inv");
+    return screen.findByRole("option", { name: /Invoice to ERP sync/ });
+  }
+
+  // Flips once PAGES (app/registry/entries.ts) declares a page whose v1
+  // routes include the result's pattern, `/:orgName/workflows/:id`.
+  it("greys out a result while no v1 page or route can open it", async () => {
+    const row = await searchInShell();
+    expect(row).toHaveAttribute("aria-disabled", "true");
+    expect(row).toHaveTextContent(UNAVAILABLE_HINT);
+  });
+
+  it("opens results through the registry's resolver", async () => {
+    resolver.resolvesAll = true;
+    try {
+      const row = await searchInShell();
+      expect(row).not.toHaveAttribute("aria-disabled", "true");
+      await userEvent.click(row);
+      expect(await screen.findByTestId("where")).toHaveTextContent(
+        `/${ORG}/workflows/w1`,
+      );
+    } finally {
+      resolver.resolvesAll = false;
+    }
   });
 
   it("renders a signed-in page with no shell when not asked for one", async () => {

@@ -11,6 +11,7 @@ from agent_kv.constants import (
     EXECUTION_SOURCE,
     EXTRACTOR_ROUTES,
     INCLUDE_REVIEW_TEXT_PARAM,
+    PAGES_COUNTED_BY_LEADER_PARAM,
 )
 from agent_kv.models import AgentKVJob, JobStatus
 from unstract.sdk1.execution.context import ExecutionContext
@@ -173,8 +174,38 @@ def dispatch_job(
     options: dict,
     adapters: dict | None = None,
     custom_data: dict | None = None,
-) -> None:
+    task_id: uuid.UUID | None = None,
+    include_review_text: bool | None = None,
+    pages_counted_by_leader: bool = False,
+) -> bool:
+    """Enqueue one extractor run for ``job``. False means nothing was enqueued.
+
+    The two outcomes MUST stay distinguishable to the caller. While this
+    returned `None` for both, the promoter could not tell a dispatch from a
+    no-op: it counted the no-op as a promotion and left the concurrency slot
+    held, with no finalize coming to release it because nothing was enqueued.
+    `multi.dispatch_child` documents itself as returning "True only when THIS
+    call enqueued it", which it cannot honour without this.
+
+    ``task_id`` is supplied when the caller has already CLAIMED the dispatch
+    with it (``agent_kv.multi.dispatch_child``): the claim is an UPDATE that
+    sets ``task_id`` on a still-unclaimed row, so the id it wrote must be the
+    one the run carries. Omitted, a fresh task id is generated.
+
+    ``include_review_text`` overrides the default of "this job names a review
+    queue or a review packet". A multi-extractor child names neither -- its
+    parent owns the push -- but its OCR text is what the parent's review
+    record needs.
+
+    ``pages_counted_by_leader``: see ``PAGES_COUNTED_BY_LEADER_PARAM``.
+    """
     executor_name, operation = EXTRACTOR_ROUTES[extractor]
+    if include_review_text is None:
+        # `hitl_packet_id` is the fourth, highest-precedence review source this
+        # PR adds. A job routed by packet alone names no queue, so computing
+        # the default from `hitl_queue_name` alone would withhold the OCR text
+        # from exactly the reviews that were routed most deliberately.
+        include_review_text = bool(job.hitl_queue_name or job.hitl_packet_id)
     org_id = str(job.organization_id)
     # Everything that can fail — platform-key lookup, context construction,
     # and the enqueue call itself — lives inside this try so no internal
@@ -182,7 +213,7 @@ def dispatch_job(
     # escape as a raw, uncaught exception. Only the post-success bookkeeping
     # below runs outside it.
     try:
-        job.task_id = uuid.uuid4()
+        job.task_id = task_id or uuid.uuid4()
         context = ExecutionContext(
             executor_name=executor_name,
             operation=operation,
@@ -235,7 +266,8 @@ def dispatch_job(
                 # against. The measured count still rides along separately.
                 "max_pages": settings.AGENT_KV_MAX_PAGES,
                 "pages_total": job.pages_total,
-                INCLUDE_REVIEW_TEXT_PARAM: bool(job.hitl_queue_name),
+                INCLUDE_REVIEW_TEXT_PARAM: include_review_text,
+                PAGES_COUNTED_BY_LEADER_PARAM: pages_counted_by_leader,
             },
         )
         # Last check before spending money. A cancel can land between the
@@ -254,7 +286,7 @@ def dispatch_job(
                 "agent-kv: job %s was terminalized before dispatch; not enqueueing",
                 job.id,
             )
-            return
+            return False
 
         cb_kwargs = {"callback_kwargs": {"job_id": str(job.id), "org_id": org_id}}
         _dispatcher().dispatch_with_callback(
@@ -300,6 +332,11 @@ def dispatch_job(
             "(task is queued; the sweep will reconcile)",
             job.id,
         )
+    # The task IS on the queue. Reached whether or not the bookkeeping landed,
+    # deliberately: losing the bookkeeping is recoverable by the sweep, while
+    # reporting a dispatch that happened as a no-op would have the caller
+    # release a slot the executor is about to use.
+    return True
 
 
 def _record_dispatch(job) -> None:

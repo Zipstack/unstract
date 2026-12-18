@@ -91,10 +91,11 @@ is convention.
   limit, timed toasts go before persistent ones; if all three are persistent
   the oldest goes. Reusing an `id` replaces a toast with a fresh one (new
   timer, announced again). A `requestId` is shown on the toast.
-- Loading is a skeleton (`Skeleton` + `SkeletonText`, `SkeletonBlock`,
-  `SkeletonAvatar`, `SkeletonTableRows`), never a spinner inside a card.
-  `Spinner` sits only in buttons and running text. Errors on a screen are an
-  `InlineAlert` above the content, with `onRetry`.
+- A screen's states come from `components/patterns/screen-states/`, never
+  drawn by the page, so the product has one pattern; its README says why. A
+  component's own skeleton may be `QueryView`'s `loading`, carrying the kit's
+  loading test id.
+  `Spinner` sits only in buttons and running text.
 
 ## Charts
 
@@ -222,8 +223,8 @@ is convention.
 - Server state goes through TanStack Query with the typed functions in
   `services/`; `services/README.md` has the contract. `V1App` mounts the one
   QueryClient (`app/query.ts`), which reports every failure.
-- Render a read with `QueryView` (`components/patterns/`): skeleton, inline
-  error with Retry, then the data. A `useAppForm` form passes a failed save
+- Render a read with `QueryView` (`components/patterns/`), which draws its
+  screen states. A `useAppForm` form passes a failed save
   to `applyServerErrors()` (`components/patterns/form`), which maps it with
   `mapFieldErrors()` onto the fields on screen; other forms call
   `mapFieldErrors()` from `@v1/services/errors` directly.
@@ -269,8 +270,7 @@ only when a v1 page first renders.
   false and changes nothing.
 - `VITE_V1_DEV_ROUTES=true` (the E2E image, or `.env` locally) registers the
   demo pages (`/:orgName/v1-demo`, `/:orgName/v1-demo-review`, and their v0
-  stand-ins `/:orgName/v0-demo…`; `/:orgName/v1-demo-search`, global search
-  before the shell mounts it, has no stand-in). It also renders declared pages as v1 before
+  stand-ins `/:orgName/v0-demo…`). It also renders declared pages as v1 before
   they go live: set `localStorage["unstract.v1.preview"] = '["UN05"]'`, then
   reload (it is read when the app loads).
 - `VITE_DISTRIBUTION` (`oss` by default, `cloud` or `onprem`) selects
@@ -365,8 +365,9 @@ a login.
   `PopoverTrigger asChild` wraps an `IconButton` (`SHELL_ICONS.search` /
   `SHELL_ICONS.notifications`, styled with `SIDEBAR_ICON_BUTTON_CLASS` from
   `@v1/shell`), so the popover anchors to the trigger and returns focus to
-  it. Nothing passes them until P2-T10 and P2-T11, so neither shows yet: a
-  control that does nothing is not shown.
+  it. RouteGate passes `search`, the P2-T10 `GlobalSearch`, which greys out
+  each result no v1 page or route can open yet. Nothing passes
+  `notifications` until P2-T11, so it does not show yet.
 - **Plugin routes (R6).** `pluginRoutes()` stays unmounted: no plugin
   declares a route yet, and mounting them means teaching `VersionSwitch` to
   match them. The first plugin route's task does that.

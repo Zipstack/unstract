@@ -491,6 +491,46 @@ class TestAgenticLookups:
         assert warnings == []
         self.shim.stream_log.assert_any_call("Look-ups updated 1 of 1 linked fields.")
 
+    def test_each_lookup_says_which_lookup_and_version_ran(self, tmp_path):
+        enriched = ExecutionResult(
+            success=True,
+            data={
+                "enriched": {"vendor": {"name": "ACME Corporation"}},
+                "results": [
+                    {
+                        "field_path": "vendor.name",
+                        "original": "Acme",
+                        "enriched": "ACME Corporation",
+                        "error": None,
+                        "meta": self._link_meta(),
+                    }
+                ],
+            },
+        )
+        _, _, written = self._run(tmp_path, [self._extracted(), enriched])
+        # The keys Prompt Studio's lookup_outputs meta has; no_match stays
+        # internal.
+        assert written["metadata"]["lookups"][0]["meta"] == {
+            "lookup_id": "lk-1",
+            "version_id": "v-1",
+            "lookup_name": "Vendors",
+            "lookup_version": "1",
+        }
+
+    def test_a_lookup_that_did_not_run_names_its_lookup_from_the_link(self, tmp_path):
+        from file_processing.structure_tool_task import _lookups_failed
+
+        links = [
+            {
+                "field_path": "vendor.name",
+                "config": {"lookup_id": "lk-1", "lookup_name": "Vendors"},
+            }
+        ]
+        out = _lookups_failed(
+            {"output": {}}, links, "why", shim=None, file_execution_id="fe-1"
+        )
+        assert out["metadata"]["lookups"][0]["meta"]["lookup_name"] == "Vendors"
+
     @staticmethod
     def _link_meta(**extra):
         """The ``meta`` the look-up executor puts on every result."""
@@ -709,6 +749,12 @@ class TestAgenticLookups:
                 "original": None,
                 "enriched": None,
                 "error": "Too little time was left for the look-ups.",
+                "meta": {
+                    "lookup_id": None,
+                    "version_id": None,
+                    "lookup_name": None,
+                    "lookup_version": None,
+                },
             }
         ]
 
@@ -759,6 +805,12 @@ class TestAgenticLookups:
                 "original": None,
                 "enriched": None,
                 "error": reason,
+                "meta": {
+                    "lookup_id": None,
+                    "version_id": None,
+                    "lookup_name": None,
+                    "lookup_version": None,
+                },
             }
         ]
         assert self.shim.stream_log.call_args.kwargs["level"] == LogLevel.WARN

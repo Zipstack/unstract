@@ -330,20 +330,67 @@ describe("AgentKvJobLogs", () => {
     ).toBeInTheDocument();
   });
 
-  it("says the table extractor writes no log, rather than reporting no logs", async () => {
-    /**
-     * Only the `kv` extractor writes a job log. A `table` job's log is
-     * legitimately empty, so "No log lines for this job" would send the reader
-     * hunting for a fault that is not there.
-     */
+  it("shows a table job's lines", async () => {
+    reply({
+      job: kvJob("COMPLETED", "table"),
+      lines: [
+        {
+          seq: 1,
+          event_time: "2026-12-15T05:12:31.020Z",
+          level: "INFO",
+          stage: "table_extraction",
+          message: "Extracted 7 row(s)",
+        },
+      ],
+    });
+    render(<AgentKvJobLogs />);
+
+    expect(await screen.findByText("Extracted 7 row(s)")).toBeInTheDocument();
+  });
+
+  it("gives a table job with no lines the same message as any other", async () => {
     reply({ job: kvJob("COMPLETED", "table") });
     render(<AgentKvJobLogs />);
 
     expect(
-      await screen.findByText(
-        "The table extractor does not write an execution log",
-      ),
+      await screen.findByText("No log lines for this job"),
     ).toBeInTheDocument();
+  });
+
+  it("names a job that ran both extractors and which run wrote each line", async () => {
+    reply({
+      job: kvJob("RUNNING", "multi"),
+      lines: [
+        {
+          seq: 1,
+          event_time: "2026-12-07T05:12:31.020Z",
+          level: "INFO",
+          stage: "document_processing",
+          extractor: "kv",
+          message: "Extraction started",
+        },
+      ],
+    });
+    render(<AgentKvJobLogs />);
+
+    expect(await screen.findByText("kv + table")).toBeInTheDocument();
+    expect(await screen.findByText("Extraction started")).toBeInTheDocument();
+    expect(
+      screen.getByRole("columnheader", { name: "Extractor" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "kv" })).toBeInTheDocument();
+  });
+
+  it("shows no per-line extractor column for a single-extractor job", async () => {
+    reply({ job: kvJob("COMPLETED") });
+    render(<AgentKvJobLogs />);
+
+    expect(
+      await screen.findByText("No log lines for this job"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("columnheader", { name: "Extractor" }),
+    ).toBeNull();
   });
 
   it("reports an empty kv log as empty", async () => {
@@ -481,25 +528,6 @@ describe("AgentKvJobLogs", () => {
       ),
     ).toBeInTheDocument();
     expect(setAlertDetails).not.toHaveBeenCalled();
-  });
-
-  it("prefers the table-extractor explanation over the retention one", async () => {
-    /**
-     * Both are true of a purged `table` job, and only one is the reason there
-     * is nothing to read: a table job never writes a log at all. Reporting the
-     * purge sent the reader looking for a log that never existed.
-     */
-    replyLogsGone({
-      job: kvJob("COMPLETED", "table"),
-    });
-    render(<AgentKvJobLogs />);
-
-    expect(
-      await screen.findByText(
-        "The table extractor does not write an execution log",
-      ),
-    ).toBeInTheDocument();
-    expect(screen.queryByText(/No log is available for this job/)).toBeNull();
   });
 
   it("still alerts on a real failure", async () => {
