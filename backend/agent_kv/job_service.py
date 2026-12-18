@@ -11,6 +11,13 @@ staged copy of the document, and the row.
 Every refusal happens before the slot is taken, and the slot before the copy,
 so a refused run costs nothing.
 
+**No server-side queueing.** A full ceiling refuses here
+(``ConcurrencyLimitReached``) where an API submit would be QUEUED
+(``agent_kv.queueing``). The queue's promoter dispatches with the Agent-KV
+API's callbacks and a stored payload, and the Studio's run needs its own
+callbacks and dispatcher, so it waits in the Studio's run-queue instead. Every
+slot this module gives back is offered to the API queue, as a finalize's is.
+
 ``SubmitView`` is deliberately not routed through here: it builds a response on
 each failure and resolves review configuration from its key, neither of which
 exists for this caller. Both use the same limiter, the same storage helpers and
@@ -32,6 +39,7 @@ from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from agent_kv.models import AgentKVJob, JobStatus
+from agent_kv.queueing import promote_after_release
 from agent_kv.rate_limiter import AgentKVConcurrencyLimiter
 from agent_kv.storage import document_name, stage_input
 
@@ -123,11 +131,9 @@ def open_job(
     )
 
     org = str(organization_id)
-    if not AgentKVConcurrencyLimiter.check_and_acquire(org, str(job_id)):
-        raise ConcurrencyLimitReached(
-            "Your organization is already running its limit of "
-            f"{settings.AGENT_KV_CONCURRENT_LIMIT} SuperExtract jobs."
-        )
+    slot = AgentKVConcurrencyLimiter.acquire_slot(org, str(job_id))
+    if not slot.acquired:
+        raise ConcurrencyLimitReached(_refusal(slot))
 
     job = AgentKVJob(
         id=job_id,
@@ -150,9 +156,27 @@ def open_job(
 
         if job.input_ref:
             _discard_orphaned_input(job)
-        AgentKVConcurrencyLimiter.release(org, str(job_id))
+        _give_back(org, str(job_id))
         raise
     return job
+
+
+def _refusal(slot) -> str:
+    """What to tell the user about a slot the limiter refused."""
+    if slot.limit_type == "platform":
+        return "SuperExtract is running its platform-wide limit of " f"{slot.limit} jobs."
+    if slot.limit_type == "unavailable":
+        return "SuperExtract's concurrency limit cannot be checked right now."
+    return (
+        "Your organization is already running its limit of "
+        f"{slot.limit or settings.AGENT_KV_CONCURRENT_LIMIT} SuperExtract jobs."
+    )
+
+
+def _give_back(org: str, job_id: str) -> None:
+    """Release a slot and offer it to the API queue, as a finalize does."""
+    AgentKVConcurrencyLimiter.release(org, job_id)
+    promote_after_release(org)
 
 
 def mark_dispatched(job: AgentKVJob, task_id) -> None:
@@ -178,4 +202,4 @@ def abandon_job(job: AgentKVJob, error: str) -> None:
     The staged copy is left to the expiry sweep, as for any failed submit.
     """
     AgentKVJob.mark_terminal(job.id, job.organization_id, JobStatus.FAILED, error=error)
-    AgentKVConcurrencyLimiter.release(str(job.organization_id), str(job.id))
+    _give_back(str(job.organization_id), str(job.id))

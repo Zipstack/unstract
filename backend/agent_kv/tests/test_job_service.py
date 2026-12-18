@@ -12,6 +12,7 @@ import pytest
 from agent_kv import job_service
 from agent_kv.models import AgentKVJob, JobStatus
 from django.core.files.base import ContentFile
+from agent_kv.rate_limiter import SlotDecision
 from rest_framework.exceptions import ValidationError
 
 ORG_PK = 7
@@ -28,8 +29,9 @@ def env(settings):
     with (
         mock.patch("agent_kv.execution_views._resolved_adapters", order.adapters),
         mock.patch.object(
-            job_service.AgentKVConcurrencyLimiter, "check_and_acquire", order.acquire
+            job_service.AgentKVConcurrencyLimiter, "acquire_slot", order.acquire
         ),
+        mock.patch.object(job_service, "promote_after_release", order.promote),
         mock.patch.object(
             job_service.AgentKVConcurrencyLimiter, "release", order.release
         ),
@@ -37,7 +39,7 @@ def env(settings):
         mock.patch.object(AgentKVJob, "save", order.save),
         mock.patch("agent_kv.execution_views._discard_orphaned_input", order.discard),
     ):
-        order.acquire.return_value = True
+        order.acquire.return_value = SlotDecision(acquired=True)
         order.stage.return_value = "unstract/agent_kv/7/j/input.pdf"
         order.load.return_value = ContentFile(b"%PDF", name="doc.pdf")
         yield order
@@ -90,10 +92,18 @@ def test_the_slot_and_the_copy_use_the_org_primary_key(env):
     assert env.stage.call_args.args[:2] == ("7", job_id)
 
 
-def test_no_free_slot_copies_nothing(env):
-    env.acquire.return_value = False
+@pytest.mark.parametrize(
+    "slot, says",
+    [
+        (SlotDecision(False, "organization", 3), "Your organization .* limit of 3"),
+        (SlotDecision(False, "platform", 40), "platform-wide limit of 40"),
+        (SlotDecision(False, "unavailable"), "cannot be checked"),
+    ],
+)
+def test_no_free_slot_copies_nothing_and_says_which_limit(env, slot, says):
+    env.acquire.return_value = slot
 
-    with pytest.raises(job_service.ConcurrencyLimitReached, match="limit of 5"):
+    with pytest.raises(job_service.ConcurrencyLimitReached, match=says):
         _open(env)
 
     assert _names(env) == ["adapters", "acquire"]
@@ -130,6 +140,7 @@ def test_over_a_cap_gives_the_slot_back_and_copies_nothing(env, broken):
 
     env.stage.assert_not_called()
     env.release.assert_called_once()
+    env.promote.assert_called_once_with("7")
 
 
 def test_an_unreadable_document_gives_the_slot_back(env):
@@ -196,3 +207,4 @@ def test_abandon_fails_the_job_and_gives_the_slot_back(env):
         job.id, ORG_PK, JobStatus.FAILED, error="could not dispatch"
     )
     env.release.assert_called_once_with("7", str(job.id))
+    env.promote.assert_called_once_with("7")
