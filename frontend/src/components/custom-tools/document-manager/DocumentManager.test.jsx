@@ -114,6 +114,56 @@ describe("DocumentManager with an Excel document", () => {
     expect(screen.queryByText("extracted text")).not.toBeInTheDocument();
   });
 
+  it("downloads the file once when the pane fetches the same document again", async () => {
+    backend({ originalType: XLSX });
+    const view = renderManager();
+    const preview = await screen.findByTestId("sheet-preview");
+
+    // The store hands over a new object for the same document, as it does
+    // when the project loads; the pane fetches its views again.
+    store.selectedDoc = { ...store.selectedDoc };
+    view.rerender(
+      <DocumentManager
+        generateIndex={vi.fn()}
+        handleUpdateTool={vi.fn()}
+        handleDocChange={vi.fn()}
+      />,
+    );
+    await waitFor(() =>
+      expect(
+        axiosPrivate.mock.calls.filter(([{ url }]) =>
+          url.includes("view_type=ORIGINAL"),
+        ),
+      ).toHaveLength(2),
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(documentRequests()).toHaveLength(1);
+    // The same preview stays mounted, so the file is not parsed again.
+    expect(screen.getByTestId("sheet-preview")).toBe(preview);
+  });
+
+  it("downloads again after a failed download", async () => {
+    backend({ originalType: XLSX, original: Promise.reject(new Error("x")) });
+    const view = renderManager();
+    await screen.findByText(/couldn't be downloaded/);
+
+    store.selectedDoc = { ...store.selectedDoc };
+    backend({ originalType: XLSX });
+    view.rerender(
+      <DocumentManager
+        generateIndex={vi.fn()}
+        handleUpdateTool={vi.fn()}
+        handleDocChange={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByTestId("sheet-preview")).toBeInTheDocument();
+    expect(documentRequests()).toHaveLength(2);
+  });
+
   it("places a file libmagic only calls a container by its name", async () => {
     store.selectedDoc = { document_id: "doc-1", document_name: "old.xls" };
     backend({ originalType: "application/CDFV2" });

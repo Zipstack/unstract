@@ -121,6 +121,9 @@ function DocumentManager({ generateIndex, handleUpdateTool, handleDocChange }) {
   const [isSheetLoading, setIsSheetLoading] = useState(false);
   const selectedDocIdRef = useRef(selectedDoc?.document_id);
   selectedDocIdRef.current = selectedDoc?.document_id;
+  // The latest spreadsheet download, shared by the repeat fetches the pane
+  // makes for one document, so the file is downloaded and parsed once.
+  const sheetDownloadRef = useRef(null);
 
   useEffect(() => {
     // Convert blob URL to an object URL
@@ -207,7 +210,6 @@ function DocumentManager({ generateIndex, handleUpdateTool, handleDocChange }) {
     if (viewType === viewTypes.original) {
       setFileUrl("");
       setFileErrMsg("");
-      setSheetFile(null);
       setIsSheetLoading(false);
     }
 
@@ -304,29 +306,48 @@ function DocumentManager({ generateIndex, handleUpdateTool, handleDocChange }) {
   const canFetchOriginal =
     !isPublicSource && !(isSimplePromptStudio && getDocumentsSps);
 
+  const downloadSpreadsheet = (docId, docName, format) => {
+    const cached = sheetDownloadRef.current;
+    if (cached?.docId === docId && cached.format === format) {
+      return cached.promise;
+    }
+    const download = {
+      docId,
+      format,
+      promise: axiosPrivate({
+        url: `/api/v1/unstract/${sessionDetails?.orgId}/prompt-studio/${details?.tool_id}/document/?document_id=${docId}`,
+        method: "GET",
+        responseType: "arraybuffer",
+      }).then((res) => ({
+        kind: "spreadsheet",
+        data: res.data,
+        format,
+        name: docName,
+      })),
+    };
+    // A failed download is not kept, so the next fetch tries again.
+    download.promise.catch(() => {
+      if (sheetDownloadRef.current === download) {
+        sheetDownloadRef.current = null;
+      }
+    });
+    sheetDownloadRef.current = download;
+    return download.promise;
+  };
+
   const fetchSpreadsheet = (docId, docName, format) => {
-    setIsSheetLoading(true);
-    axiosPrivate({
-      url: `/api/v1/unstract/${sessionDetails?.orgId}/prompt-studio/${details?.tool_id}/document/?document_id=${docId}`,
-      method: "GET",
-      responseType: "arraybuffer",
-    })
-      .then((res) => {
-        if (selectedDocIdRef.current !== docId) {
-          return;
+    if (sheetFile?.docId !== docId) {
+      setIsSheetLoading(true);
+    }
+    downloadSpreadsheet(docId, docName, format)
+      .then((source) => {
+        if (selectedDocIdRef.current === docId) {
+          setSheetFile({ docId, source });
         }
-        setSheetFile({
-          docId,
-          source: {
-            kind: "spreadsheet",
-            data: res.data,
-            format,
-            name: docName,
-          },
-        });
       })
       .catch(() => {
         if (selectedDocIdRef.current === docId) {
+          setSheetFile(null);
           setFileErrMsg(
             "The spreadsheet couldn't be downloaded. The Raw View tab shows the extracted text.",
           );
