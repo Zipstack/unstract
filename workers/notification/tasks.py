@@ -359,6 +359,9 @@ def send_webhook_notification(
             "retry_delay": retry_delay,
             "platform": platform,
         }
+        if fetch_target:
+            # A SuperExtract key's notification is https only, as when it is saved.
+            notification_data["allowed_schemes"] = ("https",)
 
         # Send webhook notification
         result = webhook_provider.send(notification_data)

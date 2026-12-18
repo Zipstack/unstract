@@ -659,12 +659,11 @@ def test_checking_a_large_script_stays_roughly_linear():
     defaults to 65536, twice this fixture, so the shape is well inside what a
     caller may submit.
 
-    This is a wall-clock assertion, which this suite otherwise avoids. The
-    bound is deliberately ~50x the observed time and ~1/8th of the regression
-    it guards, so it discriminates the algorithmic change it is about without
-    being sensitive to machine speed. Asserting on a visit count instead would
-    need instrumentation inside the rule chain, which is a worse trade than one
-    wide bound.
+    This suite otherwise avoids timing assertions. This one counts CPU time, so
+    waiting for a busy CI runner's core does not count, and its bound leaves
+    room for coverage tracing, which makes the check about eight times slower.
+    Asserting on a visit count instead would need instrumentation inside the
+    rule chain.
     """
     import time
 
@@ -672,14 +671,14 @@ def test_checking_a_large_script_stays_roughly_linear():
     code = "vars = {}\nfor row in [1]:\n" + body + "\n"
     assert len(code.encode()) < 65536, "fixture must stay a submittable size"
 
-    start = time.perf_counter()
+    start = time.process_time()
     ok, reason = check_code_safe(code)
-    elapsed = time.perf_counter() - start
+    elapsed = time.process_time() - start
 
     # The script is legal: `vars` is a local bound at module scope before use.
     assert ok is True, reason
-    assert elapsed < 5.0, (
-        f"gate check took {elapsed:.2f}s for a {len(code.encode())}-byte "
+    assert elapsed < 20.0, (
+        f"gate check took {elapsed:.2f}s of CPU for a {len(code.encode())}-byte "
         "script; the shadowing exemption has gone quadratic again"
     )
 

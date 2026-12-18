@@ -15,13 +15,10 @@ from typing import Any
 import requests as pyrequests
 from executor.executors.constants import VariableConstants, VariableType
 from executor.executors.exceptions import CustomDataError, LegacyExecutorError
-from requests.adapters import HTTPAdapter
 from requests.exceptions import RequestException
-from requests.utils import get_environ_proxies, select_proxy
-from urllib3.exceptions import ConnectTimeoutError
-from urllib3.util import connection as urllib3_connection
 from urllib3.util import parse_url
 
+from unstract.core.network.pinned import dial_order, post_pinned, proxy_for
 from unstract.core.network.ssrf import (
     REFUSED_INTERNAL_LITERAL,
     REFUSED_NON_PUBLIC,
@@ -208,99 +205,22 @@ def _dynamic_url_refusal(url: str) -> tuple[str | None, tuple[str, ...]]:
     """
     if not _opt_out_covers(url):
         refusal, addresses = checked_addresses(url, allowed_schemes=_ALLOWED_SCHEMES)
-        return refusal, _dial_order(addresses)
+        return refusal, dial_order(addresses)
     refusal = webhook_url_refusal(url, allowed_schemes=_ALLOWED_SCHEMES, resolve=False)
     # resolve=False reports an internal literal as its last check, after every
     # syntactic one, so waiving it waives nothing else.
     return (None if refusal == REFUSED_INTERNAL_LITERAL else refusal), ()
 
 
-def _dial_order(addresses: tuple[str, ...]) -> tuple[str, ...]:
-    """The checked addresses to try, in the order urllib3 would try them.
-
-    Unpinned, urllib3 asks only for IPv4 on a worker without IPv6, so IPv6
-    addresses are dropped there, unless they are all there is.
-    """
-    if urllib3_connection.HAS_IPV6:
-        return addresses
-    return tuple(a for a in addresses if ":" not in a) or addresses
-
-
-def _connect_failed(error: RequestException) -> bool:
-    """Whether ``error`` is a failure to connect, so no request was sent."""
-    cause = error.args[0] if error.args else None
-    return isinstance(getattr(cause, "reason", None), ConnectTimeoutError)
-
-
 def _post(url: str, data: str, addresses: tuple[str, ...]) -> pyrequests.Response:
-    """POST without following redirects, pinned to ``addresses`` if any.
-
-    A pinned POST tries each address in turn, moving on only when the
-    connection itself failed, as urllib3 does across a name's addresses.
-    """
-    headers = {"Content-Type": "text/plain"}
-    if addresses:
-        headers["Host"] = _host_header(url)
-    targets = addresses or (None,)
-    for attempt, address in enumerate(targets, start=1):
-        with pyrequests.Session() as session:
-            if address is not None:
-                adapter = _PinnedAdapter(address)
-                session.mount("http://", adapter)
-                session.mount("https://", adapter)
-            try:
-                # No redirects: a public URL could otherwise redirect to an
-                # internal one after the check.
-                return session.post(
-                    url, data=data, headers=headers, timeout=30, allow_redirects=False
-                )
-            except RequestException as e:
-                if attempt == len(targets) or not _connect_failed(e):
-                    raise
-    raise AssertionError("unreachable: the last attempt returns or raises")
-
-
-class _PinnedAdapter(HTTPAdapter):
-    """Connects to one checked address instead of resolving the host again.
-
-    Without this the check and the connect each resolve the name, and a name
-    that answers public to the check and internal to a second lookup
-    (rebinding) reaches the internal address, whose reply then lands in the
-    prompt. TLS still uses the URL's host for SNI and
-    certificate verification, and the Host header is set by the caller.
-    """
-
-    def __init__(self, address: str) -> None:
-        super().__init__()
-        self._address = address
-
-    def build_connection_pool_key_attributes(self, request, verify, cert=None):
-        host_params, pool_kwargs = super().build_connection_pool_key_attributes(
-            request, verify, cert
-        )
-        # urllib3 strips a trailing dot from SNI but not from assert_hostname,
-        # so "host.example." would fail verification against its own cert.
-        hostname = host_params["host"].rstrip(".")
-        host_params["host"] = self._address
-        if host_params["scheme"] == "https":
-            pool_kwargs["server_hostname"] = hostname
-            pool_kwargs["assert_hostname"] = hostname
-        return host_params, pool_kwargs
-
-
-def _proxy_for(url: str) -> str | None:
-    """The proxy ``requests`` would send ``url`` through, honouring NO_PROXY.
-
-    Decided on the prepared URL, as ``requests`` does, so an IDN host is
-    matched against NO_PROXY in its ASCII (punycode) form.
-    """
-    prepared = pyrequests.Request("POST", url).prepare().url
-    return select_proxy(prepared, get_environ_proxies(prepared))
-
-
-def _host_header(url: str) -> str:
-    parsed = parse_url(url)
-    return f"{parsed.host}:{parsed.port}" if parsed.port else str(parsed.host)
+    """POST without following redirects, pinned to ``addresses`` if any."""
+    return post_pinned(
+        url,
+        addresses,
+        data=data,
+        headers={"Content-Type": "text/plain"},
+        timeout=30,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -511,7 +431,7 @@ class VariableReplacementHelper:
         pinned: tuple[str, ...] = ()
         try:
             # Preparing the URL can raise, so decide inside the handler.
-            pinned = () if _proxy_for(url) else addresses
+            pinned = () if proxy_for(url) else addresses
             response = _post(url, data, pinned)
             response.raise_for_status()
             if 300 <= response.status_code < 400:

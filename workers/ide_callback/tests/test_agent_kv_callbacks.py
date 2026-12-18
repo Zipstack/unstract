@@ -16,6 +16,7 @@ _PATCH_SEND_WEBHOOK = "ide_callback.agent_kv_tasks.send_webhook"
 _PATCH_ASYNC_RESULT = "celery.result.AsyncResult"
 
 _UNKNOWN = "Executor failed without an error message"
+_CRASHED = "The job failed because of an internal error."
 
 
 @pytest.fixture
@@ -149,6 +150,33 @@ class TestAgentKvComplete:
 
     @patch(_PATCH_SEND_WEBHOOK)
     @patch(_PATCH_GET_CLIENT)
+    def test_a_crash_the_orchestrator_caught_is_logged_not_stored(
+        self, mock_get_client, mock_send_webhook, mock_api, cb_kwargs, caplog
+    ):
+        from unstract.sdk1.execution.context import ExecutionContext
+        from unstract.sdk1.execution.orchestrator import ExecutionOrchestrator
+
+        mock_get_client.return_value = mock_api
+        executor = MagicMock()
+        executor.execute.side_effect = OSError("/app/private/path")
+        context = ExecutionContext(
+            executor_name="x", operation="y", run_id="r", execution_source="api"
+        )
+        with patch(
+            "unstract.sdk1.execution.orchestrator.ExecutorRegistry.get",
+            return_value=executor,
+        ):
+            result = ExecutionOrchestrator().execute(context).to_dict()
+
+        self._call(result, cb_kwargs)
+
+        mock_api.agent_kv_finalize.assert_called_once_with(
+            "job-1", "org-1", success=False, error=_CRASHED, result={}
+        )
+        assert "error=OSError: /app/private/path" in caplog.text
+
+    @patch(_PATCH_SEND_WEBHOOK)
+    @patch(_PATCH_GET_CLIENT)
     def test_executor_failure_with_no_error_message_uses_fallback(
         self, mock_get_client, mock_send_webhook, mock_api, cb_kwargs
     ):
@@ -229,8 +257,8 @@ class TestAgentKvError:
 
     @patch(_PATCH_SEND_WEBHOOK)
     @patch(_PATCH_GET_CLIENT)
-    def test_error_link_finalizes_false_with_result_backend_error(
-        self, mock_get_client, mock_send_webhook, mock_api, cb_kwargs
+    def test_error_link_logs_the_result_backend_error_and_stores_a_generic_one(
+        self, mock_get_client, mock_send_webhook, mock_api, cb_kwargs, caplog
     ):
         mock_get_client.return_value = mock_api
         mock_async_result = MagicMock()
@@ -240,14 +268,15 @@ class TestAgentKvError:
             result = self._call("failed-task-1", cb_kwargs)
 
         mock_api.agent_kv_finalize.assert_called_once_with(
-            "job-1", "org-1", success=False, error="executor crashed"
+            "job-1", "org-1", success=False, error=_CRASHED
         )
+        assert "error=executor crashed" in caplog.text
         assert result == {"job_id": "job-1", "finalized": True}
 
     @patch(_PATCH_SEND_WEBHOOK)
     @patch(_PATCH_GET_CLIENT)
     def test_error_link_falls_back_when_no_result_available(
-        self, mock_get_client, mock_send_webhook, mock_api, cb_kwargs
+        self, mock_get_client, mock_send_webhook, mock_api, cb_kwargs, caplog
     ):
         mock_get_client.return_value = mock_api
         mock_async_result = MagicMock()
@@ -256,8 +285,10 @@ class TestAgentKvError:
         with patch(_PATCH_ASYNC_RESULT, return_value=mock_async_result):
             self._call("failed-task-2", cb_kwargs)
 
+        assert f"error={_UNKNOWN}" in caplog.text
+
         mock_api.agent_kv_finalize.assert_called_once_with(
-            "job-1", "org-1", success=False, error=_UNKNOWN
+            "job-1", "org-1", success=False, error=_CRASHED
         )
 
     @patch(_PATCH_SEND_WEBHOOK)
@@ -271,7 +302,7 @@ class TestAgentKvError:
             self._call("failed-task-3", cb_kwargs)
 
         mock_api.agent_kv_finalize.assert_called_once_with(
-            "job-1", "org-1", success=False, error=_UNKNOWN
+            "job-1", "org-1", success=False, error=_CRASHED
         )
 
     @patch(_PATCH_SEND_WEBHOOK)
@@ -288,9 +319,7 @@ class TestAgentKvError:
         What actually changed is that the cause is now recoverable. The common
         case is a kombu deserialization failure: the executor raised a
         cloud-plugin exception class that this OSS image cannot import, so the
-        result backend HAS the error and this process cannot read it. The job
-        is finalized with "Executor failed without an error message" -- and
-        before, with nothing anywhere saying why.
+        result backend HAS the error and this process cannot read it.
 
         `exc_info` is asserted, not just the message: without the traceback the
         log says a lookup failed but not what failed, which for an unimportable
@@ -332,14 +361,14 @@ class TestAgentKvError:
             result = self._call("failed-task-4", None)
 
         mock_api.agent_kv_finalize.assert_called_once_with(
-            "", "", success=False, error=_UNKNOWN
+            "", "", success=False, error=_CRASHED
         )
         assert result["job_id"] == ""
 
     @patch(_PATCH_SEND_WEBHOOK)
     @patch(_PATCH_GET_CLIENT)
     def test_pg_transport_explicit_error_preferred_over_async_result(
-        self, mock_get_client, mock_send_webhook, mock_api
+        self, mock_get_client, mock_send_webhook, mock_api, caplog
     ):
         """PG-queue self-chained path: callback_kwargs carries the real error.
 
@@ -356,17 +385,18 @@ class TestAgentKvError:
             result = self._call("failed-task-pg-1", pg_cb_kwargs)
 
         mock_async_result_cls.assert_not_called()
+        assert "error=real cause" in caplog.text
         mock_api.agent_kv_finalize.assert_called_once_with(
-            "job-1", "org-1", success=False, error="real cause"
+            "job-1", "org-1", success=False, error=_CRASHED
         )
         assert result == {"job_id": "job-1", "finalized": True}
 
     @patch(_PATCH_SEND_WEBHOOK)
     @patch(_PATCH_GET_CLIENT)
     def test_pg_transport_empty_explicit_error_falls_back_to_async_result(
-        self, mock_get_client, mock_send_webhook, mock_api
+        self, mock_get_client, mock_send_webhook, mock_api, caplog
     ):
-        """An empty-string explicit error must not be persisted verbatim --
+        """An empty-string explicit error must not be logged as the cause --
         it's falsy, so it falls through to the result-backend lookup (then
         ``_UNKNOWN``), same as an absent explicit error.
         """
@@ -378,8 +408,10 @@ class TestAgentKvError:
         with patch(_PATCH_ASYNC_RESULT, return_value=mock_async_result):
             self._call("failed-task-empty-error", pg_cb_kwargs)
 
+        assert "error=real backend cause" in caplog.text
+
         mock_api.agent_kv_finalize.assert_called_once_with(
-            "job-1", "org-1", success=False, error="real backend cause"
+            "job-1", "org-1", success=False, error=_CRASHED
         )
 
     @patch(_PATCH_SEND_WEBHOOK)

@@ -11,10 +11,12 @@ from uuid import UUID
 
 import requests
 
+from unstract.core.network.pinned import dial_order, post_pinned, proxy_for
 from unstract.core.network.ssrf import (
+    DEFAULT_ALLOWED_SCHEMES,
+    checked_addresses,
     is_retryable_refusal,
     safe_host,
-    webhook_url_refusal,
 )
 from unstract.core.notification_enums import AuthorizationType
 
@@ -120,6 +122,7 @@ def send_webhook_request(
     max_retries: int | None = None,
     retry_delay: int = 10,
     current_retry: int = 0,
+    allowed_schemes: tuple[str, ...] = DEFAULT_ALLOWED_SCHEMES,
 ) -> dict[str, Any]:
     """Send webhook request with retry logic.
 
@@ -134,6 +137,7 @@ def send_webhook_request(
         max_retries: Maximum number of retries
         retry_delay: Delay between retries in seconds
         current_retry: Current retry attempt number
+        allowed_schemes: URL schemes that may be sent to
 
     Returns:
         Dictionary containing request result information
@@ -142,7 +146,7 @@ def send_webhook_request(
         requests.exceptions.RequestException: If request fails after all retries
     """
     # Guard at the sink, not at the callers, so no future caller can skip it.
-    refusal = webhook_url_refusal(url)
+    refusal, addresses = checked_addresses(url, allowed_schemes=allowed_schemes)
     if refusal is not None:
         # A resolver outage clears on its own, so that one stays retryable.
         # Every other reason is a property of the URL and cannot change between
@@ -175,14 +179,14 @@ def send_webhook_request(
     try:
         logger.debug(f"Sending webhook to {url} (attempt {current_retry + 1})")
 
-        response = requests.post(
-            url=url,
+        # Connect to what was checked, not to a second lookup of the name. Where
+        # a proxy applies, the proxy dials the name, so there is nothing to pin.
+        response = post_pinned(
+            url,
+            () if proxy_for(url) else dial_order(addresses),
             json=serialized_payload,
-            headers=headers or {},
+            headers=headers,
             timeout=timeout,
-            # A 302 to an internal host would otherwise be followed, and
-            # 302/303 rewrites POST to GET.
-            allow_redirects=False,
         )
 
         # Check response status
