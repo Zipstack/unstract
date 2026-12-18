@@ -1,6 +1,15 @@
 {
     "title": "File Source Settings",
     "type": "object",
+    "ui:order": [
+        "folders",
+        "processSubDirectories",
+        "fileExtensions",
+        "maxFiles",
+        "fileProcessingOrder",
+        "fileReprocessingHandling",
+        "*"
+    ],
     "required": [],
     "properties": {
         "folders": {
