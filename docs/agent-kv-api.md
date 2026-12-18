@@ -1051,6 +1051,10 @@ Re-readable until `expires_at` (D11), plus explicit `DELETE`.
   raced cancel below reports `success: true` for the opposite reason: nothing
   the caller asked for failed there.
 
+  A job that failed because something crashed, rather than for a reason an extractor
+  reports, says `"The job failed because of an internal error."` The exception is in
+  the callback worker's log, under the job id.
+
   **No `usage_summary` rides with it.** Neither salvaging executor branch has
   computed one by the time it gives up, so the key is absent rather than zeroed
   — absent so it cannot read as "this cost nothing". The work *was* billed; the
@@ -1931,6 +1935,19 @@ a URL it was not entered for. Leaving it out with `url` unchanged keeps it, unle
 can no longer be read or does not suit a new `authorization_type`. The queue message
 does not contain it: the notification worker reads the URL and headers from the backend
 just before sending.
+
+**Security.**
+
+- The worker connects to the address it checked, so a name that changes between the
+  check and the connection is not followed. TLS is still verified against the host
+  name. If the worker uses an HTTP proxy, the proxy looks up the name instead.
+- https is required when a notification is saved and again when it is sent. Redirects
+  are not followed.
+- `POST /internal/v1/webhook/buffer/target/` is the one endpoint that returns the
+  credential. It needs the internal service key, so treat that key as able to read
+  every key's webhook credential while an event is being sent. Neither side logs the
+  response. Do not turn on body or header capture for it, in a proxy or in tracing
+  (`OTEL_INSTRUMENTATION_HTTP_CAPTURE_HEADERS_*`).
 
 **Deploying.** Deploy the notification worker before the backend. An older backend does
 not know about the credential and sends a key's pending events without it, so set these

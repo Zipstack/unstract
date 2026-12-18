@@ -27,7 +27,12 @@ def _internal_api(monkeypatch):
     monkeypatch.setenv("INTERNAL_SERVICE_API_KEY", "svc")
 
 
-def _run(target: httpx.Response | Exception, receiver_status: int = 200, **kwargs):
+def _run(
+    target: httpx.Response | Exception,
+    receiver_status: int = 200,
+    queued: str = "https://hook.test/queued",
+    **kwargs,
+):
     """Returns the receiver's POSTs, the rows' outcomes and the target requests."""
     sent: list[dict] = []
     marks: list[bool] = []
@@ -39,8 +44,8 @@ def _run(target: httpx.Response | Exception, receiver_status: int = 200, **kwarg
             raise target
         return target
 
-    def receiver(**call):
-        sent.append(call)
+    def receiver(self, url, **call):
+        sent.append({"url": url, **call})
         response = requests.Response()
         response.status_code = receiver_status
         response._content = str(call["headers"]).encode()  # one that echoes them
@@ -48,9 +53,10 @@ def _run(target: httpx.Response | Exception, receiver_status: int = 200, **kwarg
 
     with (
         patch.object(httpx.HTTPTransport, "handle_request", backend),
-        patch("unstract.core.notification_utils.requests.post", receiver),
+        patch("unstract.core.network.pinned.requests.Session.post", receiver),
         patch(
-            "unstract.core.notification_utils.webhook_url_refusal", return_value=None
+            "unstract.core.network.ssrf.socket.getaddrinfo",
+            return_value=[(None, None, None, "", ("93.184.216.34", 0))],
         ),
         patch(
             "notification.tasks._mark_buffer_outcome",
@@ -58,7 +64,7 @@ def _run(target: httpx.Response | Exception, receiver_status: int = 200, **kwarg
         ),
     ):
         send_webhook_notification.apply(
-            args=["https://hook.test/queued", {"summary": {}}, {}, 5],
+            args=[queued, {"summary": {}}, {}, 5],
             kwargs={
                 "max_retries": 0,
                 "platform": "API",
@@ -82,7 +88,10 @@ def test_it_sends_to_the_fetched_url_with_the_fetched_headers(caplog):
     sent, marks, [asked] = _run(_target())
 
     [call] = sent
-    assert (call["url"], call["headers"]) == (_URL, _HEADERS)
+    assert (call["url"], dict(call["headers"])) == (
+        _URL,
+        {**_HEADERS, "Host": "hook.test"},
+    )
     assert call["allow_redirects"] is False
     assert marks == [True]
     assert str(asked.url) == "http://backend/internal/v1/webhook/buffer/target/"
@@ -129,4 +138,20 @@ def test_a_message_with_its_own_headers_does_not_ask():
 
     assert asked == []
     assert sent[0]["url"] == "https://hook.test/queued"
+    assert marks == [True]
+
+
+def test_an_http_target_is_not_sent_to():
+    http = httpx.Response(200, json={"url": "http://hook.test/x", "headers": _HEADERS})
+
+    sent, marks, _ = _run(http)
+
+    assert sent == []
+    assert marks == [False]
+
+
+def test_a_pipeline_or_api_deployment_webhook_may_still_be_http():
+    sent, marks, _ = _run(_target(), queued="http://hook.test/x", fetch_target=False)
+
+    assert [call["url"] for call in sent] == ["http://hook.test/x"]
     assert marks == [True]
