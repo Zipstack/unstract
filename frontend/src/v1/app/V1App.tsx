@@ -7,8 +7,8 @@
  * one QueryClient and the plugin slots. The ConfirmHost mounts beside each
  * page, inside its gate, so confirm content can use the page's session and
  * route. Each page renders behind its session guard (`app/session/`), and a
- * signed-in organisation page inside the shell (`shell/`) of the product its
- * routes belong to, which RouteGate mounts inside the gates.
+ * signed-in page inside the shell (`shell/`) of the product its routes belong
+ * to, which RouteGate mounts inside the gates.
  */
 
 import { QueryClientProvider } from "@tanstack/react-query";

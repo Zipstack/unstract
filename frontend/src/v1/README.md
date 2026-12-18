@@ -258,9 +258,8 @@ only when a v1 page first renders.
   segments (`RESERVED_FIRST_SEGMENTS` in `app/registry/patterns.ts`, from
   `LLM_WHISPERER_PREFIX` and `API_HUB_PREFIX` in `lib/organizations.ts`), so
   the validator treats `/:orgName/...` as disjoint from `/llm-whisperer/...`
-  and `/verticals/...`. It is a reservation by v0's cloud router, which
-  serves both ahead of `/:orgName/`; the backend does not refuse an
-  organisation of either name.
+  and `/verticals/...`. Only the registry reserves them; the backend does not
+  refuse an organisation of either name.
 - Page keys are UN01–UN20 (Document Studio), LW01–LW07 (LLMWhisperer),
   AH01–AH07 (API Hub) and `DEMO-…`. API Hub's pages keep their v0 URLs (D15)
   and are cloud only; each one's host page (`pages/hub/`) renders a
@@ -306,7 +305,9 @@ a login.
 - Each registry entry's `access` picks its guard (`app/session/guard.ts`):
   `guest`, `authenticated`, `admin` (not shipped to OSS, as in v0) or
   `platform-admin` (cloud's `route.platform-admin` slot decides; OSS denies
-  it). A route with `:orgName` also needs that organisation to be current.
+  it). A route with `:orgName` also needs that organisation to be current. One
+  without it (API Hub's) re-checks the session's organisation when the window
+  gets focus, and offers a reload if another tab switched it.
 - Cloud's entitlement gates fill the `route.entitlement` slot around every
   signed-in page.
 - Permissions come from `lib/permissions.ts`. A page removes what the user
@@ -319,9 +320,9 @@ a login.
 
 - **What mounts it.** `RouteGate` wraps a signed-in page in `AppShell` with
   the product `V1App`'s `shellProduct(entry)` picks: LLMWhisperer when every
-  `v1Routes` pattern starts with `/llm-whisperer/:orgName/`, API Hub when
-  every one is `/verticals` or below it, Document Studio when every one
-  starts with `/:orgName/`. API Hub's URLs carry no organisation (D15); its
+  `v1Routes` pattern is `/llm-whisperer/:orgName` or below it, API Hub when
+  every one is `/verticals` or below it, Document Studio when every one is
+  `/:orgName` or below it. API Hub's URLs carry no organisation (D15); its
   shell takes the organisation from the session. A guest page, one outside
   these prefixes, or one whose routes span two of them gets `null` and
   renders without a shell. The shell sits inside the gates, so a
@@ -340,15 +341,14 @@ a login.
   `staffOnly` destination (API Hub's Administration) shows only when the
   session's `user.isStaff` is true. API Hub's `mark` is null: the cloud
   product switcher draws it, and without one the top bar shows the name
-  alone.
-- **One active item.** The rail marks one item active: of those the
+  alone. A destination's `description` is optional: without one the expanded
+  rail shows no tooltip and the collapsed rail's tooltip is the label alone,
+  for a link or a flyout (`railItemTooltip` in `shell/RailItem.tsx`).
+- **One active item.** The rail marks at most one item active: of those the
   pathname is under (by `v0Path`, `activeOn`, or a flyout row's), the one
   whose matching pattern has the most segments (`activeItemId`). So API
   Hub's Home (`/verticals`) is active on an API's pages but gives way to
-  Subscriptions on `/verticals/subscriptions`. A
-  destination's `description` is optional: without one the expanded rail
-  shows no tooltip and the collapsed rail's tooltip is the label alone, for a
-  link or a flyout (`railItemTooltip` in `shell/RailItem.tsx`).
+  Subscriptions on `/verticals/subscriptions`.
 - **Switching organisation keeps the product.** The organisation switcher
   lands on the same section in the new organisation, so an LLMWhisperer page
   lands on the same LLMWhisperer section (`landingPath` in
@@ -401,8 +401,8 @@ a login.
   under its `v0Path`, add it to `activeOn` so the item shows as active
   there; for a row, that also makes the flyout's rail item (Platform)
   active. A pattern there may carry other params
-  (`/:orgName/workflows/:id`): each takes any one segment, and the item is
-  active on the pattern and below it.
+  (`/:orgName/workflows/:id`): each takes any one segment, and the pattern
+  counts for the pages below it too (see One active item).
 - **Search and notifications.** `AppShell` takes `search` and
   `notifications` as nodes and the top bar renders them before the
   organisation pill, with a divider only when at least one is given and
@@ -450,7 +450,7 @@ Every folder may import from itself. Test files (`*.test.ts(x)`,
 - `types.ts` names every slot and its props. Adding a slot is one line there.
 - A plugin is `plugins/<id>/manifest.ts` exporting `manifest` (`satisfies PluginManifest`), with `distributions` (`cloud`, `onprem`) and lazy `slots` and `routes`. The folder name is the id. A manifest may only `import type`: the build check loads it without bundling.
 - A manifest's optional `rail` lists the left-rail destinations it provides (ids from `RAIL_DESTINATIONS` in `lib/rail.ts`). The registry's `rail` is their union over this distribution's plugins; the shell shows a plugin-only destination (Agentic Studio, Human Review, LLMWhisperer's Dashboard, API Keys, Playground and My Account, which the cloud `llm-whisperer` plugin provides, and API Hub's Home, Subscriptions and Administration, which the cloud API Hub plugin provides) only when it is there. The check fails on an unknown id or one two plugins declare, and `plugin-matrix.json` lists each plugin's `rail`.
-- `<Slot id props fallback />` shows the fallback when no plugin fills the slot, silently. While a filler loads it shows `loading` if given, else the fallback; a route gate passes `loading` so the page does not show before the gate decides. A filler that fails to load or render shows `failed` if given, else the fallback (a route gate passes `failed`, so it never fails open), and is logged; outside a route gate, which shows its own alert, it also raises an error notification; each slot has its own error boundary. A failed load is reported once per slot until a load succeeds, and the slot waits 30 seconds (`SLOT_RETRY_MS`) before fetching the chunk again. A render error is reported each time a boundary catches one.
+- `<Slot id props fallback />` shows the fallback when no plugin fills the slot, silently. While a filler loads it shows `loading` if given, else the fallback; a route gate passes `loading` so the page does not show before the gate decides. A filler that fails to load or render shows `failed` if given, else the fallback (a route gate passes `failed`, so it never fails open), and is logged; outside a route gate or a page slot (`page.*`), which show their own error, it also raises an error notification; a page slot whose chunk is stale after a deploy reloads the page once, as `V1ErrorBoundary` does; each slot has its own error boundary. A failed load is reported once per slot until a load succeeds, and the slot waits 30 seconds (`SLOT_RETRY_MS`) before fetching the chunk again. A render error is reported each time a boundary catches one.
 - `VITE_DISTRIBUTION` (`oss`, the default, `cloud` or `onprem`) picks the plugins the build offers. The frontend Dockerfile takes it as a build arg in both the `development` and `builder` stages, and `vite build` fails on any other value.
 - Every build runs `scripts/v1-plugins.mjs`. It fails on a slot filled twice, two routes the router would match for the same URL (by two plugins, or by a plugin and a page in the v1 route registry, demo pages included; params, case and a final `*` count, and a `:param` first segment never takes the reserved `llm-whisperer` or `verticals`, via the registry's `patternsOverlap`) or a plugin with no distribution in any distribution, naming both owners. It writes `plugin-matrix.json` to the build output: the build's `distribution` and the plugins this build carries. The cloud overlay removes plugins outside the target distribution first, so the matrix of an OSS image is empty. `node scripts/v1-plugins.mjs` prints the matrix.
 - `plugin-matrix.json` also has `distributions` (for `oss`, `cloud` and `onprem`, the ids among this build's manifests) and `plugins` (each one's distributions, slots and routes). In a built image only `distributions[distribution]` is meaningful: the overlay has already removed the other distributions' plugins.

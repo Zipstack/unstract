@@ -43,3 +43,18 @@ export function reloadOnce(
   reload();
   return true;
 }
+
+function sessionStore(): Storage | null {
+  try {
+    return window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+/** Reloads the page once when `error` is a stale chunk; any other error is left alone. */
+export function recoverFromStaleChunk(error: unknown): void {
+  if (isChunkLoadError(error)) {
+    reloadOnce(sessionStore(), () => window.location.reload());
+  }
+}

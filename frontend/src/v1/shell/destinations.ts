@@ -67,7 +67,7 @@ export type RailGroup = Readonly<{
 export type ShellProduct = Readonly<{
   key: "document-studio" | "llm-whisperer" | "verticals";
   name: string;
-  /** Null when the product switcher always draws the mark; the top bar then shows the name alone. */
+  /** Null when only the product switcher draws the mark; without a switcher the top bar shows the name alone. */
   mark: Product | null;
   groups: readonly RailGroup[];
   /**
@@ -427,22 +427,11 @@ function under(pathname: string, pattern: string, orgName: string): boolean {
   );
 }
 
-/** True when the pathname is this item's page or below it; a menu item when any row is. */
-export function isActive(
-  item: Pick<Destination, "v0Path" | "activeOn" | "menu">,
-  orgName: string,
-  pathname: string,
-): boolean {
-  const patterns = [item.v0Path, ...(item.activeOn ?? [])];
-  return (
-    patterns.some((p) => under(pathname, p, orgName)) ||
-    (item.menu ?? []).some((row) => isActive(row, orgName, pathname))
-  );
-}
+type Matchable = Pick<Destination, "v0Path" | "activeOn" | "menu">;
 
 /** Segments in the longest of the item's patterns, or its rows', the pathname is under; 0 for none. */
 function matchedDepth(
-  item: Destination,
+  item: Matchable,
   orgName: string,
   pathname: string,
 ): number {
@@ -456,6 +445,15 @@ function matchedDepth(
       .filter((p) => under(pathname, p, orgName))
       .map((p) => p.split("/").filter(Boolean).length),
   );
+}
+
+/** True when the pathname is this item's page or below it; a menu item when any row is. */
+export function isActive(
+  item: Matchable,
+  orgName: string,
+  pathname: string,
+): boolean {
+  return matchedDepth(item, orgName, pathname) > 0;
 }
 
 /**

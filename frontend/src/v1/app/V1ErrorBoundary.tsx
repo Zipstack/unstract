@@ -1,15 +1,7 @@
-import { isChunkLoadError, reloadOnce } from "@v1/lib/chunkReload";
+import { recoverFromStaleChunk } from "@v1/lib/chunkReload";
 import { Component, type ReactNode } from "react";
 
 type BoundaryState = { failed: boolean };
-
-function sessionStore(): Storage | null {
-  try {
-    return window.sessionStorage;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * Keeps a v1 failure from unmounting the whole app. A stale chunk after a
@@ -36,9 +28,7 @@ export class V1ErrorBoundary extends Component<
   }
 
   override componentDidCatch(error: unknown): void {
-    if (isChunkLoadError(error)) {
-      reloadOnce(sessionStore(), () => window.location.reload());
-    }
+    recoverFromStaleChunk(error);
   }
 
   override render(): ReactNode {

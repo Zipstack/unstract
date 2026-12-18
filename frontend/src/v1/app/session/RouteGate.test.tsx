@@ -54,8 +54,8 @@ vi.mock("@v1/shell/TopBar", async (actual) => {
     },
   };
 });
-// Off by default: the real registry declares no page yet, so it resolves
-// nothing. On, it fills the route's pattern with the params it is given, to
+// Off by default: the real registry declares no Document Studio page yet, so
+// it resolves nothing these tests search for. On, it fills the route's pattern with the params it is given, to
 // show the shell passes the registry's resolver and the result's params.
 const resolver = vi.hoisted(() => ({ resolvesAll: false }));
 vi.mock("@v1/app/api", async (actual) => {
@@ -153,6 +153,7 @@ function renderGate(
       <Route path="/:orgName/page" element={gate} />
       <Route path="/:orgName/other" element={gate} />
       <Route path="/sign-in-page" element={gate} />
+      <Route path="/no-org-page" element={gate} />
       <Route path="*" element={<Where />} />
     </Routes>
   );
@@ -345,6 +346,46 @@ describe("RouteGate", () => {
     mockApi(...sessionHandlers(member));
     renderGate("guest", { route: "/sign-in-page" });
     expect((await landed()).at).toBe("/landing");
+  });
+
+  describe("when another tab may have switched the organisation", () => {
+    const CHANGED = "Your organisation was changed in another tab.";
+
+    /** The page at `route`, then focus with the session now in `current`. */
+    async function refocus(route: string, current: string | null) {
+      mockApi(...sessionHandlers(member));
+      renderGate("authenticated", { route });
+      await screen.findByText(/page for Ada/);
+      const seen: string[] = [];
+      mockApi(...sessionHandlers(member, { current, seen }));
+      fireEvent.focus(window);
+      return seen;
+    }
+
+    it("closes a page with no organisation in its URL, and offers a reload", async () => {
+      await refocus("/no-org-page", "org-2");
+      expect(await screen.findByTestId(STATE_TEST_IDS.error)).toHaveTextContent(
+        CHANGED,
+      );
+      expect(
+        screen.getByRole("button", { name: "Reload" }),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/page for Ada/)).toBeNull();
+    });
+
+    it("keeps that page while the organisation is the same", async () => {
+      const seen = await refocus("/no-org-page", ORG_ID);
+      await vi.waitFor(() => expect(seen).toEqual(["GET /api/v1/session"]));
+      expect(screen.getByText(/page for Ada/)).toBeInTheDocument();
+    });
+
+    it("does not check a page whose URL names its organisation", async () => {
+      const seen = await refocus(`/${ORG}/page`, "org-2");
+      // Long enough for the check above to have reached the mock.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(seen).toEqual([]);
+      expect(screen.getByText(/page for Ada/)).toBeInTheDocument();
+    });
   });
 
   it("shows a failed load inline with Retry", async () => {

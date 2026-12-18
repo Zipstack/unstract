@@ -24,6 +24,7 @@ import { type Session, SessionProvider } from "@v1/lib/session";
 import { registry } from "@v1/plugins";
 import { setOrganizationId } from "@v1/services/context";
 import {
+  currentSessionOrganization,
   loadSession,
   type SessionLoad,
   sessionKeys,
@@ -305,6 +306,38 @@ function Stopped({ load }: Readonly<{ load: Stop }>): JSX.Element {
   }
 }
 
+/**
+ * For a page whose URL names no organisation, which neither the guard nor the
+ * backend can check: on focus, closes the page if another tab switched the
+ * session's organisation, so nothing acts on the new one by mistake.
+ */
+function SameOrganization({
+  id,
+  children,
+}: Readonly<{ id: string; children: ReactNode }>): ReactNode {
+  const { data, refetch } = useQuery({
+    queryKey: sessionKeys.organization(),
+    queryFn: ({ signal }) => currentSessionOrganization({ signal }),
+    initialData: id,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  useEffect(() => {
+    const check = () => void refetch();
+    window.addEventListener("focus", check);
+    return () => window.removeEventListener("focus", check);
+  }, [refetch]);
+  // Null is signed out: the page's next call sends the user to sign in.
+  return data === null || data === id ? (
+    children
+  ) : (
+    <ErrorState
+      title="Your organisation was changed in another tab."
+      onRetry={() => window.location.reload()}
+      retryLabel="Reload"
+    />
+  );
+}
+
 function Guarded({
   access,
   load,
@@ -324,7 +357,13 @@ function Guarded({
   const decision = guardRoute({ access, session, urlOrganization });
   return (
     <Decided decision={decision} load={load} shell={shell}>
-      {children}
+      {session && urlOrganization === undefined ? (
+        <SameOrganization id={session.organization.id}>
+          {children}
+        </SameOrganization>
+      ) : (
+        children
+      )}
     </Decided>
   );
 }

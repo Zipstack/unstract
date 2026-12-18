@@ -37,6 +37,14 @@ describe("the app's registry", () => {
     expect(live("onprem")).not.toContain("DEMO-LLMW");
   });
 
+  it("ships every API Hub page to cloud only", () => {
+    const hub = PAGES.filter((p) => p.page.startsWith("AH"));
+    expect(hub.length).toBeGreaterThan(0);
+    expect(
+      hub.filter((p) => p.distributions.join() !== "cloud").map((p) => p.page),
+    ).toEqual([]);
+  });
+
   // The guard sends users to these v0 pages; a v1 page there would redirect to itself.
   it("leaves the sign-in and organisation picker pages to v0", () => {
     const targets = [SIGN_IN_PATH, CHOOSE_ORGANIZATION_PATH];
