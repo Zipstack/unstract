@@ -782,12 +782,13 @@ def test_kv_key_notes_takes_a_long_prompt():
     with mock.patch("agent_kv.execution_serializers.settings") as m:
         _defaults(m)
         assert _kv_options(key_notes="x" * 25_726).is_valid()
+        assert _kv_options(key_notes="x" * 161_492).is_valid()  # an ExtractBench W-14 schema
 
 
 def test_kv_key_notes_cap():
     with mock.patch("agent_kv.execution_serializers.settings") as m:
         _defaults(m)
-        s = _kv_options(key_notes="x" * 50_001)
+        s = _kv_options(key_notes="x" * 200_001)
         assert not s.is_valid()
         assert "key_notes" in str(s.errors)
 
