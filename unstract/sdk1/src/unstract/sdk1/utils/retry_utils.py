@@ -104,6 +104,9 @@ def _get_retry_delay(
     Returns delay in seconds if the error is retryable, None otherwise.
     The caller is responsible for sleeping (sync or async) and re-raising
     when None is returned.
+
+    A provider that asks for a wait longer than ``max_delay`` is not retried:
+    sleeping that long would hold the worker, and retrying sooner would fail.
     """
     should_retry = retry_predicate(error) if retry_predicate is not None else True
 
@@ -133,6 +136,15 @@ def _get_retry_delay(
     # backoff — matches the behavior the OpenAI/Azure SDKs give natively.
     retry_after = _extract_retry_after(error)
     if retry_after is not None:
+        if retry_after > max_delay:
+            logger_instance.warning(
+                "Not retrying %s: the provider asked to wait %.0fs, more than the "
+                "%.0fs limit",
+                description,
+                retry_after,
+                max_delay,
+            )
+            return None
         delay = retry_after
     else:
         delay = calculate_delay(attempt, base_delay, multiplier, max_delay, jitter)
@@ -291,10 +303,8 @@ def close_stream(
     by the consumer, outside any pool lock, this leaves nothing for the
     collector.
 
-    On some providers (Anthropic among them) litellm stops iterating before
-    the HTTP body ends, so even a fully drained stream can still be open, and
-    closing its ``CustomStreamWrapper`` does not always reach the response
-    (the Responses-API bridge is one such case). Every object
+    Closing litellm's ``CustomStreamWrapper`` does not always reach the
+    response (the Responses-API bridge is one such case). Every object
     reachable through ``_STREAM_HANDLE_ATTRS`` within ``_STREAM_WALK_DEPTH``
     levels that has a ``close()`` is closed. Duck-typed so this module never
     imports litellm. Never raises: it runs in ``finally`` blocks and must not
@@ -302,8 +312,12 @@ def close_stream(
 
     ``opened_handles`` are the handles ``_stream_handles`` found when the
     stream was opened. litellm's wrapper drops its ``completion_stream`` when
-    it closes itself on an error, so by now they may no longer be reachable
-    from ``stream``.
+    it closes itself, at the end of the stream or on an error, so by now they
+    may no longer be reachable from ``stream``.
+
+    ``stream`` itself is closed last. The wrapper's own ``close()`` hides a
+    failure to close the stream inside it, and httpx counts a response as
+    closed even when closing it failed, so the warning below would be lost.
 
     ``log`` and ``description`` (the adapter info, as the retry helpers take
     it) let a failed close be traced back to the provider that leaked.
@@ -312,6 +326,8 @@ def close_stream(
     source = f" ({description})" if description else ""
     # Keyed by id so a handle found both ways is closed once.
     targets = {id(obj): obj for obj in (*_stream_handles(stream), *opened_handles)}
+    targets.pop(id(stream), None)
+    targets[id(stream)] = stream
     for target in targets.values():
         try:
             close = getattr(target, "close", None)
@@ -431,8 +447,7 @@ def collect_with_retry[T](
             if delay is None:
                 raise
         finally:
-            # On success too: on some providers a drained stream is still
-            # open (see ``close_stream``).
+            # On success too, in case the drained stream is still open.
             close_stream(
                 gen,
                 opened_handles=opened_handles,

@@ -5,6 +5,10 @@ httpcore's non-reentrant pool lock, the thread deadlocks. These tests run real
 litellm against a local SSE server with GC disabled, covering the Anthropic
 path via ``LLM.complete()`` and the OpenAI Responses-API bridge. Then they
 force a collection inside the pool lock to reproduce the deadlock's trigger.
+
+litellm 1.114 closes Anthropic streams itself, so those tests pass without
+sdk1's ``close_stream``. The Responses-API failure and early-exit tests are the
+ones that need it.
 """
 
 from __future__ import annotations
@@ -79,9 +83,8 @@ _EVENTS: list[tuple[str, dict[str, object]]] = [
     ),
     ("message_stop", {"type": "message_stop"}),
 ]
-# Content arrives, then Anthropic reports a mid-stream error. The connection
-# is still open when litellm raises, so only an explicit close releases it. A
-# dropped connection would not test this: httpcore closes those itself.
+# Content arrives, then Anthropic reports a mid-stream error. A dropped connection
+# would not test this: httpcore closes those itself.
 _ERROR_AFTER = 3
 _ERROR_EVENT = {
     "type": "error",
@@ -397,7 +400,7 @@ def test_gc_inside_the_pool_lock_does_not_deadlock(
 # ── OpenAI Responses-API bridge ──────────────────────────────────────────────
 #
 # The HTTP response sits at wrapper -> completion_stream -> streaming_response
-# -> response, and streaming_response has no close(). A drained stream reads
+# -> response, and the wrapper's own close() does not reach it. A drained stream reads
 # to the end of the body and releases itself, so only failures and early
 # exits show a leak.
 
