@@ -278,6 +278,7 @@ def _stream_handles(stream: object) -> list[object]:
 def close_stream(
     stream: object,
     *,
+    opened_handles: Iterable[object] = (),
     log: logging.Logger | None = None,
     description: str = "",
 ) -> None:
@@ -290,20 +291,28 @@ def close_stream(
     by the consumer, outside any pool lock, this leaves nothing for the
     collector.
 
-    LiteLLM's sync ``CustomStreamWrapper`` has no ``close()``, and on some
-    providers (Anthropic among them) it stops iterating before the HTTP body
-    ends, so even a fully drained stream can still be open. Every object
+    On some providers (Anthropic among them) litellm stops iterating before
+    the HTTP body ends, so even a fully drained stream can still be open, and
+    closing its ``CustomStreamWrapper`` does not always reach the response
+    (the Responses-API bridge is one such case). Every object
     reachable through ``_STREAM_HANDLE_ATTRS`` within ``_STREAM_WALK_DEPTH``
     levels that has a ``close()`` is closed. Duck-typed so this module never
     imports litellm. Never raises: it runs in ``finally`` blocks and must not
     mask the original error.
+
+    ``opened_handles`` are the handles ``_stream_handles`` found when the
+    stream was opened. litellm's wrapper drops its ``completion_stream`` when
+    it closes itself on an error, so by now they may no longer be reachable
+    from ``stream``.
 
     ``log`` and ``description`` (the adapter info, as the retry helpers take
     it) let a failed close be traced back to the provider that leaked.
     """
     log = log or logger
     source = f" ({description})" if description else ""
-    for target in _stream_handles(stream):
+    # Keyed by id so a handle found both ways is closed once.
+    targets = {id(obj): obj for obj in (*_stream_handles(stream), *opened_handles)}
+    for target in targets.values():
         try:
             close = getattr(target, "close", None)
             if not callable(close):
@@ -348,6 +357,7 @@ def iter_with_retry[T](
     for attempt in range(max_retries + 1):
         has_yielded = False
         gen = fn()
+        opened_handles = _stream_handles(gen)
         try:
             for item in gen:
                 has_yielded = True
@@ -364,7 +374,12 @@ def iter_with_retry[T](
         finally:
             # Release the stream on success, on error, and when the caller
             # close()s this generator early.
-            close_stream(gen, log=log, description=description)
+            close_stream(
+                gen,
+                opened_handles=opened_handles,
+                log=log,
+                description=description,
+            )
         # After ``finally`` so the connection is released, not held
         # through the backoff.
         time.sleep(delay)
@@ -395,12 +410,14 @@ def collect_with_retry[T](
         items: list[T] = []
         has_content = False
         gen: Iterable[T] | None = None
+        opened_handles: list[object] = []
         try:
             # ``fn()`` itself can fail: litellm's streaming ``completion()``
             # sends the request when called, so a 429/5xx/connection error
             # is raised here, before any chunk is yielded. That is a failed
             # request and must retry like the non-streaming path.
             gen = fn()
+            opened_handles = _stream_handles(gen)
             for item in gen:
                 items.append(item)
                 has_content = has_content or is_content(item)
@@ -416,7 +433,12 @@ def collect_with_retry[T](
         finally:
             # On success too: on some providers a drained stream is still
             # open (see ``close_stream``).
-            close_stream(gen, log=log, description=description)
+            close_stream(
+                gen,
+                opened_handles=opened_handles,
+                log=log,
+                description=description,
+            )
         # After ``finally`` so the connection is released, not held
         # through the backoff.
         time.sleep(delay)

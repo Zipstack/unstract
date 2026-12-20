@@ -182,7 +182,7 @@ class _ProviderIterator:
 
 
 class _Wrapper:
-    """Shaped like litellm's sync ``CustomStreamWrapper``: no ``close()``."""
+    """A stream wrapper with no ``close()`` of its own."""
 
     def __init__(self, items: list[str | Exception], log: list[str]) -> None:
         self._items = items
@@ -442,6 +442,47 @@ def test_closes_stream_when_failure_after_content_is_raised() -> None:
             max_retries=2,
             retry_predicate=lambda _: True,
             is_content=_is_content,
+        )
+    assert sorted(log) == ["lines", "response"]
+
+
+class _SelfClosingWrapper:
+    """Shaped like litellm's ``CustomStreamWrapper`` since 1.108.
+
+    On an error it drops ``completion_stream`` before raising, so the response
+    can no longer be reached from the wrapper.
+    """
+
+    def __init__(self, log: list[str]) -> None:
+        self.completion_stream: object | None = _ProviderIterator(log)
+
+    def __iter__(self) -> Iterator[str]:
+        yield "c1"
+        self.completion_stream = None
+        raise TimeoutError
+
+
+def test_collect_closes_a_response_the_wrapper_dropped_on_error() -> None:
+    log: list[str] = []
+    with pytest.raises(TimeoutError):
+        collect_with_retry(
+            lambda: _SelfClosingWrapper(log),
+            max_retries=0,
+            retry_predicate=lambda _: True,
+            is_content=_is_content,
+        )
+    assert sorted(log) == ["lines", "response"]
+
+
+def test_iter_closes_a_response_the_wrapper_dropped_on_error() -> None:
+    log: list[str] = []
+    with pytest.raises(TimeoutError):
+        list(
+            retry_utils.iter_with_retry(
+                lambda: _SelfClosingWrapper(log),
+                max_retries=0,
+                retry_predicate=lambda _: True,
+            )
         )
     assert sorted(log) == ["lines", "response"]
 
