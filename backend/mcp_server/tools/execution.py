@@ -222,12 +222,16 @@ def extract_document(
         # one checked above, but it is still the agent's to wait out — so
         # convert it rather than letting it fall through to the generic
         # "failed unexpectedly" branch below.
-        APIDeploymentRateLimiter.release_slot(organization, execution_id)
+        APIDeploymentRateLimiter.release_slot(
+            str(organization.organization_id), execution_id
+        )
         raise MCPToolError(
             f"Rate limit exceeded: {error.detail}. Retry once running extractions finish."
         ) from error
     except Exception as error:
-        APIDeploymentRateLimiter.release_slot(organization, execution_id)
+        APIDeploymentRateLimiter.release_slot(
+            str(organization.organization_id), execution_id
+        )
         # Redacted, and without a traceback: this exception comes from the
         # connector and execution stack, so it can carry a connection string or
         # a signed URL — and a log line outlives the request and is shipped to
