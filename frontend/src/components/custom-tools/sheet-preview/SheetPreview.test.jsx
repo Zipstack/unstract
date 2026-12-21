@@ -4,14 +4,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { columnName, SheetPreview } from "./SheetPreview";
 
 function sheet(overrides = {}) {
+  const rowCount = overrides.rowCount ?? 300;
+  const truncated = overrides.truncated ?? false;
   return {
     name: "Data",
     kind: "grid",
     hidden: false,
-    rowCount: 300,
+    rowCount,
     columnCount: 8,
     totalRows: 300,
-    truncated: false,
+    truncated,
+    // As a first read leaves it: Load all can read more below its limit.
+    loadable: truncated && rowCount < 500_000,
     merges: [],
     columnWidths: {},
     rowHeights: {},
@@ -469,6 +473,77 @@ describe("SheetPreview", () => {
     expect(handles[0].rows).toHaveBeenCalledWith(
       expect.objectContaining({ rowStart: 5000 }),
     );
+  });
+
+  it("says when rows past the Load all limit can't be read", async () => {
+    // What a Load all leaves for a sheet that claims rows past the limit.
+    const { open } = opener(
+      Promise.resolve({
+        sheets: [
+          sheet({
+            rowCount: 20_000,
+            totalRows: null,
+            truncated: true,
+            loadable: false,
+          }),
+        ],
+      }),
+    );
+    await renderPreview(open);
+    expect(
+      screen.getByText(
+        `This sheet may have rows past row ${(500_000).toLocaleString()}, which can't be previewed.`,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Load all rows" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps every block the cells in view need, past the budget", async () => {
+    // Cells of 2,000 characters make each block 10,000,000; a view across a
+    // row and a column boundary needs four, twice the budget.
+    const filler = ".".repeat(1_999);
+    const { open, handles } = opener(
+      Promise.resolve({
+        sheets: [sheet({ rowCount: 5000, columnCount: 120 })],
+      }),
+    );
+    open.mockImplementationOnce(() => {
+      const handle = {
+        info: Promise.resolve({
+          sheets: [sheet({ rowCount: 5000, columnCount: 120 })],
+        }),
+        rows: vi.fn(async (request) =>
+          (await cellsOf(request)).map((row) =>
+            row.map((text) => text + filler),
+          ),
+        ),
+        loadAll: vi.fn(),
+        destroy: vi.fn(),
+      };
+      handles.push(handle);
+      return handle;
+    });
+    const { container } = await renderPreview(open);
+    const body = container.querySelector("section");
+    await act(async () => {
+      body.scrollTop = 24 * 95;
+      body.scrollLeft = 96 * 48;
+      fireEvent.scroll(body);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const blocks = new Set(
+      handles[0].rows.mock.calls.map(
+        ([request]) => `${request.rowStart}:${request.columnStart}`,
+      ),
+    );
+    expect(blocks).toEqual(new Set(["0:0", "0:50", "100:0", "100:50"]));
+    expect(screen.getByText(/^AW96\./)).toBeInTheDocument();
+    expect(screen.getByText(/^AY101\./)).toBeInTheDocument();
   });
 
   it("offers no load-all past the limit", async () => {
