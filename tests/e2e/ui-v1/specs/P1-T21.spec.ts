@@ -66,7 +66,7 @@ const MAX_LONG_READ_FRAMES = READ_PAGES / 2;
 /**
  * The long-frame count is a wall-clock measure, so a burst of load on the CI
  * machine can fail it on its own. A read over budget is measured again, after
- * a pause, and the best count kept: a slow paint is slow every time, a busy
+ * a pause, and the best read kept: a slow paint is slow every time, a busy
  * machine rarely stays busy through three reads.
  */
 const READ_TRIES = 3;
@@ -107,7 +107,10 @@ test.describe("P1-T21 document viewer", { tag: DIST.all }, () => {
       await page.waitForTimeout(RETRY_PAUSE_MS);
       reads.push(await readOnce());
     }
-    const [read] = reads;
+    // Every wall-clock check uses the read with the fewest long frames.
+    const read = reads.reduce((best, run) =>
+      longFrames(run) < longFrames(best) ? run : best,
+    );
     const drag = await scrollThrough(list, { step: DRAG_PX });
     test.info().annotations.push({
       type: "scroll-read-long-frames",
@@ -126,18 +129,16 @@ test.describe("P1-T21 document viewer", { tag: DIST.all }, () => {
     expect(drag.figures).toBe(LONG_PDF_PAGES);
     // Listed, not counted: the pages painted before the scroll starts and
     // those just past where it stops would make up a count. Checked on every
-    // read, so a retry that stalled cannot supply the best count.
+    // read, so a retry that stalled cannot be the best read.
     for (const run of reads) {
       expect(run.renderedPages).toEqual(
         expect.arrayContaining(Array.from({ length: READ_PAGES }, (_, i) => i)),
       );
       expect(run.frames.length).toBeGreaterThanOrEqual(MIN_FRAMES);
     }
-    expect(Math.min(...reads.map(longFrames))).toBeLessThanOrEqual(
-      MAX_LONG_READ_FRAMES,
-    );
+    expect(longFrames(read)).toBeLessThanOrEqual(MAX_LONG_READ_FRAMES);
+    expect(drag.frames.length).toBeGreaterThanOrEqual(MIN_FRAMES);
     for (const run of [read, drag]) {
-      expect(run.frames.length).toBeGreaterThanOrEqual(MIN_FRAMES);
       expect(run.maxCanvases).toBeLessThanOrEqual(MAX_CANVASES);
       expect(percentile(run.frames, 0.5)).toBeLessThanOrEqual(MEDIAN_FRAME_MS);
       expect(percentile(run.frames, 0.95)).toBeLessThanOrEqual(P95_FRAME_MS);

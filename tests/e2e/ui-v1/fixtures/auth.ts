@@ -263,7 +263,7 @@ async function loginOss(
   }
   // 200 is the login form re-rendering: bad credentials, or not an OSS stack.
   if (login.status() !== 302) {
-    return failed(step, `expected 302, got ${login.status()}`);
+    return failed(step, `${retried}expected 302, got ${login.status()}`);
   }
   return await selectOrg(context);
 }
