@@ -87,6 +87,7 @@ def cache_metrics_response(
         "summary": CACHE_TTL_SUMMARY,
         "series": CACHE_TTL_SERIES,
         "workflow_token_usage": CACHE_TTL_WORKFLOW_USAGE,
+        "page_totals": CACHE_TTL_WORKFLOW_USAGE,
         "recent_activity": CACHE_TTL_OVERVIEW,
         "superextract": CACHE_TTL_OVERVIEW,
     }

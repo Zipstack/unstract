@@ -294,6 +294,8 @@ function MetricsDashboard() {
             <DeploymentUsageTable
               startDate={dateRange[0]?.toISOString()}
               endDate={dateRange[1]?.toISOString()}
+              overviewStart={dateRange[0]?.format()}
+              overviewEnd={dateRange[1]?.format()}
               refetchRef={deploymentRefetchRef}
             />
           </Col>

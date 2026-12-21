@@ -114,18 +114,25 @@ function useMetricsOverview(startDate = null, endDate = null) {
 const LOADING = { data: null, loading: true, error: "" };
 
 /**
- * Hook for fetching SuperExtract usage by extractor, API key and day (or
- * month, over 90 days).
+ * Hook for fetching one metrics endpoint over a date range.
  *
  * Takes the same dates as useMetricsOverview, so both cover the same range.
  *
+ * @param {string} endpoint - Path under /metrics/, also the cache name
+ * @param {string} failure - Shown when the server gives no reason
  * @param {string} startDate - Start date (ISO 8601)
  * @param {string} endDate - End date (ISO 8601)
  * @param {Object} sharedRefreshRef - The last Refresh, as in NOT_REFRESHED. Kept by
  *   the caller, so it outlives a closed tab.
  * @return {Object} { data, loading, error, refetch }
  */
-function useSuperExtractUsage(startDate, endDate, sharedRefreshRef = null) {
+function useRangeMetrics(
+  endpoint,
+  failure,
+  startDate,
+  endDate,
+  sharedRefreshRef = null,
+) {
   const ownRefreshRef = useRef(NOT_REFRESHED);
   const refreshRef = sharedRefreshRef ?? ownRefreshRef;
   const [state, setState] = useState(LOADING);
@@ -145,11 +152,7 @@ function useSuperExtractUsage(startDate, endDate, sharedRefreshRef = null) {
     }
 
     const cacheParams = { org: orgId, startDate, endDate };
-    const cached = getCached(
-      "superextract",
-      cacheParams,
-      refreshRef.current.at,
-    );
+    const cached = getCached(endpoint, cacheParams, refreshRef.current.at);
     if (cached) {
       setState({ range, data: cached, loading: false, error: "" });
       return;
@@ -166,9 +169,9 @@ function useSuperExtractUsage(startDate, endDate, sharedRefreshRef = null) {
         params.append("refresh", "true");
       }
       const { data } = await axiosPrivate.get(
-        `/api/v1/unstract/${orgId}/metrics/superextract/?${params}`,
+        `/api/v1/unstract/${orgId}/metrics/${endpoint}/?${params}`,
       );
-      setCache("superextract", cacheParams, data, requestedAt);
+      setCache(endpoint, cacheParams, data, requestedAt);
       if (request === latest.current) {
         setState({ range, data, loading: false, error: "" });
       }
@@ -178,11 +181,20 @@ function useSuperExtractUsage(startDate, endDate, sharedRefreshRef = null) {
           range,
           data: null,
           loading: false,
-          error: errorDetail(err) || "Failed to fetch SuperExtract usage",
+          error: errorDetail(err) || failure,
         });
       }
     }
-  }, [axiosPrivate, orgId, startDate, endDate, range, refreshRef]);
+  }, [
+    axiosPrivate,
+    endpoint,
+    failure,
+    orgId,
+    startDate,
+    endDate,
+    range,
+    refreshRef,
+  ]);
 
   useEffect(() => {
     fetchUsage();
@@ -202,6 +214,28 @@ function useSuperExtractUsage(startDate, endDate, sharedRefreshRef = null) {
     refetch,
   };
 }
+
+/**
+ * SuperExtract usage by extractor, API key and day (or month, over 90 days).
+ * See useRangeMetrics.
+ */
+const useSuperExtractUsage = (startDate, endDate, sharedRefreshRef) =>
+  useRangeMetrics(
+    "superextract",
+    "Failed to fetch SuperExtract usage",
+    startDate,
+    endDate,
+    sharedRefreshRef,
+  );
+
+/** Pages from workflow runs and from Prompt Studio. See useRangeMetrics. */
+const usePageTotals = (startDate, endDate) =>
+  useRangeMetrics(
+    "page-totals",
+    "Failed to fetch page totals",
+    startDate,
+    endDate,
+  );
 
 /**
  * Hook for fetching recent processing activity.
@@ -403,6 +437,7 @@ export {
   NOT_REFRESHED,
   useDeploymentUsage,
   useMetricsOverview,
+  usePageTotals,
   useRecentActivity,
   useSubscriptionUsage,
   useSuperExtractUsage,
