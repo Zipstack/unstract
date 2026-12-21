@@ -17,9 +17,11 @@ function failureOf(error) {
 
 /**
  * Opens a spreadsheet in its worker (the parser shared with v1) and tracks it
- * through loading, failure and ready. A request that times out or finds the
- * worker gone fails
- * the whole spreadsheet, since the worker that held it no longer exists.
+ * through loading, failure and ready. A read that times out or finds the
+ * worker gone fails the whole spreadsheet, since the worker that held it no
+ * longer exists. A "Load all" that times out ends the worker too, but the
+ * file did open: it is opened again in the background and the spreadsheet
+ * stays as it was.
  *
  * `source` is `{ kind: "spreadsheet", data, format, name }`, or null.
  */
@@ -33,6 +35,11 @@ function useSpreadsheet(source, open = openSpreadsheet) {
   useLayoutEffect(() => {
     openRef.current = open;
   }, [open]);
+  // Workers opened again after a timeout, stopped with the spreadsheet's own.
+  const reopenedRef = useRef(new Set());
+  // Every "Load all" queued on a worker fails when it times out; only the
+  // first opens the file again.
+  const retiredRef = useRef(new WeakSet());
 
   useEffect(() => {
     if (!source) {
@@ -62,9 +69,14 @@ function useSpreadsheet(source, open = openSpreadsheet) {
         }
       },
     );
+    const reopened = reopenedRef.current;
     return () => {
       live = false;
       handle.destroy();
+      for (const extra of reopened) {
+        extra.destroy();
+      }
+      reopened.clear();
     };
   }, [source, attempt]);
 
@@ -78,27 +90,27 @@ function useSpreadsheet(source, open = openSpreadsheet) {
   }
   const handle = current ? result.handle : null;
 
-  /** A failure that ends the worker ends the spreadsheet too. */
-  const failWith = useCallback(
-    (error) => {
-      if (!(error instanceof SpreadsheetError)) {
-        return;
-      }
-      const { failure } = error;
-      if (failure.kind === "timeout" || failure.kind === "failed") {
-        setResult((previous) =>
-          previous?.handle === handle && previous.state.status === "ready"
-            ? {
-                ...previous,
-                state: { status: "failed", failure },
-                handle: null,
-              }
-            : previous,
-        );
-      }
-    },
-    [handle],
-  );
+  /**
+   * A failure that ends the worker ends the spreadsheet too, unless that
+   * worker has already been replaced.
+   */
+  const failWith = useCallback((error, failed) => {
+    if (!(error instanceof SpreadsheetError)) {
+      return;
+    }
+    const { failure } = error;
+    if (failure.kind === "timeout" || failure.kind === "failed") {
+      setResult((previous) =>
+        previous?.handle === failed && previous.state.status === "ready"
+          ? {
+              ...previous,
+              state: { status: "failed", failure },
+              handle: null,
+            }
+          : previous,
+      );
+    }
+  }, []);
 
   const rows = useCallback(
     (block) => {
@@ -106,17 +118,57 @@ function useSpreadsheet(source, open = openSpreadsheet) {
         return Promise.reject(new SpreadsheetError(CLOSED));
       }
       return handle.rows(block).catch((error) => {
-        failWith(error);
+        failWith(error, handle);
         throw error;
       });
     },
     [handle, failWith],
   );
 
+  /** Opens the file again in place of a worker a timeout ended. */
+  const reopen = useCallback(
+    (dead) => {
+      if (!source) {
+        return;
+      }
+      const next = openRef.current(source);
+      reopenedRef.current.add(next);
+      setResult((previous) =>
+        previous?.handle === dead ? { ...previous, handle: next } : previous,
+      );
+      next.info.then(
+        (info) =>
+          setResult((previous) =>
+            previous?.handle === next
+              ? {
+                  ...previous,
+                  state: { status: "ready", sheets: info.sheets },
+                }
+              : previous,
+          ),
+        (error) =>
+          setResult((previous) =>
+            previous?.handle === next
+              ? {
+                  ...previous,
+                  state: { status: "failed", failure: failureOf(error) },
+                  handle: null,
+                }
+              : previous,
+          ),
+      );
+    },
+    [source],
+  );
+
+  /**
+   * Reads a cut-short sheet again, up to the "Load all" limit. Resolves with
+   * why it failed, or null; a failure here is the sheet's, not the file's.
+   */
   const loadAll = useCallback(
     async (sheet) => {
       if (!handle) {
-        return;
+        return CLOSED;
       }
       try {
         const meta = await handle.loadAll(sheet);
@@ -132,11 +184,17 @@ function useSpreadsheet(source, open = openSpreadsheet) {
           );
           return { ...previous, state: { status: "ready", sheets } };
         });
+        return null;
       } catch (error) {
-        failWith(error);
+        const failure = failureOf(error);
+        if (failure.kind === "timeout" && !retiredRef.current.has(handle)) {
+          retiredRef.current.add(handle);
+          reopen(handle);
+        }
+        return failure;
       }
     },
-    [handle, failWith],
+    [handle, reopen],
   );
 
   const retry = useCallback(() => setAttempt((value) => value + 1), []);

@@ -127,28 +127,41 @@ SheetMessage.propTypes = {
   sheet: PropTypes.object.isRequired,
 };
 
-function TruncationNotice({ sheet, onLoadAll }) {
+/** Why "Load all" did not finish, said in place of the button. */
+function loadAllFailureText(kind) {
+  return kind === "timeout"
+    ? "Loading all rows took too long."
+    : "The rest of this sheet couldn't be read.";
+}
+
+function TruncationNotice({ sheet, failure, onLoadAll }) {
   const [loading, setLoading] = useState(false);
   const canLoadAll = sheet.rowCount < MAX_LOAD_ALL_ROWS;
   const loadAll = () => {
     setLoading(true);
     const done = () => setLoading(false);
-    // A failed load is the preview's to report; the button only stops spinning.
     onLoadAll().then(done, done);
   };
+  const shown = sheet.rowCount.toLocaleString();
+  let detail = "Large sheets open cut short so the preview stays fast.";
+  if (!canLoadAll) {
+    detail = `Sheets longer than ${MAX_LOAD_ALL_ROWS.toLocaleString()} rows can't be previewed in full.`;
+  } else if (failure) {
+    detail = loadAllFailureText(failure);
+  } else if (sheet.totalRows === null) {
+    detail = "The sheet may have more rows than were read.";
+  }
   return (
     <output className="m-2 flex items-start gap-2 rounded-md border border-border bg-muted px-3 py-2 text-sm">
       <Info className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="font-medium text-foreground">
-          {`Showing the first ${sheet.rowCount.toLocaleString()} of ${sheet.totalRows.toLocaleString()} rows`}
+          {sheet.totalRows === null
+            ? `Showing the first ${shown} rows`
+            : `Showing the first ${shown} of ${sheet.totalRows.toLocaleString()} rows`}
         </span>
-        <span className="text-muted-foreground">
-          {canLoadAll
-            ? "Large sheets open cut short so the preview stays fast."
-            : `Sheets longer than ${MAX_LOAD_ALL_ROWS.toLocaleString()} rows can't be previewed in full.`}
-        </span>
-        {canLoadAll && (
+        <span className="text-muted-foreground">{detail}</span>
+        {canLoadAll && !failure && (
           <Button
             size="xs"
             variant="outline"
@@ -165,6 +178,7 @@ function TruncationNotice({ sheet, onLoadAll }) {
 
 TruncationNotice.propTypes = {
   sheet: PropTypes.object.isRequired,
+  failure: PropTypes.string,
   onLoadAll: PropTypes.func.isRequired,
 };
 
@@ -198,6 +212,7 @@ function SheetGrid({ sheet, index, readBlock }) {
   }, []);
 
   const { rowCount, columnCount, rowHeights, columnWidths, merges } = sheet;
+  const cachedForRef = useRef(rowCount);
   const rowStarts = useMemo(
     () => offsets(rowCount, rowHeights, DEFAULT_ROW_PX),
     [rowCount, rowHeights],
@@ -244,6 +259,13 @@ function SheetGrid({ sheet, index, readBlock }) {
   // Fetch the blocks the visible cells fall in that are not cached yet, and
   // those holding the text of visible merges, which is in their top-left cell.
   useEffect(() => {
+    // "Load all" changes only the row count. The grid stays, and with it the
+    // scroll position, but its blocks are read again into an empty cache.
+    if (cachedForRef.current !== rowCount) {
+      cachedForRef.current = rowCount;
+      blocksRef.current = new Map();
+      charsRef.current = new Map();
+    }
     if (lastRow < firstRow || lastColumn < firstColumn) {
       return;
     }
@@ -322,6 +344,7 @@ function SheetGrid({ sheet, index, readBlock }) {
   }, [
     index,
     readBlock,
+    rowCount,
     firstRow,
     lastRow,
     firstColumn,
@@ -479,35 +502,25 @@ SheetGrid.propTypes = {
 
 /**
  * A spreadsheet's sheets: one sheet's cells at a time, with a tab per sheet
- * below them, as in Excel. Read-only. Keys while the cells have focus: the
- * arrow keys and PageUp/PageDown scroll, Ctrl/⌘+PageUp/PageDown switch sheets.
+ * below them, as in Excel. Read-only. While the cells have focus, the arrow
+ * keys and PageUp/PageDown scroll.
  */
 function SheetTabs({ sheets, readBlock, onLoadAll }) {
   const [active, setActive] = useState(() => firstShown(sheets));
+  // Why "Load all" failed, by sheet; that sheet keeps the rows it has.
+  const [loadFailures, setLoadFailures] = useState(() => new Map());
   const sheet = sheets[active] ?? sheets[0];
   const panelRef = useRef(null);
-  // Set by a keyboard switch, whose focused grid goes with the old sheet.
-  const refocusRef = useRef(false);
+  const activeRef = useRef(active);
+  activeRef.current = active;
 
-  // After the render a keyboard switch causes, focus what replaced the grid.
-  useEffect(() => {
-    if (!refocusRef.current) {
-      return;
-    }
-    refocusRef.current = false;
-    const panel = panelRef.current;
-    (panel?.querySelector("section") ?? panel)?.focus();
-  });
-
-  const keyDown = (event) => {
-    const modifier = event.ctrlKey || event.metaKey;
-    if (modifier && (event.key === "PageUp" || event.key === "PageDown")) {
-      event.preventDefault();
-      const step = event.key === "PageUp" ? -1 : 1;
-      refocusRef.current = true;
-      setActive((current) =>
-        Math.min(Math.max(current + step, 0), sheets.length - 1),
-      );
+  const loadAll = async (index) => {
+    const failure = await onLoadAll(index);
+    if (failure) {
+      setLoadFailures((previous) => new Map(previous).set(index, failure.kind));
+    } else if (activeRef.current === index) {
+      // The button that had focus is gone; the rows it loaded are next.
+      panelRef.current?.querySelector("section")?.focus();
     }
   };
 
@@ -519,28 +532,24 @@ function SheetTabs({ sheets, readBlock, onLoadAll }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {/* biome-ignore lint/a11y/noNoninteractiveElementInteractions: keys from the focused cells or sheet message bubble here, which outlives a sheet switch */}
       <div
         ref={panelRef}
         role="tabpanel"
         aria-label={sheet.name}
-        // Focused only after a keyboard switch to a sheet with no cells.
-        tabIndex={-1}
-        onKeyDown={keyDown}
         className="flex min-h-0 flex-1 flex-col outline-none"
       >
         {showGrid && sheet.truncated && (
           <TruncationNotice
             // A new notice per sheet, so a "Load all" in progress stays with its sheet.
-            key={active}
+            key={`notice:${active}`}
             sheet={sheet}
-            onLoadAll={() => onLoadAll(active)}
+            failure={loadFailures.get(active)}
+            onLoadAll={() => loadAll(active)}
           />
         )}
         {showGrid ? (
           <SheetGrid
-            // Rows read again after "Load all" start from an empty cache.
-            key={`${active}:${sheet.rowCount}`}
+            key={`grid:${active}`}
             sheet={sheet}
             index={active}
             readBlock={readBlock}

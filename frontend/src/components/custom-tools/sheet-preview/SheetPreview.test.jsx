@@ -151,7 +151,7 @@ describe("SheetPreview", () => {
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
   });
 
-  it("switches sheets with Ctrl+PageDown and Ctrl+PageUp", async () => {
+  it("leaves Ctrl+PageUp/PageDown to the browser", async () => {
     const { open } = opener(
       Promise.resolve({
         sheets: [sheet({ name: "One" }), sheet({ name: "Two" })],
@@ -159,43 +159,14 @@ describe("SheetPreview", () => {
     );
     await renderPreview(open);
     const region = screen.getByRole("region", { name: "Sheet One" });
-
+    // Browsers switch their own tabs with these keys, so the sheet stays.
     fireEvent.keyDown(region, { key: "PageDown", ctrlKey: true });
-    expect(screen.getAllByRole("tab")[1]).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-    fireEvent.keyDown(screen.getByRole("region", { name: "Sheet Two" }), {
-      key: "PageUp",
-      metaKey: true,
-    });
     expect(screen.getAllByRole("tab")[0]).toHaveAttribute(
       "aria-selected",
       "true",
     );
-  });
-
-  it("keeps the sheet keys working after a keyboard switch", async () => {
-    const { open } = opener(
-      Promise.resolve({
-        sheets: [
-          sheet({ name: "One" }),
-          sheet({ name: "Chart", kind: "chart", rowCount: 0, columnCount: 0 }),
-        ],
-      }),
-    );
-    await renderPreview(open);
-    fireEvent.keyDown(screen.getByRole("region", { name: "Sheet One" }), {
-      key: "PageDown",
-      ctrlKey: true,
-    });
-    expect(screen.getByText("This sheet is a chart")).toBeInTheDocument();
-    // The grid went with its sheet; focus moves to the panel, so the keys still work.
-    expect(document.activeElement).toBe(screen.getByRole("tabpanel"));
-    fireEvent.keyDown(document.activeElement, { key: "PageUp", ctrlKey: true });
-    expect(document.activeElement).toBe(
-      screen.getByRole("region", { name: "Sheet One" }),
-    );
+    fireEvent.click(screen.getByRole("tab", { name: "Two" }));
+    expect(screen.getByRole("region", { name: "Sheet Two" })).toBeVisible();
   });
 
   it("draws a block that arrives after a scroll", async () => {
@@ -404,6 +375,100 @@ describe("SheetPreview", () => {
       ),
     ).not.toBeInTheDocument();
     expect(screen.getByRole("table")).toHaveAttribute("aria-rowcount", "25001");
+  });
+
+  it("says a sheet may have more rows when its size is unknown", async () => {
+    const { open } = opener(
+      Promise.resolve({
+        sheets: [sheet({ rowCount: 10_000, totalRows: null, truncated: true })],
+      }),
+    );
+    await renderPreview(open);
+    expect(
+      screen.getByText(`Showing the first ${(10_000).toLocaleString()} rows`),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("The sheet may have more rows than were read."),
+    ).toBeInTheDocument();
+  });
+
+  it.each([
+    ["failed", "The rest of this sheet couldn't be read."],
+    ["timeout", "Loading all rows took too long."],
+  ])("keeps the cells when Load all fails with %s", async (kind, text) => {
+    const short = sheet({
+      rowCount: 10_000,
+      totalRows: 25_001,
+      truncated: true,
+    });
+    const { open, handles } = opener(Promise.resolve({ sheets: [short] }));
+    await renderPreview(open);
+    handles[0].loadAll.mockRejectedValue(
+      new SpreadsheetError(
+        kind === "timeout" ? { kind } : { kind, message: "x" },
+      ),
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Load all rows" }));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByText(text)).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Load all rows" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("table")).toBeInTheDocument();
+    // A timeout ends the worker, so the file is opened again behind it.
+    expect(open).toHaveBeenCalledTimes(kind === "timeout" ? 2 : 1);
+    if (kind === "timeout") {
+      // Rows not yet read come from the new worker.
+      const body = document.querySelector("section");
+      await act(async () => {
+        body.scrollTop = 24 * 3000;
+        fireEvent.scroll(body);
+        await Promise.resolve();
+      });
+      expect(handles[1].rows).toHaveBeenCalledWith(
+        expect.objectContaining({ rowStart: 3000 }),
+      );
+      expect(handles[0].rows).not.toHaveBeenCalledWith(
+        expect.objectContaining({ rowStart: 3000 }),
+      );
+    }
+  });
+
+  it("keeps the scroll position through Load all, and focuses the rows", async () => {
+    const short = sheet({
+      rowCount: 10_000,
+      totalRows: 20_000,
+      truncated: true,
+    });
+    const { open, handles } = opener(Promise.resolve({ sheets: [short] }));
+    const { container } = await renderPreview(open);
+    const body = container.querySelector("section");
+    await act(async () => {
+      body.scrollTop = 24 * 5000;
+      fireEvent.scroll(body);
+      await Promise.resolve();
+    });
+    handles[0].loadAll.mockResolvedValue(
+      sheet({ rowCount: 20_000, totalRows: 20_000 }),
+    );
+    handles[0].rows.mockClear();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Load all rows" }));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(container.querySelector("section")).toBe(body);
+    expect(body.scrollTop).toBe(24 * 5000);
+    expect(document.activeElement).toBe(body);
+    expect(handles[0].rows).toHaveBeenCalledWith(
+      expect.objectContaining({ rowStart: 5000 }),
+    );
   });
 
   it("offers no load-all past the limit", async () => {
