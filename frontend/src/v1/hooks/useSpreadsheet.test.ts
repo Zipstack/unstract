@@ -17,6 +17,7 @@ const META: SheetMeta = {
   columnCount: 2,
   totalRows: 50,
   truncated: true,
+  loadable: true,
   merges: [],
   columnWidths: {},
   rowHeights: {},

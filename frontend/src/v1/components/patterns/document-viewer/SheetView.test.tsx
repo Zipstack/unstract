@@ -26,14 +26,18 @@ function scrollBody(container: HTMLElement): HTMLElement {
 }
 
 function sheet(overrides: Partial<SheetMeta> = {}): SheetMeta {
+  const rowCount = overrides.rowCount ?? 300;
+  const truncated = overrides.truncated ?? false;
   return {
     name: "Data",
     kind: "grid",
     hidden: false,
-    rowCount: 300,
+    rowCount,
     columnCount: 8,
     totalRows: 300,
-    truncated: false,
+    truncated,
+    // As a first read leaves it: Load all can read more below its limit.
+    loadable: truncated && rowCount < 500_000,
     merges: [],
     columnWidths: {},
     rowHeights: {},
@@ -250,6 +254,36 @@ describe("SheetView", () => {
     expect(firstBlockReads()).toBe(2);
   });
 
+  it("keeps every block the cells in view need, past the budget", async () => {
+    // Cells of 2,000 characters make each block 10,000,000; a view across a
+    // row and a column boundary needs four, twice the budget.
+    const filler = ".".repeat(1_999);
+    const heavy = vi.fn(async (request: Parameters<typeof readBlock>[0]) =>
+      (await readBlock(request)).map((row) => row.map((text) => text + filler)),
+    );
+    const { container } = await renderSheets(
+      [sheet({ rowCount: 5000, columnCount: 120 })],
+      { readBlock: heavy },
+    );
+    const body = scrollBody(container);
+    await act(async () => {
+      body.scrollTop = 24 * 95;
+      body.scrollLeft = 96 * 48;
+      fireEvent.scroll(body);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const blocks = new Set(
+      heavy.mock.calls.map(([r]) => `${r.rowStart}:${r.columnStart}`),
+    );
+    expect(blocks).toEqual(new Set(["0:0", "0:50", "100:0", "100:50"]));
+    // The first block to arrive is still drawn, beside the last.
+    expect(screen.getByText(/^AW96\./)).toBeTruthy();
+    expect(screen.getByText(/^AY101\./)).toBeTruthy();
+  });
+
   it("keeps to the budget when blocks arrive after later scrolls", async () => {
     const long = "x".repeat(1_000);
     let release: () => void = () => undefined;
@@ -458,6 +492,27 @@ describe("SheetView", () => {
     expect(columnHeader.style.transform).toBe(`translateX(${-96 * 60}px)`);
     expect(rowHeader.style.transform).toBe(`translateY(${-24 * 300}px)`);
     expect(screen.getByText("BI301")).toBeTruthy();
+  });
+
+  it("says when rows past the Load all limit can't be read", async () => {
+    // What a Load all leaves for a sheet that claims rows past the limit.
+    await renderSheets([
+      sheet({
+        rowCount: 20_000,
+        totalRows: null,
+        truncated: true,
+        loadable: false,
+      }),
+    ]);
+    expect(
+      screen.getByText(`Showing the first ${(20_000).toLocaleString()} rows`),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        `This sheet may have rows past row ${(500_000).toLocaleString()}, which can't be previewed.`,
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Load all rows" })).toBeNull();
   });
 
   it("says when a sheet is too long to load in full", async () => {
