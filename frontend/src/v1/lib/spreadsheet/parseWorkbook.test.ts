@@ -8,11 +8,41 @@ import { utils, type WorkBook } from "xlsx";
 import {
   cellText,
   failureOf,
-  parseSheet,
+  type ParsedSheet,
+  parseSheets,
   parseWorkbook,
   readBlock,
   summarise,
 } from "./parseWorkbook";
+
+function sheetAt(
+  sheets: ReturnType<typeof parseSheets>,
+  index: number,
+): ParsedSheet {
+  const sheet = sheets.get(index);
+  if (!sheet) {
+    throw new Error(`no sheet ${index}`);
+  }
+  return sheet;
+}
+
+/** An xlsx of `rows` rows whose `<dimension>` is replaced, or dropped. */
+function claimingXlsx(rows: number, claim: string | null): Uint8Array {
+  return withEntryText(
+    workbookBytes(
+      bookWith(
+        utils.aoa_to_sheet(Array.from({ length: rows }, (_, r) => [r, "x"])),
+      ),
+      "xlsx",
+    ),
+    "xl/worksheets/sheet1.xml",
+    (xml) =>
+      xml.replace(
+        /<dimension ref="[^"]*"\/>/,
+        claim === null ? "" : `<dimension ref="${claim}"/>`,
+      ),
+  );
+}
 
 function bookWith(sheet: ReturnType<typeof utils.aoa_to_sheet>): WorkBook {
   const book = utils.book_new();
@@ -86,9 +116,13 @@ describe("parseWorkbook", () => {
     utils.sheet_add_aoa(sheet, [["far"]], { origin: "A20001" });
     const bytes = workbookBytes(bookWith(sheet), format);
     const [parsed] = parseWorkbook(bytes, 10_000).sheets;
-    expect(parsed.meta).toMatchObject({ totalRows: 20_001, truncated: true });
+    expect(parsed.meta).toMatchObject({
+      rowCount: 1,
+      totalRows: null,
+      truncated: true,
+    });
 
-    const all = parseSheet(bytes, 0, 500_000);
+    const all = sheetAt(parseSheets(bytes, 0, 500_000), 0);
     expect(all.meta).toMatchObject({ rowCount: 20_001, truncated: false });
     expect(
       readBlock(all, {
@@ -100,15 +134,67 @@ describe("parseWorkbook", () => {
     ).toEqual([["far"]]);
   });
 
+  it("says a sheet that fills the limit may have more, when it states no size", () => {
+    // openpyxl's write-only mode writes no <dimension>.
+    const bytes = claimingXlsx(20_000, null);
+    const [open] = parseWorkbook(bytes, 10_000).sheets;
+    expect(open.meta).toMatchObject({
+      rowCount: 10_000,
+      totalRows: null,
+      truncated: true,
+    });
+    expect(sheetAt(parseSheets(bytes, 0, 500_000), 0).meta).toMatchObject({
+      rowCount: 20_000,
+      totalRows: 20_000,
+      truncated: false,
+    });
+  });
+
+  it.each([
+    ["A1:B1048576", 5],
+    ["A1:B200000", 5],
+    ["A1:B1048576", 20_000],
+  ])("settles a claim of %s over %i rows once all rows are read", (claim, rows) => {
+    const bytes = claimingXlsx(rows, claim);
+    const [open] = parseWorkbook(bytes, 10_000).sheets;
+    expect(open.meta.truncated).toBe(true);
+    expect(open.meta.rowCount).toBe(Math.min(rows, 10_000));
+    // The claim is the total only beside a full read, where it is plausible.
+    expect(open.meta.totalRows).toBe(rows > 10_000 ? 1_048_576 : null);
+    expect(sheetAt(parseSheets(bytes, 0, 500_000), 0).meta).toMatchObject({
+      rowCount: rows,
+      totalRows: rows,
+      truncated: false,
+    });
+  });
+
+  it("sizes a sheet by its cells, not by a claim within the limit", () => {
+    const [sheet] = parseWorkbook(claimingXlsx(5, "A1:B5000")).sheets;
+    expect(sheet.meta).toMatchObject({
+      rowCount: 5,
+      totalRows: 5,
+      truncated: false,
+    });
+  });
+
+  it.each([
+    ["xlsx", [1]],
+    ["xls", [0, 1]],
+    ["ods", [0, 1]],
+  ] as const)("returns every sheet a %s read parsed", (format, positions) => {
+    const bytes = workbookBytes(sampleWorkbook(), format);
+    expect([...parseSheets(bytes, 1, 1000).keys()]).toEqual(positions);
+  });
+
   it("reads one sheet again with a higher limit", () => {
     const bytes = workbookBytes(sampleWorkbook(100), "xlsx");
-    const sheet = parseSheet(bytes, 0, 1000);
+    const sheet = sheetAt(parseSheets(bytes, 0, 1000), 0);
     expect(sheet.meta).toMatchObject({
       name: "Data",
       rowCount: 102,
       truncated: false,
     });
-    expect(parseSheet(bytes, 1, 1000).meta.name).toBe("Empty");
+    expect(sheetAt(parseSheets(bytes, 1, 1000), 1).meta.name).toBe("Empty");
   });
 
   it("clamps a range past Excel's size and clips merges to the sheet", () => {
@@ -130,12 +216,12 @@ describe("parseWorkbook", () => {
           ),
     );
     const [parsed] = parseWorkbook(crafted).sheets;
-    // The claim does not inflate the grid. Past the row limit it is the only
-    // trace of sparse rows, so "Load all rows" is offered.
+    // The claim does not inflate the grid, and is no total: past the row
+    // limit it may be sparse rows or a lie, so "Load all rows" settles it.
     expect(parsed.meta).toMatchObject({
       rowCount: 1,
       columnCount: 2,
-      totalRows: 1_048_576,
+      totalRows: null,
       truncated: true,
     });
     // Within the limit, a claim never marks a sheet as cut short.
@@ -154,6 +240,45 @@ describe("parseWorkbook", () => {
     expect(parsed.meta.merges).toEqual([
       { top: 0, left: 0, bottom: 0, right: 1 },
     ]);
+  });
+
+  it("clamps a sheet wider than Excel to Excel's columns", () => {
+    // A cell written past column XFD, the last Excel has.
+    const bytes = withEntryText(
+      workbookBytes(bookWith(utils.aoa_to_sheet([["a"]])), "xlsx"),
+      "xl/worksheets/sheet1.xml",
+      (xml) =>
+        xml
+          .replace(/<dimension ref="[^"]*"\/>/, "")
+          .replace(
+            /<\/row>/,
+            '<c r="ZZZ1" t="inlineStr"><is><t>far</t></is></c></row>',
+          ),
+    );
+    expect(parseWorkbook(bytes).sheets[0].meta.columnCount).toBe(16_384);
+  });
+
+  it("keeps at most MAX_MERGES merged ranges", () => {
+    const merges = Array.from(
+      { length: 10_001 },
+      (_, r) => `<mergeCell ref="A${r + 1}:B${r + 1}"/>`,
+    ).join("");
+    const bytes = withEntryText(
+      workbookBytes(
+        bookWith(
+          utils.aoa_to_sheet(Array.from({ length: 10_001 }, () => ["a", "b"])),
+        ),
+        "xlsx",
+      ),
+      "xl/worksheets/sheet1.xml",
+      (xml) =>
+        xml.replace(
+          "</sheetData>",
+          `</sheetData><mergeCells count="10001">${merges}</mergeCells>`,
+        ),
+    );
+    const [sheet] = parseWorkbook(bytes, 20_000).sheets;
+    expect(sheet.meta.merges).toHaveLength(10_000);
   });
 
   it("caps column widths and row heights a file claims", () => {

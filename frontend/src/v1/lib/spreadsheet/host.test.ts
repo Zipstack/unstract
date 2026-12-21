@@ -1,9 +1,12 @@
 import {
+  cyrillicBiff5,
   encryptedXlsxBytes,
   sampleWorkbook,
+  withEntryText,
   workbookBytes,
 } from "@v1/test/fixtures/spreadsheets";
 import { describe, expect, it } from "vitest";
+import { set_cptable, utils } from "xlsx";
 import { createSpreadsheetHost } from "./host";
 import type { SpreadsheetFormat } from "./types";
 
@@ -99,6 +102,114 @@ describe("createSpreadsheetHost", () => {
         columnEnd: 1,
       }),
     ).toMatchObject({ ok: true, rows: [["flag"]] });
+  });
+
+  it("keeps the rows on screen when the rest of a sheet cannot be read", async () => {
+    const sheet = utils.aoa_to_sheet(
+      Array.from({ length: 10_501 }, (_, r) => [`r${r}`]),
+    );
+    const book = utils.book_new();
+    utils.book_append_sheet(book, sheet, "S");
+    // A cell past the first read points at a shared string that is missing.
+    const bytes = withEntryText(
+      workbookBytes(book, "xlsx"),
+      "xl/worksheets/sheet1.xml",
+      (xml) =>
+        xml.replace(
+          /<c r="A10200"[^>]*>[\s\S]*?<\/c>/,
+          '<c r="A10200" t="s"><v>999999</v></c>',
+        ),
+    );
+    const host = createSpreadsheetHost();
+    await host.handle({
+      id: 1,
+      type: "open",
+      bytes: buffer(bytes),
+      format: "xlsx",
+    });
+    expect(await host.handle({ id: 2, type: "loadAll", sheet: 0 })).toEqual({
+      id: 2,
+      ok: false,
+      failure: {
+        kind: "failed",
+        message: "The rest of this sheet could not be read.",
+      },
+    });
+    expect(
+      await host.handle({
+        id: 3,
+        type: "rows",
+        sheet: 0,
+        rowStart: 9_999,
+        rowEnd: 10_000,
+        columnStart: 0,
+        columnEnd: 1,
+      }),
+    ).toMatchObject({ ok: true, rows: [["r9999"]] });
+  });
+
+  it.each([
+    "xls",
+    "ods",
+  ] as const)("keeps the other sheets a %s Load all read too", async (format) => {
+    const book = utils.book_new();
+    for (const name of ["A", "B"]) {
+      utils.book_append_sheet(
+        book,
+        utils.aoa_to_sheet(
+          Array.from({ length: 10_050 }, (_, r) => [`${name}${r}`]),
+        ),
+        name,
+      );
+    }
+    const host = createSpreadsheetHost();
+    await host.handle({
+      id: 1,
+      type: "open",
+      bytes: buffer(workbookBytes(book, format)),
+      format,
+    });
+    await host.handle({ id: 2, type: "loadAll", sheet: 0 });
+    expect(
+      await host.handle({
+        id: 3,
+        type: "rows",
+        sheet: 1,
+        rowStart: 10_049,
+        rowEnd: 10_050,
+        columnStart: 0,
+        columnEnd: 1,
+      }),
+    ).toMatchObject({ ok: true, rows: [["B10049"]] });
+    expect(
+      await host.handle({ id: 4, type: "loadAll", sheet: 1 }),
+    ).toMatchObject({
+      ok: true,
+      sheet: { name: "B", rowCount: 10_050, truncated: false },
+    });
+  });
+
+  it("reads the text of an Excel 95 file in its own code page", async () => {
+    // Undo any tables an earlier read left behind; the host loads its own.
+    set_cptable({});
+    const host = createSpreadsheetHost();
+    await host.handle({
+      id: 1,
+      type: "open",
+      bytes: buffer(cyrillicBiff5()),
+      format: "xls",
+    });
+    expect(
+      await host.handle({
+        id: 2,
+        type: "rows",
+        sheet: 0,
+        rowStart: 0,
+        rowEnd: 1,
+        columnStart: 0,
+        columnEnd: 1,
+      }),
+    ).toMatchObject({ ok: true, rows: [["Привет"]] });
   });
 
   it("answers a request for a sheet that does not exist", async () => {

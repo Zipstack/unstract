@@ -10,6 +10,7 @@ import {
   type CellObject,
   type ParsingOptions,
   read,
+  set_cptable,
   utils,
   type WorkSheet,
 } from "xlsx";
@@ -19,6 +20,7 @@ import {
   EXCEL_MAX_ROWS,
   MAX_BLOCK_CELLS,
   MAX_CELL_TEXT,
+  MAX_LOAD_ALL_ROWS,
   MAX_MERGES,
 } from "./limits";
 import type {
@@ -38,8 +40,8 @@ const READ_OPTIONS: ParsingOptions = {
   dense: true,
   cellFormula: false,
   cellHTML: false,
-  // Needed for column widths and row heights; SheetJS CE reads no fonts,
-  // fills or borders whatever this says.
+  // Needed for column widths and row heights. Fills are read too, and
+  // unused; SheetJS CE reads no fonts or borders.
   cellStyles: true,
   cellText: true,
   cellDates: false,
@@ -144,6 +146,38 @@ function emptyMeta(
   };
 }
 
+/** Rows up to and including the last one holding a cell. */
+function filledRows(cells: ParsedSheet["cells"]): number {
+  for (let r = cells.length - 1; r >= 0; r -= 1) {
+    if (cells[r]?.some((cell) => cell !== undefined)) {
+      return r + 1;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Whether a sheet read with a row limit has more rows than it shows. A read
+ * that filled the limit may stop mid-sheet; a claim past the limit may be
+ * rows beyond a gap, or a file overstating its size. "Load all" settles
+ * both: at MAX_LOAD_ALL_ROWS a read that stopped short is the whole sheet.
+ * The claim is given as the total only beside a full read, where it is
+ * plausible; otherwise the total is unknown.
+ */
+function cutShort(
+  rows: number,
+  claimed: number,
+  sheetRows: number,
+): Pick<SheetMeta, "truncated" | "totalRows"> {
+  if (rows >= sheetRows) {
+    return { truncated: true, totalRows: claimed > rows ? claimed : null };
+  }
+  if (claimed > sheetRows && sheetRows < MAX_LOAD_ALL_ROWS) {
+    return { truncated: true, totalRows: null };
+  }
+  return { truncated: false, totalRows: rows };
+}
+
 function toParsedSheet(
   name: string,
   sheet: WorkSheet | undefined,
@@ -156,16 +190,15 @@ function toParsedSheet(
   if (sheet["!type"] === "chart") {
     return { meta: emptyMeta(name, "chart", hidden), cells: [] };
   }
-  // Read with a row limit, SheetJS keeps the range the file claims in
-  // `!fullref`. For an xlsx, `!ref` then spans only the cells it read, so
-  // rows past the limit beyond a gap leave no trace but that claim. The sheet
-  // counts as cut short when the limit was reached or the claim goes past
-  // it; the grid itself never grows to a claim, which can be anything.
+  // `!ref` is no guide to the rows a sheet holds: it is the file's own
+  // claim for an xls or ods, and for an xlsx read with a row limit it may
+  // span only part of the cells. So the grid is as tall as the cells SheetJS
+  // actually read, and never grows to a claim, which can be anything.
   const shown = extent(sheet["!ref"]);
-  const claimed = extent(sheet["!fullref"]);
-  const cut = shown.rows >= sheetRows || claimed.rows > sheetRows;
-  const totalRows = cut ? Math.max(claimed.rows, shown.rows) : shown.rows;
-  const rows = shown.rows;
+  const cells = sheet["!data"] ?? [];
+  const rows = Math.min(filledRows(cells), shown.rows);
+  const claimed = Math.max(extent(sheet["!fullref"]).rows, shown.rows);
+  const { truncated, totalRows } = cutShort(rows, claimed, sheetRows);
   return {
     meta: {
       name,
@@ -174,7 +207,7 @@ function toParsedSheet(
       rowCount: rows,
       columnCount: shown.columns,
       totalRows,
-      truncated: totalRows > rows,
+      truncated,
       merges: clippedMerges(sheet, rows, shown.columns),
       columnWidths: sizes(
         sheet["!cols"],
@@ -189,7 +222,7 @@ function toParsedSheet(
         MAX_ROW_PX,
       ),
     },
-    cells: sheet["!data"] ?? [],
+    cells,
   };
 }
 
@@ -212,16 +245,41 @@ export function parseWorkbook(
   };
 }
 
-/** Reads one sheet again, by position, with a different row limit. */
-export function parseSheet(
+/**
+ * Reads one sheet again, by position, with a different row limit. SheetJS
+ * honours the choice of sheet only for xlsx: an xls or ods read parses every
+ * sheet, so every sheet the read produced is returned, by position.
+ */
+export function parseSheets(
   bytes: Uint8Array,
   index: number,
   sheetRows: number,
-): ParsedSheet {
+): ReadonlyMap<number, ParsedSheet> {
   const workbook = read(bytes, { ...READ_OPTIONS, sheetRows, sheets: index });
-  const name = workbook.SheetNames[index] ?? "";
-  const hidden = Boolean(workbook.Workbook?.Sheets?.[index]?.Hidden);
-  return toParsedSheet(name, workbook.Sheets[name], hidden, sheetRows);
+  const states = workbook.Workbook?.Sheets ?? [];
+  const parsed = new Map<number, ParsedSheet>();
+  workbook.SheetNames.forEach((name, position) => {
+    if (position === index || workbook.Sheets[name]) {
+      parsed.set(
+        position,
+        toParsedSheet(
+          name,
+          workbook.Sheets[name],
+          Boolean(states[position]?.Hidden),
+          sheetRows,
+        ),
+      );
+    }
+  });
+  return parsed;
+}
+
+/**
+ * Loads the code page tables an Excel 95 or older xls needs for text outside
+ * Latin-1. They are large, so only an xls loads them; the import is cached.
+ */
+export async function loadCodePages(): Promise<void> {
+  set_cptable(await import("xlsx/dist/cpexcel.full.mjs"));
 }
 
 export function summarise(workbook: ParsedWorkbook): WorkbookInfo {
