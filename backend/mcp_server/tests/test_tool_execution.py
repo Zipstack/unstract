@@ -11,7 +11,12 @@ Mocked at the ``DeploymentHelper`` boundary so no database or Celery is needed.
 
 from __future__ import annotations
 
+<<<<<<< HEAD
 from unittest.mock import patch
+=======
+import uuid
+from unittest.mock import ANY, patch
+>>>>>>> 2a21ceee7 (UN-4803 [FIX] Release the API-deployment slot by org id, not the Organization (#2702))
 
 from django.test import SimpleTestCase
 from rest_framework.exceptions import ValidationError
@@ -225,7 +230,8 @@ class ExtractDocumentTest(SimpleTestCase):
             with self.assertRaises(MCPToolError):
                 extract_document(self.context, document_urls=[DOC_URL])
 
-        release.assert_called_once()
+        # By org id string: release_slot formats it into the Redis key.
+        release.assert_called_once_with("org-mcp", ANY)
         execute.assert_not_called()
 
     def test_failed_execution_releases_the_rate_limit_slot(self) -> None:
@@ -249,7 +255,8 @@ class ExtractDocumentTest(SimpleTestCase):
             with self.assertRaises(MCPToolError):
                 extract_document(self.context, document_urls=[DOC_URL])
 
-        release.assert_called_once()
+        # By org id string: release_slot formats it into the Redis key.
+        release.assert_called_once_with("org-mcp", ANY)
 
 
 class GetExecutionStatusTest(SimpleTestCase):

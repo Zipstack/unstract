@@ -180,7 +180,9 @@ class DeploymentExecution(views.APIView):
             )
         except Exception as error:
             # Release slot on any failure during workflow setup/execution
-            APIDeploymentRateLimiter.release_slot(organization, execution_id)
+            APIDeploymentRateLimiter.release_slot(
+                str(organization.organization_id), execution_id
+            )
             logger.exception(f"Workflow execution failed: {error}")
             raise
 
