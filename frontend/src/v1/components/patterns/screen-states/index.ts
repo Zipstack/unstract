@@ -10,6 +10,7 @@ export {
   type ErrorPanelProps,
   ErrorState,
   type ErrorStateProps,
+  RequestId,
 } from "./ErrorState";
 export {
   LoadingCards,
