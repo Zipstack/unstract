@@ -34,7 +34,7 @@
     "model_id": {
       "type": "string",
       "title": "Application Inference Profile ARN",
-      "description": "Optional ARN for Application Inference Profile for cost tracking. Example: arn:aws:bedrock:us-east-1:000000000000:application-inference-profile/xxxx. Not supported for models served by Bedrock Mantle (including GPT-5.x, GPT-OSS, Gemma 4 and Grok) — ignored with a warning."
+      "description": "Optional ARN for Application Inference Profile for cost tracking. Example: arn:aws:bedrock:us-east-1:000000000000:application-inference-profile/xxxx. Not supported for models served by Bedrock Mantle (including GPT-5.x, GPT-OSS, Gemma 4 and Grok) — ignored with a warning. For a model that the standard endpoint also serves, setting this routes it there instead."
     },
     "auth_type": {
       "type": "string",
@@ -71,7 +71,7 @@
     "guardrail_identifier": {
       "type": "string",
       "title": "Bedrock Guardrail Identifier",
-      "description": "Optional. Apply an [AWS Bedrock Guardrail](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails.html) to moderate prompts and completions. Provide the guardrail ID (e.g. `ff6ujrregl1q`). Leave blank to disable. **Not supported for models served by Bedrock Mantle** (including GPT-5.x, GPT-OSS, Gemma 4 and Grok) — the Mantle endpoint has no guardrail field, so the setting is ignored with a warning and no moderation is applied."
+      "description": "Optional. Apply an [AWS Bedrock Guardrail](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails.html) to moderate prompts and completions. Provide the guardrail ID (e.g. `ff6ujrregl1q`). Leave blank to disable. **Not supported for models served by Bedrock Mantle** (including GPT-5.x, GPT-OSS, Gemma 4 and Grok) — the Mantle endpoint has no guardrail field, so the setting is ignored with a warning and no moderation is applied. For a model that the standard endpoint also serves, setting a Guardrail routes it there instead, and the Guardrail is applied."
     },
     "guardrail_version": {
       "type": "string",
