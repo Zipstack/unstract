@@ -124,6 +124,7 @@ const LOADING = { data: null, loading: true, error: "" };
  * @param {string} endDate - End date (ISO 8601)
  * @param {Object} sharedRefreshRef - The last Refresh, as in NOT_REFRESHED. Kept by
  *   the caller, so it outlives a closed tab.
+ * @param {string} deploymentType - Only for the endpoint that takes one
  * @return {Object} { data, loading, error, refetch }
  */
 function useRangeMetrics(
@@ -132,13 +133,14 @@ function useRangeMetrics(
   startDate,
   endDate,
   sharedRefreshRef = null,
+  deploymentType = null,
 ) {
   const ownRefreshRef = useRef(NOT_REFRESHED);
   const refreshRef = sharedRefreshRef ?? ownRefreshRef;
   const [state, setState] = useState(LOADING);
   const axiosPrivate = useAxiosPrivate();
   const orgId = useSessionStore().sessionDetails?.orgId;
-  const range = [orgId, startDate, endDate].join("|");
+  const range = [orgId, startDate, endDate, deploymentType].join("|");
   // Only the newest request may set state: ranges can be changed faster than
   // they load.
   const latest = useRef(0);
@@ -151,7 +153,12 @@ function useRangeMetrics(
       return;
     }
 
-    const cacheParams = { org: orgId, startDate, endDate };
+    const cacheParams = {
+      org: orgId,
+      startDate,
+      endDate,
+      ...(deploymentType && { deploymentType }),
+    };
     const cached = getCached(endpoint, cacheParams, refreshRef.current.at);
     if (cached) {
       setState({ range, data: cached, loading: false, error: "" });
@@ -164,6 +171,7 @@ function useRangeMetrics(
       const params = new URLSearchParams({
         start_date: startDate,
         end_date: endDate,
+        ...(deploymentType && { deployment_type: deploymentType }),
       });
       if (takePendingRefresh(refreshRef)) {
         params.append("refresh", "true");
@@ -192,6 +200,7 @@ function useRangeMetrics(
     orgId,
     startDate,
     endDate,
+    deploymentType,
     range,
     refreshRef,
   ]);
@@ -286,85 +295,21 @@ function useRecentActivity(limit = 10) {
   return { data, loading, error, refetch: fetchActivity };
 }
 
-/**
- * Hook for fetching LLM token usage grouped by deployment type.
- * Uses localStorage caching with 1-hour TTL per deployment type.
- * Supports manual refresh that bypasses both frontend and backend caches.
- *
- * @param {string} deploymentType - One of "API", "ETL", "TASK", "WF"
- * @param {string} startDate - Start date (ISO 8601)
- * @param {string} endDate - End date (ISO 8601)
- * @return {Object} { data, loading, error, refetch }
- */
-function useDeploymentUsage(deploymentType, startDate, endDate) {
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const axiosPrivate = useAxiosPrivate();
-  const { sessionDetails } = useSessionStore();
-  const orgId = sessionDetails?.orgId;
-
-  const fetchUsage = useCallback(
-    async (skipCache = false) => {
-      if (!orgId || !deploymentType || !startDate || !endDate) {
-        setLoading(false);
-        return;
-      }
-
-      setError(null);
-      const cacheKey = `deployment_usage_${deploymentType}`;
-      const cacheParams = { org: orgId, deploymentType, startDate, endDate };
-
-      // Check cache first (unless skip requested)
-      if (!skipCache) {
-        const cached = getCached(cacheKey, cacheParams);
-        if (cached) {
-          setData(cached);
-          setLoading(false);
-          return;
-        }
-      }
-
-      setLoading(true);
-
-      try {
-        const params = new URLSearchParams();
-        params.append("start_date", startDate);
-        params.append("end_date", endDate);
-        params.append("deployment_type", deploymentType);
-        if (skipCache) {
-          params.append("refresh", "true");
-        }
-        const url = `/api/v1/unstract/${orgId}/metrics/workflow-token-usage/?${params}`;
-        const response = await axiosPrivate.get(url);
-        setData(response.data);
-        setCache(cacheKey, cacheParams, response.data);
-      } catch (err) {
-        setError(
-          err.response?.data?.message || "Failed to fetch deployment usage",
-        );
-      } finally {
-        setLoading(false);
-      }
-    },
-    [axiosPrivate, orgId, deploymentType, startDate, endDate],
+/** Usage per deployment of one type (API, ETL, TASK or WF). See useRangeMetrics. */
+const useDeploymentUsage = (
+  deploymentType,
+  startDate,
+  endDate,
+  sharedRefreshRef,
+) =>
+  useRangeMetrics(
+    "workflow-token-usage",
+    "Failed to fetch deployment usage",
+    startDate,
+    endDate,
+    sharedRefreshRef,
+    deploymentType,
   );
-
-  useEffect(() => {
-    if (orgId && deploymentType && startDate && endDate) {
-      fetchUsage();
-    } else {
-      setData(null);
-      setLoading(false);
-      setError(null);
-    }
-  }, [orgId, deploymentType, startDate, endDate]);
-
-  // refetch bypasses both frontend and backend caches
-  const refetch = useCallback(() => fetchUsage(true), [fetchUsage]);
-
-  return { data, loading, error, refetch };
-}
 
 /**
  * Hook for fetching subscription usage data (cloud-only).

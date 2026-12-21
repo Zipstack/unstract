@@ -119,3 +119,98 @@ describe("DeploymentUsageTable page totals", () => {
     expect(screen.getByText(/No LLM usage data/)).toBeInTheDocument();
   });
 });
+
+describe("DeploymentUsageTable rows", () => {
+  const usageRequests = (type) =>
+    get.mock.calls
+      .map(([url]) => new URL(url, "http://x"))
+      .filter(
+        ({ pathname, searchParams }) =>
+          pathname.endsWith("/metrics/workflow-token-usage/") &&
+          searchParams.get("deployment_type") === type,
+      );
+  const open = async (name) => {
+    const tab = await screen.findByRole("tab", { name });
+    fireEvent.mouseDown(tab, { button: 0 });
+    await act(async () => fireEvent.click(tab));
+  };
+  const refresh = () =>
+    act(async () =>
+      fireEvent.click(
+        document.querySelector(".lucide-rotate-cw").closest("button"),
+      ),
+    );
+  const row = (name) => ({
+    data: { deployments: [{ deployment_id: name, deployment_name: name }] },
+  });
+
+  beforeEach(() => {
+    sessionStorage.clear();
+    get.mockReset();
+  });
+
+  it("loads every type fresh, once, after a refresh on the overview", async () => {
+    respond(() => Promise.resolve({ data: TOTALS }));
+    render(
+      <MemoryRouter>
+        <MetricsDashboard />
+      </MemoryRouter>,
+    );
+    await open(/Usage by Deployment/);
+    await open(/ETL Pipelines/);
+    await open(/Overview/);
+    get.mockClear();
+    await refresh();
+
+    await open(/Usage by Deployment/);
+    await open(/ETL Pipelines/);
+    await open(/API Deployments/);
+    for (const type of ["API", "ETL"]) {
+      const requests = usageRequests(type);
+      expect(requests).toHaveLength(1);
+      expect(requests[0].searchParams.get("refresh")).toBe("true");
+    }
+  });
+
+  it("loads the other types fresh after a refresh on this tab", async () => {
+    respond(() => Promise.resolve({ data: TOTALS }));
+    render(
+      <MemoryRouter>
+        <MetricsDashboard />
+      </MemoryRouter>,
+    );
+    await open(/Usage by Deployment/);
+    await open(/ETL Pipelines/);
+    await open(/API Deployments/);
+    get.mockClear();
+    await refresh();
+    await open(/ETL Pipelines/);
+
+    for (const type of ["API", "ETL"]) {
+      const requests = usageRequests(type);
+      expect(requests).toHaveLength(1);
+      expect(requests[0].searchParams.get("refresh")).toBe("true");
+    }
+  });
+
+  it("ignores a slow reply for a type no longer shown", async () => {
+    let answerApi;
+    get.mockImplementation((url) => {
+      if (url.includes("deployment_type=API")) {
+        return new Promise((resolve) => {
+          answerApi = () => resolve(row("api-row"));
+        });
+      }
+      return Promise.resolve(
+        url.includes("page-totals") ? { data: TOTALS } : row("etl-row"),
+      );
+    });
+    render(<DeploymentUsageTable {...RANGE} />);
+    await open(/ETL Pipelines/);
+    expect(await screen.findByText("etl-row")).toBeInTheDocument();
+
+    await act(async () => answerApi());
+    expect(screen.getByText("etl-row")).toBeInTheDocument();
+    expect(screen.queryByText("api-row")).not.toBeInTheDocument();
+  });
+});
