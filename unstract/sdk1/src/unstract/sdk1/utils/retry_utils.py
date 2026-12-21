@@ -105,8 +105,8 @@ def _get_retry_delay(
     The caller is responsible for sleeping (sync or async) and re-raising
     when None is returned.
 
-    A provider that asks for a wait longer than ``max_delay`` is not retried:
-    sleeping that long would hold the worker, and retrying sooner would fail.
+    A provider's Retry-After is honoured up to ``max_delay``: a longer wait is
+    capped, so the worker is never held longer than that between attempts.
     """
     should_retry = retry_predicate(error) if retry_predicate is not None else True
 
@@ -133,19 +133,10 @@ def _get_retry_delay(
         return None
 
     # Provider-supplied Retry-After (e.g. 429/503) wins over our exponential
-    # backoff — matches the behavior the OpenAI/Azure SDKs give natively.
+    # backoff, capped at ``max_delay``.
     retry_after = _extract_retry_after(error)
     if retry_after is not None:
-        if retry_after > max_delay:
-            logger_instance.warning(
-                "Not retrying %s: the provider asked to wait %.0fs, more than the "
-                "%.0fs limit",
-                description,
-                retry_after,
-                max_delay,
-            )
-            return None
-        delay = retry_after
+        delay = min(retry_after, max_delay)
     else:
         delay = calculate_delay(attempt, base_delay, multiplier, max_delay, jitter)
     logger_instance.warning(

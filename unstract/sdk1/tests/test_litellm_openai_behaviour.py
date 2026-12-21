@@ -51,9 +51,9 @@ def _rate_limited(retry_after: str) -> Callable[[httpx.Request], httpx.Response]
 
 @pytest.mark.parametrize(
     ("retry_after", "expected_sleeps"),
-    [("7", [7.0]), ("60", [60.0]), ("61", []), ("86400", [])],
+    [("7", [7.0]), ("60", [60.0]), ("61", [60.0]), ("86400", [60.0])],
 )
-def test_retry_after_is_honoured_only_up_to_the_delay_limit(
+def test_retry_after_is_honoured_up_to_the_delay_limit(
     retry_after: str, expected_sleeps: list[float]
 ) -> None:
     with (

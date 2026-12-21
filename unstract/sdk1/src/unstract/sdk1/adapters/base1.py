@@ -1247,9 +1247,8 @@ def _is_listed_for_classic_bedrock(model: str) -> bool:
 def _uses_classic_only_feature(metadata: dict[str, "Any"]) -> bool:
     """Whether a Guardrail or an Application Inference Profile is configured.
 
-    Reads both forms of the Guardrail: the adapter form's
-    ``guardrail_identifier`` and the packed ``guardrailConfig`` that
-    ``LLM.complete()`` passes when it validates again.
+    Accepts both forms of the Guardrail: the adapter form's
+    ``guardrail_identifier`` and the packed ``guardrailConfig``.
     """
     return bool(
         _clean_str(metadata.get("guardrail_identifier"))
