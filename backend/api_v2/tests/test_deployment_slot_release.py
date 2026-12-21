@@ -1,4 +1,8 @@
-"""The sync view releases its slot by org id when execution raises."""
+"""A failed execution releases its slot by org id, and answers 500.
+
+`drf_standardized_errors` turns the view's re-raise into a 500 response, so
+the exception does not escape `as_view()`.
+"""
 
 from __future__ import annotations
 
@@ -48,8 +52,10 @@ class SlotReleaseOnExecutionFailureTest(TestCase):
                 side_effect=RuntimeError("boom"),
             ),
         ):
-            with self.assertRaises(RuntimeError):
-                DeploymentExecution.as_view()(request, org_name=ORG_ID, api_name="api")
+            response = DeploymentExecution.as_view()(
+                request, org_name=ORG_ID, api_name="api"
+            )
 
+        self.assertEqual(response.status_code, 500)
         # By org id string: release_slot formats it into the Redis key.
         release.assert_called_once_with(ORG_ID, ANY)
