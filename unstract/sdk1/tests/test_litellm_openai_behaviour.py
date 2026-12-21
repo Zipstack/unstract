@@ -85,6 +85,11 @@ def test_a_short_or_unusable_retry_after_keeps_the_backoff(
     assert "provider asked" not in caplog.text
 
 
+def test_retry_after_between_backoff_steps_only_raises_the_first_wait() -> None:
+    with patch("unstract.sdk1.utils.retry_utils.random.uniform", return_value=0.1):
+        assert _sleeps_for("1.5") == [1.5, 2.2]
+
+
 @pytest.mark.parametrize(("retry_after", "asked"), [("60.4", "60.4"), ("86400", "86400")])
 def test_retry_after_beyond_the_limit_falls_back_to_backoff(
     retry_after: str, asked: str, caplog: pytest.LogCaptureFixture
