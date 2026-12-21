@@ -341,13 +341,21 @@ class APIDeploymentRateLimiter:
             return True, None
 
     @classmethod
-    def release_slot(cls, organization_id: str, execution_id: str) -> None:
+    def release_slot(cls, organization_id: str | Organization, execution_id: str) -> None:
         """Release a rate limit slot when execution completes.
 
+        Accepts the org id or the `Organization` itself, since this is the
+        only method here taking an id rather than the instance. Normalised
+        rather than rejected because every caller is an `except` branch, where
+        raising would lose the error being handled.
+
         Args:
-            organization_id: Organization identifier
+            organization_id: Organization identifier, or the Organization
             execution_id: Execution identifier to release
         """
+        if isinstance(organization_id, Organization):
+            organization_id = str(organization_id.organization_id)
+
         org_key = cls._get_org_key(organization_id)
 
         try:
