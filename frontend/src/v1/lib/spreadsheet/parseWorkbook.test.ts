@@ -151,21 +151,61 @@ describe("parseWorkbook", () => {
   });
 
   it.each([
-    ["A1:B1048576", 5],
     ["A1:B200000", 5],
-    ["A1:B1048576", 20_000],
+    ["A1:B200000", 20_000],
   ])("settles a claim of %s over %i rows once all rows are read", (claim, rows) => {
     const bytes = claimingXlsx(rows, claim);
     const [open] = parseWorkbook(bytes, 10_000).sheets;
-    expect(open.meta.truncated).toBe(true);
-    expect(open.meta.rowCount).toBe(Math.min(rows, 10_000));
-    // The claim is the total only beside a full read, where it is plausible.
-    expect(open.meta.totalRows).toBe(rows > 10_000 ? 1_048_576 : null);
+    expect(open.meta).toMatchObject({
+      rowCount: Math.min(rows, 10_000),
+      // The claim is the total only beside a full read, where it is plausible.
+      totalRows: rows > 10_000 ? 200_000 : null,
+      truncated: true,
+      loadable: true,
+    });
     expect(sheetAt(parseSheets(bytes, 0, 500_000), 0).meta).toMatchObject({
       rowCount: rows,
       totalRows: rows,
       truncated: false,
+      loadable: false,
     });
+  });
+
+  it.each([
+    ["A1:B1048576", 5],
+    ["A1:B1048576", 20_000],
+  ])("keeps a claim of %s over %i rows unsettled, as no read reaches it", (claim, rows) => {
+    const bytes = claimingXlsx(rows, claim);
+    expect(sheetAt(parseSheets(bytes, 0, 500_000), 0).meta).toMatchObject({
+      rowCount: rows,
+      totalRows: null,
+      truncated: true,
+      loadable: false,
+    });
+  });
+
+  it("keeps cells past the Load all limit from looking absent", () => {
+    const sheet = utils.aoa_to_sheet([["first"]]);
+    utils.sheet_add_aoa(sheet, [["far"]], { origin: "A600001" });
+    const bytes = workbookBytes(bookWith(sheet), "xlsx");
+    expect(parseWorkbook(bytes, 10_000).sheets[0].meta).toMatchObject({
+      rowCount: 1,
+      truncated: true,
+      loadable: true,
+    });
+    expect(sheetAt(parseSheets(bytes, 0, 500_000), 0).meta).toMatchObject({
+      rowCount: 1,
+      totalRows: null,
+      truncated: true,
+      loadable: false,
+    });
+  });
+
+  it("can load all of a sheet only after its first read", () => {
+    const bytes = claimingXlsx(20_000, null);
+    expect(parseWorkbook(bytes, 10_000).sheets[0].meta.loadable).toBe(true);
+    const all = sheetAt(parseSheets(bytes, 0, 500_000), 0).meta;
+    expect(all).toMatchObject({ rowCount: 20_000, loadable: false });
   });
 
   it("sizes a sheet by its cells, not by a claim within the limit", () => {
