@@ -110,6 +110,17 @@ function SheetMessage({ sheet }: { sheet: SheetMeta }) {
   );
 }
 
+function noticeTitle(sheet: SheetMeta): string {
+  if (sheet.rowCount === 0) {
+    // The cells start past the rows read, or the file overstates its size.
+    return "No cells in the rows read so far";
+  }
+  const shown = sheet.rowCount.toLocaleString();
+  return sheet.totalRows === null
+    ? `Showing the first ${shown} rows`
+    : `Showing the first ${shown} of ${sheet.totalRows.toLocaleString()} rows`;
+}
+
 /** Why "Load all" did not finish, said in place of the button. */
 function loadAllFailureText(kind: SpreadsheetFailure["kind"]): string {
   return kind === "timeout"
@@ -133,7 +144,6 @@ function TruncationNotice({
     const done = () => setLoading(false);
     onLoadAll().then(done, done);
   };
-  const shown = sheet.rowCount.toLocaleString();
   let detail = "Large sheets open cut short so the preview stays fast.";
   if (!canLoadAll) {
     const limit = MAX_LOAD_ALL_ROWS.toLocaleString();
@@ -147,15 +157,7 @@ function TruncationNotice({
     detail = "The sheet may have more rows than were read.";
   }
   return (
-    <InlineAlert
-      kind="info"
-      className="ui:m-2"
-      title={
-        sheet.totalRows === null
-          ? `Showing the first ${shown} rows`
-          : `Showing the first ${shown} of ${sheet.totalRows.toLocaleString()} rows`
-      }
-    >
+    <InlineAlert kind="info" className="ui:m-2" title={noticeTitle(sheet)}>
       <div className="ui:flex ui:flex-wrap ui:items-center ui:gap-2">
         <span>{detail}</span>
         {canLoadAll && !failure && (
@@ -589,6 +591,7 @@ export function SheetView({
   }
   const showGrid =
     sheet.kind === "grid" && sheet.rowCount > 0 && sheet.columnCount > 0;
+  const cutShort = sheet.kind === "grid" && sheet.truncated;
 
   return (
     <Tabs
@@ -602,7 +605,7 @@ export function SheetView({
         onKeyDown={onKeyDown}
         className="ui:flex ui:min-h-0 ui:flex-1 ui:flex-col"
       >
-        {showGrid && sheet.truncated && (
+        {cutShort && (
           <TruncationNotice
             // A new notice per sheet, so a "Load all" in progress stays with its sheet.
             key={`notice:${active}`}
@@ -620,9 +623,12 @@ export function SheetView({
             scrollRef={scrollRef}
           />
         ) : (
-          <div className="ui:min-h-0 ui:flex-1">
-            <SheetMessage sheet={sheet} />
-          </div>
+          // A sheet cut short before its first cell has only the notice.
+          !cutShort && (
+            <div className="ui:min-h-0 ui:flex-1">
+              <SheetMessage sheet={sheet} />
+            </div>
+          )
         )}
       </TabsContent>
       <div className="ui:border-t ui:border-border ui:bg-muted ui:px-2 ui:py-1">

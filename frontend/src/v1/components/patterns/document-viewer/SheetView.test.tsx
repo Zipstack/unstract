@@ -494,6 +494,18 @@ describe("SheetView", () => {
     expect(screen.getByText("BI301")).toBeTruthy();
   });
 
+  it("offers Load all for a sheet whose cells start past the rows read", async () => {
+    const { onLoadAll } = await renderSheets([
+      sheet({ rowCount: 0, totalRows: null, truncated: true }),
+    ]);
+    expect(screen.getByText("No cells in the rows read so far")).toBeTruthy();
+    expect(screen.queryByText("This sheet is empty")).toBeNull();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Load all rows" }),
+    );
+    expect(onLoadAll).toHaveBeenCalledWith(0);
+  });
+
   it("says when rows past the Load all limit can't be read", async () => {
     // What a Load all leaves for a sheet that claims rows past the limit.
     await renderSheets([
