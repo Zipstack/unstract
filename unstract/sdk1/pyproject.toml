@@ -27,7 +27,7 @@ dependencies = [
     "python-dotenv==1.2.2",
     # # Adapter changes
     "tiktoken~=0.12.0",
-    "litellm==1.104.0",
+    "litellm==1.114.2",
     "llama-index>=0.14.13",
     "llama-index-vector-stores-postgres>=0.7.3",
     "llama-index-vector-stores-milvus>=0.9.6",
@@ -56,7 +56,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-aws = ["s3fs==2026.9.0", "boto3==1.43.106"]
+aws = ["s3fs==2026.9.0", "boto3==1.43.117"]
 gcs = ["gcsfs~=2026.10.0"]
 azure = ["adlfs~=2026.8.0"]
 
@@ -75,7 +75,7 @@ test = [
     # LiteLLM signs Bedrock/Bedrock-Mantle requests with SigV4 via botocore. At
     # runtime that arrives with the `aws` extra (or transitively through the
     # connectors), but the test venv needs it explicitly to exercise signing.
-    "boto3==1.43.106",
+    "boto3==1.43.117",
     # storage_compat tests drive FileStorage -> s3fs -> aiobotocore and check
     # gcsfs's class selection; at runtime these arrive with the `aws` / `gcs`
     # extras, which the test venv does not install.

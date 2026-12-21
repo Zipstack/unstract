@@ -1,10 +1,12 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { IconButton, Kbd } from "@v1/components/ui/button";
 import {
-  InlineAlert,
-  Skeleton,
-  SkeletonText,
-} from "@v1/components/ui/feedback";
+  ErrorState,
+  LoadingDetail,
+  RequestId,
+} from "@v1/components/patterns/screen-states";
+import { IconButton, Kbd } from "@v1/components/ui/button";
+// biome-ignore lint/style/noRestrictedImports: a permanent search error has no Retry and a partial result is a warning; the kit draws neither.
+import { InlineAlert } from "@v1/components/ui/feedback";
 import {
   type CommandGroup,
   type CommandItem,
@@ -416,15 +418,22 @@ function errorNotice(error: Error, retry: () => void): Notice {
     banner: true,
     content: (
       <div className="ui:p-2">
-        <InlineAlert
-          kind="error"
-          title={title}
-          onRetry={permanent ? undefined : retry}
-          retryLabel="Try again"
-        >
-          {detail}
-          {requestId ? ` Request ID: ${requestId}` : null}
-        </InlineAlert>
+        {permanent ? (
+          // ErrorState always offers Retry, and a retry here would fail again.
+          <InlineAlert kind="error" title={title}>
+            {detail}
+            <RequestId id={requestId} />
+          </InlineAlert>
+        ) : (
+          <ErrorState
+            title={title}
+            requestId={requestId}
+            onRetry={retry}
+            retryLabel="Try again"
+          >
+            {detail}
+          </ErrorState>
+        )}
       </div>
     ),
   };
@@ -435,10 +444,7 @@ function loadingNotice(): Notice {
     text: "Searching…",
     content: (
       <div className="ui:p-3">
-        <Skeleton label="Searching">
-          <SkeletonText lines={3} />
-          <SkeletonText lines={3} />
-        </Skeleton>
+        <LoadingDetail label="Searching" sections={2} />
       </div>
     ),
   };

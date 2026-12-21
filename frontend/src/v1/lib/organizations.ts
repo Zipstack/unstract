@@ -65,8 +65,19 @@ export function organizationInitials(name: string): string {
 }
 
 /**
+ * The first path segment of every LLMWhisperer page, defined once here: the
+ * registry reserves it (`app/registry/patterns.ts`) and the app frames pages
+ * under it in LLMWhisperer's shell (`app/V1App.tsx`). It is a reservation by
+ * v0's cloud router, which serves it ahead of `/:orgName/`; the backend does
+ * not stop an organisation taking the name.
+ */
+export const LLM_WHISPERER_PREFIX = "llm-whisperer";
+
+/**
  * Where the app lands after switching: the same section in the new
- * organisation, else its dashboard. Paths are `/<org name>/<section>/...`.
+ * organisation, else its dashboard, in the same product. Paths are
+ * `/<org name>/<section>/...`, or `/llm-whisperer/<org name>/<section>/...`
+ * on an LLMWhisperer page (prefix in any case, as the router matches it).
  * ponytail: keeps only the section, since a record id below it belongs to the
  * old organisation; ask the route registry which sections exist once it does.
  */
@@ -75,10 +86,13 @@ export function landingPath(
   fromOrg: string,
   toOrg: string,
 ): string {
-  const [org, section] = pathname.split("/").filter(Boolean);
+  const segments = pathname.split("/").filter(Boolean);
+  const inLlmWhisperer = segments[0]?.toLowerCase() === LLM_WHISPERER_PREFIX;
+  const [org, section] = inLlmWhisperer ? segments.slice(1) : segments;
+  const prefix = inLlmWhisperer ? `/${LLM_WHISPERER_PREFIX}` : "";
   return org === fromOrg && section
-    ? `/${toOrg}/${section}`
-    : `/${toOrg}/dashboard`;
+    ? `${prefix}/${toOrg}/${section}`
+    : `${prefix}/${toOrg}/dashboard`;
 }
 
 /** v0's sign-in page; for a signed-in user it opens their home instead. */

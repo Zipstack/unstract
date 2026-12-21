@@ -13,7 +13,7 @@ from typing import Any
 
 from unstract.sdk1.execution.context import ExecutionContext
 from unstract.sdk1.execution.registry import ExecutorRegistry
-from unstract.sdk1.execution.result import ExecutionResult
+from unstract.sdk1.execution.result import INTERNAL_ERROR, ExecutionResult
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +50,9 @@ class ExecutionOrchestrator:
             executor = ExecutorRegistry.get(context.executor_name)
         except KeyError as exc:
             logger.error("Executor lookup failed: %s", exc)
-            return ExecutionResult.failure(error=str(exc))
+            return ExecutionResult.failure(
+                error=str(exc), metadata={INTERNAL_ERROR: True}
+            )
 
         try:
             result = executor.execute(context)
@@ -61,7 +63,10 @@ class ExecutionOrchestrator:
                 context.executor_name,
                 elapsed,
             )
-            metadata: dict[str, Any] = {"elapsed_seconds": round(elapsed, 3)}
+            metadata: dict[str, Any] = {
+                "elapsed_seconds": round(elapsed, 3),
+                INTERNAL_ERROR: True,
+            }
             # Don't lose pre-crash billing rows on retry.
             collected = getattr(executor, "_usage_records", None) or []
             if collected:

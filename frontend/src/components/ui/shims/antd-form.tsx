@@ -138,7 +138,9 @@ interface FormItemProps
 
 /** Translate antd `rules` into RHF's validate/required options. */
 function toRules(rules: AntdRule[] = [], label?: React.ReactNode) {
-  const out: Record<string, unknown> = {};
+  // Named even when unset: react-hook-form merges options on re-registering, so
+  // an omitted `required` would outlive a rule that has been removed.
+  const out: Record<string, unknown> = { required: undefined };
   for (const rule of rules) {
     if (rule?.required) {
       out.required = rule.message ?? `${label ?? "This field"} is required`;

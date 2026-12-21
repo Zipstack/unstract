@@ -112,6 +112,14 @@ jobs:
           fetch-depth: 0 # rig --changed-only needs git history
           persist-credentials: false
 
+      - name: Login to Docker Hub
+        # testcontainers pulls its images as this user. See the same step in `e2e`.
+        if: matrix.tier == 'integration' && (github.event.pull_request == null || github.event.pull_request.head.repo.fork == false) && github.actor != 'dependabot[bot]'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
@@ -186,6 +194,16 @@ jobs:
       - name: Validate test manifests
         # Cheap pre-flight: catches manifest schema errors before tier runs.
         run: tox -e rig -- validate
+
+      # The backend's migration guard (unit tier) checks every migration that is not on
+      # the newest release branch. This lists the ones that are; without the list, the
+      # guard fails in CI.
+      - name: List released migrations
+        if: matrix.tier == 'unit'
+        run: |
+          out="$RUNNER_TEMP/released-migrations.txt"
+          python3 backend/backend/tests/released_migrations.py --repo . --out "$out"
+          echo "UNSTRACT_MIGRATION_RELEASED=$out" >> "$GITHUB_ENV"
 
       - name: Run ${{ matrix.tier }} tier
         # Gap check on PRs too: main is gap-free and PRs test the merge ref, so

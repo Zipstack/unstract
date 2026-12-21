@@ -97,6 +97,7 @@ def test_dispatch_success_stamps_job(m_objects, m_disp, m_key):
     assert ctx.executor_params["pages_total"] == 3
     # No review queue, so no OCR text is asked for.
     assert ctx.executor_params["include_review_text"] is False
+    assert ctx.executor_params["pages_counted_by_leader"] is False
 
     kw = m_disp.return_value.dispatch_with_callback.call_args.kwargs
     assert kw["on_success"].task == "agent_kv_complete"
@@ -320,10 +321,17 @@ def test_bookkeeping_failure_does_not_fail_an_already_queued_dispatch(
     job = _job()
 
     # Must not raise: raising is what would mark the live job FAILED.
-    dispatch.dispatch_job(job, extractor=TABLE_EXTRACTOR_NAME, schema={}, options={})
+    result = dispatch.dispatch_job(
+        job, extractor=TABLE_EXTRACTOR_NAME, schema={}, options={}
+    )
 
     # And the enqueue did happen, so the task is genuinely on the queue.
     assert m_disp.return_value.dispatch_with_callback.called
+    # TRUE even though the bookkeeping failed, which is the documented
+    # intent: losing the bookkeeping is recoverable by the sweep, while
+    # reporting a dispatch that did happen as a no-op would have the caller
+    # release a slot the executor is about to use.
+    assert result is True
 
 
 @mock.patch.object(dispatch, "_platform_api_key", return_value="pk")
@@ -353,6 +361,56 @@ def test_bookkeeping_failure_is_logged_at_error_level(m_objects, m_disp, m_key, 
 #
 # Reported by Greptile on PR #2317.
 # ---------------------------------------------------------------------------
+@mock.patch.object(dispatch, "_platform_api_key", return_value="pk")
+@mock.patch.object(dispatch, "_dispatcher")
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_successful_dispatch_reports_true(m_objects, m_disp, m_key):
+    """The PRODUCER half of the bool contract, which nothing asserted.
+
+    Every other test in this file calls `dispatch_job` and discards what it
+    returns, so both mutants survived. Dropping `return True` makes a
+    successful dispatch falsy, and the callers read that as "nothing was
+    enqueued": `queueing.promote_for_organization` hands back a slot the
+    executor is about to use and under-reports `promoted`, and
+    `multi.dispatch_child` terminalizes a child that is genuinely running.
+
+    The CONSUMER guard is already mutation-killed by
+    `test_a_job_terminalized_before_its_enqueue_gives_the_slot_back`, but that
+    test sets `return_value = False` on a MagicMock, so by construction it
+    cannot detect whether the producer reports correctly.
+    """
+    _not_cancelled(m_objects)
+    job = _job()
+
+    result = dispatch.dispatch_job(
+        job, extractor=TABLE_EXTRACTOR_NAME, schema={}, options={}
+    )
+
+    assert result is True
+    assert m_disp.return_value.dispatch_with_callback.called
+
+
+@mock.patch.object(dispatch, "_platform_api_key", return_value="pk")
+@mock.patch.object(dispatch, "_dispatcher")
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_dispatch_refused_by_the_terminal_check_reports_false(
+    m_objects, m_disp, m_key
+):
+    """The other mutant: flipping this `return False` to `return True` tells
+    the caller a cancelled job was enqueued, so its slot is never handed back
+    -- the exact slot leak the bool contract was introduced to close.
+    """
+    job = _job()
+    m_objects.filter.return_value.exists.return_value = True  # already terminal
+
+    result = dispatch.dispatch_job(
+        job, extractor=TABLE_EXTRACTOR_NAME, schema={}, options={}
+    )
+
+    assert result is False
+    assert not m_disp.return_value.dispatch_with_callback.called
+
+
 @mock.patch.object(dispatch, "_platform_api_key", return_value="pk")
 @mock.patch.object(dispatch, "_dispatcher")
 @mock.patch.object(AgentKVJob, "objects")
@@ -546,3 +604,23 @@ def test_a_job_with_a_review_queue_asks_for_the_review_text(m_objects, m_disp, m
 
     ctx = m_disp.return_value.dispatch_with_callback.call_args.args[0]
     assert ctx.executor_params["include_review_text"] is True
+
+
+@mock.patch.object(dispatch, "_platform_api_key", return_value="pk")
+@mock.patch.object(dispatch, "_dispatcher")
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_follower_is_told_its_leader_counted_the_pages(m_objects, m_disp, m_key):
+    """The literal is the name the cloud table executor reads
+    (`ParamKeys.PAGES_COUNTED_BY_LEADER`); a drift bills the document twice.
+    """
+    _not_cancelled(m_objects)
+    dispatch.dispatch_job(
+        _job(),
+        extractor=TABLE_EXTRACTOR_NAME,
+        schema={},
+        options={},
+        pages_counted_by_leader=True,
+    )
+
+    ctx = m_disp.return_value.dispatch_with_callback.call_args.args[0]
+    assert ctx.executor_params["pages_counted_by_leader"] is True

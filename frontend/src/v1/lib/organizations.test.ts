@@ -110,6 +110,66 @@ describe("landingPath", () => {
       "/tanushree/dashboard",
     );
   });
+
+  test("an organisation name goes into the path as it is", () => {
+    expect(landingPath("/zipstack/workflows", "zipstack", "acme co")).toBe(
+      "/acme co/workflows",
+    );
+  });
+});
+
+describe("landingPath on an LLMWhisperer page", () => {
+  test("keeps the product and the section in the new organisation", () => {
+    expect(
+      landingPath("/llm-whisperer/acme/playground", "acme", "tanushree"),
+    ).toBe("/llm-whisperer/tanushree/playground");
+  });
+
+  test("drops anything under the section", () => {
+    expect(
+      landingPath("/llm-whisperer/acme/playground/result", "acme", "tanushree"),
+    ).toBe("/llm-whisperer/tanushree/playground");
+  });
+
+  test("reads the product prefix in any case", () => {
+    expect(
+      landingPath("/LLM-Whisperer/acme/playground", "acme", "tanushree"),
+    ).toBe("/llm-whisperer/tanushree/playground");
+  });
+
+  test("falls back to LLMWhisperer's dashboard when the path has no section", () => {
+    for (const path of [
+      "/llm-whisperer",
+      "/llm-whisperer/",
+      "/llm-whisperer/acme",
+    ]) {
+      expect(landingPath(path, "acme", "tanushree")).toBe(
+        "/llm-whisperer/tanushree/dashboard",
+      );
+    }
+  });
+
+  test("falls back to LLMWhisperer's dashboard outside the current organisation's paths", () => {
+    expect(
+      landingPath("/llm-whisperer/otherorg/playground", "acme", "tanushree"),
+    ).toBe("/llm-whisperer/tanushree/dashboard");
+  });
+
+  test("an organisation name goes into the path as it is", () => {
+    expect(
+      landingPath("/llm-whisperer/acme/playground", "acme", "acme co"),
+    ).toBe("/llm-whisperer/acme co/playground");
+  });
+
+  test("a Document Studio organisation whose name starts with the prefix stays in Document Studio", () => {
+    expect(
+      landingPath(
+        "/llm-whisperer-team/workflows",
+        "llm-whisperer-team",
+        "acme",
+      ),
+    ).toBe("/acme/workflows");
+  });
 });
 
 test("sessionEndedPath: code without domain, and junk bodies", () => {

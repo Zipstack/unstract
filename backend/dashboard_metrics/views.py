@@ -2,8 +2,10 @@
 
 import logging
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
+from agent_kv.models import JobExtractor
 from django.conf import settings
 from django.core.cache import cache
 from django.db.models import Avg, Max, Min, Sum
@@ -21,7 +23,7 @@ from drf_standardized_errors.openapi_serializers import (
 from permissions.permission import IsOrganizationMember
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -49,15 +51,18 @@ from .serializers import (
     EventMetricsHourlySerializer,
     MetricsQuerySerializer,
     RecentActivityQuerySerializer,
+    SuperExtractUsageSerializer,
 )
 from .services import MetricsQueryService
+from .superextract import recent_jobs, usage_breakdown
+from .tasks import DASHBOARD_HOURLY_METRICS_RETENTION_DAYS
 
 logger = logging.getLogger(__name__)
 
 # Bucket caching for better cache reuse across overlapping queries
 BUCKET_CACHE_ENABLED = settings.DASHBOARD_BUCKET_CACHE_ENABLED
 
-# Metrics that use histogram type; everything else is a counter.
+# Histogram metrics among those the live endpoints serve; the rest are counters.
 _HISTOGRAM_METRICS = frozenset({"llm_usage", "pages_processed", "failed_pages"})
 
 
@@ -247,7 +252,10 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
 
         queryset = queryset.filter(
             **{
-                f"{ts_field}__gte": params["start_date"]
+                # From the start of the hour, as the bucket cache does.
+                f"{ts_field}__gte": params["start_date"].replace(
+                    minute=0, second=0, microsecond=0
+                )
                 if source == "hourly"
                 else params["start_date"].date(),
                 f"{ts_field}__lte": params["end_date"]
@@ -266,6 +274,19 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
             queryset = queryset.filter(tag=params["tag"])
 
         return queryset
+
+    def _uses_bucket_cache(self, source: str, params: dict) -> bool:
+        """Whether the hourly bucket cache can answer this query.
+
+        Its keys do not include the project or tag, so a filtered query would
+        store partial buckets for everyone else.
+        """
+        return (
+            source == "hourly"
+            and BUCKET_CACHE_ENABLED
+            and not params.get("project")
+            and params.get("tag") is None
+        )
 
     def _fetch_hourly_with_bucket_cache(
         self,
@@ -310,12 +331,6 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
             if metric_name:
                 qs = qs.filter(metric_name=metric_name)
 
-            if params.get("project"):
-                qs = qs.filter(project=params["project"])
-
-            if "tag" in params and params["tag"] is not None:
-                qs = qs.filter(tag=params["tag"])
-
             all_db_records = list(
                 qs.values(
                     "metric_name",
@@ -359,7 +374,7 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
         Automatically selects the optimal data source (hourly/daily/monthly)
         based on the date range, or use ?source= to override.
 
-        Uses bucket-based caching for hourly data to maximize cache reuse
+        Uses bucket-based caching for unfiltered hourly data to maximize cache reuse
         across overlapping queries.
 
         Query Parameters:
@@ -382,7 +397,7 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
         source = self._select_source(params)
 
         # Use bucket caching for hourly source (best cache reuse)
-        if source == "hourly" and BUCKET_CACHE_ENABLED:
+        if self._uses_bucket_cache(source, params):
             records = self._fetch_hourly_with_bucket_cache(
                 org_id, params, params.get("metric_name")
             )
@@ -426,7 +441,6 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
             summary_list.sort(key=lambda x: x["metric_name"])
 
         else:
-            # Use standard queryset for daily/monthly (existing behavior)
             queryset = self._get_source_queryset(source)
             queryset = self._apply_source_filters(queryset, params, source)
 
@@ -475,7 +489,7 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
         Automatically selects the optimal data source (hourly/daily/monthly)
         based on the date range, or use ?source= to override.
 
-        Uses bucket-based caching for hourly data to maximize cache reuse
+        Uses bucket-based caching for unfiltered hourly data to maximize cache reuse
         across overlapping queries.
 
         Query Parameters:
@@ -499,7 +513,7 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
         granularity = params.get("granularity", Granularity.DAY)
 
         # Use bucket caching for hourly source (best cache reuse)
-        if source == "hourly" and BUCKET_CACHE_ENABLED:
+        if self._uses_bucket_cache(source, params):
             records = self._fetch_hourly_with_bucket_cache(
                 org_id, params, params.get("metric_name")
             )
@@ -555,7 +569,6 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
             series_data.sort(key=lambda x: (x["period"], x["metric_name"]))
 
         else:
-            # Use standard queryset for daily/monthly (existing behavior)
             queryset = self._get_source_queryset(source)
             queryset = self._apply_source_filters(queryset, params, source)
             ts_field = self._get_timestamp_field(source)
@@ -686,16 +699,11 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
             status=status.HTTP_200_OK,
         )
 
-    @action(detail=False, methods=["get"], url_path="overview")
-    @cache_metrics_response(endpoint="overview")
-    def overview(self, request: Request) -> Response:
-        """Get a quick overview of recent metrics.
+    def _overview_metrics(self, request: Request) -> tuple[datetime, datetime, str, Any]:
+        """The range, source table and rows an overview request covers.
 
-        Query Parameters:
-            start_date: Start of date range (ISO 8601, optional)
-            end_date: End of date range (ISO 8601, optional)
-
-        If dates are not provided, defaults to last 7 days.
+        Dates default to the last 7 days. Shared with ``superextract``, so the
+        overview tiles and the SuperExtract tab always cover the same rows.
         """
         # Parse optional date parameters (default to last 7 days)
         end_date_str = request.query_params.get("end_date")
@@ -721,20 +729,38 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
         else:
             start_date = end_date - timedelta(days=7)
 
-        # Calculate days in range for response
-        days = (end_date - start_date).days
-
         # Auto-select source based on date range
         source = self._select_source({"start_date": start_date, "end_date": end_date})
+        hourly_kept = timedelta(days=DASHBOARD_HOURLY_METRICS_RETENTION_DAYS)
+        if source == "hourly" and start_date < timezone.now() - hourly_kept:
+            source = "daily"
         ts_field = self._get_timestamp_field(source)
+        # Rows carry the start of their UTC hour, which a +05:30 midnight falls inside.
+        first_hour = start_date.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
         queryset = self._get_source_queryset(source).filter(
             **{
-                f"{ts_field}__gte": start_date
+                f"{ts_field}__gte": first_hour
                 if source == "hourly"
                 else start_date.date(),
                 f"{ts_field}__lte": end_date if source == "hourly" else end_date.date(),
             }
         )
+        return start_date, end_date, source, queryset
+
+    @action(detail=False, methods=["get"], url_path="overview")
+    @cache_metrics_response(endpoint="overview")
+    def overview(self, request: Request) -> Response:
+        """Get a quick overview of recent metrics.
+
+        Query Parameters:
+            start_date: Start of date range (ISO 8601, optional)
+            end_date: End of date range (ISO 8601, optional)
+
+        If dates are not provided, defaults to last 7 days.
+        """
+        start_date, end_date, source, queryset = self._overview_metrics(request)
+        ts_field = self._get_timestamp_field(source)
+        days = (end_date - start_date).days
 
         # Get totals per metric
         totals = (
@@ -780,6 +806,64 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
                 "daily_trend": daily_trend,
             },
             status=status.HTTP_200_OK,
+        )
+
+    @extend_schema(
+        operation_id="metrics_superextract",
+        tags=["dashboard-metrics"],
+        parameters=[
+            OpenApiParameter(
+                "start_date",
+                OpenApiTypes.DATETIME,
+                description="Default: 7 days before end_date.",
+            ),
+            OpenApiParameter(
+                "end_date", OpenApiTypes.DATETIME, description="Default: now."
+            ),
+            OpenApiParameter(
+                "refresh", OpenApiTypes.BOOL, description="true bypasses the cache."
+            ),
+        ],
+        request=None,
+        responses={
+            200: SuperExtractUsageSerializer,
+            400: ValidationErrorResponseSerializer,
+            401: ErrorResponse401Serializer,
+            403: ErrorResponse403Serializer,
+            429: ErrorResponse429Serializer,
+        },
+    )
+    @action(detail=False, methods=["get"], url_path="superextract")
+    @cache_metrics_response(endpoint="superextract")
+    def superextract(self, request: Request) -> Response:
+        """SuperExtract jobs, pages and cost by extractor, API key and day.
+
+        Over 90 days, ``daily_trend`` has one entry per month.
+
+        Query Parameters:
+            start_date, end_date: As for ``overview``, but 400 when malformed or reversed
+            refresh: If "true", bypass cache
+
+        Returns:
+            200: Totals, ``by_extractor``, ``by_api_key`` and ``daily_trend``
+        """
+        self._get_organization()
+        for name in ("start_date", "end_date"):
+            value = request.query_params.get(name)
+            try:
+                datetime.fromisoformat((value or "2026-01-01").replace("Z", "+00:00"))
+            except ValueError as e:
+                raise ValidationError({name: "Not an ISO 8601 date."}) from e
+        start_date, end_date, source, queryset = self._overview_metrics(request)
+        if start_date > end_date:
+            raise ValidationError({"start_date": "Must not be after end_date."})
+        return Response(
+            {
+                "start_date": start_date.isoformat(),
+                "end_date": end_date.isoformat(),
+                "source": source,
+                **usage_breakdown(queryset, self._get_timestamp_field(source)),
+            }
         )
 
     @action(detail=False, methods=["get"], url_path="live-summary")
@@ -921,7 +1005,7 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
                             "id": serializers.UUIDField(),
                             "execution_id": serializers.UUIDField(),
                             "type": serializers.ChoiceField(
-                                choices=["etl", "api", "workflow"]
+                                choices=["etl", "api", "workflow", "superextract"]
                             ),
                             "surface": serializers.ChoiceField(
                                 choices=ActivitySurface.choices,
@@ -933,6 +1017,11 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
                             "workflow_name": serializers.CharField(),
                             "created_at": serializers.DateTimeField(),
                             "execution_time": serializers.FloatField(allow_null=True),
+                            "extractor": serializers.ChoiceField(
+                                choices=JobExtractor.choices,
+                                required=False,
+                                help_text="SuperExtract jobs only.",
+                            ),
                             "total_tokens": serializers.IntegerField(),
                             "cost": serializers.FloatField(),
                         },
@@ -969,9 +1058,10 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
             429: ErrorResponse429Serializer,
         },
         description=(
-            "Recent file executions, newest first. Without any of start_date, "
-            "end_date, status, surface, page or page_size (with a value) the response is the "
-            "original one: limit rows and no counts. Passing any of them returns "
+            "Recent file executions and SuperExtract jobs, newest first; the paged "
+            "form lists file executions only. Without any of start_date, "
+            "end_date, status, surface, page or page_size (with a value) the response is "
+            "limit rows and no counts. Passing any of them returns "
             "the paged form with counts. See dashboard_metrics/README.md."
         ),
     )
@@ -984,6 +1074,7 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
         - etl: ETL pipeline executions
         - api: API deployment requests
         - workflow: Manual workflow/prompt studio executions
+        - superextract: SuperExtract jobs (default form only)
 
         Query Parameters:
             limit: Maximum records to return (default 10, max 50)
@@ -1007,7 +1098,12 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
         except (ValueError, TypeError):
             limit = 10
 
-        data = MetricsQueryService.get_recent_activity(org_id, limit)
+        data = sorted(
+            MetricsQueryService.get_recent_activity(org_id, limit)
+            + recent_jobs(org_id, limit),
+            key=lambda row: datetime.fromisoformat(row["created_at"]),
+            reverse=True,
+        )[:limit]
         return Response({"activity": data})
 
     def _recent_activity_page(self, request: Request, org_id: str) -> Response:
