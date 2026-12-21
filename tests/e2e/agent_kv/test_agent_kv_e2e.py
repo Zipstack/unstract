@@ -660,9 +660,7 @@ def test_sync_wait_submit_returns_result_inline(
 # ---------------------------------------------------------------------------
 
 
-def test_excel_submit_extracts(
-    require_adapters: None, agent_kv_key: AgentKVAuth
-) -> None:
+def test_excel_submit_extracts(require_adapters: None, agent_kv_key: AgentKVAuth) -> None:
     """An .xlsx submit runs the whole pipeline. Excel has no pre-OCR page
     count (``pages_total`` stays None at submit) and takes the post-OCR
     virtual-page cap path instead. Structure-only assertions, like the
@@ -750,16 +748,15 @@ def test_webhook_delivered_on_completion(
         thread.join(timeout=5)
 
 
-def test_concurrency_limit_returns_429(
+def test_concurrency_limit_queues_the_overflow(
     require_adapters: None, agent_kv_key: AgentKVAuth
 ) -> None:
     """Saturate the org's concurrency limiter; every other submit-based
     scenario in this module runs before this one, and ``tests/groups.yaml``
     pins this whole group ``parallel: false`` -- both for the same reason:
 
-    ``JobCancelView`` marks a job ``CANCELLED`` directly via
-    ``AgentKVJob.mark_terminal`` and never touches
-    ``AgentKVConcurrencyLimiter`` -- only a job's own *finalize* call
+    ``JobCancelView`` releases a slot only for a job that never reached an
+    executor; for one already running, only its own *finalize* call
     releases its slot (in a ``finally``, unconditional on whether the
     terminal-state guard actually won -- docs/agent-kv-api.md §11a), and
     that only happens once the executor that picked the job up actually
@@ -788,13 +785,24 @@ def test_concurrency_limit_returns_429(
             responses = list(pool.map(_submit, range(n)))
 
         statuses = [r.status_code for r in responses]
-        assert all(s in (202, 429) for s in statuses), (
+        assert all(s == 202 for s in statuses), (
             f"unexpected status among {n} concurrent submits "
-            f"(only 202/429 are valid outcomes here): {statuses}"
+            f"(a full ceiling QUEUES the job now, so every one is a 202): "
+            f"{statuses}"
         )
-        assert 429 in statuses, (
+
+        # This used to assert `429 in statuses`. A full ceiling no longer
+        # refuses a submit -- it accepts it as PENDING and a promoter
+        # dispatches it when a slot frees -- so the ceiling now shows up as
+        # `queued: true` on exactly the submits that would have been refused.
+        queued = [r.json().get("queued") for r in responses]
+        assert queued.count(True) >= 1, (
             f"submitting {n} concurrent jobs against a limit of {limit} "
-            f"produced no 429: {statuses}"
+            f"queued none of them: {queued}"
+        )
+        assert queued.count(False) >= 1, (
+            f"submitting {n} concurrent jobs against a limit of {limit} "
+            f"dispatched none of them immediately: {queued}"
         )
         for r in responses:
             if r.status_code == 202:

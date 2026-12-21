@@ -4,6 +4,7 @@ import asyncio
 import builtins
 import errno
 import logging
+import math
 import os
 import random
 import time
@@ -67,10 +68,8 @@ def is_retryable_litellm_error(error: Exception) -> bool:
 def _extract_retry_after(error: Exception) -> float | None:
     """Return the server-supplied Retry-After delay in seconds, if present.
 
-    Honors the provider's explicit cool-down hint on 429/503 responses so our
-    backoff doesn't hammer the provider before its requested wait. Only the
-    integer/float seconds form is supported; RFC 7231 HTTP-date values fall
-    back to exponential backoff.
+    Only the integer/float seconds form is read; RFC 7231 HTTP-date values,
+    and values that are not finite, count as absent.
     """
     response = getattr(error, "response", None)
     if response is None:
@@ -82,9 +81,10 @@ def _extract_retry_after(error: Exception) -> float | None:
     if value is None:
         return None
     try:
-        return max(float(value), 0.0)
+        seconds = float(value)
     except (TypeError, ValueError):
         return None
+    return max(seconds, 0.0) if math.isfinite(seconds) else None
 
 
 def _get_retry_delay(
@@ -104,6 +104,11 @@ def _get_retry_delay(
     Returns delay in seconds if the error is retryable, None otherwise.
     The caller is responsible for sleeping (sync or async) and re-raising
     when None is returned.
+
+    A numeric Retry-After of at most ``max_delay`` sets the minimum wait: the
+    exponential backoff still applies when it is longer. A longer Retry-After,
+    such as a daily quota, gets the backoff alone, and the log line names the
+    wait the provider asked for.
     """
     should_retry = retry_predicate(error) if retry_predicate is not None else True
 
@@ -129,20 +134,26 @@ def _get_retry_delay(
             )
         return None
 
-    # Provider-supplied Retry-After (e.g. 429/503) wins over our exponential
-    # backoff — matches the behavior the OpenAI/Azure SDKs give natively.
+    # A provider's Retry-After (e.g. 429/503) within ``max_delay`` is a floor
+    # under the backoff, so a zero or small value cannot remove the backoff.
+    delay = calculate_delay(attempt, base_delay, multiplier, max_delay, jitter)
     retry_after = _extract_retry_after(error)
-    if retry_after is not None:
-        delay = retry_after
-    else:
-        delay = calculate_delay(attempt, base_delay, multiplier, max_delay, jitter)
+    note = ""
+    if retry_after is not None and retry_after <= max_delay:
+        delay = max(delay, retry_after)
+    elif retry_after is not None:
+        note = (
+            f"; the provider asked for {retry_after:g}s, "
+            f"more than the {max_delay:g}s limit"
+        )
     logger_instance.warning(
-        "Retry %d/%d for %s: %s (waiting %.1fs)",
+        "Retry %d/%d for %s: %s (waiting %.1fs%s)",
         attempt + 1,
         max_retries,
         description,
         error,
         delay,
+        note,
     )
     return delay
 
@@ -278,6 +289,7 @@ def _stream_handles(stream: object) -> list[object]:
 def close_stream(
     stream: object,
     *,
+    opened_handles: Iterable[object] = (),
     log: logging.Logger | None = None,
     description: str = "",
 ) -> None:
@@ -290,20 +302,32 @@ def close_stream(
     by the consumer, outside any pool lock, this leaves nothing for the
     collector.
 
-    LiteLLM's sync ``CustomStreamWrapper`` has no ``close()``, and on some
-    providers (Anthropic among them) it stops iterating before the HTTP body
-    ends, so even a fully drained stream can still be open. Every object
+    Closing litellm's ``CustomStreamWrapper`` does not always reach the
+    response (the Responses-API bridge is one such case). Every object
     reachable through ``_STREAM_HANDLE_ATTRS`` within ``_STREAM_WALK_DEPTH``
     levels that has a ``close()`` is closed. Duck-typed so this module never
     imports litellm. Never raises: it runs in ``finally`` blocks and must not
     mask the original error.
+
+    ``opened_handles`` are the handles ``_stream_handles`` found when the
+    stream was opened. litellm's wrapper drops its ``completion_stream`` when
+    it closes itself, at the end of the stream or on an error, so by now they
+    may no longer be reachable from ``stream``.
+
+    ``stream`` itself is closed last. The wrapper's own ``close()`` hides a
+    failure to close the stream inside it, and httpx counts a response as
+    closed even when closing it failed, so the warning below would be lost.
 
     ``log`` and ``description`` (the adapter info, as the retry helpers take
     it) let a failed close be traced back to the provider that leaked.
     """
     log = log or logger
     source = f" ({description})" if description else ""
-    for target in _stream_handles(stream):
+    # Keyed by id so a handle found both ways is closed once.
+    targets = {id(obj): obj for obj in (*_stream_handles(stream), *opened_handles)}
+    targets.pop(id(stream), None)
+    targets[id(stream)] = stream
+    for target in targets.values():
         try:
             close = getattr(target, "close", None)
             if not callable(close):
@@ -348,6 +372,7 @@ def iter_with_retry[T](
     for attempt in range(max_retries + 1):
         has_yielded = False
         gen = fn()
+        opened_handles = _stream_handles(gen)
         try:
             for item in gen:
                 has_yielded = True
@@ -364,7 +389,12 @@ def iter_with_retry[T](
         finally:
             # Release the stream on success, on error, and when the caller
             # close()s this generator early.
-            close_stream(gen, log=log, description=description)
+            close_stream(
+                gen,
+                opened_handles=opened_handles,
+                log=log,
+                description=description,
+            )
         # After ``finally`` so the connection is released, not held
         # through the backoff.
         time.sleep(delay)
@@ -395,12 +425,14 @@ def collect_with_retry[T](
         items: list[T] = []
         has_content = False
         gen: Iterable[T] | None = None
+        opened_handles: list[object] = []
         try:
             # ``fn()`` itself can fail: litellm's streaming ``completion()``
             # sends the request when called, so a 429/5xx/connection error
             # is raised here, before any chunk is yielded. That is a failed
             # request and must retry like the non-streaming path.
             gen = fn()
+            opened_handles = _stream_handles(gen)
             for item in gen:
                 items.append(item)
                 has_content = has_content or is_content(item)
@@ -414,9 +446,13 @@ def collect_with_retry[T](
             if delay is None:
                 raise
         finally:
-            # On success too: on some providers a drained stream is still
-            # open (see ``close_stream``).
-            close_stream(gen, log=log, description=description)
+            # On success too, in case the drained stream is still open.
+            close_stream(
+                gen,
+                opened_handles=opened_handles,
+                log=log,
+                description=description,
+            )
         # After ``finally`` so the connection is released, not held
         # through the backoff.
         time.sleep(delay)

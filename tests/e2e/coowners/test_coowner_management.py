@@ -80,7 +80,9 @@ def test_creator_owns_and_last_owner_guard(
         headers=_csrf(authed_session),
         timeout=10,
     )
-    assert add.status_code == 400, f"non-member add should 400, got {add.status_code}: {add.text}"
+    assert (
+        add.status_code == 400
+    ), f"non-member add should 400, got {add.status_code}: {add.text}"
 
     # Last-owner guard: removing the sole owner is refused; the owner survives.
     guard = authed_session.delete(
@@ -88,7 +90,7 @@ def test_creator_owns_and_last_owner_guard(
         headers=_csrf(authed_session),
         timeout=10,
     )
-    assert guard.status_code == 400, (
-        f"last-owner removal should 400, got {guard.status_code}: {guard.text}"
-    )
+    assert (
+        guard.status_code == 400
+    ), f"last-owner removal should 400, got {guard.status_code}: {guard.text}"
     assert len(_co_owners(authed_session, prefix, wf_id)) == 1
