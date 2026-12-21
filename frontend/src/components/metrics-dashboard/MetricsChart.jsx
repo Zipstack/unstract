@@ -81,7 +81,8 @@ function formatMetricName(metric) {
     .replaceAll("Api", "API")
     .replaceAll("Etl", "ETL")
     .replaceAll("Llm", "LLM")
-    .replaceAll("Hitl", "HITL");
+    .replaceAll("Hitl", "HITL")
+    .replaceAll("Superextract", "SuperExtract");
 }
 
 /**

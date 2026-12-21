@@ -151,7 +151,7 @@ class TestPagesToExtract:
             profile.llm = MagicMock(name="llm")
             profile.llm.adapter_id = "bedrock|8d18571f-5e96-4505-bd28-ad0379c64064"
             profile.llm.metadata = {
-                "model": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "model": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
                 "aws_region_name": "us-east-1",
             }
         with pytest.raises(ImageModePageLimitExceeded) as excinfo:
@@ -228,7 +228,7 @@ def _llm_profile(adapter_id: str, metadata: dict, name: str = "Default") -> Magi
 
 
 _BEDROCK_META = {
-    "model": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+    "model": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
     "aws_region_name": "us-east-1",
 }
 _OPENAI_META = {

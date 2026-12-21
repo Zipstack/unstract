@@ -40,6 +40,11 @@ urlpatterns = [
         internal_api_views.mark_buffer_dead_letter,
         name="mark_buffer_dead_letter",
     ),
+    path(
+        "buffer/target/",
+        internal_api_views.get_buffer_target,
+        name="get_buffer_target",
+    ),
     # Notification data endpoints for workers
     path(
         "pipeline/<str:pipeline_id>/notifications/",

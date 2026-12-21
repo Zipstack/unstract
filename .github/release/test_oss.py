@@ -3866,6 +3866,11 @@ class TakeRcVersion(Workflow):
             with open(out) as fh:
                 return fh.read().removeprefix("headline=").removesuffix("\n")
 
+        # A run that started Cut posts nothing: the take-rc job skipped, and Cut posts its own.
+        skipped = {"result": "skipped"}
+        self.assertEqual(
+            text({"line": ok, "take-rc": skipped}, LINE="release/0.191", CUT="true"), ""
+        )
         built = {"LINE": "release/0.190", "TAG": "v0.190.2-rc.1"}
         self.assertEqual(
             text(
@@ -4604,6 +4609,203 @@ class CutPickLine(unittest.TestCase):
         self.assertEqual((code, out), (1, ""))
         self.assertIn(
             "2 lines already in RC (release/0.188, release/0.187); the cap is 2", err
+        )
+
+
+@unittest.skipUnless(
+    os.path.exists(os.path.join(HERE, "..", "workflows", "cut.yaml")),
+    "the cloud repo's workflows",
+)
+class TakeRcMissingLine(unittest.TestCase):
+    """Take RC on a line not cut yet: the next minor starts Cut, anything else refuses."""
+
+    def run(self, result=None):
+        with tempfile.TemporaryDirectory() as d:
+            self.d = d
+            return super().run(result)
+
+    def exists(self, branch="release/1.8"):
+        d = self.d
+        origin, work = os.path.join(d, "origin.git"), os.path.join(d, "work")
+        if not os.path.exists(work):
+            rm.git(d, "init", "-q", "--bare", "-b", "main", origin)
+            rm.git(d, "clone", "-q", origin, work)
+            dev_git(work, "commit", "-q", "--allow-empty", "-m", "base")
+            dev_git(work, "push", "-q", "origin", "main", "main:release/1.7")
+        out = os.path.join(d, "out")
+        open(out, "w").close()
+        r = subprocess.run(
+            ["bash", "-e", "-c", step("take-rc-build.yaml", "Line exists")],
+            cwd=work,
+            env={
+                **os.environ,
+                "BRANCH": branch,
+                "GITHUB_OUTPUT": out,
+            },
+            capture_output=True,
+            text=True,
+        )
+        with open(out) as fh:
+            return r.returncode, fh.read(), r.stdout + r.stderr
+
+    def cut(self, branch, next_minor="1.8", busy="", retire="[]", **env):
+        d = self.d
+        inflight = ".github/release/inflight.py cut.yaml"
+        bin_, out, summary, log = (
+            os.path.join(d, n) for n in ("bin", "out", "summary", "gh.log")
+        )
+        os.makedirs(bin_, exist_ok=True)
+        stubs = {
+            "python3": "#!/bin/sh\n"
+            f'[ "$*" = "{inflight}" ] && {{ printf "{busy}"; exit $INFLIGHT_RC; }}\n'
+            '[ "$*" = ".github/release/relstate.py --repo .main" ] || exit 9\n'
+            f'echo \'{{"branches": [], "next_minor": "{next_minor}", "retire": {retire}}}\'\n',
+            "gh": f'#!/bin/sh\necho "$*" >> {log}\n',
+        }
+        for name, text in stubs.items():
+            with open(os.path.join(bin_, name), "w") as fh:
+                fh.write(text)
+            os.chmod(os.path.join(bin_, name), 0o755)
+        for f in (out, summary, log):
+            open(f, "w").close()
+        r = subprocess.run(
+            ["bash", "-e", "-c", step("take-rc-build.yaml", "Cut the next line")],
+            cwd=d,
+            env={
+                **os.environ,
+                "PATH": f"{bin_}:{os.environ['PATH']}",
+                "BRANCH": branch,
+                "FORCE": "false",
+                "ENVIRONMENT": "auto",
+                "GITHUB_REF": "refs/heads/main",
+                "INFLIGHT_RC": "0",
+                "CLOUD": "true",
+                "ONPREM": "false",
+                "SLACK_URL": "https://x.slack.com/archives/C1/p1",
+                "GITHUB_REPOSITORY": "Zipstack/unstract-cloud",
+                "GITHUB_SERVER_URL": "https://github.com",
+                "GITHUB_OUTPUT": out,
+                "GITHUB_STEP_SUMMARY": summary,
+                **env,
+            },
+            capture_output=True,
+            text=True,
+        )
+        with open(out) as o, open(summary) as s, open(log) as g:
+            return r.returncode, o.read(), s.read(), g.read(), r.stdout + r.stderr
+
+    def test_existing_line_passes_through(self):
+        self.assertEqual(self.exists("release/1.7"), (0, "", ""))
+
+    def test_missing_line(self):
+        self.assertEqual(self.exists()[:2], (0, "missing=true\n"))
+
+    def test_first_rc_refusals(self):
+        for env, msg in (
+            (
+                {"FORCE": "true"},
+                "release/1.8 doesn't exist yet: force does not apply to its first RC",
+            ),
+            (
+                {"ENVIRONMENT": "staging"},
+                "release/1.8 doesn't exist yet: its first RC deploys to its own environment; use environment auto",
+            ),
+            (
+                {"ENVIRONMENT": "none"},
+                "release/1.8 doesn't exist yet: its first RC deploys to its own environment; use environment auto",
+            ),
+            ({"GITHUB_REF": "refs/heads/x"}, "Run this from main"),
+            ({"INFLIGHT_RC": "1"}, "could not list the Cut runs; re-run the job"),
+        ):
+            with self.subTest(env=env):
+                code, out, _, gh, err = self.cut("release/1.8", **env)
+                self.assertEqual((code, out, gh), (1, "", ""))
+                self.assertIn(f"::error::{msg}", err)
+        code, out, _, gh, err = self.cut(
+            "release/1.8", busy="https://x/1\\nhttps://x/2\\n"
+        )
+        self.assertEqual((code, out, gh), (1, "", ""))
+        self.assertIn(
+            "::error::a Cut run is unfinished; wait for it to finish, then run again: https://x/1 https://x/2",
+            err,
+        )
+        code, out, _, gh, err = self.cut(
+            "release/1.8", retire='["release/1.5", "release/1.6"]'
+        )
+        self.assertEqual((code, out, gh), (1, "", ""))
+        self.assertIn(
+            "::error::release/1.8 doesn't exist yet and release/1.5 release/1.6 are due to retire; "
+            "run Cut release branch to choose retirement",
+            err,
+        )
+        # A mistyped line says so before anything else.
+        code, _, _, _, err = self.cut("release/1.9", FORCE="true")
+        self.assertIn("isn't the next line (next: 1.8)", err)
+
+    def test_listing_fails(self):
+        self.exists()
+        rm.git(
+            os.path.join(self.d, "work"),
+            "remote",
+            "set-url",
+            "origin",
+            os.path.join(self.d, "gone.git"),
+        )
+        code, out, err = self.exists()
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("::error::could not list release/1.8; re-run the job", err)
+
+    def test_next_minor_dispatches_cut(self):
+        code, out, summary, gh, err = self.cut("release/1.8")
+        self.assertEqual((code, out), (0, "cut=true\n"), err)
+        self.assertEqual(
+            gh,
+            "workflow run cut.yaml -R Zipstack/unstract-cloud --ref main -f line=1.8 -f cloud=true "
+            "-f on-prem=false -f slack_url=https://x.slack.com/archives/C1/p1\n",
+        )
+        self.assertIn(
+            "release/1.8 doesn't exist yet: started Cut release branch", summary
+        )
+        self.assertIn(
+            "(https://github.com/Zipstack/unstract-cloud/actions/workflows/cut.yaml)",
+            summary,
+        )
+
+    def test_other_line_refuses(self):
+        for branch in ("release/1.9", "release/2.0", "release/1.7"):
+            with self.subTest(branch=branch):
+                code, out, summary, gh, err = self.cut(branch)
+                self.assertEqual((code, out, gh), (1, "", ""))
+                self.assertIn(
+                    f"::error::{branch} doesn't exist and isn't the next line (next: 1.8); "
+                    "run Cut release branch for a major bump",
+                    err,
+                )
+        code, _, _, gh, err = self.cut("release/1.8", next_minor="")
+        self.assertEqual((code, gh), (1, ""))
+        self.assertIn("isn't the next line (next: none)", err)
+
+    def test_wiring(self):
+        with open(os.path.join(HERE, "..", "workflows", "take-rc-build.yaml")) as fh:
+            wf = fh.read()
+        # Never when Cut calls this: there github.workflow_ref names cut.yaml.
+        self.assertIn(
+            "- name: Line exists\n        id: exists\n"
+            "        if: contains(github.workflow_ref, '/take-rc-build.yaml@')\n",
+            wf,
+        )
+        self.assertIn(
+            "        id: cut\n        if: steps.exists.outputs.missing == 'true'\n", wf
+        )
+        self.assertIn("      cut: ${{ steps.cut.outputs.cut }}\n", wf)
+        self.assertIn("    needs: line\n    if: needs.line.outputs.cut != 'true'\n", wf)
+        # A called workflow's job may not ask for more than its caller grants.
+        with open(os.path.join(HERE, "..", "workflows", "cut.yaml")) as fh:
+            cut = fh.read()
+        rc = cut[cut.index("\n  rc:\n") :]
+        self.assertIn(
+            "      actions: write",
+            rc[: rc.index("    uses: ./.github/workflows/take-rc-build.yaml")],
         )
 
 
@@ -5800,7 +6002,7 @@ class NoRetireRunning(unittest.TestCase):
                 self.assertRegex(fh.read().split("\njobs:", 1)[0], r"\n  actions: read")
         with open(os.path.join(HERE, "..", "workflows", "cut.yaml")) as fh:
             rc_job = fh.read().split("\n  rc:\n", 1)[1]
-        self.assertRegex(rc_job.split("uses:", 1)[0], r"\n      actions: read")
+        self.assertRegex(rc_job.split("uses:", 1)[0], r"\n      actions: (read|write)")
 
 
 if __name__ == "__main__":

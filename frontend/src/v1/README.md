@@ -43,8 +43,9 @@ and rules.
 
 - Server state goes through TanStack Query and the typed functions in
   `services/` (see `services/README.md`).
-- Render a read with `QueryView`. Map a failed save onto fields with
-  `applyServerErrors()` or `mapFieldErrors()`.
+- Render a read with `QueryView`; a screen's loading, empty and error states
+  come from `components/patterns/screen-states/` (see its README). Map a
+  failed save onto fields with `applyServerErrors()` or `mapFieldErrors()`.
 
 ## Version switch and route registry
 

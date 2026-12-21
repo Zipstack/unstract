@@ -1,4 +1,5 @@
 import { Avatar } from "@v1/components/ui/display";
+// biome-ignore lint/style/noRestrictedImports: the sign-out dialog's error is a failed action, not a screen state.
 import { InlineAlert } from "@v1/components/ui/feedback";
 import { cn } from "@v1/lib/cn";
 import { ACTION_ICONS, SHELL_ICONS } from "@v1/lib/icons";
