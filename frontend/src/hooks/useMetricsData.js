@@ -228,13 +228,14 @@ const useSuperExtractUsage = (startDate, endDate, sharedRefreshRef) =>
     sharedRefreshRef,
   );
 
-/** Pages from workflow runs and from Prompt Studio. See useRangeMetrics. */
-const usePageTotals = (startDate, endDate) =>
+/** See useRangeMetrics. */
+const usePageTotals = (startDate, endDate, sharedRefreshRef) =>
   useRangeMetrics(
     "page-totals",
     "Failed to fetch page totals",
     startDate,
     endDate,
+    sharedRefreshRef,
   );
 
 /**

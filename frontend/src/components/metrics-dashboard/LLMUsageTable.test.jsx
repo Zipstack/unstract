@@ -1,4 +1,5 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const get = vi.fn();
@@ -11,7 +12,12 @@ vi.mock("../../store/session-store", () => ({
   useSessionStore: () => ({ sessionDetails: { orgId: "org_test" } }),
 }));
 
+vi.mock("../navigations/tool-nav-bar/ToolNavBar", () => ({
+  ToolNavBar: () => null,
+}));
+
 const { DeploymentUsageTable } = await import("./LLMUsageTable.jsx");
+const { MetricsDashboard } = await import("./MetricsDashboard.jsx");
 
 const TOTALS = { total: 270373, deployments: 270337, other: 36 };
 // As the reader's locale groups digits.
@@ -73,6 +79,34 @@ describe("DeploymentUsageTable page totals", () => {
     const urls = get.mock.calls.map(([url]) => url);
     expect(urls).toHaveLength(2);
     expect(urls.every((url) => url.includes("refresh=true"))).toBe(true);
+  });
+
+  it("loads the totals fresh after a refresh on the overview", async () => {
+    respond(() => Promise.resolve({ data: TOTALS }));
+    render(
+      <MemoryRouter>
+        <MetricsDashboard />
+      </MemoryRouter>,
+    );
+    const open = async (name) => {
+      const tab = await screen.findByRole("tab", { name });
+      fireEvent.mouseDown(tab, { button: 0 });
+      await act(async () => fireEvent.click(tab));
+    };
+    await open(/Usage by Deployment/);
+    await screen.findByText(shown.total);
+    await open(/Overview/);
+    expect(screen.queryByText(shown.total)).not.toBeInTheDocument();
+    get.mockClear();
+
+    const icon = document.querySelector(".lucide-rotate-cw");
+    await act(async () => fireEvent.click(icon.closest("button")));
+    expect(totalsRequests()).toHaveLength(0);
+
+    await open(/Usage by Deployment/);
+    await screen.findByText(shown.total);
+    const [request] = totalsRequests();
+    expect(request?.searchParams.get("refresh")).toBe("true");
   });
 
   it("says when the totals fail, and keeps the table", async () => {

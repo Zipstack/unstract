@@ -160,6 +160,7 @@ function MetricsDashboard() {
 
   // Ref to deployment usage refetch (exposed by DeploymentUsageTable)
   const deploymentRefetchRef = useRef(null);
+  const pageTotalsRefreshRef = useRef(NOT_REFRESHED);
   const superExtractRefetchRef = useRef(null);
   const superExtractRefreshRef = useRef(NOT_REFRESHED);
 
@@ -207,8 +208,9 @@ function MetricsDashboard() {
     refetchChart();
     refetchActivity();
     refetchSubscription();
-    deploymentRefetchRef.current?.();
     // Set here too, for a tab that is closed now.
+    pageTotalsRefreshRef.current = { at: Date.now(), pending: true };
+    deploymentRefetchRef.current?.();
     superExtractRefreshRef.current = { at: Date.now(), pending: true };
     superExtractRefetchRef.current?.();
   }, [refetchOverview, refetchChart, refetchActivity, refetchSubscription]);
@@ -297,6 +299,7 @@ function MetricsDashboard() {
               overviewStart={dateRange[0]?.format()}
               overviewEnd={dateRange[1]?.format()}
               refetchRef={deploymentRefetchRef}
+              refreshRef={pageTotalsRefreshRef}
             />
           </Col>
         </Row>

@@ -174,6 +174,7 @@ function DeploymentUsageTable({
   overviewStart = null,
   overviewEnd = null,
   refetchRef = null,
+  refreshRef = null,
 }) {
   const [activeType, setActiveType] = useState("API");
 
@@ -186,6 +187,7 @@ function DeploymentUsageTable({
   const { refetch: refetchTotals, ...pageTotals } = usePageTotals(
     overviewStart,
     overviewEnd,
+    refreshRef,
   );
   const refetch = useCallback(() => {
     refetchUsage();
@@ -317,6 +319,8 @@ DeploymentUsageTable.propTypes = {
   overviewStart: PropTypes.string,
   overviewEnd: PropTypes.string,
   refetchRef: PropTypes.shape({ current: PropTypes.func }),
+  // The last Refresh, kept by the dashboard for while this tab is closed.
+  refreshRef: PropTypes.shape({ current: PropTypes.object }),
 };
 
 export { DeploymentUsageTable };

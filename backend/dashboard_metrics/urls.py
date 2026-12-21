@@ -44,7 +44,7 @@ urlpatterns = format_suffix_patterns(
             metrics_workflow_token_usage,
             name="metrics-workflow-token-usage",
         ),
-        # Pages from workflow runs and from Prompt Studio
+        # Page totals
         path("page-totals/", metrics_page_totals, name="metrics-page-totals"),
         # SuperExtract usage
         path("superextract/", metrics_superextract, name="metrics-superextract"),
