@@ -1,6 +1,6 @@
 # File inputs
 
-The one way v1 takes files and shows their upload (P1-T18, UN-4415). Import
+The one way v1 takes files and shows their upload. Import
 everything from `@v1/components/ui/file-input`.
 
 | Component | Use it for |

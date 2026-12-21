@@ -47,6 +47,13 @@ describe("matchesAccept", () => {
     expect(matchesAccept(file("pdf"), ".pdf")).toBe(false);
   });
 
+  it("matches an extension of more than one part", () => {
+    expect(matchesAccept(file("Backup.TAR.GZ"), ".tar.gz")).toBe(true);
+    expect(matchesAccept(file("backup.gz"), ".tar.gz")).toBe(false);
+    expect(matchesAccept(file("backup.tar.gz"), ".gz")).toBe(true);
+    expect(matchesAccept(file(".pdf"), ".pdf")).toBe(false);
+  });
+
   it("matches a MIME type or a wildcard family", () => {
     expect(matchesAccept(file("a", 1, "image/png"), "image/*")).toBe(true);
     expect(matchesAccept(file("a", 1, "text/plain"), "image/*")).toBe(false);
@@ -109,6 +116,19 @@ describe("partitionFiles", () => {
   });
 });
 
+describe("partitionFiles on a large drop", () => {
+  it("keeps every file, in order", () => {
+    const files = Array.from({ length: 3000 }, (_, i) =>
+      file(i % 3 === 0 ? `${i}.txt` : `${i}.pdf`, 0),
+    );
+    const { accepted, rejected } = partitionFiles(files, { accept: ".pdf" });
+    expect(accepted).toEqual(files.filter((f) => f.name.endsWith(".pdf")));
+    expect(rejected.map((r) => r.file)).toEqual(
+      files.filter((f) => f.name.endsWith(".txt")),
+    );
+  });
+});
+
 describe("fileKind", () => {
   it.each([
     ["scan.pdf", "", "document"],
@@ -119,6 +139,8 @@ describe("fileKind", () => {
     ["bundle.zip", "", "archive"],
     ["schema.json", "", "data"],
     ["mystery", "", "other"],
+    // A property every object inherits is not an extension.
+    ["report.constructor", "", "other"],
   ])("%s (%s) is %s", (name, type, kind) => {
     expect(fileKind(name, type)).toBe(kind);
   });

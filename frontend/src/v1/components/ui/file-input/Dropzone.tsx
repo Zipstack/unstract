@@ -91,6 +91,12 @@ export function Dropzone({
     }
     setOver(!disabled);
   };
+  const onDragLeave = (event: DragEvent<HTMLButtonElement>) => {
+    // Moving onto the icon or the text fires a leave that is still inside.
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      setOver(false);
+    }
+  };
   const onDrop = (event: DragEvent<HTMLButtonElement>) => {
     // Always prevented, so a refused drop never opens the file in the tab.
     event.preventDefault();
@@ -123,7 +129,7 @@ export function Dropzone({
         data-testid={testId}
         onClick={open}
         onDragOver={onDragOver}
-        onDragLeave={() => setOver(false)}
+        onDragLeave={onDragLeave}
         onDrop={onDrop}
         className="ui:flex ui:w-full ui:cursor-pointer ui:flex-col ui:items-center ui:gap-1.5 ui:rounded-lg ui:border-0 ui:bg-transparent ui:px-6 ui:py-5 ui:text-center ui:focus-visible:focus-ring ui:aria-disabled:cursor-not-allowed"
       >

@@ -166,7 +166,6 @@ type FocusHarnessProps = Readonly<{
   start?: readonly FileQueueItem[];
 }>;
 
-/** A consumer that changes the row as told, to see where focus lands. */
 function FocusHarness({
   retryTo = "queued",
   removeTo,
@@ -204,7 +203,6 @@ const press = async (
   await user.keyboard("{Enter}");
 };
 
-/** A queue whose consumer has not changed any row yet. */
 const queue = (items: readonly FileQueueItem[]) => (
   <MultiFileQueue
     aria-label="Uploads"
@@ -214,7 +212,6 @@ const queue = (items: readonly FileQueueItem[]) => (
   />
 );
 
-/** scan.pdf's upload moves on: a render that changes no other row. */
 const TICKED = ITEMS.map((item) =>
   item.id === "c" ? { ...item, progress: 60 } : item,
 );

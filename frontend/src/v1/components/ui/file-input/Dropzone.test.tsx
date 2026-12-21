@@ -116,6 +116,19 @@ describe("Dropzone drop", () => {
     expect(frame()).not.toHaveAttribute("data-over");
   });
 
+  it("stays marked while the file moves between the icon and the text", () => {
+    renderV1(<Dropzone onFiles={vi.fn()} />);
+    fireEvent.dragOver(zone(), { dataTransfer: { files: [] } });
+    const icon = iconTile() as HTMLElement;
+    // happy-dom drops relatedTarget from a drag event's init.
+    const leave = createEvent.dragLeave(icon);
+    Object.defineProperty(leave, "relatedTarget", {
+      value: screen.getByText("Drag & drop files here, or browse"),
+    });
+    fireEvent(icon, leave);
+    expect(frame()).toHaveAttribute("data-over");
+  });
+
   it("prevents dragover, so the browser delivers the drop to it", () => {
     renderV1(<Dropzone onFiles={vi.fn()} />);
     const event = dragOver();
