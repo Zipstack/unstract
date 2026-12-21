@@ -157,17 +157,20 @@ does it; otherwise declare the key with `db_constraint=False`. Either way the
 `implicit-index` waiver (or the PR description, if nothing is reported) says which was
 chosen and why.
 
-"New" means not listed in `backend/tests/migration_baseline.txt`, which holds the
-migrations on the newest release branch. A table created by a new migration is exempt.
-Do not edit a migration that is listed there; add a new one. A new squash (a migration
-with `replaces` that is not listed there) is refused, and no waiver clears that: one
-needs a manual review and a change to the check. A squash that is listed there, such
-as `pg_queue`'s, is released like any other migration.
+"New" means not on the newest `release/X.Y` branch. CI lists that branch's migrations
+with `backend/tests/released_migrations.py`; run locally, the test reads your clone's
+`origin/release/X.Y` refs, so `git fetch origin` first. A table created by a new
+migration is exempt. Do not edit a released migration: the test fails until it matches
+the release branch again, so add a new one. A new squash (a migration with `replaces`
+that is not released) is refused, and no waiver clears that: one needs a manual review
+and a change to the check. A squash already on the release branch, such as `pg_queue`'s,
+is released like any other migration.
 
 If a finding is a deliberate, safe exception, say so in the migration. `op` is the
 position in `operations` that the failure message prints, and one entry clears one
 finding. A waiver needs only the PR's ordinary approval; a line added to
-`migration_baseline.txt` needs a code owner's. `drop-column`, `drop-table`,
+`backend/tests/migration_third_party.txt` (migrations of installed packages) needs a
+code owner's. `drop-column`, `drop-table`,
 `rename-column`, `rename-table`, `state-drop-not-null` and `unclassified-drop` cannot be
 waived, whatever the reason:
 

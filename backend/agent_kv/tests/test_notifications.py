@@ -488,6 +488,10 @@ class TestDelivery(KeyNotificationTestCase):
             assert TOKEN not in out.content.decode()
         out = post(HTTP_AUTHORIZATION="Bearer service-key")
         assert out.json()["headers"]["Authorization"] == f"Bearer {TOKEN}"
+        # Through every middleware, with nothing filtered by level.
+        assert "/buffer/target/" in self.caplog.text
+        for secret in (TOKEN, "service-key"):
+            assert secret not in self.caplog.text
 
     def test_two_notifications_on_one_url_are_not_sent_together(self):
         for name in ("one", "two"):
@@ -744,7 +748,7 @@ class TestEveryTerminalPath(MultiExtractorTestCase):
     def test_a_job_that_could_not_be_dispatched(self):
         job = self.submit_one(status=JobStatus.PENDING)
         self.assert_one(
-            lambda: ev._fail_job_response(job, str(self.org.id), "no", job_saved=True),
+            lambda: ev._abandon_job(job, str(self.org.id), "no", job_saved=True),
             job,
             "ERROR",
         )

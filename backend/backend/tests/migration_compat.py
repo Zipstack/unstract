@@ -11,9 +11,10 @@ under a ``tests`` directory, which the image build ignores.
 
 Terms
 -----
-released   A migration listed in a ``migration_baseline.txt``: it is on the newest
-           release branch. Released migrations are not checked. The state they build
-           is what the previous release's models look like.
+released   A migration file on the newest release branch (``released_migrations.py``
+           lists them), or a third-party migration listed in a
+           ``migration_third_party.txt``. Released migrations are not checked. The
+           state they build is what the previous release's models look like.
 new        Any other first-party migration. Every operation in it is checked.
            A table or column that only new migrations created is exempt, because no
            released code can be using it.
@@ -43,18 +44,19 @@ from django.db.migrations.utils import resolve_relation
 from django.db.models.fields import NOT_PROVIDED
 from django.test import override_settings
 
+from backend.tests import released_migrations
+
 Key = tuple[str, str]  # (app label, migration name) or (app label, model name)
 
 WAIVER_ATTRIBUTE = "backward_compat_waivers"
 MIN_REASON_LENGTH = 20
 REASON_PLACEHOLDER = "<why the previous release keeps working>"
-# One file per repository that adds migrations to this backend. This repository's is
-# backend/tests/migration_baseline.txt; the guard reads every match and takes the union.
-BASELINE_GLOB = "*/tests/migration_baseline.txt"
+# The released first-party migrations: a file written by released_migrations.py.
+RELEASED_ENV = "UNSTRACT_MIGRATION_RELEASED"
+# Reviewed migrations of installed packages, one file per repository whose dependencies
+# bring them. This repository's is backend/tests/migration_third_party.txt.
+THIRD_PARTY_GLOB = "*/tests/migration_third_party.txt"
 THIRD_PARTY = "third-party"
-RELEASED_THROUGH = re.compile(
-    r"^# released-through: (?:origin/)?release/\d+\.\d+ @ [0-9a-f]+$", re.M
-)
 
 # Tables that a service outside this repository also reads and writes. That service is
 # not on this release train, so it never becomes "the previous release": waiting a
@@ -1712,9 +1714,8 @@ def lint(
                 migration.mutate_state(state, preserve=False)
             except Exception as error:  # noqa: BLE001 - reported as one clear message
                 raise ValueError(
-                    f"{migration.app_label}.{migration.name} is in a baseline but does "
-                    f"not apply on top of the other released migrations ({error!r}). "
-                    "A baseline has to list everything its migrations depend on."
+                    f"{migration.app_label}.{migration.name} is released but does not "
+                    f"apply on top of the other released migrations ({error!r})."
                 ) from error
     linter = _Linter(state, released_indexes)
     for migration in plan:
@@ -1785,22 +1786,25 @@ def apply_waivers(migration, findings: list[Finding]) -> tuple[list[Finding], li
 # ── The real project: graph, files, baselines ─────────────────────────────────────
 
 
-def sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def blob_id(path: Path) -> str:
+    """The id git gives the file's content, as ``git hash-object`` prints it."""
+    data = path.read_bytes()
+    return hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
 
 
 @dataclass
 class Project:
-    """The migrations on disk, split into released and new by the committed baselines."""
+    """The migrations on disk, split into released and new."""
 
     root: Path  # backend/
     plan: list  # every migration, in dependency order
     files: dict[Key, str]  # first-party migration -> path relative to root
     third_party: set[Key]  # migrations of installed packages
     real_apps: set[str] = field(default_factory=set)
-    baseline: dict[str, str] = field(default_factory=dict)  # relative path -> sha256
-    listed_third_party: dict[Key, str] = field(default_factory=dict)  # -> its baseline
+    baseline: dict[str, str] = field(default_factory=dict)  # relative path -> blob id
+    listed_third_party: dict[Key, str] = field(default_factory=dict)  # -> its file
     baseline_files: list[str] = field(default_factory=list)
+    released_from: str | None = None  # None: no list of released migrations was found
     problems: list[str] = field(
         default_factory=list
     )  # what is wrong with a baseline file
@@ -1812,7 +1816,7 @@ class Project:
 
     @property
     def new(self) -> list:
-        """First-party migrations that are not in a baseline, in dependency order."""
+        """First-party migrations that are not released, in dependency order."""
         released = self.released
         return [
             m
@@ -1821,25 +1825,19 @@ class Project:
             and (m.app_label, m.name) not in released
         ]
 
-    def baseline_line(self, path: str) -> str:
-        return f"{sha256(self.root / path)}  {path}"
-
-    def add_baseline(self, name: str, text: str) -> None:
-        """Read one baseline file. ``name`` is its path relative to root."""
+    def add_baseline(self, name: str, text: str, third_party: bool = False) -> None:
+        """Read a list of released migrations (``<blob id>  <path>`` lines), or of
+        reviewed third-party ones (``third-party  <app>.<migration>`` lines).
+        """
         self.baseline_files.append(name)
-        if not RELEASED_THROUGH.search(text):
-            self.problems.append(
-                f"{name}: no '# released-through: origin/release/X.Y @ <commit>' line. "
-                "The file has to be generated from a release branch by "
-                "update_migration_baseline.py, not written by hand."
-            )
+        expected = f"{THIRD_PARTY}  <app>.<migration>" if third_party else "<blob id>  <path>"
         for number, line in enumerate(text.splitlines(), 1):
             parts = line.split()
             if not parts or parts[0].startswith("#"):
                 continue
-            if len(parts) != 2:
-                self.problems.append(f"{name}:{number}: expected '<sha256>  <path>'")
-            elif parts[0] == THIRD_PARTY:
+            if len(parts) != 2 or (parts[0] == THIRD_PARTY) != third_party:
+                self.problems.append(f"{name}:{number}: expected '{expected}'")
+            elif third_party:
                 self.listed_third_party[tuple(parts[1].split(".", 1))] = name
             elif parts[1] in self.baseline:
                 self.problems.append(f"{name}:{number}: {parts[1]} is listed twice")
@@ -1853,17 +1851,25 @@ def unreleased_dependencies(
     """Released migrations that depend on a migration that is not released.
 
     The previous release's state is built from the released migrations alone, so they
-    have to be closed under dependencies. It breaks when a baseline is advanced before
-    the baseline of the repository it builds on.
+    have to be closed under dependencies. It breaks when two repositories are listed
+    against different release lines.
     """
     return [
-        f"{key[0]}.{key[1]} is in a baseline but its dependency "
-        f"{parent.key[0]}.{parent.key[1]} is not. Advance the baseline that should "
-        "list the dependency first."
+        f"{key[0]}.{key[1]} is released but its dependency "
+        f"{parent.key[0]}.{parent.key[1]} is not. List every repository against the "
+        "same release line (released_migrations.py --line-of)."
         for key in sorted(released)
         for parent in sorted(graph.node_map[key].parents)
         if parent.key not in released
     ]
+
+
+def released_list(backend_root: Path) -> tuple[str, str] | None:
+    """(where from, text) of the released first-party migrations, or None if unknown."""
+    if path := os.environ.get(RELEASED_ENV):
+        return f"{RELEASED_ENV}={path}", Path(path).read_text()
+    lines = released_migrations.local(backend_root)
+    return ("this clone's origin/release refs", "\n".join(lines)) if lines else None
 
 
 def load_project(backend_root: Path) -> Project:
@@ -1888,15 +1894,18 @@ def load_project(backend_root: Path) -> Project:
         else:
             third_party.add(key)
     project = Project(backend_root, plan, files, third_party, set(loader.unmigrated_apps))
-    for baseline_file in sorted(backend_root.glob(BASELINE_GLOB)):
-        name = baseline_file.relative_to(backend_root).as_posix()
-        project.add_baseline(name, baseline_file.read_text())
+    if released := released_list(backend_root):
+        project.add_baseline(*released)
+        project.released_from = released[0]
+    for listed in sorted(backend_root.glob(THIRD_PARTY_GLOB)):
+        name = listed.relative_to(backend_root).as_posix()
+        project.add_baseline(name, listed.read_text(), third_party=True)
     project.problems += unreleased_dependencies(graph, project.released)
     return project
 
 
 def migrations_not_loaded(project: Project) -> list[str]:
-    """Migration files under the root that are in neither the graph nor a baseline.
+    """Migration files under the root that are in neither the graph nor the released list.
 
     Django loads the migrations of installed apps only. A migration in an app that the
     test settings do not install is neither released nor new, so no rule would see it.
@@ -1932,7 +1941,7 @@ def new_migration_problems(project: Project) -> list[str]:
         if migration.replaces:
             # Django runs a squash in place of the migrations it replaces and drops
             # those from the graph, so neither its operations nor theirs would be
-            # checked as they run. A squash already in a baseline (pg_queue's) is
+            # checked as they run. A squash already released (pg_queue's) is
             # released like any other migration; a new one is refused.
             problems.append(
                 f"{path}\n{label}  [squash]\n"
