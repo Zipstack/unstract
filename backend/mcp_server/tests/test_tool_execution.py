@@ -11,12 +11,7 @@ Mocked at the ``DeploymentHelper`` boundary so no database or Celery is needed.
 
 from __future__ import annotations
 
-<<<<<<< HEAD
-from unittest.mock import patch
-=======
-import uuid
 from unittest.mock import ANY, patch
->>>>>>> 2a21ceee7 (UN-4803 [FIX] Release the API-deployment slot by org id, not the Organization (#2702))
 
 from django.test import SimpleTestCase
 from rest_framework.exceptions import ValidationError
