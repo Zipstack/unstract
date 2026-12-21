@@ -16,6 +16,7 @@ from django.test.utils import override_settings
 from django.urls import resolve
 from permissions.tests.base import CoOwnerOrgTestMixin
 from rest_framework.test import APIRequestFactory, force_authenticate
+from utils.user_context import UserContext
 from workflow_manager.file_execution.models import WorkflowFileExecution
 from workflow_manager.workflow_v2.enums import ExecutionStatus
 from workflow_manager.workflow_v2.models.execution import WorkflowExecution
@@ -70,18 +71,18 @@ class PageTotalsTests(CoOwnerOrgTestMixin, TestCase):
             status=ExecutionStatus.COMPLETED.value,
         )
 
-    def _get(self, action: str, start: datetime, end: datetime = NOW) -> dict:
+    def _get(self, action: str, start: datetime, end: datetime = NOW, **params) -> dict:
         request = APIRequestFactory().get(
             f"/metrics/{action}/",
-            {"start_date": start.isoformat(), "end_date": end.isoformat()},
+            {"start_date": start.isoformat(), "end_date": end.isoformat(), **params},
         )
         force_authenticate(request, user=self.owner)
         response = DashboardMetricsViewSet.as_view({"get": action})(request)
         self.assertEqual(response.status_code, 200, response.data)
         return response.data
 
-    def _split(self, *args) -> tuple[int, int, int]:
-        data = self._get("page_totals", *args)
+    def _split(self, *args, **params) -> tuple[int, int, int]:
+        data = self._get("page_totals", *args, **params)
         return data["total"], data["deployments"], data["other"]
 
     def test_splits_runs_from_prompt_studio(self) -> None:
@@ -153,6 +154,35 @@ class PageTotalsTests(CoOwnerOrgTestMixin, TestCase):
         self._pages(8, NOW - timedelta(days=31), str(uuid.uuid4()))
 
         self.assertEqual(self._split(NOW - timedelta(days=200)), (4, 0, 4))
+
+    def test_a_reload_reuses_the_totals_until_a_refresh(self) -> None:
+        """The dashboard's range ends at the minute it was opened."""
+        later = NOW + timedelta(minutes=1)
+        for days in (30, 1):  # Whole days, then whole hours
+            with self.subTest(days=days):
+                start, reloaded = (at - timedelta(days=days) for at in (NOW, later))
+                before = self._split(start)[0]
+                self._pages(3, NOW - timedelta(hours=2), str(uuid.uuid4()))
+
+                self.assertEqual(self._split(reloaded, later)[0], before)
+                self.assertEqual(
+                    self._split(reloaded, later, refresh="true")[0], before + 3
+                )
+                self.assertEqual(self._split(start)[0], before + 3)
+
+    def test_ranges_and_organizations_do_not_share_totals(self) -> None:
+        self._pages(4, NOW - timedelta(days=20), str(uuid.uuid4()))
+        self.assertEqual(self._split(NOW - timedelta(days=30))[0], 4)
+        self.assertEqual(self._split(NOW - timedelta(days=10))[0], 0)
+
+        other = Organization.objects.create(
+            name="other", display_name="other", organization_id="org_other_pages"
+        )
+        UserContext.set_organization_identifier(other.organization_id)
+        self.addCleanup(
+            UserContext.set_organization_identifier, self.org.organization_id
+        )
+        self.assertEqual(self._split(NOW - timedelta(days=30))[0], 0)
 
     def test_route(self) -> None:
         match = resolve("/page-totals/", urlconf="dashboard_metrics.urls")

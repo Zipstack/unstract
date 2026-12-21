@@ -34,6 +34,8 @@ from utils.user_context import UserContext
 from .attention import collect_attention
 from .attribution import failure_attribution
 from .cache import (
+    CACHE_TTL_OVERVIEW,
+    build_cache_key,
     cache_metrics_response,
     mget_metrics_buckets,
     mset_metrics_buckets,
@@ -1170,7 +1172,6 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
         )
 
     @action(detail=False, methods=["get"], url_path="page-totals")
-    @cache_metrics_response(endpoint="page_totals")
     def page_totals(self, request: Request) -> Response:
         """Pages in the range, split into workflow runs and the rest.
 
@@ -1204,15 +1205,18 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
             )
             until = last + timedelta(days=1)
 
-        return Response(
-            {
-                "start_date": first.isoformat(),
-                "end_date": until.isoformat(),
-                **MetricsQueryService.get_page_totals(
-                    organization.organization_id, first, until
-                ),
-            }
-        )
+        # Keyed on the whole hours or days, not the minute the dashboard sends, so
+        # a reload finds it.
+        dates = {"start_date": first.isoformat(), "end_date": until.isoformat()}
+        cache_key = build_cache_key(str(organization.id), "page_totals", dates)
+        refresh = request.query_params.get("refresh", "").lower() == "true"
+        totals = None if refresh else cache.get(cache_key)
+        if totals is None:
+            totals = MetricsQueryService.get_page_totals(
+                organization.organization_id, first, until
+            )
+            cache.set(cache_key, totals, CACHE_TTL_OVERVIEW)
+        return Response({**dates, **totals})
 
     @action(detail=False, methods=["get"], url_path="attention")
     def attention(self, request: Request) -> Response:

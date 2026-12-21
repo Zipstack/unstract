@@ -1017,7 +1017,7 @@ tokens in `usage_summary`, and `created_at`.
 
 - **Hook**: `usePageTotals(startDate, endDate)`, with the same dates as the overview
 - **API**: `GET /metrics/page-totals/?start_date=...&end_date=...`, for up to the last 30 days of the range
-- **DB**: `page_usage`, live (cached for 1 hour), checked against `workflow_file_execution`
+- **DB**: `page_usage`, live (cached for 5 minutes, per whole hour or day), checked against `workflow_file_execution`
 
 | Field | Meaning |
 |---|---|

@@ -51,7 +51,7 @@ CACHE_TTL_WORKFLOW_USAGE = settings.DASHBOARD_CACHE_TTL_WORKFLOW_USAGE
 CACHE_PREFIX = "dashboard_metrics"
 
 
-def _build_cache_key(org_id: str, endpoint: str, params: dict[str, Any]) -> str:
+def build_cache_key(org_id: str, endpoint: str, params: dict[str, Any]) -> str:
     """Build a unique cache key from organization, endpoint, and parameters.
 
     Args:
@@ -87,7 +87,6 @@ def cache_metrics_response(
         "summary": CACHE_TTL_SUMMARY,
         "series": CACHE_TTL_SERIES,
         "workflow_token_usage": CACHE_TTL_WORKFLOW_USAGE,
-        "page_totals": CACHE_TTL_WORKFLOW_USAGE,
         "recent_activity": CACHE_TTL_OVERVIEW,
         "superextract": CACHE_TTL_OVERVIEW,
     }
@@ -105,7 +104,7 @@ def cache_metrics_response(
 
             # Build cache key from query params (exclude refresh param)
             params = {k: v for k, v in request.query_params.items() if k != "refresh"}
-            cache_key = _build_cache_key(org_id, endpoint, params)
+            cache_key = build_cache_key(org_id, endpoint, params)
 
             # Skip cache if refresh=true requested
             force_refresh = request.query_params.get("refresh", "").lower() == "true"
