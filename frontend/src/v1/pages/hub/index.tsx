@@ -50,14 +50,12 @@ function HubPage({ slot, icon, title }: HubPageProps): JSX.Element {
   );
 }
 
-/** Home (AH02). */
 export function HubHomePage(): JSX.Element {
   return (
     <HubPage slot="page.hub-home" icon={RAIL_ICONS["hub-home"]} title="Home" />
   );
 }
 
-/** My subscriptions (AH07). */
 export function HubSubscriptionsPage(): JSX.Element {
   return (
     <HubPage
