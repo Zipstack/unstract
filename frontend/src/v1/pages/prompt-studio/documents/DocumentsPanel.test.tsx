@@ -97,7 +97,7 @@ const amex = (state: Parameters<typeof makeDocument>[0]) =>
 const pdf = (name: string) =>
   new File(["%PDF-1.4"], name, { type: "application/pdf" });
 
-describe("the list (D04)", () => {
+describe("the list", () => {
   it("shows each document with size · pages and its state, and a footer", async () => {
     serveList(promptDocumentFixtures.list);
     renderPanel();
@@ -135,7 +135,7 @@ describe("the list (D04)", () => {
   });
 });
 
-describe("empty (D05)", () => {
+describe("empty", () => {
   it("explains that prompts need a document", async () => {
     serveList([]);
     renderPanel();
@@ -157,9 +157,10 @@ describe("empty (D05)", () => {
       uploadBlockedReason:
         "Set the default LLM profile before uploading a document",
     });
+    expect(await screen.findByText("No documents yet")).toBeInTheDocument();
     expect(
-      await screen.findByRole("button", { name: "Upload documents" }),
-    ).toBeDisabled();
+      screen.queryByRole("button", { name: "Upload documents" }),
+    ).not.toBeInTheDocument();
     const zone = screen.getByRole("button", {
       name: "Drag & drop files here, or click to browse",
     });
@@ -174,7 +175,7 @@ describe("empty (D05)", () => {
   });
 });
 
-describe("uploads (D06)", () => {
+describe("uploads", () => {
   it("shows the file uploading, then lists it", async () => {
     const setRows = serveList(promptDocumentFixtures.list.slice(0, 2));
     let release: () => void = () => undefined;
@@ -536,7 +537,7 @@ describe("uploads (D06)", () => {
   });
 });
 
-describe("parse failure (D07)", () => {
+describe("parse failure", () => {
   it("shows the extractor's reason with the two suggestions", async () => {
     serveList([promptDocumentFixtures.failed, makeDocument()]);
     renderPanel();
@@ -729,7 +730,7 @@ async function answer(
   await user.click(within(dialog).getByRole("button", { name }));
 }
 
-describe("remove (D08)", () => {
+describe("remove", () => {
   // Only Date is faked, so the confirm's answer guard can be passed without waiting.
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["Date"] });

@@ -84,7 +84,7 @@ function renderPane(props: Partial<DocumentViewerPaneProps> = {}) {
   );
 }
 
-it("shows the selected document's PDF with pages · size · state (C10)", async () => {
+it("shows the selected document's PDF with pages · size · state", async () => {
   const seen = serve({ ORIGINAL: pdfContent });
   renderPane();
   expect(await screen.findByTestId("viewer")).toHaveTextContent("data");
@@ -93,7 +93,7 @@ it("shows the selected document's PDF with pages · size · state (C10)", async 
   expect(seen).toEqual([`${FIRST.document_id}:ORIGINAL`]);
 });
 
-it("lists every document in the switcher and picks one (C10)", async () => {
+it("lists every document in the switcher and picks one", async () => {
   serve({ ORIGINAL: pdfContent });
   const onSelect = vi.fn();
   const { user } = renderPane({ onSelect });
@@ -158,7 +158,7 @@ it.each([
     { data: "Preview not available.", mime_type: "application/vnd.ms-excel" },
   ],
   ["the PDF data is not base64", { data: "%%%", mime_type: "application/pdf" }],
-] as const)("shows failed to load when %s (C14)", async (_, original) => {
+] as const)("shows failed to load when %s", async (_, original) => {
   serve({ ORIGINAL: original, EXTRACT: TEXT });
   const { user, container } = renderPane();
   expect(
@@ -177,7 +177,7 @@ it.each([
   );
 });
 
-it("shows the request's error, not C14, when the file cannot be fetched", async () => {
+it("shows the request's error, not failed to load, when the file cannot be fetched", async () => {
   const seen = serve({ ORIGINAL: 500 });
   const { user } = renderPane();
   expect(await screen.findByText("Nope.")).toBeInTheDocument();
@@ -188,7 +188,7 @@ it("shows the request's error, not C14, when the file cannot be fetched", async 
   await waitFor(() => expect(seen).toHaveLength(2));
 });
 
-it("fetches the file again on Retry (C14)", async () => {
+it("fetches the file again on Retry", async () => {
   const seen = serve({
     ORIGINAL: { data: "Preview not available.", mime_type: "text/x-unknown" },
   });
@@ -206,7 +206,7 @@ it("asks for a choice when the saved document is not in the list", async () => {
   expect(screen.queryByText("Nothing to preview yet")).not.toBeInTheDocument();
 });
 
-it("has nothing to preview with no documents (D05)", async () => {
+it("has nothing to preview with no documents", async () => {
   serve({}, []);
   renderPane({ selectedId: null });
   expect(await screen.findByText("Nothing to preview yet")).toBeInTheDocument();

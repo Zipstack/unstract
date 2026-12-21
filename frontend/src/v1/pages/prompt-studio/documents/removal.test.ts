@@ -6,7 +6,7 @@ const BASE =
 const covering = (ids: string[]) => ({ coverage: ids });
 const ALL = ["a", "b", "c", "d"];
 
-it("reads frame D08 when every prompt covers every document", () => {
+it("reads as designed when every prompt covers every document", () => {
   const prompts = [covering(ALL), covering(ALL), covering(ALL), covering(ALL)];
   expect(removalDescription("d", 4, prompts)).toBe(
     `${BASE} Coverage for all four prompts drops to 3 of 4.`,

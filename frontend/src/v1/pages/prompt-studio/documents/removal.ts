@@ -21,7 +21,7 @@ const REMOVED =
   "The document and every prompt output produced from it are removed.";
 
 /**
- * The remove confirm's text (frame D08). Coverage comes from the prompts on
+ * The remove confirm's text. Coverage comes from the prompts on
  * the page; without it, or when no prompt covers the document, only the
  * first sentence shows. The count is out of the documents before removal,
  * as the frame words it ("drops to 3 of 4").

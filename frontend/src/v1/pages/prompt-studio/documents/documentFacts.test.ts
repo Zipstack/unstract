@@ -72,14 +72,14 @@ it("gives the default profile's failure reason only for a failed document", () =
 describe("row and switcher lines", () => {
   const doc = makeDocument();
 
-  it("reads size then pages in the list (D04)", () => {
+  it("reads size then pages in the list", () => {
     expect(rowMeta(doc, "parsed")).toBe("412 KB · 6 pages");
     expect(rowMeta(makeDocument({ page_count: 1 }), "parsed")).toBe(
       "412 KB · 1 page",
     );
   });
 
-  it("reads 0 pages parsed for a failed document (D07)", () => {
+  it("reads 0 pages parsed for a failed document", () => {
     expect(rowMeta(promptDocumentFixtures.failed, "failed")).toBe(
       "305 KB · 0 pages parsed",
     );
@@ -94,7 +94,7 @@ describe("row and switcher lines", () => {
     ).toBe("");
   });
 
-  it("reads pages, size and state in the switcher (C10)", () => {
+  it("reads pages, size and state in the switcher", () => {
     expect(switcherMeta(doc, "parsed")).toBe("6 pages · 412 KB · parsed");
     expect(switcherMeta(makeDocument({ status: "pending" }), "pending")).toBe(
       "6 pages · 412 KB · pending",
@@ -104,7 +104,7 @@ describe("row and switcher lines", () => {
     );
   });
 
-  it("reads size and preview unavailable when the viewer cannot render (C14)", () => {
+  it("reads size and preview unavailable when the viewer cannot render", () => {
     expect(unavailableMeta(doc)).toBe("412 KB · preview unavailable");
     expect(unavailableMeta(makeDocument({ size_bytes: null }))).toBe(
       "preview unavailable",
@@ -113,22 +113,22 @@ describe("row and switcher lines", () => {
 });
 
 describe("footerSummary", () => {
-  it("counts documents and pages (D04)", () => {
+  it("counts documents and pages", () => {
     expect(footerSummary(promptDocumentFixtures.list, NONE, 0)).toBe(
       "4 documents · 14 pages total",
     );
   });
 
-  it("reads 0 documents when empty (D05)", () => {
+  it("reads 0 documents when empty", () => {
     expect(footerSummary([], NONE, 0)).toBe("0 documents");
   });
 
-  it("puts uploads first and drops the page total while uploading (D06)", () => {
+  it("puts uploads first and drops the page total while uploading", () => {
     const two = promptDocumentFixtures.list.slice(0, 2);
     expect(footerSummary(two, NONE, 1)).toBe("1 uploading · 2 documents");
   });
 
-  it("counts failed documents apart (D07)", () => {
+  it("counts failed documents apart", () => {
     const rows = [promptDocumentFixtures.failed, makeDocument()];
     expect(footerSummary(rows, NONE, 0)).toBe("1 failed · 1 document");
   });

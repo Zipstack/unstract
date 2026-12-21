@@ -5,7 +5,7 @@ import { UploadingRow } from "./DocumentRows";
 
 const file = new File([new Uint8Array(611 * 1024)], "chase_feb_2026.pdf");
 
-it("shows bytes sent of the total while uploading (D06)", () => {
+it("shows bytes sent of the total while uploading", () => {
   renderV1(
     <ul>
       <UploadingRow

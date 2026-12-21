@@ -31,7 +31,7 @@ export type FileDropProps = Readonly<{
 
 const UploadIcon = ACTION_ICONS.upload;
 
-/** A dashed drop zone that also opens the file picker (frames D04 to D07). */
+/** A dashed drop zone that also opens the file picker. */
 export function FileDrop({
   onFiles,
   accept,

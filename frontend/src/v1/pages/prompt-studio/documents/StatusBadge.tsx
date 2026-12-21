@@ -17,7 +17,6 @@ const TONE: Record<DocumentState, StatusTone> = {
   failed: "failed",
 };
 
-/** A document's state as a status chip: Parsed, Pending, Processing or Failed. */
 export function StatusBadge({
   state,
 }: Readonly<{ state: DocumentState }>): JSX.Element {

@@ -48,7 +48,7 @@ export type DocumentRowProps = Readonly<{
   removing?: boolean;
 }>;
 
-/** A stored document: name, size · pages, its state and its actions (D04, D07). */
+/** A stored document: name, size · pages, its state and its actions. */
 export function DocumentRow({
   document,
   state,
@@ -97,7 +97,7 @@ export function DocumentRow({
   );
 }
 
-/** A file on its way up: a bar and "Uploading · 380 KB of 611 KB" (D06). */
+/** A file on its way up: a bar and "Uploading · 380 KB of 611 KB". */
 export function UploadingRow({
   row,
 }: Readonly<{ row: UploadRow }>): JSX.Element {

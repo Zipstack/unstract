@@ -81,8 +81,6 @@ export function useDocumentSelection(
   // starts a new epoch, so a save that lands later from before it cannot set
   // a document of another tool.
   const held = useRef<Held>({ toolId, id: saved, epoch: 0 });
-  // A save that lands after its document was removed cannot set it either;
-  // saves of the documents still listed keep counting.
   const removedIds = useRef<ReadonlySet<string>>(new Set());
   if (held.current.toolId !== toolId) {
     held.current = { toolId, id: saved, epoch: held.current.epoch + 1 };

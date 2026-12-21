@@ -52,8 +52,7 @@ export function useUploads({
   const busy = useRef(false);
   const nextKey = useRef(0);
   // Stored names the list has not shown yet, because the refresh after the
-  // upload failed. The backend overwrites a stored file before it refuses a
-  // duplicate name, so these stay taken until a refresh lists them.
+  // upload failed.
   const unlisted = useRef<readonly string[]>([]);
   useEffect(() => {
     unlisted.current = unlisted.current.filter(

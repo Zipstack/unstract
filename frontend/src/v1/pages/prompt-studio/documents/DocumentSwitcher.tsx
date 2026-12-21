@@ -24,7 +24,7 @@ const FileIcon = ACTION_ICONS.document;
 const ExpandIcon = ACTION_ICONS.expand;
 
 /**
- * The viewer's document picker (frame C10): each document with pages · size ·
+ * The viewer's document picker: each document with pages · size ·
  * state, the shown one checked, and "1 of 4" beside it.
  */
 export function DocumentSwitcher({

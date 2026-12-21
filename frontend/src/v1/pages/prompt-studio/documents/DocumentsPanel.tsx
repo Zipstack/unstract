@@ -1,8 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { QueryView } from "@v1/components/patterns/QueryView";
+import {
+  EmptyState,
+  LoadingTable,
+} from "@v1/components/patterns/screen-states";
 import { Button } from "@v1/components/ui/button";
 import { confirm } from "@v1/components/ui/dialog";
-import { InlineAlert, SkeletonTableRows } from "@v1/components/ui/feedback";
+// biome-ignore lint/style/noRestrictedImports: one document's failed parse above a list that loaded; ErrorState would mark the whole list as failed.
+import { InlineAlert } from "@v1/components/ui/feedback";
 import { ACTION_ICONS } from "@v1/lib/icons";
 import {
   type DocumentRef,
@@ -59,10 +64,9 @@ const LIST_FAILED = "Uploads wait for the document list. Retry it first.";
 const LIST_LOADING = "Uploads open once the document list loads.";
 const NO_IDS: ReadonlySet<string> = new Set();
 const AddIcon = ACTION_ICONS.add;
-const EmptyIcon = ACTION_ICONS.document;
 
 /**
- * Manage Documents (frames D04 to D08): drop or browse, the list with size ·
+ * Manage Documents: drop or browse, the list with size ·
  * pages and state under the default profile, uploads with progress, parse
  * failures with the extractor's reason, re-index, remove, and a footer. The
  * workspace frame puts it in its Documents tab or dialog.
@@ -208,10 +212,7 @@ function ToolDocumentsPanel({
         ))}
       </div>
       <div className="ui:min-h-0 ui:flex-1 ui:overflow-y-auto">
-        <QueryView
-          query={list}
-          loading={<SkeletonTableRows rows={4} columns={1} />}
-        >
+        <QueryView query={list} loading={<LoadingTable rows={4} columns={1} />}>
           {(rows) =>
             rows.length === 0 && uploads.rows.length === 0 ? (
               <EmptyDocuments
@@ -220,7 +221,7 @@ function ToolDocumentsPanel({
               />
             ) : (
               <>
-                {/* Frames D06 and D07 drop the heading while a row uploads or failed. */}
+                {/* No heading while a row uploads or has failed. */}
                 {uploads.rows.length === 0 && failed.length === 0 ? (
                   <div className="ui:flex ui:items-center ui:justify-between ui:px-5.5 ui:pb-2.5">
                     <h3 className="ui:m-0 ui:text-body-small ui:font-semibold ui:text-foreground">
@@ -285,34 +286,20 @@ function ToolDocumentsPanel({
   );
 }
 
-/*
- * ponytail: the core empty state does not exist yet; this is frame D05's
- * markup, to swap for it when it lands.
- */
 function EmptyDocuments({
   blocked,
   onUpload,
 }: Readonly<{ blocked: boolean; onUpload: () => void }>): JSX.Element {
   return (
-    <div className="ui:flex ui:flex-col ui:items-center ui:px-5.5 ui:pt-6 ui:pb-8 ui:text-center">
-      <div className="ui:flex ui:size-14 ui:items-center ui:justify-center ui:rounded-xl ui:bg-primary-muted ui:text-primary">
-        <EmptyIcon aria-hidden className="ui:size-6" />
-      </div>
-      <h3 className="ui:m-0 ui:mt-6 ui:text-section-title ui:text-foreground">
-        No documents yet
-      </h3>
-      <p className="ui:m-0 ui:mt-2.5 ui:mb-6.5 ui:max-w-120 ui:text-body ui:text-muted-foreground">
-        Prompts run against every document in this list. Add at least one before
-        you write a prompt.
-      </p>
-      <Button
-        size="lg"
-        leadingIcon={AddIcon}
-        disabled={blocked}
-        onClick={onUpload}
-      >
-        Upload documents
-      </Button>
-    </div>
+    <EmptyState
+      icon={ACTION_ICONS.document}
+      title="No documents yet"
+      description="Prompts run against every document in this list. Add at least one before you write a prompt."
+      action={
+        blocked
+          ? undefined
+          : { label: "Upload documents", icon: AddIcon, onSelect: onUpload }
+      }
+    />
   );
 }

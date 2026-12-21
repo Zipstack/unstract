@@ -89,7 +89,7 @@ export function unavailableMeta(document: PromptDocument): string {
 /**
  * The Documents footer: "1 uploading · 1 failed · 2 documents", with
  * "· 14 pages total" only when nothing is uploading or failed and every page
- * count is known (frames D04 to D07).
+ * count is known.
  */
 export function footerSummary(
   documents: readonly PromptDocument[],

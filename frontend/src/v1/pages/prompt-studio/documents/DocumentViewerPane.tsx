@@ -4,8 +4,8 @@ import {
   type DocumentViewerProps,
 } from "@v1/components/patterns/document-viewer/DocumentViewer";
 import { QueryView } from "@v1/components/patterns/QueryView";
+import { LoadingDetail } from "@v1/components/patterns/screen-states";
 import { Button } from "@v1/components/ui/button";
-import { SkeletonBlock } from "@v1/components/ui/feedback";
 import {
   Tabs,
   TabsContent,
@@ -58,8 +58,14 @@ const WarningIcon = STATUS_ICONS.warning;
 const CENTRED =
   "ui:flex ui:h-full ui:min-h-48 ui:flex-col ui:items-center ui:justify-center ui:p-6 ui:text-center";
 
+const LOADING = (
+  <div className="ui:p-4">
+    <LoadingDetail />
+  </div>
+);
+
 /**
- * The workspace's document pane (frames C10, C14, D05): the switcher, PDF
+ * The workspace's document pane: the switcher, PDF
  * View and Raw View through the one document viewer, the failed-to-load
  * state, and a footer with pages · size · state.
  */
@@ -91,7 +97,7 @@ export function DocumentViewerPane({
     () => (content.data ? toViewerSource(content.data) : null),
     [content.data],
   );
-  // C14 is for stored contents the viewer cannot draw; a failed request
+  // Failed to load is for stored contents the viewer cannot draw; a failed request
   // shows its own error with Retry.
   const unrenderable =
     view === "ORIGINAL" && content.isSuccess && source === null;
@@ -100,7 +106,7 @@ export function DocumentViewerPane({
   if (!selected) {
     // A list that failed to load shows its error and Retry, not an empty project.
     body = (
-      <QueryView query={list} loading={<SkeletonBlock className="ui:h-full" />}>
+      <QueryView query={list} loading={LOADING}>
         {(rows) => (
           <p
             className={cn(
@@ -133,10 +139,7 @@ export function DocumentViewerPane({
     );
   } else {
     body = (
-      <QueryView
-        query={content}
-        loading={<SkeletonBlock className="ui:h-full" />}
-      >
+      <QueryView query={content} loading={LOADING}>
         {() => <DocumentViewer source={source} {...highlights} />}
       </QueryView>
     );
@@ -202,7 +205,7 @@ function footerText(
 const isNotFound = (error: unknown) =>
   error instanceof ApiError && error.status === 404;
 
-/** Frame C14: the file is stored, but there is nothing the viewer can draw. */
+/** The file is stored, but there is nothing the viewer can draw. */
 function FailedToLoad({
   onRetry,
   onRawView,
