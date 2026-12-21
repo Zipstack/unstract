@@ -659,7 +659,7 @@ def test_embedding_legacy_drops_stray_bearer_token() -> None:
 
 # ── LLM: Bedrock Mantle routing ──────────────────────────────────────────────
 #
-# AWS serves two disjoint model-id namespaces behind the Bedrock brand: the
+# AWS serves two model-id namespaces behind the Bedrock brand, some ids in both: the
 # classic bedrock-runtime Converse/Invoke surface (LiteLLM `bedrock/`) and the
 # OpenAI-compatible bedrock-mantle endpoint (LiteLLM `bedrock_mantle/`). The
 # ids look confusingly alike -- `openai.gpt-oss-120b-1:0` is Converse while
@@ -780,6 +780,67 @@ def test_llm_mantle_strips_guardrail_and_aip_arn(
     assert not out.get("model_id")
     assert "Bedrock Guardrails" in caplog.text
     assert "Application Inference Profile" in caplog.text
+
+
+# Listed for both endpoints in the bundled registry.
+_DUAL_LISTED_MODEL = "deepseek.v3.2"
+
+
+@pytest.fixture
+def dual_listed_model() -> str:
+    """``_DUAL_LISTED_MODEL``, once the registry is checked to list it for both."""
+    import litellm
+
+    assert f"bedrock_mantle/{_DUAL_LISTED_MODEL}" in litellm.model_cost
+    assert (
+        _DUAL_LISTED_MODEL in litellm.model_cost
+        or f"bedrock/{_DUAL_LISTED_MODEL}" in litellm.model_cost
+    ), "pick another model that litellm lists for both Bedrock routes"
+    return _DUAL_LISTED_MODEL
+
+
+def test_llm_dual_listed_model_keeps_its_guardrail(
+    caplog: pytest.LogCaptureFixture, dual_listed_model: str
+) -> None:
+    """Mantle would drop the Guardrail, and the classic route serves the model."""
+    with caplog.at_level(logging.WARNING):
+        out = _validate_llm(
+            model=dual_listed_model,
+            guardrail_identifier="ff6ujrregl1q",
+            guardrail_version="1",
+        )
+        again = AWSBedrockLLMParameters.validate(dict(out))
+    for validated in (out, again):
+        assert validated["model"] == f"bedrock/{dual_listed_model}"
+        assert validated["guardrailConfig"]["guardrailIdentifier"] == "ff6ujrregl1q"
+    assert "Mantle" not in caplog.text
+
+
+def test_llm_dual_listed_model_with_packed_guardrail_stays_classic(
+    dual_listed_model: str,
+) -> None:
+    out = _validate_llm(
+        model=dual_listed_model,
+        guardrailConfig={"guardrailIdentifier": "g", "guardrailVersion": "1"},
+    )
+    assert out["model"] == f"bedrock/{dual_listed_model}"
+
+
+def test_llm_dual_listed_model_keeps_its_inference_profile(
+    dual_listed_model: str,
+) -> None:
+    arn = "arn:aws:bedrock:us-east-1:000000000000:application-inference-profile/abcd"
+    out = _validate_llm(model=dual_listed_model, model_id=arn)
+    assert out["model"] == f"bedrock/{dual_listed_model}"
+    assert out["model_id"] == arn
+
+
+@pytest.mark.parametrize("blank", [{}, {"guardrail_identifier": " ", "model_id": " "}])
+def test_llm_dual_listed_model_without_those_features_uses_mantle(
+    blank: dict[str, str], dual_listed_model: str
+) -> None:
+    out = _validate_llm(model=dual_listed_model, **blank)
+    assert out["model"] == f"bedrock_mantle/{dual_listed_model}"
 
 
 def test_llm_mantle_strip_warns_once_not_per_completion(

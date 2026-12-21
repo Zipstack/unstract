@@ -1191,9 +1191,10 @@ def _is_bedrock_mantle_model(model: str) -> bool:
     Mantle (``bedrock-mantle.<region>.api.aws``) is a separate,
     OpenAI-compatible endpoint from the classic ``bedrock-runtime``
     Converse/Invoke surface, and LiteLLM exposes it as its own provider
-    (``bedrock_mantle/``). The two model-id namespaces are disjoint but look
-    confusingly similar -- ``openai.gpt-oss-120b-1:0`` is a Converse model
-    while ``openai.gpt-oss-120b`` is a Mantle one -- so membership **for an
+    (``bedrock_mantle/``). The two model-id namespaces look confusingly
+    similar -- ``openai.gpt-oss-120b-1:0`` is a Converse model while
+    ``openai.gpt-oss-120b`` is a Mantle one -- and some ids, such as
+    ``deepseek.v3.2``, are listed for both, so membership **for an
     unprefixed id** is decided by an exact lookup in LiteLLM's own registry,
     never by a family or substring match. An explicit prefix on the incoming id
     short-circuits that lookup and always wins, so an operator can override the
@@ -1216,6 +1217,112 @@ def _is_bedrock_mantle_model(model: str) -> bool:
     return f"{_BEDROCK_MANTLE_PREFIX}{model}" in litellm.model_cost
 
 
+<<<<<<< HEAD
+=======
+def _is_listed_for_classic_bedrock(model: str) -> bool:
+    """Whether LiteLLM lists an unprefixed id for the classic Bedrock route."""
+    import litellm
+
+    return (
+        model in litellm.model_cost or f"{_BEDROCK_PREFIX}{model}" in litellm.model_cost
+    )
+
+
+def _uses_classic_only_feature(metadata: dict[str, "Any"]) -> bool:
+    """Whether a Guardrail or an Application Inference Profile is configured.
+
+    Accepts both forms of the Guardrail: the adapter form's
+    ``guardrail_identifier`` and the packed ``guardrailConfig``.
+    """
+    return bool(
+        _clean_str(metadata.get("guardrail_identifier"))
+        or metadata.get("guardrailConfig")
+        or _clean_str(metadata.get("model_id"))
+    )
+
+
+def _is_bedrock_claude_model_id(model: str) -> bool:
+    """Whether a Bedrock model id names a Claude model, by its vendor prefix.
+
+    Matches ``anthropic.<name>``, a geo or region qualified form of it
+    (``us.anthropic.<name>``, ``us-gov-west-1/anthropic.<name>``) and the
+    vendorless ``claude-<name>`` aliases. Deliberately not a substring match,
+    so another vendor's model with "claude" in its name still gets the
+    registry lookup.
+    """
+    name = model.rsplit("/", 1)[-1].lower()
+    return name.startswith("claude-") or "anthropic" in name.split(".")[:2]
+
+
+def _reject_unroutable_bedrock_claude(model: str, model_id: str | None = None) -> None:
+    """Fail validation for a Claude id that no Bedrock route here can serve.
+
+    Four cases can never succeed, so they are refused when the adapter is
+    saved rather than on every call:
+
+    - an explicit ``bedrock_mantle/`` prefix: LiteLLM sends it to Mantle's
+      ``/v1/chat/completions``, which AWS does not serve for Claude;
+    - a ``claude-*-latest`` alias: LiteLLM cannot resolve it on the classic
+      route and raises before any request is made;
+    - an id LiteLLM lists for Mantle only: ``bedrock-runtime`` rejects it as an
+      invalid model identifier;
+    - a bare Claude 4+ id with no inference profile: see
+      ``_reject_bare_profile_only_bedrock_claude``.
+    """
+    hint = (
+        "Enter the full Bedrock model ID or inference profile ID as AWS lists "
+        "it, e.g. 'us.anthropic.claude-haiku-4-5-20251001-v1:0'."
+    )
+    if model.startswith(_BEDROCK_MANTLE_PREFIX):
+        if _is_bedrock_claude_model_id(model):
+            raise ValueError(
+                f"'{model}': Claude models are not supported on the Bedrock "
+                f"Mantle route. Remove the '{_BEDROCK_MANTLE_PREFIX}' prefix. {hint}"
+            )
+        return
+    if _BEDROCK_CLAUDE_ALIAS.fullmatch(model.removeprefix(_BEDROCK_PREFIX)):
+        raise ValueError(f"'{model}' is an alias, not a Bedrock model ID. {hint}")
+    if _is_bedrock_claude_listed_for_mantle_only(model):
+        raise ValueError(
+            f"'{model}' is not a model ID the standard Bedrock endpoint accepts, "
+            f"and Claude models are not supported on the Bedrock Mantle route. {hint}"
+        )
+    if not model_id or _is_bare_family_first_claude(model_id):
+        _reject_bare_profile_only_bedrock_claude(model)
+
+
+def _is_bare_family_first_claude(model: str) -> bool:
+    """Whether ``model`` is a bare Claude 4+ id, with no geo or ARN prefix."""
+    bare = model.removeprefix(_BEDROCK_PREFIX).rsplit("/", 1)[-1]
+    return _BEDROCK_FAMILY_FIRST_CLAUDE.match(bare.lower()) is not None
+
+
+def _reject_bare_profile_only_bedrock_claude(model: str) -> None:
+    """Refuse a bare Claude 4+ id, which ``bedrock-runtime`` serves only via a profile.
+
+    AWS serves the bare id (``anthropic.claude-opus-5``) only through an
+    inference profile; the cross-Region profile id
+    (``us.anthropic.claude-opus-5``) works.
+
+    Scoped to the family-first ids of Claude 4 and later. The older Claude 3.x,
+    v2 and Instant ids are left alone: some are served on demand, and an
+    adapter already saved with one must keep working, because ``validate()``
+    runs again on every completion. A caller setting ``model_id`` (an
+    Application Inference Profile ARN or a profile id) is exempt, since LiteLLM
+    sends that to AWS in place of ``model``.
+    """
+    if not _is_bare_family_first_claude(model):
+        return
+    bare = model.removeprefix(_BEDROCK_PREFIX).rsplit("/", 1)[-1]
+    raise ValueError(
+        f"'{model}': Bedrock serves this Claude model only through an inference "
+        f"profile. Enter its cross-Region inference profile ID instead, e.g. "
+        f"'us.{bare}' (or the 'eu.', 'apac.', 'us-gov.' or 'global.' form your "
+        f"Region uses)."
+    )
+
+
+>>>>>>> 3c955eacf (UN-4755 [FIX] Upgrade litellm to 1.114.2 (#2697))
 def _is_bedrock_anthropic_model(metadata: dict[str, "Any"]) -> bool:
     """Whether the configured Bedrock model is an Anthropic/Claude one.
 
@@ -1229,6 +1336,27 @@ def _is_bedrock_anthropic_model(metadata: dict[str, "Any"]) -> bool:
     return "anthropic" in model_ids or "claude" in model_ids
 
 
+<<<<<<< HEAD
+=======
+def _is_bedrock_claude_listed_for_mantle_only(model: str) -> bool:
+    """Whether LiteLLM lists a Claude id for Mantle and not for the classic route.
+
+    True for ``anthropic.claude-haiku-4-5`` and ``anthropic.claude-mythos-5``:
+    each has a ``bedrock_mantle/`` registry entry and none for ``bedrock/``.
+    ``bedrock-runtime`` rejects both as invalid model identifiers, so no route
+    here can serve them.
+    """
+    bare = model.removeprefix(_BEDROCK_PREFIX)
+    if not _is_bedrock_claude_model_id(bare):
+        return False
+    import litellm
+
+    if f"{_BEDROCK_MANTLE_PREFIX}{bare}" not in litellm.model_cost:
+        return False
+    return not _is_listed_for_classic_bedrock(bare)
+
+
+>>>>>>> 3c955eacf (UN-4755 [FIX] Upgrade litellm to 1.114.2 (#2697))
 def _apply_bedrock_reasoning_config(metadata: dict[str, "Any"]) -> bool:
     """Write the reasoning config for the model's family into ``metadata``.
 
@@ -1433,15 +1561,27 @@ class AWSBedrockLLMParameters(BaseChatCompletionParameters):
 
         Models on the OpenAI-compatible Bedrock Mantle endpoint (OpenAI
         GPT-5.x, Google Gemma 4, xAI Grok) must be routed as
+<<<<<<< HEAD
         ``bedrock_mantle/<model>``; everything else keeps the classic
         ``bedrock/<model>`` Converse/Invoke route. Idempotent: an already
         prefixed id is returned untouched, which matters because
+=======
+        ``bedrock_mantle/<model>``; everything else, Claude included, keeps
+        the classic ``bedrock/<model>`` Converse/Invoke route. A model listed
+        for both goes to Mantle, unless the adapter has a Guardrail or an
+        Application Inference Profile, which only the classic route supports.
+        Idempotent: an
+        already prefixed id is returned untouched, which matters because
+>>>>>>> 3c955eacf (UN-4755 [FIX] Upgrade litellm to 1.114.2 (#2697))
         ``LLM.complete()`` re-validates the kwargs on every call.
         """
         model = adapter_metadata.get("model", "")
         if model.startswith((_BEDROCK_PREFIX, _BEDROCK_MANTLE_PREFIX)):
             return model
-        if _is_bedrock_mantle_model(model):
+        if _is_bedrock_mantle_model(model) and not (
+            _uses_classic_only_feature(adapter_metadata)
+            and _is_listed_for_classic_bedrock(model)
+        ):
             return f"{_BEDROCK_MANTLE_PREFIX}{model}"
         return f"{_BEDROCK_PREFIX}{model}"
 
