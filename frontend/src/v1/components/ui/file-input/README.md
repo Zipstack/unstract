@@ -77,7 +77,9 @@ const [items, setItems] = useState<readonly FileQueueItem[]>([]);
   or changes status and redraws) and focus went to the page with it, focus
   moves to that row's first remaining button, else the first button in a
   later row, else in the nearest earlier row, else the list. It waits while
-  the button stays, so a consumer may ask with `confirm()` first. Focus the
+  the button stays, so a consumer may ask with `confirm()` first. Remove the
+  row after `confirm()` resolves, not inside its `action`: the dialog still
+  holds focus then, and the queue does not take it back. Focus the
   consumer or the user moved elsewhere stays, and a pointer press outside the
   list (not in a dialog) cancels the move. The consumer does not manage focus.
 - Name it with `aria-label` or `aria-labelledby`; the types require one.

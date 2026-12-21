@@ -124,7 +124,7 @@ export function partitionFiles(
   limits: FileLimits,
 ): FilePartition {
   const single = limits.multiple === false;
-  // Pushed, not copied per file: copying took 16 s for 50,000 files.
+  // Pushed, not copied per file: a large drop would take quadratic time.
   const accepted: File[] = [];
   const rejected: RejectedFile[] = [];
   for (const file of files) {
