@@ -404,6 +404,28 @@ describe("stale runs", () => {
     expect(entry()?.status).toBe("failed");
   });
 
+  it("frees the slots of a disposed engine's requests that never answer", async () => {
+    const run = (documentIds: string[]) =>
+      engine.run({
+        toolId: TOOL_ID,
+        promptIds: ["p1"],
+        profileIds: ["profile-1"],
+        documentIds,
+      });
+    run(Array.from({ length: 5 }, (_, i) => `doc-${i}`));
+    engine.dispose();
+    engine = makeEngine();
+    run(["doc-late"]);
+    expect(client.runPrompt).toHaveBeenCalledTimes(5);
+    await vi.advanceTimersByTimeAsync(STALE_RUN_MS + 5_000);
+    expect(client.runPrompt).toHaveBeenCalledTimes(6);
+    pending[5]?.resolve(accepted("run-6"));
+    engine.dispose();
+    // The clean-up stops itself once nothing is left to free.
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("stops checking for stale runs when disposed", async () => {
     engine.run({
       toolId: TOOL_ID,

@@ -25,9 +25,7 @@ export const SLOT_IDS = [
   "dashboard.attention-items",
   "route.entitlement",
   "route.platform-admin",
-  // Cloud's single pass switch and run button in the workspace header. The
-  // switch calls promptRunStore's setSinglePassMode, the button
-  // usePromptRunActions().runSinglePass.
+  // Cloud's single pass switch and run button in the workspace header.
   "prompt-studio.single-pass",
 ] as const;
 export type SlotId = (typeof SLOT_IDS)[number];

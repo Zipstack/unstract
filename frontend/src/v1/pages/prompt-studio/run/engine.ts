@@ -80,7 +80,7 @@ export type RunEngine = Readonly<{
   runSinglePass: (
     target: Readonly<{ toolId: string; documentId: string }>,
   ) => void;
-  /** Stops listening and stops the stale-run check. */
+  /** Stops listening and the stale-run check; its unanswered requests still expire. */
   dispose: () => void;
 }>;
 
@@ -320,6 +320,16 @@ export function createRunEngine({
         stop();
       }
       clearInterval(staleCheck);
+      // Requests still unanswered hold slots in the store, and an engine that
+      // follows this one on the same store cannot free them.
+      if (sent.size > 0) {
+        const leftover = setInterval(() => {
+          releaseExpired(Date.now());
+          if (sent.size === 0) {
+            clearInterval(leftover);
+          }
+        }, STALE_CHECK_MS);
+      }
     },
   };
 }
