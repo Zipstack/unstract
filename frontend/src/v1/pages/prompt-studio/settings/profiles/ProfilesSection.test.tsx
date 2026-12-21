@@ -1,7 +1,10 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { ConfirmHost } from "@v1/components/ui/dialog";
 import { type NotifyInput, setNotifier } from "@v1/lib/notify";
-import type { LlmProfile } from "@v1/services/promptProfiles";
+import {
+  type LlmProfile,
+  promptProfileKeys,
+} from "@v1/services/promptProfiles";
 import {
   apiPath,
   DEFAULT_SESSION,
@@ -120,12 +123,25 @@ it("shows an empty state when the project has no profiles", async () => {
   expect(await screen.findByText(/No LLM profiles yet/)).toBeVisible();
 });
 
+const withDefault = (id: string): LlmProfile[] =>
+  profileFixtures.three.map((p) => ({ ...p, is_default: p.profile_id === id }));
+
+/** A promise a handler waits on, and what lets it go. */
+function hold() {
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { held, release: () => release() };
+}
+
 it("makes another profile the default", async () => {
-  serveProfiles();
+  const setRows = serveProfiles();
   let sent: unknown;
   mockApi(
     http.patch(LIST, async ({ request }) => {
       sent = await request.json();
+      setRows(withDefault(second.profile_id));
       return HttpResponse.json({ default_profile: second.profile_id });
     }),
   );
@@ -139,6 +155,63 @@ it("makes another profile the default", async () => {
     ).toBeChecked(),
   );
   expect(sent).toEqual({ default_profile: second.profile_id });
+});
+
+it("offers no delete while the default is changing", async () => {
+  const setRows = serveProfiles();
+  const { held, release } = hold();
+  mockApi(
+    http.patch(LIST, async () => {
+      await held;
+      setRows(withDefault(second.profile_id));
+      return HttpResponse.json({ default_profile: second.profile_id });
+    }),
+  );
+  const { user } = renderSection();
+  await user.click(
+    await screen.findByRole("radio", { name: "Make test the default" }),
+  );
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Delete test" })).toBeDisabled(),
+  );
+  release();
+  expect(
+    await screen.findByRole("button", { name: "Delete test3" }),
+  ).toBeEnabled();
+});
+
+it("keeps the new default when an older list answer lands after it", async () => {
+  const setRows = serveProfiles();
+  const { held, release } = hold();
+  mockApi(
+    http.patch(LIST, () => {
+      setRows(withDefault(second.profile_id));
+      return HttpResponse.json({ default_profile: second.profile_id });
+    }),
+  );
+  const { user, queryClient } = renderSection();
+  const radio = await screen.findByRole("radio", {
+    name: "Make test the default",
+  });
+  // A refresh that read the old default before the change.
+  mockApi(
+    http.get(
+      LIST,
+      async () => {
+        await held;
+        return HttpResponse.json(profileFixtures.three);
+      },
+      { once: true },
+    ),
+  );
+  void queryClient.invalidateQueries({
+    queryKey: promptProfileKeys.list(SETTINGS_TOOL_ID),
+  });
+  await user.click(radio);
+  await waitFor(() => expect(radio).toBeChecked());
+  release();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(radio).toBeChecked();
 });
 
 it("never offers to delete the default profile", async () => {

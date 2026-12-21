@@ -1,4 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useIsMutating,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { QueryView } from "@v1/components/patterns/QueryView";
 import { LoadingTable } from "@v1/components/patterns/screen-states";
 import { Button, IconButton } from "@v1/components/ui/button";
@@ -136,12 +141,18 @@ function ProfileEditor({
   );
 }
 
+const setDefaultKey = (toolId: string) => [
+  ...promptProfileKeys.list(toolId),
+  "set-default",
+];
+
 function useSetDefault(
   toolId: string,
   { notify = true }: Readonly<{ notify?: boolean }> = {},
 ) {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: setDefaultKey(toolId),
     mutationFn: (profileId: string) => setDefaultProfile(toolId, profileId),
     meta: { notify },
     onSuccess: (defaultId) => {
@@ -150,6 +161,10 @@ function useSetDefault(
         (rows) =>
           rows?.map((p) => ({ ...p, is_default: p.profile_id === defaultId })),
       );
+      // Replaces a refresh already on its way, which may hold the old default.
+      void queryClient.invalidateQueries({
+        queryKey: promptProfileKeys.list(toolId),
+      });
       // The project carries its default too (prompts and indexing read it).
       void queryClient.invalidateQueries({
         queryKey: promptStudioToolKeys.detail(toolId),
@@ -180,6 +195,10 @@ function ProfileList({
         queryKey: promptProfileKeys.list(toolId),
       }),
   });
+  // Counted across the editor too, which makes a first profile the default. The
+  // backend would delete the profile that is becoming the default.
+  const defaultChanging =
+    useIsMutating({ mutationKey: setDefaultKey(toolId) }) > 0;
   const defaultId = profiles.find((p) => p.is_default)?.profile_id ?? "";
   const atCap = profiles.length >= MAX_PROFILES;
 
@@ -210,7 +229,7 @@ function ProfileList({
         <RadioGroup
           aria-label="Default profile"
           value={defaultId}
-          disabled={readOnly || makeDefault.isPending}
+          disabled={readOnly || defaultChanging || remove.isPending}
           onValueChange={(id) => makeDefault.mutate(id)}
           className="ui:overflow-x-auto ui:rounded-lg ui:border ui:bg-card"
         >
@@ -284,7 +303,11 @@ function ProfileList({
                                 ? "Default profile cannot be deleted"
                                 : undefined
                             }
-                            disabled={p.is_default || remove.isPending}
+                            disabled={
+                              p.is_default ||
+                              defaultChanging ||
+                              remove.isPending
+                            }
                             className="ui:text-destructive"
                             data-testid={`ps-llm-profile-delete-${p.profile_id}`}
                             onClick={() => void askDelete(p)}
