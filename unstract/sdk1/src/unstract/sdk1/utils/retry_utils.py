@@ -4,6 +4,7 @@ import asyncio
 import builtins
 import errno
 import logging
+import math
 import os
 import random
 import time
@@ -67,10 +68,8 @@ def is_retryable_litellm_error(error: Exception) -> bool:
 def _extract_retry_after(error: Exception) -> float | None:
     """Return the server-supplied Retry-After delay in seconds, if present.
 
-    Honors the provider's explicit cool-down hint on 429/503 responses so our
-    backoff doesn't hammer the provider before its requested wait. Only the
-    integer/float seconds form is supported; RFC 7231 HTTP-date values fall
-    back to exponential backoff.
+    Only the integer/float seconds form is read; RFC 7231 HTTP-date values,
+    and values that are not finite, count as absent.
     """
     response = getattr(error, "response", None)
     if response is None:
@@ -82,9 +81,10 @@ def _extract_retry_after(error: Exception) -> float | None:
     if value is None:
         return None
     try:
-        return max(float(value), 0.0)
+        seconds = float(value)
     except (TypeError, ValueError):
         return None
+    return max(seconds, 0.0) if math.isfinite(seconds) else None
 
 
 def _get_retry_delay(
@@ -105,9 +105,10 @@ def _get_retry_delay(
     The caller is responsible for sleeping (sync or async) and re-raising
     when None is returned.
 
-    A provider's Retry-After is honoured when it is at most ``max_delay``. A
-    longer one, such as a daily quota, gets the normal exponential backoff
-    instead, and the log line names the wait the provider asked for.
+    A numeric Retry-After of at most ``max_delay`` sets the minimum wait: the
+    exponential backoff still applies when it is longer. A longer Retry-After,
+    such as a daily quota, gets the backoff alone, and the log line names the
+    wait the provider asked for.
     """
     should_retry = retry_predicate(error) if retry_predicate is not None else True
 
@@ -133,19 +134,18 @@ def _get_retry_delay(
             )
         return None
 
-    # Provider-supplied Retry-After (e.g. 429/503) wins over our exponential
-    # backoff when it fits within ``max_delay``.
+    # A provider's Retry-After (e.g. 429/503) within ``max_delay`` is a floor
+    # under the backoff, so a zero or small value cannot remove the backoff.
+    delay = calculate_delay(attempt, base_delay, multiplier, max_delay, jitter)
     retry_after = _extract_retry_after(error)
     note = ""
     if retry_after is not None and retry_after <= max_delay:
-        delay = retry_after
-    else:
-        delay = calculate_delay(attempt, base_delay, multiplier, max_delay, jitter)
-        if retry_after is not None:
-            note = (
-                f"; the provider asked for {retry_after:.0f}s, "
-                f"more than the {max_delay:.0f}s limit"
-            )
+        delay = max(delay, retry_after)
+    elif retry_after is not None:
+        note = (
+            f"; the provider asked for {retry_after:g}s, "
+            f"more than the {max_delay:g}s limit"
+        )
     logger_instance.warning(
         "Retry %d/%d for %s: %s (waiting %.1fs%s)",
         attempt + 1,

@@ -520,7 +520,7 @@ class TestPreconfiguredDecorators:
             assert retry_platform_service_call(mock_func)() == "success"
 
         (delay,) = (call.args[0] for call in sleep.call_args_list)
-        assert delay == 7.0 if short else delay <= 1.25
+        assert delay == 7.0 if short else 1.0 <= delay <= 1.25
 
 
 class TestRetryLogging:

@@ -70,16 +70,28 @@ def test_retry_after_within_the_limit_is_honoured_on_every_retry(
     assert _sleeps_for(retry_after) == [float(retry_after)] * 2
 
 
-@pytest.mark.parametrize("retry_after", ["61", "86400", "inf", "nan"])
-def test_retry_after_beyond_the_limit_falls_back_to_backoff(
+def _assert_backoff(sleeps: list[float]) -> None:
+    first, second = sleeps
+    assert 1.0 <= first <= 1.25
+    assert 2.0 <= second <= 2.5
+
+
+@pytest.mark.parametrize("retry_after", ["0", "-5", "1", "inf", "nan"])
+def test_a_short_or_unusable_retry_after_keeps_the_backoff(
     retry_after: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     with caplog.at_level(logging.WARNING):
-        first, second = _sleeps_for(retry_after)
-    assert 1.0 <= first <= 1.25
-    assert 2.0 <= second <= 2.5
-    if retry_after != "nan":
-        assert f"the provider asked for {float(retry_after):.0f}s" in caplog.text
+        _assert_backoff(_sleeps_for(retry_after))
+    assert "provider asked" not in caplog.text
+
+
+@pytest.mark.parametrize(("retry_after", "asked"), [("60.4", "60.4"), ("86400", "86400")])
+def test_retry_after_beyond_the_limit_falls_back_to_backoff(
+    retry_after: str, asked: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        _assert_backoff(_sleeps_for(retry_after))
+    assert f"the provider asked for {asked}s, more than the 60s limit" in caplog.text
 
 
 def _sse(finish_reason: str | None) -> Callable[[httpx.Request], httpx.Response]:
