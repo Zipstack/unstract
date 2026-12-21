@@ -27,6 +27,7 @@ import {
   percentile,
   probeTarget,
   renderedPage,
+  type ScrollRun,
   scrollThrough,
   setZoom,
 } from "../support/viewer.ts";
@@ -64,11 +65,9 @@ const LONG_FRAME_MS = 50;
 const MAX_LONG_READ_FRAMES = READ_PAGES / 2;
 /**
  * The long-frame count is a wall-clock measure, so a burst of load on the CI
- * machine (seconds long, and 7-9 long frames where a quiet run has 0-2) can
- * fail it on its own. A read over budget is measured again, after a pause,
- * and the best count kept: a slow paint is slow every time, a busy machine
- * rarely stays busy through three reads. Costs nothing when the first read is
- * within budget.
+ * machine can fail it on its own. A read over budget is measured again, after
+ * a pause, and the best count kept: a slow paint is slow every time, a busy
+ * machine rarely stays busy through three reads.
  */
 const READ_TRIES = 3;
 const RETRY_PAUSE_MS = 2_000;
@@ -91,28 +90,28 @@ test.describe("P1-T21 document viewer", { tag: DIST.all }, () => {
     await expect(renderedPage(section, 0)).toBeVisible();
 
     const list = pageList(section);
-    const read = await scrollThrough(list, {
-      step: READ_PX,
-      untilPage: READ_PAGES,
-    });
-    const drag = await scrollThrough(list, { step: DRAG_PX });
-    const longFrames = (run: { frames: number[] }) =>
+    const readOnce = () =>
+      scrollThrough(list, { step: READ_PX, untilPage: READ_PAGES });
+    const longFrames = (run: ScrollRun) =>
       run.frames.filter((frame) => frame >= LONG_FRAME_MS).length;
-    const readLongFrames = [longFrames(read)];
+    const reads = [await readOnce()];
     while (
-      Math.min(...readLongFrames) > MAX_LONG_READ_FRAMES &&
-      readLongFrames.length < READ_TRIES
+      Math.min(...reads.map(longFrames)) > MAX_LONG_READ_FRAMES &&
+      reads.length < READ_TRIES
     ) {
+      // Start each read as the first one did: at the top, page 0 painted.
+      await list.evaluate((root) => {
+        root.scrollTop = 0;
+      });
+      await expect(renderedPage(section, 0)).toBeVisible();
       await page.waitForTimeout(RETRY_PAUSE_MS);
-      readLongFrames.push(
-        longFrames(
-          await scrollThrough(list, { step: READ_PX, untilPage: READ_PAGES }),
-        ),
-      );
+      reads.push(await readOnce());
     }
+    const [read] = reads;
+    const drag = await scrollThrough(list, { step: DRAG_PX });
     test.info().annotations.push({
       type: "scroll-read-long-frames",
-      description: `${readLongFrames.join(", ")} frames of ${LONG_FRAME_MS} ms or more, per read`,
+      description: `${reads.map(longFrames).join(", ")} frames of ${LONG_FRAME_MS} ms or more, per read`,
     });
     for (const [name, run] of [
       ["read", read],
@@ -126,11 +125,15 @@ test.describe("P1-T21 document viewer", { tag: DIST.all }, () => {
 
     expect(drag.figures).toBe(LONG_PDF_PAGES);
     // Listed, not counted: the pages painted before the scroll starts and
-    // those just past where it stops would make up a count.
-    expect(read.renderedPages).toEqual(
-      expect.arrayContaining(Array.from({ length: READ_PAGES }, (_, i) => i)),
-    );
-    expect(Math.min(...readLongFrames)).toBeLessThanOrEqual(
+    // those just past where it stops would make up a count. Checked on every
+    // read, so a retry that stalled cannot supply the best count.
+    for (const run of reads) {
+      expect(run.renderedPages).toEqual(
+        expect.arrayContaining(Array.from({ length: READ_PAGES }, (_, i) => i)),
+      );
+      expect(run.frames.length).toBeGreaterThanOrEqual(MIN_FRAMES);
+    }
+    expect(Math.min(...reads.map(longFrames))).toBeLessThanOrEqual(
       MAX_LONG_READ_FRAMES,
     );
     for (const run of [read, drag]) {

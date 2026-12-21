@@ -251,12 +251,15 @@ async function loginOss(
   let login = await post();
   // A connection the backend dropped before answering gets one more try; any
   // answer, a refusal included, is final.
+  let retried = "";
   if (login instanceof Error && DROPPED_CONNECTION.test(login.message)) {
+    console.warn(`${step}: ${login.message}; retrying once`);
+    retried = `first try: ${login.message}; second try: `;
     await new Promise((resolve) => setTimeout(resolve, 1_000));
     login = await post();
   }
   if (login instanceof Error) {
-    return failed(step, login.message);
+    return failed(step, `${retried}${login.message}`);
   }
   // 200 is the login form re-rendering: bad credentials, or not an OSS stack.
   if (login.status() !== 302) {
