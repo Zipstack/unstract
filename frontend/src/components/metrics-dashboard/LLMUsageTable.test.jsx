@@ -120,6 +120,46 @@ describe("DeploymentUsageTable page totals", () => {
   });
 });
 
+describe("DeploymentUsageTable range note", () => {
+  const NOTE = /covers up to 30 days/;
+  // Local times, as the note names the reader's days.
+  const end = new Date(2026, 11, 21, 12);
+  const show = async (days, extraMs = 0) => {
+    const start = new Date(end - days * 24 * 60 * 60 * 1000 - extraMs);
+    respond(() => Promise.resolve({ data: TOTALS }));
+    render(
+      <DeploymentUsageTable
+        {...RANGE}
+        startDate={start.toISOString()}
+        endDate={end.toISOString()}
+      />,
+    );
+    await screen.findByText(shown.total);
+  };
+
+  beforeEach(() => {
+    sessionStorage.clear();
+    get.mockReset();
+  });
+
+  it("names the dates shown when the range is cut", async () => {
+    await show(90);
+    expect(screen.getByText(NOTE)).toHaveTextContent(
+      "Showing 21 Nov 2026 to 21 Dec 2026: this tab covers up to 30 days",
+    );
+  });
+
+  it("starts just over 30 days, as the server's cut does", async () => {
+    await show(30, 1);
+    expect(screen.getByText(NOTE)).toBeInTheDocument();
+  });
+
+  it("stays away for 30 days", async () => {
+    await show(30);
+    expect(screen.queryByText(NOTE)).not.toBeInTheDocument();
+  });
+});
+
 describe("DeploymentUsageTable rows", () => {
   const usageRequests = (type) =>
     get.mock.calls

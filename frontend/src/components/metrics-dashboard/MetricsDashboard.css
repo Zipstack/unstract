@@ -572,9 +572,10 @@
   margin: 16px 24px;
 }
 
-.llm-usage-subtitle {
+/* A line of its own, under the title and the page totals */
+.llm-usage-range-note {
+  flex-basis: 100%;
   font-size: 12px;
-  padding: 0 24px;
 }
 
 .llm-usage-info-icon {

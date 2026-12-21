@@ -1,3 +1,4 @@
+import dayjs from "dayjs";
 import { CircleCheck, CircleX, Info } from "lucide-react";
 import PropTypes from "prop-types";
 import { useCallback, useEffect, useState } from "react";
@@ -135,6 +136,21 @@ const PAGE_TOTALS_HELP =
   "days or less) like the Overview tab. The Overview tab can lag behind. " +
   "Prompt Studio and other also includes runs that have since been deleted.";
 
+// The server cuts a longer range to its last 30 days (DeploymentUsageQuerySerializer).
+const MAX_RANGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** Names the dates shown, when they are fewer than the ones picked. */
+function rangeNote(startDate, endDate) {
+  const end = dayjs(endDate);
+  if (!startDate || !endDate || end.diff(startDate) <= MAX_RANGE_MS) {
+    return null;
+  }
+  const [from, to] = [end.subtract(MAX_RANGE_MS), end].map((date) =>
+    date.format("D MMM YYYY"),
+  );
+  return `Showing ${from} to ${to}: this tab covers up to 30 days`;
+}
+
 function PageTotals({ data, loading, error }) {
   if (error) {
     return (
@@ -178,6 +194,7 @@ function DeploymentUsageTable({
   usageRefreshRefs = null,
 }) {
   const [activeType, setActiveType] = useState("API");
+  const note = rangeNote(startDate, endDate);
 
   const {
     data,
@@ -300,6 +317,11 @@ function DeploymentUsageTable({
           Usage by Deployment
         </Text>
         <PageTotals {...pageTotals} />
+        {note && (
+          <Text type="secondary" className="llm-usage-range-note">
+            {note}
+          </Text>
+        )}
       </div>
       <Tabs
         items={deploymentTabs}
@@ -308,11 +330,6 @@ function DeploymentUsageTable({
         size="small"
         className="deployment-type-tabs"
       />
-      {data?.range_truncated && (
-        <Text type="secondary" className="llm-usage-subtitle">
-          Date range was limited to the last 30 days
-        </Text>
-      )}
       {renderContent()}
     </Card>
   );
