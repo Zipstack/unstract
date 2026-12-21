@@ -245,7 +245,7 @@ function sheets(list: readonly SheetMeta[]): ReactElement {
       <SheetView
         sheets={list}
         readBlock={namedCells}
-        onLoadAll={async () => undefined}
+        onLoadAll={async () => null}
       />
     </div>
   );

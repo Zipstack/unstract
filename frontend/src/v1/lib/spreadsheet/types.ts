@@ -36,9 +36,12 @@ export interface SheetMeta {
   /** Rows available to show. */
   readonly rowCount: number;
   readonly columnCount: number;
-  /** Rows the sheet declares, clamped to Excel's limit. */
-  readonly totalRows: number;
-  /** True when `rowCount` is less than `totalRows`. */
+  /**
+   * Rows the sheet holds: `rowCount` unless cut short, then the size the
+   * file claims, or null when that is unknown.
+   */
+  readonly totalRows: number | null;
+  /** The sheet has, or may have, rows past `rowCount`. */
   readonly truncated: boolean;
   readonly merges: readonly CellRange[];
   /** Column widths in CSS px, by column index, where the file sets one. */

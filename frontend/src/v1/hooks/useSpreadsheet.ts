@@ -30,8 +30,11 @@ export interface SpreadsheetDocument {
   retry: () => void;
   /** The display text of a block of cells. Fails once the viewer has failed. */
   rows: (request: BlockRequest) => Promise<string[][]>;
-  /** Reads a cut-short sheet again, up to the "Load all" limit. */
-  loadAll: (sheet: number) => Promise<void>;
+  /**
+   * Reads a cut-short sheet again, up to the "Load all" limit. Resolves with
+   * why it failed, or null; a failure here is the sheet's, not the file's.
+   */
+  loadAll: (sheet: number) => Promise<SpreadsheetFailure | null>;
 }
 
 /** One open attempt. A new object means a new attempt, even for the same source. */
@@ -48,12 +51,20 @@ function sourceKey(source: SpreadsheetSource | null): string {
 
 const CLOSED: SpreadsheetFailure = { kind: "failed", message: "Not open." };
 
+function failureOf(error: unknown): SpreadsheetFailure {
+  return error instanceof SpreadsheetError
+    ? error.failure
+    : { kind: "failed", message: "The spreadsheet didn't load." };
+}
+
 /**
  * Opens a spreadsheet in its worker and tracks it through loading, failure
  * and ready. It reopens only when the bytes or the format change; the worker
- * is stopped when the source changes or the component unmounts. A request
- * that times out or finds the worker gone fails the whole document, since the
- * worker that held it no longer exists.
+ * is stopped when the source changes or the component unmounts. A read that
+ * times out or finds the worker gone fails the whole document, since the
+ * worker that held it no longer exists. A "Load all" that times out ends the
+ * worker too, but the file did open: it is opened again in the background
+ * and the document stays as it was.
  */
 export function useSpreadsheet(
   source: SpreadsheetSource | null,
@@ -73,6 +84,8 @@ export function useSpreadsheet(
   useLayoutEffect(() => {
     openRef.current = open;
   }, [open]);
+  // Workers opened again after a timeout, stopped with the document's own.
+  const reopenedRef = useRef(new Set<SpreadsheetHandle>());
 
   let current = request;
   if (request.key !== key) {
@@ -101,21 +114,20 @@ export function useSpreadsheet(
         if (live) {
           setResult({
             request,
-            state: {
-              status: "failed",
-              failure:
-                error instanceof SpreadsheetError
-                  ? error.failure
-                  : { kind: "failed", message: "The spreadsheet didn't load." },
-            },
+            state: { status: "failed", failure: failureOf(error) },
             handle: null,
           });
         }
       },
     );
+    const reopened = reopenedRef.current;
     return () => {
       live = false;
       handle.destroy();
+      for (const extra of reopened) {
+        extra.destroy();
+      }
+      reopened.clear();
     };
   }, [request]);
 
@@ -127,16 +139,21 @@ export function useSpreadsheet(
         : { status: "loading" };
   const handle = result?.request === current ? result.handle : null;
 
-  /** A failure that ends the worker ends the document too. */
+  /**
+   * A failure that ends the worker ends the document too, unless that worker
+   * has already been replaced.
+   */
   const failWith = useCallback(
-    (error: unknown) => {
+    (error: unknown, failed: SpreadsheetHandle) => {
       if (!(error instanceof SpreadsheetError)) {
         return;
       }
       const { failure } = error;
       if (failure.kind === "timeout" || failure.kind === "failed") {
         setResult((previous) =>
-          previous?.request === current && previous.state.status === "ready"
+          previous?.request === current &&
+          previous.handle === failed &&
+          previous.state.status === "ready"
             ? {
                 ...previous,
                 state: { status: "failed", failure },
@@ -155,17 +172,57 @@ export function useSpreadsheet(
         return Promise.reject(new SpreadsheetError(CLOSED));
       }
       return handle.rows(block).catch((error: unknown) => {
-        failWith(error);
+        failWith(error, handle);
         throw error;
       });
     },
     [handle, failWith],
   );
 
-  const loadAll = useCallback(
-    async (sheet: number) => {
-      if (!handle) {
+  /** Opens the file again in place of a worker a timeout ended. */
+  const reopen = useCallback(
+    (dead: SpreadsheetHandle) => {
+      if (current.source === null) {
         return;
+      }
+      const next = openRef.current(current.source);
+      reopenedRef.current.add(next);
+      setResult((previous) =>
+        previous?.handle === dead ? { ...previous, handle: next } : previous,
+      );
+      next.info.then(
+        (info) =>
+          setResult((previous) =>
+            previous?.handle === next
+              ? {
+                  ...previous,
+                  state: { status: "ready", sheets: info.sheets },
+                }
+              : previous,
+          ),
+        (error: unknown) =>
+          setResult((previous) =>
+            previous?.handle === next
+              ? {
+                  ...previous,
+                  state: { status: "failed", failure: failureOf(error) },
+                  handle: null,
+                }
+              : previous,
+          ),
+      );
+    },
+    [current],
+  );
+
+  // Every "Load all" queued on a worker fails when it times out; only the
+  // first opens the file again.
+  const retiredRef = useRef(new WeakSet<SpreadsheetHandle>());
+
+  const loadAll = useCallback(
+    async (sheet: number): Promise<SpreadsheetFailure | null> => {
+      if (!handle) {
+        return CLOSED;
       }
       try {
         const meta = await handle.loadAll(sheet);
@@ -181,11 +238,17 @@ export function useSpreadsheet(
           );
           return { ...previous, state: { status: "ready", sheets } };
         });
+        return null;
       } catch (error) {
-        failWith(error);
+        const failure = failureOf(error);
+        if (failure.kind === "timeout" && !retiredRef.current.has(handle)) {
+          retiredRef.current.add(handle);
+          reopen(handle);
+        }
+        return failure;
       }
     },
-    [handle, failWith],
+    [handle, reopen],
   );
 
   const retry = useCallback(() => {

@@ -5,8 +5,10 @@
  * which is the one reliable way to stop SheetJS mid-parse, and every request
  * still waiting fails with a timeout. The worker runs one request at a time,
  * so a deadline starts when every earlier request has been answered: a read
- * queued behind a long "Load all" is not timed while it waits. The worker and SheetJS load on first
- * use, so a page that never opens a spreadsheet never downloads either.
+ * queued behind a long "Load all" is not timed while it waits. A file the
+ * worker refuses to open ends it too, so later requests fail for the same
+ * reason. The worker and SheetJS load on first use, so a page that never
+ * opens a spreadsheet never downloads either.
  */
 import {
   LOAD_ALL_TIMEOUT_MS,
@@ -112,7 +114,8 @@ export function openSpreadsheet(
   }
 
   const pending = new Map<number, Pending>();
-  let nextId = 0;
+  const OPEN_ID = 0;
+  let nextId = OPEN_ID;
   let failure: SpreadsheetFailure | null = null;
   let worker: WorkerLike | null = null;
 
@@ -188,6 +191,9 @@ export function openSpreadsheet(
         entry.resolve(reply);
       } else {
         entry.reject(new SpreadsheetError(reply.failure));
+        if (reply.id === OPEN_ID) {
+          shutDown(reply.failure);
+        }
       }
     };
     // The worker's script failed to load (a deploy in between, offline) or it
@@ -212,7 +218,7 @@ export function openSpreadsheet(
     }
     return reply.info;
   });
-  // A caller that only asks for rows still learns of a failure through them;
+  // A caller that only asks for rows learns of a failed open through them;
   // this keeps an unobserved `info` from being reported as unhandled.
   info.catch(() => undefined);
 

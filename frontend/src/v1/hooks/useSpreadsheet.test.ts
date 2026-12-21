@@ -157,20 +157,124 @@ describe("useSpreadsheet", () => {
     await act(() => result.current.loadAll(0));
   });
 
-  it("fails the document when loading a sheet in full times out", async () => {
+  it("reopens the file when Load all times out, keeping the document", async () => {
+    const first = fakeHandle(Promise.resolve({ sheets: [META] }));
+    const second = fakeHandle(Promise.resolve({ sheets: [META] }));
+    first.loadAll.mockRejectedValue(new SpreadsheetError({ kind: "timeout" }));
+    // A read queued behind the load fails with it, and must not end the
+    // document once the worker is replaced.
+    first.rows.mockRejectedValue(new SpreadsheetError({ kind: "timeout" }));
+    const open = vi.fn().mockReturnValueOnce(first).mockReturnValueOnce(second);
+    const { result, unmount } = renderHook(({ s }) => useSpreadsheet(s, open), {
+      initialProps: { s: source() },
+    });
+    await waitFor(() => expect(result.current.state.status).toBe("ready"));
+    const stale = result.current.rows;
+    const block = {
+      sheet: 0,
+      rowStart: 0,
+      rowEnd: 1,
+      columnStart: 0,
+      columnEnd: 1,
+    };
+    let failures: unknown[] = [];
+    await act(async () => {
+      failures = await Promise.all([
+        result.current.loadAll(0),
+        result.current.loadAll(0),
+      ]);
+      await expect(stale(block)).rejects.toBeInstanceOf(SpreadsheetError);
+    });
+    expect(failures).toEqual([{ kind: "timeout" }, { kind: "timeout" }]);
+    // Opened once more, however many loads the timeout failed.
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(result.current.state).toEqual({ status: "ready", sheets: [META] });
+    expect(await result.current.rows(block)).toEqual([["a"]]);
+    expect(second.rows).toHaveBeenCalled();
+    unmount();
+    expect(second.destroy).toHaveBeenCalled();
+  });
+
+  it("keeps the document when Load all fails without ending the worker", async () => {
     const handle = fakeHandle(Promise.resolve({ sheets: [META] }));
-    handle.loadAll.mockRejectedValueOnce(
-      new SpreadsheetError({ kind: "timeout" }),
-    );
+    const failure = { kind: "failed", message: "unreadable" } as const;
+    handle.loadAll.mockRejectedValueOnce(new SpreadsheetError(failure));
+    const open = vi.fn(() => handle);
+    const { result } = renderHook(({ s }) => useSpreadsheet(s, open), {
+      initialProps: { s: source() },
+    });
+    await waitFor(() => expect(result.current.state.status).toBe("ready"));
+    let reply: unknown;
+    await act(async () => {
+      reply = await result.current.loadAll(0);
+    });
+    expect(reply).toEqual(failure);
+    expect(result.current.state).toEqual({ status: "ready", sheets: [META] });
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it("updates only the sheet that was loaded in full", async () => {
+    const other = { ...META, name: "Other" };
+    const handle = fakeHandle(Promise.resolve({ sheets: [META, other] }));
+    handle.loadAll.mockResolvedValueOnce({
+      ...other,
+      rowCount: 50,
+      truncated: false,
+    });
     const { result } = renderHook(({ s }) => useSpreadsheet(s, () => handle), {
       initialProps: { s: source() },
     });
     await waitFor(() => expect(result.current.state.status).toBe("ready"));
-    await act(() => result.current.loadAll(0));
+    await act(() => result.current.loadAll(1));
+    expect(handle.loadAll).toHaveBeenCalledWith(1);
     expect(result.current.state).toEqual({
-      status: "failed",
-      failure: { kind: "timeout" },
+      status: "ready",
+      sheets: [META, { ...other, rowCount: 50, truncated: false }],
     });
+  });
+
+  it("opens a new file when the source changes", async () => {
+    const first = fakeHandle(Promise.resolve({ sheets: [META] }));
+    const other = { ...META, name: "Other" };
+    const second = fakeHandle(Promise.resolve({ sheets: [other] }));
+    const open = vi.fn().mockReturnValueOnce(first).mockReturnValueOnce(second);
+    const { result, rerender } = renderHook(
+      ({ s }) => useSpreadsheet(s, open),
+      { initialProps: { s: source() } },
+    );
+    await waitFor(() => expect(result.current.state.status).toBe("ready"));
+    rerender({
+      s: { kind: "spreadsheet", data: new Uint8Array([9]), format: "xlsx" },
+    });
+    await waitFor(() =>
+      expect(result.current.state).toEqual({
+        status: "ready",
+        sheets: [other],
+      }),
+    );
+    expect(first.destroy).toHaveBeenCalled();
+  });
+
+  it("fails the document when a read finds the worker failed", async () => {
+    const handle = fakeHandle(Promise.resolve({ sheets: [META] }));
+    const failure = { kind: "failed", message: "stopped" } as const;
+    handle.rows.mockRejectedValueOnce(new SpreadsheetError(failure));
+    const { result } = renderHook(({ s }) => useSpreadsheet(s, () => handle), {
+      initialProps: { s: source() },
+    });
+    await waitFor(() => expect(result.current.state.status).toBe("ready"));
+    await act(async () => {
+      await expect(
+        result.current.rows({
+          sheet: 0,
+          rowStart: 0,
+          rowEnd: 1,
+          columnStart: 0,
+          columnEnd: 1,
+        }),
+      ).rejects.toBeInstanceOf(SpreadsheetError);
+    });
+    expect(result.current.state).toEqual({ status: "failed", failure });
   });
 
   it("keeps the document for errors that do not end the worker", async () => {

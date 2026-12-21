@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { SheetMeta } from "@v1/lib/spreadsheet/types";
+import type { SheetMeta, SpreadsheetFailure } from "@v1/lib/spreadsheet/types";
 import {
   expectNoA11yViolations,
   installResizeObserver,
@@ -16,6 +16,14 @@ import {
   MAX_CACHED_CHARS,
   SheetView,
 } from "./SheetView";
+
+function scrollBody(container: HTMLElement): HTMLElement {
+  const body = container.querySelector("section");
+  if (!body) {
+    throw new Error("no scroll body");
+  }
+  return body;
+}
 
 function sheet(overrides: Partial<SheetMeta> = {}): SheetMeta {
   return {
@@ -58,7 +66,9 @@ async function renderSheets(
   sheets: readonly SheetMeta[],
   props: Partial<Parameters<typeof SheetView>[0]> = {},
 ) {
-  const onLoadAll = vi.fn(async () => undefined);
+  const onLoadAll = vi.fn(
+    async (_sheet: number): Promise<SpreadsheetFailure | null> => null,
+  );
   const onKeyDown = vi.fn();
   const ref = createRef<PdfPageListHandle>();
   const result = render(
@@ -327,6 +337,129 @@ describe("SheetView", () => {
     expect(onLoadAll).toHaveBeenCalledWith(0);
   });
 
+  it("says a sheet may have more rows when its size is unknown", async () => {
+    await renderSheets([
+      sheet({ rowCount: 10_000, totalRows: null, truncated: true }),
+    ]);
+    expect(screen.getByText("Showing the first 10,000 rows")).toBeTruthy();
+    expect(
+      screen.getByText("The sheet may have more rows than were read."),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Load all rows" })).toBeTruthy();
+  });
+
+  it.each([
+    ["timeout", "Loading all rows took too long."],
+    ["failed", "The rest of this sheet couldn't be read."],
+  ] as const)("keeps the rows on screen when Load all fails with %s", async (kind, text) => {
+    const failure: SpreadsheetFailure =
+      kind === "timeout" ? { kind } : { kind, message: "x" };
+    await renderSheets(
+      [
+        sheet({ rowCount: 10_000, totalRows: 25_000, truncated: true }),
+        sheet({ name: "Other" }),
+      ],
+      { onLoadAll: vi.fn(async () => failure) },
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Load all rows" }),
+    );
+    expect(screen.getByText(text)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Load all rows" })).toBeNull();
+    expect(screen.getByText("A1")).toBeTruthy();
+    // The failure stays with its sheet.
+    await userEvent.click(screen.getByRole("tab", { name: "Other" }));
+    await userEvent.click(screen.getByRole("tab", { name: "Data" }));
+    expect(screen.getByText(text)).toBeTruthy();
+  });
+
+  it("keeps the scroll position through Load all, and focuses the rows", async () => {
+    const short = sheet({
+      rowCount: 10_000,
+      totalRows: 20_000,
+      truncated: true,
+    });
+    const { container, rerender, onLoadAll } = await renderSheets([short]);
+    const body = scrollBody(container);
+    await act(async () => {
+      body.scrollTop = 24 * 5000;
+      fireEvent.scroll(body);
+      await Promise.resolve();
+    });
+    await userEvent.click(
+      screen.getByRole("button", { name: "Load all rows" }),
+    );
+    expect(onLoadAll).toHaveBeenCalledWith(0);
+    readBlock.mockClear();
+    rerender(
+      <SheetView
+        sheets={[
+          { ...short, rowCount: 20_000, totalRows: 20_000, truncated: false },
+        ]}
+        readBlock={readBlock}
+        onLoadAll={onLoadAll}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(scrollBody(container)).toBe(body);
+    expect(body.scrollTop).toBe(24 * 5000);
+    expect(document.activeElement).toBe(body);
+    // The rows in view are read again, from the reloaded sheet.
+    expect(readBlock).toHaveBeenCalledWith(
+      expect.objectContaining({ rowStart: 50 * BLOCK_ROWS }),
+    );
+  });
+
+  it("asks to load the sheet in view, not the first", async () => {
+    const { onLoadAll } = await renderSheets([
+      sheet({ rowCount: 10_000, totalRows: 20_000, truncated: true }),
+      sheet({
+        name: "Second",
+        rowCount: 10_000,
+        totalRows: 30_000,
+        truncated: true,
+      }),
+    ]);
+    await userEvent.click(screen.getByRole("tab", { name: "Second" }));
+    expect(
+      screen.getByText("Showing the first 10,000 of 30,000 rows"),
+    ).toBeTruthy();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Load all rows" }),
+    );
+    expect(onLoadAll).toHaveBeenCalledWith(1);
+  });
+
+  it("reads columns past the first block, with headers that follow the scroll", async () => {
+    const { container } = await renderSheets([
+      sheet({ rowCount: 5000, columnCount: 120 }),
+    ]);
+    const headers = container.querySelectorAll<HTMLElement>(
+      '[aria-hidden="true"] > .ui\\:relative',
+    );
+    const [columnHeader, rowHeader] = headers;
+    expect(columnHeader.firstElementChild?.textContent).toBe("A");
+    expect(rowHeader.firstElementChild?.textContent).toBe("1");
+    const body = scrollBody(container);
+    await act(async () => {
+      body.scrollLeft = 96 * 60;
+      body.scrollTop = 24 * 300;
+      fireEvent.scroll(body);
+      await Promise.resolve();
+    });
+    expect(readBlock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        columnStart: BLOCK_COLUMNS,
+        columnEnd: 2 * BLOCK_COLUMNS,
+      }),
+    );
+    expect(columnHeader.style.transform).toBe(`translateX(${-96 * 60}px)`);
+    expect(rowHeader.style.transform).toBe(`translateY(${-24 * 300}px)`);
+    expect(screen.getByText("BI301")).toBeTruthy();
+  });
+
   it("says when a sheet is too long to load in full", async () => {
     await renderSheets([
       sheet({ rowCount: 500_000, totalRows: 900_000, truncated: true }),
@@ -335,7 +468,7 @@ describe("SheetView", () => {
     expect(screen.queryByRole("button", { name: "Load all rows" })).toBeNull();
   });
 
-  it("switches sheets by tab and by Ctrl+PageUp/PageDown", async () => {
+  it("switches sheets by tab, and leaves Ctrl+PageUp/PageDown to the browser", async () => {
     const { onKeyDown } = await renderSheets([
       sheet(),
       sheet({ name: "Second" }),
@@ -346,37 +479,16 @@ describe("SheetView", () => {
     expect(readBlock).toHaveBeenCalledWith(
       expect.objectContaining({ sheet: 1 }),
     );
-
-    const body = screen.getByRole("region", { name: "Sheet Second" });
-    fireEvent.keyDown(body, { key: "PageDown", ctrlKey: true });
+    await userEvent.click(screen.getByRole("tab", { name: "Chart" }));
     expect(screen.getByText("This sheet is a chart")).toBeTruthy();
-    // The grid went with its sheet; focus moves on, so the keys keep working.
-    const panel = document.activeElement as HTMLElement;
-    expect(panel.getAttribute("role")).toBe("tabpanel");
-    fireEvent.keyDown(panel, { key: "PageUp", ctrlKey: true });
-    expect(document.activeElement).toBe(
-      screen.getByRole("region", { name: "Sheet Second" }),
-    );
-    fireEvent.keyDown(document.activeElement as HTMLElement, {
-      key: "PageUp",
-      ctrlKey: true,
-    });
-    expect(document.activeElement).toBe(
-      screen.getByRole("region", { name: "Sheet Data" }),
-    );
+
+    // Browsers switch their own tabs with these keys, so the sheet stays.
     await userEvent.click(screen.getByRole("tab", { name: "Data" }));
-    fireEvent.keyDown(screen.getByRole("region", { name: "Sheet Data" }), {
-      key: "PageUp",
-      metaKey: true,
-    });
+    const body = screen.getByRole("region", { name: "Sheet Data" });
+    fireEvent.keyDown(body, { key: "PageDown", ctrlKey: true });
     expect(
       screen.getByRole("tab", { name: "Data" }).getAttribute("aria-selected"),
     ).toBe("true");
-    expect(onKeyDown).not.toHaveBeenCalled();
-
-    fireEvent.keyDown(screen.getByRole("region", { name: "Sheet Data" }), {
-      key: "PageDown",
-    });
     expect(onKeyDown).toHaveBeenCalledTimes(1);
   });
 
