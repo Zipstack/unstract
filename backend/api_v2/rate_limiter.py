@@ -344,12 +344,8 @@ class APIDeploymentRateLimiter:
     def release_slot(cls, organization_id: str | Organization, execution_id: str) -> None:
         """Release a rate limit slot when execution completes.
 
-        Accepts the org id or the `Organization` itself. This is the only
-        method here taking an id rather than the instance, so a caller
-        releasing the slot it just acquired passes the `organization` from the
-        `check_and_acquire` above it and is silently wrong: the key formats to
-        `...:org:Organization object (12)`, the ZREM matches nothing and
-        raises nothing, and the slot stays held for the full TTL. Normalised
+        Accepts the org id or the `Organization` itself, since this is the
+        only method here taking an id rather than the instance. Normalised
         rather than rejected because every caller is an `except` branch, where
         raising would lose the error being handled.
 

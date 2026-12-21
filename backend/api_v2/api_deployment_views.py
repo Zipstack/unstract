@@ -180,8 +180,7 @@ class DeploymentExecution(views.APIView):
                 execution_id=execution_id,
             )
         except Exception as error:
-            # Release slot on any failure during workflow setup/execution.
-            # The id string, never the model instance: see `release_slot`.
+            # Release slot on any failure during workflow setup/execution
             APIDeploymentRateLimiter.release_slot(
                 str(organization.organization_id), execution_id
             )

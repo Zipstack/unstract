@@ -1,10 +1,4 @@
-"""The sync view releases its slot by org id when execution raises (UN-4803).
-
-`execute_workflow` raising is the branch that leaked: it released with the
-`Organization` it had handed `check_and_acquire` two lines earlier, so the
-ZREM missed and the org lost a concurrent slot for the full TTL on every
-failed call. Nothing covered this branch before.
-"""
+"""The sync view releases its slot by org id when execution raises."""
 
 from __future__ import annotations
 
@@ -28,6 +22,7 @@ class SlotReleaseOnExecutionFailureTest(TestCase):
         Organization.objects.create(
             name=ORG_ID, display_name="Org", organization_id=ORG_ID
         )
+        self.addCleanup(UserContext.set_organization_identifier, None)
         UserContext.set_organization_identifier(ORG_ID)
         self.workflow = Workflow.objects.create(workflow_name="wf", is_active=True)
         self.api = APIDeployment.objects.create(api_name="api", workflow=self.workflow)
@@ -56,6 +51,5 @@ class SlotReleaseOnExecutionFailureTest(TestCase):
             with self.assertRaises(RuntimeError):
                 DeploymentExecution.as_view()(request, org_name=ORG_ID, api_name="api")
 
-        # The id string, not the Organization: release_slot formats its
-        # argument into the Redis key.
+        # By org id string: release_slot formats it into the Redis key.
         release.assert_called_once_with(ORG_ID, ANY)

@@ -1,10 +1,4 @@
-"""`release_slot`'s key construction.
-
-Every other method on `APIDeploymentRateLimiter` takes the `Organization`;
-this one takes an id. Three call sites passed the instance anyway, and because
-`_get_org_key` formats whatever it is given, the ZREM targeted
-`...:org:Organization object (N)` -- matching nothing, raising nothing, and
-holding the org's slot for the full TTL. These tests pin the key.
+"""`release_slot` builds its Redis key from the org id, however it is passed.
 
 Redis is patched at the module binding, so no server is needed.
 """
@@ -37,11 +31,7 @@ class ReleaseSlotKeyTest(SimpleTestCase):
         )
 
     def test_an_organization_instance_targets_the_same_key(self) -> None:
-        """The whole bug: the instance must not reach the key template.
-
-        Without the normalisation the key becomes
-        `...:org:Organization object (None)` and the slot is never released.
-        """
+        """The instance must not reach the key template."""
         calls = self._release(Organization(organization_id="org-uuid-9"))
 
         self.assertEqual(
@@ -50,9 +40,7 @@ class ReleaseSlotKeyTest(SimpleTestCase):
         )
 
     def test_the_global_zset_is_released_either_way(self) -> None:
-        """The second ZREM keys off a constant, so it was never affected --
-        only the per-org slot leaked. Pinned so a fix cannot regress it.
-        """
+        """The second ZREM keys off a constant, so it is org-independent."""
         for arg in ("org-uuid-9", Organization(organization_id="org-uuid-9")):
             with self.subTest(arg=type(arg).__name__):
                 calls = self._release(arg)

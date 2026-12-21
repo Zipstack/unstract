@@ -232,9 +232,7 @@ class ExtractDocumentTest(SimpleTestCase):
             with self.assertRaises(MCPToolError):
                 extract_document(self.context, document_urls=[DOC_URL])
 
-        # By org id string, not the Organization: release_slot formats its
-        # argument into the Redis key, so the instance removes a non-member
-        # and holds the slot for the full TTL without raising.
+        # By org id string: release_slot formats it into the Redis key.
         release.assert_called_once_with("org-mcp", ANY)
         execute.assert_not_called()
 
@@ -259,8 +257,7 @@ class ExtractDocumentTest(SimpleTestCase):
             with self.assertRaises(MCPToolError):
                 extract_document(self.context, document_urls=[DOC_URL])
 
-        # Pinned to the id string for the reason given above: asserting only
-        # that it was called is what let the leak ship under a green suite.
+        # By org id string: release_slot formats it into the Redis key.
         release.assert_called_once_with("org-mcp", ANY)
 
 
