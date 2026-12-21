@@ -1,11 +1,14 @@
+import { ErrorState } from "@v1/components/patterns/screen-states";
 import { InlineCode } from "@v1/components/ui/code";
 import { Avatar, Badge } from "@v1/components/ui/display";
+// biome-ignore-start lint/style/noRestrictedImports: the switch dialog's error is a failed action, not a screen state, and the kit has no skeleton for the popover's avatar rows.
 import {
   InlineAlert,
   Skeleton,
   SkeletonAvatar,
   SkeletonText,
 } from "@v1/components/ui/feedback";
+// biome-ignore-end lint/style/noRestrictedImports: see above
 import { ACTION_ICONS, SHELL_ICONS } from "@v1/lib/icons";
 import {
   describeOrganization,
@@ -364,12 +367,11 @@ export function OrganizationSwitcher({
               </Skeleton>
             )}
             {state.status === "error" && (
-              <InlineAlert
+              <ErrorState
                 title="Could not load your organisations."
+                requestId={state.requestId}
                 onRetry={load}
-              >
-                {requestIdNote(state.requestId)}
-              </InlineAlert>
+              />
             )}
             {state.status === "ready" && (
               <>
