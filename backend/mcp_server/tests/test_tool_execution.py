@@ -12,7 +12,7 @@ Mocked at the ``DeploymentHelper`` boundary so no database or Celery is needed.
 from __future__ import annotations
 
 import uuid
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 from account_v2.models import Organization
 from api_v2.models import APIDeployment
@@ -232,7 +232,10 @@ class ExtractDocumentTest(SimpleTestCase):
             with self.assertRaises(MCPToolError):
                 extract_document(self.context, document_urls=[DOC_URL])
 
-        release.assert_called_once()
+        # By org id string, not the Organization: release_slot formats its
+        # argument into the Redis key, so the instance removes a non-member
+        # and holds the slot for the full TTL without raising.
+        release.assert_called_once_with("org-mcp", ANY)
         execute.assert_not_called()
 
     def test_failed_execution_releases_the_rate_limit_slot(self) -> None:
@@ -256,7 +259,9 @@ class ExtractDocumentTest(SimpleTestCase):
             with self.assertRaises(MCPToolError):
                 extract_document(self.context, document_urls=[DOC_URL])
 
-        release.assert_called_once()
+        # Pinned to the id string for the reason given above: asserting only
+        # that it was called is what let the leak ship under a green suite.
+        release.assert_called_once_with("org-mcp", ANY)
 
 
 class GetExecutionStatusTest(SimpleTestCase):
