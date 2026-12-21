@@ -1191,9 +1191,10 @@ def _is_bedrock_mantle_model(model: str) -> bool:
     Mantle (``bedrock-mantle.<region>.api.aws``) is a separate,
     OpenAI-compatible endpoint from the classic ``bedrock-runtime``
     Converse/Invoke surface, and LiteLLM exposes it as its own provider
-    (``bedrock_mantle/``). The two model-id namespaces are disjoint but look
-    confusingly similar -- ``openai.gpt-oss-120b-1:0`` is a Converse model
-    while ``openai.gpt-oss-120b`` is a Mantle one -- so membership **for an
+    (``bedrock_mantle/``). The two model-id namespaces look confusingly
+    similar -- ``openai.gpt-oss-120b-1:0`` is a Converse model while
+    ``openai.gpt-oss-120b`` is a Mantle one -- and some ids, such as
+    ``deepseek.v3.2``, are listed for both, so membership **for an
     unprefixed id** is decided by an exact lookup in LiteLLM's own registry,
     never by a family or substring match. An explicit prefix on the incoming id
     short-circuits that lookup and always wins, so an operator can override the
@@ -1214,6 +1215,28 @@ def _is_bedrock_mantle_model(model: str) -> bool:
     import litellm
 
     return f"{_BEDROCK_MANTLE_PREFIX}{model}" in litellm.model_cost
+
+
+def _is_listed_for_classic_bedrock(model: str) -> bool:
+    """Whether LiteLLM lists an unprefixed id for the classic Bedrock route."""
+    import litellm
+
+    return (
+        model in litellm.model_cost or f"{_BEDROCK_PREFIX}{model}" in litellm.model_cost
+    )
+
+
+def _uses_classic_only_feature(metadata: dict[str, "Any"]) -> bool:
+    """Whether a Guardrail or an Application Inference Profile is configured.
+
+    Accepts both forms of the Guardrail: the adapter form's
+    ``guardrail_identifier`` and the packed ``guardrailConfig``.
+    """
+    return bool(
+        _clean_str(metadata.get("guardrail_identifier"))
+        or metadata.get("guardrailConfig")
+        or _clean_str(metadata.get("model_id"))
+    )
 
 
 def _is_bedrock_anthropic_model(metadata: dict[str, "Any"]) -> bool:
@@ -1434,14 +1457,19 @@ class AWSBedrockLLMParameters(BaseChatCompletionParameters):
         Models on the OpenAI-compatible Bedrock Mantle endpoint (OpenAI
         GPT-5.x, Google Gemma 4, xAI Grok) must be routed as
         ``bedrock_mantle/<model>``; everything else keeps the classic
-        ``bedrock/<model>`` Converse/Invoke route. Idempotent: an already
-        prefixed id is returned untouched, which matters because
+        ``bedrock/<model>`` Converse/Invoke route. A model listed for both goes
+        to Mantle, unless the adapter has a Guardrail or an Application
+        Inference Profile, which only the classic route supports. Idempotent:
+        an already prefixed id is returned untouched, which matters because
         ``LLM.complete()`` re-validates the kwargs on every call.
         """
         model = adapter_metadata.get("model", "")
         if model.startswith((_BEDROCK_PREFIX, _BEDROCK_MANTLE_PREFIX)):
             return model
-        if _is_bedrock_mantle_model(model):
+        if _is_bedrock_mantle_model(model) and not (
+            _uses_classic_only_feature(adapter_metadata)
+            and _is_listed_for_classic_bedrock(model)
+        ):
             return f"{_BEDROCK_MANTLE_PREFIX}{model}"
         return f"{_BEDROCK_PREFIX}{model}"
 
