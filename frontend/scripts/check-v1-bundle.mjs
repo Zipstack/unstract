@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 /*
  * Bundle guard for the frontend v1 epic (P0-T10): no v1 module reaches a v0
- * module or antd in the production module graph.
+ * module or antd in the production module graph, and no module imports
+ * SheetJS statically. SheetJS (UN-4675) loads on demand: in the spreadsheet
+ * worker, whose build is separate, or through a dynamic import. A static
+ * import puts it in the importing chunk, which may be the page's own.
  *
  * Runs the production build (vite.config.js, unchanged) with one extra Rollup
  * plugin that records the module graph Rollup resolved: for every module, the
@@ -29,6 +32,7 @@ import path from "node:path";
 
 const FRONTEND = path.join(import.meta.dirname, "..");
 const ANTD = /\/node_modules\/(antd|@ant-design\/[^/]+)\//;
+const SHEETJS = /\/node_modules\/xlsx\//;
 
 function usage(message) {
   console.error(`check-v1-bundle: ${message}`);
@@ -82,8 +86,9 @@ function moduleName(id) {
 
 const byName = (a, b) => a.localeCompare(b);
 
-/* Records { module: [modules it imports] } for every module in the build. */
-function reporter(graph) {
+/* Records { module: [modules it imports] } for every module in the build, and
+ * in `lazy` the ones it imports only dynamically. */
+function reporter(graph, lazy) {
   return {
     name: "v1-bundle-report",
     apply: "build",
@@ -101,6 +106,15 @@ function reporter(graph) {
         graph[name] = [...new Set([...(graph[name] ?? []), ...deps])].sort(
           byName,
         );
+        const statics = new Set(info.importedIds.map(moduleName));
+        const dynamic = info.dynamicallyImportedIds
+          .map(moduleName)
+          .filter((dep) => dep && dep !== name && !statics.has(dep));
+        if (dynamic.length > 0) {
+          lazy[name] = [...new Set([...(lazy[name] ?? []), ...dynamic])].sort(
+            byName,
+          );
+        }
       }
     },
   };
@@ -109,13 +123,14 @@ function reporter(graph) {
 async function buildReport() {
   const { build } = await import("vite");
   const modules = {};
+  const lazy = {};
   await build({
     root: FRONTEND,
     configFile: path.join(FRONTEND, "vite.config.js"),
     logLevel: "warn",
-    plugins: [reporter(modules)],
+    plugins: [reporter(modules, lazy)],
   });
-  return { modules };
+  return { modules, lazy };
 }
 
 const kind = (name) => {
@@ -154,6 +169,26 @@ function describe(target, via) {
   return `${via[0]} (v1) reaches ${what} ${target}${where}.`;
 }
 
+/* Modules outside SheetJS that import it statically. */
+function sheetjsProblems(modules, lazy) {
+  const problems = [];
+  for (const [name, deps] of Object.entries(modules).sort(([a], [b]) =>
+    byName(a, b),
+  )) {
+    if (SHEETJS.test(name)) {
+      continue;
+    }
+    const onDemand = new Set(lazy[name] ?? []);
+    const target = deps.find((dep) => SHEETJS.test(dep) && !onDemand.has(dep));
+    if (target) {
+      problems.push(
+        `${name} imports SheetJS (${target}) statically. Load it on demand: in the spreadsheet worker, or with import().`,
+      );
+    }
+  }
+  return problems;
+}
+
 function check(report) {
   const modules = report.modules ?? {};
   const v1Modules = Object.keys(modules)
@@ -168,7 +203,13 @@ function check(report) {
       }
     }
   }
-  return { v1Modules: v1Modules.length, problems: [...problems.values()] };
+  return {
+    v1Modules: v1Modules.length,
+    problems: [
+      ...problems.values(),
+      ...sheetjsProblems(modules, report.lazy ?? {}),
+    ],
+  };
 }
 
 const opts = parseArgs(process.argv.slice(2));
@@ -193,7 +234,7 @@ const { v1Modules, problems } = check(report);
 if (problems.length > 0) {
   console.error(problems.join("\n"));
   console.error(
-    `\ncheck-v1-bundle: ${problems.length} problem(s). v1 code may reach only v1 code and packages other than antd.`,
+    `\ncheck-v1-bundle: ${problems.length} problem(s). v1 code may reach only v1 code and packages other than antd, and SheetJS only on demand.`,
   );
   process.exit(1);
 }

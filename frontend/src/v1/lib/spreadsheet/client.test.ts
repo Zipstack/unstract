@@ -12,7 +12,10 @@ import {
   type WorkerRequest,
 } from "./types";
 
-/** A worker that runs the real host in this thread, or holds its replies. */
+/**
+ * A worker that runs the real host in this thread, one request at a time as
+ * the real one does, or holds its replies.
+ */
 class FakeWorker implements WorkerLike {
   onmessage: ((event: MessageEvent<WorkerReply>) => void) | null = null;
   onerror: ((event: ErrorEvent) => void) | null = null;
@@ -20,15 +23,20 @@ class FakeWorker implements WorkerLike {
   readonly sent: { message: WorkerRequest; transfer: Transferable[] }[] = [];
   terminated = false;
   private readonly host = createSpreadsheetHost();
+  private queue: Promise<void> = Promise.resolve();
 
   constructor(private readonly respond = true) {}
 
   postMessage(message: WorkerRequest, transfer: Transferable[]): void {
     this.sent.push({ message, transfer });
+    // As a real worker does: what is transferred is detached from the page.
+    const delivered = structuredClone(message, { transfer });
     if (!this.respond) {
       return;
     }
-    void this.host.handle(message).then((reply) => this.reply(reply));
+    this.queue = this.queue.then(async () => {
+      this.reply(await this.host.handle(delivered));
+    });
   }
 
   reply(reply: WorkerReply): void {
@@ -150,7 +158,7 @@ describe("openSpreadsheet", () => {
           columnEnd: 1,
         }),
       ),
-    ).toMatchObject({ kind: "failed" });
+    ).toEqual({ kind: "unsupported" });
   });
 
   it("terminates a worker that takes too long, and fails what is waiting", async () => {
@@ -215,6 +223,52 @@ describe("openSpreadsheet", () => {
     const waiting = failureOf(rows);
     vi.advanceTimersByTime(1);
     expect(await waiting).toEqual({ kind: "timeout" });
+    expect(worker.terminated).toBe(true);
+  });
+
+  it("leaves a healthy worker running after every request is answered", async () => {
+    vi.useFakeTimers();
+    const worker = new FakeWorker(false);
+    const handle = openSpreadsheet(source(), {
+      createWorker: () => worker,
+      timeouts: { open: 50, rows: 50, loadAll: 50 },
+    });
+    // Sent while the open is still timed; its deadline must not be armed
+    // twice, or the stray one ends the worker later.
+    const rows = handle.rows({
+      sheet: 0,
+      rowStart: 0,
+      rowEnd: 1,
+      columnStart: 0,
+      columnEnd: 1,
+    });
+    worker.reply({ id: 0, ok: true, type: "open", info: { sheets: [] } });
+    worker.reply({ id: 1, ok: true, type: "rows", rows: [["a"]] });
+    await handle.info;
+    await rows;
+    vi.advanceTimersByTime(1000);
+    expect(worker.terminated).toBe(false);
+  });
+
+  it("ends the worker when it refuses the file, failing later reads for the same reason", async () => {
+    const worker = new FakeWorker();
+    const handle = openSpreadsheet(
+      {
+        kind: "spreadsheet",
+        data: new TextEncoder().encode("a,b"),
+        format: "xlsx",
+      },
+      { createWorker: () => worker },
+    );
+    const rows = handle.rows({
+      sheet: 0,
+      rowStart: 0,
+      rowEnd: 1,
+      columnStart: 0,
+      columnEnd: 1,
+    });
+    expect(await failureOf(rows)).toEqual({ kind: "unsupported" });
+    expect(await failureOf(handle.loadAll(0))).toEqual({ kind: "unsupported" });
     expect(worker.terminated).toBe(true);
   });
 

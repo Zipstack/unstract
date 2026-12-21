@@ -6,8 +6,9 @@
 import { MAX_LOAD_ALL_ROWS } from "./limits";
 import {
   failureOf,
+  loadCodePages,
   type ParsedSheet,
-  parseSheet,
+  parseSheets,
   parseWorkbook,
   readBlock,
   summarise,
@@ -34,6 +35,9 @@ export function createSpreadsheetHost(): SpreadsheetHost {
           const refusal = await preflight(opened, request.format);
           if (refusal) {
             return { id, ok: false, failure: refusal };
+          }
+          if (request.format === "xls") {
+            await loadCodePages();
           }
           const workbook = parseWorkbook(opened);
           bytes = opened;
@@ -66,11 +70,32 @@ export function createSpreadsheetHost(): SpreadsheetHost {
             };
           }
           if (sheet.meta.kind === "grid" && sheet.meta.truncated) {
-            sheets[request.sheet] = parseSheet(
-              bytes,
-              request.sheet,
-              MAX_LOAD_ALL_ROWS,
-            );
+            const read = parseSheets(bytes, request.sheet, MAX_LOAD_ALL_ROWS);
+            const loaded = read.get(request.sheet);
+            // A fault past the first rows shows only now; the rows already
+            // read stay, and the failure is this request's alone.
+            if (loaded?.meta.kind !== "grid") {
+              return {
+                id,
+                ok: false,
+                failure: {
+                  kind: "failed",
+                  message: "The rest of this sheet could not be read.",
+                },
+              };
+            }
+            // Sheets an xls or ods read parsed too are kept, since they are
+            // paid for; each is kept only where it read more than before.
+            for (const [index, other] of read) {
+              const before = sheets[index];
+              if (
+                other.meta.kind === "grid" &&
+                before?.meta.kind === "grid" &&
+                other.meta.rowCount >= before.meta.rowCount
+              ) {
+                sheets[index] = other;
+              }
+            }
           }
           const loaded = sheetAt(request.sheet) ?? sheet;
           return { id, ok: true, type: "loadAll", sheet: loaded.meta };

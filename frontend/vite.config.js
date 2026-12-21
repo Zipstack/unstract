@@ -283,6 +283,10 @@ export default defineConfig(({ mode }) => {
           : undefined,
     },
 
+    // The spreadsheet worker is a module worker and loads code page tables on
+    // demand, which needs a code-split worker build.
+    worker: { format: "es" },
+
     // Build configuration
     build: {
       target: "esnext",
