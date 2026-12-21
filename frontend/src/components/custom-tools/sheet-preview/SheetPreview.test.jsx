@@ -475,6 +475,24 @@ describe("SheetPreview", () => {
     );
   });
 
+  it("offers Load all for a sheet whose cells start past the rows read", async () => {
+    const { open, handles } = opener(
+      Promise.resolve({
+        sheets: [sheet({ rowCount: 0, totalRows: null, truncated: true })],
+      }),
+    );
+    await renderPreview(open);
+    expect(
+      screen.getByText("No cells in the rows read so far"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("This sheet is empty")).not.toBeInTheDocument();
+    handles[0].loadAll.mockResolvedValue(sheet({ rowCount: 3 }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Load all rows" }));
+    });
+    expect(handles[0].loadAll).toHaveBeenCalledWith(0);
+  });
+
   it("says when rows past the Load all limit can't be read", async () => {
     // What a Load all leaves for a sheet that claims rows past the limit.
     const { open } = opener(

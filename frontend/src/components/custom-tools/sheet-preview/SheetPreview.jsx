@@ -127,6 +127,17 @@ SheetMessage.propTypes = {
   sheet: PropTypes.object.isRequired,
 };
 
+function noticeTitle(sheet) {
+  if (sheet.rowCount === 0) {
+    // The cells start past the rows read, or the file overstates its size.
+    return "No cells in the rows read so far";
+  }
+  const shown = sheet.rowCount.toLocaleString();
+  return sheet.totalRows === null
+    ? `Showing the first ${shown} rows`
+    : `Showing the first ${shown} of ${sheet.totalRows.toLocaleString()} rows`;
+}
+
 /** Why "Load all" did not finish, said in place of the button. */
 function loadAllFailureText(kind) {
   return kind === "timeout"
@@ -142,7 +153,6 @@ function TruncationNotice({ sheet, failure, onLoadAll }) {
     const done = () => setLoading(false);
     onLoadAll().then(done, done);
   };
-  const shown = sheet.rowCount.toLocaleString();
   let detail = "Large sheets open cut short so the preview stays fast.";
   if (!canLoadAll) {
     const limit = MAX_LOAD_ALL_ROWS.toLocaleString();
@@ -160,9 +170,7 @@ function TruncationNotice({ sheet, failure, onLoadAll }) {
       <Info className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="font-medium text-foreground">
-          {sheet.totalRows === null
-            ? `Showing the first ${shown} rows`
-            : `Showing the first ${shown} of ${sheet.totalRows.toLocaleString()} rows`}
+          {noticeTitle(sheet)}
         </span>
         <span className="text-muted-foreground">{detail}</span>
         {canLoadAll && !failure && (
@@ -546,6 +554,7 @@ function SheetTabs({ sheets, readBlock, onLoadAll }) {
   }
   const showGrid =
     sheet.kind === "grid" && sheet.rowCount > 0 && sheet.columnCount > 0;
+  const cutShort = sheet.kind === "grid" && sheet.truncated;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -555,7 +564,7 @@ function SheetTabs({ sheets, readBlock, onLoadAll }) {
         aria-label={sheet.name}
         className="flex min-h-0 flex-1 flex-col outline-none"
       >
-        {showGrid && sheet.truncated && (
+        {cutShort && (
           <TruncationNotice
             // A new notice per sheet, so a "Load all" in progress stays with its sheet.
             key={`notice:${active}`}
@@ -572,9 +581,12 @@ function SheetTabs({ sheets, readBlock, onLoadAll }) {
             readBlock={readBlock}
           />
         ) : (
-          <div className="min-h-0 flex-1">
-            <SheetMessage sheet={sheet} />
-          </div>
+          // A sheet cut short before its first cell has only the notice.
+          !cutShort && (
+            <div className="min-h-0 flex-1">
+              <SheetMessage sheet={sheet} />
+            </div>
+          )
         )}
       </div>
       <div
