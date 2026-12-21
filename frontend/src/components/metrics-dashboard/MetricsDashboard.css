@@ -572,7 +572,6 @@
   margin: 16px 24px;
 }
 
-/* A line of its own, under the title and the page totals */
 .llm-usage-range-note {
   flex-basis: 100%;
   font-size: 12px;

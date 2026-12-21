@@ -139,7 +139,6 @@ const PAGE_TOTALS_HELP =
 // The server cuts a longer range to its last 30 days (DeploymentUsageQuerySerializer).
 const MAX_RANGE_MS = 30 * 24 * 60 * 60 * 1000;
 
-/** Names the dates shown, when they are fewer than the ones picked. */
 function rangeNote(startDate, endDate) {
   const end = dayjs(endDate);
   if (!startDate || !endDate || end.diff(startDate) <= MAX_RANGE_MS) {
