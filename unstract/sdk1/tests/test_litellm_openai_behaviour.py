@@ -7,6 +7,7 @@ litellm upgrade that changes either behaviour fails here.
 from __future__ import annotations
 
 import json
+import logging
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
@@ -49,23 +50,36 @@ def _rate_limited(retry_after: str) -> Callable[[httpx.Request], httpx.Response]
     )
 
 
-@pytest.mark.parametrize(
-    ("retry_after", "expected_sleeps"),
-    [("7", [7.0]), ("60", [60.0]), ("61", [60.0]), ("86400", [60.0])],
-)
-def test_retry_after_is_honoured_up_to_the_delay_limit(
-    retry_after: str, expected_sleeps: list[float]
-) -> None:
+def _sleeps_for(retry_after: str) -> list[float]:
     with (
         patch("unstract.sdk1.utils.retry_utils.time.sleep") as sleep,
         pytest.raises(litellm.RateLimitError),
     ):
         call_with_retry(
             lambda: _complete(_rate_limited(retry_after)),
-            max_retries=1,
+            max_retries=2,
             retry_predicate=is_retryable_litellm_error,
         )
-    assert [call.args[0] for call in sleep.call_args_list] == expected_sleeps
+    return [call.args[0] for call in sleep.call_args_list]
+
+
+@pytest.mark.parametrize("retry_after", ["7", "60"])
+def test_retry_after_within_the_limit_is_honoured_on_every_retry(
+    retry_after: str,
+) -> None:
+    assert _sleeps_for(retry_after) == [float(retry_after)] * 2
+
+
+@pytest.mark.parametrize("retry_after", ["61", "86400", "inf", "nan"])
+def test_retry_after_beyond_the_limit_falls_back_to_backoff(
+    retry_after: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        first, second = _sleeps_for(retry_after)
+    assert 1.0 <= first <= 1.25
+    assert 2.0 <= second <= 2.5
+    if retry_after != "nan":
+        assert f"the provider asked for {float(retry_after):.0f}s" in caplog.text
 
 
 def _sse(finish_reason: str | None) -> Callable[[httpx.Request], httpx.Response]:

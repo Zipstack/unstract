@@ -3,7 +3,7 @@
 import errno
 import time
 from collections.abc import Callable
-from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 from _pytest.monkeypatch import MonkeyPatch
@@ -505,6 +505,22 @@ class TestPreconfiguredDecorators:
 
         assert result == "success"
         assert mock_func.call_count == 2
+
+    @pytest.mark.parametrize(("retry_after", "short"), [("7", True), ("86400", False)])
+    def test_platform_service_decorator_reads_retry_after(
+        self, clean_env: MonkeyPatch, retry_after: str, short: bool
+    ) -> None:
+        response = Mock(status_code=503, headers={"Retry-After": retry_after})
+        mock_func = Mock(
+            __name__="test_func",
+            side_effect=[HTTPError("busy", response=response), "success"],
+        )
+
+        with patch("unstract.sdk1.utils.retry_utils.time.sleep") as sleep:
+            assert retry_platform_service_call(mock_func)() == "success"
+
+        (delay,) = (call.args[0] for call in sleep.call_args_list)
+        assert delay == 7.0 if short else delay <= 1.25
 
 
 class TestRetryLogging:

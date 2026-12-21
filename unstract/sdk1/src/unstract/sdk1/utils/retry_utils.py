@@ -105,8 +105,9 @@ def _get_retry_delay(
     The caller is responsible for sleeping (sync or async) and re-raising
     when None is returned.
 
-    A provider's Retry-After is honoured up to ``max_delay``: a longer wait is
-    capped, so the worker is never held longer than that between attempts.
+    A provider's Retry-After is honoured when it is at most ``max_delay``. A
+    longer one, such as a daily quota, gets the normal exponential backoff
+    instead, and the log line names the wait the provider asked for.
     """
     should_retry = retry_predicate(error) if retry_predicate is not None else True
 
@@ -133,19 +134,26 @@ def _get_retry_delay(
         return None
 
     # Provider-supplied Retry-After (e.g. 429/503) wins over our exponential
-    # backoff, capped at ``max_delay``.
+    # backoff when it fits within ``max_delay``.
     retry_after = _extract_retry_after(error)
-    if retry_after is not None:
-        delay = min(retry_after, max_delay)
+    note = ""
+    if retry_after is not None and retry_after <= max_delay:
+        delay = retry_after
     else:
         delay = calculate_delay(attempt, base_delay, multiplier, max_delay, jitter)
+        if retry_after is not None:
+            note = (
+                f"; the provider asked for {retry_after:.0f}s, "
+                f"more than the {max_delay:.0f}s limit"
+            )
     logger_instance.warning(
-        "Retry %d/%d for %s: %s (waiting %.1fs)",
+        "Retry %d/%d for %s: %s (waiting %.1fs%s)",
         attempt + 1,
         max_retries,
         description,
         error,
         delay,
+        note,
     )
     return delay
 
