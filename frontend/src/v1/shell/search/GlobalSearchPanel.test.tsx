@@ -470,7 +470,7 @@ describe("states", () => {
             type: "server_error",
             errors: [{ code: "search_unavailable", detail: "x" }],
           },
-          { status: 503 },
+          { status: 503, headers: { "X-Request-ID": "req-43" } },
         );
       }
       return HttpResponse.json(RESPONSE);
@@ -480,6 +480,9 @@ describe("states", () => {
     expect(
       await screen.findByText("Search isn't available right now"),
     ).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      /only search didn't answer.*Request ID req-43/,
+    );
     await user.click(screen.getByRole("button", { name: "Try again" }));
     expect(
       await screen.findByRole("option", { name: /Invoice parser/ }),
@@ -501,7 +504,7 @@ describe("states", () => {
     expect(
       screen.queryByRole("button", { name: "Try again" }),
     ).not.toBeInTheDocument();
-    expect(screen.getByRole("alert")).toHaveTextContent("req-42");
+    expect(screen.getByRole("alert")).toHaveTextContent("Request ID req-42");
   });
 
   it.each([

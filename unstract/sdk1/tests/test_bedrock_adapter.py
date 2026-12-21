@@ -659,7 +659,7 @@ def test_embedding_legacy_drops_stray_bearer_token() -> None:
 
 # ── LLM: Bedrock Mantle routing ──────────────────────────────────────────────
 #
-# AWS serves two disjoint model-id namespaces behind the Bedrock brand: the
+# AWS serves two model-id namespaces behind the Bedrock brand, some ids in both: the
 # classic bedrock-runtime Converse/Invoke surface (LiteLLM `bedrock/`) and the
 # OpenAI-compatible bedrock-mantle endpoint (LiteLLM `bedrock_mantle/`). The
 # ids look confusingly alike -- `openai.gpt-oss-120b-1:0` is Converse while
@@ -671,6 +671,9 @@ _LLM_BASE: dict[str, str] = {
     "aws_access_key_id": "AKIAFAKE",
     "aws_secret_access_key": "secret",
 }
+
+
+_AIP_ARN = "arn:aws:bedrock:us-east-1:000000000000:application-inference-profile/abcd"
 
 
 def _validate_llm(**overrides: object) -> dict[str, object]:
@@ -740,11 +743,226 @@ def test_llm_unknown_mantle_model_falls_back_to_standard_bedrock(
 
 @pytest.mark.parametrize(
     "model",
-    ["bedrock/openai.gpt-5.6-terra", "bedrock_mantle/anthropic.claude-3-haiku"],
+    [
+        "anthropic.claude-opus-5",
+        # Region-qualified, as LiteLLM keys the GovCloud Mantle entries.
+        "us-gov-west-1/anthropic.claude-opus-5",
+    ],
+)
+def test_llm_claude_listed_on_mantle_keeps_standard_bedrock_route(
+    model: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Claude id stays on `bedrock/` whatever the loaded registry lists.
+
+    LiteLLM's remote registry -- the one production loads -- lists the Claude 5
+    family under `bedrock_mantle/`, which the bundled registry these tests pin
+    does not. The entry is added here so the assertion does not depend on which
+    registry is loaded; only its key matters to the routing lookup.
+
+    A bare Claude 4+ id is only accepted alongside an inference profile in
+    `model_id`, which is what LiteLLM sends to AWS, so one is set here.
+    """
+    import litellm
+
+    monkeypatch.setitem(
+        litellm.model_cost,
+        f"bedrock_mantle/{model}",
+        {"litellm_provider": "bedrock_mantle", "mode": "chat"},
+    )
+
+    out = _validate_llm(model=model, model_id=_AIP_ARN)
+    assert out["model"] == f"bedrock/{model}"
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        # Mantle-only in the bundled registry. bedrock-runtime answers both
+        # forms with "The provided model identifier is invalid".
+        "anthropic.claude-haiku-4-5",
+        "bedrock/anthropic.claude-haiku-4-5",
+    ],
+)
+def test_llm_claude_listed_for_mantle_only_is_refused(model: str) -> None:
+    with pytest.raises(ValueError, match="not a model ID the standard Bedrock"):
+        _validate_llm(model=model)
+
+
+def test_llm_claude_listed_for_mantle_only_is_refused_whatever_the_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The refusal follows the registry, not a hardcoded id.
+
+    `anthropic.claude-mythos-5` is Mantle-only in LiteLLM's remote registry but
+    absent from the bundled one, so its entry is added here.
+    """
+    import litellm
+
+    assert "anthropic.claude-mythos-5" not in litellm.model_cost
+    monkeypatch.setitem(
+        litellm.model_cost,
+        "bedrock_mantle/anthropic.claude-mythos-5",
+        {"litellm_provider": "bedrock_mantle", "mode": "chat"},
+    )
+
+    with pytest.raises(ValueError, match="not a model ID the standard Bedrock"):
+        _validate_llm(model="anthropic.claude-mythos-5")
+
+
+def test_llm_bedrock_adapter_sets_no_cost_model() -> None:
+    assert "cost_model" not in _validate_llm(model="us.anthropic.claude-opus-5")
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "bedrock/openai.gpt-5.6-terra",
+        "bedrock_mantle/openai.gpt-oss-120b-1:0",
+        "bedrock/us.anthropic.claude-opus-5",
+    ],
 )
 def test_llm_explicit_prefix_is_respected(model: str) -> None:
     """An operator-supplied prefix overrides the registry lookup."""
     assert _validate_llm(model=model)["model"] == model
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "bedrock_mantle/anthropic.claude-3-haiku",
+        "bedrock_mantle/anthropic.claude-haiku-4-5",
+        "bedrock_mantle/us-gov-west-1/anthropic.claude-opus-5",
+        "bedrock_mantle/claude-opus-latest",
+    ],
+)
+def test_llm_explicit_mantle_prefix_is_refused_for_claude(model: str) -> None:
+    """LiteLLM sends every `bedrock_mantle/` id to chat-completions.
+
+    Mantle does not serve Claude there, so the override can only ever fail.
+    """
+    with pytest.raises(ValueError, match="not supported on the Bedrock Mantle route"):
+        _validate_llm(model=model)
+
+
+@pytest.mark.parametrize(
+    ("model", "profile_id"),
+    [
+        ("anthropic.claude-opus-5", "us.anthropic.claude-opus-5"),
+        ("anthropic.claude-opus-5-5", "us.anthropic.claude-opus-5-5"),
+        ("bedrock/anthropic.claude-opus-5", "us.anthropic.claude-opus-5"),
+        (
+            "anthropic.claude-haiku-4-5-20251001-v1:0",
+            "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+        ),
+        (
+            "anthropic.claude-sonnet-4-20250514-v1:0",
+            "us.anthropic.claude-sonnet-4-20250514-v1:0",
+        ),
+        ("us-gov-west-1/anthropic.claude-opus-5", "us.anthropic.claude-opus-5"),
+    ],
+)
+def test_llm_bare_claude_4_plus_id_is_refused(model: str, profile_id: str) -> None:
+    """bedrock-runtime serves Claude 4+ only through an inference profile.
+
+    The bare id fails every call with "on-demand throughput isn't supported"
+    (checked against AWS, us-east-1), so it is refused with the profile id to
+    use instead.
+    """
+    with pytest.raises(ValueError, match="only through an inference profile") as exc:
+        _validate_llm(model=model)
+    assert f"'{profile_id}'" in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "anthropic.claude-3-haiku-20240307-v1:0",
+        "anthropic.claude-3-5-sonnet-20240620-v1:0",
+        "anthropic.claude-v2:1",
+        "anthropic.claude-instant-v1",
+    ],
+)
+def test_llm_bare_legacy_claude_id_keeps_standard_route(model: str) -> None:
+    """Pre-Claude-4 ids are not refused: some are served on demand.
+
+    An adapter already saved with one must keep working, because `validate()`
+    runs again on every completion.
+    """
+    assert _validate_llm(model=model)["model"] == f"bedrock/{model}"
+
+
+def test_llm_bare_claude_4_plus_id_allowed_with_application_inference_profile() -> None:
+    """With an AIP ARN in `model_id`, the ARN is what AWS receives."""
+    out = _validate_llm(model="anthropic.claude-opus-5", model_id=_AIP_ARN)
+    assert out["model"] == "bedrock/anthropic.claude-opus-5"
+    assert out["model_id"] == _AIP_ARN
+
+
+def test_llm_bare_claude_4_plus_id_allowed_with_profile_id_in_model_id() -> None:
+    """LiteLLM sends `model_id` to AWS, so a profile id there is enough."""
+    out = _validate_llm(
+        model="anthropic.claude-opus-5", model_id="us.anthropic.claude-opus-5"
+    )
+    assert out["model"] == "bedrock/anthropic.claude-opus-5"
+
+
+def test_llm_bare_claude_4_plus_id_refused_when_model_id_is_bare_too() -> None:
+    """A bare id in `model_id` fails at AWS just the same."""
+    with pytest.raises(ValueError, match="only through an inference profile"):
+        _validate_llm(model="anthropic.claude-opus-5", model_id="anthropic.claude-opus-5")
+
+
+@pytest.mark.parametrize(
+    "model",
+    ["claude-opus-latest", "claude-haiku-latest", "bedrock/claude-sonnet-latest"],
+)
+def test_llm_claude_alias_is_refused(model: str) -> None:
+    """LiteLLM cannot resolve these on the classic route; it raises unsent."""
+    with pytest.raises(ValueError, match="is an alias, not a Bedrock model ID"):
+        _validate_llm(model=model)
+
+
+def test_llm_claude_alias_listed_on_mantle_is_still_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The remote registry lists the aliases under `bedrock_mantle/`.
+
+    They must not take that route either, whatever the loaded registry says.
+    """
+    import litellm
+
+    monkeypatch.setitem(
+        litellm.model_cost,
+        "bedrock_mantle/claude-opus-latest",
+        {"alias_of": "bedrock_mantle/anthropic.claude-opus-5-5"},
+    )
+
+    with pytest.raises(ValueError, match="is an alias, not a Bedrock model ID"):
+        _validate_llm(model="claude-opus-latest")
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        # Made-up ids: no such models exist. Vendor names elsewhere in the
+        # id do not make it a Claude id.
+        "acme.not-claude-tuned",
+        "openai.gpt-anthropic-style",
+    ],
+)
+def test_llm_claude_match_is_by_vendor_prefix_not_substring(
+    model: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Mantle model merely containing "claude" still follows the registry."""
+    import litellm
+
+    monkeypatch.setitem(
+        litellm.model_cost,
+        f"bedrock_mantle/{model}",
+        {"litellm_provider": "bedrock_mantle", "mode": "chat"},
+    )
+
+    assert _validate_llm(model=model)["model"] == f"bedrock_mantle/{model}"
 
 
 def test_llm_routing_is_idempotent_across_revalidation() -> None:
@@ -780,6 +998,67 @@ def test_llm_mantle_strips_guardrail_and_aip_arn(
     assert not out.get("model_id")
     assert "Bedrock Guardrails" in caplog.text
     assert "Application Inference Profile" in caplog.text
+
+
+# Listed for both endpoints in the bundled registry.
+_DUAL_LISTED_MODEL = "deepseek.v3.2"
+
+
+@pytest.fixture
+def dual_listed_model() -> str:
+    """``_DUAL_LISTED_MODEL``, once the registry is checked to list it for both."""
+    import litellm
+
+    assert f"bedrock_mantle/{_DUAL_LISTED_MODEL}" in litellm.model_cost
+    assert (
+        _DUAL_LISTED_MODEL in litellm.model_cost
+        or f"bedrock/{_DUAL_LISTED_MODEL}" in litellm.model_cost
+    ), "pick another model that litellm lists for both Bedrock routes"
+    return _DUAL_LISTED_MODEL
+
+
+def test_llm_dual_listed_model_keeps_its_guardrail(
+    caplog: pytest.LogCaptureFixture, dual_listed_model: str
+) -> None:
+    """Mantle would drop the Guardrail, and the classic route serves the model."""
+    with caplog.at_level(logging.WARNING):
+        out = _validate_llm(
+            model=dual_listed_model,
+            guardrail_identifier="ff6ujrregl1q",
+            guardrail_version="1",
+        )
+        again = AWSBedrockLLMParameters.validate(dict(out))
+    for validated in (out, again):
+        assert validated["model"] == f"bedrock/{dual_listed_model}"
+        assert validated["guardrailConfig"]["guardrailIdentifier"] == "ff6ujrregl1q"
+    assert "Mantle" not in caplog.text
+
+
+def test_llm_dual_listed_model_with_packed_guardrail_stays_classic(
+    dual_listed_model: str,
+) -> None:
+    out = _validate_llm(
+        model=dual_listed_model,
+        guardrailConfig={"guardrailIdentifier": "g", "guardrailVersion": "1"},
+    )
+    assert out["model"] == f"bedrock/{dual_listed_model}"
+
+
+def test_llm_dual_listed_model_keeps_its_inference_profile(
+    dual_listed_model: str,
+) -> None:
+    arn = "arn:aws:bedrock:us-east-1:000000000000:application-inference-profile/abcd"
+    out = _validate_llm(model=dual_listed_model, model_id=arn)
+    assert out["model"] == f"bedrock/{dual_listed_model}"
+    assert out["model_id"] == arn
+
+
+@pytest.mark.parametrize("blank", [{}, {"guardrail_identifier": " ", "model_id": " "}])
+def test_llm_dual_listed_model_without_those_features_uses_mantle(
+    blank: dict[str, str], dual_listed_model: str
+) -> None:
+    out = _validate_llm(model=dual_listed_model, **blank)
+    assert out["model"] == f"bedrock_mantle/{dual_listed_model}"
 
 
 def test_llm_mantle_strip_warns_once_not_per_completion(

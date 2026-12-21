@@ -17,7 +17,7 @@ const MAPS = {
   CATEGORY_ICONS,
 };
 
-it("gives each of the fifteen rail destinations its designed glyph", () => {
+it("gives each of the nineteen rail destinations its designed glyph", () => {
   const glyphs = Object.fromEntries(
     Object.entries(RAIL_ICONS).map(([destination, icon]) => [
       destination,
@@ -40,6 +40,10 @@ it("gives each of the fifteen rail destinations its designed glyph", () => {
     "text-extractor": "FileType",
     connectors: "Plug",
     platform: "SlidersHorizontal",
+    "lw-dashboard": "LayoutDashboard",
+    "lw-api-keys": "KeyRound",
+    "lw-playground": "FlaskConical",
+    "lw-account": "UserRoundCog",
   });
 });
 
