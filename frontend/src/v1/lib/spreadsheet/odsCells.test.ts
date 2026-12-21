@@ -80,6 +80,25 @@ const document = (body: string) =>
   `<office:document-content><office:body><office:spreadsheet><table:table table:name="S">${body}</table:table></office:spreadsheet></office:body></office:document-content>`;
 const filled = "<text:p>x</text:p>";
 
+describe("odsText", () => {
+  it("decodes as SheetJS does, across chunk boundaries", () => {
+    // Overlong "<", a 4-byte character and a truncated sequence at the end,
+    // around more text than one chunk holds.
+    const bytes = new Uint8Array([
+      ...utf8("a".repeat(40_000)),
+      0xc0,
+      0xbc,
+      ...utf8("é😀".repeat(20_000)),
+      0xe2,
+    ]);
+    const text = odsText(bytes);
+    expect(text.slice(0, 40_001)).toBe(`${"a".repeat(40_000)}<`);
+    expect(text.slice(40_001, -1)).toBe("é😀".repeat(20_000));
+    expect(text.charCodeAt(text.length - 1)).toBe(0x2000);
+    expect(odsText(utf8("plain"))).toBe("plain");
+  });
+});
+
 describe("repeatedCells against SheetJS", () => {
   // Each case builds 30 rows x 40 columns of one cell, or more, in a way a
   // plain reading of the attributes would miss. The guard must count at
