@@ -15,38 +15,62 @@
  */
 import { MAX_LOAD_ALL_ROWS } from "./limits";
 
-/** UTF-8 as SheetJS's `utf8reada` reads it: no validation, overlong forms kept. */
+/** Code units decoded before they are joined into a string. */
+const CHUNK = 0x8000;
+
+/**
+ * UTF-8 as SheetJS's `utf8reada` reads it: no validation, overlong forms
+ * kept. Decoded a chunk at a time, so a large file costs about its text.
+ */
 function sheetjsUtf8(bytes: Uint8Array): string {
-  const out: string[] = [];
+  if (bytes.every((byte) => byte < 0x80)) {
+    // Plain ASCII reads the same either way.
+    return new TextDecoder().decode(bytes);
+  }
+  const parts: string[] = [];
+  // Room for a surrogate pair past the chunk.
+  const units = new Uint16Array(CHUNK + 2);
+  let count = 0;
+  const flush = () => {
+    parts.push(
+      String.fromCharCode.apply(
+        null,
+        units.subarray(0, count) as unknown as number[],
+      ),
+    );
+    count = 0;
+  };
   let i = 0;
   // Reading past the end gives undefined, which masks to 0, as SheetJS's
   // charCodeAt past the end gives NaN.
   const at = (index: number) => bytes[index] as number;
   while (i < bytes.length) {
+    if (count >= CHUNK) {
+      flush();
+    }
     const c = at(i++);
     if (c < 128) {
-      out.push(String.fromCharCode(c));
+      units[count++] = c;
       continue;
     }
     const d = at(i++);
     if (c > 191 && c < 224) {
-      out.push(String.fromCharCode(((c & 31) << 6) | (d & 63)));
+      units[count++] = ((c & 31) << 6) | (d & 63);
       continue;
     }
     const e = at(i++);
     if (c < 240) {
-      out.push(
-        String.fromCharCode(((c & 15) << 12) | ((d & 63) << 6) | (e & 63)),
-      );
+      units[count++] = ((c & 15) << 12) | ((d & 63) << 6) | (e & 63);
       continue;
     }
     const f = at(i++);
     const w =
       (((c & 7) << 18) | ((d & 63) << 12) | ((e & 63) << 6) | (f & 63)) - 65536;
-    out.push(String.fromCharCode(0xd800 + ((w >>> 10) & 1023)));
-    out.push(String.fromCharCode(0xdc00 + (w & 1023)));
+    units[count++] = 0xd800 + ((w >>> 10) & 1023);
+    units[count++] = 0xdc00 + (w & 1023);
   }
-  return out.join("");
+  flush();
+  return parts.join("");
 }
 
 /**
