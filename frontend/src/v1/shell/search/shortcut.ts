@@ -9,9 +9,11 @@ import { useEffect, useRef } from "react";
  * would leave the page under it.
  */
 
-/** Apple platforms use ⌘ for shortcuts. */
-export function isApplePlatform(): boolean {
-  return /Mac|iPhone|iPad|iPod/.test(globalThis.navigator?.platform ?? "");
+/** Apple platforms use ⌘ for shortcuts; `platform` defaults to the browser's. */
+export function isApplePlatform(
+  platform: string = globalThis.navigator?.platform ?? "",
+): boolean {
+  return /Mac|iPhone|iPad|iPod/.test(platform);
 }
 
 /** The trigger's tooltip: "Search ⌘K or /" (Ctrl+K off Apple platforms). */

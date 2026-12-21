@@ -1,0 +1,44 @@
+name: Post-quantum TLS readiness
+
+# Fails when a Python image or a TLS-bundling dependency would drop hybrid
+# post-quantum TLS. Rules and floors: .github/scripts/check_pq_tls.py.
+#
+# No `paths` filter: the check takes seconds, and an untriggered workflow
+# reports no check run, so a required check would wait forever.
+# main only: older release lines predate these floors.
+#
+# It fails every pull request while main itself breaks a rule.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-pq-tls-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  # A required check matches by job name, so this one is unique to this workflow.
+  pq-tls:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Test the checker
+        working-directory: .github/scripts
+        run: python -m unittest -v test_check_pq_tls
+
+      - name: Check base images and dependency floors
+        run: python .github/scripts/check_pq_tls.py

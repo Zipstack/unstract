@@ -224,7 +224,8 @@ export type DataTableProps<TRow> = Readonly<{
    * `<prefix>-actions-<id>` (menu `…-menu`, items `…-item-<action id>`) and
    * `<prefix>-context-menu-<id>`; the header checkbox is
    * `<prefix>-select-all` and the pagination `<prefix>-pagination`.
-   * Without it the table emits no test ids.
+   * Without it the table emits only the shared `STATE_TEST_IDS` loading and
+   * error ids.
    */
   testIdPrefix?: string;
 }>;

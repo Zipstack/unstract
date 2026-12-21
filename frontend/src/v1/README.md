@@ -91,10 +91,11 @@ is convention.
   limit, timed toasts go before persistent ones; if all three are persistent
   the oldest goes. Reusing an `id` replaces a toast with a fresh one (new
   timer, announced again). A `requestId` is shown on the toast.
-- Loading is a skeleton (`Skeleton` + `SkeletonText`, `SkeletonBlock`,
-  `SkeletonAvatar`, `SkeletonTableRows`), never a spinner inside a card.
-  `Spinner` sits only in buttons and running text. Errors on a screen are an
-  `InlineAlert` above the content, with `onRetry`.
+- A screen's states come from `components/patterns/screen-states/`, never
+  drawn by the page, so the product has one pattern; its README says why. A
+  component's own skeleton may be `QueryView`'s `loading`, carrying the kit's
+  loading test id.
+  `Spinner` sits only in buttons and running text.
 
 ## Charts
 
@@ -222,8 +223,8 @@ is convention.
 - Server state goes through TanStack Query with the typed functions in
   `services/`; `services/README.md` has the contract. `V1App` mounts the one
   QueryClient (`app/query.ts`), which reports every failure.
-- Render a read with `QueryView` (`components/patterns/`): skeleton, inline
-  error with Retry, then the data. A `useAppForm` form passes a failed save
+- Render a read with `QueryView` (`components/patterns/`), which draws its
+  screen states. A `useAppForm` form passes a failed save
   to `applyServerErrors()` (`components/patterns/form`), which maps it with
   `mapFieldErrors()` onto the fields on screen; other forms call
   `mapFieldErrors()` from `@v1/services/errors` directly.
@@ -254,8 +255,11 @@ only when a v1 page first renders.
   `admin` page shipped to `oss`, a page on `/landing` or `/setOrg` (the guard
   sends users there), or `toggle` on any page but Human Review (UN11, D14) and
   its demo stand-in. `llm-whisperer` is a reserved first segment
-  (`RESERVED_FIRST_SEGMENTS` in `app/registry/patterns.ts`): no organisation
-  takes that name, so `/:orgName/...` never overlaps `/llm-whisperer/...`.
+  (`RESERVED_FIRST_SEGMENTS` in `app/registry/patterns.ts`, from
+  `LLM_WHISPERER_PREFIX` in `lib/organizations.ts`), so the validator treats
+  `/:orgName/...` and `/llm-whisperer/...` as disjoint. It is a reservation
+  by v0's cloud router, which serves `/llm-whisperer/...` ahead of
+  `/:orgName/`; the backend does not refuse an organisation of that name.
 - Declared pages: `LW05`, LLMWhisperer's My Account (`/llm-whisperer/:orgName/account`, the v0 URL kept), cloud only, a host for the `page.lw-account` slot (see Plugins). The rail's My Account links to it.
 - Human Review's old-version preference is per user, per browser, in
   localStorage (`unstract.v1.oldVersion.<userId>`). `setOldVersion(on)` sets
@@ -272,12 +276,14 @@ only when a v1 page first renders.
   false and changes nothing.
 - `VITE_V1_DEV_ROUTES=true` (the E2E image, or `.env` locally) registers the
   demo pages (`/:orgName/v1-demo`, `/:orgName/v1-demo-review`, and their v0
-  stand-ins `/:orgName/v0-demo…`), and in a cloud build the LLMWhisperer one
+  stand-ins `/:orgName/v0-demo…`), and the LLMWhisperer one
   (`/llm-whisperer/:orgName/v1-demo`, stand-in
   `/llm-whisperer/:orgName/v0-demo`), which renders in the LLMWhisperer
-  shell. It also renders declared pages as v1 before
-  they go live: set `localStorage["unstract.v1.preview"] = '["UN05"]'`, then
-  reload (it is read when the app loads).
+  shell. That v1 page is registered only in a cloud build; its v0 stand-in
+  is routed in every dev-routes build, so elsewhere it stays on v0. It also
+  renders declared pages as v1 before they go live: set
+  `localStorage["unstract.v1.preview"] = '["UN05"]'`, then reload (it is
+  read when the app loads).
 - `VITE_DISTRIBUTION` (`oss` by default, `cloud` or `onprem`) selects
   the build's distribution; entries whose `distributions` omit it are ignored.
   An unknown value fails `vite build`. P0-T07's plugin manifest (UN-4286)
@@ -320,12 +326,13 @@ a login.
   one v1 page to the next; the page itself starts clean because
   its component changes, and a new pathname clears an error.
 - **Products and their rails.** `shell/destinations.ts` declares each
-  product (`DOCUMENT_STUDIO`, `LLM_WHISPERER`): its name, mark and rail
-  groups. Every LLMWhisperer destination (Dashboard, API Keys, Playground,
+  product (`DOCUMENT_STUDIO`, `LLM_WHISPERER`): its name, mark, rail
+  groups and search source (see Search and notifications). Every LLMWhisperer destination (Dashboard, API Keys, Playground,
   My Account) is `plugin: true`, so it shows only when a plugin lists its id
   in the registry's `rail`; without the cloud plugins its rail is empty. A
   destination's `description` is optional: without one the expanded rail
-  shows no tooltip and the collapsed rail's tooltip is the label alone.
+  shows no tooltip and the collapsed rail's tooltip is the label alone, for a
+  link or a flyout (`railItemTooltip` in `shell/RailItem.tsx`).
 - **Switching organisation keeps the product.** The organisation switcher
   lands on the same section in the new organisation, so an LLMWhisperer page
   lands on the same LLMWhisperer section (`landingPath` in
@@ -386,8 +393,11 @@ a login.
   `PopoverTrigger asChild` wraps an `IconButton` (`SHELL_ICONS.search` /
   `SHELL_ICONS.notifications`, styled with `SIDEBAR_ICON_BUTTON_CLASS` from
   `@v1/shell`), so the popover anchors to the trigger and returns focus to
-  it. RouteGate passes `search`, the P2-T10 `GlobalSearch`, which greys out
-  each result no v1 page or route can open yet. Nothing passes
+  it. RouteGate passes `search`, the P2-T10 `GlobalSearch` over the shell
+  product's `search` source, which greys out each result no v1 page or route
+  can open yet. A product whose `search` is null gets no search: no trigger
+  and no ⌘K or "/" shortcut. LLMWhisperer's is null until the portal has a
+  `SearchSource`. Nothing passes
   `notifications` until P2-T11, so it does not show yet.
 - **Plugin routes (R6).** `pluginRoutes()` stays unmounted: no plugin
   declares a route yet, and mounting them means teaching `VersionSwitch` to

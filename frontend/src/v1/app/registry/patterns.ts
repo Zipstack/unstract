@@ -1,5 +1,7 @@
 /** Route-pattern helpers for the registry: the subset of React Router patterns it accepts. */
 
+import { LLM_WHISPERER_PREFIX } from "@v1/lib/organizations";
+
 const PARAM = /^:[A-Za-z_]\w*$/;
 const STATIC = /^[A-Za-z0-9._~-]+$/;
 
@@ -37,10 +39,14 @@ export function paramNames(pattern: string): string[] {
 }
 
 /**
- * Product prefixes no organisation name takes: v0's router serves them ahead
- * of `/:orgName/`, so an organisation with that name is unreachable there too.
+ * Product prefixes reserved as a first segment. v0's cloud router serves them
+ * ahead of `/:orgName/`, so an organisation with that name would be
+ * unreachable there; the backend does not refuse the name, so this is a
+ * reservation, not a guarantee.
  */
-export const RESERVED_FIRST_SEGMENTS: readonly string[] = ["llm-whisperer"];
+export const RESERVED_FIRST_SEGMENTS: readonly string[] = [
+  LLM_WHISPERER_PREFIX,
+];
 
 const isReserved = (segment: string) =>
   RESERVED_FIRST_SEGMENTS.includes(segment.toLowerCase());

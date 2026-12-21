@@ -12,6 +12,7 @@ import {
 } from "@v1/lib/icons";
 import type { LucideIcon } from "lucide-react";
 import { matchPath } from "react-router-dom";
+import { type SearchSource, UNSTRACT_SEARCH_SOURCE } from "./search/sources";
 
 /**
  * The v1 page that replaces a destination or a flyout row, once declared in
@@ -66,6 +67,11 @@ export type ShellProduct = Readonly<{
   name: string;
   mark: Product;
   groups: readonly RailGroup[];
+  /**
+   * What the top bar's global search queries; null for a product with no
+   * search, which then has no search trigger and no ⌘K or "/" shortcut.
+   */
+  search: SearchSource | null;
 }>;
 
 /**
@@ -138,6 +144,7 @@ const PLATFORM_MENU: readonly MenuRow[] = [
 /** Document Studio's rail: labels from the design, paths from v0. */
 export const DOCUMENT_STUDIO: ShellProduct = {
   key: "document-studio",
+  search: UNSTRACT_SEARCH_SOURCE,
   name: "Document Studio",
   mark: "document-studio",
   groups: [
@@ -265,9 +272,13 @@ export const DOCUMENT_STUDIO: ShellProduct = {
   ],
 };
 
-/** LLMWhisperer's rail: every destination comes from a plugin. */
+/**
+ * LLMWhisperer's rail: every destination comes from a plugin. No search until
+ * the portal has a search source: Unstract's would find Document Studio's items.
+ */
 export const LLM_WHISPERER: ShellProduct = {
   key: "llm-whisperer",
+  search: null,
   name: "LLMWhisperer",
   mark: "llmwhisperer",
   groups: [

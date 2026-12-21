@@ -18,6 +18,7 @@ import { RouteGate } from "@v1/app/session/RouteGate";
 import { ThemeProvider } from "@v1/app/theme/ThemeProvider";
 import { type ConfirmError, ConfirmHost } from "@v1/components/ui/dialog";
 import { Toaster } from "@v1/components/ui/feedback";
+import { LLM_WHISPERER_PREFIX } from "@v1/lib/organizations";
 import { PluginProvider } from "@v1/lib/plugins";
 import { PluginSlot } from "@v1/plugins";
 import { onSessionExpired } from "@v1/services/context";
@@ -34,7 +35,7 @@ export type V1AppProps = Readonly<{ entry: RegistryEntry }>;
 export const v1QueryClient = createQueryClient();
 
 const PRODUCT_PREFIXES = [
-  [LLM_WHISPERER, "/llm-whisperer/:orgName/"],
+  [LLM_WHISPERER, `/${LLM_WHISPERER_PREFIX}/:orgName/`],
   [DOCUMENT_STUDIO, "/:orgName/"],
 ] as const;
 

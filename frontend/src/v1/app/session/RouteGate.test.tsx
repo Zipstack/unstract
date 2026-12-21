@@ -8,6 +8,7 @@ import {
   PluginProvider,
 } from "@v1/lib/plugins";
 import { useSession } from "@v1/lib/session";
+import { STATE_TEST_IDS } from "@v1/lib/testIds";
 import { currentOrganizationId } from "@v1/services/context";
 import type { SearchResponse } from "@v1/services/globalSearch";
 import {
@@ -304,6 +305,7 @@ describe("RouteGate", () => {
     mockApi(...sessionHandlers(member, { organizations, ...options }));
     renderGate("authenticated");
     expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.getByTestId(STATE_TEST_IDS.error)).toHaveTextContent(message);
     expect(screen.queryByTestId("where")).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
     expect(signOutAndLeave).toHaveBeenCalledTimes(1);
@@ -311,6 +313,28 @@ describe("RouteGate", () => {
     expect(
       screen.queryByRole("button", { name: "Sign out" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("offers sign-out when the organisation list answers 403", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    mockApi(
+      http.get("/api/v1/organization", () =>
+        HttpResponse.json(
+          {},
+          { status: 403, headers: { "X-Request-ID": "req-list" } },
+        ),
+      ),
+      ...sessionHandlers(member),
+    );
+    renderGate("authenticated");
+    expect(
+      await screen.findByRole("button", { name: "Sign out" }),
+    ).toBeInTheDocument();
+    // Support needs the refused request's id.
+    expect(screen.getByTestId(STATE_TEST_IDS.error)).toHaveTextContent(
+      "Request ID req-list",
+    );
+    expect(screen.queryByTestId(STATE_TEST_IDS.noPermission)).toBeNull();
   });
 
   it("renders a guest page for a guest, and sends a signed-in user into the app", async () => {
@@ -371,6 +395,7 @@ describe("RouteGate", () => {
     renderGate("authenticated", { wrap });
     await vi.waitFor(() => expect(started).toHaveBeenCalled());
     expect(screen.queryByText(/page for/)).not.toBeInTheDocument();
+    expect(screen.getByTestId(STATE_TEST_IDS.loading)).toBeInTheDocument();
     release();
     expect(await screen.findByText(/entitled:/)).toBeInTheDocument();
   });
@@ -387,6 +412,9 @@ describe("RouteGate", () => {
     expect(
       await screen.findByText("This page could not be loaded."),
     ).toBeInTheDocument();
+    expect(screen.getByTestId(STATE_TEST_IDS.error)).toHaveTextContent(
+      "This page could not be loaded.",
+    );
     expect(screen.queryByText(/page for/)).not.toBeInTheDocument();
     expect(report).toHaveBeenCalledTimes(1);
   });
@@ -533,6 +561,28 @@ describe("RouteGate shell", () => {
     const { banner } = shellParts();
     expect(banner).toHaveTextContent("LLMWhisperer");
     expect(banner).not.toHaveTextContent("Document Studio");
+  });
+
+  // Until the portal has a search source, LLMWhisperer has no search at all.
+  it("gives the LLMWhisperer shell no search: no trigger, no shortcut, no /search/ request", async () => {
+    const searched = vi.fn();
+    mockApi(
+      ...sessionHandlers(member),
+      http.get(/\/search\//, ({ request }) => {
+        searched(request.url);
+        return HttpResponse.json(searchAnswer);
+      }),
+    );
+    renderGate("authenticated", { shell: LLM_WHISPERER });
+    await screen.findByText("page for Ada in Example Org");
+    expect(screen.queryByRole("button", { name: "Search" })).toBeNull();
+
+    fireEvent.keyDown(document.body, { key: "k", code: "KeyK", ctrlKey: true });
+    fireEvent.keyDown(document.body, { key: "k", code: "KeyK", metaKey: true });
+    fireEvent.keyDown(document.body, { key: "/" });
+    await userEvent.keyboard("inv");
+    expect(screen.queryByRole("dialog", { name: "Search" })).toBeNull();
+    expect(searched).not.toHaveBeenCalled();
   });
 
   it("renders a signed-in page with no shell when given none", async () => {
