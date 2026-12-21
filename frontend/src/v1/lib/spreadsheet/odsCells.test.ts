@@ -1,5 +1,5 @@
-import { CFB, read } from "xlsx";
 import { describe, expect, it } from "vitest";
+import { CFB, read } from "xlsx";
 import { MAX_REPEATED_CELLS } from "./limits";
 import { odsText, repeatedCells } from "./odsCells";
 
