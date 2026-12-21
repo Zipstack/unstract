@@ -238,9 +238,10 @@ const CASES = parseTable(`
   bundle-v1-cjs-v0               | node scripts/check-v1-bundle.mjs | reaches v0 module src/legacy.cjs
   # Mounted statically, so v1 is inlined into a v0 chunk and has none of its own.
   bundle-v1-static-mount         | node scripts/check-v1-bundle.mjs | src/v1/lib/text.ts (v1) reaches v0 module src/legacy.js
-  # SheetJS loads only in a worker, whose build is separate from the page's.
+  # SheetJS loads on demand: in a worker, or through a dynamic import.
   bundle-v1-sheetjs-worker       | node scripts/check-v1-bundle.mjs | -
-  bundle-v1-sheetjs-page         | node scripts/check-v1-bundle.mjs | src/v1/pages/demo/index.ts imports SheetJS into the page's bundle
+  bundle-v1-sheetjs-lazy         | node scripts/check-v1-bundle.mjs | -
+  bundle-v1-sheetjs-page         | node scripts/check-v1-bundle.mjs | src/v1/pages/demo/index.ts imports SheetJS
   # antd reached through a package, which only this guard can see.
   bundle-v1-antd-report          | node scripts/check-v1-bundle.mjs --report report.json | reaches antd module /repo/frontend/node_modules/antd/es/button/index.js through /repo/frontend/node_modules/some-table/index.js
 `).map(([name, run, fails]) => ({
