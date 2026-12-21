@@ -249,7 +249,8 @@ def dispatch_job(
                 # here, so the two credential models had to coexist. Both
                 # extractors now require all three roles, so this is empty only
                 # for a job predating the field. Kept a dict because the roles
-                # are per-extractor data, not three fixed columns.
+                # are per-extractor data, not three fixed columns: `table` may
+                # add an optional `image_x2text`, absent when not supplied.
                 "adapters": adapters or {},
                 # Caller-supplied, validated as a capped JSON object at submit.
                 #

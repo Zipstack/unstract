@@ -281,7 +281,7 @@ are two ways of handing over a document. Anything else is a 400 on `file`.
 |---|---|---|
 | `name` | yes | **Which engine runs: `table` or `kv`.** This is the whole selector — one endpoint, one parameter, two extractors. `table` is agentic table extraction; `kv` is agentic key-value extraction. Anything else ⇒ 400 naming the value. **Name both to run both on one document** — one entry each, a repeated name ⇒ 400; see [§3f](#3f-running-kv-and-table-in-one-job). |
 | `keys` | yes | This extractor's own request, in that extractor's own grammar. For `table`, `{"target_table": "<the table to extract>"}` — the engine's one required extraction parameter. For `kv`, the key schema in **§4** — a nested object, not a fixed field set. |
-| `adapters` | yes | The platform adapter instances this extraction runs on: `{"llm": "<uuid>", "lite_llm": "<uuid>", "x2text": "<uuid>"}`. All three required, for **both** extractors — `kv` was env-credentialed until the adapter migration and is not any more. See **§3a** below. |
+| `adapters` | yes | The platform adapter instances this extraction runs on: `{"llm": "<uuid>", "lite_llm": "<uuid>", "x2text": "<uuid>"}`. All three required, for **both** extractors — `kv` was env-credentialed until the adapter migration and is not any more. `table` also takes an optional fourth role, `image_x2text`. See **§3a** below. |
 | `options` | no | This extractor's own knobs (below). An unrecognised option ⇒ 400, so a knob aimed at the wrong extractor fails loudly instead of being silently dropped. |
 
 ### 3a. `adapters` — you supply the models and the OCR credentials
@@ -295,6 +295,7 @@ on every submit:
 | `llm` | `LLM` | The quality-critical model — structure detection and extraction for `table`; extraction and the challenger pass for `kv`. |
 | `lite_llm` | `LLM` | The cheap, high-volume checks, so a fast low-cost model belongs here. For `table`, finding the pages that hold the table, about one call per page, and with `image` priority the cell check and highlight matching in §3g. For `kv`, QA's check that a reformatted value (a date, a number, an amount) is really on the page; with `image` priority, the vision check in §3g instead. `kv` has no presence step. |
 | `x2text` | `X2TEXT` | OCR. An LLMWhisperer adapter, which also carries the endpoint — there is no separate base-URL field. |
+| `image_x2text` | `X2TEXT` | **Optional, `table` only.** An LLMWhisperer adapter in **image output mode**. When given, PDF page images come from LLMWhisperer's pdf-to-images service, which bills per page on the LLMWhisperer account, instead of being rendered by the extractor. When omitted, the extractor renders the pages itself. Ignored for non-PDF inputs. Naming it on a `kv` entry ⇒ 400 (unknown adapter). |
 
 Each id is validated at submit, against **your organization** and against the
 expected adapter type. A ⇒ 400, before anything is staged or billed:
@@ -303,7 +304,8 @@ expected adapter type. A ⇒ 400, before anything is staged or billed:
   exist, deliberately, so the endpoint cannot be used to discover which adapter ids
   are real elsewhere
 - an id of the wrong type, e.g. an `X2TEXT` adapter in the `llm` slot
-- a missing role, or an unknown one
+- an `image_x2text` adapter that is not LLMWhisperer in image output mode
+- a missing required role, or an unknown one
 
 Page usage and token usage are metered against the adapters you named, so **model
 choice and LLM spend sit on your account**, per job.
@@ -1139,7 +1141,8 @@ counters, and any counter using the reserved keys `status`/`seconds`, are droppe
 internal stage-report endpoint rather than persisted (`backend/agent_kv/internal_views.py::_sanitize_counters`).
 
 `adapters` echoes the platform adapter ids this job was dispatched with, by role
-— the ones the submit named and the gate validated (§3a). It is reported because
+— the ones the submit named and the gate validated (§3a), including `image_x2text`
+when a `table` submit named one. It is reported because
 the caller chose them and is paying for them: naming the wrong `llm` id yields a
 correct-looking result at a different price, and the only other record of what
 was spent is in `usage_v2`, which the caller cannot read. **Ids only, never
@@ -2518,7 +2521,8 @@ beyond `docker compose up`:
 
    > **NO EXECUTOR-SIDE CREDENTIAL EXISTS ANY MORE, on either extractor.** Both
    > the `table` and the `kv` path resolve the caller's own platform adapters
-   > from the request (see §3a): `llm`, `lite_llm` and `x2text`, each validated
+   > from the request (see §3a): `llm`, `lite_llm` and `x2text` (plus the
+   > optional `image_x2text` on `table`), each validated
    > against the Bearer key's organization. The six values this section used to
    > require — `AGENT_KV_LLM_PROVIDER`, `AGENT_KV_LITE_MODEL`,
    > `AGENT_KV_ADVANCED_MODEL`, `AGENT_KV_LLM_API_KEY`,

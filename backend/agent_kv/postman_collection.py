@@ -26,7 +26,9 @@ API_KEY_VARIABLE = "api_key"
 JOB_ID_VARIABLE = "job_id"
 JOB_ID_DEFAULT = "REPLACE_WITH_JOB_ID"
 #: Adapter role -> collection variable. Ids are the caller's to choose, so they
-#: are placeholders they fill in once rather than per request.
+#: are placeholders they fill in once rather than per request. Required roles
+#: only: `table`'s optional `image_x2text` is described on the `extractors`
+#: field instead, so the sample still runs for a caller who has no such adapter.
 ADAPTER_VARIABLES = {
     "llm": "llm_adapter_id",
     "lite_llm": "lite_llm_adapter_id",
@@ -128,7 +130,11 @@ def _submit_item(names: list[str]) -> PostmanItem:
                 value=json.dumps(extractors, indent=2),
                 description=(
                     "Edit `keys` to describe what to extract. Set the adapter ids "
-                    "in the collection's variables; copy them from Settings."
+                    "in the collection's variables; copy them from Settings. "
+                    "Optional, `table` only: add an `image_x2text` adapter (an "
+                    "LLMWhisperer adapter in image output mode) to take PDF page "
+                    "images from LLMWhisperer, billed per page on that account, "
+                    "instead of rendering them in the extractor."
                 ),
             ),
             FormDataItem(

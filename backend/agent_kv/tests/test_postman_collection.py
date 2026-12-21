@@ -121,6 +121,21 @@ def test_every_request_targets_a_real_route_with_the_key():
     assert variables["api_key"] == str(key.key)
 
 
+@override_settings(AGENT_KV_KV_EXTRACTOR_ENABLED=True)
+def test_the_optional_image_adapter_is_described_but_never_sent():
+    """Optional and `table`-only, so no sample names it -- a caller without
+    such an adapter must still be able to run the sample as is.
+    """
+    for item in _submits(build_postman_collection(_key()).to_dict()):
+        for entry in json.loads(_extractors_field(item)):
+            assert "image_x2text" not in entry["adapters"], item["name"]
+        field = next(
+            f for f in item["request"]["body"]["formdata"] if f["key"] == "extractors"
+        )
+        assert "Optional, `table` only" in field["description"]
+        assert "`image_x2text`" in field["description"]
+
+
 def test_every_variable_a_request_uses_is_defined():
     import re
 
