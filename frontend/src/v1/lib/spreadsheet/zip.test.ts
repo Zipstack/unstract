@@ -1,77 +1,21 @@
-import { withDeclaredSize, zipBytes } from "@v1/test/fixtures/spreadsheets";
+import {
+  craftedZip,
+  withDeclaredSize,
+  zipBytes,
+} from "@v1/test/fixtures/spreadsheets";
 import { describe, expect, it } from "vitest";
-import { readZipDirectory, readZipEntry, ZipError } from "./zip";
+import { MAX_UNPACKED_BYTES } from "./limits";
+import {
+  measureUnpacked,
+  readZipDirectory,
+  readZipEntry,
+  ZipError,
+} from "./zip";
 
 const ENTRIES = { "a.txt": "hello", "dir/b.xml": "<x>".repeat(500) };
 
 /** A size SheetJS would allocate for, far past MAX_UNPACKED_BYTES. */
 const HUGE = 3 * 1024 * 1024 * 1024;
-
-/**
- * A one-entry stored zip, built by hand so each header can lie on its own:
- * `localSize` and `centralSize` go in the headers' size fields, and
- * `localZip64` and `centralZip64`, when given, in a zip64 extra-field record.
- */
-function oneEntryZip({
-  localSize = 5,
-  centralSize = 5,
-  localZip64,
-  centralZip64,
-}: {
-  localSize?: number;
-  centralSize?: number;
-  localZip64?: number;
-  centralZip64?: number;
-}): Uint8Array {
-  const name = new TextEncoder().encode("a.txt");
-  const data = new TextEncoder().encode("hello");
-  const extra = (size: number | undefined) => {
-    if (size === undefined) {
-      return new Uint8Array(0);
-    }
-    const field = new Uint8Array(20);
-    const view = new DataView(field.buffer);
-    view.setUint16(0, 0x0001, true);
-    view.setUint16(2, 16, true);
-    view.setUint32(4, size % 2 ** 32, true);
-    view.setUint32(8, Math.floor(size / 2 ** 32), true);
-    return field;
-  };
-  const localExtra = extra(localZip64);
-  const centralExtra = extra(centralZip64);
-  const local = new Uint8Array(30 + name.length + localExtra.length);
-  const lv = new DataView(local.buffer);
-  lv.setUint32(0, 0x04034b50, true);
-  lv.setUint32(18, data.length, true);
-  lv.setUint32(22, localSize, true);
-  lv.setUint16(26, name.length, true);
-  lv.setUint16(28, localExtra.length, true);
-  local.set(name, 30);
-  local.set(localExtra, 30 + name.length);
-  const central = new Uint8Array(46 + name.length + centralExtra.length);
-  const cv = new DataView(central.buffer);
-  cv.setUint32(0, 0x02014b50, true);
-  cv.setUint32(20, data.length, true);
-  cv.setUint32(24, centralSize, true);
-  cv.setUint16(28, name.length, true);
-  cv.setUint16(30, centralExtra.length, true);
-  central.set(name, 46);
-  central.set(centralExtra, 46 + name.length);
-  const end = new Uint8Array(22);
-  const ev = new DataView(end.buffer);
-  const centralOffset = local.length + data.length;
-  ev.setUint32(0, 0x06054b50, true);
-  ev.setUint16(8, 1, true);
-  ev.setUint16(10, 1, true);
-  ev.setUint32(12, central.length, true);
-  ev.setUint32(16, centralOffset, true);
-  const zip = new Uint8Array(centralOffset + central.length + end.length);
-  zip.set(local, 0);
-  zip.set(data, local.length);
-  zip.set(central, centralOffset);
-  zip.set(end, centralOffset + central.length);
-  return zip;
-}
 
 function problemOf(run: () => unknown): string | null {
   try {
@@ -103,23 +47,67 @@ describe("readZipDirectory", () => {
   });
 
   it("counts the size a local header declares, which SheetJS allocates", () => {
-    expect(readZipDirectory(oneEntryZip({})).unpackedBytes).toBe(5);
+    expect(readZipDirectory(craftedZip({})).unpackedBytes).toBe(5);
     expect(
-      readZipDirectory(oneEntryZip({ localSize: HUGE })).unpackedBytes,
+      readZipDirectory(craftedZip({ localSize: HUGE })).unpackedBytes,
     ).toBe(HUGE);
   });
 
   it("counts a size a zip64 extra field declares in either header", () => {
+    // Both halves of the 64-bit size count.
+    const size = 2 ** 33 + 7;
     expect(
-      readZipDirectory(oneEntryZip({ localZip64: 2 ** 33 })).unpackedBytes,
-    ).toBe(2 ** 33);
+      readZipDirectory(craftedZip({ localZip64: size })).unpackedBytes,
+    ).toBe(size);
     expect(
-      readZipDirectory(oneEntryZip({ centralZip64: 2 ** 33 })).unpackedBytes,
-    ).toBe(2 ** 33);
+      readZipDirectory(craftedZip({ centralZip64: size })).unpackedBytes,
+    ).toBe(size);
+  });
+
+  it("finds a zip64 record behind another extra-field record", () => {
+    expect(
+      readZipDirectory(craftedZip({ localZip64: HUGE, timestampFirst: true }))
+        .unpackedBytes,
+    ).toBe(HUGE);
+  });
+
+  it("refuses a zip64 record too short to hold both sizes", () => {
+    expect(
+      problemOf(() =>
+        readZipDirectory(craftedZip({ localZip64: HUGE, zip64Length: 8 })),
+      ),
+    ).toBe("malformed");
+  });
+
+  it("refuses a second end record SheetJS would take instead", () => {
+    // SheetJS takes the last signature it finds, from four bytes before the
+    // end; one in the last 21 bytes has no room for a record.
+    const trailer = new Uint8Array([0, 0x50, 0x4b, 0x05, 0x06, 0, 0, 0]);
+    expect(problemOf(() => readZipDirectory(craftedZip({ trailer })))).toBe(
+      "malformed",
+    );
+  });
+
+  it("refuses an end record whose two entry counts differ", () => {
+    // SheetJS counts this disk's entries; the guard must see the same ones.
+    expect(
+      problemOf(() => readZipDirectory(craftedZip({ diskEntries: 2 }))),
+    ).toBe("malformed");
+  });
+
+  it("takes an entry's method from its local header, as SheetJS does", () => {
+    const zip = craftedZip({ deflate: true });
+    // The central header says stored; SheetJS never reads it.
+    new DataView(zip.buffer).setUint16(
+      zip.byteLength - 22 - 46 - 5 + 10,
+      0,
+      true,
+    );
+    expect(readZipDirectory(zip).entries[0].method).toBe(8);
   });
 
   it("refuses an entry whose local header is missing", () => {
-    const zip = oneEntryZip({});
+    const zip = craftedZip({});
     zip[0] = 0;
     expect(problemOf(() => readZipDirectory(zip))).toBe("malformed");
   });
@@ -142,6 +130,7 @@ describe("readZipDirectory", () => {
     const end = zip.byteLength - 22;
     expect(view.getUint32(end, true)).toBe(0x06054b50);
     const zip64 = zip.slice();
+    new DataView(zip64.buffer).setUint16(end + 8, 0xffff, true);
     new DataView(zip64.buffer).setUint16(end + 10, 0xffff, true);
     expect(problemOf(() => readZipDirectory(zip64))).toBe("zip64");
   });
@@ -201,7 +190,7 @@ describe("readZipEntry", () => {
     const zip = zipBytes(ENTRIES);
     const [entry] = readZipDirectory(zip).entries;
     await expect(
-      readZipEntry(zip, { ...entry, localOffset: zip.byteLength - 4 }, 100),
+      readZipEntry(zip, { ...entry, dataStart: zip.byteLength - 4 }, 100),
     ).rejects.toBeInstanceOf(ZipError);
     await expect(
       readZipEntry(zip, { ...entry, method: 99 }, 100),
@@ -209,5 +198,52 @@ describe("readZipEntry", () => {
     await expect(
       readZipEntry(zip, { ...entry, compressedSize: zip.byteLength }, 100),
     ).rejects.toBeInstanceOf(ZipError);
+  });
+});
+
+describe("measureUnpacked", () => {
+  const content = new Uint8Array(5 * 1024 * 1024);
+
+  it("counts what an entry inflates to, whatever its headers declare", async () => {
+    // Both headers say 0, and SheetJS would still inflate all of it.
+    const zip = craftedZip({
+      content,
+      deflate: true,
+      localSize: 0,
+      centralSize: 0,
+    });
+    const directory = readZipDirectory(zip);
+    expect(directory.unpackedBytes).toBe(0);
+    expect(await measureUnpacked(zip, directory, MAX_UNPACKED_BYTES)).toBe(
+      content.length,
+    );
+  });
+
+  it("stops counting once past the limit", async () => {
+    const zip = craftedZip({ content, deflate: true, localSize: 0 });
+    const counted = await measureUnpacked(zip, readZipDirectory(zip), 1000);
+    expect(counted).toBeGreaterThan(1000);
+    expect(counted).toBeLessThan(content.length);
+  });
+
+  it("refuses a deflated stream that runs past its stated size", async () => {
+    // SheetJS inflates until the stream ends, so a short size must not
+    // cut the count short.
+    const full = craftedZip({ content, deflate: true });
+    const short = craftedZip({
+      content,
+      deflate: true,
+      centralCompressed: readZipDirectory(full).entries[0].compressedSize - 100,
+    });
+    await expect(
+      measureUnpacked(short, readZipDirectory(short), MAX_UNPACKED_BYTES),
+    ).rejects.toBeInstanceOf(ZipError);
+  });
+
+  it("counts a stored entry by the size its local header gives", async () => {
+    const zip = craftedZip();
+    expect(
+      await measureUnpacked(zip, readZipDirectory(zip), MAX_UNPACKED_BYTES),
+    ).toBe(5);
   });
 });

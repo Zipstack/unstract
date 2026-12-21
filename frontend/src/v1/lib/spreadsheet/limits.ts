@@ -8,8 +8,14 @@
 /** Files above this are not previewed at all. */
 export const MAX_FILE_BYTES = 30 * 1024 * 1024;
 
-/** The most a zip-based file (xlsx, xlsm, ods) may declare it unpacks to. */
+/** The most a zip-based file (xlsx, xlsm, ods) may unpack to. */
 export const MAX_UNPACKED_BYTES = 100 * 1024 * 1024;
+
+/**
+ * Cells an ods's repeat attributes may add. LibreOffice writes identical
+ * rows once with a repeat count; a crafted file asks for millions.
+ */
+export const MAX_REPEATED_CELLS = 1_000_000;
 
 /** Rows read from each sheet on open; a longer sheet says it was cut short. */
 export const DEFAULT_SHEET_ROWS = 10_000;

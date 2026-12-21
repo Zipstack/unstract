@@ -1,9 +1,9 @@
 /*
- * Just enough of the zip format to judge a file before SheetJS unpacks it:
- * the sizes its entries declare, and one small entry's text. SheetJS
- * allocates each entry's buffer from the size its local header declares, so
- * both headers are read and the larger size counts. A file that understates
- * them is caught by the worker's timeout.
+ * Just enough of the zip format to judge a file before SheetJS unpacks it.
+ * The directory is found and read exactly as SheetJS reads it, so both see
+ * the same entries. Declared sizes are only a first check: a file can
+ * declare anything, so each entry is then inflated, the way SheetJS will
+ * inflate it, and the real bytes are counted.
  */
 
 const EOCD_SIGNATURE = 0x06054b50;
@@ -20,10 +20,16 @@ const LOCAL_HEADER_SIZE = 30;
 
 export interface ZipEntry {
   readonly name: string;
+  /** From the local header, which is the one SheetJS follows. */
   readonly method: number;
+  /** Where the entry's data starts, past its local header. */
+  readonly dataStart: number;
+  /** The central directory's size, which bounds a deflated entry's data. */
   readonly compressedSize: number;
+  /** The local header's size, which is what SheetJS copies when stored. */
+  readonly storedSize: number;
+  /** The largest uncompressed size either header declares. */
   readonly uncompressedSize: number;
-  readonly localOffset: number;
 }
 
 export interface ZipDirectory {
@@ -45,30 +51,53 @@ export class ZipError extends Error {
   }
 }
 
+interface Sizes {
+  readonly compressed: number;
+  readonly uncompressed: number;
+}
+
 /**
- * The uncompressed size a zip64 extra-field record declares, or 0 when the
- * field has none. SheetJS reads it whatever the header's own size says.
+ * The sizes a zip64 extra-field record declares, or null when the field has
+ * none. SheetJS reads both whatever the header's own sizes say, and uses
+ * each that is not 0.
  */
-function zip64ExtraSize(view: DataView, start: number, length: number): number {
+function zip64ExtraSizes(
+  view: DataView,
+  start: number,
+  length: number,
+): Sizes | null {
   const stop = start + length;
   let at = start;
   while (at + 4 <= stop) {
     const size = view.getUint16(at + 2, true);
     if (view.getUint16(at, true) === ZIP64_EXTRA_ID) {
-      if (size < 8 || at + 12 > stop) {
+      if (size < 16 || at + 20 > stop) {
         throw new ZipError("malformed");
       }
-      return (
-        view.getUint32(at + 8, true) * 2 ** 32 + view.getUint32(at + 4, true)
-      );
+      const u64 = (field: number) =>
+        view.getUint32(field + 4, true) * 2 ** 32 + view.getUint32(field, true);
+      return { uncompressed: u64(at + 4), compressed: u64(at + 12) };
     }
     at += 4 + size;
   }
-  return 0;
+  return null;
 }
 
-/** The uncompressed size a local header declares, in its own field or a zip64 record. */
-function localUncompressedSize(view: DataView, at: number): number {
+/** A header's own sizes, replaced by its zip64 record's where those are set. */
+function sizesOf(own: Sizes, zip64: Sizes | null): Sizes {
+  return {
+    compressed: zip64?.compressed || own.compressed,
+    uncompressed: zip64?.uncompressed || own.uncompressed,
+  };
+}
+
+interface LocalHeader {
+  readonly method: number;
+  readonly dataStart: number;
+  readonly sizes: Sizes;
+}
+
+function readLocalHeader(view: DataView, at: number): LocalHeader {
   if (
     at + LOCAL_HEADER_SIZE > view.byteLength ||
     view.getUint32(at, true) !== LOCAL_SIGNATURE
@@ -78,19 +107,35 @@ function localUncompressedSize(view: DataView, at: number): number {
   const nameLength = view.getUint16(at + 26, true);
   const extraLength = view.getUint16(at + 28, true);
   const extraStart = at + LOCAL_HEADER_SIZE + nameLength;
-  if (extraStart + extraLength > view.byteLength) {
+  const dataStart = extraStart + extraLength;
+  if (dataStart > view.byteLength) {
     throw new ZipError("malformed");
   }
-  return Math.max(
-    view.getUint32(at + 22, true),
-    zip64ExtraSize(view, extraStart, extraLength),
-  );
+  return {
+    method: view.getUint16(at + 8, true),
+    dataStart,
+    sizes: sizesOf(
+      {
+        compressed: view.getUint32(at + 18, true),
+        uncompressed: view.getUint32(at + 22, true),
+      },
+      zip64ExtraSizes(view, extraStart, extraLength),
+    ),
+  };
 }
 
+/**
+ * The end record SheetJS uses: the last signature in the file, searched from
+ * four bytes before the end. One too close to the end to hold a whole record
+ * would give SheetJS a different directory, so it is refused.
+ */
 function findEndRecord(view: DataView): number {
   const lowest = Math.max(0, view.byteLength - EOCD_SIZE - MAX_COMMENT);
-  for (let at = view.byteLength - EOCD_SIZE; at >= lowest; at -= 1) {
+  for (let at = view.byteLength - 4; at >= lowest; at -= 1) {
     if (view.getUint32(at, true) === EOCD_SIGNATURE) {
+      if (at + EOCD_SIZE > view.byteLength) {
+        throw new ZipError("malformed");
+      }
       return at;
     }
   }
@@ -108,7 +153,11 @@ export function readZipDirectory(bytes: Uint8Array): ZipDirectory {
     throw new ZipError("malformed");
   }
   const end = findEndRecord(view);
-  const count = view.getUint16(end + 10, true);
+  // SheetJS counts the entries on this disk; the total must agree.
+  const count = view.getUint16(end + 8, true);
+  if (count !== view.getUint16(end + 10, true)) {
+    throw new ZipError("malformed");
+  }
   const size = view.getUint32(end + 12, true);
   const offset = view.getUint32(end + 16, true);
   if (count === ZIP64_U16 || size === ZIP64_U32 || offset === ZIP64_U32) {
@@ -126,15 +175,15 @@ export function readZipDirectory(bytes: Uint8Array): ZipDirectory {
     if (at + 46 > end || view.getUint32(at, true) !== CENTRAL_SIGNATURE) {
       throw new ZipError("malformed");
     }
-    const compressedSize = view.getUint32(at + 20, true);
-    const uncompressedSize = view.getUint32(at + 24, true);
+    const ownCompressed = view.getUint32(at + 20, true);
+    const ownUncompressed = view.getUint32(at + 24, true);
     const nameLength = view.getUint16(at + 28, true);
     const extraLength = view.getUint16(at + 30, true);
     const commentLength = view.getUint16(at + 32, true);
     const localOffset = view.getUint32(at + 42, true);
     if (
-      compressedSize === ZIP64_U32 ||
-      uncompressedSize === ZIP64_U32 ||
+      ownCompressed === ZIP64_U32 ||
+      ownUncompressed === ZIP64_U32 ||
       localOffset === ZIP64_U32
     ) {
       throw new ZipError("zip64");
@@ -144,17 +193,19 @@ export function readZipDirectory(bytes: Uint8Array): ZipDirectory {
     if (next > end) {
       throw new ZipError("malformed");
     }
-    const declared = Math.max(
-      uncompressedSize,
-      zip64ExtraSize(view, nameStart + nameLength, extraLength),
-      localUncompressedSize(view, localOffset),
+    const central = sizesOf(
+      { compressed: ownCompressed, uncompressed: ownUncompressed },
+      zip64ExtraSizes(view, nameStart + nameLength, extraLength),
     );
+    const local = readLocalHeader(view, localOffset);
+    const declared = Math.max(central.uncompressed, local.sizes.uncompressed);
     entries.push({
       name: decoder.decode(bytes.subarray(nameStart, nameStart + nameLength)),
-      method: view.getUint16(at + 10, true),
-      compressedSize,
+      method: local.method,
+      dataStart: local.dataStart,
+      compressedSize: central.compressed,
+      storedSize: local.sizes.compressed,
       uncompressedSize: declared,
-      localOffset,
     });
     unpackedBytes += declared;
     at = next;
@@ -162,35 +213,43 @@ export function readZipDirectory(bytes: Uint8Array): ZipDirectory {
   return { entries, unpackedBytes };
 }
 
+/**
+ * Inflates deflated data, handing each piece to `take`. The data must hold
+ * exactly one whole stream: SheetJS inflates from the entry's start until
+ * its stream ends, whatever the headers say, so a stream that runs past the
+ * data is refused rather than counted short.
+ */
 async function inflateRaw(
   data: Uint8Array,
-  limit: number,
-): Promise<Uint8Array> {
-  const stream = new Blob([data.slice()])
+  take: (chunk: Uint8Array) => void,
+): Promise<void> {
+  const reader = new Blob([data.slice()])
     .stream()
-    .pipeThrough(new DecompressionStream("deflate-raw"));
-  const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let length = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) {
-      break;
+    .pipeThrough(new DecompressionStream("deflate-raw"))
+    .getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        return;
+      }
+      take(value);
     }
-    length += value.byteLength;
-    if (length > limit) {
-      await reader.cancel();
-      throw new ZipError("malformed");
+  } catch (error) {
+    if (error instanceof ZipError) {
+      await reader.cancel().catch(() => undefined);
+      throw error;
     }
-    chunks.push(value);
+    throw new ZipError("malformed");
   }
-  const out = new Uint8Array(length);
-  let at = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, at);
-    at += chunk.byteLength;
+}
+
+function dataOf(bytes: Uint8Array, entry: ZipEntry): Uint8Array {
+  const size = entry.method === 0 ? entry.storedSize : entry.compressedSize;
+  if (entry.dataStart + size > bytes.byteLength) {
+    throw new ZipError("malformed");
   }
-  return out;
+  return bytes.subarray(entry.dataStart, entry.dataStart + size);
 }
 
 /**
@@ -202,32 +261,68 @@ export async function readZipEntry(
   entry: ZipEntry,
   limit: number,
 ): Promise<Uint8Array> {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const at = entry.localOffset;
-  if (
-    at + LOCAL_HEADER_SIZE > view.byteLength ||
-    view.getUint32(at, true) !== LOCAL_SIGNATURE
-  ) {
-    throw new ZipError("malformed");
-  }
-  const start =
-    at +
-    LOCAL_HEADER_SIZE +
-    view.getUint16(at + 26, true) +
-    view.getUint16(at + 28, true);
-  const stop = start + entry.compressedSize;
-  if (stop > view.byteLength) {
-    throw new ZipError("malformed");
-  }
-  const data = bytes.subarray(start, stop);
+  const data = dataOf(bytes, entry);
   if (entry.method === 0) {
     if (data.byteLength > limit) {
       throw new ZipError("malformed");
     }
     return data;
   }
-  if (entry.method === 8) {
-    return inflateRaw(data, limit);
+  if (entry.method !== 8) {
+    throw new ZipError("malformed");
   }
-  throw new ZipError("malformed");
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  await inflateRaw(data, (chunk) => {
+    length += chunk.byteLength;
+    if (length > limit) {
+      throw new ZipError("malformed");
+    }
+    chunks.push(chunk);
+  });
+  const out = new Uint8Array(length);
+  let at = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return out;
+}
+
+/**
+ * The bytes every entry really unpacks to, inflated one at a time and kept
+ * by none. Stops once past `limit` and returns what it counted so far.
+ */
+export async function measureUnpacked(
+  bytes: Uint8Array,
+  directory: ZipDirectory,
+  limit: number,
+): Promise<number> {
+  let total = 0;
+  for (const entry of directory.entries) {
+    const data = dataOf(bytes, entry);
+    if (entry.method === 0) {
+      total += data.byteLength;
+    } else if (entry.method === 8) {
+      try {
+        await inflateRaw(data, (chunk) => {
+          total += chunk.byteLength;
+          if (total > limit) {
+            throw new ZipError("malformed");
+          }
+        });
+      } catch (error) {
+        if (total > limit) {
+          return total;
+        }
+        throw error;
+      }
+    } else {
+      throw new ZipError("malformed");
+    }
+    if (total > limit) {
+      return total;
+    }
+  }
+  return total;
 }

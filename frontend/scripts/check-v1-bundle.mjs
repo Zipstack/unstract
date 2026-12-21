@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 /*
  * Bundle guard for the frontend v1 epic (P0-T10): no v1 module reaches a v0
- * module or antd in the production module graph.
+ * module or antd in the production module graph, and SheetJS is in that
+ * graph not at all. SheetJS loads only in the spreadsheet worker (UN-4675),
+ * whose build is separate, so a module of it here means an import has
+ * pulled it into the page.
  *
  * Runs the production build (vite.config.js, unchanged) with one extra Rollup
  * plugin that records the module graph Rollup resolved: for every module, the
@@ -29,6 +32,7 @@ import path from "node:path";
 
 const FRONTEND = path.join(import.meta.dirname, "..");
 const ANTD = /\/node_modules\/(antd|@ant-design\/[^/]+)\//;
+const SHEETJS = /\/node_modules\/xlsx\//;
 
 function usage(message) {
   console.error(`check-v1-bundle: ${message}`);
@@ -154,6 +158,35 @@ function describe(target, via) {
   return `${via[0]} (v1) reaches ${what} ${target}${where}.`;
 }
 
+/* SheetJS modules in the page's build, named by the module that imports the
+ * first of them and the path the build took to it. */
+function sheetjsProblems(modules) {
+  const found = new Set(
+    Object.keys(modules).filter((name) => SHEETJS.test(name)),
+  );
+  if (found.size === 0) {
+    return [];
+  }
+  const roots = Object.keys(modules)
+    .filter((name) => name.startsWith("src/"))
+    .sort(byName);
+  for (const root of roots) {
+    for (const [target, via] of reachable(root, modules)) {
+      if (found.has(target)) {
+        const importer = via[via.length - 1];
+        const path =
+          via.length > 1 ? ` (reached through ${via.join(" -> ")})` : "";
+        return [
+          `${importer} imports SheetJS into the page's bundle${path}. It may load only in the spreadsheet worker.`,
+        ];
+      }
+    }
+  }
+  return [
+    `SheetJS is in the page's bundle. It may load only in the spreadsheet worker.`,
+  ];
+}
+
 function check(report) {
   const modules = report.modules ?? {};
   const v1Modules = Object.keys(modules)
@@ -168,7 +201,10 @@ function check(report) {
       }
     }
   }
-  return { v1Modules: v1Modules.length, problems: [...problems.values()] };
+  return {
+    v1Modules: v1Modules.length,
+    problems: [...problems.values(), ...sheetjsProblems(modules)],
+  };
 }
 
 const opts = parseArgs(process.argv.slice(2));
@@ -193,7 +229,7 @@ const { v1Modules, problems } = check(report);
 if (problems.length > 0) {
   console.error(problems.join("\n"));
   console.error(
-    `\ncheck-v1-bundle: ${problems.length} problem(s). v1 code may reach only v1 code and packages other than antd.`,
+    `\ncheck-v1-bundle: ${problems.length} problem(s). v1 code may reach only v1 code and packages other than antd, and SheetJS only from the spreadsheet worker.`,
   );
   process.exit(1);
 }

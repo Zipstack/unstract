@@ -4,6 +4,7 @@
  * reads files written by LibreOffice the same way; files saved by Excel itself
  * are still to be checked by hand.
  */
+import { deflateRawSync } from "node:zlib";
 import { type CellObject, CFB, utils, type WorkBook, write } from "xlsx";
 
 export type FixtureFormat = "xlsx" | "xlsm" | "xls" | "ods";
@@ -132,4 +133,132 @@ export function withEntryText(
   return new Uint8Array(
     cfb.write(container, { type: "array", fileType: "zip" }),
   );
+}
+
+export interface CraftedZip {
+  /** What the entry holds, unpacked. */
+  content?: Uint8Array;
+  deflate?: boolean;
+  /** The headers' uncompressed sizes; each defaults to the real size. */
+  localSize?: number;
+  centralSize?: number;
+  /** The central directory's compressed size; defaults to the real one. */
+  centralCompressed?: number;
+  /** Sizes for a zip64 extra-field record in each header. */
+  localZip64?: number;
+  centralZip64?: number;
+  /** Bytes of a zip64 record, if not the standard 16. */
+  zip64Length?: number;
+  /** Puts a timestamp record ahead of the zip64 one. */
+  timestampFirst?: boolean;
+  /** The end record's "entries on this disk", if not 1. */
+  diskEntries?: number;
+  /** Bytes after the end record. */
+  trailer?: Uint8Array;
+}
+
+/**
+ * A one-entry zip built by hand, so each header can lie on its own about
+ * the entry's sizes, as a crafted file would.
+ */
+export function craftedZip({
+  content = new TextEncoder().encode("hello"),
+  deflate = false,
+  localSize = content.length,
+  centralSize = content.length,
+  centralCompressed,
+  localZip64,
+  centralZip64,
+  zip64Length = 16,
+  timestampFirst = false,
+  diskEntries = 1,
+  trailer = new Uint8Array(0),
+}: CraftedZip = {}): Uint8Array {
+  const name = new TextEncoder().encode("a.txt");
+  const data = deflate
+    ? new Uint8Array(deflateRawSync(content))
+    : content.slice();
+  const extra = (size: number | undefined) => {
+    if (size === undefined) {
+      return new Uint8Array(0);
+    }
+    const stamp = timestampFirst ? 9 : 0;
+    const field = new Uint8Array(stamp + 4 + zip64Length);
+    const view = new DataView(field.buffer);
+    if (timestampFirst) {
+      view.setUint16(0, 0x5455, true);
+      view.setUint16(2, 5, true);
+    }
+    view.setUint16(stamp, 0x0001, true);
+    view.setUint16(stamp + 2, zip64Length, true);
+    if (zip64Length >= 8) {
+      view.setUint32(stamp + 4, size % 2 ** 32, true);
+      view.setUint32(stamp + 8, Math.floor(size / 2 ** 32), true);
+    }
+    return field;
+  };
+  const method = deflate ? 8 : 0;
+  const localExtra = extra(localZip64);
+  const centralExtra = extra(centralZip64);
+  const local = new Uint8Array(30 + name.length + localExtra.length);
+  const lv = new DataView(local.buffer);
+  lv.setUint32(0, 0x04034b50, true);
+  lv.setUint16(8, method, true);
+  lv.setUint32(18, data.length, true);
+  lv.setUint32(22, localSize, true);
+  lv.setUint16(26, name.length, true);
+  lv.setUint16(28, localExtra.length, true);
+  local.set(name, 30);
+  local.set(localExtra, 30 + name.length);
+  const central = new Uint8Array(46 + name.length + centralExtra.length);
+  const cv = new DataView(central.buffer);
+  cv.setUint32(0, 0x02014b50, true);
+  cv.setUint16(10, method, true);
+  cv.setUint32(20, centralCompressed ?? data.length, true);
+  cv.setUint32(24, centralSize, true);
+  cv.setUint16(28, name.length, true);
+  cv.setUint16(30, centralExtra.length, true);
+  central.set(name, 46);
+  central.set(centralExtra, 46 + name.length);
+  const end = new Uint8Array(22);
+  const ev = new DataView(end.buffer);
+  const centralOffset = local.length + data.length;
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(8, diskEntries, true);
+  ev.setUint16(10, 1, true);
+  ev.setUint32(12, central.length, true);
+  ev.setUint32(16, centralOffset, true);
+  const zip = new Uint8Array(
+    centralOffset + central.length + end.length + trailer.length,
+  );
+  zip.set(local, 0);
+  zip.set(data, local.length);
+  zip.set(central, centralOffset);
+  zip.set(end, centralOffset + central.length);
+  zip.set(trailer, centralOffset + central.length + end.length);
+  return zip;
+}
+
+/**
+ * An Excel 95 xls in code page 1251 whose one cell reads "Привет". SheetJS
+ * cannot write that code page, so a Latin file is written and patched: its
+ * CODEPAGE record and the cell's six bytes.
+ */
+export function cyrillicBiff5(): Uint8Array {
+  const book = utils.book_new();
+  utils.book_append_sheet(book, utils.aoa_to_sheet([["QWERTY"]]), "S");
+  const bytes = new Uint8Array(
+    write(book, { bookType: "biff5", type: "array" }),
+  );
+  const find = (sequence: readonly number[]) =>
+    bytes.findIndex((_, at) =>
+      sequence.every((byte, offset) => bytes[at + offset] === byte),
+    );
+  const codePage = find([0x42, 0x00, 0x02, 0x00]);
+  bytes.set([0xe3, 0x04], codePage + 4);
+  bytes.set(
+    [0xcf, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2],
+    find([...new TextEncoder().encode("QWERTY")]),
+  );
+  return bytes;
 }
