@@ -124,7 +124,7 @@ function stringSchema(field: FieldSpec): z.ZodType {
     // `url` is a web address with a host; `uri` takes any scheme.
     const web =
       field.format === "url"
-        ? { protocol: /^(?:https?|ftp)$/, hostname: z.regexes.hostname }
+        ? { protocol: /^(?:https?|ftp)$/, hostname: WEB_HOST }
         : {};
     return schema.pipe(
       z.url({ ...web, error: `${label} must be a valid URL.` }),
@@ -132,6 +132,11 @@ function stringSchema(field: FieldSpec): z.ZodType {
   }
   return schema;
 }
+
+/** A DNS name, an IPv4 address, or a bracketed IPv6 address as `URL.hostname` gives it. */
+const WEB_HOST = new RegExp(
+  `${z.regexes.hostname.source}|^\\[${z.regexes.ipv6.source.slice(1, -1)}\\]$`,
+);
 
 function arraySchema(field: FieldSpec): z.ZodType {
   const { label } = field;

@@ -227,6 +227,11 @@ describe("web addresses and unreadable numbers", () => {
     expect(check(url, "http://localhost:8000")).toBeUndefined();
     expect(check(url, "https://api.example.com/v1")).toBeUndefined();
     expect(check(url, "ftp://files.example.com")).toBeUndefined();
+    expect(check(url, "http://10.0.0.1:8000")).toBeUndefined();
+    // IPv6 hosts arrive bracketed from `URL.hostname`.
+    expect(check(url, "http://[::1]:8000/v1")).toBeUndefined();
+    expect(check(url, "https://[2001:db8::1]/")).toBeUndefined();
+    expect(check(url, "https://[not-ipv6]/")).toBe("F must be a valid URL.");
     // `uri` takes any scheme.
     expect(
       check({ type: "string", format: "uri" }, "localhost:19530"),
