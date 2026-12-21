@@ -105,6 +105,8 @@ put Retry or Undo in the drawer (an `InlineAlert`), not only on a toast.
 - It opens after `TOOLTIP_DELAY_MS` (500) on hover and at once on keyboard
   focus. `side` (default `top`) and `align` place it; `defaultOpen` shows it
   at first render.
+- `disabled` never shows it but keeps the trigger, so a control whose
+  tooltip comes and goes (the rail's items) is not remounted and keeps focus.
 - Other props, including those a parent `asChild` passes, go to the trigger,
   so `<PopoverTrigger asChild><Tooltip>…</Tooltip></PopoverTrigger>` works.
 - Each tooltip carries its own Radix provider; pages need no setup.

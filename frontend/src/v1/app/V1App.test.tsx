@@ -1,5 +1,6 @@
 import { configure, render, screen } from "@testing-library/react";
 import { DEMO_PAGES } from "@v1/app/registry/entries";
+import type { RegistryEntry, RouteAccess } from "@v1/app/registry/types";
 import { expireSession } from "@v1/services/context";
 import {
   DEFAULT_SESSION,
@@ -11,7 +12,7 @@ import {
 import { sessionHandlers } from "@v1/test/fixtures/session";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { usesShell, V1App, v1QueryClient } from "./V1App";
+import { shellProduct, V1App, v1QueryClient } from "./V1App";
 
 vi.mock("posthog-js", () => ({ default: { reset: vi.fn(), __loaded: false } }));
 
@@ -99,21 +100,41 @@ describe("V1App shell", () => {
     expect(rail()).toBeNull();
     expect(screen.queryByRole("banner")).toBeNull();
   });
+});
+
+describe("shellProduct", () => {
+  const entry = (v1Routes: string[], access: RouteAccess = "authenticated") =>
+    ({ ...DEMO_PAGES[0], v1Routes, access }) as RegistryEntry;
 
   it.each([
-    ["a signed-in organisation page", true, DEMO_PAGES[0]],
-    ["a guest page", false, { ...DEMO_PAGES[0], access: "guest" }],
+    [["/llm-whisperer/:orgName/playground"], "llm-whisperer"],
     [
-      "a page with a route outside an organisation",
-      false,
-      {
-        ...DEMO_PAGES[1],
-        v1Routes: ["/:orgName/v1-demo-review", "/v1-demo-review"],
-      },
+      [
+        "/llm-whisperer/:orgName/playground",
+        "/llm-whisperer/:orgName/playground/*",
+      ],
+      "llm-whisperer",
     ],
-    // `every` on no routes is true; such an entry has no route, so never renders.
-    ["a page with no routes", true, { ...DEMO_PAGES[0], v1Routes: [] }],
-  ] as const)("usesShell for %s is %s", (_, expected, entry) => {
-    expect(usesShell(entry)).toBe(expected);
+    [["/:orgName/workflows"], "document-studio"],
+    [["/:orgName/llm-whisperer"], "document-studio"],
+  ])("frames %j in the %s shell", (routes, key) => {
+    expect(shellProduct(entry(routes))?.key).toBe(key);
+  });
+
+  it.each([
+    [["/landing"]],
+    [["/llm-whisperer/marketplace-landing"]],
+    [["/:orgName/a", "/llm-whisperer/:orgName/a"]],
+  ])("frames %j in no shell", (routes) => {
+    expect(shellProduct(entry(routes))).toBeNull();
+  });
+
+  it("frames a guest page in no shell", () => {
+    expect(shellProduct(entry(["/:orgName/a"], "guest"))).toBeNull();
+  });
+
+  // Such an entry never renders, as it has no route to match.
+  it("frames a page with no routes in no shell", () => {
+    expect(shellProduct(entry([]))).toBeNull();
   });
 });
