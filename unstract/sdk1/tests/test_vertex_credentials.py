@@ -10,6 +10,7 @@ import json
 
 import pytest
 from unstract.core.network.destination import MODE_ENV
+
 from unstract.sdk1.adapters.adapterkit import Adapterkit
 from unstract.sdk1.adapters.base1 import (
     AWSBedrockEmbeddingParameters,

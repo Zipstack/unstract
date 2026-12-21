@@ -167,7 +167,7 @@ def _parse_aliases(raw: Any, path: str) -> list[str]:
     """
     if not isinstance(raw, list):
         raise ValueError(
-            f"'{path}' aliases must be a list of strings " f"(got {type(raw).__name__})"
+            f"'{path}' aliases must be a list of strings (got {type(raw).__name__})"
         )
     # `seen` keeps first-occurrence ORDER, which the prompt depends on; the set
     # answers membership. The list alone made this O(n^2) in a count the caller

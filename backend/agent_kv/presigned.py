@@ -53,7 +53,6 @@ import requests
 import urllib3
 from django.conf import settings
 from django.core.files.uploadedfile import TemporaryUploadedFile
-
 from unstract.core.network.ssrf import webhook_url_refusal
 
 logger = logging.getLogger(__name__)
@@ -161,8 +160,7 @@ def url_refusal(url: str) -> str | None:
     )
     if not (is_aws and looks_like_s3):
         return (
-            f"host '{host}' is not an S3 endpoint; only S3 presigned URLs are "
-            "supported"
+            f"host '{host}' is not an S3 endpoint; only S3 presigned URLs are supported"
         )
     return None
 
@@ -199,7 +197,7 @@ def fetch(url: str, *, batch_deadline: float | None = None) -> TemporaryUploaded
     safe = sanitized(url)
     max_bytes = settings.AGENT_KV_MAX_FILE_SIZE_MB * 1024 * 1024
     too_large = (
-        f"Document at {safe} exceeds the " f"{settings.AGENT_KV_MAX_FILE_SIZE_MB}MB limit"
+        f"Document at {safe} exceeds the {settings.AGENT_KV_MAX_FILE_SIZE_MB}MB limit"
     )
 
     # Started before the request, so connect time counts against it too, and

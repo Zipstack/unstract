@@ -83,11 +83,17 @@ migration has to leave the previous release working. CI checks this in
   used to fill existing rows, so keep one in the same migration:
 
   ```python
-  migrations.AddField("user", "language", models.CharField(default="en-US", max_length=16)),
-  migrations.RunSQL(
-      """ALTER TABLE "user" ALTER COLUMN "language" SET DEFAULT 'en-US'""",
-      reverse_sql="""ALTER TABLE "user" ALTER COLUMN "language" DROP DEFAULT""",
-  ),
+  (
+      migrations.AddField(
+          "user", "language", models.CharField(default="en-US", max_length=16)
+      ),
+  )
+  (
+      migrations.RunSQL(
+          """ALTER TABLE "user" ALTER COLUMN "language" SET DEFAULT 'en-US'""",
+          reverse_sql="""ALTER TABLE "user" ALTER COLUMN "language" DROP DEFAULT""",
+      ),
+  )
   ```
 
 - drops or renames a column or table, changes a column type, makes a column NOT NULL,
@@ -177,8 +183,11 @@ waived, whatever the reason:
 ```python
 class Migration(migrations.Migration):
     backward_compat_waivers = [
-        {"op": "1", "rule": "data-migration",
-         "reason": "Backfills a table created in this release; older code never reads it."},
+        {
+            "op": "1",
+            "rule": "data-migration",
+            "reason": "Backfills a table created in this release; older code never reads it.",
+        },
     ]
 ```
 
