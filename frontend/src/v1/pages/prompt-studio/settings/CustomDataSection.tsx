@@ -23,7 +23,7 @@ const fromSettings = (s: ToolSettings): CustomDataValues => ({
   rows: customDataRows(s.custom_data),
 });
 
-/** Custom Data (frame D13): key-value pairs every prompt can read. */
+/** Custom Data: key-value pairs every prompt can read. */
 export function CustomDataSection({
   settings,
   readOnly,

@@ -20,7 +20,7 @@ const fromSettings = (s: ToolSettings): GrammarValues => ({
   rows: grammarRows(s.prompt_grammer),
 });
 
-/** Grammar (frame D14): words and the phrases treated as equal to them. */
+/** Grammar: words and the phrases treated as equal to them. */
 export function GrammarSection({
   settings,
   readOnly,

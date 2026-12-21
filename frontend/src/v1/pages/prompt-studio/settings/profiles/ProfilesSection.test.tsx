@@ -542,6 +542,43 @@ it("leaves the context window out when the backend does not know it", async () =
   expect(screen.queryByText(/LLM context/)).toBeNull();
 });
 
+it("moves focus to the field the backend refused", async () => {
+  serveProfiles();
+  mockApi(
+    http.put(one(first.profile_id), () =>
+      HttpResponse.json(
+        {
+          type: "validation_error",
+          errors: [
+            {
+              code: "invalid",
+              detail: "This name is taken.",
+              attr: "profile_name",
+            },
+          ],
+        },
+        { status: 400 },
+      ),
+    ),
+  );
+  const { user } = renderSection();
+  await user.click(await screen.findByRole("button", { name: "Edit test3" }));
+  await waitFor(() =>
+    expect(screen.getByLabelText("LLM")).toHaveValue(ADAPTER_IDS.llm),
+  );
+  // happy-dom focuses a field in a disabled fieldset; browsers do not. So
+  // check the lock at the moment focus arrives.
+  const name = screen.getByLabelText("Name");
+  const lockedAtFocus: boolean[] = [];
+  name.addEventListener("focus", () =>
+    lockedAtFocus.push(name.closest("fieldset")?.disabled ?? false),
+  );
+  await user.click(screen.getByRole("button", { name: "Save profile" }));
+  expect(await screen.findByText("This name is taken.")).toBeVisible();
+  await waitFor(() => expect(name).toHaveFocus());
+  expect(lockedAtFocus).toEqual([false]);
+});
+
 it("keeps Cancel disabled while the profile saves", async () => {
   serveProfiles();
   let release: () => void = () => undefined;

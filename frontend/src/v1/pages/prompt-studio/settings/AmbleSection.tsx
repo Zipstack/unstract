@@ -8,7 +8,7 @@ import { SettingsSection } from "./SettingsSection";
 import { anchorId } from "./sections";
 import { useToolSettingsForm } from "./useToolSettingsForm";
 
-/** The texts a new project ships with (v0 DefaultPrompts.json); Reset puts them back. */
+/** The texts a new project ships with; Reset puts them back. */
 export const DEFAULT_PREAMBLE =
   "Your ability to extract and summarize this context accurately is essential for effective analysis. Pay close attention to the context's language, structure, and any cross-references to ensure a comprehensive and precise extraction of information. Do not use prior knowledge or information from outside the context to answer the questions. Only use the information provided in the context to answer the questions.";
 export const DEFAULT_POSTAMBLE =
@@ -44,7 +44,7 @@ export type SectionProps = Readonly<{
   onDirtyChange: (dirty: boolean) => void;
 }>;
 
-/** Preamble and Postamble (frame D15): one form, two texts. */
+/** Preamble and Postamble: one form, two texts. */
 export function AmbleSection({
   settings,
   readOnly,
@@ -60,7 +60,6 @@ export function AmbleSection({
     <SettingsSection id="preamble" title="Preamble">
       <form noValidate onSubmit={onSubmit} className="ui:grid ui:gap-4">
         {FIELDS.map((f) => (
-          // The section carries the Preamble anchor; only Postamble needs its own.
           <div
             key={f.name}
             id={f.name === "postamble" ? anchorId(f.name) : undefined}

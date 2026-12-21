@@ -7,7 +7,7 @@ import { z } from "zod";
  * unchanged, so a stored phrase with a comma survives a save.
  */
 
-/** v0's cap on rows. */
+/** The most grammar rows a project may have. */
 export const GRAMMAR_LIMIT = 200;
 
 /** `loaded` is the stored list, kept so an unchanged row saves as it came. */

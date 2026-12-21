@@ -22,7 +22,7 @@ import {
   RETRIEVAL_STRATEGIES,
   updateProfile,
 } from "@v1/services/promptProfiles";
-import { type JSX, useEffect, useId, useState } from "react";
+import { type JSX, useEffect, useId, useRef, useState } from "react";
 import { get, useFormState, useWatch } from "react-hook-form";
 import { AdapterPicker, type AdapterPickerProps } from "./AdapterPicker";
 import {
@@ -90,7 +90,7 @@ export type ProfileFormProps = Readonly<{
   onDirtyChange: (dirty: boolean) => void;
 }>;
 
-/** Add New LLM Profile / Edit LLM Profile (frame D10, with v0's other fields). */
+/** Add New LLM Profile / Edit LLM Profile. */
 export function ProfileForm({
   toolId,
   profile,
@@ -105,7 +105,6 @@ export function ProfileForm({
   });
   const dirty = form.formState.isDirty;
   useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange]);
-  // A closed form has nothing left to lose.
   useEffect(() => () => onDirtyChange(false), [onDirtyChange]);
   const save = useMutation({
     mutationFn: (values: ProfileFormOutput) => {
@@ -116,6 +115,7 @@ export function ProfileForm({
     },
     meta: { notify: false },
   });
+  const refusal = useRef<unknown>(null);
   const onSubmit = form.handleSubmit(async (values) => {
     try {
       const saved = await save.mutateAsync(values);
@@ -128,10 +128,17 @@ export function ProfileForm({
       }
       onSaved(saved);
     } catch (error) {
-      applyServerErrors(form, error);
+      refusal.current = error;
     }
   });
   const { errors, isSubmitting } = useFormState({ control: form.control });
+  // Once the fields are enabled again: a browser does not focus a disabled one.
+  useEffect(() => {
+    if (!isSubmitting && refusal.current !== null) {
+      applyServerErrors(form, refusal.current);
+      refusal.current = null;
+    }
+  }, [form, isSubmitting]);
   const advancedError = ADVANCED_FIELDS.some((f) => get(errors, f));
   const [advancedOpen, setAdvancedOpen] = useState(profile !== undefined);
   const formError = get(errors, SERVER_ERROR)?.message;
@@ -238,7 +245,7 @@ export function ProfileForm({
 
 type Form = ReturnType<typeof useAppForm<ProfileFormValues, ProfileFormOutput>>;
 
-/** Chunk size with v0's estimate: about how many tokens a chunk is, and the LLM's context window. */
+/** Chunk size with an estimate of the tokens in a chunk, and the LLM's context window. */
 function ChunkSizeField({ form }: Readonly<{ form: Form }>): JSX.Element {
   const [llm, size] = useWatch({
     control: form.control,
@@ -268,7 +275,7 @@ function ChunkSizeField({ form }: Readonly<{ form: Form }>): JSX.Element {
   );
 }
 
-/** Frame D10's row: label and help on the left, the switch on the right. */
+/** Label and help on the left, the switch on the right. */
 function ReindexSwitch({ form }: Readonly<{ form: Form }>): JSX.Element {
   const on = useWatch({ control: form.control, name: "reindex" });
   const id = useId();

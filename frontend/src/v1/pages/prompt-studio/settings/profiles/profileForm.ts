@@ -60,7 +60,7 @@ export type ProfileFormSchema = ReturnType<typeof profileFormSchema>;
 export type ProfileFormValues = z.input<ProfileFormSchema>;
 export type ProfileFormOutput = z.output<ProfileFormSchema>;
 
-/** A new profile, as v0 starts one. */
+/** A new profile's starting values. */
 export const NEW_PROFILE: ProfileFormValues = {
   profile_name: "",
   llm: "",
@@ -101,7 +101,7 @@ export function toProfileBody(
   return { ...values, prompt_studio_tool: toolId };
 }
 
-/** v0's estimate under chunk size: about four characters a token, in thousands. */
+/** About four characters a token, in thousands. */
 export function approxTokens(chunkSize: number): string {
   return `${(chunkSize / 4 / 1024).toFixed(1)}k`;
 }

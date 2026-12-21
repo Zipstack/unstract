@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 
 /*
- * The Settings tab's sections in design order (frame D09). Three are cloud
+ * The Settings tab's sections in design order. Three are cloud
  * extensions: a plugin fills their slot, and in OSS they are absent, from
  * the page and from the section list.
  */
@@ -22,7 +22,6 @@ export type SettingsSection = Readonly<{
   /** Anchor of the section (or, for Postamble, of its field). */
   id: string;
   label: string;
-  /** The list's glyph (frame D09). */
   icon: LucideIcon;
   slot?: SettingsSlotId;
 }>;
@@ -43,7 +42,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   },
   { id: "custom-data", label: "Custom Data", icon: Database },
   { id: "grammar", label: "Grammar", icon: Type },
-  // One section with two fields (D15); the list keeps both labels (D09).
+  // One section with two fields; the list keeps both labels.
   { id: "preamble", label: "Preamble", icon: FileText },
   { id: "postamble", label: "Postamble", icon: FileText },
   {

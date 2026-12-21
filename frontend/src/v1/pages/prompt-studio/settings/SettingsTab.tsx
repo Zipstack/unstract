@@ -1,8 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { useLeaveGuard } from "@v1/components/patterns/form";
-import { NoPermission } from "@v1/components/patterns/NoPermission";
 import { QueryView } from "@v1/components/patterns/QueryView";
+import { NoPermission } from "@v1/components/patterns/screen-states";
 import { confirm } from "@v1/components/ui/dialog";
+// biome-ignore lint/style/noRestrictedImports: a cloud section that failed to load has no Retry, only a page reload; the kit's ErrorState always has one.
 import { InlineAlert } from "@v1/components/ui/feedback";
 import { cn } from "@v1/lib/cn";
 import { Slot } from "@v1/lib/plugins";
@@ -52,7 +53,7 @@ const askDiscard = () =>
 
 /**
  * The Prompt Studio Settings tab: a section list and one scrollable column of
- * sections, each saving on its own. The project frame (P5-T02) mounts it.
+ * sections, each saving on its own. The project frame mounts it.
  * Its state belongs to one project: a new `toolId` starts it afresh, so a
  * draft or an open profile editor never carries over to another project.
  */
@@ -125,7 +126,7 @@ function ProjectSettings({
   // see at all answers 404 (the query is scoped to the user); that case is
   // the project frame's to handle before it mounts this tab.
   if (settings.isError && toApiError(settings.error).kind === "forbidden") {
-    return <NoPermission />;
+    return <NoPermission heading="h2" />;
   }
 
   return (

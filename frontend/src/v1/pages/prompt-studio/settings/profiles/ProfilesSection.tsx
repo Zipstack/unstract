@@ -1,9 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { QueryView } from "@v1/components/patterns/QueryView";
+import { LoadingTable } from "@v1/components/patterns/screen-states";
 import { Button, IconButton } from "@v1/components/ui/button";
 import { CopyButton } from "@v1/components/ui/code";
 import { confirm } from "@v1/components/ui/dialog";
-import { SkeletonTableRows } from "@v1/components/ui/feedback";
 import { Radio, RadioGroup } from "@v1/components/ui/toggles";
 import { ACTION_ICONS } from "@v1/lib/icons";
 import { toast } from "@v1/lib/notify";
@@ -38,7 +38,7 @@ const COLUMNS = [
   "Text Extractor",
 ] as const;
 
-/** LLM Profiles (frames D09, D10): the project's profiles and its default. */
+/** LLM Profiles: the project's profiles and its default. */
 export function ProfilesSection({
   toolId,
   readOnly,
@@ -49,7 +49,7 @@ export function ProfilesSection({
 
   return (
     <SettingsSection id="llm-profiles" title={sectionTitle(editing)}>
-      <QueryView query={query} loading={<SkeletonTableRows rows={3} />}>
+      <QueryView query={query} loading={<LoadingTable rows={3} />}>
         {(profiles) =>
           editing === null ? (
             <ProfileList
@@ -81,7 +81,7 @@ function sectionTitle(editing: Editing): string {
   return editing === "new" ? "Add New LLM Profile" : "Edit LLM Profile";
 }
 
-/** The add or edit form, drawn in place of the list (frame D10). */
+/** The add or edit form, drawn in place of the list. */
 function ProfileEditor({
   toolId,
   profiles,
@@ -116,7 +116,7 @@ function ProfileEditor({
             : [...rows, saved],
         );
         const refresh = () => queryClient.invalidateQueries({ queryKey: key });
-        // A project's first profile becomes its default, as in v0. The list
+        // A project's first profile becomes its default. The list
         // refreshes after that, so it cannot read the profile before it is.
         if (profiles.length === 0) {
           void makeDefault
