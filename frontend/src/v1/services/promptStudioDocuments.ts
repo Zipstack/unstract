@@ -63,7 +63,6 @@ export async function fetchDocumentFile(
   };
 }
 
-/** Query keys: `[org, "prompt-studio-documents", "file", params]`. */
 export const promptStudioDocumentKeys = {
   all: () => [currentOrganizationId(), "prompt-studio-documents"] as const,
   file: (params: DocumentFileParams) =>

@@ -32,7 +32,10 @@ export function useDocumentSource(
       new Blob([file.data.slice()], { type: file.contentType }),
     );
     setImage({ file, url });
-    return () => URL.revokeObjectURL(url);
+    return () => {
+      URL.revokeObjectURL(url);
+      setImage(null);
+    };
   }, [file, isImage]);
 
   return useMemo(() => {

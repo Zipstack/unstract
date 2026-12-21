@@ -98,6 +98,65 @@ describe("documentSourceFor", () => {
     });
   });
 
+  it("places a spreadsheet sent as a generic container by its name", () => {
+    expect(
+      documentSourceFor({
+        data: DATA,
+        contentType: "application/CDFV2",
+        name: "book.xls",
+      }),
+    ).toEqual({
+      kind: "spreadsheet",
+      data: DATA,
+      format: "xls",
+      name: "book.xls",
+    });
+  });
+
+  it.each([
+    [
+      "Windows-1252, as Excel on Windows saves a CSV",
+      // "Müller,1.200 €"
+      [
+        0x4d, 0xfc, 0x6c, 0x6c, 0x65, 0x72, 0x2c, 0x31, 0x2e, 0x32, 0x30, 0x30,
+        0x20, 0x80,
+      ],
+    ],
+    [
+      "UTF-16LE with a byte order mark",
+      [
+        0xff,
+        0xfe,
+        ...[..."Müller,1.200 €"].flatMap((ch) => {
+          const code = ch.charCodeAt(0);
+          return [code & 0xff, code >> 8];
+        }),
+      ],
+    ],
+    [
+      "UTF-16BE with a byte order mark",
+      [
+        0xfe,
+        0xff,
+        ...[..."Müller,1.200 €"].flatMap((ch) => {
+          const code = ch.charCodeAt(0);
+          return [code >> 8, code & 0xff];
+        }),
+      ],
+    ],
+    [
+      "UTF-8 with a byte order mark",
+      [0xef, 0xbb, 0xbf, ...new TextEncoder().encode("Müller,1.200 €")],
+    ],
+  ])("decodes text in %s", (_, bytes) => {
+    expect(
+      documentSourceFor({
+        data: new Uint8Array(bytes),
+        contentType: "text/csv",
+      }),
+    ).toEqual({ kind: "text", text: "Müller,1.200 €" });
+  });
+
   it("gives an image only with a URL for it", () => {
     const file = { data: DATA, contentType: "image/png", name: "scan.png" };
     expect(documentSourceFor(file)).toBeNull();

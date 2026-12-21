@@ -67,8 +67,13 @@ Pass the file to `useDocumentSource()` (`hooks/`) and the result to
 ```tsx
 const file = useQuery(promptStudioDocumentQueries.file({ toolId, documentId }));
 const source = useDocumentSource(file.data ?? null);
-// null: nothing to show yet, or a type the viewer can't render (a Word or
-// PowerPoint file); show its converted PDF instead.
+
+// Decide in this order; `source` is null in each of the first three cases.
+// 1. file.isPending: loading.
+// 2. file.isError: show the error (QueryView does both).
+// 3. documentKindOf(file.data.contentType, file.data.name) === null: a Word
+//    or PowerPoint file; show its converted PDF instead.
+// 4. Otherwise a null source is an image whose URL is a render away.
 ```
 
 `documentKindOf()` and `documentSourceFor()` (`lib/documents/`) hold the one

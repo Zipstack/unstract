@@ -45,6 +45,39 @@ describe("useDocumentSource", () => {
     expect(URL.createObjectURL).not.toHaveBeenCalled();
   });
 
+  it("gives the new PDF when the file changes from one PDF to another", () => {
+    const other: DocumentFile = { ...PDF, data: new Uint8Array([9]) };
+    const { result, rerender } = renderHook(({ f }) => useDocumentSource(f), {
+      initialProps: { f: PDF },
+    });
+    rerender({ f: other });
+    expect(result.current).toEqual({ kind: "data", data: other.data });
+  });
+
+  it("never gives a revoked URL when coming back to an image", async () => {
+    const renders: unknown[] = [];
+    const { result, rerender } = renderHook(
+      ({ f }: { f: DocumentFile }) => {
+        const source = useDocumentSource(f);
+        renders.push(source);
+        return source;
+      },
+      { initialProps: { f: PNG } },
+    );
+    await waitFor(() =>
+      expect(result.current).toMatchObject({ kind: "image", url: "blob:1" }),
+    );
+    rerender({ f: PDF });
+    renders.length = 0;
+    rerender({ f: PNG });
+    await waitFor(() =>
+      expect(result.current).toMatchObject({ kind: "image", url: "blob:2" }),
+    );
+    expect(renders).not.toContainEqual(
+      expect.objectContaining({ url: "blob:1" }),
+    );
+  });
+
   it("shows an image from an object URL, revoked when the file changes or on unmount", async () => {
     const { result, rerender, unmount } = renderHook(
       ({ f }: { f: DocumentFile }) => useDocumentSource(f),

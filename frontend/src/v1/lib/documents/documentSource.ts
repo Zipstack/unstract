@@ -45,6 +45,25 @@ export function documentKindOf(
 }
 
 /**
+ * A text file's characters. The backend sends no charset, so a byte order
+ * mark picks UTF-16, else the bytes are read as UTF-8, and as Windows-1252
+ * (what Excel on Windows saves a CSV in) when they are not valid UTF-8.
+ */
+export function decodeText(data: Uint8Array): string {
+  if (data[0] === 0xff && data[1] === 0xfe) {
+    return new TextDecoder("utf-16le").decode(data);
+  }
+  if (data[0] === 0xfe && data[1] === 0xff) {
+    return new TextDecoder("utf-16be").decode(data);
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(data);
+  } catch {
+    return new TextDecoder("windows-1252").decode(data);
+  }
+}
+
+/**
  * The viewer source for a file, or null when the viewer can't show it. An
  * image needs a URL for its bytes (see `useDocumentSource`); without one an
  * image is null too.
@@ -65,7 +84,7 @@ export function documentSourceFor(
         name: file.name,
       };
     case "text":
-      return { kind: "text", text: new TextDecoder().decode(file.data) };
+      return { kind: "text", text: decodeText(file.data) };
     case "image":
       return imageUrl === undefined
         ? null

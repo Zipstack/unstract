@@ -1,7 +1,8 @@
 import { QueryClient } from "@tanstack/react-query";
 import { HttpResponse, http as mock, mockApi } from "@v1/test";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { setOrganizationId } from "./context";
+import { http } from "./http";
 import {
   fetchDocumentFile,
   fileNameOf,
@@ -109,13 +110,32 @@ describe("promptStudioDocumentQueries", () => {
       "file",
       params,
     ]);
-    const client = new QueryClient();
-    const file = await client.fetchQuery(
-      promptStudioDocumentQueries.file(params),
-    );
+    const options = promptStudioDocumentQueries.file(params);
+    // The organisation changes after the key is made; the fetch keeps the key's.
+    setOrganizationId("org-2");
+    const file = await new QueryClient().fetchQuery(options);
     expect(file.name).toBe("Q3 résumé.xlsx");
     expect(promptStudioDocumentQueries.file(params).staleTime).toBe(
       Number.POSITIVE_INFINITY,
     );
+  });
+
+  it("passes the query's abort signal to the request", async () => {
+    setOrganizationId("org-1");
+    mockFile();
+    const get = vi.spyOn(http, "get");
+    const controller = new AbortController();
+    const options = promptStudioDocumentQueries.file({
+      toolId: "tool-1",
+      documentId: "d1",
+    });
+    await new QueryClient().fetchQuery({
+      ...options,
+      queryFn: (context) =>
+        // biome-ignore lint/style/noNonNullAssertion: queryOptions always sets queryFn
+        options.queryFn!({ ...context, signal: controller.signal }),
+    });
+    expect(get.mock.calls[0]?.[1]?.signal).toBe(controller.signal);
+    get.mockRestore();
   });
 });
