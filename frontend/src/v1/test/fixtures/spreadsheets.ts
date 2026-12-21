@@ -1,9 +1,4 @@
-/*
- * Spreadsheet fixtures for the spreadsheet preview (UN-4675), built in memory
- * with SheetJS rather than committed as binaries. The research found SheetJS
- * reads files written by LibreOffice the same way; files saved by Excel itself
- * are still to be checked by hand.
- */
+/* Spreadsheet fixtures built in memory with SheetJS. */
 import { deflateRawSync } from "node:zlib";
 import { type CellObject, CFB, utils, type WorkBook, write } from "xlsx";
 

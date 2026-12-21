@@ -7,8 +7,8 @@ import {
   zipBytes,
 } from "@v1/test/fixtures/spreadsheets";
 import { describe, expect, it } from "vitest";
-import { MAX_REPEATED_CELLS } from "./limits";
-import { containerOf, preflight, repeatedCells } from "./preflight";
+import { CFB } from "xlsx";
+import { containerOf, preflight } from "./preflight";
 
 const MANIFEST = "META-INF/manifest.xml";
 
@@ -106,6 +106,49 @@ describe("preflight", () => {
     });
   });
 
+  it("refuses a zip whose files send SheetJS to another reader", async () => {
+    const ods = workbookBytes(sampleWorkbook(), "ods");
+    const xlsx = workbookBytes(sampleWorkbook(), "xlsx");
+    // SheetJS reads an ods named .xlsx as an ods, past the ods checks.
+    expect(await preflight(ods, "xlsx")).toEqual({ kind: "unsupported" });
+    expect(await preflight(xlsx, "ods")).toEqual({ kind: "unsupported" });
+    // With no [Content_Types].xml SheetJS reads a nested Index.zip, which
+    // no check here sees.
+    const zip = CFB.utils.cfb_new();
+    CFB.utils.cfb_add(zip, "Index.zip", xlsx);
+    const nested = new Uint8Array(
+      CFB.write(zip, { fileType: "zip", type: "array" }),
+    );
+    expect(await preflight(nested, "xlsx")).toEqual({ kind: "unsupported" });
+  });
+
+  it("checks every content.xml SheetJS may take", async () => {
+    const bomb =
+      "<table:table>" +
+      '<table:table-row table:number-rows-repeated="4000000">' +
+      "<table:table-cell><text:p>x</text:p></table:table-cell>" +
+      "</table:table-row></table:table>";
+    // Added unchecked, so both names stay: SheetJS takes the first match,
+    // ignoring case, and the bomb comes first.
+    const zip = CFB.utils.cfb_new();
+    for (const [name, text] of [
+      ["/META-INF/manifest.xml", "<manifest:manifest/>"],
+      ["Content.XML", bomb],
+      ["content.xml", "<table:table/>"],
+    ]) {
+      CFB.utils.cfb_add(zip, name, new TextEncoder().encode(text), {
+        unsafe: true,
+      });
+    }
+    const ods = new Uint8Array(
+      CFB.write(zip, { fileType: "zip", type: "array" }),
+    );
+    expect(await preflight(ods, "ods")).toEqual({
+      kind: "too-large",
+      limit: "unpacked",
+    });
+  });
+
   it("accepts the ods of a real sheet", async () => {
     const ods = workbookBytes(sampleWorkbook(), "ods");
     expect(await preflight(ods, "ods")).toBeNull();
@@ -141,47 +184,5 @@ describe("preflight", () => {
   it("refuses an ods whose manifest cannot be read", async () => {
     const ods = zipBytes({ [MANIFEST]: "x".repeat(2 * 1024 * 1024) });
     expect(await preflight(ods, "ods")).toEqual({ kind: "unsupported" });
-  });
-});
-
-describe("repeatedCells", () => {
-  const sheet = (rows: string) =>
-    `<table:table table:name="S">${rows}</table:table>`;
-  const cell = (columns: number, text = true) =>
-    `<table:table-cell table:number-columns-repeated="${columns}">` +
-    `${text ? "<text:p>x</text:p>" : ""}</table:table-cell>`;
-  const row = (repeat: number, cells: string) =>
-    `<table:table-row table:number-rows-repeated="${repeat}">${cells}</table:table-row>`;
-
-  it("counts cells with text that repeats add, across rows and columns", () => {
-    expect(repeatedCells(sheet(row(1, cell(1))), 100)).toBe(0);
-    expect(repeatedCells(sheet(row(10, cell(5))), 100)).toBe(49);
-    expect(repeatedCells(sheet(row(2, cell(3)) + row(4, cell(1))), 100)).toBe(
-      5 + 3,
-    );
-  });
-
-  it("does not count the empty padding LibreOffice writes", () => {
-    const padding =
-      row(
-        1_048_000,
-        '<table:table-cell table:number-columns-repeated="1024"/>',
-      ) + row(5, cell(1000, false));
-    expect(repeatedCells(sheet(padding), MAX_REPEATED_CELLS)).toBe(0);
-  });
-
-  it("ignores rows past the Load all limit, which SheetJS never fills", () => {
-    const far = row(600_000, "<table:table-cell/>") + row(1000, cell(1000));
-    expect(repeatedCells(sheet(far), MAX_REPEATED_CELLS)).toBe(0);
-  });
-
-  it("starts each sheet at row 0 and stops once past the limit", () => {
-    const tall = row(600_000, "<table:table-cell/>");
-    // Each cell adds 19,999; counting stops at the first past the limit.
-    const counted = repeatedCells(
-      sheet(tall) + sheet(row(1000, cell(20).repeat(50))),
-      10_000,
-    );
-    expect(counted).toBe(19_999);
   });
 });

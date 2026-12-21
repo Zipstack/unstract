@@ -199,6 +199,7 @@ describe("openSpreadsheet", () => {
       columnCount: 1,
       totalRows: 1,
       truncated: false,
+      loadable: false,
       merges: [],
       columnWidths: {},
       rowHeights: {},

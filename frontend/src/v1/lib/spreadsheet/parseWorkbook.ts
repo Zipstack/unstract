@@ -140,6 +140,7 @@ function emptyMeta(
     columnCount: 0,
     totalRows: 0,
     truncated: false,
+    loadable: false,
     merges: [],
     columnWidths: {},
     rowHeights: {},
@@ -159,23 +160,28 @@ function filledRows(cells: ParsedSheet["cells"]): number {
 /**
  * Whether a sheet read with a row limit has more rows than it shows. A read
  * that filled the limit may stop mid-sheet; a claim past the limit may be
- * rows beyond a gap, or a file overstating its size. "Load all" settles
- * both: at MAX_LOAD_ALL_ROWS a read that stopped short is the whole sheet.
- * The claim is given as the total only beside a full read, where it is
- * plausible; otherwise the total is unknown.
+ * rows beyond a gap, or a file overstating its size. "Load all" settles a
+ * claim up to MAX_LOAD_ALL_ROWS; one past it stays unsettled, as no read
+ * reaches it. The claim is given as the total only beside a full read,
+ * where it is plausible; otherwise the total is unknown.
  */
 function cutShort(
   rows: number,
   claimed: number,
   sheetRows: number,
-): Pick<SheetMeta, "truncated" | "totalRows"> {
+): Pick<SheetMeta, "truncated" | "totalRows" | "loadable"> {
+  const loadable = sheetRows < MAX_LOAD_ALL_ROWS;
   if (rows >= sheetRows) {
-    return { truncated: true, totalRows: claimed > rows ? claimed : null };
+    return {
+      truncated: true,
+      totalRows: claimed > rows ? claimed : null,
+      loadable,
+    };
   }
-  if (claimed > sheetRows && sheetRows < MAX_LOAD_ALL_ROWS) {
-    return { truncated: true, totalRows: null };
+  if (claimed > sheetRows) {
+    return { truncated: true, totalRows: null, loadable };
   }
-  return { truncated: false, totalRows: rows };
+  return { truncated: false, totalRows: rows, loadable: false };
 }
 
 function toParsedSheet(
@@ -198,7 +204,7 @@ function toParsedSheet(
   const cells = sheet["!data"] ?? [];
   const rows = Math.min(filledRows(cells), shown.rows);
   const claimed = Math.max(extent(sheet["!fullref"]).rows, shown.rows);
-  const { truncated, totalRows } = cutShort(rows, claimed, sheetRows);
+  const { truncated, totalRows, loadable } = cutShort(rows, claimed, sheetRows);
   return {
     meta: {
       name,
@@ -208,6 +214,7 @@ function toParsedSheet(
       columnCount: shown.columns,
       totalRows,
       truncated,
+      loadable,
       merges: clippedMerges(sheet, rows, shown.columns),
       columnWidths: sizes(
         sheet["!cols"],
