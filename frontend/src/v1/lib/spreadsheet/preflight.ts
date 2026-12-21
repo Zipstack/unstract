@@ -3,20 +3,24 @@
  * anything: given bytes it does not recognise it falls back to parsing them
  * as plain text, so a renamed file would show as a sheet of garbage. Each
  * format must start with its own signature, and a zip must not unpack to
- * more than MAX_UNPACKED_BYTES, counted by inflating it.
+ * more than MAX_UNPACKED_BYTES, counted by inflating it. SheetJS picks a
+ * zip's reader by the files inside it, not by its name, so a zip must also
+ * hold the files of its declared format.
  */
 import {
-  MAX_LOAD_ALL_ROWS,
   MAX_MANIFEST_BYTES,
   MAX_REPEATED_CELLS,
   MAX_UNPACKED_BYTES,
 } from "./limits";
+import { odsText, repeatedCells } from "./odsCells";
 import type { SpreadsheetFailure, SpreadsheetFormat } from "./types";
 import {
   measureUnpacked,
   readZipDirectory,
   readZipEntry,
+  sheetjsMayFind,
   type ZipDirectory,
+  type ZipEntry,
   ZipError,
 } from "./zip";
 
@@ -66,58 +70,34 @@ const ALLOWED: Record<SpreadsheetFormat, ReadonlySet<Container>> = {
   ods: new Set(["zip"]),
 };
 
-const ODS_TAG =
-  /<(\/?)(?:[\w.-]+:)?(table-row|table-cell|table|p)(?=[\s/>])([^>]*?)(\/?)>/g;
-
-function repeat(attributes: string, name: string): number {
-  const match = new RegExp(`${name}="(\\d+)"`).exec(attributes);
-  return match ? Number(match[1]) || 1 : 1;
+/**
+ * The reader SheetJS's `parse_zip` picks for a zip, by the files it looks
+ * for, in its order: OpenDocument (also for a UOF `objectdata.xml`),
+ * Numbers, then Office Open XML. Anything else it reads as a zip nested in
+ * `Index.zip`, or refuses.
+ */
+function zipReader(directory: ZipDirectory): "ods" | "ooxml" | "other" {
+  const has = (file: string) =>
+    directory.entries.some((entry) => sheetjsMayFind(entry.name, file));
+  if (has(ODS_MANIFEST) || has("objectdata.xml")) {
+    return "ods";
+  }
+  if (has("Index/Document.iwa")) {
+    return "other";
+  }
+  return has("[Content_Types].xml") ? "ooxml" : "other";
 }
 
-/**
- * Cells an ods's repeat attributes add beyond those written out, as SheetJS
- * expands them: a cell with text, repeated across columns, in a row repeated
- * down the sheet. SheetJS does this before its row limit applies, so a few
- * bytes can ask for millions of cells. Empty padding, as LibreOffice writes
- * to the edge of every sheet, makes no cells and is not counted.
- */
-export function repeatedCells(xml: string, limit: number): number {
-  let extra = 0;
-  let row = 0;
-  let rowRepeat = 1;
-  let cell: { repeat: number; text: boolean } | null = null;
-  for (const [, closing, tag, attributes, selfClosing] of xml.matchAll(
-    ODS_TAG,
-  )) {
-    if (tag === "table" && !closing) {
-      row = 0;
-    } else if (tag === "table-row") {
-      if (closing) {
-        row += rowRepeat;
-        rowRepeat = 1;
-      } else {
-        rowRepeat = repeat(attributes, "number-rows-repeated");
-      }
-    } else if (tag === "table-cell") {
-      if (!closing && !selfClosing) {
-        cell = {
-          repeat: repeat(attributes, "number-columns-repeated"),
-          text: false,
-        };
-      } else if (closing && cell) {
-        if (cell.text && row < MAX_LOAD_ALL_ROWS) {
-          extra += rowRepeat * cell.repeat - 1;
-          if (extra > limit) {
-            return extra;
-          }
-        }
-        cell = null;
-      }
-    } else if (tag === "p" && !closing && cell) {
-      cell.text = true;
-    }
-  }
-  return extra;
+const ZIP_READER: Record<SpreadsheetFormat, "ods" | "ooxml" | null> = {
+  xlsx: "ooxml",
+  xlsm: "ooxml",
+  xls: null,
+  ods: "ods",
+};
+
+/** Every entry SheetJS may take when it looks for `file`. */
+function entriesFor(directory: ZipDirectory, file: string): ZipEntry[] {
+  return directory.entries.filter((entry) => sheetjsMayFind(entry.name, file));
 }
 
 async function odsRefusal(
@@ -126,10 +106,7 @@ async function odsRefusal(
 ): Promise<SpreadsheetFailure | null> {
   // An encrypted ods keeps a plain manifest that says so; its encrypted
   // content.xml only gives SheetJS a confusing "bad compressed size".
-  const manifest = directory.entries.find(
-    (entry) => entry.name === ODS_MANIFEST,
-  );
-  if (manifest) {
+  for (const manifest of entriesFor(directory, ODS_MANIFEST)) {
     const text = new TextDecoder().decode(
       await readZipEntry(bytes, manifest, MAX_MANIFEST_BYTES),
     );
@@ -137,11 +114,8 @@ async function odsRefusal(
       return { kind: "encrypted" };
     }
   }
-  const content = directory.entries.find((entry) => entry.name === ODS_CONTENT);
-  if (content) {
-    const xml = new TextDecoder().decode(
-      await readZipEntry(bytes, content, MAX_UNPACKED_BYTES),
-    );
+  for (const content of entriesFor(directory, ODS_CONTENT)) {
+    const xml = odsText(await readZipEntry(bytes, content, MAX_UNPACKED_BYTES));
     if (repeatedCells(xml, MAX_REPEATED_CELLS) > MAX_REPEATED_CELLS) {
       return { kind: "too-large", limit: "unpacked" };
     }
@@ -170,7 +144,11 @@ export async function preflight(
     ) {
       return { kind: "too-large", limit: "unpacked" };
     }
-    if (format === "ods") {
+    const reader = zipReader(directory);
+    if (reader !== ZIP_READER[format]) {
+      return { kind: "unsupported" };
+    }
+    if (reader === "ods") {
       return await odsRefusal(bytes, directory);
     }
   } catch (error) {

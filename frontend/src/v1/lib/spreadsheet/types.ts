@@ -43,6 +43,11 @@ export interface SheetMeta {
   readonly totalRows: number | null;
   /** The sheet has, or may have, rows past `rowCount`. */
   readonly truncated: boolean;
+  /**
+   * "Load all" can read more of it: it was cut short by the first read's
+   * row limit, not by MAX_LOAD_ALL_ROWS.
+   */
+  readonly loadable: boolean;
   readonly merges: readonly CellRange[];
   /** Column widths in CSS px, by column index, where the file sets one. */
   readonly columnWidths: Readonly<Record<number, number>>;
