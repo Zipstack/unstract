@@ -2,7 +2,7 @@
 /*
  * Bundle guard for the frontend v1 epic (P0-T10): no v1 module reaches a v0
  * module or antd in the production module graph, and no module imports
- * SheetJS statically. SheetJS (UN-4675) loads on demand: in the spreadsheet
+ * SheetJS statically. SheetJS loads on demand: in the spreadsheet
  * worker, whose build is separate, or through a dynamic import. A static
  * import puts it in the importing chunk, which may be the page's own.
  *

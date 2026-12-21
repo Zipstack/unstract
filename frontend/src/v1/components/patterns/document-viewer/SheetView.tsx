@@ -127,7 +127,7 @@ function TruncationNotice({
   onLoadAll: () => Promise<void>;
 }) {
   const [loading, setLoading] = useState(false);
-  const canLoadAll = sheet.rowCount < MAX_LOAD_ALL_ROWS;
+  const canLoadAll = sheet.loadable;
   const loadAll = () => {
     setLoading(true);
     const done = () => setLoading(false);
@@ -136,7 +136,11 @@ function TruncationNotice({
   const shown = sheet.rowCount.toLocaleString();
   let detail = "Large sheets open cut short so the preview stays fast.";
   if (!canLoadAll) {
-    detail = `Sheets longer than ${MAX_LOAD_ALL_ROWS.toLocaleString()} rows can't be previewed in full.`;
+    const limit = MAX_LOAD_ALL_ROWS.toLocaleString();
+    detail =
+      sheet.totalRows === null
+        ? `This sheet may have rows past row ${limit}, which can't be previewed.`
+        : `Sheets longer than ${limit} rows can't be previewed in full.`;
   } else if (failure) {
     detail = loadAllFailureText(failure);
   } else if (sheet.totalRows === null) {
@@ -205,6 +209,8 @@ function SheetGrid({ sheet, index, readBlock, scrollRef }: SheetGridProps) {
 
   const { rowCount, columnCount, rowHeights, columnWidths, merges } = sheet;
   const cachedForRef = useRef(rowCount);
+  // The blocks the cells in view need, which the budget never drops.
+  const wantedRef = useRef<ReadonlySet<string>>(new Set());
   const rowStarts = useMemo(
     () => offsets(rowCount, rowHeights, DEFAULT_ROW_PX),
     [rowCount, rowHeights],
@@ -280,8 +286,18 @@ function SheetGrid({ sheet, index, readBlock, scrollRef }: SheetGridProps) {
         `${Math.floor(merge.top / BLOCK_ROWS)}:${Math.floor(merge.left / BLOCK_COLUMNS)}`,
       );
     }
+    wantedRef.current = wanted;
     const blocks = blocksRef.current;
     const chars = charsRef.current;
+    // The least recently used block no cell in view needs.
+    const evictable = (arrived: string): string | undefined => {
+      for (const candidate of blocks.keys()) {
+        if (candidate !== arrived && !wantedRef.current.has(candidate)) {
+          return candidate;
+        }
+      }
+      return undefined;
+    };
     for (const key of wanted) {
       const cached = blocks.get(key);
       if (cached !== undefined) {
@@ -313,12 +329,13 @@ function SheetGrid({ sheet, index, readBlock, scrollRef }: SheetGridProps) {
           for (const count of chars.values()) {
             cachedChars += count;
           }
+          // The cells in view may alone pass the budget; they are kept.
           while (
             blocks.size > MAX_CACHED_BLOCKS ||
             (cachedChars > MAX_CACHED_CHARS && blocks.size > 1)
           ) {
-            const oldest = blocks.keys().next().value;
-            if (oldest === undefined || oldest === key) {
+            const oldest = evictable(key);
+            if (oldest === undefined) {
               break;
             }
             blocks.delete(oldest);

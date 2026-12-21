@@ -223,6 +223,7 @@ const SHEET: SheetMeta = {
   columnCount: 6,
   totalRows: 40,
   truncated: false,
+  loadable: false,
   merges: [{ top: 0, left: 0, bottom: 0, right: 1 }],
   columnWidths: { 0: 140 },
   rowHeights: {},
@@ -326,7 +327,13 @@ export const VIEWER_GALLERY: readonly GalleryEntry[] = [
     id: "sheet-truncated",
     name: "Spreadsheet: cut short, with hidden and chart sheets",
     element: sheets([
-      { ...SHEET, rowCount: 10_000, totalRows: 48_210, truncated: true },
+      {
+        ...SHEET,
+        rowCount: 10_000,
+        totalRows: 48_210,
+        truncated: true,
+        loadable: true,
+      },
       { ...SHEET, name: "Lookup", hidden: true },
       { ...SHEET, name: "Chart1", kind: "chart", rowCount: 0, columnCount: 0 },
     ]),

@@ -147,6 +147,21 @@ function findEndRecord(view: DataView): number {
  * no spreadsheet under the 30 MB file cap needs one, so one here is a file
  * built to confuse the check.
  */
+/**
+ * Whether SheetJS, looking for `file` in a zip, may take the entry `name`
+ * (`safegetzipfile`, over the paths `parse_zip` gives entries): the case is
+ * ignored, a leading slash dropped, and either slash matches.
+ */
+export function sheetjsMayFind(name: string, file: string): boolean {
+  const root = "Root Entry/";
+  const path = name.startsWith(root)
+    ? name
+    : `${root}${name}`.replace("//", "/");
+  const found = path.replace(/^Root Entry[/]/, "").toLowerCase();
+  const backslashed = file.toLowerCase().replace(/[/]/g, "\\");
+  return found === backslashed || found === backslashed.replace(/\\/g, "/");
+}
+
 export function readZipDirectory(bytes: Uint8Array): ZipDirectory {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (view.byteLength < EOCD_SIZE) {
