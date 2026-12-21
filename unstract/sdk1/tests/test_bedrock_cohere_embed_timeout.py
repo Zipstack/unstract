@@ -1,8 +1,7 @@
 """Bedrock Cohere embeddings honour the adapter timeout.
 
-litellm dropped ``timeout`` on this path before 1.110 and sdk1 carried a
-monkey-patch for it (https://github.com/BerriAI/litellm/issues/14635). This
-runs unpatched litellm, so an upgrade that loses the timeout again fails here.
+Runs unpatched litellm, so an upgrade that drops the timeout on this path
+fails here.
 """
 
 from __future__ import annotations

@@ -5,10 +5,6 @@ httpcore's non-reentrant pool lock, the thread deadlocks. These tests run real
 litellm against a local SSE server with GC disabled, covering the Anthropic
 path via ``LLM.complete()`` and the OpenAI Responses-API bridge. Then they
 force a collection inside the pool lock to reproduce the deadlock's trigger.
-
-litellm 1.114 closes Anthropic streams itself, so those tests pass without
-sdk1's ``close_stream``. The Responses-API failure and early-exit tests are the
-ones that need it.
 """
 
 from __future__ import annotations

@@ -448,7 +448,7 @@ def test_closes_stream_when_failure_after_content_is_raised() -> None:
 
 
 class _SelfClosingWrapper:
-    """Shaped like litellm's ``CustomStreamWrapper`` since 1.108.
+    """Shaped like litellm's ``CustomStreamWrapper``.
 
     On an error it drops ``completion_stream`` before raising, so the response
     can no longer be reached from the wrapper.
