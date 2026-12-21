@@ -10,7 +10,8 @@ it.each([
 ] as const)("%s renders API Hub's %s page", async (key, name) => {
   const Page = PAGE_COMPONENTS[key];
   renderV1(<Suspense fallback={null}>{Page && <Page />}</Suspense>);
+  // The first lazy load can pass the 1s default on a busy run.
   expect(
-    await screen.findByRole("heading", { level: 1, name }),
+    await screen.findByRole("heading", { level: 1, name }, { timeout: 5000 }),
   ).toBeInTheDocument();
 });
