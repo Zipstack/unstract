@@ -12,7 +12,7 @@ import type { PageKey, RegistryEntry } from "./types";
 export const PAGES: readonly RegistryEntry[] = [
   {
     // LLMWhisperer's My Account: its host page renders the page.lw-account
-    // slot, which the cloud llm-whisperer plugin fills.
+    // slot, which the cloud llmw plugin fills.
     page: "LW05",
     v1Routes: ["/llm-whisperer/:orgName/account"],
     replaces: ["/llm-whisperer/:orgName/account"],

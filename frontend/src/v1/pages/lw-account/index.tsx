@@ -1,5 +1,5 @@
 /*
- * LLMWhisperer's My Account (LW05). A host page: the cloud llm-whisperer
+ * LLMWhisperer's My Account (LW05). A host page: the cloud llmw
  * plugin fills the page.lw-account slot with the page itself, title included,
  * so a build without that plugin shows only that the page is not available.
  */

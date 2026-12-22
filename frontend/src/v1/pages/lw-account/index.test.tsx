@@ -13,7 +13,6 @@ type Filler = NonNullable<
   NonNullable<PluginManifest["slots"]>["page.lw-account"]
 >;
 
-/** The page inside a provider whose `page.lw-account` slot is `load`. */
 function renderFilled(load: Filler) {
   const manifest: PluginManifest = {
     id: "llm-whisperer",
