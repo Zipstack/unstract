@@ -20,6 +20,7 @@ const CACHE_TTL = {
   "live-summary": 15 * 60 * 1000, // Same as summary
   "live-series": 30 * 60 * 1000, // Same as series
   workflow_token_usage: 60 * 60 * 1000, // 1 hour (DASHBOARD_CACHE_TTL_WORKFLOW_USAGE)
+  "page-totals": 60 * 60 * 1000, // Same as workflow_token_usage
 };
 
 /**
