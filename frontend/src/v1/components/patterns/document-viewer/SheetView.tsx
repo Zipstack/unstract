@@ -191,6 +191,27 @@ interface SheetGridProps {
  * block at a time. The row and column headers sit outside the scrolling body
  * and follow it, so they stay in view on both axes.
  */
+
+/** A row or column of the grid: its index, offset and size in pixels. */
+interface Line {
+  index: number;
+  start: number;
+  size: number;
+}
+
+function lineOf(item: { index: number; start: number; size: number }): Line {
+  return { index: item.index, start: item.start, size: item.size };
+}
+
+/** The line at `index`, from the running offsets of every line. */
+function lineAt(starts: ArrayLike<number>, index: number): Line {
+  return {
+    index,
+    start: starts[index],
+    size: starts[index + 1] - starts[index],
+  };
+}
+
 function SheetGrid({ sheet, index, readBlock, scrollRef }: SheetGridProps) {
   const bodyRef = useRef<HTMLElement | null>(null);
   const columnHeaderRef = useRef<HTMLDivElement | null>(null);
@@ -256,20 +277,33 @@ function SheetGrid({ sheet, index, readBlock, scrollRef }: SheetGridProps) {
     [merges, firstRow, lastRow, firstColumn, lastColumn],
   );
 
-  // Merges in view whose first cell, which holds their text, is outside the
-  // rendered rows or columns. The table gets that cell too, so assistive
-  // technology still reads the text the merged box shows.
-  const offscreenAnchors = useMemo(
-    () =>
-      visibleMerges.filter(
-        (merge: CellRange) =>
-          merge.top < firstRow ||
-          merge.top > lastRow ||
-          merge.left < firstColumn ||
-          merge.left > lastColumn,
-      ),
-    [visibleMerges, firstRow, lastRow, firstColumn, lastColumn],
-  );
+  // The table's rows and cells, in order: those in view, plus the first cell
+  // of each merge in view, which holds its text. The merged box is hidden
+  // from assistive technology, so that cell must be in the table even when
+  // its row or column has scrolled out of the rendered range.
+  const tableRows: { row: Line; cells: Line[] }[] = [];
+  {
+    const viewColumns = visibleColumns.map(lineOf);
+    const byRow = new Map<number, { row: Line; cells: Line[] }>();
+    for (const row of visibleRows) {
+      byRow.set(row.index, { row: lineOf(row), cells: [...viewColumns] });
+    }
+    for (const merge of visibleMerges) {
+      let entry = byRow.get(merge.top);
+      if (entry === undefined) {
+        entry = { row: lineAt(rowStarts, merge.top), cells: [] };
+        byRow.set(merge.top, entry);
+      }
+      if (!entry.cells.some((column) => column.index === merge.left)) {
+        entry.cells.push(lineAt(columnStarts, merge.left));
+      }
+    }
+    for (const index of [...byRow.keys()].sort((x, y) => x - y)) {
+      const entry = byRow.get(index) as { row: Line; cells: Line[] };
+      entry.cells.sort((x, y) => x.index - y.index);
+      tableRows.push(entry);
+    }
+  }
 
   // Fetch the blocks the visible cells fall in that are not cached yet, and
   // those holding the text of visible merges, which is in their top-left cell.
@@ -405,23 +439,6 @@ function SheetGrid({ sheet, index, readBlock, scrollRef }: SheetGridProps) {
   const cell =
     "ui:absolute ui:box-border ui:overflow-hidden ui:border-r ui:border-b ui:border-border ui:px-1.5 ui:text-ellipsis ui:whitespace-nowrap";
 
-  // A merge's first cell, drawn where it is; the merged box covers it.
-  const anchorCell = (merge: CellRange) => (
-    <td
-      key={`anchor:${merge.left}`}
-      aria-colindex={merge.left + 1}
-      className={cn(cell, "ui:top-0 ui:block", X, W, H, LH)}
-      style={{
-        "--x": `${columnStarts[merge.left]}px`,
-        "--w": `${columnStarts[merge.left + 1] - columnStarts[merge.left]}px`,
-        "--h": `${rowStarts[merge.top + 1] - rowStarts[merge.top]}px`,
-        "--lh": `${rowStarts[merge.top + 1] - rowStarts[merge.top]}px`,
-      }}
-    >
-      {textAt(merge.top, merge.left)}
-    </td>
-  );
-
   return (
     <div className="ui:relative ui:min-h-0 ui:flex-1 ui:overflow-hidden ui:bg-card ui:text-body-small ui:text-card-foreground">
       <div
@@ -505,9 +522,9 @@ function SheetGrid({ sheet, index, readBlock, scrollRef }: SheetGridProps) {
           }}
         >
           <tbody className="ui:block">
-            {visibleRows.map((row) => (
+            {tableRows.map(({ row, cells }) => (
               <tr
-                key={row.key}
+                key={row.index}
                 aria-rowindex={row.index + 1}
                 className={cn("ui:absolute ui:left-0 ui:block", Y, W, H)}
                 style={{
@@ -516,9 +533,9 @@ function SheetGrid({ sheet, index, readBlock, scrollRef }: SheetGridProps) {
                   "--w": `${columns.getTotalSize()}px`,
                 }}
               >
-                {visibleColumns.map((column) => (
+                {cells.map((column) => (
                   <td
-                    key={column.key}
+                    key={column.index}
                     aria-colindex={column.index + 1}
                     className={cn(cell, "ui:top-0 ui:block", X, W, H, LH)}
                     style={{
@@ -531,27 +548,8 @@ function SheetGrid({ sheet, index, readBlock, scrollRef }: SheetGridProps) {
                     {textAt(row.index, column.index)}
                   </td>
                 ))}
-                {offscreenAnchors
-                  .filter((merge) => merge.top === row.index)
-                  .map(anchorCell)}
               </tr>
             ))}
-            {offscreenAnchors
-              .filter((merge) => merge.top < firstRow || merge.top > lastRow)
-              .map((merge) => (
-                <tr
-                  key={`anchor:${merge.top}:${merge.left}`}
-                  aria-rowindex={merge.top + 1}
-                  className={cn("ui:absolute ui:left-0 ui:block", Y, W, H)}
-                  style={{
-                    "--y": `${rowStarts[merge.top]}px`,
-                    "--h": `${rowStarts[merge.top + 1] - rowStarts[merge.top]}px`,
-                    "--w": `${columns.getTotalSize()}px`,
-                  }}
-                >
-                  {anchorCell(merge)}
-                </tr>
-              ))}
           </tbody>
         </table>
         {/* Merged cells drawn over the cells they span. The first cell
