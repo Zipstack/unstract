@@ -79,7 +79,7 @@ export const DEMO_PAGES: readonly RegistryEntry[] = [
     registeredBy: "P1-T21",
   },
   {
-    // Proves the LLMWhisperer shell; cloud is the only build with LLMWhisperer.
+    // Proves the LLMWhisperer shell.
     page: "DEMO-LLMW",
     v1Routes: ["/llm-whisperer/:orgName/v1-demo"],
     replaces: ["/llm-whisperer/:orgName/v0-demo"],
