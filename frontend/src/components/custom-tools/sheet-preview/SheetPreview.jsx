@@ -205,12 +205,10 @@ const bodyCell =
  * and follow it, so they stay in view on both axes.
  */
 
-/** A row or column of the grid: its index, offset and size in pixels. */
 function lineOf(item) {
   return { index: item.index, start: item.start, size: item.size };
 }
 
-/** The line at `index`, from the running offsets of every line. */
 function lineAt(starts, index) {
   return {
     index,

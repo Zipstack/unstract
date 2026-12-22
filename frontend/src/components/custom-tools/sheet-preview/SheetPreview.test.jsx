@@ -94,7 +94,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** Scrolls the grid, then lets the reads that starts settle. */
 async function scrollGrid(container, { top, left }) {
   const body = container.querySelector("section");
   await act(async () => {
@@ -521,7 +520,6 @@ describe("SheetPreview", () => {
     expect(anchor.tagName).toBe("TD");
     expect(anchor).toHaveAttribute("aria-colindex", "1");
     expect(anchor.closest("tr")).toHaveAttribute("aria-rowindex", "1");
-    // Ahead of the later columns in its row.
     expect(anchor.closest("tr").querySelector("td")).toBe(anchor);
   });
 
