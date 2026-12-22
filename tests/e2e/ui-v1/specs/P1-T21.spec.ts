@@ -157,6 +157,9 @@ test.describe("P1-T21 document viewer", { tag: DIST.all }, () => {
     await expect(
       entry(GALLERY_IDS.unsupported).getByText("This file can't be previewed"),
     ).toBeVisible();
+    await expect(
+      entry(GALLERY_IDS.spreadsheet).getByRole("table"),
+    ).toBeVisible();
     await expectAccessible(page, { label: "viewer-gallery" });
   });
 });
