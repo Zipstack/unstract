@@ -1,7 +1,8 @@
 import { cn } from "@v1/lib/cn";
 import {
   type JSX,
-  type MouseEvent,
+  type KeyboardEvent,
+  type SyntheticEvent,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -26,7 +27,7 @@ export type MultiFileQueueProps = Named &
     "data-testid"?: string;
   }>;
 
-/** The row whose Retry, Remove or Cancel was used, and that button. */
+/** The button in the list last focused or clicked, and its row. */
 type Refocus = Readonly<{ id: string; index: number; button: Element }>;
 
 const firstButton = (row: Element) => row.querySelector("button");
@@ -34,7 +35,7 @@ const firstButton = (row: Element) => row.querySelector("button");
 const DIALOG = '[role="dialog"], [role="alertdialog"]';
 
 /**
- * Where focus goes once the used button is gone: the same row's first
+ * Where focus goes once that button is gone: the same row's first
  * button, else the first button in a later row, else in the nearest earlier
  * row, else the list itself.
  */
@@ -64,10 +65,10 @@ function refocusTarget(
  * The files of one upload batch, one row each. Controlled: it draws `items`
  * and reports Retry and Remove by id, and the consumer changes only that
  * item, so a failed file retries alone while the rest of the queue runs on.
- * A polite live summary announces status changes. When Retry, Remove or
- * Cancel takes its own button away (the row changes status or leaves) and
- * focus went with it to the page, focus moves to the row's first remaining
- * button, else a later row's, else an earlier row's, else the list.
+ * A polite live summary announces status changes. When a row changes status
+ * or leaves and focus went to the page with its button, focus moves to the
+ * row's first remaining button, else a later row's, else an earlier row's,
+ * else the list.
  */
 export function MultiFileQueue({
   items,
@@ -79,8 +80,6 @@ export function MultiFileQueue({
 }: MultiFileQueueProps): JSX.Element {
   const listRef = useRef<HTMLUListElement | null>(null);
   const refocus = useRef<Refocus | null>(null);
-  // The button a click inside the list landed on, read by the row's handler.
-  const clicked = useRef<Element | null>(null);
 
   useLayoutEffect(() => {
     const target = refocus.current;
@@ -88,8 +87,8 @@ export function MultiFileQueue({
     if (target === null || list === null) {
       return;
     }
-    // The used button is still on the page: the consumer has not changed the
-    // row yet, or is asking first.
+    // The button is still on the page: its row has not changed, or the
+    // consumer is asking first.
     if (target.button.isConnected) {
       return;
     }
@@ -102,11 +101,11 @@ export function MultiFileQueue({
     }
   });
 
-  // A pointer press outside the list means the user went elsewhere: a later
-  // change to the row must not pull focus back. A press in a dialog answers
-  // what the action asked, such as a confirm, so it keeps the button.
+  // A pointer press or focus outside the list means the user went elsewhere:
+  // a later change to the row must not pull focus back. A dialog answers what
+  // the action asked, such as a confirm, so it keeps the button.
   useEffect(() => {
-    const forget = (event: PointerEvent) => {
+    const forget = (event: Event) => {
       const at = event.target instanceof Element ? event.target : null;
       if (at?.closest(DIALOG) || listRef.current?.contains(at)) {
         return;
@@ -114,23 +113,32 @@ export function MultiFileQueue({
       refocus.current = null;
     };
     document.addEventListener("pointerdown", forget, true);
-    return () => document.removeEventListener("pointerdown", forget, true);
+    document.addEventListener("focusin", forget, true);
+    return () => {
+      document.removeEventListener("pointerdown", forget, true);
+      document.removeEventListener("focusin", forget, true);
+    };
   }, []);
 
-  // Read from the click, not from focus: Safari and touch do not focus a
-  // clicked button.
-  const onClickCapture = (event: MouseEvent<HTMLUListElement>) => {
-    clicked.current =
+  // On focus, so a row that changes by itself keeps its focus too. On click as
+  // well: Safari and touch do not focus a clicked button.
+  const remember = (event: SyntheticEvent<HTMLUListElement>) => {
+    const button =
       event.target instanceof Element ? event.target.closest("button") : null;
+    const index = Array.from(event.currentTarget.children).findIndex((row) =>
+      row.contains(button),
+    );
+    refocus.current =
+      button && items[index] ? { id: items[index].id, index, button } : null;
   };
 
-  const act =
-    (handler: (id: string) => void, id: string, index: number) => () => {
-      const button = clicked.current;
-      clicked.current = null;
-      refocus.current = button ? { id, index, button } : null;
-      handler(id);
-    };
+  // A held Enter clicks again on every repeat. Focus moves on after a Remove,
+  // so one long press would empty the list.
+  const ignoreRepeatedEnter = (event: KeyboardEvent<HTMLUListElement>) => {
+    if (event.repeat && event.key === "Enter") {
+      event.preventDefault();
+    }
+  };
 
   return (
     <div
@@ -140,13 +148,15 @@ export function MultiFileQueue({
       <ul
         {...named}
         ref={listRef}
-        onClickCapture={onClickCapture}
+        onFocusCapture={remember}
+        onClickCapture={remember}
+        onKeyDownCapture={ignoreRepeatedEnter}
         // Focus lands here when the last button in the queue goes away.
         tabIndex={-1}
         data-testid={testId}
         className="ui:m-0 ui:flex ui:list-none ui:flex-col ui:gap-2 ui:rounded-md ui:p-0 ui:outline-none ui:focus-visible:focus-ring"
       >
-        {items.map((item, index) => (
+        {items.map((item) => (
           <li
             key={item.id}
             data-testid={testId ? `${testId}-item-${item.id}` : undefined}
@@ -157,7 +167,7 @@ export function MultiFileQueue({
                 size={item.size}
                 type={item.type}
                 progress={item.progress}
-                onCancel={onRemove ? act(onRemove, item.id, index) : undefined}
+                onCancel={onRemove ? () => onRemove(item.id) : undefined}
               />
             ) : (
               <FileRow
@@ -166,8 +176,8 @@ export function MultiFileQueue({
                 type={item.type}
                 status={item.status}
                 error={item.error}
-                onRetry={onRetry ? act(onRetry, item.id, index) : undefined}
-                onRemove={onRemove ? act(onRemove, item.id, index) : undefined}
+                onRetry={onRetry ? () => onRetry(item.id) : undefined}
+                onRemove={onRemove ? () => onRemove(item.id) : undefined}
               />
             )}
           </li>

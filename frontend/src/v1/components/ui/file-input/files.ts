@@ -34,13 +34,14 @@ export type FileLimits = Readonly<{
   multiple?: boolean;
 }>;
 
-export type RejectionCode = "type" | "size" | "count";
+/** `folder` comes from the Dropzone only: a `File` does not say it is one. */
+export type RejectionCode = "type" | "size" | "count" | "folder";
 
 export type RejectedFile = Readonly<{
   file: File;
   code: RejectionCode;
   /**
-   * A sentence ready to show. The type and size reasons name the file; the
+   * A sentence ready to show. Every reason names the file but the
    * count reason ("Only one file can be added.") does not.
    */
   reason: string;
@@ -77,7 +78,45 @@ function extensionOf(name: string): string {
   return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
 }
 
-/** The browser's `accept` rule, for files that arrive by drop. */
+// `File.type` is the system's guess: empty for some extensions, and a .csv is
+// application/vnd.ms-excel on Windows with Excel. The extension answers then.
+const TYPE_BY_EXTENSION: ReadonlyMap<string, string> = new Map(
+  Object.entries({
+    pdf: "application/pdf",
+    doc: "application/msword",
+    docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    xls: "application/vnd.ms-excel",
+    xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ppt: "application/vnd.ms-powerpoint",
+    pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    odt: "application/vnd.oasis.opendocument.text",
+    ods: "application/vnd.oasis.opendocument.spreadsheet",
+    rtf: "application/rtf",
+    txt: "text/plain",
+    md: "text/markdown",
+    csv: "text/csv",
+    tsv: "text/tab-separated-values",
+    json: "application/json",
+    xml: "application/xml",
+    yaml: "application/yaml",
+    yml: "application/yaml",
+    zip: "application/zip",
+    png: "image/png",
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    gif: "image/gif",
+    webp: "image/webp",
+    bmp: "image/bmp",
+    tif: "image/tiff",
+    tiff: "image/tiff",
+    svg: "image/svg+xml",
+  }),
+);
+
+/**
+ * The browser's `accept` rule, for files that arrive by drop. A MIME type
+ * matches the file's own type or the one its extension usually has.
+ */
 export function matchesAccept(file: File, accept: string | undefined): boolean {
   const tokens = (accept ?? "")
     .split(",")
@@ -87,16 +126,22 @@ export function matchesAccept(file: File, accept: string | undefined): boolean {
     return true;
   }
   const name = file.name.toLowerCase();
-  const type = file.type.toLowerCase();
+  const types = [
+    file.type.toLowerCase(),
+    TYPE_BY_EXTENSION.get(extensionOf(name)) ?? "",
+  ];
   return tokens.some((token) => {
     if (token.startsWith(".")) {
       // Longer than the token: a file named ".pdf" has no extension.
       return name.length > token.length && name.endsWith(token);
     }
-    if (token.endsWith("/*")) {
-      return type.startsWith(token.slice(0, -1));
+    if (token === "*/*") {
+      return true;
     }
-    return type === token;
+    if (token.endsWith("/*")) {
+      return types.some((type) => type.startsWith(token.slice(0, -1)));
+    }
+    return types.includes(token);
   });
 }
 

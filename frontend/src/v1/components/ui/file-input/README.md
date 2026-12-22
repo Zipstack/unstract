@@ -40,14 +40,16 @@ const [items, setItems] = useState<readonly FileQueueItem[]>([]);
 ## Dropzone
 
 - `onFiles(accepted, rejected)` (required) runs once per pick or drop. Each
-  `RejectedFile` has `file`, `code` (`type`, `size` or `count`) and `reason`,
-  a sentence ready to show. The `type` and `size` reasons name the file
-  ("scan.pdf is larger than 200 MB."); the `count` reason ("Only one file can
-  be added.") does not. Show rejections as `rejected` rows; reword them from
+  `RejectedFile` has `file`, `code` (`type`, `size`, `count` or `folder`) and
+  `reason`, a sentence ready to show. Each reason names the file ("scan.pdf is
+  larger than 200 MB.") except the `count` one ("Only one file can be
+  added."). A dropped folder is rejected with `folder`. Show rejections as `rejected` rows; reword them from
   `code` if the page needs to.
 - `accept` takes the picker's syntax (`.pdf`, `image/*`, `application/json`,
   comma-separated) and is checked again on drop, where the browser does not
-  apply it. `maxSize` is in bytes. `multiple` defaults to true; when false
+  apply it. A MIME type also matches by extension for common types, as the
+  browser may report another type or none; for other types list the extension
+  too. `maxSize` is in bytes. `multiple` defaults to true; when false
   only the first accepted file is kept and the rest are rejected with
   `count`. Limits are the consumer's: OSS Prompt Studio takes PDF up to
   200 MB. The backend validates again, so these only save a round trip.
@@ -73,15 +75,16 @@ const [items, setItems] = useState<readonly FileQueueItem[]>([]);
   only. Changing only that item is what lets a failed file retry alone while
   the rest of the queue runs on; the test in `MultiFileQueue.test.tsx` pins it.
 - `onRemove(id)` shows Remove on every row and Cancel on uploading rows.
-- When Retry, Remove or Cancel takes its own button away (the row leaves,
-  or changes status and redraws) and focus went to the page with it, focus
-  moves to that row's first remaining button, else the first button in a
+- When a row leaves or changes status, by a button or by itself, and focus
+  went to the page with its button, focus moves to that row's first remaining button, else the first button in a
   later row, else in the nearest earlier row, else the list. It waits while
   the button stays, so a consumer may ask with `confirm()` first. Remove the
   row after `confirm()` resolves, not inside its `action`: the dialog still
   holds focus then, and the queue does not take it back. Focus the
-  consumer or the user moved elsewhere stays, and a pointer press outside the
-  list (not in a dialog) cancels the move. The consumer does not manage focus.
+  consumer or the user moved elsewhere stays, and a pointer press or focus
+  outside the list (not in a dialog) cancels the move. The consumer does not
+  manage focus.
+- Holding Enter acts once: key repeats are ignored in the list.
 - Name it with `aria-label` or `aria-labelledby`; the types require one.
 - A polite live region announces a summary on every change ("4 files: 1
   uploaded, 1 uploading, 2 failed"). Rows do not announce on their own.
@@ -103,7 +106,7 @@ const [items, setItems] = useState<readonly FileQueueItem[]>([]);
 ## Helpers
 
 `partitionFiles(files, limits)` is the Dropzone's check, for files that
-arrive another way (paste). `matchesAccept`, `formatFileSize` ("412 KB",
+arrive another way (paste); it cannot tell a folder. `matchesAccept`, `formatFileSize` ("412 KB",
 "3.4 MB"), `fileKind` and `queueSummary` are exported too.
 
 ## Tests

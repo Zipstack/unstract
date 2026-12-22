@@ -36,6 +36,17 @@ export type DropzoneProps = FileLimits &
 
 const UploadIcon = ACTION_ICONS.upload;
 
+/** The dropped folders; `files` lists each one as if it were a file. */
+function droppedFolders(transfer: DataTransfer): ReadonlySet<File> {
+  // The items that are files, in the order of `files`.
+  const entries = Array.from(transfer.items ?? [])
+    .filter((item) => item.kind === "file")
+    .map((item) => item.webkitGetAsEntry());
+  return new Set(
+    Array.from(transfer.files).filter((_, at) => entries[at]?.isDirectory),
+  );
+}
+
 /**
  * A dashed drop zone that is also the button opening the file picker, so
  * keyboard users pick files with Enter or Space. It validates against
@@ -69,16 +80,20 @@ export function Dropzone({
   };
   useImperativeHandle(ref, () => ({ open }));
 
-  const take = (files: File[]) => {
+  const take = (files: File[], folders: ReadonlySet<File> = new Set()) => {
     if (disabled || files.length === 0) {
       return;
     }
-    const { accepted, rejected } = partitionFiles(files, {
-      accept,
-      maxSize,
-      multiple,
-    });
-    onFiles([...accepted], [...rejected]);
+    const { accepted, rejected } = partitionFiles(
+      files.filter((file) => !folders.has(file)),
+      { accept, maxSize, multiple },
+    );
+    const refused = Array.from(folders, (file) => ({
+      file,
+      code: "folder" as const,
+      reason: `${file.name} is a folder. Add the files inside it instead.`,
+    }));
+    onFiles([...accepted], [...refused, ...rejected]);
   };
 
   const onDragOver = (event: DragEvent<HTMLButtonElement>) => {
@@ -101,7 +116,10 @@ export function Dropzone({
     // Always prevented, so a refused drop never opens the file in the tab.
     event.preventDefault();
     setOver(false);
-    take(Array.from(event.dataTransfer.files));
+    take(
+      Array.from(event.dataTransfer.files),
+      droppedFolders(event.dataTransfer),
+    );
   };
   const onChange = (event: ChangeEvent<HTMLInputElement>) => {
     take(Array.from(event.target.files ?? []));

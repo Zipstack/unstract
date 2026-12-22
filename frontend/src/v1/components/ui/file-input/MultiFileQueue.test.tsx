@@ -353,6 +353,74 @@ describe("MultiFileQueue focus", () => {
     );
   });
 
+  it("follows a retried row through queued, uploading and done", async () => {
+    const { user, rerender } = renderV1(queue(ITEMS));
+    const at = (status: FileStatus) =>
+      ITEMS.map((item) =>
+        item.id === "b" ? { ...item, status, error: undefined } : item,
+      );
+    await press(user, "Retry contract.pdf");
+    for (const [status, button] of [
+      ["queued", "Remove contract.pdf"],
+      ["uploading", "Cancel contract.pdf"],
+      ["done", "Remove contract.pdf"],
+    ] as const) {
+      rerender(queue(at(status)));
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: button }),
+      );
+    }
+  });
+
+  it("keeps focus in the row when an upload ends while Cancel has focus", () => {
+    const { rerender } = renderV1(queue(ITEMS));
+    screen.getByRole("button", { name: "Cancel scan.pdf" }).focus();
+    rerender(
+      queue(
+        ITEMS.map((item) =>
+          item.id === "c" ? { ...item, status: "done" as const } : item,
+        ),
+      ),
+    );
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Remove scan.pdf" }),
+    );
+  });
+
+  it("does not take focus back once it moved to a control outside the list", () => {
+    const page = (items: readonly FileQueueItem[], start: boolean) => (
+      <>
+        {queue(items)}
+        {start ? <button type="button">Start</button> : null}
+      </>
+    );
+    const { rerender } = renderV1(page(ITEMS, true));
+    screen.getByRole("button", { name: "Cancel scan.pdf" }).focus();
+    screen.getByRole("button", { name: "Start" }).focus();
+    // Start goes away with focus on it, then the row changes.
+    rerender(page(ITEMS, false));
+    rerender(
+      page(
+        ITEMS.map((item) =>
+          item.id === "c" ? { ...item, status: "done" as const } : item,
+        ),
+        false,
+      ),
+    );
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("removes one file per press of Enter, however long it is held", () => {
+    renderV1(<FocusHarness />);
+    const remove = screen.getByRole("button", { name: "Remove invoice.pdf" });
+    // The browser clicks a button on each keydown that is not prevented.
+    expect(fireEvent.keyDown(remove, { key: "Enter" })).toBe(true);
+    expect(fireEvent.keyDown(remove, { key: "Enter", repeat: true })).toBe(
+      false,
+    );
+    expect(fireEvent.keyDown(remove, { key: "Tab", repeat: true })).toBe(true);
+  });
+
   it("leaves focus where the consumer moved it", async () => {
     function Moving(): JSX.Element {
       const [items, setItems] = useState(ITEMS);

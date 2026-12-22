@@ -67,7 +67,7 @@ export function FileRow({
           {formatFileSize(size)}
         </span>
         {showError ? (
-          <span className="ui:text-caption ui:text-muted-foreground">
+          <span className="ui:text-caption ui:wrap-anywhere ui:text-muted-foreground">
             {error}
           </span>
         ) : null}

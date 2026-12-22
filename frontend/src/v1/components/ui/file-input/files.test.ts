@@ -62,6 +62,24 @@ describe("matchesAccept", () => {
     ).toBe(true);
   });
 
+  it("takes every file for */*", () => {
+    expect(matchesAccept(file("a.pdf", 1, "application/pdf"), "*/*")).toBe(
+      true,
+    );
+    expect(matchesAccept(file("mystery"), "image/*, */*")).toBe(true);
+  });
+
+  it.each([
+    ["report.csv", "application/vnd.ms-excel", "text/csv", true],
+    ["REPORT.CSV", "", "text/csv", true],
+    ["photo.tiff", "", "image/*", true],
+    ["report.csv", "", "application/pdf", false],
+    ["mystery", "", "text/csv", false],
+    ["report.constructor", "", "text/csv", false],
+  ])("falls back to the extension: %s (%s) against %s is %s", (name, type, accept, expected) => {
+    expect(matchesAccept(file(name, 1, type), accept)).toBe(expected);
+  });
+
   it("reads a comma list with spaces", () => {
     expect(matchesAccept(file("a.docx"), " .pdf , .docx ")).toBe(true);
   });

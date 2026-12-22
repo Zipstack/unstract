@@ -144,6 +144,37 @@ describe("Dropzone drop", () => {
     expect(frame()).not.toHaveAttribute("data-over");
   });
 
+  it.each([
+    undefined,
+    ".pdf",
+  ])("refuses a dropped folder as a folder, with accept %s", (accept) => {
+    const onFiles = vi.fn();
+    renderV1(<Dropzone onFiles={onFiles} accept={accept} />);
+    const ok = pdf("ok.pdf");
+    const folder = new File([], "contracts");
+    const entry = (isDirectory: boolean) => ({
+      kind: "file",
+      webkitGetAsEntry: () => ({ isDirectory }),
+    });
+    fireEvent.drop(zone(), {
+      dataTransfer: {
+        files: [folder, ok],
+        // Text dragged along has an item but no file.
+        items: [{ kind: "string" }, entry(true), entry(false)],
+      },
+    });
+    expect(onFiles).toHaveBeenCalledWith(
+      [ok],
+      [
+        {
+          file: folder,
+          code: "folder",
+          reason: "contracts is a folder. Add the files inside it instead.",
+        },
+      ],
+    );
+  });
+
   it("ignores a drop that carries no files", () => {
     const onFiles = vi.fn();
     renderV1(<Dropzone onFiles={onFiles} />);
