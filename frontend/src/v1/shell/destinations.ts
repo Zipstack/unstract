@@ -11,6 +11,8 @@ import {
   type RailDestination,
 } from "@v1/lib/icons";
 import type { LucideIcon } from "lucide-react";
+import { matchPath } from "react-router-dom";
+import { type SearchSource, UNSTRACT_SEARCH_SOURCE } from "./search/sources";
 
 /**
  * The v1 page that replaces a destination or a flyout row, once declared in
@@ -32,11 +34,11 @@ export type MenuRow = Readonly<{
 }>;
 
 export type Destination = Readonly<{
-  /** RailDestination for Document Studio. */
+  /** A RailDestination. */
   id: string;
   label: string;
-  /** Tooltip text. */
-  description: string;
+  /** Tooltip text; without it the collapsed rail's tooltip is the label alone. */
+  description?: string;
   icon: LucideIcon;
   /** "BETA". */
   badge?: string;
@@ -65,6 +67,11 @@ export type ShellProduct = Readonly<{
   name: string;
   mark: Product;
   groups: readonly RailGroup[];
+  /**
+   * What the top bar's global search queries; null for a product with no
+   * search, which then has no search trigger and no ⌘K or "/" shortcut.
+   */
+  search: SearchSource | null;
 }>;
 
 /**
@@ -137,6 +144,7 @@ const PLATFORM_MENU: readonly MenuRow[] = [
 /** Document Studio's rail: labels from the design, paths from v0. */
 export const DOCUMENT_STUDIO: ShellProduct = {
   key: "document-studio",
+  search: UNSTRACT_SEARCH_SOURCE,
   name: "Document Studio",
   mark: "document-studio",
   groups: [
@@ -264,6 +272,49 @@ export const DOCUMENT_STUDIO: ShellProduct = {
   ],
 };
 
+/**
+ * LLMWhisperer's rail: every destination comes from a plugin. No search until
+ * the portal has a search source: Unstract's would find Document Studio's items.
+ */
+export const LLM_WHISPERER: ShellProduct = {
+  key: "llm-whisperer",
+  search: null,
+  name: "LLMWhisperer",
+  mark: "llmwhisperer",
+  groups: [
+    {
+      id: "manage",
+      label: "MANAGE",
+      items: [
+        destination({
+          id: "lw-dashboard",
+          label: "Dashboard",
+          v0Path: "/llm-whisperer/:orgName/dashboard",
+          plugin: true,
+        }),
+        destination({
+          id: "lw-api-keys",
+          label: "API Keys",
+          v0Path: "/llm-whisperer/:orgName/api-keys",
+          plugin: true,
+        }),
+        destination({
+          id: "lw-playground",
+          label: "Playground",
+          v0Path: "/llm-whisperer/:orgName/playground",
+          plugin: true,
+        }),
+        destination({
+          id: "lw-account",
+          label: "My Account",
+          v0Path: "/llm-whisperer/:orgName/account",
+          plugin: true,
+        }),
+      ],
+    },
+  ],
+};
+
 function canSee(item: Destination, viewer: Viewer): boolean {
   if (item.plugin && !viewer.pluginDestinations.some((id) => id === item.id)) {
     return false;
@@ -315,10 +366,17 @@ export function destinationHref(
   return v1 ?? fill(item.v0Path, orgName);
 }
 
-/** The pathname is the filled pattern or continues it at a `/`. */
+/**
+ * The pathname matches the pattern, with `:orgName` filled and any other
+ * param taking any one segment, or continues it at a `/`. Case-sensitive.
+ */
 function under(pathname: string, pattern: string, orgName: string): boolean {
-  const base = fill(pattern, orgName);
-  return pathname === base || pathname.startsWith(`${base}/`);
+  return (
+    matchPath(
+      { path: fill(pattern, orgName), caseSensitive: true, end: false },
+      pathname,
+    ) !== null
+  );
 }
 
 /** True when the pathname is this item's page or below it; a menu item when any row is. */

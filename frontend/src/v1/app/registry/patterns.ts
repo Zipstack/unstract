@@ -1,5 +1,7 @@
 /** Route-pattern helpers for the registry: the subset of React Router patterns it accepts. */
 
+import { LLM_WHISPERER_PREFIX } from "@v1/lib/organizations";
+
 const PARAM = /^:[A-Za-z_]\w*$/;
 const STATIC = /^[A-Za-z0-9._~-]+$/;
 
@@ -36,7 +38,24 @@ export function paramNames(pattern: string): string[] {
     .map((s) => (s === "*" ? "*" : s.slice(1)));
 }
 
-/** True when some URL matches both patterns. Static segments compare case-insensitively, as React Router does. */
+/**
+ * Product prefixes reserved as a first segment. v0's cloud router serves them
+ * ahead of `/:orgName/`, so an organisation with that name would be
+ * unreachable there; the backend does not refuse the name, so this is a
+ * reservation, not a guarantee.
+ */
+export const RESERVED_FIRST_SEGMENTS: readonly string[] = [
+  LLM_WHISPERER_PREFIX,
+];
+
+const isReserved = (segment: string) =>
+  RESERVED_FIRST_SEGMENTS.includes(segment.toLowerCase());
+
+/**
+ * True when some URL matches both patterns. Static segments compare
+ * case-insensitively, as React Router does; a param never takes a reserved
+ * first segment.
+ */
 export function patternsOverlap(a: string, b: string): boolean {
   const sa = segments(a);
   const sb = segments(b);
@@ -48,6 +67,13 @@ export function patternsOverlap(a: string, b: string): boolean {
     }
     if (x === undefined || y === undefined) {
       return x === y;
+    }
+    if (
+      i === 0 &&
+      ((x.startsWith(":") && isReserved(y)) ||
+        (y.startsWith(":") && isReserved(x)))
+    ) {
+      return false;
     }
     if (
       !x.startsWith(":") &&

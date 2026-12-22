@@ -31,6 +31,7 @@ import {
   FileCheckCorner,
   FileText,
   FileType,
+  FlaskConical,
   Info,
   KeyRound,
   LayoutDashboard,
@@ -58,6 +59,7 @@ import {
   Trash2,
   TriangleAlert,
   Upload,
+  UserRoundCog,
   Users,
   Workflow,
   X,
@@ -84,6 +86,10 @@ export const RAIL_ICONS = {
   "text-extractor": FileType,
   connectors: Plug,
   platform: SlidersHorizontal,
+  "lw-dashboard": LayoutDashboard,
+  "lw-api-keys": KeyRound,
+  "lw-playground": FlaskConical,
+  "lw-account": UserRoundCog,
 } as const satisfies Record<RailDestination, LucideIcon>;
 
 /** Top bar and head row (node 1195:231). */

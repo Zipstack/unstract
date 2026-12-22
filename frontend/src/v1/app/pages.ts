@@ -23,4 +23,9 @@ export const PAGE_COMPONENTS: Readonly<
       default: m.DemoViewerPage,
     })),
   ),
+  "DEMO-LLMW": lazy(() =>
+    import("@v1/pages/demo").then((m) => ({
+      default: m.DemoLlmWhispererPage,
+    })),
+  ),
 };
