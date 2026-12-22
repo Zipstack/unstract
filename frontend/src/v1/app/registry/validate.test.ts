@@ -49,6 +49,21 @@ describe("the app's registry", () => {
     expect(live("onprem")).not.toContain("LW05");
   });
 
+  it.each([
+    "PORT-LW-MARKETPLACE",
+    "PORT-LW-CHECKOUT",
+  ] as const)("ships %s to cloud only, even previewed", (page) => {
+    const live = (distribution: "oss" | "cloud" | "onprem") =>
+      buildLiveRegistry({
+        devRoutes: true,
+        distribution,
+        storage: { getItem: () => JSON.stringify([page]) },
+      }).entries.map((e) => e.page);
+    expect(live("cloud")).toContain(page);
+    expect(live("oss")).not.toContain(page);
+    expect(live("onprem")).not.toContain(page);
+  });
+
   // The guard sends users to these v0 pages; a v1 page there would redirect to itself.
   it("leaves the sign-in and organisation picker pages to v0", () => {
     const targets = [SIGN_IN_PATH, CHOOSE_ORGANIZATION_PATH];
