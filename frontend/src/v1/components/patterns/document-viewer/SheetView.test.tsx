@@ -242,7 +242,46 @@ describe("SheetView", () => {
     expect(anchor.tagName).toBe("TD");
     expect(anchor.getAttribute("aria-colindex")).toBe("1");
     expect(anchor.closest("tr")?.getAttribute("aria-rowindex")).toBe("1");
+    // Ahead of the later columns in its row.
+    expect(anchor.closest("tr")?.querySelector("td")).toBe(anchor);
     expect(within(table).getAllByText("A1")).toHaveLength(1);
+  });
+
+  it("keeps the table in row and column order with merges scrolled away", async () => {
+    // Two tall merges starting on row 1, both in view below row 190.
+    const { container } = await renderSheets([
+      sheet({
+        rowCount: 5000,
+        merges: [
+          { top: 0, left: 0, bottom: 400, right: 0 },
+          { top: 0, left: 1, bottom: 400, right: 1 },
+        ],
+      }),
+    ]);
+    const body = scrollBody(container);
+    await act(async () => {
+      body.scrollTop = 24 * 190;
+      fireEvent.scroll(body);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const rows = [...container.querySelectorAll("tr")].map((row) =>
+      Number(row.getAttribute("aria-rowindex")),
+    );
+    expect(rows[0]).toBe(1);
+    expect(rows).toEqual([...new Set(rows)].sort((x, y) => x - y));
+    for (const row of container.querySelectorAll("tr")) {
+      const columns = [...row.querySelectorAll("td")].map((td) =>
+        Number(td.getAttribute("aria-colindex")),
+      );
+      expect(columns).toEqual([...new Set(columns)].sort((x, y) => x - y));
+    }
+    const first = container.querySelector("tr");
+    expect(
+      [...(first?.querySelectorAll("td") ?? [])].map((td) => td.textContent),
+    ).toEqual(["A1", "B1"]);
   });
 
   it("keeps a tall merge's text in the table once its first row scrolls away", async () => {
