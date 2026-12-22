@@ -94,6 +94,24 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/** Scrolls the grid, then lets the reads that starts settle. */
+async function scrollGrid(container, { top, left }) {
+  const body = container.querySelector("section");
+  await act(async () => {
+    if (top !== undefined) {
+      body.scrollTop = top;
+    }
+    if (left !== undefined) {
+      body.scrollLeft = left;
+    }
+    fireEvent.scroll(body);
+    await Promise.resolve();
+  });
+  await act(async () => {
+    await Promise.resolve();
+  });
+}
+
 describe("columnName", () => {
   it.each([
     [0, "A"],
@@ -225,15 +243,7 @@ describe("SheetPreview", () => {
       }),
     );
     const { container } = await renderPreview(open);
-    const body = container.querySelector("section");
-    await act(async () => {
-      body.scrollTop = 24 * 350;
-      fireEvent.scroll(body);
-      await Promise.resolve();
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await scrollGrid(container, { top: 24 * 350 });
     expect(handles[0].rows).toHaveBeenCalledWith(
       expect.objectContaining({ rowStart: 100, columnStart: 0 }),
     );
@@ -505,20 +515,49 @@ describe("SheetPreview", () => {
       }),
     );
     const { container } = await renderPreview(open);
-    const body = container.querySelector("section");
-    await act(async () => {
-      body.scrollLeft = 96 * 80;
-      fireEvent.scroll(body);
-      await Promise.resolve();
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await scrollGrid(container, { left: 96 * 80 });
     const table = screen.getByRole("table");
     const anchor = within(table).getByText("A1");
     expect(anchor.tagName).toBe("TD");
     expect(anchor).toHaveAttribute("aria-colindex", "1");
     expect(anchor.closest("tr")).toHaveAttribute("aria-rowindex", "1");
+    // Ahead of the later columns in its row.
+    expect(anchor.closest("tr").querySelector("td")).toBe(anchor);
+  });
+
+  it("keeps the table in row and column order with merges scrolled away", async () => {
+    // Two tall merges starting on row 1, both in view below row 190.
+    const { open } = opener(
+      Promise.resolve({
+        sheets: [
+          sheet({
+            rowCount: 5000,
+            merges: [
+              { top: 0, left: 0, bottom: 400, right: 0 },
+              { top: 0, left: 1, bottom: 400, right: 1 },
+            ],
+          }),
+        ],
+      }),
+    );
+    const { container } = await renderPreview(open);
+    await scrollGrid(container, { top: 24 * 190 });
+    const rows = [...container.querySelectorAll("tr")].map((row) =>
+      Number(row.getAttribute("aria-rowindex")),
+    );
+    expect(rows[0]).toBe(1);
+    expect(rows).toEqual([...new Set(rows)].sort((x, y) => x - y));
+    for (const row of container.querySelectorAll("tr")) {
+      const columns = [...row.querySelectorAll("td")].map((td) =>
+        Number(td.getAttribute("aria-colindex")),
+      );
+      expect(columns).toEqual([...new Set(columns)].sort((x, y) => x - y));
+    }
+    expect(
+      [...container.querySelector("tr").querySelectorAll("td")].map(
+        (td) => td.textContent,
+      ),
+    ).toEqual(["A1", "B1"]);
   });
 
   it("keeps a tall merge's text in the table once its first row scrolls away", async () => {
@@ -533,15 +572,7 @@ describe("SheetPreview", () => {
       }),
     );
     const { container } = await renderPreview(open);
-    const body = container.querySelector("section");
-    await act(async () => {
-      body.scrollTop = 24 * 350;
-      fireEvent.scroll(body);
-      await Promise.resolve();
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await scrollGrid(container, { top: 24 * 350 });
     const anchor = within(screen.getByRole("table")).getByText("A151");
     expect(anchor.closest("tr")).toHaveAttribute("aria-rowindex", "151");
   });
@@ -597,16 +628,7 @@ describe("SheetPreview", () => {
       return handle;
     });
     const { container } = await renderPreview(open);
-    const body = container.querySelector("section");
-    await act(async () => {
-      body.scrollTop = 24 * 95;
-      body.scrollLeft = 96 * 48;
-      fireEvent.scroll(body);
-      await Promise.resolve();
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await scrollGrid(container, { top: 24 * 95, left: 96 * 48 });
     const blocks = new Set(
       handles[0].rows.mock.calls.map(
         ([request]) => `${request.rowStart}:${request.columnStart}`,
