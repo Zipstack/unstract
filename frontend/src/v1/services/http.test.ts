@@ -133,6 +133,40 @@ describe("failures", () => {
   });
 });
 
+describe("download failures", () => {
+  it.each([
+    "arraybuffer",
+    "blob",
+  ] as const)("read a JSON error body sent as %s", async (responseType) => {
+    mockApi(
+      mock.get(URL, () =>
+        HttpResponse.json(
+          { type: "client_error", errors: [{ detail: "Document not found." }] },
+          { status: 404 },
+        ),
+      ),
+    );
+    const error = await http
+      .get(URL, { responseType })
+      .catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      kind: "not_found",
+      message: "Document not found.",
+    });
+  });
+
+  it("keep the default message for a body that is not JSON", async () => {
+    mockApi(mock.get(URL, () => HttpResponse.text("<html>", { status: 502 })));
+    const error = await http
+      .get(URL, { responseType: "arraybuffer" })
+      .catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      kind: "server",
+      message: "Something went wrong on our side. Try again.",
+    });
+  });
+});
+
 describe("401", () => {
   it("expires the session once for concurrent 401s, and rejects each", async () => {
     mockApi(
