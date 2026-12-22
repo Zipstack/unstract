@@ -1,10 +1,4 @@
-import {
-  act,
-  fireEvent,
-  render,
-  screen,
-  within,
-} from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { SpreadsheetError } from "@v1";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { columnName, SheetPreview } from "./SheetPreview";
