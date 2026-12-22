@@ -242,7 +242,6 @@ describe("SheetView", () => {
     expect(anchor.tagName).toBe("TD");
     expect(anchor.getAttribute("aria-colindex")).toBe("1");
     expect(anchor.closest("tr")?.getAttribute("aria-rowindex")).toBe("1");
-    // Ahead of the later columns in its row.
     expect(anchor.closest("tr")?.querySelector("td")).toBe(anchor);
     expect(within(table).getAllByText("A1")).toHaveLength(1);
   });
