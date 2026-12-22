@@ -5,26 +5,28 @@
  */
 
 import {
-  InlineAlert,
-  Skeleton,
-  SkeletonBlock,
-} from "@v1/components/ui/feedback";
+  EmptyState,
+  ErrorPanel,
+  LoadingDetail,
+} from "@v1/components/patterns/screen-states";
+import { RAIL_ICONS } from "@v1/lib/icons";
 import { Slot } from "@v1/lib/plugins";
 import type { JSX } from "react";
 
 const NOT_AVAILABLE = (
-  <InlineAlert kind="info" title="My Account is not available in this build." />
+  <EmptyState
+    icon={RAIL_ICONS["lw-account"]}
+    title="My Account is not available in this build"
+    description="This build does not include LLMWhisperer."
+  />
 );
 
-const LOADING = (
-  <Skeleton label="Loading My Account">
-    <SkeletonBlock />
-  </Skeleton>
-);
+const LOADING = <LoadingDetail label="Loading My Account" />;
 
 const FAILED = (
-  <InlineAlert
-    title="My Account could not be loaded."
+  <ErrorPanel
+    title="My Account could not be loaded"
+    description="Reload the page to try again."
     onRetry={() => window.location.reload()}
     retryLabel="Reload"
   />

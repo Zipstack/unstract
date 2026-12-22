@@ -5,6 +5,7 @@ import {
   type PluginManifest,
   PluginProvider,
 } from "@v1/lib/plugins";
+import { STATE_TEST_IDS } from "@v1/lib/testIds";
 import { expect, it, vi } from "vitest";
 import { LlmWhispererAccountPage } from "./index";
 
@@ -29,9 +30,12 @@ function renderFilled(load: Filler) {
 
 it("says My Account is not available when no plugin fills the page", async () => {
   const { container } = render(<LlmWhispererAccountPage />);
-  expect(screen.getByRole("status")).toHaveTextContent(
-    "My Account is not available in this build.",
-  );
+  expect(screen.getByTestId(STATE_TEST_IDS.empty)).toBeInTheDocument();
+  expect(
+    screen.getByRole("heading", {
+      name: "My Account is not available in this build",
+    }),
+  ).toBeInTheDocument();
   await expect(container).toHaveNoA11yViolations();
 });
 
@@ -42,19 +46,20 @@ it("renders the plugin's page when one fills the slot", async () => {
 });
 
 it("shows a skeleton, not the fallback, while the plugin loads", () => {
-  const { container } = renderFilled(() => new Promise(() => undefined));
+  renderFilled(() => new Promise(() => undefined));
+  expect(screen.getByTestId(STATE_TEST_IDS.loading)).toBeInTheDocument();
   expect(screen.getByRole("status")).toHaveTextContent("Loading My Account");
-  expect(
-    container.querySelector('[data-slot="skeleton-block"]'),
-  ).toBeInTheDocument();
   expect(screen.queryByText(/not available/)).not.toBeInTheDocument();
 });
 
 it("shows an error with a reload when the plugin fails to load", async () => {
   vi.spyOn(console, "error").mockImplementation(() => undefined);
-  renderFilled(() => Promise.reject(new Error("chunk gone")));
-  expect(await screen.findByRole("alert")).toHaveTextContent(
-    "My Account could not be loaded.",
+  const { container } = renderFilled(() =>
+    Promise.reject(new Error("chunk gone")),
   );
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveAttribute("data-testid", STATE_TEST_IDS.error);
+  expect(alert).toHaveTextContent("My Account could not be loaded");
   expect(screen.getByRole("button", { name: "Reload" })).toBeInTheDocument();
+  await expect(container).toHaveNoA11yViolations();
 });
