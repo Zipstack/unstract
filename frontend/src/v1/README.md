@@ -243,7 +243,10 @@ only when a v1 page first renders.
 - **Declare** a page in `app/registry/entries.ts` (`PAGES`) with its v1 routes,
   the v0 routes it replaces, the mapping both ways and its `access` (see
   Session and guards), and add its component to `app/pages.ts`. Declared
-  pages stay v0 for users.
+  pages stay v0 for users. Page keys are `UN01`–`UN20` and `LW01`–`LW07`
+  (the redesigned pages), `PORT-<NAME>` (a v0 page ported without a
+  redesign, e.g. `PORT-LW-CHECKOUT`) and `DEMO-<NAME>` (dev-routes demos);
+  upper-case letters and digits, hyphen-separated.
 - **Register** it, in its go-live task only (D9), by adding its key to
   `REGISTERED_PAGES`. Its v0 URLs then redirect to v1; reverting is that line.
   v1 renders outside v0's `PersistentLogin` and `RequireAuth`, behind its own
@@ -298,13 +301,17 @@ only when a v1 page first renders.
 a login.
 
 - Read it with `useSession()` from `@v1/lib/session`; a guest-only page has
-  none.
+  none. A `public` page reads it with `useOptionalSession()`, which gives
+  `null` for a guest instead of throwing.
 - Each registry entry's `access` picks its guard (`app/session/guard.ts`):
-  `guest`, `authenticated`, `admin` (not shipped to OSS, as in v0) or
+  `guest` (signed out only), `public` (anyone: a guest opens it with no
+  session and no gates, a signed-in user as for `authenticated`),
+  `authenticated`, `admin` (not shipped to OSS, as in v0) or
   `platform-admin` (cloud's `route.platform-admin` slot decides; OSS denies
-  it). A route with `:orgName` also needs that organisation to be current.
+  it). A signed-in route with `:orgName` also needs that organisation to be
+  current.
 - Cloud's entitlement gates fill the `route.entitlement` slot around every
-  signed-in page.
+  signed-in page, a signed-in visit to a `public` page included.
 - Permissions come from `lib/permissions.ts`. A page removes what the user
   may not do; it never shows it disabled.
 
@@ -318,7 +325,8 @@ a login.
   `v1Routes` pattern starts with `/llm-whisperer/:orgName/`, Document Studio
   when every one starts with `/:orgName/`. A guest page, one outside an
   organisation, or one whose routes span both prefixes gets `null` and
-  renders without a shell. The shell sits inside the gates, so a
+  renders without a shell; so does a `public` page, signed in or not, so
+  its frame does not change with the session. The shell sits inside the gates, so a
   gate that withholds the page (cloud's entitlement screen, no permission)
   shows without the shell; the page's error boundary and loading state sit
   inside it, so a page error keeps the rail. `VersionSwitch` does not key the

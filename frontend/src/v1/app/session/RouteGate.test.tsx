@@ -347,6 +347,34 @@ describe("RouteGate", () => {
     expect((await landed()).at).toBe("/landing");
   });
 
+  it("renders a public page for a guest, past no cloud gate", async () => {
+    mockApi(...guestHandlers());
+    const entitlement = vi.fn(passThrough("entitled"));
+    renderGate("public", {
+      wrap: gates({ "route.entitlement": entitlement }),
+      page: <p>public page</p>,
+    });
+    expect(await screen.findByText("public page")).toBeInTheDocument();
+    expect(screen.queryByText(/entitled:/)).not.toBeInTheDocument();
+    expect(entitlement).not.toHaveBeenCalled();
+  });
+
+  it("renders a public page for a member inside the entitlement gate, with the session", async () => {
+    mockApi(...sessionHandlers(member));
+    renderGate("public", {
+      wrap: gates({ "route.entitlement": passThrough("entitled") }),
+    });
+    expect(await screen.findByText(/entitled:/)).toHaveTextContent(
+      "entitled: page for Ada in Example Org",
+    );
+  });
+
+  it("sends a member on a public page naming another organisation to the current one", async () => {
+    mockApi(...sessionHandlers(member));
+    renderGate("public", { route: "/someone-else/page" });
+    expect((await landed()).at).toBe("/landing");
+  });
+
   it("shows a failed load inline with Retry", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     mockApi(

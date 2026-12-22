@@ -13,6 +13,7 @@ const sessions = { guest: null, member, admin } as const;
 // Route type × user → decision, on a URL in the user's organisation.
 const MATRIX: Record<RouteAccess, Record<Who, GuardDecision>> = {
   guest: { guest: "allow", member: "enter-app", admin: "enter-app" },
+  public: { guest: "allow", member: "allow", admin: "allow" },
   authenticated: { guest: "sign-in", member: "allow", admin: "allow" },
   admin: { guest: "sign-in", member: "no-permission", admin: "allow" },
   "platform-admin": {
@@ -36,6 +37,7 @@ describe("guardRoute", () => {
   });
 
   it.each([
+    "public",
     "authenticated",
     "admin",
     "platform-admin",

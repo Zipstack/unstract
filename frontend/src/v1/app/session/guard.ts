@@ -38,6 +38,9 @@ export function guardRoute({
   if (access === "guest") {
     return session ? "enter-app" : "allow";
   }
+  if (access === "public" && !session) {
+    return "allow";
+  }
   if (!session) {
     return "sign-in";
   }
