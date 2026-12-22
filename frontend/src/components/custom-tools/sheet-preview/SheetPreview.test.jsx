@@ -1,4 +1,10 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { SpreadsheetError } from "@v1";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { columnName, SheetPreview } from "./SheetPreview";
@@ -491,6 +497,59 @@ describe("SheetPreview", () => {
       fireEvent.click(screen.getByRole("button", { name: "Load all rows" }));
     });
     expect(handles[0].loadAll).toHaveBeenCalledWith(0);
+  });
+
+  it("keeps a merge's text in the table once its first column scrolls away", async () => {
+    const { open } = opener(
+      Promise.resolve({
+        sheets: [
+          sheet({
+            columnCount: 120,
+            merges: [{ top: 0, left: 0, bottom: 0, right: 119 }],
+          }),
+        ],
+      }),
+    );
+    const { container } = await renderPreview(open);
+    const body = container.querySelector("section");
+    await act(async () => {
+      body.scrollLeft = 96 * 80;
+      fireEvent.scroll(body);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const table = screen.getByRole("table");
+    const anchor = within(table).getByText("A1");
+    expect(anchor.tagName).toBe("TD");
+    expect(anchor).toHaveAttribute("aria-colindex", "1");
+    expect(anchor.closest("tr")).toHaveAttribute("aria-rowindex", "1");
+  });
+
+  it("keeps a tall merge's text in the table once its first row scrolls away", async () => {
+    const { open } = opener(
+      Promise.resolve({
+        sheets: [
+          sheet({
+            rowCount: 5000,
+            merges: [{ top: 150, left: 0, bottom: 400, right: 1 }],
+          }),
+        ],
+      }),
+    );
+    const { container } = await renderPreview(open);
+    const body = container.querySelector("section");
+    await act(async () => {
+      body.scrollTop = 24 * 350;
+      fireEvent.scroll(body);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const anchor = within(screen.getByRole("table")).getByText("A151");
+    expect(anchor.closest("tr")).toHaveAttribute("aria-rowindex", "151");
   });
 
   it("says when rows past the Load all limit can't be read", async () => {

@@ -295,7 +295,6 @@ function DocumentManager({ generateIndex, handleUpdateTool, handleDocChange }) {
           ? spreadsheetFormatOf(mimeType, selectedDoc?.document_name)
           : null;
         if (format) {
-          // Excel: preview the original file instead of the placeholder text.
           fetchSpreadsheet(
             selectedDoc?.document_id,
             selectedDoc?.document_name,

@@ -125,7 +125,6 @@ function useSpreadsheet(source, open = openSpreadsheet) {
     [handle, failWith],
   );
 
-  /** Opens the file again in place of a worker a timeout ended. */
   const reopen = useCallback(
     (dead) => {
       if (!source) {
