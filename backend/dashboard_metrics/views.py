@@ -2,7 +2,7 @@
 
 import logging
 from collections import defaultdict
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from typing import Any
 
 from agent_kv.models import JobExtractor
@@ -34,6 +34,8 @@ from utils.user_context import UserContext
 from .attention import collect_attention
 from .attribution import failure_attribution
 from .cache import (
+    CACHE_TTL_OVERVIEW,
+    build_cache_key,
     cache_metrics_response,
     mget_metrics_buckets,
     mset_metrics_buckets,
@@ -154,6 +156,7 @@ def _fetch_live_series(
 # Thresholds for automatic source selection (in days)
 HOURLY_MAX_DAYS = 7  # Use hourly for ≤7 days
 DAILY_MAX_DAYS = 90  # Use daily for ≤90 days, monthly for >90 days
+PAGE_TOTALS_MAX_RANGE = timedelta(days=30)  # As for workflow-token-usage
 
 
 class MetricsRateThrottle(UserRateThrottle):
@@ -1167,6 +1170,53 @@ class DashboardMetricsViewSet(viewsets.ReadOnlyModelViewSet):
                 "deployments": data,
             }
         )
+
+    @action(detail=False, methods=["get"], url_path="page-totals")
+    def page_totals(self, request: Request) -> Response:
+        """Pages in the range, split into workflow runs and the rest.
+
+        Reads ``page_usage`` live, over the same hours or UTC days as ``overview``,
+        so ``total`` is the overview's ``pages_processed`` once that is aggregated.
+        Limited to the last 30 days of the range, like ``workflow-token-usage``.
+
+        Query Parameters:
+            start_date, end_date: As for ``overview``
+            refresh: If "true", bypass cache
+
+        Returns:
+            200: ``total``, ``deployments`` and ``other`` (Prompt Studio)
+        """
+        organization = self._get_organization()
+        start_date, end_date, source, _ = self._overview_metrics(request)
+        if end_date - start_date > PAGE_TOTALS_MAX_RANGE:
+            start_date = end_date - PAGE_TOTALS_MAX_RANGE
+            source = "daily"
+
+        if source == "hourly":
+            first, last = (
+                d.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+                for d in (start_date, end_date)
+            )
+            until = last + timedelta(hours=1)
+        else:
+            first, last = (
+                datetime.combine(d.date(), time.min, tzinfo=UTC)
+                for d in (start_date, end_date)
+            )
+            until = last + timedelta(days=1)
+
+        # Keyed on the whole hours or days, not the minute the dashboard sends, so
+        # a reload finds it.
+        dates = {"start_date": first.isoformat(), "end_date": until.isoformat()}
+        cache_key = build_cache_key(str(organization.id), "page_totals", dates)
+        refresh = request.query_params.get("refresh", "").lower() == "true"
+        totals = None if refresh else cache.get(cache_key)
+        if totals is None:
+            totals = MetricsQueryService.get_page_totals(
+                organization.organization_id, first, until
+            )
+            cache.set(cache_key, totals, CACHE_TTL_OVERVIEW)
+        return Response({**dates, **totals})
 
     @action(detail=False, methods=["get"], url_path="attention")
     def attention(self, request: Request) -> Response:
