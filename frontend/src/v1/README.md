@@ -260,7 +260,7 @@ only when a v1 page first renders.
   `/:orgName/...` and `/llm-whisperer/...` as disjoint. It is a reservation
   by v0's cloud router, which serves `/llm-whisperer/...` ahead of
   `/:orgName/`; the backend does not refuse an organisation of that name.
-- Declared pages: `LW05`, LLMWhisperer's My Account (`/llm-whisperer/:orgName/account`, the v0 URL kept), cloud only, a host for the `page.lw-account` slot (see Plugins). The rail's My Account links to it.
+- Live pages: `LW05`, LLMWhisperer's My Account (`/llm-whisperer/:orgName/account`, the v0 URL kept), cloud only, a host for the `page.lw-account` slot (see Plugins). The rail's My Account links to it.
 - Human Review's old-version preference is per user, per browser, in
   localStorage (`unstract.v1.oldVersion.<userId>`). `setOldVersion(on)` sets
   it, and the switch then moves the user to the mapped screen without a

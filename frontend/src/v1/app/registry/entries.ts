@@ -30,7 +30,7 @@ export const PAGES: readonly RegistryEntry[] = [
 ];
 
 /** The pages users get as v1 (D9): a page's go-live task adds its key here. */
-export const REGISTERED_PAGES: readonly PageKey[] = [];
+export const REGISTERED_PAGES: readonly PageKey[] = ["LW05"];
 
 /**
  * Development-only demo pages that prove the switch. Registered only in a
