@@ -17,7 +17,7 @@ const NOT_AVAILABLE = (
   <EmptyState
     icon={RAIL_ICONS["lw-account"]}
     title="My Account is not available in this build"
-    description="This build does not include LLMWhisperer."
+    description="My Account is part of LLMWhisperer on Unstract Cloud."
   />
 );
 
@@ -26,7 +26,7 @@ const LOADING = <LoadingDetail label="Loading My Account" />;
 const FAILED = (
   <ErrorPanel
     title="My Account could not be loaded"
-    description="Reload the page to try again."
+    description="Something went wrong while loading this page."
     onRetry={() => window.location.reload()}
     retryLabel="Reload"
   />
