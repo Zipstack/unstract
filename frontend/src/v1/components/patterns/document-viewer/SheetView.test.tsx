@@ -220,6 +220,51 @@ describe("SheetView", () => {
     expect(container.querySelector("[data-merge]")?.textContent).toBe("A151");
   });
 
+  it("keeps a merge's text in the table once its first column scrolls away", async () => {
+    // A wide merge across row 1 whose first cell, A1, is far left of view.
+    const { container } = await renderSheets([
+      sheet({
+        columnCount: 120,
+        merges: [{ top: 0, left: 0, bottom: 0, right: 119 }],
+      }),
+    ]);
+    const body = scrollBody(container);
+    await act(async () => {
+      body.scrollLeft = 96 * 80;
+      fireEvent.scroll(body);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const table = screen.getByRole("table");
+    const anchor = within(table).getByText("A1");
+    expect(anchor.tagName).toBe("TD");
+    expect(anchor.getAttribute("aria-colindex")).toBe("1");
+    expect(anchor.closest("tr")?.getAttribute("aria-rowindex")).toBe("1");
+    expect(within(table).getAllByText("A1")).toHaveLength(1);
+  });
+
+  it("keeps a tall merge's text in the table once its first row scrolls away", async () => {
+    const { container } = await renderSheets([
+      sheet({
+        rowCount: 5000,
+        merges: [{ top: 150, left: 0, bottom: 400, right: 1 }],
+      }),
+    ]);
+    const body = scrollBody(container);
+    await act(async () => {
+      body.scrollTop = 24 * 350;
+      fireEvent.scroll(body);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const anchor = within(screen.getByRole("table")).getByText("A151");
+    expect(anchor.closest("tr")?.getAttribute("aria-rowindex")).toBe("151");
+  });
+
   it("drops the oldest blocks once their text passes the budget", async () => {
     // Every cell holds 1,000 characters, so each block holds 5,000,000.
     const long = "x".repeat(1_000);
