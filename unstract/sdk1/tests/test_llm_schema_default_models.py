@@ -21,6 +21,12 @@ STATIC_DIR = (
     / "static"
 )
 
+EXPECTED_DEFAULT_MODELS = {
+    "openai.json": "gpt-5.6-luna",
+    "gemini.json": "gemini-3.8-flash",
+    "anthropic.json": "claude-haiku-5-5",
+}
+
 RETIRED_DEFAULT_MODELS = {
     "openai.json": {"gpt-3.5-turbo", "gpt-4", "gpt-4-turbo", "o1", "o3-mini", "o4-mini"},
     "gemini.json": {
@@ -32,6 +38,12 @@ RETIRED_DEFAULT_MODELS = {
     },
     "anthropic.json": {"claude-instant-1.2", "claude-2.1", "claude-3-opus-20240229"},
 }
+
+
+@pytest.mark.parametrize("schema_name", sorted(EXPECTED_DEFAULT_MODELS))
+def test_model_default_matches_expected(schema_name: str) -> None:
+    props = json.loads((STATIC_DIR / schema_name).read_text())["properties"]
+    assert props["model"]["default"] == EXPECTED_DEFAULT_MODELS[schema_name]
 
 
 @pytest.mark.parametrize("schema_name", sorted(RETIRED_DEFAULT_MODELS))
