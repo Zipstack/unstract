@@ -256,6 +256,21 @@ function SheetGrid({ sheet, index, readBlock, scrollRef }: SheetGridProps) {
     [merges, firstRow, lastRow, firstColumn, lastColumn],
   );
 
+  // Merges in view whose first cell, which holds their text, is outside the
+  // rendered rows or columns. The table gets that cell too, so assistive
+  // technology still reads the text the merged box shows.
+  const offscreenAnchors = useMemo(
+    () =>
+      visibleMerges.filter(
+        (merge: CellRange) =>
+          merge.top < firstRow ||
+          merge.top > lastRow ||
+          merge.left < firstColumn ||
+          merge.left > lastColumn,
+      ),
+    [visibleMerges, firstRow, lastRow, firstColumn, lastColumn],
+  );
+
   // Fetch the blocks the visible cells fall in that are not cached yet, and
   // those holding the text of visible merges, which is in their top-left cell.
   useEffect(() => {
@@ -390,6 +405,23 @@ function SheetGrid({ sheet, index, readBlock, scrollRef }: SheetGridProps) {
   const cell =
     "ui:absolute ui:box-border ui:overflow-hidden ui:border-r ui:border-b ui:border-border ui:px-1.5 ui:text-ellipsis ui:whitespace-nowrap";
 
+  // A merge's first cell, drawn where it is; the merged box covers it.
+  const anchorCell = (merge: CellRange) => (
+    <td
+      key={`anchor:${merge.left}`}
+      aria-colindex={merge.left + 1}
+      className={cn(cell, "ui:top-0 ui:block", X, W, H, LH)}
+      style={{
+        "--x": `${columnStarts[merge.left]}px`,
+        "--w": `${columnStarts[merge.left + 1] - columnStarts[merge.left]}px`,
+        "--h": `${rowStarts[merge.top + 1] - rowStarts[merge.top]}px`,
+        "--lh": `${rowStarts[merge.top + 1] - rowStarts[merge.top]}px`,
+      }}
+    >
+      {textAt(merge.top, merge.left)}
+    </td>
+  );
+
   return (
     <div className="ui:relative ui:min-h-0 ui:flex-1 ui:overflow-hidden ui:bg-card ui:text-body-small ui:text-card-foreground">
       <div
@@ -499,12 +531,31 @@ function SheetGrid({ sheet, index, readBlock, scrollRef }: SheetGridProps) {
                     {textAt(row.index, column.index)}
                   </td>
                 ))}
+                {offscreenAnchors
+                  .filter((merge) => merge.top === row.index)
+                  .map(anchorCell)}
               </tr>
             ))}
+            {offscreenAnchors
+              .filter((merge) => merge.top < firstRow || merge.top > lastRow)
+              .map((merge) => (
+                <tr
+                  key={`anchor:${merge.top}:${merge.left}`}
+                  aria-rowindex={merge.top + 1}
+                  className={cn("ui:absolute ui:left-0 ui:block", Y, W, H)}
+                  style={{
+                    "--y": `${rowStarts[merge.top]}px`,
+                    "--h": `${rowStarts[merge.top + 1] - rowStarts[merge.top]}px`,
+                    "--w": `${columns.getTotalSize()}px`,
+                  }}
+                >
+                  {anchorCell(merge)}
+                </tr>
+              ))}
           </tbody>
         </table>
-        {/* Merged cells drawn over the cells they span. The anchor cell
-            underneath already carries the text for assistive technology. */}
+        {/* Merged cells drawn over the cells they span. The first cell
+            underneath carries the text for assistive technology. */}
         <div
           aria-hidden="true"
           className="ui:pointer-events-none ui:absolute ui:top-0 ui:left-0"
