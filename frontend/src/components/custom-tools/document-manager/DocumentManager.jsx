@@ -1,3 +1,4 @@
+import { spreadsheetFormatOf } from "@v1";
 import { ChevronLeft, ChevronRight, FileText } from "lucide-react";
 import { Button } from "@/components/ui/shims/antd-button";
 import { Space } from "@/components/ui/shims/antd-layout";
@@ -9,7 +10,7 @@ import "@react-pdf-viewer/core/lib/styles/index.css";
 import "@react-pdf-viewer/default-layout/lib/styles/index.css";
 import "@react-pdf-viewer/page-navigation/lib/styles/index.css";
 import PropTypes from "prop-types";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import "./DocumentManager.css";
 
@@ -24,6 +25,7 @@ import { useSessionStore } from "../../../store/session-store";
 import { DocumentViewer } from "../document-viewer/DocumentViewer";
 import { ManageDocsModal } from "../manage-docs-modal/ManageDocsModal";
 import { PdfViewer } from "../pdf-viewer/PdfViewer";
+import { SheetPreview } from "../sheet-preview/SheetPreview";
 import { TextViewer } from "../text-viewer/TextViewer";
 import { TextViewerPre } from "../text-viewer-pre/TextViewerPre";
 
@@ -113,6 +115,14 @@ function DocumentManager({ generateIndex, handleUpdateTool, handleDocChange }) {
 
   const [blobFileUrl, setBlobFileUrl] = useState("");
   const [fileData, setFileData] = useState({});
+  // Tagged with its document so a late download never shows on another.
+  const [sheetFile, setSheetFile] = useState(null);
+  const [isSheetLoading, setIsSheetLoading] = useState(false);
+  const selectedDocIdRef = useRef(selectedDoc?.document_id);
+  selectedDocIdRef.current = selectedDoc?.document_id;
+  // The latest spreadsheet download, shared by the repeat fetches the pane
+  // makes for one document, so the file is downloaded and parsed once.
+  const sheetDownloadRef = useRef(null);
 
   useEffect(() => {
     // Convert blob URL to an object URL
@@ -199,6 +209,7 @@ function DocumentManager({ generateIndex, handleUpdateTool, handleDocChange }) {
     if (viewType === viewTypes.original) {
       setFileUrl("");
       setFileErrMsg("");
+      setIsSheetLoading(false);
     }
 
     if (viewType === viewTypes.extract) {
@@ -218,17 +229,28 @@ function DocumentManager({ generateIndex, handleUpdateTool, handleDocChange }) {
   };
 
   const handleGetDocumentsReq = (getDocsFunc, viewType) => {
-    getDocsFunc(details?.tool_id, selectedDoc?.document_id, viewType)
+    const docId = selectedDoc?.document_id;
+    // A reply for a document the user has left would overwrite the one they
+    // moved to, or start its spreadsheet download and spinner.
+    const isCurrent = () => selectedDocIdRef.current === docId;
+    getDocsFunc(details?.tool_id, docId, viewType)
       .then((res) => {
+        if (!isCurrent()) {
+          return;
+        }
         const data = res?.data || "";
         const mimeType = res?.data?.mime_type || "";
         processGetDocsResponse(data, viewType, mimeType);
       })
       .catch((err) => {
-        handleGetDocsError(err, viewType);
+        if (isCurrent()) {
+          handleGetDocsError(err, viewType);
+        }
       })
       .finally(() => {
-        handleLoadingStateUpdate(viewType, false);
+        if (isCurrent()) {
+          handleLoadingStateUpdate(viewType, false);
+        }
       });
   };
 
@@ -269,12 +291,82 @@ function DocumentManager({ generateIndex, handleUpdateTool, handleDocChange }) {
         // data is text, not base64
         setFileUrl("");
         setFileData({ blob: null, mimeType });
-        // Auto-switch to Raw View for non-PDF files
-        setActiveKey("2");
+        const format = canFetchOriginal
+          ? spreadsheetFormatOf(mimeType, selectedDoc?.document_name)
+          : null;
+        if (format) {
+          fetchSpreadsheet(
+            selectedDoc?.document_id,
+            selectedDoc?.document_name,
+            format,
+          );
+        } else {
+          // Auto-switch to Raw View for non-PDF files
+          setActiveKey("2");
+        }
       }
     } else if (viewType === viewTypes.extract) {
       setExtractTxt(data?.data);
     }
+  };
+
+  // The original-file endpoint is on the private API only, and Simple Prompt
+  // Studio has its own document API; both keep the Raw View fallback.
+  const canFetchOriginal =
+    !isPublicSource && !(isSimplePromptStudio && getDocumentsSps);
+
+  const downloadSpreadsheet = (docId, docName, format) => {
+    const cached = sheetDownloadRef.current;
+    if (cached?.docId === docId && cached.format === format) {
+      return cached.promise;
+    }
+    const download = {
+      docId,
+      format,
+      promise: axiosPrivate({
+        url: `/api/v1/unstract/${sessionDetails?.orgId}/prompt-studio/${details?.tool_id}/document/?document_id=${docId}`,
+        method: "GET",
+        responseType: "arraybuffer",
+      }).then((res) => ({
+        kind: "spreadsheet",
+        data: res.data,
+        format,
+        name: docName,
+      })),
+    };
+    // A failed download is not kept, so the next fetch tries again.
+    download.promise.catch(() => {
+      if (sheetDownloadRef.current === download) {
+        sheetDownloadRef.current = null;
+      }
+    });
+    sheetDownloadRef.current = download;
+    return download.promise;
+  };
+
+  const fetchSpreadsheet = (docId, docName, format) => {
+    if (sheetFile?.docId !== docId) {
+      setIsSheetLoading(true);
+    }
+    downloadSpreadsheet(docId, docName, format)
+      .then((source) => {
+        if (selectedDocIdRef.current === docId) {
+          setSheetFile({ docId, source });
+        }
+      })
+      .catch(() => {
+        if (selectedDocIdRef.current === docId) {
+          setSheetFile(null);
+          setFileErrMsg(
+            "The spreadsheet couldn't be downloaded. The Raw View tab shows the extracted text.",
+          );
+        }
+      })
+      .finally(() => {
+        if (selectedDocIdRef.current === docId) {
+          setIsSheetLoading(false);
+        }
+      });
   };
 
   const handleGetDocsError = (err, viewType) => {
@@ -361,7 +453,39 @@ function DocumentManager({ generateIndex, handleUpdateTool, handleDocChange }) {
     }
   };
 
+  const sheetSource =
+    sheetFile?.docId === selectedDoc?.document_id ? sheetFile.source : null;
+
+  // The first tab's label names what it shows.
+  const isSpreadsheetDoc =
+    canFetchOriginal &&
+    spreadsheetFormatOf(fileData.mimeType ?? "", selectedDoc?.document_name) !==
+      null;
+  const originalViewLabel = isSpreadsheetDoc ? "Spreadsheet View" : "PDF View";
+  const tabItems = items.map((item) => {
+    if (item.key !== "1") {
+      return item;
+    }
+    return {
+      ...item,
+      label: isSimplePromptStudio ? (
+        <Tooltip title={originalViewLabel}>
+          <FileText />
+        </Tooltip>
+      ) : (
+        originalViewLabel
+      ),
+    };
+  });
+
   const renderDoc = (docName, fileUrl, highlightData) => {
+    if (sheetSource) {
+      return (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <SheetPreview key={sheetFile.docId} source={sheetSource} />
+        </div>
+      );
+    }
     // Use mimeType from response for rendering decisions
     if (fileData.mimeType === "application/pdf") {
       return <PdfViewer fileUrl={fileUrl} highlightData={highlightData} />;
@@ -383,7 +507,7 @@ function DocumentManager({ generateIndex, handleUpdateTool, handleDocChange }) {
         <div className="tools-main-tabs">
           <Tabs
             activeKey={activeKey}
-            items={items}
+            items={tabItems}
             onChange={handleActiveKeyChange}
             data-testid="doc-manager-tabs"
             moreIcon={<></>}
@@ -488,10 +612,13 @@ function DocumentManager({ generateIndex, handleUpdateTool, handleDocChange }) {
       {activeKey === "1" && (
         <DocumentViewer
           doc={selectedDoc?.document_name}
-          isLoading={isDocLoading}
+          isLoading={isDocLoading || isSheetLoading}
           isContentAvailable={
             fileUrl?.length > 0 ||
-            (fileData.mimeType && fileData.mimeType !== "application/pdf")
+            sheetSource !== null ||
+            (!fileErrMsg &&
+              fileData.mimeType &&
+              fileData.mimeType !== "application/pdf")
           }
           setOpenManageDocsModal={setOpenManageDocsModal}
           errMsg={fileErrMsg}
