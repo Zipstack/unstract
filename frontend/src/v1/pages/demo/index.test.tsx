@@ -80,6 +80,8 @@ function Where() {
 it.each([
   ["Queue", `/${URL_NAME}/v1-demo-review`, "Review queue"],
   ["Details", `/${URL_NAME}/v1-demo-review/details`, "Review details"],
+  ["Details", `/${URL_NAME}/v1-demo-review/details/`, "Review details"],
+  ["Queue", `/${URL_NAME}/v1-demo-review/`, "Review queue"],
 ])("the review page selects %s from the route", (tab, route, content) => {
   renderV1(<DemoReviewPage />, {
     route,

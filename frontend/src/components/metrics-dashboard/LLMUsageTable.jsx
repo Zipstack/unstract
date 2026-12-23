@@ -1,13 +1,14 @@
+import dayjs from "dayjs";
 import { CircleCheck, CircleX, Info } from "lucide-react";
 import PropTypes from "prop-types";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Alert, Empty, Spin, Tag } from "@/components/ui/shims/antd-leaves";
 import { Tooltip } from "@/components/ui/shims/antd-overlays";
 import { Card, Table, Tabs } from "@/components/ui/shims/antd-structure";
 import { Text } from "@/components/ui/shims/antd-typography";
 
 import { ApiDeployments, ETLIcon, Task, Workflows } from "../../assets/index";
-import { useDeploymentUsage } from "../../hooks/useMetricsData";
+import { useDeploymentUsage, usePageTotals } from "../../hooks/useMetricsData";
 
 import "./MetricsDashboard.css";
 
@@ -124,18 +125,96 @@ const columns = [
   },
 ];
 
+const PAGE_TOTALS = [
+  { key: "total", label: "Total pages" },
+  { key: "deployments", label: "Deployments and workflows" },
+  { key: "other", label: "Prompt Studio and other" },
+];
+
+const PAGE_TOTALS_HELP =
+  "All pages in the selected dates, counted in whole UTC days (hours for 7 " +
+  "days or less) like the Overview tab. The Overview tab can lag behind. " +
+  "Prompt Studio and other also includes runs that have since been deleted.";
+
+// The server cuts a longer range to its last 30 days (DeploymentUsageQuerySerializer).
+const MAX_RANGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+function rangeNote(startDate, endDate) {
+  const end = dayjs(endDate);
+  if (!startDate || !endDate || end.diff(startDate) <= MAX_RANGE_MS) {
+    return null;
+  }
+  const [from, to] = [end.subtract(MAX_RANGE_MS), end].map((date) =>
+    date.format("D MMM YYYY"),
+  );
+  return `Showing ${from} to ${to}: this tab covers up to 30 days`;
+}
+
+function PageTotals({ data, loading, error }) {
+  if (error) {
+    return (
+      <Text type="secondary" className="page-totals">
+        Page totals could not be loaded
+      </Text>
+    );
+  }
+  return (
+    <div className="page-totals" aria-busy={loading}>
+      {PAGE_TOTALS.map(({ key, label }) => (
+        <span key={key}>
+          <Text type="secondary">{label}: </Text>
+          <Text strong>{data?.[key]?.toLocaleString() ?? "-"}</Text>
+        </span>
+      ))}
+      <Tooltip title={PAGE_TOTALS_HELP}>
+        <Info className="llm-usage-info-icon" />
+      </Tooltip>
+    </div>
+  );
+}
+
+PageTotals.propTypes = {
+  data: PropTypes.shape({
+    total: PropTypes.number.isRequired,
+    deployments: PropTypes.number.isRequired,
+    other: PropTypes.number.isRequired,
+  }),
+  loading: PropTypes.bool,
+  error: PropTypes.string,
+};
+
 function DeploymentUsageTable({
   startDate = null,
   endDate = null,
+  overviewStart = null,
+  overviewEnd = null,
   refetchRef = null,
+  refreshRef = null,
+  usageRefreshRefs = null,
 }) {
   const [activeType, setActiveType] = useState("API");
+  const note = rangeNote(startDate, endDate);
 
-  const { data, loading, error, refetch } = useDeploymentUsage(
+  const {
+    data,
+    loading,
+    error,
+    refetch: refetchUsage,
+  } = useDeploymentUsage(
     activeType,
     startDate,
     endDate,
+    usageRefreshRefs?.[activeType],
   );
+  const { refetch: refetchTotals, ...pageTotals } = usePageTotals(
+    overviewStart,
+    overviewEnd,
+    refreshRef,
+  );
+  const refetch = useCallback(() => {
+    refetchUsage();
+    refetchTotals();
+  }, [refetchUsage, refetchTotals]);
 
   // Expose refetch to parent via ref
   useEffect(() => {
@@ -236,6 +315,12 @@ function DeploymentUsageTable({
         <Text strong className="llm-usage-title">
           Usage by Deployment
         </Text>
+        <PageTotals {...pageTotals} />
+        {note && (
+          <Text type="secondary" className="llm-usage-range-note">
+            {note}
+          </Text>
+        )}
       </div>
       <Tabs
         items={deploymentTabs}
@@ -244,11 +329,6 @@ function DeploymentUsageTable({
         size="small"
         className="deployment-type-tabs"
       />
-      {data?.range_truncated && (
-        <Text type="secondary" className="llm-usage-subtitle">
-          Date range was limited to the last 30 days
-        </Text>
-      )}
       {renderContent()}
     </Card>
   );
@@ -257,7 +337,16 @@ function DeploymentUsageTable({
 DeploymentUsageTable.propTypes = {
   startDate: PropTypes.string,
   endDate: PropTypes.string,
+  // The same range with its UTC offset, as the overview takes it.
+  overviewStart: PropTypes.string,
+  overviewEnd: PropTypes.string,
   refetchRef: PropTypes.shape({ current: PropTypes.func }),
+  // The last Refresh, kept by the dashboard for while this tab is closed.
+  refreshRef: PropTypes.shape({ current: PropTypes.object }),
+  // The same for the table, by deployment type: each type has its own request.
+  usageRefreshRefs: PropTypes.objectOf(
+    PropTypes.shape({ current: PropTypes.object }),
+  ),
 };
 
 export { DeploymentUsageTable };
