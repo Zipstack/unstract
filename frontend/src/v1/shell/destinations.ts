@@ -52,7 +52,6 @@ export type Destination = Readonly<{
   plugin?: boolean;
   /** Stored session roles that may see it; absent means everyone. */
   roles?: readonly string[];
-  /** Hidden from a viewer who is not staff. */
   staffOnly?: boolean;
   /** Opens a flyout of these rows instead of navigating. */
   menu?: readonly MenuRow[];
