@@ -1,9 +1,10 @@
 /*
  * Route registry types (UN-4271).
  *
- * This folder's data files (types.ts, entries.ts) import only each other, with
- * `./`, and never touch `import.meta.env`, so a Playwright E2E harness (no
- * Vite, no `@v1` alias) can import them; P0-T09 (UN-4345) wires one in. The
+ * This folder's data files (types.ts, entries.ts) and the checks the harness
+ * also reads (validate.ts, patterns.ts) import only each other, with `./`, and
+ * never touch `import.meta.env`, so a Playwright E2E harness (no Vite, no
+ * `@v1` alias) can import them; P0-T09 (UN-4345) wires one in. The
  * same holds for `lib/oldVersion.ts` (the old-version preference keys), which
  * imports nothing. Keep it that way: `live.ts` reads `import.meta.env` when it
  * loads, so a key the harness needs is declared here, not there.
