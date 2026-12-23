@@ -219,15 +219,21 @@ class ConnectorInstanceViewSet(
         connector_id = self.request.data.get(
             CIKey.CONNECTOR_ID, serializer.instance.connector_id
         )
+        oauth_key_sent = bool(self.request.query_params.get(ConnectorAuthKey.OAUTH_KEY))
         try:
             connector_metadata = self._get_connector_metadata(connector_id)
-        # TODO: Handle specific exceptions instead of using a generic Exception.
-        except Exception as exc:
+        except MissingParamException as exc:
             # A sent oauth-key must be live; a stale one never falls back to
             # the stored settings.
-            if self.request.query_params.get(ConnectorAuthKey.OAUTH_KEY):
-                logger.error(f"Error while obtaining ConnectorAuth: {exc}")
+            if oauth_key_sent:
+                logger.error("OAuth sign-in expired for %s: %s", connector_id, exc)
                 raise OAuthTimeOut from exc
+        # TODO: Handle specific exceptions instead of using a generic Exception.
+        except Exception:
+            # Any other fault is not an expired sign-in: with a key sent it
+            # surfaces as itself rather than asking the user to sign in again.
+            if oauth_key_sent:
+                raise
             # Suppress here to not shout during partial updates
         # Take metadata from instance itself since update
         # is performed on other fields of ConnectorInstance
