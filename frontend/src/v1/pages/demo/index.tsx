@@ -7,13 +7,43 @@
  * DemoLlmWhispererPage, cloud only, renders in the LLMWhisperer shell.
  */
 
-import { useQuery } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { QueryView } from "@v1/components/patterns/QueryView";
-import { adapterQueries } from "@v1/services/adapters";
+import {
+  type ResourceCreateDialogProps,
+  ResourceList,
+} from "@v1/components/patterns/resource-list";
+import type { DataTableColumn } from "@v1/components/ui/data-table";
+import {
+  Dialog,
+  DialogBody,
+  DialogCancel,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+} from "@v1/components/ui/dialog";
+import {
+  defineListState,
+  ListToolbar,
+  toOrdering,
+  useListState,
+} from "@v1/components/ui/list-toolbar";
+import { DrawerSection } from "@v1/components/ui/overlay";
+import { type Adapter, adapterQueries } from "@v1/services/adapters";
+import { http, orgPath } from "@v1/services/http";
 import { ContextBar, TabBar } from "@v1/shell";
 import { useOldVersionStore } from "@v1/stores/oldVersion";
 import { type JSX, useState } from "react";
-import { useMatch, useNavigate, useParams } from "react-router-dom";
+import {
+  useMatch,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from "react-router-dom";
 
 function LlmAdapters(): JSX.Element {
   const adapters = useQuery(adapterQueries.list({ adapterType: "LLM" }));
@@ -34,11 +64,155 @@ function LlmAdapters(): JSX.Element {
   );
 }
 
+// [TEMP] UN-4319 dev preview: the resource list over the real adapter API.
+const ADAPTER_LIST = defineListState({
+  sorts: [
+    { columnId: "name", label: "Name" },
+    { columnId: "modified", label: "Last modified" },
+  ],
+  pageSizes: [5, 10, 25],
+});
+const ORDERING = { name: "adapter_name", modified: "modified_at" };
+
+type AdapterPageRows = Readonly<{ count: number; results: Adapter[] }>;
+
+const ADAPTER_COLUMNS: readonly DataTableColumn<Adapter>[] = [
+  {
+    id: "name",
+    header: "Name",
+    sortKey: "adapter_name",
+    priority: 1,
+    cell: (r) => r.adapter_name,
+  },
+  { id: "provider", header: "Provider", cell: (r) => r.adapter_id },
+  {
+    id: "modified",
+    header: "Last modified",
+    sortKey: "modified_at",
+    cell: (r) => new Date(r.modified_at).toLocaleString(),
+  },
+];
+
+function PreviewCreateDialog({
+  open,
+  onOpenChange,
+}: ResourceCreateDialogProps): JSX.Element {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader title="New LLM profile" />
+        <DialogBody>
+          Dev preview: the page's create dialog opens here.
+        </DialogBody>
+        <DialogFooter>
+          <DialogCancel>Close</DialogCancel>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function AdapterResourceList(): JSX.Element {
+  const list = useListState(ADAPTER_LIST);
+  const client = useQueryClient();
+  const [params] = useSearchParams();
+  const access = (params.get("access") ?? "full") as
+    | "full"
+    | "read-only"
+    | "none";
+  const { search, sort, page, pageSize } = list.state;
+  const query = useQuery({
+    queryKey: ["v1-preview-adapters", search, sort, page, pageSize],
+    queryFn: async ({ signal }) => {
+      const { data } = await http.get<AdapterPageRows>(orgPath("/adapter/"), {
+        params: {
+          adapter_type: "LLM",
+          search: search || undefined,
+          ordering: toOrdering(sort, ORDERING),
+          page,
+          page_size: pageSize,
+        },
+        signal,
+      });
+      return data;
+    },
+    placeholderData: keepPreviousData,
+  });
+  return (
+    <ResourceList<Adapter>
+      title="LLM profiles"
+      contextBar={ContextBar}
+      noun="LLM profile"
+      list={list}
+      data={{
+        status: query.status,
+        rows: query.data?.results,
+        total: query.data?.count,
+        error: query.error?.message,
+        refetch: () => void query.refetch(),
+      }}
+      paging={{ mode: "server" }}
+      access={access}
+      columns={ADAPTER_COLUMNS}
+      getRowId={(r) => r.id}
+      getRowLabel={(r) => r.adapter_name}
+      rowActions={(r) => [
+        {
+          id: "copy",
+          label: "Copy id",
+          changes: false,
+          onSelect: () => void navigator.clipboard?.writeText(r.id),
+        },
+      ]}
+      bulkActions={({ selectedIds }) => (
+        <span data-testid="preview-bulk">{selectedIds.length} selected</span>
+      )}
+      drawer={{
+        title: (r) => r.adapter_name,
+        content: (r) => (
+          <DrawerSection title="Details">
+            <p>Provider: {r.adapter_id}</p>
+            <p>Id: {r.id}</p>
+          </DrawerSection>
+        ),
+        rowQuery: (id) => ({
+          queryKey: ["v1-preview-adapter", id],
+          queryFn: async ({ signal }) =>
+            (await http.get<Adapter>(orgPath(`/adapter/${id}/`), { signal }))
+              .data,
+          retry: false,
+        }),
+      }}
+      create={{ dialog: (p) => <PreviewCreateDialog {...p} /> }}
+      remove={{
+        confirm: () => ({
+          description: "Workflows using this profile stop working.",
+        }),
+        run: async (r) => {
+          await http.delete(orgPath(`/adapter/${r.id}/`));
+          await client.invalidateQueries({ queryKey: ["v1-preview-adapters"] });
+        },
+      }}
+      empty={{
+        title: "No LLM profiles yet",
+        description: "Add one to use it in a workflow.",
+      }}
+      toolbar={
+        <ListToolbar
+          list={list}
+          label="LLM profiles"
+          searchPlaceholder="Search profiles by name"
+        />
+      }
+    />
+  );
+}
+
 export function DemoPage(): JSX.Element {
   return (
     <div className="ui:flex ui:flex-col ui:gap-4" data-testid="v1-demo">
-      <ContextBar title="v1 demo page" />
-      <section className="ui:flex ui:flex-col ui:gap-2">
+      <AdapterResourceList />
+      <section className="ui:flex ui:flex-col ui:gap-2 ui:px-8">
         <h2 className="ui:text-section-title">LLM adapters</h2>
         <LlmAdapters />
       </section>
