@@ -90,7 +90,7 @@ describe("buildLiveRegistry", () => {
   it("with dev routes, the demo pages and previewed pages are live", () => {
     expect(
       livePages({ devRoutes: true, distribution: "cloud", storage: preview }),
-    ).toEqual(["UN05", "DEMO-PAGE", "DEMO-REVIEW", "DEMO-VIEWER"]);
+    ).toEqual(["UN05", "DEMO-PAGE", "DEMO-REVIEW", "DEMO-VIEWER", "DEMO-LLMW"]);
   });
 
   it("drops pages the build's distribution lacks, previewed or not", () => {

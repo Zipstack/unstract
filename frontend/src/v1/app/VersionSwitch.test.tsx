@@ -131,6 +131,11 @@ const demo = buildLiveRegistry({
   distribution: "oss",
   storage: null,
 });
+const cloudDemo = buildLiveRegistry({
+  devRoutes: true,
+  distribution: "cloud",
+  storage: null,
+});
 const empty: LiveRegistry = { pages: [], entries: [] };
 
 /** Every pathname the router passes through, and a handle to navigate. */
@@ -235,6 +240,20 @@ describe("VersionSwitch", () => {
     expect(
       screen.getByTestId("v1-demo").closest("[data-ui-version='v1']"),
     ).not.toBeNull();
+  });
+
+  it("renders the LLMWhisperer demo page in the LLMWhisperer shell", async () => {
+    renderAt("/llm-whisperer/acme/v1-demo", { registry: cloudDemo });
+    expect(await screen.findByTestId("v1-demo-llmw")).toBeTruthy();
+    expect(screen.getByRole("banner")).toHaveTextContent("LLMWhisperer");
+    expect(screen.getByRole("banner")).not.toHaveTextContent("Document Studio");
+  });
+
+  it("redirects the LLMWhisperer demo page's v0 URL to it", async () => {
+    renderAt("/llm-whisperer/acme/v0-demo", { registry: cloudDemo });
+    expect(await screen.findByTestId("v1-demo-llmw")).toBeTruthy();
+    expect(where()).toBe("/llm-whisperer/acme/v1-demo");
+    expect(screen.queryByTestId("v0")).toBeNull();
   });
 
   it("a redirect replaces the history entry, so Back skips the v0 URL", async () => {

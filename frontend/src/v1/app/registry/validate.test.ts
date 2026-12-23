@@ -2,6 +2,7 @@ import { PAGE_COMPONENTS } from "@v1/app/pages";
 import { CHOOSE_ORGANIZATION_PATH, SIGN_IN_PATH } from "@v1/lib/organizations";
 import { describe, expect, it } from "vitest";
 import { DEMO_PAGES, PAGES, REGISTERED_PAGES } from "./entries";
+import { buildLiveRegistry } from "./live";
 import { patternProblem, patternsOverlap } from "./patterns";
 import type { RegistryEntry } from "./types";
 import { registryProblems } from "./validate";
@@ -22,6 +23,30 @@ describe("the app's registry", () => {
     expect(
       declared.filter((p) => !PAGE_COMPONENTS[p.page]).map((p) => p.page),
     ).toEqual([]);
+  });
+
+  it("ships the LLMWhisperer demo page to cloud only", () => {
+    const live = (distribution: "oss" | "cloud" | "onprem") =>
+      buildLiveRegistry({
+        devRoutes: true,
+        distribution,
+        storage: null,
+      }).entries.map((e) => e.page);
+    expect(live("cloud")).toContain("DEMO-LLMW");
+    expect(live("oss")).not.toContain("DEMO-LLMW");
+    expect(live("onprem")).not.toContain("DEMO-LLMW");
+  });
+
+  it("ships LLMWhisperer's My Account (LW05) to cloud only, even previewed", () => {
+    const live = (distribution: "oss" | "cloud" | "onprem") =>
+      buildLiveRegistry({
+        devRoutes: true,
+        distribution,
+        storage: { getItem: () => '["LW05"]' },
+      }).entries.map((e) => e.page);
+    expect(live("cloud")).toContain("LW05");
+    expect(live("oss")).not.toContain("LW05");
+    expect(live("onprem")).not.toContain("LW05");
   });
 
   // The guard sends users to these v0 pages; a v1 page there would redirect to itself.
@@ -238,6 +263,13 @@ describe("patterns", () => {
     ["/:o/a/*", "/:o/a/b/c", true],
     ["/:o/a/*", "/:o/b/c", false],
     ["/:o/A", "/:o/a", true],
+    ["/:orgName/flows/:id", "/llm-whisperer/:orgName/v1-demo", false],
+    ["/:o/a", "/llm-whisperer/a", false],
+    ["/:o", "/llm-whisperer", false],
+    ["/:o/a", "/LLM-Whisperer/a", false],
+    ["/x/:o/a", "/x/llm-whisperer/a", true],
+    ["/*", "/llm-whisperer/:o/a", true],
+    ["/llm-whisperer/:o/a", "/llm-whisperer/:o/a", true],
   ])("%s and %s overlap: %s", (a, b, expected) => {
     expect(patternsOverlap(a, b)).toBe(expected);
     expect(patternsOverlap(b, a)).toBe(expected);
