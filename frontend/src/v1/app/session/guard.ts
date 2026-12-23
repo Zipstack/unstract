@@ -38,8 +38,7 @@ export function guardRoute({
   if (access === "guest") {
     return session ? "enter-app" : "allow";
   }
-  // A public page takes the organisation from the session, not the URL, as
-  // v0's marketplace landing does, so its URL's organisation is not checked.
+  // Public pages use the session's organisation, not the URL's.
   if (access === "public") {
     return "allow";
   }
