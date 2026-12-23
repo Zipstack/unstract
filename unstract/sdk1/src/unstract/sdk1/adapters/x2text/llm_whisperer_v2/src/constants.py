@@ -103,6 +103,7 @@ class WhispererConfig:
     LOGGING_LEVEL = "logging_level"
     ADD_LINE_NOS = "add_line_nos"
     INCLUDE_LINE_CONFIDENCE = "include_line_confidence"
+    INCLUDE_WORD_BOXES = "include_word_boxes"
     EXTRACT_ALL_LINES = "extract_all_lines"
     LINES = "lines"
     FILE_NAME = "file_name"

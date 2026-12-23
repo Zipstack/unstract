@@ -47,3 +47,21 @@ def test_page_separator_read_under_legacy_config_key() -> None:
 
     assert params["page_separator"] == "<<< {{page_no}} >>>"
     assert "page_seperator" not in params
+
+
+def test_word_boxes_are_not_requested_by_default() -> None:
+    """A caller that does not ask sends today's parameters, and so does its client."""
+    assert "include_word_boxes" not in _params({})
+
+
+def test_word_boxes_are_requested_with_line_numbers() -> None:
+    """The service needs line numbers for word boxes; highlighting turns them on."""
+    params = LLMWhispererHelper.get_whisperer_params(
+        config={},
+        extra_params=WhispererRequestParams(
+            enable_highlight=True, include_word_boxes=True
+        ),
+    )
+
+    assert params["include_word_boxes"] is True
+    assert params["add_line_nos"] is True

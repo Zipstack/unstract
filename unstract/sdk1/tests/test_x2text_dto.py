@@ -57,6 +57,11 @@ class TestNonBreakingSerialization:
         result = TextExtractionResult(extracted_text="hello")
         assert _serialize(result) == {"extracted_text": "hello"}
 
+    def test_word_metadata_defaults_to_none_and_adds_no_key(self) -> None:
+        meta = TextExtractionMetadata(whisper_hash="abc123")
+        assert meta.word_metadata is None
+        assert _serialize(meta) == {"whisper_hash": "abc123"}
+
 
 class TestImageModeRoundTrip:
     """Metadata carrying page_images must round-trip losslessly."""
