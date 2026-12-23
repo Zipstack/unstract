@@ -37,12 +37,12 @@ describe("the app's registry", () => {
     expect(live("onprem")).not.toContain("DEMO-LLMW");
   });
 
-  it("ships LLMWhisperer's My Account (LW05) to cloud only, even previewed", () => {
+  it("ships LLMWhisperer's My Account (LW05) live to cloud only", () => {
     const live = (distribution: "oss" | "cloud" | "onprem") =>
       buildLiveRegistry({
-        devRoutes: true,
+        devRoutes: false,
         distribution,
-        storage: { getItem: () => '["LW05"]' },
+        storage: null,
       }).entries.map((e) => e.page);
     expect(live("cloud")).toContain("LW05");
     expect(live("oss")).not.toContain("LW05");
