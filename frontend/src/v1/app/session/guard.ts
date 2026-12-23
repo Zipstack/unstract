@@ -18,7 +18,7 @@ export type GuardInput = Readonly<{
  * `allow`: render the page. `sign-in`: to login, remembering the URL.
  * `enter-app`: a signed-in user on a guest-only page goes into the app.
  * `other-organization`: the URL names an organisation that is not the current
- * one; the user goes to the current one instead.
+ * one; the user goes to the current one instead. Never for a `public` page.
  * `no-permission`: the no-permission state. `platform-admin`: the cloud
  * gate decides; without one, no permission.
  */
@@ -38,7 +38,9 @@ export function guardRoute({
   if (access === "guest") {
     return session ? "enter-app" : "allow";
   }
-  if (access === "public" && !session) {
+  // A public page takes the organisation from the session, not the URL, as
+  // v0's marketplace landing does, so its URL's organisation is not checked.
+  if (access === "public") {
     return "allow";
   }
   if (!session) {

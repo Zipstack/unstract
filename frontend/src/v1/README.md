@@ -305,12 +305,16 @@ a login.
   none. A `public` page reads it with `useOptionalSession()`, which gives
   `null` for a guest instead of throwing.
 - Each registry entry's `access` picks its guard (`app/session/guard.ts`):
-  `guest` (signed out only), `public` (anyone: a guest opens it with no
-  session and no gates, a signed-in user as for `authenticated`),
-  `authenticated`, `admin` (not shipped to OSS, as in v0) or
-  `platform-admin` (cloud's `route.platform-admin` slot decides; OSS denies
-  it). A signed-in route with `:orgName` also needs that organisation to be
-  current.
+  `guest` (signed out only), `public`, `authenticated`, `admin` (not shipped
+  to OSS, as in v0) or `platform-admin` (cloud's `route.platform-admin` slot
+  decides; OSS denies it). A signed-in route with `:orgName` also needs that
+  organisation to be current, except a `public` one.
+- A `public` page renders for a guest, with no session and no gates, and for
+  a signed-in visitor without the organisation check: it takes the
+  organisation from the session, whatever `:orgName` its URL names. A
+  signed-in visitor whose session load stops before the guard (no
+  organisation, several and none chosen, access removed, or the 412 of an
+  ended session) is still handled as on any page.
 - Cloud's entitlement gates fill the `route.entitlement` slot around every
   signed-in page, a signed-in visit to a `public` page included.
 - Permissions come from `lib/permissions.ts`. A page removes what the user

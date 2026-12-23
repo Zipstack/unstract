@@ -369,9 +369,21 @@ describe("RouteGate", () => {
     );
   });
 
-  it("sends a member on a public page naming another organisation to the current one", async () => {
+  it("renders a public page naming another organisation for a member, with the member's session", async () => {
     mockApi(...sessionHandlers(member));
-    renderGate("public", { route: "/someone-else/page" });
+    renderGate("public", {
+      route: "/someone-else/page",
+      wrap: gates({ "route.entitlement": passThrough("entitled") }),
+    });
+    expect(await screen.findByText(/entitled:/)).toHaveTextContent(
+      "entitled: page for Ada in Example Org",
+    );
+    expect(screen.queryByTestId("where")).not.toBeInTheDocument();
+  });
+
+  it("still sends a member on an authenticated page naming another organisation away", async () => {
+    mockApi(...sessionHandlers(member));
+    renderGate("authenticated", { route: "/someone-else/page" });
     expect((await landed()).at).toBe("/landing");
   });
 

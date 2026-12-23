@@ -37,7 +37,6 @@ describe("guardRoute", () => {
   });
 
   it.each([
-    "public",
     "authenticated",
     "admin",
     "platform-admin",
@@ -46,6 +45,18 @@ describe("guardRoute", () => {
       expect(
         guardRoute({ access, session, urlOrganization: "someone-else" }),
       ).toBe("other-organization");
+    }
+  });
+
+  it("renders a public route for a signed-in user whatever organisation its URL names", () => {
+    for (const session of [member, admin]) {
+      expect(
+        guardRoute({
+          access: "public",
+          session,
+          urlOrganization: "someone-else",
+        }),
+      ).toBe("allow");
     }
   });
 
