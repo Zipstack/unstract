@@ -32,9 +32,12 @@ Every export takes a `ProfileTarget`, the one switch between kinds:
 - **Step one**: a logo grid with search, Popular first, then all providers A–Z.
   No Op adapters are never listed (D12). Names are normalised for display
   (`normaliseProviderName`: "AzureOpenAIEmbedding" reads "Azure OpenAI").
-- **Step two**: the provider's JSON schema as a form (`SchemaForm`, a seam until
-  P1-T20). Password-format fields are `SecretField`s. A schema that fails to
-  load shows an error with Retry and keeps the provider chosen.
+- **Step two**: the provider's JSON schema as a form, through
+  `@v1/components/patterns/schema-form` (P1-T20): `withDefaults` seeds it,
+  `validate` checks it and `submitValues` builds the payload, which keeps the
+  stored keys the form does not show. A stored sign-in is dropped once the
+  form authenticates another way. A schema that fails to load shows an error
+  with Retry and keeps the provider chosen.
 - **Test connection** sends the unsaved settings and shows Connected, or the
   failure with the server's cause and request id. Changing a setting clears
   the result. Saving without a test is allowed; the profile then shows the
@@ -76,7 +79,9 @@ const remove = useDeleteProfile(api, { usedIn: (p) => openUsedIn(p.id) });
   allow: an Unstract-provisioned adapter can be deleted by any member and
   edited by no one, and a deprecated one can no longer be edited. Views remove what the user
   may not do; they never show it disabled. The drawer shows an adapter's
-  settings only to owners and admins, as the backend allows.
+  settings only to owners and admins, as the backend allows: an object's own
+  settings under its label (`Proxy · Host`), secrets as "Stored encrypted",
+  and hidden fields never.
 - `ProfileListSeam` wires all of it to a plain list. It is a seam for P2-T04's
   resource list page and goes when that lands.
 
@@ -99,10 +104,7 @@ of the kind. Endpoints (no backend change):
 
 ## Seams
 
-- `schema-form/` stands in for P1-T20's `SchemaForm` (UN-4416). It covers what
-  the adapter and connector schemas use: `properties`, `required`, `allOf`,
-  `if`/`then`/`else`, `oneOf`/`anyOf` variants and enum `dependencies`. Swap it
-  for P1-T20 behind the same props.
-- `ProfileListSeam` stands in for P2-T04's list page (UN-4319).
+- `ProfileListSeam` stands in for P2-T04's list page (UN-4319), until that
+  merges.
 - `/:orgName/v1-demo/profiles` (dev routes only) mounts every list for the
   E2E run and dev testing.

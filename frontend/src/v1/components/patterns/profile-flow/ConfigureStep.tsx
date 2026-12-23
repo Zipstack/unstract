@@ -1,4 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  fieldKeys,
+  type JsonSchema,
+  resolveSchema,
+  SchemaForm,
+  submitValues,
+  validate,
+  withDefaults,
+} from "@v1/components/patterns/schema-form";
 import { Button, Link } from "@v1/components/ui/button";
 import {
   DialogBody,
@@ -14,16 +23,6 @@ import { toast } from "@v1/lib/notify";
 import { ApiError, mapFieldErrors } from "@v1/services/errors";
 import { type JSX, useMemo, useState } from "react";
 import { isSignInExpired, type ProfileApi, type TestOutcome } from "./api";
-import {
-  fieldKeys,
-  type JsonSchema,
-  resolveSchema,
-  submittable,
-  VARIANT_PREFIX,
-  validate,
-  withDefaults,
-} from "./schema-form/resolve";
-import { SchemaForm } from "./schema-form/SchemaForm";
 import type { Profile, Provider } from "./types";
 import { type OAuthState, useOAuthSignIn } from "./useOAuthSignIn";
 
@@ -258,21 +257,22 @@ function ConfigureForm({
     needsOAuth &&
     ((!storedTokens && !oauthKey) || oauth.state.status === "pending");
 
-  // Shown fields, plus what the form does not show: OAuth tokens, object
-  // settings and their defaults. Fields of hidden branches are dropped, and
-  // so is a stored sign-in once the form authenticates another way.
+  // Shown fields, plus what the form does not show (OAuth tokens, settings
+  // it cannot show). A stored sign-in is dropped once the form authenticates
+  // another way.
   const payload = () => {
+    const all = submitValues(schema, values);
+    if (needsOAuth || oauthBackend === null) {
+      return all;
+    }
     const fields = fieldKeys(schema);
-    const kept = Object.fromEntries(
-      Object.entries(values).filter(
-        ([key]) =>
-          !fields.has(key) &&
-          !key.startsWith(VARIANT_PREFIX) &&
-          (needsOAuth || oauthBackend === null || !OAUTH_KEYS.has(key)),
+    return Object.fromEntries(
+      Object.entries(all).filter(
+        ([key]) => fields.has(key) || !OAUTH_KEYS.has(key),
       ),
     );
-    return { ...kept, ...submittable(resolved, values) };
   };
+  const fieldNames = () => [...fieldKeys(schema)];
 
   const check = (): boolean => {
     const found = validate(resolved, values);
@@ -308,10 +308,7 @@ function ConfigureForm({
       onSaved(profile);
     },
     onError: (error) => {
-      const { fields } = mapFieldErrors(
-        error,
-        resolved.fields.map((f) => f.name),
-      );
+      const { fields } = mapFieldErrors(error, fieldNames());
       setErrors(fields as Record<string, string>);
       if (isSignInExpired(error)) {
         oauth.reset();
@@ -321,10 +318,7 @@ function ConfigureForm({
   });
 
   const formError = save.isError
-    ? mapFieldErrors(
-        save.error,
-        resolved.fields.map((f) => f.name),
-      ).form
+    ? mapFieldErrors(save.error, fieldNames()).form
     : null;
   const busy = test.isPending || save.isPending;
 

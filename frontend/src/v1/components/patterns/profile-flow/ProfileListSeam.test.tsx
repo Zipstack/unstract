@@ -416,6 +416,59 @@ describe("ProfileListSeam", () => {
     expect(within(drawer).getByText("4096")).toBeInTheDocument();
   });
 
+  it("lists an object's own settings in the drawer, secrets still hidden, hidden fields never", async () => {
+    const { path } = api(DEFAULT_SESSION);
+    mockApi(
+      http.get(path("/adapter_schema/"), () =>
+        HttpResponse.json({
+          json_schema: {
+            ...openaiSchema.json_schema,
+            properties: {
+              ...(openaiSchema.json_schema.properties as object),
+              proxy: {
+                type: "object",
+                title: "Proxy",
+                properties: {
+                  host: { type: "string", title: "Host" },
+                  password: {
+                    type: "string",
+                    title: "Proxy password",
+                    format: "password",
+                  },
+                },
+              },
+              region_hint: {
+                type: "string",
+                title: "Region hint",
+                "ui:widget": "hidden",
+              },
+            },
+          },
+        }),
+      ),
+      http.get(path("/adapter/a1/"), () =>
+        HttpResponse.json({
+          ...openaiDetail,
+          adapter_metadata: {
+            ...openaiDetail.adapter_metadata,
+            proxy: { host: "proxy.internal", password: "hunter2" },
+            region_hint: "eu",
+          },
+        }),
+      ),
+    );
+    const { user } = renderList();
+    await user.click(await screen.findByText("gpt prod"));
+    const drawer = await screen.findByTestId("profile-drawer");
+    expect(await within(drawer).findByText("Proxy · Host")).toBeInTheDocument();
+    expect(within(drawer).getByText("proxy.internal")).toBeInTheDocument();
+    expect(
+      within(drawer).getByText("Proxy · Proxy password"),
+    ).toBeInTheDocument();
+    expect(within(drawer).queryByText(/hunter2/)).not.toBeInTheDocument();
+    expect(within(drawer).queryByText("Region hint")).not.toBeInTheDocument();
+  });
+
   it("hides the password inside a connection URL in the drawer", async () => {
     const { path } = api(DEFAULT_SESSION);
     mockApi(

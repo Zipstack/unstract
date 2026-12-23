@@ -4,6 +4,7 @@
  */
 
 import type { UseQueryOptions } from "@tanstack/react-query";
+import type { JsonSchema } from "@v1/components/patterns/schema-form";
 import {
   type Adapter,
   type AdapterDetail,
@@ -33,7 +34,6 @@ import {
 } from "@v1/services/connectors";
 import { ApiError } from "@v1/services/errors";
 import { isNoOpProvider, normaliseProviderName } from "./providers";
-import type { JsonSchema } from "./schema-form/resolve";
 import type {
   Profile,
   ProfileSettings,

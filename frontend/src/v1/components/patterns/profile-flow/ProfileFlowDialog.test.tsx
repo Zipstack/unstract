@@ -853,23 +853,28 @@ describe("ProfileFlowDialog: connectors", () => {
 });
 
 describe("ProfileFlowDialog: review fixes", () => {
-  it("keeps settings the form cannot show when editing", async () => {
+  it("keeps nested settings and those the form cannot show when editing", async () => {
     const calls = adapterApi();
     const schema = {
       json_schema: {
         ...openaiSchema.json_schema,
         properties: {
           ...(openaiSchema.json_schema.properties as object),
+          // An object the form shows, field by field.
           safety_settings: {
             type: "object",
+            title: "Safety settings",
             properties: {
               hate_speech: {
                 type: "string",
-                enum: ["BLOCK_NONE"],
+                title: "Hate speech",
+                enum: ["BLOCK_NONE", "BLOCK_LOW_AND_ABOVE"],
                 default: "BLOCK_NONE",
               },
             },
           },
+          // An object with no properties: the form cannot show it.
+          extra_headers: { type: "object" },
         },
       },
     };
@@ -881,18 +886,23 @@ describe("ProfileFlowDialog: review fixes", () => {
           adapter_metadata: {
             ...openaiDetail.adapter_metadata,
             safety_settings: { hate_speech: "BLOCK_LOW_AND_ABOVE" },
+            extra_headers: { "x-team": "finance" },
           },
         }),
       ),
     );
     const { user, onSaved } = renderDialog({ editId: "a1" });
     await screen.findByLabelText("Name *");
+    expect(
+      screen.getByRole("combobox", { name: /Hate speech/ }),
+    ).toHaveTextContent("BLOCK_LOW_AND_ABOVE");
     await user.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
     expect(calls.update).toMatchObject([
       {
         adapter_metadata: {
           safety_settings: { hate_speech: "BLOCK_LOW_AND_ABOVE" },
+          extra_headers: { "x-team": "finance" },
         },
       },
     ]);
