@@ -10,10 +10,10 @@ const ORG = member.organization.name;
 type Who = "guest" | "member" | "admin";
 const sessions = { guest: null, member, admin } as const;
 
-// Route type × user → decision, on a URL in the user's organisation.
+// Route type × user → decision, on a URL in the user's organisation (a guest route has none).
 const MATRIX: Record<RouteAccess, Record<Who, GuardDecision>> = {
   guest: { guest: "allow", member: "enter-app", admin: "enter-app" },
-  public: { guest: "allow", member: "allow", admin: "allow" },
+  public: { guest: "sign-in", member: "allow", admin: "allow" },
   authenticated: { guest: "sign-in", member: "allow", admin: "allow" },
   admin: { guest: "sign-in", member: "no-permission", admin: "allow" },
   "platform-admin": {
@@ -37,6 +37,7 @@ describe("guardRoute", () => {
   });
 
   it.each([
+    "public",
     "authenticated",
     "admin",
     "platform-admin",
@@ -48,14 +49,10 @@ describe("guardRoute", () => {
     }
   });
 
-  it("renders a public route for a signed-in user whatever organisation its URL names", () => {
-    for (const session of [member, admin]) {
+  it("renders a public route that names no organisation for anyone", () => {
+    for (const session of [null, member, admin]) {
       expect(
-        guardRoute({
-          access: "public",
-          session,
-          urlOrganization: "someone-else",
-        }),
+        guardRoute({ access: "public", session, urlOrganization: undefined }),
       ).toBe("allow");
     }
   });

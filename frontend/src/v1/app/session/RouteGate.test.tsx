@@ -351,6 +351,7 @@ describe("RouteGate", () => {
     mockApi(...guestHandlers());
     const entitlement = vi.fn(passThrough("entitled"));
     renderGate("public", {
+      route: "/sign-in-page",
       wrap: gates({ "route.entitlement": entitlement }),
       page: <p>public page</p>,
     });
@@ -367,18 +368,6 @@ describe("RouteGate", () => {
     expect(await screen.findByText(/entitled:/)).toHaveTextContent(
       "entitled: page for Ada in Example Org",
     );
-  });
-
-  it("renders a public page naming another organisation for a member, with the member's session", async () => {
-    mockApi(...sessionHandlers(member));
-    renderGate("public", {
-      route: "/someone-else/page",
-      wrap: gates({ "route.entitlement": passThrough("entitled") }),
-    });
-    expect(await screen.findByText(/entitled:/)).toHaveTextContent(
-      "entitled: page for Ada in Example Org",
-    );
-    expect(screen.queryByTestId("where")).not.toBeInTheDocument();
   });
 
   it.each([
@@ -413,9 +402,18 @@ describe("RouteGate", () => {
     expect(screen.queryByTestId("where")).not.toBeInTheDocument();
   });
 
-  it("still sends a member on an authenticated page naming another organisation away", async () => {
+  it.each([
+    "authenticated",
+    "public",
+  ] as const)("sends a member on a %s page naming another organisation away", async (access) => {
     mockApi(...sessionHandlers(member));
-    renderGate("authenticated", { route: "/someone-else/page" });
+    renderGate(access, { route: "/someone-else/page" });
+    expect((await landed()).at).toBe("/landing");
+  });
+
+  it("sends a guest on a public page naming an organisation to sign in", async () => {
+    mockApi(...guestHandlers());
+    renderGate("public");
     expect((await landed()).at).toBe("/landing");
   });
 

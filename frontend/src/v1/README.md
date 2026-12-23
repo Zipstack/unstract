@@ -307,11 +307,12 @@ a login.
 - Each registry entry's `access` picks its guard (`app/session/guard.ts`):
   `guest` (signed out only), `public`, `authenticated`, `admin` (not shipped
   to OSS, as in v0) or `platform-admin` (cloud's `route.platform-admin` slot
-  decides; OSS denies it). A signed-in route with `:orgName` also needs that
-  organisation to be current, except a `public` one.
+  decides; OSS denies it). A route with `:orgName` also needs that
+  organisation to be current.
 - A `public` page renders for a guest, with no session and no gates, and for
-  a signed-in visitor without the organisation check: it takes the
-  organisation from the session, whatever `:orgName` its URL names. A
+  a signed-in visitor, on a URL that names no organisation. On a URL with
+  `:orgName` it is guarded as an `authenticated` page, as v0's `RequireAuth`
+  guards it: a guest goes to sign-in, and the organisation must be current. A
   signed-in visitor whose session load stops before the guard (no
   organisation, several and none chosen, access removed, or the 412 of an
   ended session) is still handled as on any page.

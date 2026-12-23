@@ -24,7 +24,7 @@ export type Distribution = (typeof DISTRIBUTIONS)[number];
 
 /**
  * Who may open a page: `guest` (signed out only, e.g. sign-in), `public`
- * (signed out, or signed in as for `authenticated`; never in a shell),
+ * (anyone on a URL with no `:orgName`; never in a shell),
  * `authenticated` (any member), `admin` (organisation admins) or
  * `platform-admin` (cloud).
  */
@@ -61,8 +61,9 @@ export type RegistryEntry = Readonly<{
   /** The v0 route patterns this page takes over. */
   replaces: readonly string[];
   /**
-   * Who may open it. A pattern with `:orgName` also needs that organisation
-   * current, except on a `public` page. An `admin` page cannot ship to `oss`.
+   * Who may open it. A pattern with `:orgName` also needs a signed-in user
+   * with that organisation current, on a `public` page too. An `admin` page
+   * cannot ship to `oss`.
    */
   access: RouteAccess;
   /**
