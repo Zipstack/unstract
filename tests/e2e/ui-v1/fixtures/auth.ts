@@ -31,6 +31,7 @@ import {
   ORG_ID,
   RIG_MANAGED,
 } from "./env.ts";
+import { ORG_SETUP, runOrgSetup } from "./org-setup.ts";
 import { settle } from "./settle.ts";
 import { test as base } from "./storage.ts";
 
@@ -425,6 +426,12 @@ export const test = base.extend<AuthFixtures>({
         test.skip(true, reason);
         return;
       }
+      await runOrgSetup(
+        context.request,
+        `${BACKEND_URL}/api/v1/unstract/${signedIn.org.id}`,
+        ORG_SETUP,
+        await csrfHeaders(context),
+      );
       await use({
         role,
         mode,

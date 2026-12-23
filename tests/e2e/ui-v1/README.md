@@ -33,6 +33,7 @@ bun run lint && bun run typecheck
 | `UNSTRACT_E2E_ORG_ID` | The organisation to select; the first one by default |
 | `UNSTRACT_DISTRIBUTION` | `oss` (default), `cloud` or `onprem`: tests tagged for it run. Must match the image's `VITE_DISTRIBUTION` (unset builds as oss), which decides the pages it renders |
 | `UNSTRACT_E2E_LOCAL_STORAGE` | JSON object of string keys and values the browser holds when a test starts, for state a real user would already carry: the browser context starts with it on the app's origin; unset writes nothing, and a malformed value fails the run. A spec can override it with `test.use({ localStorageSeed })` |
+| `UNSTRACT_E2E_ORG_SETUP` | JSON list of paths under `/api/v1/unstract/<orgId>/`, for first-run steps a real user takes before the pages under test are reachable: each is POSTed once per worker after sign-in, and a 2xx, a 409 or a 400 saying it "already exists" counts as done; anything else fails the test. Unset sends nothing; a malformed value fails the run |
 | `UNSTRACT_E2E_A11Y_IMPACT` | Lowest axe impact that fails a scan; default `serious` |
 
 ## Writing a page spec

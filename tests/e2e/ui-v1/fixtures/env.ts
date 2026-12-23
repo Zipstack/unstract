@@ -34,3 +34,10 @@ export const LOCAL_STORAGE_SEED_ENV = "UNSTRACT_E2E_LOCAL_STORAGE";
 export function rawLocalStorageSeed(): string | undefined {
   return process.env[LOCAL_STORAGE_SEED_ENV];
 }
+
+/** Org-scoped POSTs to run after sign-in; see fixtures/org-setup.ts. */
+export const ORG_SETUP_ENV = "UNSTRACT_E2E_ORG_SETUP";
+
+export function rawOrgSetup(): string | undefined {
+  return process.env[ORG_SETUP_ENV];
+}
