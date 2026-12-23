@@ -28,6 +28,9 @@ export const PAGE_COMPONENTS: Readonly<
       default: m.DemoViewerPage,
     })),
   ),
+  "DEMO-LANEB": lazy(() =>
+    import("@v1/pages/demo/lane-b").then((m) => ({ default: m.LaneBPage })),
+  ),
   "DEMO-LLMW": lazy(() =>
     import("@v1/pages/demo").then((m) => ({
       default: m.DemoLlmWhispererPage,

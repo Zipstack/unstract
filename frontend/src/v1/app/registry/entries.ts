@@ -79,6 +79,18 @@ export const DEMO_PAGES: readonly RegistryEntry[] = [
     registeredBy: "P1-T21",
   },
   {
+    // TEST BRANCH ONLY: the Lane B pieces that have no page yet.
+    page: "DEMO-LANEB",
+    v1Routes: ["/:orgName/v1-lane-b"],
+    replaces: ["/:orgName/v0-lane-b"],
+    access: "authenticated",
+    toV0: { "/:orgName/v1-lane-b": "/:orgName/v0-lane-b" },
+    toV1: { "/:orgName/v0-lane-b": "/:orgName/v1-lane-b" },
+    toggle: false,
+    distributions: ["oss", "cloud", "onprem"],
+    registeredBy: "P0-T03",
+  },
+  {
     // Proves the LLMWhisperer shell.
     page: "DEMO-LLMW",
     v1Routes: ["/llm-whisperer/:orgName/v1-demo"],
