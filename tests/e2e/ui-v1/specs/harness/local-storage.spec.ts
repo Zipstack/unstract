@@ -1,8 +1,9 @@
 /**
  * Self-test for UNSTRACT_E2E_LOCAL_STORAGE (fixtures/storage.ts): what it
- * accepts, that the fixture puts a seed in storage before the page's own
- * scripts run, only on the app's origin and only once, and that this run's
- * seed reached the page. No stack needed: pages are stubs served by a route.
+ * accepts, that the context starts with the seed on the app's origin, so it
+ * is there before the page's own scripts run and is not written again, and
+ * that this run's seed reached the page. No stack needed: pages are stubs
+ * served by a route.
  */
 
 import type { Page } from "@playwright/test";
@@ -73,7 +74,7 @@ test.describe("harness: localStorage seed", { tag: DIST.all }, () => {
       expect((await openStub(page))[PROBE]).toBe("seeded");
     });
 
-    test("does not replace a value the page writes", async ({ page }) => {
+    test("keeps a value the page writes over it", async ({ page }) => {
       await openStub(page);
       await page.evaluate((k) => localStorage.setItem(k, "mine"), PROBE);
       await page.reload();

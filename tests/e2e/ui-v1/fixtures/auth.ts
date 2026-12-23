@@ -396,9 +396,7 @@ export const test = base.extend<AuthFixtures>({
   role: ["admin", { option: true }],
 
   session: [
-    // localStorageSeeded is auto already; named so the sign-in's first
-    // navigation still sees the seed if that ever changes.
-    async ({ page, context, role, localStorageSeeded: _ }, use) => {
+    async ({ page, context, role }, use) => {
       const creds = credentialsFor(role);
       if (!creds) {
         const reason = `no credentials for role "${role}": set UNSTRACT_E2E_${roleEnvKey(role)}_USER and _PASSWORD`;
