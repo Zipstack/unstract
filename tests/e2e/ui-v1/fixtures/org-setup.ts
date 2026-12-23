@@ -35,7 +35,6 @@ function urlUnder(prefix: string, path: string): string | null {
   return inside ? url.href : null;
 }
 
-/** Parses UNSTRACT_E2E_ORG_SETUP; unset or blank is no setup. */
 export function parseOrgSetup(raw: string | undefined): string[] {
   if (!raw?.trim()) {
     return [];
@@ -47,16 +46,20 @@ export function parseOrgSetup(raw: string | undefined): string[] {
     throw new Error(`${ORG_SETUP_ENV} is not valid JSON: ${errorText(err)}`);
   }
   if (!Array.isArray(parsed)) {
-    throw new Error(
+    throw new TypeError(
       `${ORG_SETUP_ENV} must be a JSON list of paths, got ${JSON.stringify(parsed)}`,
     );
   }
   for (const path of parsed) {
+    if (typeof path !== "string") {
+      throw new TypeError(
+        `${ORG_SETUP_ENV}: ${JSON.stringify(path)} is not a path under the org's API root`,
+      );
+    }
     // Checked against a stand-in root: where it resolves depends only on it.
     if (
-      typeof path !== "string" ||
       /^[a-z][a-z0-9+.-]*:/i.test(path) ||
-      !urlUnder("http://org.invalid/api/v1/unstract/org", path)
+      !urlUnder("https://org.invalid/api/v1/unstract/org", path)
     ) {
       throw new Error(
         `${ORG_SETUP_ENV}: ${JSON.stringify(path)} is not a path under the org's API root`,
@@ -69,7 +72,6 @@ export function parseOrgSetup(raw: string | undefined): string[] {
 /** This run's setup. Parsed once, so a malformed value fails the whole run. */
 export const ORG_SETUP = parseOrgSetup(rawOrgSetup());
 
-/** Whether a refused POST means the step was already taken. */
 export function alreadyDone(status: number, body: string): boolean {
   return status === 409 || (status === 400 && /already exists/i.test(body));
 }
