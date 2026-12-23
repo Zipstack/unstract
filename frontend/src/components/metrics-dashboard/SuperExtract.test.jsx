@@ -720,7 +720,7 @@ describe("Dashboard", () => {
     // All of the last day; the server drops the start and says so.
     const end = dayjs(searchParams.get("end_date"));
     expect(end.isSame(day(5).endOf("day"), "second")).toBe(true);
-    expect(screen.getByText(/limited to the last 30 days/)).toBeInTheDocument();
+    expect(screen.getByText(/covers up to 30 days/)).toBeInTheDocument();
   });
 
   const past = [daysAgo(20), daysAgo(10)].map((d) => d.startOf("day"));

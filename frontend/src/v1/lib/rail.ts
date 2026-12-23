@@ -24,6 +24,10 @@ export const RAIL_DESTINATIONS = [
   "text-extractor",
   "connectors",
   "platform",
+  "lw-dashboard",
+  "lw-api-keys",
+  "lw-playground",
+  "lw-account",
 ] as const;
 
 export type RailDestination = (typeof RAIL_DESTINATIONS)[number];
