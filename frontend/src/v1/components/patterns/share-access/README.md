@@ -61,7 +61,9 @@ shareable resource adds one there: backend URLs live only in `services/`.
   the last Apply's error. With nothing unsaved the new list just shows.
 - **Search.** People by name or e-mail and groups by name, in one picker
   (`PrincipalPicker`). Never offered: yourself, admins (they reach every
-  resource), service accounts, and anyone or any group already listed.
+  resource), service accounts, anyone or any group already listed, and an
+  owner removed in this draft (adding them back would drop their ownership
+  first; Cancel brings them back).
 - **Organisation-wide.** With the switch on, the list shows owners and
   co-owners only and the picker is hidden. People and groups stay shared
   underneath, so switching it off again brings them back.
@@ -91,8 +93,8 @@ shareable resource adds one there: backend URLs live only in `services/`.
   old list.
 - **Known limit.** The `users/` reads leave service accounts out of
   `shared_users`, and the share call replaces the whole set, so an Apply that
-  changes people drops a service account shared directly. v0 does the same;
-  the fix is on the backend.
+  changes people drops a service account shared directly; the fix is on the
+  backend.
 
 ## Pieces
 

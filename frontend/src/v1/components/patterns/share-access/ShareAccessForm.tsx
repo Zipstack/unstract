@@ -111,11 +111,14 @@ export function ShareAccessForm({
       new Set([
         selfId,
         ...draft.owners,
+        // An owner removed in this draft and added back would lose ownership
+        // first, which clears their adapter defaults: Cancel brings them back.
+        ...access.owners.map((owner) => owner.id),
         ...draft.viewers,
         // Admins already reach every resource.
         ...members.filter((m) => m.isAdmin).map((m) => m.id),
       ]),
-    [selfId, draft.owners, draft.viewers, members],
+    [selfId, draft.owners, access.owners, draft.viewers, members],
   );
   const excludeGroups = useMemo(() => new Set(draft.groups), [draft.groups]);
 

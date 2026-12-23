@@ -66,8 +66,8 @@ export function ShareAccessDialog({
   const session = useSession();
   const queryClient = useQueryClient();
   const queries = useShareAccess(adapter, resourceId, open);
-  // Reopened, the dialog shows the cached list while it is read again; a
-  // plan built from it could undo someone else's change, so the form waits.
+  // A plan built from a cached list could undo someone else's change, so a
+  // reopened form waits for the read that opening starts.
   const [openedAt, setOpenedAt] = useState(() => Date.now());
   const [wasOpen, setWasOpen] = useState(open);
   if (wasOpen !== open) {

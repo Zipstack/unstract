@@ -292,6 +292,24 @@ it("guards the remaining owner once the other is removed", async () => {
   ).toBeInTheDocument();
 });
 
+it("never offers back an owner removed in this draft", async () => {
+  mockApi(...adapterHandlers([]));
+  const { user } = renderV1(<Harness />);
+  const dialog = await openDialog();
+  await user.click(
+    within(dialog).getByRole("button", {
+      name: "Access for grace@example.com",
+    }),
+  );
+  await user.click(screen.getByRole("menuitem", { name: "Remove access" }));
+  const picker = within(dialog).getByRole("combobox", {
+    name: "Add people or groups",
+  });
+  await user.click(picker);
+  await user.type(picker, "grace");
+  expect(screen.queryByRole("option", { name: /grace/ })).toBeNull();
+});
+
 it("promotes a person to co-owner from the row menu", async () => {
   const calls: Call[] = [];
   mockApi(...adapterHandlers(calls));
