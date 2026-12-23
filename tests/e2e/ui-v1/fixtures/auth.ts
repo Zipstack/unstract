@@ -32,7 +32,7 @@ import {
   RIG_MANAGED,
 } from "./env.ts";
 import { settle } from "./settle.ts";
-import { test as base } from "./tags.ts";
+import { test as base } from "./storage.ts";
 
 /**
  * A seeded user's role. `admin` is the stack's seeded user; any other role
@@ -396,7 +396,8 @@ export const test = base.extend<AuthFixtures>({
   role: ["admin", { option: true }],
 
   session: [
-    async ({ page, context, role }, use) => {
+    // localStorageSeeded: the sign-in's first navigation must see the seed.
+    async ({ page, context, role, localStorageSeeded: _ }, use) => {
       const creds = credentialsFor(role);
       if (!creds) {
         const reason = `no credentials for role "${role}": set UNSTRACT_E2E_${roleEnvKey(role)}_USER and _PASSWORD`;
