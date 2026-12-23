@@ -117,7 +117,9 @@ const query = useQuery(deploymentQueries.list({ ...list.state, … }));
   selected (Clear selection, or the last one unticked), hidden ones are
   cleared too, so nothing stays selected out of sight. With server paging the table holds
   one page, so act on `selectedIds` (it spans pages); `selectedRows` holds
-  only the loaded page's.
+  only the loaded page's. Since the server's pages cannot say which held ids
+  a new search hides, a change to the search or filters (`list.key`) starts
+  the selection over.
 - **Rows.** One kebab per row, which also opens on right-click. A row click
   (or Enter on it) opens the drawer. Row expansion is the table's.
 - **Drawer.** Opening it pushes `?id=<row id>`, marked in the history state
@@ -131,7 +133,8 @@ const query = useQuery(deploymentQueries.list({ ...list.state, … }));
   another page) loads through `drawer.rowQuery`, with all its options
   (`select`, `retry`…); without one, or while the list still loads, the
   drawer shows a skeleton,
-  then "{Noun} not found". The drawer is one element throughout, so a row
+  then "{Noun} not found". A `rowQuery` that fails with a 404 `ApiError` says
+  "not found" too, not an error with Retry. The drawer is one element throughout, so a row
   that loads late fills it. It opens in a handler of its own, as the list
   toolbar requires of other URL writers.
 - **Delete.** The destructive confirm, with `confirm(row)`'s description and

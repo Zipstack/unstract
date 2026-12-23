@@ -52,6 +52,18 @@ function run(
 }
 
 describe("clientRows", () => {
+  it("shows the last page for a page past the end, never an empty one", () => {
+    const shown = run(
+      { columnId: "name", direction: "asc" },
+      {
+        page: 9,
+        pageSize: 3,
+      },
+    );
+    expect(ids(shown.rows)).toEqual(["a"]);
+    expect(shown.total).toBe(4);
+  });
+
   it("sorts text case-blind and numeric-aware", () => {
     expect(ids(run({ columnId: "name", direction: "asc" }).rows)).toEqual([
       "d",

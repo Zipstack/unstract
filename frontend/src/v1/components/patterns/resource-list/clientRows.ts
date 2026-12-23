@@ -132,7 +132,10 @@ export function clientRows<TRow>(
   const truncated = matching.length > paging.limit;
   const ordered = sortRows(matching, columns, sort);
   const sorted = truncated ? ordered.slice(0, paging.limit) : ordered;
-  const start = (Math.max(page, 1) - 1) * pageSize;
+  // A page past the end shows the last page while the table corrects the
+  // URL, never an empty table for one render.
+  const lastPage = Math.max(Math.ceil(sorted.length / pageSize), 1);
+  const start = (Math.min(Math.max(page, 1), lastPage) - 1) * pageSize;
   return {
     rows: sorted.slice(start, start + pageSize),
     total: sorted.length,

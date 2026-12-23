@@ -8,6 +8,7 @@ import { LoadingDetail } from "@v1/components/patterns/screen-states";
 import { InlineAlert } from "@v1/components/ui/feedback";
 import { Drawer } from "@v1/components/ui/overlay";
 import { STATE_TEST_IDS } from "@v1/lib/testIds";
+import { ApiError } from "@v1/services/errors";
 import { type JSX, useRef } from "react";
 import type { ResourceDrawer } from "./types";
 
@@ -111,10 +112,13 @@ function Missing({
   settled: boolean;
   noun: string;
 }>): JSX.Element {
-  if (loading) {
+  // A 404 is a stale link, not a failure Retry could fix.
+  const gone =
+    loading?.error instanceof ApiError && loading.error.status === 404;
+  if (loading && !gone) {
     return <QueryView query={loading}>{() => null}</QueryView>;
   }
-  if (!settled) {
+  if (!(settled || gone)) {
     return <LoadingDetail label={`Loading ${noun}`} />;
   }
   return (

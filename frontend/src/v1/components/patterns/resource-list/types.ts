@@ -27,6 +27,12 @@ export type ResourceListState = Readonly<{
   config?: Readonly<{ pageSizes?: readonly number[] }>;
   /** Search or a filter narrows the list: no rows means no results. */
   isFiltered: boolean;
+  /**
+   * Changes with search or filters (`useListState`'s `key`). With server
+   * paging the selection clears when it changes, so a bulk action never
+   * reaches rows the new search hides.
+   */
+  key?: string;
   setSort: (sort: DataTableSort | null) => void;
   setPage: (page: number) => void;
   setPageSize: (pageSize: number) => void;
@@ -69,7 +75,7 @@ export type ResourceListPaging<TRow> =
  * One row action. `allowed: false` removes it (never disabled). In a
  * read-only list only actions with `changes: false` stay (View logs, Copy).
  */
-export type ResourceRowAction = DataTableRowAction &
+export type ResourceRowAction = Omit<DataTableRowAction, "disabled"> &
   Readonly<{
     allowed?: boolean;
     /** False for an action that changes nothing. Default true. */

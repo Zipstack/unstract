@@ -347,6 +347,37 @@ describe("drawer", () => {
     ).toBeInTheDocument();
   });
 
+  it("says a row rowQuery gets a 404 for was not found, with no Retry", async () => {
+    render(
+      <BarePage
+        drawer={{
+          title: (row) => row.name,
+          content: (row) => row.workflow,
+          rowQuery: (id) => ({
+            queryKey: ["mock-404", id],
+            queryFn: () =>
+              Promise.reject(
+                new ApiError({
+                  kind: "not_found",
+                  status: 404,
+                  message: "Not found.",
+                }),
+              ),
+            retry: false,
+          }),
+        }}
+      />,
+      "/?id=dep-gone",
+    );
+    const drawer = await screen.findByRole("dialog", {
+      name: "API deployment",
+    });
+    expect(
+      await within(drawer).findByText("API deployment not found"),
+    ).toBeInTheDocument();
+    expect(within(drawer).queryByRole("button", { name: /retry/i })).toBeNull();
+  });
+
   it("closes the drawer on Back after a row click opened it", async () => {
     const { user } = render(<MockResourceList />);
     await user.click(within(rowOf("dep-3")).getByText("masa_cms"));
@@ -657,6 +688,24 @@ describe("client paging", () => {
     expect(await screen.findByTestId("bulk")).toHaveTextContent(
       /^dep-1,dep-7$/,
     );
+  });
+
+  it("starts the selection over in server mode when the search changes", async () => {
+    const bulk = ({ selectedIds }: { selectedIds: readonly string[] }) => (
+      <output data-testid="bulk">{selectedIds.join(",")}</output>
+    );
+    const { user } = render(
+      <>
+        <BarePage bulkActions={bulk} />
+        <Link to="/?q=nothing-here">search</Link>
+      </>,
+    );
+    const name = `Select ${ROWS[0].name}`;
+    await user.click(screen.getByRole("checkbox", { name }));
+    expect(screen.getByTestId("bulk")).toHaveTextContent(ROWS[0].id);
+    await user.click(screen.getByRole("link", { name: "search" }));
+    await waitFor(() => expect(screen.queryByTestId("bulk")).toBeNull());
+    expect(screen.getByRole("checkbox", { name })).not.toBeChecked();
   });
 
   it("drops a deleted row from the selection", async () => {

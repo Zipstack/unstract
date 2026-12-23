@@ -88,6 +88,15 @@ export function ResourceList<TRow>(
   const [creating, setCreating] = useState(false);
   // Held here so ids of deleted rows, and in client mode rows the search hides, never reach a bulk action.
   const [selected, setSelected] = useState<readonly string[]>([]);
+  // With server paging the table cannot tell which held ids a new search
+  // hides, so a new search or filter starts the selection over.
+  const [selectionKey, setSelectionKey] = useState(list.key);
+  if (selectionKey !== list.key) {
+    setSelectionKey(list.key);
+    if (paging.mode === "server") {
+      setSelected([]);
+    }
+  }
   // The row whose delete is under way: its drawer keeps the row it shows and stops fetching it.
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const readOnly = access !== "full";
