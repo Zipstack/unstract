@@ -650,6 +650,7 @@ Base URL: `/api/v1/unstract/<org_id>/metrics/`
 | Endpoint | Method | Description | Data Source |
 |----------|--------|-------------|-------------|
 | `/overview/` | GET | Last 7 days summary + daily trend | `EventMetricsHourly` |
+| `/page-totals/` | GET | Pages in the range, split into workflow runs and Prompt Studio | `page_usage` directly |
 | `/superextract/` | GET | SuperExtract usage by extractor, API key and day (month over 90 days) | Auto-selected table |
 | `/summary/` | GET | Summary stats for date range | Auto-selected table |
 | `/series/` | GET | Time series for date range | Auto-selected table |
@@ -1012,6 +1013,23 @@ tokens in `usage_summary`, and `created_at`.
 - **API**: `GET /metrics/workflow-token-usage/?start_date=...&end_date=...&deployment_type=API`
 - **DB**: `workflow_execution` → deployment table → `usage` (3-table join per type)
 
+#### Page totals (above the table)
+
+- **Hook**: `usePageTotals(startDate, endDate)`, with the same dates as the overview
+- **API**: `GET /metrics/page-totals/?start_date=...&end_date=...`, for up to the last 30 days of the range
+- **DB**: `page_usage`, live (cached for 5 minutes, per whole hour or day), checked against `workflow_file_execution`
+
+| Field | Meaning |
+|---|---|
+| `total` | All pages. Covers the same hours or UTC days as the overview, so it equals **Total Pages Processed** once those are aggregated |
+| `deployments` | Pages from API, ETL, task and workflow runs |
+| `other` | Pages with no file execution: Prompt Studio, plus runs deleted since |
+
+`deployments` can be above the sum of the table's rows. The table covers the exact
+times picked, by when the run started, and leaves out deleted deployments.
+
+#### Table
+
 Sub-tabs: API, ETL, TASK, WF (each fetched independently with per-tab caching)
 
 | Column | Source |
@@ -1044,6 +1062,7 @@ Located in `frontend/src/hooks/useMetricsData.js`:
 |------|----------|---------|
 | `useMetricsOverview` | `/overview/` | Summary cards + chart data |
 | `useSuperExtractUsage` | `/superextract/` | SuperExtract tab |
+| `usePageTotals` | `/page-totals/` | Page totals above the deployment table |
 | `useRecentActivity` | `/recent-activity/` | Live recent processing events |
 | `useWorkflowTokenUsage` | `/workflow-token-usage/` | Per-workflow LLM token breakdown |
 

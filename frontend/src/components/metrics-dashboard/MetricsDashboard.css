@@ -519,6 +519,8 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 24px;
   padding: 16px 24px;
   border-bottom: 1px solid #f0f0f0;
 }
@@ -526,6 +528,15 @@
 .llm-usage-title {
   font-size: 16px;
   color: #262626;
+}
+
+.page-totals {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
 
 .llm-usage-table {
@@ -561,9 +572,9 @@
   margin: 16px 24px;
 }
 
-.llm-usage-subtitle {
+.llm-usage-range-note {
+  flex-basis: 100%;
   font-size: 12px;
-  padding: 0 24px;
 }
 
 .llm-usage-info-icon {

@@ -6,13 +6,15 @@ import { AccountMenu } from "./AccountMenu";
 import type { ShellProduct } from "./destinations";
 import { OrganizationSwitcher } from "./OrganizationSwitcher";
 
+/**
+ * `search` and `notifications` are the consumer's own controls, so its
+ * popover can anchor to them.
+ */
 export type TopBarProps = Readonly<{
   product: Pick<ShellProduct, "name" | "mark">;
-  /**
-   * The consumer's own controls, so its popover can anchor to them; style
-   * them with SIDEBAR_ICON_BUTTON_CLASS.
-   */
+  /** The consumer's search control; style it with SIDEBAR_ICON_BUTTON_CLASS. */
   search?: ReactNode;
+  /** The consumer's notifications control; style it with SIDEBAR_ICON_BUTTON_CLASS. */
   notifications?: ReactNode;
 }>;
 
@@ -39,14 +41,21 @@ export function TopBar({
     <header className="ui:flex ui:h-14 ui:shrink-0 ui:items-center ui:justify-between ui:border-b ui:border-sidebar-border ui:bg-sidebar ui:px-3">
       <Slot id="shell.product-switcher" props={{}} fallback={identity} />
       <div className="ui:flex ui:items-center ui:gap-1.5">
-        {search}
-        {notifications}
         {(search || notifications) && (
-          <span
-            aria-hidden
-            data-slot="top-bar-divider"
-            className="ui:h-6 ui:w-px ui:bg-sidebar-border"
-          />
+          <>
+            <span
+              data-slot="top-bar-controls"
+              className="ui:peer ui:flex ui:items-center ui:gap-1.5 ui:empty:hidden"
+            >
+              {search}
+              {notifications}
+            </span>
+            <span
+              aria-hidden
+              data-slot="top-bar-divider"
+              className="ui:h-6 ui:w-px ui:bg-sidebar-border ui:peer-empty:hidden"
+            />
+          </>
         )}
         <OrganizationSwitcher current={organization} />
         <AccountMenu
