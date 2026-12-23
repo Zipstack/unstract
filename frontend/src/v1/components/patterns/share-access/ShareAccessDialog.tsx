@@ -66,6 +66,18 @@ export function ShareAccessDialog({
   const session = useSession();
   const queryClient = useQueryClient();
   const queries = useShareAccess(adapter, resourceId, open);
+  // Reopened, the dialog shows the cached list while it is read again; a
+  // plan built from it could undo someone else's change, so the form waits.
+  const [openedAt, setOpenedAt] = useState(() => Date.now());
+  const [wasOpen, setWasOpen] = useState(open);
+  if (wasOpen !== open) {
+    setWasOpen(open);
+    if (open) {
+      setOpenedAt(Date.now());
+    }
+  }
+  const rereading =
+    queries.access.isFetching && queries.access.dataUpdatedAt < openedAt;
   const apply = useApplyShare(adapter, resourceId, session.user.id);
   // Remounting the form after a partly saved Apply drops the draft, so the
   // refetched list shows what was saved instead of the user's leftovers.
@@ -142,7 +154,7 @@ export function ShareAccessDialog({
             applying={apply.isPending}
             // Against a list from before the partly saved Apply, another
             // Apply would resend the saved steps, which the backend refuses.
-            locked={retrying || refreshFailed}
+            locked={retrying || refreshFailed || rereading}
             error={
               applyError ? (
                 <ApplyFailed

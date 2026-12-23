@@ -67,7 +67,9 @@ shareable resource adds one there: backend URLs live only in `services/`.
   underneath, so switching it off again brings them back.
 - **Access list.** The creator ("Owner"), co-owners, then people and groups
   ("Can use"). A person's row menu has Make co-owner and Remove access; an
-  owner's and a group's, Remove access. There is no demotion to "Can use":
+  owner's and a group's, Remove access. A person no longer in the
+  organisation has Remove access only, as the backend makes only members
+  owners. There is no demotion to "Can use":
   the backend has no atomic one, and removing the owner row first would clear
   the user's adapter defaults and mail them that they lost access.
 - **Last-owner guard.** An owner can lose ownership only while another owner
@@ -84,7 +86,13 @@ shareable resource adds one there: backend URLs live only in `services/`.
   After you give up your own ownership the list is not read again (you may
   no longer see it); the dialog closes.
 - **States.** A skeleton while the access list, members and groups load; a
-  failed read shows its error with Retry.
+  failed read shows its error with Retry. Reopened, the dialog shows the
+  cached list locked until it is read again, so no Apply is planned from an
+  old list.
+- **Known limit.** The `users/` reads leave service accounts out of
+  `shared_users`, and the share call replaces the whole set, so an Apply that
+  changes people drops a service account shared directly. v0 does the same;
+  the fix is on the backend.
 
 ## Pieces
 

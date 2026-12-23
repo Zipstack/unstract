@@ -1021,3 +1021,76 @@ it("offers no Start over while Apply runs", async () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
   );
 });
+
+it("waits for the fresh read before a reopened dialog can be edited", async () => {
+  const gate: { hold: boolean; release: () => void } = {
+    hold: false,
+    release: () => undefined,
+  };
+  mockApi(
+    ...directoryHandlers(DEFAULT_SESSION),
+    http.get(path("/adapter/users/r-1/"), async () => {
+      if (gate.hold) {
+        await new Promise<void>((resolve) => {
+          gate.release = resolve;
+        });
+      }
+      return HttpResponse.json(accessFixture);
+    }),
+  );
+  function Reopen(): JSX.Element {
+    const [open, setOpen] = useState(true);
+    return (
+      <>
+        <button type="button" onClick={() => setOpen(true)}>
+          Open share
+        </button>
+        <ShareAccessDialog
+          open={open}
+          onOpenChange={setOpen}
+          adapter={shareAdapters.adapter}
+          resourceId="r-1"
+          resourceName="Sonnet 5 bedrock"
+          canEdit
+        />
+      </>
+    );
+  }
+  const { user } = renderV1(<Reopen />);
+  let dialog = await openDialog();
+  await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+  gate.hold = true;
+  await user.click(screen.getByRole("button", { name: "Open share" }));
+  dialog = await openDialog();
+  const toggle = () =>
+    within(dialog).getByRole("switch", {
+      name: "Share with everyone in Example Org",
+    });
+  // The cached list shows, locked, until the read lands.
+  await waitFor(() => expect(toggle()).toBeDisabled());
+  gate.release();
+  await waitFor(() => expect(toggle()).toBeEnabled());
+});
+
+it("offers only Remove access on a person no longer in the organisation", async () => {
+  mockApi(
+    ...adapterHandlers([], {
+      ...accessFixture,
+      shared_users: [
+        ...accessFixture.shared_users,
+        { id: 9, email: "gone@example.com" },
+      ],
+    }),
+  );
+  const { user } = renderV1(<Harness />);
+  const dialog = await openDialog();
+  await user.click(
+    within(dialog).getByRole("button", {
+      name: "Access for gone@example.com",
+    }),
+  );
+  const items = screen.getAllByRole("menuitem").map((item) => item.textContent);
+  expect(items).toEqual(["Remove access"]);
+});

@@ -130,6 +130,10 @@ export function ShareAccessForm({
       return [removeAction(() => setDraft((d) => removeGroup(d, id)))];
     }
     if (row.role === "viewer") {
+      // The backend makes only members owners.
+      if (!memberIds.has(row.id)) {
+        return [removeAction(() => setDraft((d) => removeViewer(d, row.id)))];
+      }
       return [
         {
           id: "promote",
