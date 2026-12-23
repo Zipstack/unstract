@@ -319,11 +319,7 @@ export const LLM_WHISPERER: ShellProduct = {
   ],
 };
 
-/**
- * API Hub's rail (frames NEW01, NEW02). Every destination comes from the
- * cloud plugin. Its URLs have no organisation (D15). The product switcher
- * draws the mark, and there is no search source yet.
- */
+/** API Hub's rail (frames NEW01, NEW02). */
 export const API_HUB: ShellProduct = {
   key: "verticals",
   search: null,

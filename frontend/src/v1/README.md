@@ -260,11 +260,10 @@ only when a v1 page first renders.
   the validator treats `/:orgName/...` as disjoint from `/llm-whisperer/...`
   and `/verticals/...`. Only the registry reserves them; the backend does not
   refuse an organisation of either name.
-- Declared pages: `LW05`, LLMWhisperer's My Account (`/llm-whisperer/:orgName/account`, the v0 URL kept), cloud only, a host for the `page.lw-account` slot (see Plugins). The rail's My Account links to it.
+- Declared pages: `LW05`, LLMWhisperer's My Account (`/llm-whisperer/:orgName/account`, the v0 URL kept), cloud only, a host for the `page.lw-account` slot (see Plugins). The rail's My Account links to it. `AH02` and `AH07`, API Hub's Home (`/verticals`) and My Subscriptions (`/verticals/subscriptions`), cloud only, hosts for the `page.hub-home` and `page.hub-subscriptions` slots.
 - Page keys are UN01–UN20 (Document Studio), LW01–LW07 (LLMWhisperer),
   AH01–AH07 (API Hub) and `DEMO-…`. API Hub's pages keep their v0 URLs (D15)
-  and are cloud only; each one's host page (`pages/hub/`) renders a
-  `page.hub-*` slot that the cloud plugin fills.
+  and are cloud only.
 - Human Review's old-version preference is per user, per browser, in
   localStorage (`unstract.v1.oldVersion.<userId>`). `setOldVersion(on)` sets
   it, and the switch then moves the user to the mapped screen without a
@@ -307,8 +306,9 @@ a login.
   `guest`, `authenticated`, `admin` (not shipped to OSS, as in v0) or
   `platform-admin` (cloud's `route.platform-admin` slot decides; OSS denies
   it). A route with `:orgName` also needs that organisation to be current. One
-  without it (API Hub's) re-checks the session's organisation when the window
-  gets focus, and offers a reload if another tab switched it.
+  without it (API Hub's) re-checks the session's organisation when the page
+  opens and when the window gets focus. If another tab switched it, the page
+  offers a reload until the user reloads; if the check fails, it offers Retry.
 - Cloud's entitlement gates fill the `route.entitlement` slot around every
   signed-in page.
 - Permissions come from `lib/permissions.ts`. A page removes what the user
