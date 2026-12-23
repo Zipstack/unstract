@@ -101,6 +101,25 @@ it("reloads once on a page slot's stale chunk, without a notification: the page 
   expect(show).not.toHaveBeenCalled();
 });
 
+it("does not reload on a stale chunk outside a page slot: only a page recovers that way", async () => {
+  vi.resetModules();
+  const { reportPluginError } = await import("@v1/plugins");
+  const { setNotifier } = await import("@v1/lib/notify");
+  const unregister = setNotifier({ show: () => "", dismiss: () => undefined });
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const reload = vi
+    .spyOn(window.location, "reload")
+    .mockImplementation(() => undefined);
+  window.sessionStorage.clear();
+  reportPluginError(
+    "billing",
+    "account-menu.plan-billing",
+    new Error("Failed to fetch dynamically imported module: x.js"),
+  );
+  unregister();
+  expect(reload).not.toHaveBeenCalled();
+});
+
 it("logs a plugin failure and raises one error notification per slot", async () => {
   vi.resetModules();
   const { reportPluginError } = await import("@v1/plugins");
