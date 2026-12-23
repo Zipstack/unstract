@@ -190,6 +190,7 @@ const CASES = parseTable(`
   v1-plain-strings-ok            | lint:v1         | -
   v1-styles-focus-ring           | lint:v1         | Draw focus with ui:focus-visible:focus-ring
   v1-styles-focus-stacked        | lint:v1         | Draw focus with ui:focus-visible:focus-ring
+  v1-styles-focus-group          | lint:v1         | Draw focus with ui:focus-visible:focus-ring
   # Core components: one component per job, built in components/ui/.
   v1-radix-outside-ui            | lint:v1         | Radix is imported only in components/ui/
   v1-native-table                | lint:v1         | No native table outside components/ui/
@@ -200,6 +201,7 @@ const CASES = parseTable(`
   v1-browser-alert-bare          | lint:v1         | No browser alert(), confirm() or prompt()
   v1-confirm-imported-ok         | lint:v1         | -
   v1-confirm-callback-ok         | lint:v1         | -
+  v1-confirm-method-param-ok     | lint:v1         | -
   v1-portal-no-container         | lint:v1         | Pass container={getPortalContainer()}
   v1-portal-document-body        | lint:v1         | Pass container={getPortalContainer()}
   v1-portal-reactdom-namespace   | lint:v1         | Pass container={getPortalContainer()}

@@ -660,13 +660,19 @@ function* bannedUses(ast, src) {
  */
 const CORE_HOME = "components/ui/";
 const RADIX_ANY = /^(radix-ui|@radix-ui\/[^/]+)(\/|$)/;
-/* Shell menus whose rows are styled apart from the shared menu's (AccountMenu,
- * PlatformFlyout's router-link rows) or that predate the shared dialog;
- * remove each once it uses the shared components. */
-const RADIX_EXCEPTIONS = new Set([
-  "shell/AccountMenu.tsx",
-  "shell/OrganizationSwitcher.tsx",
-  "shell/PlatformFlyout.tsx",
+/* Files that predate a component rule, and the rules they may still break.
+ * Shell menus style their rows apart from the shared menu's, and the cloud
+ * plugins (overlaid into plugins/ by the cloud lint job) predate these rules.
+ * Remove an entry once its file uses the shared components. */
+const BYPASS_EXCEPTIONS = new Map([
+  ["shell/AccountMenu.tsx", new Set(["radix"])],
+  ["shell/OrganizationSwitcher.tsx", new Set(["radix"])],
+  ["shell/PlatformFlyout.tsx", new Set(["radix"])],
+  ["plugins/llmw/account/ModesTable.tsx", new Set(["native"])],
+  [
+    "plugins/product-switcher/ProductSwitcherModal.tsx",
+    new Set(["radix", "cn"]),
+  ],
 ]);
 const RADIX_MSG =
   "Radix is imported only in components/ui/; use the v1 component from @v1/components/ui/<folder> (see the Components list in src/v1/README.md).";
@@ -785,10 +791,7 @@ function boundNames(ast) {
       addId(node.id);
     } else if (node.type === "CatchClause") {
       addId(node.param);
-    } else if (
-      node.type.includes("Function") ||
-      node.type === "ClassDeclaration"
-    ) {
+    } else if (node.params || node.type === "ClassDeclaration") {
       addId(node.id);
       node.params?.forEach(addId);
     }
@@ -852,15 +855,11 @@ function isCreatePortal(callee, { fns, modules }) {
 function* importBypasses(specs, rel) {
   for (const arg of specs) {
     const spec = arg.spec ?? "";
-    if (
-      RADIX_ANY.test(spec) &&
-      !rel.startsWith(CORE_HOME) &&
-      !RADIX_EXCEPTIONS.has(rel)
-    ) {
-      yield { index: arg.index, msg: RADIX_MSG };
+    if (RADIX_ANY.test(spec) && !rel.startsWith(CORE_HOME)) {
+      yield { index: arg.index, msg: RADIX_MSG, rule: "radix" };
     }
     if (CLASS_LIBS.test(spec) && rel !== CN_HOME) {
-      yield { index: arg.index, msg: CLASS_LIB_MSG };
+      yield { index: arg.index, msg: CLASS_LIB_MSG, rule: "classLib" };
     }
   }
 }
@@ -868,15 +867,27 @@ function* importBypasses(specs, rel) {
 function* elementBypasses(node, rel) {
   const control = nativeControl(node);
   if (control && !rel.startsWith(CORE_HOME)) {
-    yield `No native ${control} outside components/ui/; use ${NATIVE_CONTROLS[control]}.`;
+    yield {
+      msg: `No native ${control} outside components/ui/; use ${NATIVE_CONTROLS[control]}.`,
+      rule: "native",
+    };
   }
   if (isPortalName(node.name) && !jsxAttr(node, "container")) {
-    yield PORTAL_MSG;
+    yield { msg: PORTAL_MSG, rule: "portal" };
   }
 }
 
 /* Uses that bypass a core component, as { index, msg }. */
 function* componentBypasses(ast, specs, rel) {
+  const allowed = BYPASS_EXCEPTIONS.get(rel);
+  for (const found of allBypasses(ast, specs, rel)) {
+    if (!allowed?.has(found.rule)) {
+      yield found;
+    }
+  }
+}
+
+function* allBypasses(ast, specs, rel) {
   yield* importBypasses(specs, rel);
   const bound = boundNames(ast);
   const portals = portalLocals(ast);
@@ -884,20 +895,20 @@ function* componentBypasses(ast, specs, rel) {
     const msgs =
       node.type === "JSXOpeningElement" ? [...elementBypasses(node, rel)] : [];
     if (node.type === "JSXAttribute" && isBuiltClassName(node)) {
-      msgs.push(CN_MSG);
+      msgs.push({ msg: CN_MSG, rule: "cn" });
     }
     if (
       node.type === "CallExpression" &&
       isCreatePortal(node.callee, portals) &&
       isDocumentBody(node.arguments[1])
     ) {
-      msgs.push(PORTAL_MSG);
+      msgs.push({ msg: PORTAL_MSG, rule: "portal" });
     }
     if (isBrowserDialog(node, bound)) {
-      msgs.push(BROWSER_DIALOG_MSG);
+      msgs.push({ msg: BROWSER_DIALOG_MSG, rule: "dialog" });
     }
-    for (const msg of msgs) {
-      yield { index: node.start, msg };
+    for (const found of msgs) {
+      yield { index: node.start, ...found };
     }
   }
 }

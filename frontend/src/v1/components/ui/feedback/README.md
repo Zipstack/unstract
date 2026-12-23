@@ -8,8 +8,9 @@ Toasts, inline alerts, skeletons, spinners and progress. Import from
   implements it; mount it once inside the v1 root. With no `Toaster` mounted,
   `notify()` only logs to the console (with the request id); nothing is shown
   or queued. `lint:v1` rejects sonner, react-hot-toast, react-toastify and
-  notistack outside this folder, and here allows radix-ui only as a static
-  named import that does not name `Toast` (Biome already rejects antd in v1).
+  notistack outside this folder, and outside it allows radix-ui only as a
+  static named import that does not name `Toast` (Biome already rejects antd
+  in v1).
 - Errors are announced assertively, everything else politely. Toasts stack
   bottom-right (at most three), pause while hovered or focused, and F8 moves
   focus to them; pass `persistent` to keep one until it is dismissed. At the
