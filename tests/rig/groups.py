@@ -105,8 +105,12 @@ class GroupManifest:
     # Applied once, when the rig provisions Postgres — see `postgres_migrate`
     # in the manifest defaults.
     postgres_migrate: MigrateSpec | None = None
+    # Groups an overlay's `disable:` dropped, and the overlay that dropped them.
+    disabled: Mapping[str, Path] = field(default_factory=dict)
 
     def get(self, name: str) -> GroupDefinition:
+        if name in self.disabled:
+            raise KeyError(f"Test group {name!r} is disabled by {self.disabled[name]}.")
         if name not in self.groups:
             raise KeyError(
                 f"Unknown test group: {name!r}. "
@@ -167,9 +171,10 @@ def load_groups(path: Path | None = None) -> GroupManifest:
     # Merge before validation so cross-manifest `depends_on` and the platform
     # gate are checked over the union. Keyed on `path` being omitted rather than
     # on its value: an explicit path means "load exactly this", however spelled.
+    disabled: dict[str, Path] = {}
     if path is None:
         for extra in _extra_manifest_paths():
-            defaults = _merge_manifest(groups, extra, defaults)
+            defaults = _merge_manifest(groups, extra, defaults, disabled)
 
     _validate_no_cycles(groups)
     _validate_dep_targets_exist(groups)
@@ -178,6 +183,7 @@ def load_groups(path: Path | None = None) -> GroupManifest:
     _validate_platform_groups_depend_on_gate(groups, gate=smoke_gate)
     return GroupManifest(
         groups=groups,
+        disabled=disabled,
         postgres_migrate=_build_postgres_migrate(defaults.get("postgres_migrate")),
     )
 
@@ -216,7 +222,10 @@ def _load_manifest_dict(manifest_path: Path) -> dict[str, Any]:
 
 
 def _merge_manifest(
-    groups: dict[str, GroupDefinition], manifest_path: Path, base_defaults: dict[str, Any]
+    groups: dict[str, GroupDefinition],
+    manifest_path: Path,
+    base_defaults: dict[str, Any],
+    disabled: dict[str, Path],
 ) -> dict[str, Any]:
     """Merge an overlay manifest into ``groups`` in place and return the merged
     defaults, so an overlay can also rename the platform gate. Overlay groups
@@ -224,14 +233,19 @@ def _merge_manifest(
     is an error rather than a silent override.
 
     ``disable:`` lists groups from prior manifests the overlay drops, for one
-    that a downstream repo replaces with its own. A name no prior manifest
-    defines is an error, as is a remaining group that depends on a dropped one.
+    that a downstream repo replaces with its own; they are recorded in
+    ``disabled``. A name no prior manifest defines is an error, as is a
+    remaining group that depends on a dropped one or a critical path whose
+    ``covered_by`` names one.
     """
     raw = _load_manifest_dict(manifest_path)
     defaults = {**base_defaults, **(raw.get("defaults") or {})}
-    disable = raw.get("disable") or []
+    disable = raw.get("disable")
+    disable = [] if disable is None else disable
     if not isinstance(disable, list) or not all(isinstance(n, str) for n in disable):
         raise ValueError(f"{manifest_path}: `disable` must be a list of group names")
+    if len(set(disable)) != len(disable):
+        raise ValueError(f"{manifest_path}: `disable` lists a group twice: {disable}")
     for name in disable:
         if name not in groups:
             raise ValueError(
@@ -240,6 +254,7 @@ def _merge_manifest(
         if name in raw["groups"]:
             raise ValueError(f"{manifest_path}: {name!r} is both disabled and defined")
         del groups[name]
+        disabled[name] = manifest_path
     for name, spec in (raw["groups"] or {}).items():
         if name in groups:
             raise ValueError(

@@ -326,7 +326,10 @@ def test_extra_manifest_disables_inherited_group(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _overlay_disabling(tmp_path, monkeypatch, "[unit-base]")
-    assert load_groups().names() == ["unit-cloud"]
+    manifest = load_groups()
+    assert manifest.names() == ["unit-cloud"]
+    with pytest.raises(KeyError, match="'unit-base' is disabled by .*groups.cloud.yaml"):
+        manifest.expand(["unit-base"])
 
 
 @pytest.mark.parametrize(
@@ -335,6 +338,9 @@ def test_extra_manifest_disables_inherited_group(
         ("[unit-nope]", "", "no prior manifest defines it"),
         ("[unit-cloud]", "", "no prior manifest defines it"),
         ("unit-base", "", "must be a list of group names"),
+        ('""', "", "must be a list of group names"),
+        ("false", "", "must be a list of group names"),
+        ("[unit-base, unit-base]", "", "lists a group twice"),
         (
             "[unit-base]",
             "unit-base:\n            tier: unit\n            paths: [z]",
