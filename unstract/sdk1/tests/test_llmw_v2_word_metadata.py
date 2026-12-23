@@ -19,9 +19,12 @@ source (its word-boxes change), not guessed:
   line i + 1.
 """
 
+import inspect
 from io import BytesIO
 from typing import cast
+from urllib.parse import parse_qs, urlparse
 
+import httpx
 import pytest
 from _pytest.monkeypatch import MonkeyPatch
 from unstract.llmwhisperer.client_v2 import LLMWhispererClientV2
@@ -160,6 +163,59 @@ def test_the_option_reaches_the_client_only_when_requested(
         assert calls[0]["include_word_boxes"] is True
     else:
         assert "include_word_boxes" not in calls[0]
+
+
+def test_the_installed_client_accepts_the_option() -> None:
+    """The adapter hands the option to the client by keyword.
+
+    A client that predates it raises TypeError, which is no AdapterError and
+    escapes every handler above the adapter. The `llmwhisperer-client` pin in
+    pyproject.toml must name the release that adds it.
+    """
+    assert (
+        "include_word_boxes" in inspect.signature(LLMWhispererClientV2.whisper).parameters
+    ), "llmwhisperer-client predates include_word_boxes: raise its pin"
+
+
+def _query_sent(monkeypatch: MonkeyPatch, asked: bool) -> dict[str, list[str]]:
+    """Run the adapter's request through the real client; return its query."""
+    sent: list[httpx.Request] = []
+
+    def send(
+        _self: LLMWhispererClientV2,
+        request: httpx.Request,
+        *,
+        timeout: float,
+        stream: bool = False,
+    ) -> httpx.Response:
+        sent.append(request)
+        body = {"extraction": {}, "whisper_hash": "wh1"}
+        return httpx.Response(200, json=body, request=request)
+
+    monkeypatch.setattr(LLMWhispererClientV2, "_send", send)
+    params = LLMWhispererHelper.get_whisperer_params(
+        config=dict(_BASE_CONFIG),
+        extra_params=WhispererRequestParams(
+            enable_highlight=True, include_word_boxes=asked
+        ),
+    )
+    LLMWhispererHelper.make_request(
+        config=dict(_BASE_CONFIG), params=params, data=BytesIO(b"%PDF")
+    )
+    return parse_qs(urlparse(str(sent[0].url)).query)
+
+
+@pytest.mark.parametrize("asked", [True, False])
+def test_the_option_reaches_the_service_only_when_requested(
+    monkeypatch: MonkeyPatch, asked: bool
+) -> None:
+    query = _query_sent(monkeypatch, asked)
+
+    if asked:
+        assert query["include_word_boxes"] == ["True"]
+    else:
+        assert "include_word_boxes" not in query
+    assert query["add_line_nos"] == ["True"]
 
 
 def test_other_extractors_ignore_the_option() -> None:
