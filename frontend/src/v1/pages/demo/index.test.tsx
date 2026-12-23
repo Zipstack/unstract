@@ -38,7 +38,10 @@ it("says so when there are none", async () => {
   expect(await screen.findByText("No LLM adapters yet.")).toBeInTheDocument();
 });
 
-it("mounts the profile flows on every settings list at /v1-demo/profiles", async () => {
+it.each([
+  "/v1-demo/profiles",
+  "/v1-demo/profiles/",
+])("mounts the profile flows on every settings list at %s", async (suffix) => {
   const path = (p: `/${string}`) => apiPath(DEFAULT_SESSION, p);
   mockApi(
     http.get(path("/organization/capabilities/"), () =>
@@ -50,7 +53,7 @@ it("mounts the profile flows on every settings list at /v1-demo/profiles", async
     http.get(path("/supported_connectors/"), () => HttpResponse.json([])),
   );
   renderV1(<DemoPage />, {
-    route: `/${DEFAULT_SESSION.organization.urlName}/v1-demo/profiles`,
+    route: `/${DEFAULT_SESSION.organization.urlName}${suffix}`,
     path: "/:orgName/v1-demo/profiles",
   });
   expect(await screen.findByTestId("v1-demo-profiles")).toBeInTheDocument();

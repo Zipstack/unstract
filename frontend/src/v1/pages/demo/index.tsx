@@ -17,12 +17,7 @@ import { adapterQueries } from "@v1/services/adapters";
 import { ContextBar, TabBar } from "@v1/shell";
 import { useOldVersionStore } from "@v1/stores/oldVersion";
 import { type JSX, useState } from "react";
-import {
-  useLocation,
-  useMatch,
-  useNavigate,
-  useParams,
-} from "react-router-dom";
+import { useMatch, useNavigate, useParams } from "react-router-dom";
 
 function LlmAdapters(): JSX.Element {
   const adapters = useQuery(adapterQueries.list({ adapterType: "LLM" }));
@@ -78,8 +73,8 @@ function DemoProfilesPage(): JSX.Element {
 }
 
 export function DemoPage(): JSX.Element {
-  const { pathname } = useLocation();
-  if (pathname.endsWith("/v1-demo/profiles")) {
+  // useMatch also takes the URL with a trailing slash.
+  if (useMatch("/:orgName/v1-demo/profiles")) {
     return <DemoProfilesPage />;
   }
   return (
