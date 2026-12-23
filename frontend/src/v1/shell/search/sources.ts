@@ -4,7 +4,6 @@ import {
   type SearchResponse,
   searchUnstract,
 } from "@v1/services/globalSearch";
-import type { LucideIcon } from "lucide-react";
 import {
   LIST_SEARCH_PARAM,
   type RouteMap,
@@ -19,7 +18,8 @@ import {
  * - A results source answers a query from a server with the shared search
  *   envelope, and says how its route keys open.
  * - A products source (cloud only) is local: typing a product's name offers
- *   to open it. Its list and navigation come from the cloud plugin.
+ *   to open it. Its list and navigation come from the plugin that fills
+ *   `shell.search-products`.
  */
 
 /** A server search with the shared response envelope. */
@@ -64,20 +64,3 @@ export const UNSTRACT_SEARCH_SOURCE: SearchSource = {
   labels: UNSTRACT_LABELS,
   listSearchParam: LIST_SEARCH_PARAM,
 };
-
-/** One product the panel can offer to open. */
-export type ProductLink = Readonly<{
-  id: string;
-  name: string;
-  /** The product's one-line description. */
-  description?: string;
-  /** Defaults to the product switcher's glyph. */
-  icon?: LucideIcon;
-  /** The product the user is in: shown, but it cannot be opened. */
-  current?: boolean;
-  /** Opens the product (the switcher's chooseProduct in cloud). */
-  open: () => void;
-}>;
-
-/** The products matching a query, in the order to show them; [] for none. */
-export type ProductSource = (query: string) => readonly ProductLink[];

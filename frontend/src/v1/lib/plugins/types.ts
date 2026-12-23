@@ -1,4 +1,5 @@
 import type { RailDestination } from "@v1/lib/rail";
+import type { LucideIcon } from "lucide-react";
 import type { ComponentType, ReactNode } from "react";
 
 /*
@@ -19,6 +20,7 @@ export const SLOT_IDS = [
   "workflows.human-review",
   "account-menu.plan-billing",
   "shell.product-switcher",
+  "shell.search-products",
   "platform.hitl-keys",
   "platform.hitl-settings",
   "dashboard.subscription-usage",
@@ -44,6 +46,36 @@ export type GateSlotId = (typeof GATE_SLOT_IDS)[number];
 
 export type GateProps = Readonly<{ children: ReactNode }>;
 
+/** One product global search can offer to open. */
+export type ProductLink = Readonly<{
+  id: string;
+  name: string;
+  /** The product's one-line description. */
+  description?: string;
+  /** Defaults to the product switcher's glyph. */
+  icon?: LucideIcon;
+  /** The product the user is in: shown, but it cannot be opened. */
+  current?: boolean;
+  /** It cannot be opened now, e.g. while another product is opening. */
+  disabled?: boolean;
+  /** Opens the product. */
+  open: () => void;
+}>;
+
+/** The products matching a query, in the order to show them; [] for none. */
+export type ProductSource = (query: string) => readonly ProductLink[];
+
+/**
+ * `shell.search-products` draws nothing: its filler calls `onSource` with the
+ * products global search offers, again when they change, and with undefined
+ * when it unmounts. `onSource` keeps its identity between renders.
+ */
+export type SearchProductsProps = Readonly<{
+  /** The search panel is open: the time to read what the products need. */
+  open: boolean;
+  onSource: (source: ProductSource | undefined) => void;
+}>;
+
 /*
  * The props a filler receives; the host passes them. Page slots (`page.*`)
  * take no props: the filler is the whole page and its host page passes none.
@@ -51,7 +83,11 @@ export type GateProps = Readonly<{ children: ReactNode }>;
  * fields it passes.
  */
 export type SlotProps = {
-  [K in SlotId]: K extends GateSlotId ? GateProps : Record<string, never>;
+  [K in SlotId]: K extends GateSlotId
+    ? GateProps
+    : K extends "shell.search-products"
+      ? SearchProductsProps
+      : Record<string, never>;
 };
 
 export type ComponentLoader<P> = () => Promise<{ default: ComponentType<P> }>;
