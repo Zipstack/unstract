@@ -306,7 +306,6 @@ function Stopped({ load }: Readonly<{ load: Stop }>): JSX.Element {
   }
 }
 
-/** Reads the session's organisation when the page opens and on each focus. */
 function useOrganizationCheck(id: string) {
   const { data, isError, refetch } = useQuery({
     queryKey: sessionKeys.organization(),
