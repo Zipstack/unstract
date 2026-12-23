@@ -442,6 +442,12 @@ describe("ProfileListSeam", () => {
                 title: "Region hint",
                 "ui:widget": "hidden",
               },
+              // A credential by its own name: everything inside it is one.
+              service_credentials: {
+                type: "object",
+                title: "Service account",
+                properties: { tenant: { type: "string", title: "Tenant" } },
+              },
             },
           },
         }),
@@ -453,6 +459,7 @@ describe("ProfileListSeam", () => {
             ...openaiDetail.adapter_metadata,
             proxy: { host: "proxy.internal", password: "hunter2" },
             region_hint: "eu",
+            service_credentials: { tenant: "tenant-42" },
           },
         }),
       ),
@@ -467,6 +474,10 @@ describe("ProfileListSeam", () => {
     ).toBeInTheDocument();
     expect(within(drawer).queryByText(/hunter2/)).not.toBeInTheDocument();
     expect(within(drawer).queryByText("Region hint")).not.toBeInTheDocument();
+    expect(
+      within(drawer).getByText("Service account · Tenant"),
+    ).toBeInTheDocument();
+    expect(within(drawer).queryByText("tenant-42")).not.toBeInTheDocument();
   });
 
   it("hides the password inside a connection URL in the drawer", async () => {

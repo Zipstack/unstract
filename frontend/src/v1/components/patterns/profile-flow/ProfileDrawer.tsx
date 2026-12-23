@@ -76,13 +76,15 @@ type SettingRow = Readonly<{
   label: string;
   field: FieldSpec;
   value: unknown;
+  /** The field or an object holding it reads as a credential. */
+  sensitive: boolean;
 }>;
 
 /** The shown fields, an object's own under its label; hidden ones never. */
 function settingRows(
   form: ResolvedForm,
   values: Readonly<Record<string, unknown>>,
-  parent?: Readonly<{ key: string; label: string }>,
+  parent?: Readonly<{ key: string; label: string; sensitive: boolean }>,
 ): SettingRow[] {
   return form.fields.flatMap((field): SettingRow[] => {
     if (field.kind === "hidden") {
@@ -91,15 +93,26 @@ function settingRows(
     const key = parent ? `${parent.key}.${field.name}` : field.name;
     const label = parent ? `${parent.label} · ${field.label}` : field.label;
     const value = values[field.name];
+    const sensitive = (parent?.sensitive ?? false) || isSensitive(field);
     if (field.kind === "object" && field.form) {
       const nested =
         typeof value === "object" && value !== null
           ? (value as Record<string, unknown>)
           : {};
-      return settingRows(field.form, nested, { key, label });
+      return settingRows(field.form, nested, { key, label, sensitive });
     }
-    return [{ key, label, field, value }];
+    return [{ key, label, field, value, sensitive }];
   });
+}
+
+/** A choice's label for the stored value, item by item for a list. */
+function optionText(field: FieldSpec, value: unknown): string {
+  const label = (item: unknown) =>
+    field.options.find((o) => o.raw === item)?.label;
+  if (Array.isArray(value) && field.options.length > 0) {
+    return value.map((item) => label(item) ?? display(item)).join(", ");
+  }
+  return label(value) ?? display(value);
 }
 
 /** The settings as the schema labels them; secrets are never shown here. */
@@ -148,17 +161,16 @@ function Configuration({
   return (
     <dl>
       <Row label="Provider" value={providerName} />
-      {rows.map(({ key, label, field, value }) => (
+      {rows.map(({ key, label, field, value, sensitive }) => (
         <Row
           key={key}
           label={label}
           value={
-            isSensitive(field)
+            sensitive
               ? value
                 ? "Stored encrypted"
                 : "—"
-              : (field.options.find((o) => o.value === String(value))?.label ??
-                display(value))
+              : optionText(field, value)
           }
         />
       ))}

@@ -91,7 +91,8 @@ const remove = useDeleteProfile(api, { usedIn: (p) => openUsedIn(p.id) });
 returns query options (`list`, `providers`, `form`, `settings`) and the
 mutations (`test`, `create`, `update`, `remove`). Keys extend the services'
 keys, so `invalidateQueries({ queryKey: api.allKey() })` refreshes everything
-of the kind. Endpoints (no backend change):
+of the kind. Endpoints (this task changed two backend answers: an
+expired sign-in on a connector test or update now returns 408):
 
 | Action | Adapter | Connector |
 | --- | --- | --- |

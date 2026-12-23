@@ -31,7 +31,11 @@ const PROVIDER_LABELS: Readonly<Record<string, string>> = {
   "azuread-tenant-oauth2": "Microsoft",
 };
 
-/** A sign-in's stored state: the account (provider, uid) and its tokens. */
+/**
+ * A sign-in's stored state: the account (provider, uid), its tokens
+ * (`connector_auth_v2` `OAUTH_TOKEN_KEYS`) and what social-auth stores beside
+ * them for Azure AD (`id_token`, the name, `resource`, the token times).
+ */
 const OAUTH_KEYS: ReadonlySet<string> = new Set([
   "provider",
   "uid",
@@ -43,6 +47,12 @@ const OAUTH_KEYS: ReadonlySet<string> = new Set([
   "auth_time",
   "refresh_after",
   "scope",
+  "id_token",
+  "expires_on",
+  "not_before",
+  "first_name",
+  "last_name",
+  "resource",
 ]);
 
 /** OAuth applies unless the form chose another way to authenticate (SharePoint's client credentials). */
@@ -272,7 +282,9 @@ function ConfigureForm({
       ),
     );
   };
-  const fieldNames = () => [...fieldKeys(schema)];
+  // Only shown fields can show an error; one for any other key goes above the form.
+  const fieldNames = () =>
+    resolved.fields.filter((f) => f.kind !== "hidden").map((f) => f.name);
 
   const check = (): boolean => {
     const found = validate(resolved, values);

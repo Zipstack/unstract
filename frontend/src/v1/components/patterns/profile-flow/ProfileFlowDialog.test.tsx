@@ -811,6 +811,12 @@ describe("ProfileFlowDialog: connectors", () => {
             refresh_token: "ref",
             provider: "google-oauth2",
             uid: "someone",
+            // What social-auth stores beside the tokens for Azure AD.
+            id_token: "eyJ.id.token",
+            expires_on: 1798000000,
+            first_name: "Some",
+            last_name: "One",
+            resource: "https://graph.microsoft.com",
           },
         }),
       ),
@@ -937,6 +943,53 @@ describe("ProfileFlowDialog: review fixes", () => {
     const { user } = renderDialog({ providerId: OPENAI_ID });
     await user.click(await screen.findByRole("switch", { name: "Thinking" }));
     expect(await screen.findByLabelText("Budget")).toHaveValue(1024);
+  });
+
+  it("shows a save's error for a field the form is not showing above the form", async () => {
+    adapterApi();
+    mockApi(
+      http.get(path("/adapter_schema/"), () =>
+        HttpResponse.json({
+          json_schema: {
+            ...openaiSchema.json_schema,
+            properties: {
+              ...(openaiSchema.json_schema.properties as object),
+              thinking: { type: "boolean", title: "Thinking", default: false },
+            },
+            if: { properties: { thinking: { const: true } } },
+            // biome-ignore lint/suspicious/noThenProperty: JSON Schema's if/then keyword.
+            then: {
+              properties: {
+                budget_tokens: { type: "integer", title: "Budget" },
+              },
+            },
+          },
+        }),
+      ),
+      http.post(path("/adapter/"), () =>
+        HttpResponse.json(
+          {
+            type: "validation_error",
+            errors: [
+              {
+                code: "invalid",
+                detail: "Budget is too small.",
+                attr: "budget_tokens",
+              },
+            ],
+          },
+          { status: 400 },
+        ),
+      ),
+    );
+    const { user, onSaved } = renderDialog({ providerId: OPENAI_ID });
+    await user.type(await screen.findByLabelText("Name *"), "p");
+    await user.type(screen.getByLabelText("API Key *"), "k");
+    await user.click(screen.getByRole("button", { name: "Save LLM profile" }));
+    expect(
+      await screen.findByText(/Budget is too small\./),
+    ).toBeInTheDocument();
+    expect(onSaved).not.toHaveBeenCalled();
   });
 
   it("ignores a key that arrives for an abandoned sign-in", async () => {
