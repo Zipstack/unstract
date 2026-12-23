@@ -260,6 +260,10 @@ def _merge_manifest(
             raise ValueError(
                 f"{manifest_path}: group {name!r} already defined in a prior manifest"
             )
+        if name in disabled:
+            raise ValueError(
+                f"{manifest_path}: group {name!r} was disabled by {disabled[name]}"
+            )
         groups[name] = _build_group(name, spec, defaults)
     return defaults
 

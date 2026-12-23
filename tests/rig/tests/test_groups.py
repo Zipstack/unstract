@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -363,6 +364,27 @@ def test_extra_manifest_disable_rejected(
 ) -> None:
     _overlay_disabling(tmp_path, monkeypatch, disable, groups)
     with pytest.raises(ValueError, match=error):
+        load_groups()
+
+
+def test_later_overlay_cannot_redefine_a_disabled_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _overlay_disabling(tmp_path, monkeypatch, "[unit-base]")
+    later = tmp_path / "groups.later.yaml"
+    later.write_text(
+        """
+        version: 1
+        groups:
+          unit-base:
+            tier: unit
+            paths: [z]
+            optional: true
+        """
+    )
+    first = os.environ["UNSTRACT_RIG_EXTRA_MANIFESTS"]
+    monkeypatch.setenv("UNSTRACT_RIG_EXTRA_MANIFESTS", f"{first}{os.pathsep}{later}")
+    with pytest.raises(ValueError, match="'unit-base' was disabled by .*groups.cloud.yaml"):
         load_groups()
 
 
