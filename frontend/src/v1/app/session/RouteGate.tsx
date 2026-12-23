@@ -13,6 +13,13 @@ import {
   LoadingDetail,
   NoPermission,
 } from "@v1/components/patterns/screen-states";
+import { Button } from "@v1/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+} from "@v1/components/ui/dialog";
 import { identifyUser } from "@v1/lib/analytics";
 import {
   CHOOSE_ORGANIZATION_PATH,
@@ -307,7 +314,7 @@ function Stopped({ load }: Readonly<{ load: Stop }>): JSX.Element {
 }
 
 function useOrganizationCheck(id: string) {
-  const { data, isError, refetch } = useQuery({
+  const { data, isError, isFetching, refetch } = useQuery({
     queryKey: sessionKeys.organization(),
     queryFn: ({ signal }) => currentSessionOrganization({ signal }),
     initialData: id,
@@ -325,19 +332,48 @@ function useOrganizationCheck(id: string) {
   if (differs && !switched) {
     setSwitched(true);
   }
-  return { switched: switched || differs, isError, refetch };
+  return { switched: switched || differs, isError, isFetching, refetch };
+}
+
+/** Covers the page, which stays mounted; closing it checks again too, as only a confirmed organisation may close it. */
+function Unconfirmed({
+  open,
+  checking,
+  onRetry,
+}: Readonly<{ open: boolean; checking: boolean; onRetry: () => void }>) {
+  return (
+    <Dialog
+      open={open}
+      busy={checking}
+      dismissible={false}
+      onOpenChange={(next) => next || onRetry()}
+    >
+      <DialogContent size="sm" role="alertdialog">
+        <DialogHeader
+          title="Could not confirm your organisation."
+          titleSize="section"
+          description="Check it again before you go on."
+        />
+        <DialogFooter>
+          <Button size="lg" loading={checking} onClick={onRetry}>
+            Retry
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
 }
 
 /**
  * For a page whose URL names no organisation, which neither the guard nor the
  * backend can check: closes the page if another tab switched the session's
- * organisation, or while that cannot be confirmed.
+ * organisation, and covers it while that cannot be confirmed.
  */
 function SameOrganization({
   id,
   children,
 }: Readonly<{ id: string; children: ReactNode }>): ReactNode {
-  const { switched, isError, refetch } = useOrganizationCheck(id);
+  const { switched, isError, isFetching, refetch } = useOrganizationCheck(id);
   if (switched) {
     return (
       <ErrorState
@@ -347,15 +383,16 @@ function SameOrganization({
       />
     );
   }
-  if (isError) {
-    return (
-      <ErrorState
-        title="Could not confirm your organisation."
+  return (
+    <>
+      {children}
+      <Unconfirmed
+        open={isError}
+        checking={isFetching}
         onRetry={() => void refetch()}
       />
-    );
-  }
-  return children;
+    </>
+  );
 }
 
 function Guarded({

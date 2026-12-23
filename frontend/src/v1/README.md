@@ -308,7 +308,8 @@ a login.
   it). A route with `:orgName` also needs that organisation to be current. One
   without it (API Hub's) re-checks the session's organisation when the page
   opens and when the window gets focus. If another tab switched it, the page
-  offers a reload until the user reloads; if the check fails, it offers Retry.
+  offers a reload until the user reloads. If the check fails, a dialog with
+  Retry covers the page, which stays mounted.
 - Cloud's entitlement gates fill the `route.entitlement` slot around every
   signed-in page.
 - Permissions come from `lib/permissions.ts`. A page removes what the user

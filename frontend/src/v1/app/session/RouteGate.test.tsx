@@ -385,6 +385,63 @@ describe("RouteGate", () => {
       expect(screen.queryByText(/page for Ada/)).toBeNull();
     });
 
+    it("keeps that page closed after the session switches back", async () => {
+      const client = await refocus(
+        "/no-org-page",
+        sessionHandlers(member, { current: "org-2" }),
+      );
+      expect(await screen.findByTestId(STATE_TEST_IDS.error)).toHaveTextContent(
+        CHANGED,
+      );
+      mockApi(...sessionHandlers(member));
+      fireEvent.focus(window);
+      await vi.waitFor(() =>
+        expect(client.getQueryData(sessionKeys.organization())).toBe(ORG_ID),
+      );
+      expect(screen.getByTestId(STATE_TEST_IDS.error)).toHaveTextContent(
+        CHANGED,
+      );
+      expect(screen.queryByText(/page for Ada/)).toBeNull();
+    });
+
+    it("covers that page while the check fails, keeping what was typed, until Retry confirms it", async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const user = userEvent.setup();
+      mockApi(...sessionHandlers(member));
+      const page = (
+        <>
+          <Page />
+          <input aria-label="Note" />
+        </>
+      );
+      const { queryClient } = renderGate("authenticated", {
+        route: "/no-org-page",
+        page,
+      });
+      await user.type(
+        await screen.findByRole("textbox", { name: "Note" }),
+        "half typed",
+      );
+      await settled(queryClient);
+      mockApi(
+        http.get("/api/v1/session", () =>
+          HttpResponse.json({}, { status: 500 }),
+        ),
+      );
+      fireEvent.focus(window);
+      const dialog = await screen.findByRole("alertdialog", {
+        name: "Could not confirm your organisation.",
+      });
+      mockApi(...sessionHandlers(member));
+      await user.click(within(dialog).getByRole("button", { name: "Retry" }));
+      await vi.waitFor(() =>
+        expect(screen.queryByRole("alertdialog")).toBeNull(),
+      );
+      expect(screen.getByRole("textbox", { name: "Note" })).toHaveValue(
+        "half typed",
+      );
+    });
+
     it("checks that page when it opens, after a switch made while on another page", async () => {
       mockApi(...sessionHandlers(member));
       const page = (
