@@ -52,7 +52,6 @@ function sessionStore(): Storage | null {
   }
 }
 
-/** Reloads the page once when `error` is a stale chunk; any other error is left alone. */
 export function recoverFromStaleChunk(error: unknown): void {
   if (isChunkLoadError(error)) {
     reloadOnce(sessionStore(), () => window.location.reload());

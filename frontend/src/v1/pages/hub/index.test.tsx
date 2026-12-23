@@ -11,7 +11,6 @@ import type { JSX } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { HubHomePage, HubSubscriptionsPage } from "./index";
 
-/** The page with a cloud plugin filling `slots`. */
 function renderFilled(page: JSX.Element, slots: PluginManifest["slots"]) {
   const registry = buildRegistry(
     [{ id: "hub", distributions: ["cloud"], slots }],
