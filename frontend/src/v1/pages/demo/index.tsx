@@ -17,7 +17,12 @@ import { adapterQueries } from "@v1/services/adapters";
 import { ContextBar, TabBar } from "@v1/shell";
 import { useOldVersionStore } from "@v1/stores/oldVersion";
 import { type JSX, useState } from "react";
-import { useMatch, useNavigate, useParams } from "react-router-dom";
+import {
+  useLocation,
+  useMatch,
+  useNavigate,
+  useParams,
+} from "react-router-dom";
 
 function LlmAdapters(): JSX.Element {
   const adapters = useQuery(adapterQueries.list({ adapterType: "LLM" }));
