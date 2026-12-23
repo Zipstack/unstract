@@ -1,3 +1,4 @@
+import type { QueryClient } from "@tanstack/react-query";
 import { fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { RouteAccess } from "@v1/app/registry/types";
@@ -11,6 +12,7 @@ import { useSession } from "@v1/lib/session";
 import { STATE_TEST_IDS } from "@v1/lib/testIds";
 import { currentOrganizationId } from "@v1/services/context";
 import type { SearchResponse } from "@v1/services/globalSearch";
+import { sessionKeys } from "@v1/services/session";
 import {
   DOCUMENT_STUDIO,
   LLM_WHISPERER,
@@ -351,19 +353,29 @@ describe("RouteGate", () => {
   describe("when another tab may have switched the organisation", () => {
     const CHANGED = "Your organisation was changed in another tab.";
 
-    /** The page at `route`, then focus with the session now in `current`. */
-    async function refocus(route: string, current: string | null) {
+    /** Waits until no request is in flight, so every reply is applied. */
+    const settled = (client: QueryClient) =>
+      vi.waitFor(() => expect(client.isFetching()).toBe(0));
+
+    /** The page at `route` and its check on opening, then focus with the session answered by `handlers`. */
+    async function refocus(
+      route: string,
+      handlers: Parameters<typeof mockApi>,
+    ) {
       mockApi(...sessionHandlers(member));
-      renderGate("authenticated", { route });
+      const { queryClient } = renderGate("authenticated", { route });
       await screen.findByText(/page for Ada/);
-      const seen: string[] = [];
-      mockApi(...sessionHandlers(member, { current, seen }));
+      await settled(queryClient);
+      mockApi(...handlers);
       fireEvent.focus(window);
-      return seen;
+      return queryClient;
     }
 
     it("closes a page with no organisation in its URL, and offers a reload", async () => {
-      await refocus("/no-org-page", "org-2");
+      await refocus(
+        "/no-org-page",
+        sessionHandlers(member, { current: "org-2" }),
+      );
       expect(await screen.findByTestId(STATE_TEST_IDS.error)).toHaveTextContent(
         CHANGED,
       );
@@ -373,14 +385,49 @@ describe("RouteGate", () => {
       expect(screen.queryByText(/page for Ada/)).toBeNull();
     });
 
+    it("checks that page when it opens, after a switch made while on another page", async () => {
+      mockApi(...sessionHandlers(member));
+      const page = (
+        <>
+          <Page />
+          <Link to="/no-org-page">Open</Link>
+        </>
+      );
+      renderGate("authenticated", { page });
+      await screen.findByText(/page for Ada/);
+      mockApi(...sessionHandlers(member, { current: "org-2" }));
+      await userEvent.click(screen.getByRole("link", { name: "Open" }));
+      expect(await screen.findByTestId(STATE_TEST_IDS.error)).toHaveTextContent(
+        CHANGED,
+      );
+    });
+
     it("keeps that page while the organisation is the same", async () => {
-      const seen = await refocus("/no-org-page", ORG_ID);
+      const seen: string[] = [];
+      const client = await refocus(
+        "/no-org-page",
+        sessionHandlers(member, { seen }),
+      );
       await vi.waitFor(() => expect(seen).toEqual(["GET /api/v1/session"]));
+      await settled(client);
       expect(screen.getByText(/page for Ada/)).toBeInTheDocument();
     });
 
+    it("keeps that page when the user was signed out", async () => {
+      const client = await refocus("/no-org-page", guestHandlers());
+      await vi.waitFor(() =>
+        expect(client.getQueryData(sessionKeys.organization())).toBeNull(),
+      );
+      expect(screen.getByText(/page for Ada/)).toBeInTheDocument();
+      expect(screen.queryByTestId(STATE_TEST_IDS.error)).toBeNull();
+    });
+
     it("does not check a page whose URL names its organisation", async () => {
-      const seen = await refocus(`/${ORG}/page`, "org-2");
+      const seen: string[] = [];
+      await refocus(
+        `/${ORG}/page`,
+        sessionHandlers(member, { current: "org-2", seen }),
+      );
       // Long enough for the check above to have reached the mock.
       await new Promise((resolve) => setTimeout(resolve, 100));
       expect(seen).toEqual([]);

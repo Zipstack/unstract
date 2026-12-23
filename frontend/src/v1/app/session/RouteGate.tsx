@@ -306,36 +306,57 @@ function Stopped({ load }: Readonly<{ load: Stop }>): JSX.Element {
   }
 }
 
-/**
- * For a page whose URL names no organisation, which neither the guard nor the
- * backend can check: on focus, closes the page if another tab switched the
- * session's organisation, so nothing acts on the new one by mistake.
- */
-function SameOrganization({
-  id,
-  children,
-}: Readonly<{ id: string; children: ReactNode }>): ReactNode {
-  const { data, refetch } = useQuery({
+/** Reads the session's organisation when the page opens and on each focus. */
+function useOrganizationCheck(id: string) {
+  const { data, isError, refetch } = useQuery({
     queryKey: sessionKeys.organization(),
     queryFn: ({ signal }) => currentSessionOrganization({ signal }),
     initialData: id,
     staleTime: Number.POSITIVE_INFINITY,
+    refetchOnMount: "always",
   });
   useEffect(() => {
     const check = () => void refetch();
     window.addEventListener("focus", check);
     return () => window.removeEventListener("focus", check);
   }, [refetch]);
-  // Null is signed out: the page's next call sends the user to sign in.
-  return data === null || data === id ? (
-    children
-  ) : (
-    <ErrorState
-      title="Your organisation was changed in another tab."
-      onRetry={() => window.location.reload()}
-      retryLabel="Reload"
-    />
-  );
+  const differs = data !== null && data !== id;
+  // Kept until reload: the page's cache may hold the other organisation's data.
+  const [switched, setSwitched] = useState(false);
+  if (differs && !switched) {
+    setSwitched(true);
+  }
+  return { switched: switched || differs, isError, refetch };
+}
+
+/**
+ * For a page whose URL names no organisation, which neither the guard nor the
+ * backend can check: closes the page if another tab switched the session's
+ * organisation, or while that cannot be confirmed.
+ */
+function SameOrganization({
+  id,
+  children,
+}: Readonly<{ id: string; children: ReactNode }>): ReactNode {
+  const { switched, isError, refetch } = useOrganizationCheck(id);
+  if (switched) {
+    return (
+      <ErrorState
+        title="Your organisation was changed in another tab."
+        onRetry={() => window.location.reload()}
+        retryLabel="Reload"
+      />
+    );
+  }
+  if (isError) {
+    return (
+      <ErrorState
+        title="Could not confirm your organisation."
+        onRetry={() => void refetch()}
+      />
+    );
+  }
+  return children;
 }
 
 function Guarded({
