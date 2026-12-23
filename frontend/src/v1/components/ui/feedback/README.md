@@ -19,5 +19,6 @@ Toasts, inline alerts, skeletons, spinners and progress. Import from
   timer, announced again). A `requestId` is shown on the toast.
 - Loading is a skeleton (`Skeleton` + `SkeletonText`, `SkeletonBlock`,
   `SkeletonAvatar`, `SkeletonTableRows`), never a spinner inside a card.
-  `Spinner` sits only in buttons and running text. Errors on a screen are an
-  `InlineAlert` above the content, with `onRetry`.
+  `Spinner` sits only in buttons and running text. Screen errors use
+  `ErrorState` or `QueryView` from the shared screen states. Reserve
+  `InlineAlert` for documented exceptions, such as a failed dialog action.
