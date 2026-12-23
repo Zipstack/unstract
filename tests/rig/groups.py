@@ -222,9 +222,24 @@ def _merge_manifest(
     defaults, so an overlay can also rename the platform gate. Overlay groups
     inherit the base ``defaults`` unless they declare their own; a name collision
     is an error rather than a silent override.
+
+    ``disable:`` lists groups from prior manifests the overlay drops, for one
+    that a downstream repo replaces with its own. A name no prior manifest
+    defines is an error, as is a remaining group that depends on a dropped one.
     """
     raw = _load_manifest_dict(manifest_path)
     defaults = {**base_defaults, **(raw.get("defaults") or {})}
+    disable = raw.get("disable") or []
+    if not isinstance(disable, list) or not all(isinstance(n, str) for n in disable):
+        raise ValueError(f"{manifest_path}: `disable` must be a list of group names")
+    for name in disable:
+        if name not in groups:
+            raise ValueError(
+                f"{manifest_path}: cannot disable {name!r}: no prior manifest defines it"
+            )
+        if name in raw["groups"]:
+            raise ValueError(f"{manifest_path}: {name!r} is both disabled and defined")
+        del groups[name]
     for name, spec in (raw["groups"] or {}).items():
         if name in groups:
             raise ValueError(

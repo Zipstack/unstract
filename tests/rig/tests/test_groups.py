@@ -303,6 +303,63 @@ def test_extra_manifest_name_collision_rejected(
         load_groups()
 
 
+def _overlay_disabling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, disable: str, groups: str = ""
+) -> None:
+    _overlay_env(
+        tmp_path,
+        monkeypatch,
+        f"""
+        version: 1
+        disable: {disable}
+        groups:
+          unit-cloud:
+            tier: unit
+            paths: [y]
+            optional: true
+          {groups}
+        """,
+    )
+
+
+def test_extra_manifest_disables_inherited_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _overlay_disabling(tmp_path, monkeypatch, "[unit-base]")
+    assert load_groups().names() == ["unit-cloud"]
+
+
+@pytest.mark.parametrize(
+    ("disable", "groups", "error"),
+    [
+        ("[unit-nope]", "", "no prior manifest defines it"),
+        ("[unit-cloud]", "", "no prior manifest defines it"),
+        ("unit-base", "", "must be a list of group names"),
+        (
+            "[unit-base]",
+            "unit-base:\n            tier: unit\n            paths: [z]",
+            "both disabled and defined",
+        ),
+        (
+            "[unit-base]",
+            "unit-dep:\n            tier: unit\n            paths: [z]"
+            "\n            depends_on: [unit-base]",
+            "depends_on unknown group 'unit-base'",
+        ),
+    ],
+)
+def test_extra_manifest_disable_rejected(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    disable: str,
+    groups: str,
+    error: str,
+) -> None:
+    _overlay_disabling(tmp_path, monkeypatch, disable, groups)
+    with pytest.raises(ValueError, match=error):
+        load_groups()
+
+
 def test_explicit_manifest_ignores_overlays(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
