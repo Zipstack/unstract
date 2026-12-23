@@ -396,7 +396,8 @@ export const test = base.extend<AuthFixtures>({
   role: ["admin", { option: true }],
 
   session: [
-    // localStorageSeeded: the sign-in's first navigation must see the seed.
+    // localStorageSeeded is auto already; named so the sign-in's first
+    // navigation still sees the seed if that ever changes.
     async ({ page, context, role, localStorageSeeded: _ }, use) => {
       const creds = credentialsFor(role);
       if (!creds) {
