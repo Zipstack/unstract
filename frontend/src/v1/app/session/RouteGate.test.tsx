@@ -381,6 +381,38 @@ describe("RouteGate", () => {
     expect(screen.queryByTestId("where")).not.toBeInTheDocument();
   });
 
+  it.each([
+    "authenticated",
+    "public",
+  ] as const)("sends a user with several organisations and none current to selection, on a %s page", async (access) => {
+    const organizations = [
+      organizationRow(member),
+      organizationRow(
+        makeSession({ organization: { id: "org-2", urlName: "other" } }),
+      ),
+    ];
+    mockApi(...sessionHandlers(member, { current: null, organizations }));
+    renderGate(access);
+    const { at, state } = await landed();
+    expect(at).toBe("/setOrg");
+    expect(state).toEqual(organizations);
+  });
+
+  it.each([
+    "authenticated",
+    "public",
+  ] as const)("offers sign-out to a user in no organisation, on a %s page", async (access) => {
+    mockApi(...sessionHandlers(member, { organizations: [] }));
+    renderGate(access);
+    expect(
+      await screen.findByText(
+        "Your account does not belong to any organisation.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/page for/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("where")).not.toBeInTheDocument();
+  });
+
   it("still sends a member on an authenticated page naming another organisation away", async () => {
     mockApi(...sessionHandlers(member));
     renderGate("authenticated", { route: "/someone-else/page" });
