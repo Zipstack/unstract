@@ -661,18 +661,12 @@ function* bannedUses(ast, src) {
 const CORE_HOME = "components/ui/";
 const RADIX_ANY = /^(radix-ui|@radix-ui\/[^/]+)(\/|$)/;
 /* Files that predate a component rule, and the rules they may still break.
- * Shell menus style their rows apart from the shared menu's, and the cloud
- * plugins (overlaid into plugins/ by the cloud lint job) predate these rules.
+ * Shell menus style their rows apart from the shared menu's.
  * Remove an entry once its file uses the shared components. */
 const BYPASS_EXCEPTIONS = new Map([
   ["shell/AccountMenu.tsx", new Set(["radix"])],
   ["shell/OrganizationSwitcher.tsx", new Set(["radix"])],
   ["shell/PlatformFlyout.tsx", new Set(["radix"])],
-  ["plugins/llmw/account/ModesTable.tsx", new Set(["native"])],
-  [
-    "plugins/product-switcher/ProductSwitcherModal.tsx",
-    new Set(["radix", "cn"]),
-  ],
 ]);
 const RADIX_MSG =
   "Radix is imported only in components/ui/; use the v1 component from @v1/components/ui/<folder> (see the Components list in src/v1/README.md).";
