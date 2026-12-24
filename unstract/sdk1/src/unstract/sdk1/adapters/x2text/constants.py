@@ -7,6 +7,7 @@ class X2TextConstants:
     X2TEXT_PORT = "X2TEXT_PORT"
     ENABLE_HIGHLIGHT = "enable_highlight"
     INCLUDE_WORD_BOXES = "include_word_boxes"
+    AUTO_DROP_TO_NATIVE = "auto_drop_to_native"
     TAGS = "tags"
     EXTRACTED_TEXT = "extracted_text"
     WHISPER_HASH = "whisper-hash"

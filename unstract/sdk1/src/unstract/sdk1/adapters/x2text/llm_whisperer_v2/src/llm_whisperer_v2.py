@@ -191,6 +191,7 @@ class LLMWhispererV2(X2TextAdapter):
         )
         enable_highlight = kwargs.get(X2TextConstants.ENABLE_HIGHLIGHT, False)
         include_word_boxes = bool(kwargs.get(X2TextConstants.INCLUDE_WORD_BOXES, False))
+        auto_drop_to_native = bool(kwargs.get(X2TextConstants.AUTO_DROP_TO_NATIVE, False))
         # The service needs line numbers for word boxes, and highlighting is what
         # turns them on; without it the service would answer 400 after the upload.
         if include_word_boxes and not enable_highlight:
@@ -224,6 +225,7 @@ class LLMWhispererV2(X2TextAdapter):
             tag=kwargs.get(X2TextConstants.TAGS),
             enable_highlight=enable_highlight,
             include_word_boxes=include_word_boxes,
+            auto_drop_to_native=auto_drop_to_native,
         )
         response = LLMWhispererHelper.send_whisper_request(
             input_file_path=input_file_path,

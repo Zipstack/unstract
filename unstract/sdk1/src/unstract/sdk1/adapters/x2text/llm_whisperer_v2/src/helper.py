@@ -302,6 +302,8 @@ class LLMWhispererHelper:
         # a caller that does not ask sends today's request.
         if extra_params.include_word_boxes:
             params[WhispererConfig.INCLUDE_WORD_BOXES] = True
+        if extra_params.auto_drop_to_native:
+            params[WhispererConfig.AUTO_DROP_TO_NATIVE] = True
         logger.info(
             "HIGHLIGHT_DEBUG whisper params: ADD_LINE_NOS=%s",
             params.get(WhispererConfig.ADD_LINE_NOS),
