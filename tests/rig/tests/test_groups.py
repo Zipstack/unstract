@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -300,6 +301,90 @@ def test_extra_manifest_name_collision_rejected(
         """,
     )
     with pytest.raises(ValueError, match="already defined"):
+        load_groups()
+
+
+def _overlay_disabling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, disable: str, groups: str = ""
+) -> None:
+    _overlay_env(
+        tmp_path,
+        monkeypatch,
+        f"""
+        version: 1
+        disable: {disable}
+        groups:
+          unit-overlay:
+            tier: unit
+            paths: [y]
+            optional: true
+          {groups}
+        """,
+    )
+
+
+def test_extra_manifest_disables_inherited_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _overlay_disabling(tmp_path, monkeypatch, "[unit-base]")
+    manifest = load_groups()
+    assert manifest.names() == ["unit-overlay"]
+    with pytest.raises(KeyError, match=r"'unit-base' is disabled by .*\.yaml"):
+        manifest.expand(["unit-base"])
+
+
+@pytest.mark.parametrize(
+    ("disable", "groups", "error"),
+    [
+        ("[unit-nope]", "", "no prior manifest defines it"),
+        ("[unit-overlay]", "", "no prior manifest defines it"),
+        ("unit-base", "", "must be a list of group names"),
+        ('""', "", "must be a list of group names"),
+        ("false", "", "must be a list of group names"),
+        ("[unit-base, unit-base]", "", "lists a group twice"),
+        (
+            "[unit-base]",
+            "unit-base:\n            tier: unit\n            paths: [z]",
+            "both disabled and defined",
+        ),
+        (
+            "[unit-base]",
+            "unit-dep:\n            tier: unit\n            paths: [z]"
+            "\n            depends_on: [unit-base]",
+            "depends_on unknown group 'unit-base'",
+        ),
+    ],
+)
+def test_extra_manifest_disable_rejected(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    disable: str,
+    groups: str,
+    error: str,
+) -> None:
+    _overlay_disabling(tmp_path, monkeypatch, disable, groups)
+    with pytest.raises(ValueError, match=error):
+        load_groups()
+
+
+def test_later_overlay_cannot_redefine_a_disabled_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _overlay_disabling(tmp_path, monkeypatch, "[unit-base]")
+    later = tmp_path / "groups.later.yaml"
+    later.write_text(
+        """
+        version: 1
+        groups:
+          unit-base:
+            tier: unit
+            paths: [z]
+            optional: true
+        """
+    )
+    first = os.environ["UNSTRACT_RIG_EXTRA_MANIFESTS"]
+    monkeypatch.setenv("UNSTRACT_RIG_EXTRA_MANIFESTS", f"{first}{os.pathsep}{later}")
+    with pytest.raises(ValueError, match=r"'unit-base' was disabled by .*\.yaml"):
         load_groups()
 
 
