@@ -78,7 +78,6 @@ export function ShareAccessForm({
 }: ShareAccessFormProps): JSX.Element {
   const [draft, setDraft] = useState<ShareDraft>(() => draftFrom(access));
   const [picked, setPicked] = useState<readonly string[]>([]);
-  // Someone else changed the access while this user had unsaved changes.
   const [changedElsewhere, setChangedElsewhere] = useState(false);
   const startOver = () => {
     setDraft(draftFrom(access));

@@ -811,7 +811,6 @@ it("keeps the next resource's edits when an earlier resource's Retry ends", asyn
   expect(within(dialog).getByRole("switch", switchName)).toBeChecked();
 
   release?.();
-  // r-1's Retry read lands (its list now shows Linus as a co-owner).
   await waitFor(() =>
     expect(
       queryClient.getQueryState(sharingKeys.access("adapter", "r-1"))
@@ -841,7 +840,6 @@ it("says nothing was saved when the first step fails", async () => {
   expect(await within(dialog).findByRole("alert")).toHaveTextContent(
     "No changes were saved; your changes are still here to try again.",
   );
-  // Nothing changed on the server, so the draft is kept for another try.
   expect(
     within(dialog).getByRole("switch", {
       name: "Share with everyone in Example Org",
