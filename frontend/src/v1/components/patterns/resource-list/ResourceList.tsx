@@ -109,6 +109,22 @@ export function ResourceList<TRow>(
       setDeletingId(null);
     }
   }, [openId, deletingId]);
+  // A server page past the end is a 404 with no count, which would strand
+  // the list on an error; the step waits until the drawer's Back has
+  // restored the URL, or that restore would put the old page back.
+  const [stepBack, setStepBack] = useState<{
+    id: string;
+    page: number;
+  } | null>(null);
+  useEffect(() => {
+    if (stepBack === null || openId === stepBack.id) {
+      return;
+    }
+    setStepBack(null);
+    if (list.state.page === stepBack.page) {
+      list.setPage(stepBack.page - 1);
+    }
+  }, [stepBack, openId, list]);
   const openDrawer = (row: TRow) => drawerUrl.open(getRowId(row));
 
   const canRemove = useCallback(
@@ -133,12 +149,25 @@ export function ResourceList<TRow>(
       }
       if (gone) {
         setSelected((ids) => ids.filter((held) => held !== id));
+        const page = list.state.page;
+        if (paging.mode === "server" && page > 1 && data.rows?.length === 1) {
+          setStepBack({ id, page });
+        }
         // As the URL stands now: Back during the delete may have closed it.
         closeIfOpen(id);
       }
       return gone;
     },
-    [remove, getRowLabel, getRowId, noun, closeIfOpen],
+    [
+      remove,
+      getRowLabel,
+      getRowId,
+      noun,
+      closeIfOpen,
+      list.state.page,
+      paging.mode,
+      data.rows,
+    ],
   );
 
   const actionsFor = useMemo(() => {

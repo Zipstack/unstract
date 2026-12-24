@@ -787,6 +787,84 @@ describe("client paging", () => {
   });
 });
 
+describe("delete on the last server page", () => {
+  const removeOk = {
+    confirm: () => ({ description: "Gone for good." }),
+    run: async () => undefined,
+  };
+  const onePage = (rows: readonly MockDeployment[], total: number) => ({
+    status: "success" as const,
+    rows,
+    total,
+    refetch: () => undefined,
+  });
+  async function confirmDelete(user: ReturnType<typeof render>["user"]) {
+    const confirm = await screen.findByRole("alertdialog");
+    passGuard();
+    await user.click(
+      within(confirm).getByRole("button", { name: "Delete API deployment" }),
+    );
+  }
+
+  it("steps back a page when its only row is deleted, as the server 404s a page past the end", async () => {
+    const { user } = render(
+      <BarePage data={onePage(ROWS.slice(0, 1), 21)} remove={removeOk} />,
+      "/?page=3&pageSize=10",
+    );
+    const menu = await openMenu(user, "dep-1");
+    await user.click(
+      within(menu).getByRole("menuitem", { name: "Delete API deployment" }),
+    );
+    await confirmDelete(user);
+    await waitFor(() => expect(search()).toBe("?page=2&pageSize=10"));
+  });
+
+  it("steps back when the row is deleted from its drawer, and the drawer closes", async () => {
+    const { user } = render(
+      <BarePage
+        data={onePage(ROWS.slice(0, 1), 11)}
+        remove={removeOk}
+        drawer={{
+          title: (row) => row.name,
+          content: (row) => row.workflow,
+          actions: (_row, { remove }) => (
+            <button type="button" onClick={() => void remove?.()}>
+              Delete
+            </button>
+          ),
+        }}
+      />,
+      "/?page=2&pageSize=10",
+    );
+    await user.click(screen.getByText("health-monitoring API"));
+    const drawer = await screen.findByRole("dialog", {
+      name: "health-monitoring API",
+    });
+    await user.click(
+      await within(drawer).findByRole("button", { name: "Delete" }),
+    );
+    await confirmDelete(user);
+    await waitFor(() => expect(search()).toBe("?pageSize=10"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("stays on the page when other rows remain on it", async () => {
+    const { user } = render(
+      <BarePage data={onePage(ROWS.slice(0, 2), 12)} remove={removeOk} />,
+      "/?page=2&pageSize=10",
+    );
+    const menu = await openMenu(user, "dep-1");
+    await user.click(
+      within(menu).getByRole("menuitem", { name: "Delete API deployment" }),
+    );
+    await confirmDelete(user);
+    expect(
+      await screen.findByText("Deleted “health-monitoring API”"),
+    ).toBeInTheDocument();
+    expect(search()).toBe("?page=2&pageSize=10");
+  });
+});
+
 describe("delete failures", () => {
   it("keeps any other failure in the confirm with its message", async () => {
     const { user } = render(

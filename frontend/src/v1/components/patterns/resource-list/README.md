@@ -146,7 +146,9 @@ const query = useQuery(deploymentQueries.list({ ...list.state, … }));
   While a delete runs, its drawer keeps showing the row and stops fetching
   it, so the list refresh `run` triggers never asks for the deleted row. On
   success: a toast, the row leaves the selection, and its drawer closes. `run` refreshes the list
-  (invalidate the list query in the mutation).
+  (invalidate the list query in the mutation). With server paging, deleting
+  the only row on a page past the first steps back a page, as the backend
+  answers a page past the end with a 404 and no count.
 - **Permissions** remove actions, never disable them: `allowed: false` on a
   row action, `remove.allowed(row)` false, `create.allowed` false.
 
