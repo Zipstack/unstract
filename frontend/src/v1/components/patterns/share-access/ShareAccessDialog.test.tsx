@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import type { RawAccess } from "@v1/services/sharing";
-import { shareAdapters } from "@v1/services/sharing";
+import { shareAdapters, sharingKeys } from "@v1/services/sharing";
 import {
   apiPath,
   DEFAULT_SESSION,
@@ -290,6 +290,24 @@ it("guards the remaining owner once the other is removed", async () => {
   expect(
     within(dialog).getByText(/You are the only owner/),
   ).toBeInTheDocument();
+});
+
+it("never offers back an owner removed in this draft", async () => {
+  mockApi(...adapterHandlers([]));
+  const { user } = renderV1(<Harness />);
+  const dialog = await openDialog();
+  await user.click(
+    within(dialog).getByRole("button", {
+      name: "Access for grace@example.com",
+    }),
+  );
+  await user.click(screen.getByRole("menuitem", { name: "Remove access" }));
+  const picker = within(dialog).getByRole("combobox", {
+    name: "Add people or groups",
+  });
+  await user.click(picker);
+  await user.type(picker, "grace");
+  expect(screen.queryByRole("option", { name: /grace/ })).toBeNull();
 });
 
 it("promotes a person to co-owner from the row menu", async () => {
@@ -595,22 +613,130 @@ it("locks the form while Retry reads the list again", async () => {
   ).toBeEnabled();
 });
 
-it("drops the out-of-date warning once a later Apply's read succeeds", async () => {
+it("allows no further Apply until the list is read again", async () => {
   let readFails = true;
   const { user, dialog } = await stagePartlySavedApply(async () =>
     readFails ? unavailable() : HttpResponse.json(promotedAccess),
   );
   await user.click(within(dialog).getByRole("button", { name: "Apply" }));
-  await within(dialog).findByText(/could not be read again/);
+  const alert = await within(dialog).findByRole("alert");
+  await within(alert).findByText(/could not be read again/);
+  // The saved promotion would be sent again and refused.
+  expect(within(dialog).getByRole("button", { name: "Apply" })).toBeDisabled();
+  expect(
+    within(dialog).getByRole("switch", {
+      name: "Share with everyone in Example Org",
+    }),
+  ).toBeDisabled();
 
   readFails = false;
-  await user.click(within(dialog).getByRole("button", { name: "Apply" }));
+  await user.click(within(alert).getByRole("button", { name: "Retry" }));
   await waitFor(() =>
     expect(rowNames(dialog)).toContain("linuslinus@example.comCo-owner"),
   );
-  const alert = within(dialog).getByRole("alert");
-  expect(alert).toHaveTextContent("The list shows the access as it is now.");
-  expect(alert).not.toHaveTextContent("could not be read again");
+  expect(
+    within(dialog).getByRole("switch", {
+      name: "Share with everyone in Example Org",
+    }),
+  ).toBeEnabled();
+  expect(within(dialog).getByRole("alert")).not.toHaveTextContent(
+    "could not be read again",
+  );
+});
+
+it("starts a fresh draft when the dialog moves to another resource", async () => {
+  const calls: Call[] = [];
+  mockApi(
+    ...adapterHandlers(calls),
+    ...resourceHandlers(
+      "/adapter/r-2/",
+      "/adapter/users/r-2/",
+      accessFixture,
+      calls,
+    ),
+  );
+  const switchName = { name: "Share with everyone in Example Org" };
+  // r-2's list is read first, so it is cached when the dialog returns to it.
+  const { user, rerender } = renderV1(<Harness resourceId="r-2" />);
+  await openDialog();
+  rerender(<Harness resourceId="r-1" />);
+  let dialog = await openDialog();
+  await user.click(within(dialog).getByRole("switch", switchName));
+  expect(within(dialog).getByRole("switch", switchName)).toBeChecked();
+
+  rerender(<Harness resourceId="r-2" />);
+  dialog = await openDialog();
+  expect(within(dialog).getByRole("switch", switchName)).not.toBeChecked();
+  expect(within(dialog).getByRole("button", { name: "Apply" })).toBeDisabled();
+  expect(calls).toEqual([]);
+});
+
+it("keeps the next resource's edits when an earlier resource's Retry ends", async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  let r1Reads = 0;
+  let release: (() => void) | undefined;
+  mockApi(
+    http.get(path("/adapter/users/r-1/"), async () => {
+      r1Reads += 1;
+      if (r1Reads === 2) {
+        return unavailable();
+      }
+      if (r1Reads === 3) {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return HttpResponse.json(promotedAccess);
+      }
+      return HttpResponse.json(accessFixture);
+    }),
+    http.post(path("/adapter/r-1/share/"), () =>
+      HttpResponse.json({ detail: "Forbidden" }, { status: 403 }),
+    ),
+    ...adapterHandlers([]),
+    ...resourceHandlers(
+      "/adapter/r-2/",
+      "/adapter/users/r-2/",
+      accessFixture,
+      [],
+    ),
+  );
+  const switchName = { name: "Share with everyone in Example Org" };
+  const { user, rerender, queryClient } = renderV1(
+    <Harness resourceId="r-2" />,
+  );
+  await openDialog();
+  rerender(<Harness resourceId="r-1" />);
+  let dialog = await openDialog();
+  await user.click(
+    within(dialog).getByRole("button", {
+      name: "Access for linus@example.com",
+    }),
+  );
+  await user.click(screen.getByRole("menuitem", { name: "Make co-owner" }));
+  await user.click(within(dialog).getByRole("switch", switchName));
+  await user.click(within(dialog).getByRole("button", { name: "Apply" }));
+  const alert = await within(dialog).findByRole("alert");
+  await within(alert).findByText(/could not be read again/);
+  await user.click(within(alert).getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(release).toBeDefined());
+
+  rerender(<Harness resourceId="r-2" />);
+  dialog = await openDialog();
+  const r2Switch = within(dialog).getByRole("switch", switchName);
+  await waitFor(() => expect(r2Switch).toBeEnabled());
+  await user.click(r2Switch);
+  expect(within(dialog).getByRole("switch", switchName)).toBeChecked();
+
+  release?.();
+  // r-1's Retry read lands (its list now shows Linus as a co-owner).
+  await waitFor(() =>
+    expect(
+      queryClient.getQueryState(sharingKeys.access("adapter", "r-1"))
+        ?.fetchStatus,
+    ).toBe("idle"),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(within(dialog).getByRole("switch", switchName)).toBeChecked();
 });
 
 it("says nothing was saved when the first step fails", async () => {
@@ -912,4 +1038,131 @@ it("offers no Start over while Apply runs", async () => {
   await waitFor(() =>
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
   );
+});
+
+it("waits for the fresh read before a reopened dialog can be edited", async () => {
+  const gate: { hold: boolean; release: () => void } = {
+    hold: false,
+    release: () => undefined,
+  };
+  mockApi(
+    ...directoryHandlers(DEFAULT_SESSION),
+    http.get(path("/adapter/users/r-1/"), async () => {
+      if (gate.hold) {
+        await new Promise<void>((resolve) => {
+          gate.release = resolve;
+        });
+      }
+      return HttpResponse.json(accessFixture);
+    }),
+  );
+  function Reopen(): JSX.Element {
+    const [open, setOpen] = useState(true);
+    return (
+      <>
+        <button type="button" onClick={() => setOpen(true)}>
+          Open share
+        </button>
+        <ShareAccessDialog
+          open={open}
+          onOpenChange={setOpen}
+          adapter={shareAdapters.adapter}
+          resourceId="r-1"
+          resourceName="Sonnet 5 bedrock"
+          canEdit
+        />
+      </>
+    );
+  }
+  const { user } = renderV1(<Reopen />);
+  let dialog = await openDialog();
+  await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+  gate.hold = true;
+  await user.click(screen.getByRole("button", { name: "Open share" }));
+  dialog = await openDialog();
+  const toggle = () =>
+    within(dialog).getByRole("switch", {
+      name: "Share with everyone in Example Org",
+    });
+  // The cached list shows, locked, until the read lands.
+  await waitFor(() => expect(toggle()).toBeDisabled());
+  gate.release();
+  await waitFor(() => expect(toggle()).toBeEnabled());
+});
+
+it("offers only Remove access on a person no longer in the organisation", async () => {
+  mockApi(
+    ...adapterHandlers([], {
+      ...accessFixture,
+      shared_users: [
+        ...accessFixture.shared_users,
+        { id: 9, email: "gone@example.com" },
+      ],
+    }),
+  );
+  const { user } = renderV1(<Harness />);
+  const dialog = await openDialog();
+  await user.click(
+    within(dialog).getByRole("button", {
+      name: "Access for gone@example.com",
+    }),
+  );
+  const items = screen.getAllByRole("menuitem").map((item) => item.textContent);
+  expect(items).toEqual(["Remove access"]);
+});
+
+it("keeps a reopened dialog locked when its fresh read fails, until Retry reads it", async () => {
+  const read = { fail: false };
+  mockApi(
+    ...directoryHandlers(DEFAULT_SESSION),
+    http.get(path("/adapter/users/r-1/"), () =>
+      read.fail
+        ? HttpResponse.json({ detail: "Server error" }, { status: 500 })
+        : HttpResponse.json(accessFixture),
+    ),
+  );
+  function Reopen(): JSX.Element {
+    const [open, setOpen] = useState(true);
+    return (
+      <>
+        <button type="button" onClick={() => setOpen(true)}>
+          Open share
+        </button>
+        <ShareAccessDialog
+          open={open}
+          onOpenChange={setOpen}
+          adapter={shareAdapters.adapter}
+          resourceId="r-1"
+          resourceName="Sonnet 5 bedrock"
+          canEdit
+        />
+      </>
+    );
+  }
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  const { user } = renderV1(<Reopen />);
+  let dialog = await openDialog();
+  await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+  read.fail = true;
+  await user.click(screen.getByRole("button", { name: "Open share" }));
+  dialog = await openDialog();
+  const toggle = () =>
+    within(dialog).getByRole("switch", {
+      name: "Share with everyone in Example Org",
+    });
+  expect(
+    await within(dialog).findByText("Could not read who has access"),
+  ).toBeInTheDocument();
+  expect(toggle()).toBeDisabled();
+
+  read.fail = false;
+  await user.click(within(dialog).getByRole("button", { name: /retry/i }));
+  await waitFor(() => expect(toggle()).toBeEnabled());
+  expect(
+    within(dialog).queryByText("Could not read who has access"),
+  ).not.toBeInTheDocument();
 });

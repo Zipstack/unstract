@@ -27,7 +27,8 @@ class NotificationSerializer(ModelSerializer):
 
     class Meta:
         model = Notification
-        fields = "__all__"
+        # Admin-only: see agent_kv.notification_views.
+        exclude = ("agent_kv_key", "authorization_secret")
         # Custom validate_name already enforces uniqueness with friendly per-field
         # errors; drop the redundant DRF auto-validator (fragile on partial PATCH).
         validators = []

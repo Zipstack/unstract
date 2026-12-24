@@ -17,7 +17,7 @@ import { toast } from "@v1/lib/notify";
 import { useSession } from "@v1/lib/session";
 import { STATE_TEST_IDS } from "@v1/lib/testIds";
 import { type ShareAdapter, sharingKeys } from "@v1/services/sharing";
-import { type JSX, useState } from "react";
+import { type JSX, useEffect, useRef, useState } from "react";
 import { ShareAccessForm } from "./ShareAccessForm";
 import {
   type ShareAccessQueries,
@@ -66,6 +66,24 @@ export function ShareAccessDialog({
   const session = useSession();
   const queryClient = useQueryClient();
   const queries = useShareAccess(adapter, resourceId, open);
+  // A plan built from a cached list could undo someone else's change, so a
+  // reopened form waits for the read that opening starts, and stays locked
+  // if it fails.
+  const [openedAt, setOpenedAt] = useState(() => Date.now());
+  const [wasOpen, setWasOpen] = useState(open);
+  if (wasOpen !== open) {
+    setWasOpen(open);
+    if (open) {
+      setOpenedAt(Date.now());
+    }
+  }
+  const stale = queries.access.dataUpdatedAt < openedAt;
+  const rereading = stale && queries.access.isFetching;
+  const rereadFailed =
+    stale &&
+    !queries.access.isFetching &&
+    queries.access.isError &&
+    queries.access.errorUpdatedAt >= openedAt;
   const apply = useApplyShare(adapter, resourceId, session.user.id);
   // Remounting the form after a partly saved Apply drops the draft, so the
   // refetched list shows what was saved instead of the user's leftovers.
@@ -74,6 +92,23 @@ export function ShareAccessDialog({
   const [refreshFailed, setRefreshFailed] = useState(false);
   // Edits made while Retry reads would be lost when its success remounts the form.
   const [retrying, setRetrying] = useState(false);
+  // A draft belongs to one resource: Apply never sends its edits to another.
+  const target = `${session.organization.id}:${adapter.resource}:${resourceId}`;
+  const [shownTarget, setShownTarget] = useState(target);
+  if (shownTarget !== target) {
+    setShownTarget(target);
+    setRefreshFailed(false);
+    setRetrying(false);
+  }
+  // A Retry or Apply that ends after the target changed must not remount the
+  // new target's form.
+  const targetRef = useRef(target);
+  useEffect(() => {
+    targetRef.current = target;
+  }, [target]);
+  // The resource the last Apply went to: its error is not this one's.
+  const [appliedTarget, setAppliedTarget] = useState<string | null>(null);
+  const applyError = appliedTarget === target ? apply.error : null;
 
   const handleOpenChange = (next: boolean) => {
     if (!next) {
@@ -84,10 +119,17 @@ export function ShareAccessDialog({
   };
 
   const retryRead = () => {
+    const started = target;
+    // Read through the client, not the observer: the observer follows the
+    // dialog to a new resource, this read must not.
+    const key = sharingKeys.access(adapter.resource, resourceId);
     setRetrying(true);
-    void queries.access.refetch().then((result) => {
+    void queryClient.refetchQueries({ queryKey: key, exact: true }).then(() => {
+      if (targetRef.current !== started) {
+        return;
+      }
       setRetrying(false);
-      if (result.isSuccess) {
+      if (queryClient.getQueryState(key)?.status === "success") {
         setRefreshFailed(false);
         setFormKey((k) => k + 1);
       }
@@ -106,7 +148,7 @@ export function ShareAccessDialog({
         />
         {queries.access.data && queries.members.data && queries.groups.data ? (
           <ShareAccessForm
-            key={formKey}
+            key={`${target}:${formKey}`}
             access={queries.access.data}
             members={queries.members.data}
             groups={queries.groups.data}
@@ -116,14 +158,23 @@ export function ShareAccessDialog({
             allowOrgShare={allowOrgShare}
             canEdit={canEdit}
             applying={apply.isPending}
-            locked={retrying}
+            // Against a list from before the partly saved Apply, another
+            // Apply would resend the saved steps, which the backend refuses.
+            locked={retrying || refreshFailed || rereading || rereadFailed}
             error={
-              apply.error ? (
+              applyError ? (
                 <ApplyFailed
-                  error={apply.error}
+                  error={applyError}
                   refreshFailed={refreshFailed}
                   onRetry={retrying ? undefined : retryRead}
                 />
+              ) : rereadFailed ? (
+                <InlineAlert
+                  title="Could not read who has access"
+                  onRetry={() => void queries.access.refetch()}
+                >
+                  {queries.access.error?.message}
+                </InlineAlert>
               ) : null
             }
             onStartOver={() => {
@@ -132,7 +183,9 @@ export function ShareAccessDialog({
                 setRefreshFailed(false);
               }
             }}
-            onApply={(steps) =>
+            onApply={(steps) => {
+              const started = target;
+              setAppliedTarget(started);
               apply.mutate(steps, {
                 onSuccess: () => {
                   toast.success("Sharing updated");
@@ -140,7 +193,7 @@ export function ShareAccessDialog({
                   handleOpenChange(false);
                 },
                 onError: (failure) => {
-                  if (failure.applied === 0) {
+                  if (failure.applied === 0 || targetRef.current !== started) {
                     return;
                   }
                   // useApplyShare's onError has awaited the read by now.
@@ -154,8 +207,8 @@ export function ShareAccessDialog({
                     setFormKey((k) => k + 1);
                   }
                 },
-              })
-            }
+              });
+            }}
           />
         ) : (
           <DialogBody>
@@ -207,7 +260,7 @@ function ApplyFailed({
     "No changes were saved; your changes are still here to try again.";
   if (error.applied > 0) {
     detail = refreshFailed
-      ? `${saved} The access list could not be read again, so it may be out of date.`
+      ? `${saved} The access list could not be read again, so it may be out of date. Retry reads it; until then it can't be changed.`
       : `${saved} The list shows the access as it is now.`;
   }
   return (

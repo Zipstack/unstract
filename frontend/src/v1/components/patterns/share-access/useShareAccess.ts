@@ -79,7 +79,6 @@ export async function runApplySteps(
 ): Promise<void> {
   for (const [index, step] of steps.entries()) {
     try {
-      // One call at a time: each step relies on the ones before it.
       if (step.kind === "addOwner") {
         await adapter.addOwner(resourceId, step.userId);
       } else if (step.kind === "removeOwner") {

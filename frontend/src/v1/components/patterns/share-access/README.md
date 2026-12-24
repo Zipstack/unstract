@@ -1,8 +1,7 @@
 # Share access
 
-One share dialog for every shareable resource (P2-T06, UN-4348; frames L08,
-and A08, G04 and the 08 frame on pages 13 to 16). Import from
-`@v1/components/patterns/share-access`.
+One share dialog for every shareable resource (design frames L08, A08, G04).
+Import from `@v1/components/patterns/share-access`.
 
 ```tsx
 import { ShareAccessDialog } from "@v1/components/patterns/share-access";
@@ -33,7 +32,7 @@ the dialog is otherwise the same everywhere.
 | `share(id, update)` | `POST <resource>/{id}/share/` with only the axes given (`sharedUsers`, `sharedGroups`, `sharedToOrg`) |
 | `addOwner(id, userId)` / `removeOwner(id, userId)` | `POST <resource>/{id}/owners/`, `DELETE <resource>/{id}/owners/{userId}/` |
 
-`shareAdapters` has one for each resource v0 shares: `adapter` (LLMs,
+`shareAdapters` has one for each shareable resource: `adapter` (LLMs,
 embeddings, vector DBs, text extractors), `connector`, `promptStudio`,
 `workflow`, `pipeline` (ETL and task pipelines) and `apiDeployment`. A new
 shareable resource adds one there: backend URLs live only in `services/`.
@@ -62,13 +61,17 @@ shareable resource adds one there: backend URLs live only in `services/`.
   the last Apply's error. With nothing unsaved the new list just shows.
 - **Search.** People by name or e-mail and groups by name, in one picker
   (`PrincipalPicker`). Never offered: yourself, admins (they reach every
-  resource), service accounts, and anyone or any group already listed.
+  resource), service accounts, anyone or any group already listed, and an
+  owner removed in this draft (adding them back would drop their ownership
+  first; Cancel brings them back).
 - **Organisation-wide.** With the switch on, the list shows owners and
   co-owners only and the picker is hidden. People and groups stay shared
   underneath, so switching it off again brings them back.
 - **Access list.** The creator ("Owner"), co-owners, then people and groups
   ("Can use"). A person's row menu has Make co-owner and Remove access; an
-  owner's and a group's, Remove access. There is no demotion to "Can use":
+  owner's and a group's, Remove access. A person no longer in the
+  organisation has Remove access only, as the backend makes only members
+  owners. There is no demotion to "Can use":
   the backend has no atomic one, and removing the owner row first would clear
   the user's adapter defaults and mail them that they lost access.
 - **Last-owner guard.** An owner can lose ownership only while another owner
@@ -79,19 +82,25 @@ shareable resource adds one there: backend URLs live only in `services/`.
   first failure, shows how many changes were saved with the request id, and
   reads the access list again. If some were saved, the dialog shows what the
   backend holds; if none were, your changes stay for another try. If that
-  read fails, your changes stay too, the error says the list may be out of
-  date, and its Retry reads the list again, locking every control until the
-  read ends.
+  read fails, your changes stay on show but every control is locked (another
+  Apply would resend the saved steps), the error says the list may be out of
+  date, and its Retry reads the list again.
   After you give up your own ownership the list is not read again (you may
   no longer see it); the dialog closes.
 - **States.** A skeleton while the access list, members and groups load; a
-  failed read shows its error with Retry.
+  failed read shows its error with Retry. Reopened, the dialog shows the
+  cached list locked until it is read again, so no Apply is planned from an
+  old list.
+- **Known limit.** The `users/` reads leave service accounts out of
+  `shared_users`, and the share call replaces the whole set, so an Apply that
+  changes people drops a service account shared directly; the fix is on the
+  backend.
 
 ## Pieces
 
 - `PrincipalPicker`: the people and group `MultiSelect`, values
   `user:<id>` / `group:<id>` (`parsePrincipal`). Leave `groups` out for a
-  people-only picker, as a group's Add members does (P3-T07).
+  people-only picker.
 - `ShareAccessForm`: the dialog body and footer over loaded data (the
   gallery renders it).
 - `useShareAccess(adapter, id, enabled)` and `useApplyShare(adapter, id)`:

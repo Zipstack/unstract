@@ -220,7 +220,7 @@ function restShareAdapter(paths: AdapterPaths): ShareAdapter {
 }
 
 /*
- * One adapter per shareable resource, with the paths v0 calls. Adapters,
+ * One adapter per shareable resource. Adapters,
  * connectors and Prompt Studio read their access list at
  * `<resource>/users/<id>/`; the rest at `<resource>/<id>/users/`.
  */

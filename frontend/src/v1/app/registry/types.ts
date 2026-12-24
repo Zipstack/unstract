@@ -1,9 +1,10 @@
 /*
  * Route registry types (UN-4271).
  *
- * This folder's data files (types.ts, entries.ts) import only each other, with
- * `./`, and never touch `import.meta.env`, so a Playwright E2E harness (no
- * Vite, no `@v1` alias) can import them; P0-T09 (UN-4345) wires one in. The
+ * This folder's data files (types.ts, entries.ts) and the checks the harness
+ * also reads (validate.ts, patterns.ts) import only each other, with `./`, and
+ * never touch `import.meta.env`, so a Playwright E2E harness (no Vite, no
+ * `@v1` alias) can import them; P0-T09 (UN-4345) wires one in. The
  * same holds for `lib/oldVersion.ts` (the old-version preference keys), which
  * imports nothing. Keep it that way: `live.ts` reads `import.meta.env` when it
  * loads, so a key the harness needs is declared here, not there.
@@ -22,11 +23,14 @@ export const DISTRIBUTIONS = ["oss", "cloud", "onprem"] as const;
 export type Distribution = (typeof DISTRIBUTIONS)[number];
 
 /**
- * Who may open a page: `guest` (signed out only, e.g. sign-in), `authenticated`
- * (any member), `admin` (organisation admins) or `platform-admin` (cloud).
+ * Who may open a page: `guest` (signed out only, e.g. sign-in), `public`
+ * (anyone on a URL with no `:orgName`; never in a shell),
+ * `authenticated` (any member), `admin` (organisation admins) or
+ * `platform-admin` (cloud).
  */
 export const ROUTE_ACCESS = [
   "guest",
+  "public",
   "authenticated",
   "admin",
   "platform-admin",
@@ -35,11 +39,16 @@ export const ROUTE_ACCESS = [
 export type RouteAccess = (typeof ROUTE_ACCESS)[number];
 
 /**
- * Target page key: UN01 to UN20 (Unstract), LW01 to LW07 (LLMWhisperer), or a
- * development-only demo page (`DEMO-…`) that is live only when
- * VITE_V1_DEV_ROUTES is on. The exact format is checked by registryProblems.
+ * Target page key: UN01 to UN20 (Unstract), LW01 to LW07 (LLMWhisperer), a
+ * v0 page ported without a redesign (`PORT-…`), or a development-only demo
+ * page (`DEMO-…`) that is live only when VITE_V1_DEV_ROUTES is on. The exact
+ * format is checked by registryProblems.
  */
-export type PageKey = `UN${string}` | `LW${string}` | `DEMO-${string}`;
+export type PageKey =
+  | `UN${string}`
+  | `LW${string}`
+  | `PORT-${string}`
+  | `DEMO-${string}`;
 
 /**
  * One v1 page. Route patterns are absolute React Router patterns
@@ -51,7 +60,11 @@ export type RegistryEntry = Readonly<{
   v1Routes: readonly string[];
   /** The v0 route patterns this page takes over. */
   replaces: readonly string[];
-  /** Who may open it; a pattern with `:orgName` also needs that organisation current. An `admin` page cannot ship to `oss`. */
+  /**
+   * Who may open it. A pattern with `:orgName` also needs a signed-in user
+   * with that organisation current, on a `public` page too. An `admin` page
+   * cannot ship to `oss`.
+   */
   access: RouteAccess;
   /**
    * v1 pattern -> the v0 pattern it maps back to; covers every v1 route. Used

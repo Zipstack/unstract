@@ -232,24 +232,38 @@ async function selectOrg(context: BrowserContext): Promise<Attempt<SignedIn>> {
   return { ok: true, value: { org: routedOrganization(org, body), userId } };
 }
 
+/** Transport errors where the backend closed the socket without a response. */
+const DROPPED_CONNECTION = /socket hang up|ECONNRESET/;
+
 async function loginOss(
   context: BrowserContext,
   creds: Credentials,
 ): Promise<Attempt<SignedIn>> {
   const step = "POST /api/v1/login";
-  const login = await settledResponse(
-    context.request.post(`${BACKEND_URL}/api/v1/login`, {
-      form: { username: creds.username, password: creds.password },
-      maxRedirects: 0,
-      failOnStatusCode: false,
-    }),
-  );
+  const post = () =>
+    settledResponse(
+      context.request.post(`${BACKEND_URL}/api/v1/login`, {
+        form: { username: creds.username, password: creds.password },
+        maxRedirects: 0,
+        failOnStatusCode: false,
+      }),
+    );
+  let login = await post();
+  // A connection the backend dropped before answering gets one more try; any
+  // answer, a refusal included, is final.
+  let retried = "";
+  if (login instanceof Error && DROPPED_CONNECTION.test(login.message)) {
+    console.warn(`${step}: ${login.message}; retrying once`);
+    retried = `first try: ${login.message}; second try: `;
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    login = await post();
+  }
   if (login instanceof Error) {
-    return failed(step, login.message);
+    return failed(step, `${retried}${login.message}`);
   }
   // 200 is the login form re-rendering: bad credentials, or not an OSS stack.
   if (login.status() !== 302) {
-    return failed(step, `expected 302, got ${login.status()}`);
+    return failed(step, `${retried}expected 302, got ${login.status()}`);
   }
   return await selectOrg(context);
 }

@@ -4,6 +4,7 @@ from account_v2.models import Organization
 from api_v2.models import APIDeployment
 from django.db import models
 from pipeline_v2.models import Pipeline
+from utils.fields import EncryptedBinaryField
 from utils.models.base_model import BaseModel
 
 from .enums import (
@@ -15,6 +16,8 @@ from .enums import (
 
 NOTIFICATION_NAME_MAX_LENGTH = 255
 AUTH_SIG_LENGTH = 64  # SHA-256 hex digest
+#: The one entry of ``Notification.authorization_secret``.
+SECRET_FIELD = "authorization_key"
 
 
 class Notification(BaseModel):
@@ -77,6 +80,16 @@ class Notification(BaseModel):
         null=True,
         blank=True,
     )
+    agent_kv_key = models.ForeignKey(
+        "agent_kv.AgentKVKey",
+        on_delete=models.CASCADE,
+        related_name="notifications",
+        null=True,
+        blank=True,
+        db_comment="The SuperExtract API key whose jobs this notifies about.",
+    )
+    # Used instead of authorization_key when agent_kv_key is set.
+    authorization_secret = EncryptedBinaryField(null=True)
 
     class Meta:
         verbose_name = "Notification"
@@ -87,7 +100,17 @@ class Notification(BaseModel):
                 fields=["name", "pipeline"], name="unique_name_pipeline"
             ),
             models.UniqueConstraint(fields=["name", "api"], name="unique_name_api"),
+            models.UniqueConstraint(
+                fields=["name", "agent_kv_key"], name="unique_name_agent_kv_key"
+            ),
         ]
+
+    @property
+    def credential(self) -> str | None:
+        """The authorization key to send, from whichever column holds it."""
+        if self.agent_kv_key_id:
+            return (self.authorization_secret or {}).get(SECRET_FIELD)
+        return self.authorization_key
 
     def save(self, *args, **kwargs):
         # Validation for platforms

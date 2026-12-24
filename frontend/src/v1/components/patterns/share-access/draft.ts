@@ -202,7 +202,7 @@ type RowSources = Readonly<{
 /**
  * The SHARED WITH list: the creator, co-owners, then (unless the whole
  * organisation has it) people and groups. Admins reach everything, so a
- * viewer row for one is left out, as v0 does; the draft keeps it, so Apply
+ * viewer row for one is left out; the draft keeps it, so Apply
  * never revokes it.
  */
 export function accessRows(

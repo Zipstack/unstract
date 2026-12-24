@@ -105,6 +105,12 @@
   color: #666;
 }
 
+.summary-card-note {
+  font-size: 12px;
+  color: #666;
+  margin-top: 4px;
+}
+
 /* Chart Card */
 .chart-card .ant-card-head-title {
   font-weight: 600;
@@ -513,6 +519,8 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 24px;
   padding: 16px 24px;
   border-bottom: 1px solid #f0f0f0;
 }
@@ -520,6 +528,15 @@
 .llm-usage-title {
   font-size: 16px;
   color: #262626;
+}
+
+.page-totals {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
 
 .llm-usage-table {
@@ -555,9 +572,9 @@
   margin: 16px 24px;
 }
 
-.llm-usage-subtitle {
+.llm-usage-range-note {
+  flex-basis: 100%;
   font-size: 12px;
-  padding: 0 24px;
 }
 
 .llm-usage-info-icon {
@@ -568,4 +585,11 @@
    * own 24px default. font-size is kept for any text in the same element. */
   width: 12px;
   height: 12px;
+}
+
+/* SuperExtract tab */
+.superextract-tab {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
 }
