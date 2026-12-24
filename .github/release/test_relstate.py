@@ -618,6 +618,38 @@ class Scenario(unittest.TestCase):
             out,
         )
 
+    def test_summary_retired_lines(self):
+        self.cloud_ga()
+        st = self.state()
+        self.assertNotIn("Retired lines", rs.summary(st, self.repo))  # none yet
+        for i in range(6):
+            when = f"2026-01-0{i + 1}T00:00:00+00:00"
+            reason = "line one\nline two" if i == 5 else f"reason {i}"
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    self.repo,
+                    "-c",
+                    "user.name=Dev",
+                    "-c",
+                    "user.email=dev@example.com",
+                    "tag",
+                    "-a",
+                    f"retired/1.{i}-abc{i}",
+                    "-m",
+                    f"retired release/1.{i}: {reason}",
+                ],
+                check=True,
+                env={**os.environ, "GIT_COMMITTER_DATE": when},
+            )
+        with unittest.mock.patch.dict(os.environ, {"GITHUB_SERVER_URL": ""}):
+            out = rs.summary(st, self.repo)
+            self.assertNotIn("Retired lines", rs.summary(st))  # no repo, no list
+        self.assertIn("- 1.5, 2026-01-06: line one line two (`retired/1.5-abc5`)", out)
+        self.assertIn("- 1.1, 2026-01-02: reason 1 (`retired/1.1-abc1`)", out)
+        self.assertNotIn("retired/1.0-abc0", out)  # only the newest RETIRED_SHOWN
+
     def test_ahead_of_ga(self):
         self.cloud_ga()
         self.g("tag", "v1.5.1", "release/1.5")  # latest stable tag counts, not the first
