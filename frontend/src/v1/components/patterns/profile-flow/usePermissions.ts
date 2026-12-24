@@ -26,8 +26,7 @@ export function useProfilePermissions(api: ProfileApi): ProfilePermissions {
   });
   return {
     canAdd: canCreate(capabilities.data, api.texts.capability),
-    // As the backend and v0: a provisioned adapter is closed to everyone but
-    // any member may remove it, and a deprecated one is no longer editable.
+    // The backend refuses edits to provisioned and deprecated adapters.
     canEdit: (profile) =>
       !profile.provisioned &&
       !profile.deprecated &&
