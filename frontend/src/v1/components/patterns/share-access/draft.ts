@@ -201,9 +201,7 @@ type RowSources = Readonly<{
 
 /**
  * The SHARED WITH list: the creator, co-owners, then (unless the whole
- * organisation has it) people and groups. Admins reach everything, so a
- * viewer row for one is left out; the draft keeps it, so Apply
- * never revokes it.
+ * organisation has it) people and groups.
  */
 export function accessRows(
   draft: ShareDraft,
@@ -242,9 +240,7 @@ export function accessRows(
   );
   return [
     ...rows,
-    ...draft.viewers
-      .filter((id) => memberById.get(id)?.isAdmin !== true)
-      .map((id) => person(id, "viewer")),
+    ...draft.viewers.map((id) => person(id, "viewer")),
     ...draft.groups.map((id): AccessRow => {
       const group = groupById.get(id);
       return {

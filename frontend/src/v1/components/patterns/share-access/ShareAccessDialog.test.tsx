@@ -184,7 +184,7 @@ it("shares with a group picked by name", async () => {
   ]);
 });
 
-it("offers people by e-mail, never yourself, an admin, a service account or anyone listed", async () => {
+it("offers people by e-mail, admins included, never yourself, a service account or anyone listed", async () => {
   mockApi(...adapterHandlers([]));
   const { user } = renderV1(<Harness />);
   const dialog = await openDialog();
@@ -192,7 +192,11 @@ it("offers people by e-mail, never yourself, an admin, a service account or anyo
     within(dialog).getByRole("combobox", { name: "Add people or groups" }),
   );
   const options = (await screen.findAllByRole("option")).map(visibleText);
-  expect(options).toEqual(["margaretmargaret@example.com", "Finance1 member"]);
+  expect(options).toEqual([
+    "rootroot@example.com",
+    "margaretmargaret@example.com",
+    "Finance1 member",
+  ]);
 });
 
 it("applies picked chips that were not added yet", async () => {
@@ -282,6 +286,54 @@ it("guards the remaining owner once the other is removed", async () => {
     screen.getAllByRole("menuitem").map((item) => item.textContent),
   ).toEqual(["Remove access"]);
   await user.click(screen.getByRole("menuitem", { name: "Remove access" }));
+  expect(
+    within(dialog).queryByRole("button", {
+      name: "Access for ada@example.com",
+    }),
+  ).toBeNull();
+  expect(
+    within(dialog).getByText(/You are the only owner/),
+  ).toBeInTheDocument();
+});
+
+it("makes an admin co-owner of a resource with a single owner", async () => {
+  const calls: Call[] = [];
+  mockApi(...adapterHandlers(calls, soleOwnerFixture));
+  const { user } = renderV1(<Harness />);
+  const dialog = await openDialog();
+  const picker = within(dialog).getByRole("combobox", {
+    name: "Add people or groups",
+  });
+  await user.click(picker);
+  await user.type(picker, "root");
+  await user.click(await screen.findByRole("option", { name: /root/ }));
+  await user.click(within(dialog).getByRole("button", { name: "Add" }));
+  await user.click(
+    within(dialog).getByRole("button", { name: "Access for root@example.com" }),
+  );
+  await user.click(screen.getByRole("menuitem", { name: "Make co-owner" }));
+  expect(rowNames(dialog)).toContain("rootroot@example.comCo-owner");
+  await user.click(within(dialog).getByRole("button", { name: "Apply" }));
+  await waitFor(() => expect(calls.length).toBeGreaterThan(0));
+  expect(calls[0]).toEqual({
+    method: "POST",
+    path: path("/adapter/r-1/owners/"),
+    body: { user_id: 4 },
+  });
+});
+
+it("keeps the last-owner guard when an admin only gets Can use", async () => {
+  mockApi(...adapterHandlers([], soleOwnerFixture));
+  const { user } = renderV1(<Harness />);
+  const dialog = await openDialog();
+  const picker = within(dialog).getByRole("combobox", {
+    name: "Add people or groups",
+  });
+  await user.click(picker);
+  await user.type(picker, "root");
+  await user.click(await screen.findByRole("option", { name: /root/ }));
+  await user.click(within(dialog).getByRole("button", { name: "Add" }));
+  expect(rowNames(dialog)).toContain("rootroot@example.comCan use");
   expect(
     within(dialog).queryByRole("button", {
       name: "Access for ada@example.com",
