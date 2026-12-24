@@ -314,7 +314,7 @@ def _overlay_disabling(
         version: 1
         disable: {disable}
         groups:
-          unit-cloud:
+          unit-overlay:
             tier: unit
             paths: [y]
             optional: true
@@ -328,8 +328,8 @@ def test_extra_manifest_disables_inherited_group(
 ) -> None:
     _overlay_disabling(tmp_path, monkeypatch, "[unit-base]")
     manifest = load_groups()
-    assert manifest.names() == ["unit-cloud"]
-    with pytest.raises(KeyError, match="'unit-base' is disabled by .*groups.cloud.yaml"):
+    assert manifest.names() == ["unit-overlay"]
+    with pytest.raises(KeyError, match=r"'unit-base' is disabled by .*\.yaml"):
         manifest.expand(["unit-base"])
 
 
@@ -337,7 +337,7 @@ def test_extra_manifest_disables_inherited_group(
     ("disable", "groups", "error"),
     [
         ("[unit-nope]", "", "no prior manifest defines it"),
-        ("[unit-cloud]", "", "no prior manifest defines it"),
+        ("[unit-overlay]", "", "no prior manifest defines it"),
         ("unit-base", "", "must be a list of group names"),
         ('""', "", "must be a list of group names"),
         ("false", "", "must be a list of group names"),
@@ -384,7 +384,7 @@ def test_later_overlay_cannot_redefine_a_disabled_group(
     )
     first = os.environ["UNSTRACT_RIG_EXTRA_MANIFESTS"]
     monkeypatch.setenv("UNSTRACT_RIG_EXTRA_MANIFESTS", f"{first}{os.pathsep}{later}")
-    with pytest.raises(ValueError, match="'unit-base' was disabled by .*groups.cloud.yaml"):
+    with pytest.raises(ValueError, match=r"'unit-base' was disabled by .*\.yaml"):
         load_groups()
 
 
