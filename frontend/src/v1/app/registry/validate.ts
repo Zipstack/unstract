@@ -73,6 +73,21 @@ function checkAdmin(entry: RegistryEntry, problems: string[]): void {
   }
 }
 
+// The guard learns that a URL names an organisation only from `:orgName`.
+function checkPublic(entry: RegistryEntry, problems: string[]): void {
+  if (entry.access !== "public") {
+    return;
+  }
+  for (const pattern of entry.v1Routes) {
+    const other = paramNames(pattern).filter((p) => p !== "orgName");
+    if (other.length) {
+      problems.push(
+        `${entry.page}: public route ${pattern} may take no param but :orgName`,
+      );
+    }
+  }
+}
+
 function checkToggle(entry: RegistryEntry, problems: string[]): void {
   if (entry.toggle && !TOGGLE_PAGES.includes(entry.page)) {
     problems.push(
@@ -116,6 +131,7 @@ function checkEntry(entry: RegistryEntry, problems: string[]): void {
   const { v1Routes, replaces } = entry;
   checkShape(entry, problems);
   checkAdmin(entry, problems);
+  checkPublic(entry, problems);
   checkToggle(entry, problems);
   checkSamePageOverlap(entry, problems);
   checkMapping(entry, "toV1", replaces, v1Routes, problems);

@@ -257,6 +257,36 @@ describe("registryProblems", () => {
     ).toEqual([]);
   });
 
+  it("rejects a public route with a param other than :orgName, or a splat", () => {
+    const at = (page: RegistryEntry["page"], route: string): RegistryEntry => ({
+      ...base,
+      page,
+      v1Routes: [route],
+      replaces: [route],
+      toV0: { [route]: route },
+      toV1: { [route]: route },
+      access: "public",
+    });
+    expect(
+      problemsOf(
+        at("PORT-A", "/llm-whisperer/landing"),
+        at("PORT-B", "/llm-whisperer/:orgName/landing"),
+      ),
+    ).toEqual([]);
+    expect(problemsOf(at("PORT-A", "/llm-whisperer/:org/landing"))).toEqual([
+      "PORT-A: public route /llm-whisperer/:org/landing may take no param but :orgName",
+    ]);
+    expect(problemsOf(at("PORT-A", "/llm-whisperer/open/*"))).toEqual([
+      "PORT-A: public route /llm-whisperer/open/* may take no param but :orgName",
+    ]);
+    expect(
+      problemsOf({
+        ...at("PORT-A", "/llm-whisperer/:org/landing"),
+        access: "authenticated",
+      }),
+    ).toEqual([]);
+  });
+
   it("rejects duplicates, empty routes or distributions, unknown access, and malformed patterns", () => {
     expect(problemsOf(base, base)).toContain("UN05: declared twice");
     expect(
