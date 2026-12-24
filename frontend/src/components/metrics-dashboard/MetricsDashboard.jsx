@@ -160,6 +160,13 @@ function MetricsDashboard() {
 
   // Ref to deployment usage refetch (exposed by DeploymentUsageTable)
   const deploymentRefetchRef = useRef(null);
+  const pageTotalsRefreshRef = useRef(NOT_REFRESHED);
+  const [usageRefreshRefs] = useState(() => ({
+    API: { current: NOT_REFRESHED },
+    ETL: { current: NOT_REFRESHED },
+    TASK: { current: NOT_REFRESHED },
+    WF: { current: NOT_REFRESHED },
+  }));
   const superExtractRefetchRef = useRef(null);
   const superExtractRefreshRef = useRef(NOT_REFRESHED);
 
@@ -207,11 +214,21 @@ function MetricsDashboard() {
     refetchChart();
     refetchActivity();
     refetchSubscription();
-    deploymentRefetchRef.current?.();
     // Set here too, for a tab that is closed now.
+    pageTotalsRefreshRef.current = { at: Date.now(), pending: true };
+    for (const ref of Object.values(usageRefreshRefs)) {
+      ref.current = { at: Date.now(), pending: true };
+    }
+    deploymentRefetchRef.current?.();
     superExtractRefreshRef.current = { at: Date.now(), pending: true };
     superExtractRefetchRef.current?.();
-  }, [refetchOverview, refetchChart, refetchActivity, refetchSubscription]);
+  }, [
+    refetchOverview,
+    refetchChart,
+    refetchActivity,
+    refetchSubscription,
+    usageRefreshRefs,
+  ]);
 
   // Check if all data sources are empty (no activity at all)
   const isDataLoading = overviewLoading || chartLoading || activityLoading;
@@ -294,7 +311,11 @@ function MetricsDashboard() {
             <DeploymentUsageTable
               startDate={dateRange[0]?.toISOString()}
               endDate={dateRange[1]?.toISOString()}
+              overviewStart={dateRange[0]?.format()}
+              overviewEnd={dateRange[1]?.format()}
               refetchRef={deploymentRefetchRef}
+              refreshRef={pageTotalsRefreshRef}
+              usageRefreshRefs={usageRefreshRefs}
             />
           </Col>
         </Row>

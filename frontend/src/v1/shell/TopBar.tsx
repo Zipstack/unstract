@@ -43,7 +43,6 @@ export function TopBar({
       <div className="ui:flex ui:items-center ui:gap-1.5">
         {(search || notifications) && (
           <>
-            {/* A control that renders nothing leaves the group empty, which hides it and the divider. */}
             <span
               data-slot="top-bar-controls"
               className="ui:peer ui:flex ui:items-center ui:gap-1.5 ui:empty:hidden"

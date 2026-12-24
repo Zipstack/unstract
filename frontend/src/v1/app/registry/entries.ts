@@ -9,7 +9,25 @@
 import type { PageKey, RegistryEntry } from "./types";
 
 /** Every declared v1 page, live or not. */
-export const PAGES: readonly RegistryEntry[] = [];
+export const PAGES: readonly RegistryEntry[] = [
+  {
+    // LLMWhisperer's My Account: its host page renders the page.lw-account
+    // slot, which the cloud llmw plugin fills.
+    page: "LW05",
+    v1Routes: ["/llm-whisperer/:orgName/account"],
+    replaces: ["/llm-whisperer/:orgName/account"],
+    access: "authenticated",
+    toV0: {
+      "/llm-whisperer/:orgName/account": "/llm-whisperer/:orgName/account",
+    },
+    toV1: {
+      "/llm-whisperer/:orgName/account": "/llm-whisperer/:orgName/account",
+    },
+    toggle: false,
+    distributions: ["cloud"],
+    registeredBy: "P7-T08",
+  },
+];
 
 /** The pages users get as v1 (D9): a page's go-live task adds its key here. */
 export const REGISTERED_PAGES: readonly PageKey[] = [];
@@ -61,7 +79,7 @@ export const DEMO_PAGES: readonly RegistryEntry[] = [
     registeredBy: "P1-T21",
   },
   {
-    // Proves the LLMWhisperer shell; cloud is the only build with LLMWhisperer.
+    // Proves the LLMWhisperer shell.
     page: "DEMO-LLMW",
     v1Routes: ["/llm-whisperer/:orgName/v1-demo"],
     replaces: ["/llm-whisperer/:orgName/v0-demo"],

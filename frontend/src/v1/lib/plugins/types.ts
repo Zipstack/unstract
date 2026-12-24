@@ -28,6 +28,7 @@ export const SLOT_IDS = [
   "dashboard.attention-items",
   "route.entitlement",
   "route.platform-admin",
+  "page.lw-account",
 ] as const;
 export type SlotId = (typeof SLOT_IDS)[number];
 
@@ -74,9 +75,10 @@ export type SettingsSlotId = Extract<
 type HostProps = { [K in SettingsSlotId]: SettingsSectionProps };
 
 /*
- * The props a filler receives; the host passes them.
- * ponytail: any other slot's props stay empty until the host page that
- * renders it is built; that task adds the slot to HostProps.
+ * The props a filler receives; the host passes them. Page slots (`page.*`)
+ * take no props: the filler is the whole page and its host page passes none.
+ * ponytail: any other slot's props stay empty until the host that renders it
+ * is built; that task adds the slot to HostProps.
  */
 export type SlotProps = {
   [K in SlotId]: K extends GateSlotId
