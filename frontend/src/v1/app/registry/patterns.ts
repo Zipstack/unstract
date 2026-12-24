@@ -1,7 +1,5 @@
 /** Route-pattern helpers for the registry: the subset of React Router patterns it accepts. */
 
-import { API_HUB_PREFIX, LLM_WHISPERER_PREFIX } from "@v1/lib/organizations";
-
 const PARAM = /^:[A-Za-z_]\w*$/;
 const STATIC = /^[A-Za-z0-9._~-]+$/;
 
@@ -39,13 +37,18 @@ export function paramNames(pattern: string): string[] {
 }
 
 /**
- * Product prefixes reserved as a first segment. Only this registry reserves
- * them: the backend does not refuse an organisation of that name, and v0's
- * router still matches some `/:orgName/...` routes under them.
+ * Product prefixes reserved as a first segment. v0's cloud router serves them
+ * ahead of `/:orgName/`, so an organisation with that name would be
+ * unreachable there; the backend does not refuse the name, so this is a
+ * reservation, not a guarantee.
+ *
+ * The E2E harness loads this file with plain Node, where `@v1` does not
+ * resolve, so it spells out lib/organizations' LLM_WHISPERER_PREFIX and
+ * API_HUB_PREFIX instead of importing them; patterns.test.ts keeps them equal.
  */
 export const RESERVED_FIRST_SEGMENTS: readonly string[] = [
-  LLM_WHISPERER_PREFIX,
-  API_HUB_PREFIX,
+  "llm-whisperer",
+  "verticals",
 ];
 
 const isReserved = (segment: string) =>

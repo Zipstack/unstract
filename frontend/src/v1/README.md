@@ -243,7 +243,10 @@ only when a v1 page first renders.
 - **Declare** a page in `app/registry/entries.ts` (`PAGES`) with its v1 routes,
   the v0 routes it replaces, the mapping both ways and its `access` (see
   Session and guards), and add its component to `app/pages.ts`. Declared
-  pages stay v0 for users.
+  pages stay v0 for users. Page keys are `UN01`–`UN20`, `LW01`–`LW07` and
+  `AH01`–`AH07` (the redesigned pages), `PORT-<NAME>` (a v0 page ported without a
+  redesign, e.g. `PORT-LW-CHECKOUT`) and `DEMO-<NAME>` (dev-routes demos);
+  upper-case letters and digits, hyphen-separated.
 - **Register** it, in its go-live task only (D9), by adding its key to
   `REGISTERED_PAGES`. Its v0 URLs then redirect to v1; reverting is that line.
   v1 renders outside v0's `PersistentLogin` and `RequireAuth`, behind its own
@@ -252,18 +255,18 @@ only when a v1 page first renders.
   patterns across pages, a v1 route and a different v0 route of one page that
   match the same URL (a page may keep its v0 URL), a route without a mapping
   to the other version, a page without a component, an unknown `access`, an
-  `admin` page shipped to `oss`, a page on `/landing` or `/setOrg` (the guard
+  `admin` page shipped to `oss`, a `public` route with a param other than
+  `:orgName` or a splat, a page on `/landing` or `/setOrg` (the guard
   sends users there), or `toggle` on any page but Human Review (UN11, D14) and
   its demo stand-in. `llm-whisperer` and `verticals` are reserved first
-  segments (`RESERVED_FIRST_SEGMENTS` in `app/registry/patterns.ts`, from
-  `LLM_WHISPERER_PREFIX` and `API_HUB_PREFIX` in `lib/organizations.ts`), so
-  the validator treats `/:orgName/...` as disjoint from `/llm-whisperer/...`
-  and `/verticals/...`. Only the registry reserves them; the backend does not
-  refuse an organisation of either name.
+  segments (`RESERVED_FIRST_SEGMENTS` in `app/registry/patterns.ts`, which
+  `patterns.test.ts` keeps equal to `LLM_WHISPERER_PREFIX` and
+  `API_HUB_PREFIX` in `lib/organizations.ts`), so the validator treats
+  `/:orgName/...` as disjoint from `/llm-whisperer/...` and `/verticals/...`.
+  It is a reservation by v0's cloud router, which serves both ahead of
+  `/:orgName/`; the backend does not refuse an organisation of either name.
 - Declared pages: `LW05`, LLMWhisperer's My Account (`/llm-whisperer/:orgName/account`, the v0 URL kept), cloud only, a host for the `page.lw-account` slot (see Plugins). The rail's My Account links to it. `AH02` and `AH07`, API Hub's Home (`/verticals`) and My Subscriptions (`/verticals/subscriptions`), cloud only, hosts for the `page.hub-home` and `page.hub-subscriptions` slots.
-- Page keys are UN01–UN20 (Document Studio), LW01–LW07 (LLMWhisperer),
-  AH01–AH07 (API Hub) and `DEMO-…`. API Hub's pages keep their v0 URLs (D15)
-  and are cloud only.
+- Also declared: `PORT-LW-MARKETPLACE`, LLMWhisperer's marketplace landing (`/llm-whisperer/marketplace-landing` and `/llm-whisperer/:orgName/marketplace-landing`, the v0 URLs kept), `public`, cloud only, a host for the `page.lw-marketplace` slot; and `PORT-LW-CHECKOUT`, LLMWhisperer's custom plan checkout (`/llm-whisperer/custom-checkout`, the v0 URL kept), `authenticated`, cloud only, a host for the `page.lw-checkout` slot. Neither is in a shell.
 - Human Review's old-version preference is per user, per browser, in
   localStorage (`unstract.v1.oldVersion.<userId>`). `setOldVersion(on)` sets
   it, and the switch then moves the user to the mapped screen without a
@@ -301,17 +304,26 @@ only when a v1 page first renders.
 a login.
 
 - Read it with `useSession()` from `@v1/lib/session`; a guest-only page has
-  none.
+  none. A `public` page reads it with `useOptionalSession()`, which gives
+  `null` for a guest instead of throwing.
 - Each registry entry's `access` picks its guard (`app/session/guard.ts`):
-  `guest`, `authenticated`, `admin` (not shipped to OSS, as in v0) or
-  `platform-admin` (cloud's `route.platform-admin` slot decides; OSS denies
-  it). A route with `:orgName` also needs that organisation to be current. One
-  without it (API Hub's) re-checks the session's organisation when the page
-  opens and when the window gets focus. If another tab switched it, the page
-  offers a reload until the user reloads. If the check fails, a dialog with
-  Retry covers the page, which stays mounted.
+  `guest` (signed out only), `public`, `authenticated`, `admin` (not shipped
+  to OSS, as in v0) or `platform-admin` (cloud's `route.platform-admin` slot
+  decides; OSS denies it). A route with `:orgName` also needs that
+  organisation to be current. On one without it (API Hub's, and LLMWhisperer's
+  checkout and marketplace landing), a signed-in visitor's organisation is
+  re-checked when the page opens and when the window gets focus. If another
+  tab switched it, the page offers a reload until the user reloads. If the
+  check fails, a dialog with Retry covers the page, which stays mounted.
+- A `public` page renders for a guest, with no session and no gates, and for
+  a signed-in visitor, on a URL that names no organisation. On a URL with
+  `:orgName` it is guarded as an `authenticated` page, as v0's `RequireAuth`
+  guards it: a guest goes to sign-in, and the organisation must be current. A
+  signed-in visitor whose session load stops before the guard (no
+  organisation, several and none chosen, access removed, or the 412 of an
+  ended session) is still handled as on any page.
 - Cloud's entitlement gates fill the `route.entitlement` slot around every
-  signed-in page.
+  signed-in page, a signed-in visit to a `public` page included.
 - Permissions come from `lib/permissions.ts`. A page removes what the user
   may not do; it never shows it disabled.
 
@@ -327,7 +339,8 @@ a login.
   `/:orgName` or below it. API Hub's URLs carry no organisation (D15); its
   shell takes the organisation from the session. A guest page, one outside
   these prefixes, or one whose routes span two of them gets `null` and
-  renders without a shell. The shell sits inside the gates, so a
+  renders without a shell; so does a `public` page, signed in or not, so
+  its frame does not change with the session. The shell sits inside the gates, so a
   gate that withholds the page (cloud's entitlement screen, no permission)
   shows without the shell; the page's error boundary and loading state sit
   inside it, so a page error keeps the rail. `VersionSwitch` does not key the
@@ -450,7 +463,7 @@ Every folder may import from itself. Test files (`*.test.ts(x)`,
 `lib/plugins/` is the extension-point contract. Pages and the shell import `Slot` from `@v1/lib/plugins`. `plugins/index.ts` builds the registry from the manifests and exports `PluginSlot` and `pluginRoutes()`. `V1App` wraps the v1 tree in `PluginProvider` with `PluginSlot`; the shell takes `registry.rail`. Nothing adds `pluginRoutes()` to the v1 router yet: the first plugin route's task does (R6, see Shell). With no provider, as in unit tests, every slot shows its fallback.
 
 - `types.ts` names every slot and its props. Adding a slot is one line there.
-- A page slot holds a whole cloud-only page while plugins cannot add registry pages: OSS declares the page and a host page that renders only the slot, and the plugin fills it, title included. `page.lw-account` is LLMWhisperer's My Account (`LW05`, `pages/lw-account/`, filled by the cloud `llmw` plugin), and `page.hub-home` and `page.hub-subscriptions` are API Hub's Home and My Subscriptions (`AH02` and `AH07`, `pages/hub/`, filled by the cloud API Hub plugin); without a filler each says the page is not available in this build.
+- A page slot holds a whole cloud-only page while plugins cannot add registry pages: OSS declares the page and a host page that renders only the slot, and the plugin fills it, title included. `page.lw-account` is LLMWhisperer's My Account (`LW05`, `pages/lw-account/`, filled by the cloud `llmw` plugin), and `page.hub-home` and `page.hub-subscriptions` are API Hub's Home and My Subscriptions (`AH02` and `AH07`, `pages/hub/`, filled by the cloud API Hub plugin); without a filler each says the page is not available in this build. `page.lw-marketplace` (`PORT-LW-MARKETPLACE`, `pages/lw-marketplace/`) and `page.lw-checkout` (`PORT-LW-CHECKOUT`, `pages/lw-checkout/`) are LLMWhisperer's marketplace landing and custom plan checkout, filled by the `llmw` plugin and falling back the same way; the marketplace filler also renders for a guest, so it reads the session with `useOptionalSession()`.
 - A plugin is `plugins/<id>/manifest.ts` exporting `manifest` (`satisfies PluginManifest`), with `distributions` (`cloud`, `onprem`) and lazy `slots` and `routes`. The folder name is the id. A manifest may only `import type`: the build check loads it without bundling.
 - A manifest's optional `rail` lists the left-rail destinations it provides (ids from `RAIL_DESTINATIONS` in `lib/rail.ts`). The registry's `rail` is their union over this distribution's plugins; the shell shows a plugin-only destination (Agentic Studio, Human Review, LLMWhisperer's Dashboard, API Keys, Playground and My Account, which the cloud `llmw` plugin provides, and API Hub's Home, Subscriptions and Administration, which the cloud API Hub plugin provides) only when it is there. The check fails on an unknown id or one two plugins declare, and `plugin-matrix.json` lists each plugin's `rail`.
 - `<Slot id props fallback />` shows the fallback when no plugin fills the slot, silently. While a filler loads it shows `loading` if given, else the fallback; a route gate passes `loading` so the page does not show before the gate decides. A filler that fails to load or render shows `failed` if given, else the fallback (a route gate passes `failed`, so it never fails open), and is logged; outside a route gate or a page slot (`page.*`), which show their own error, it also raises an error notification; a page slot whose chunk is stale after a deploy reloads the page once, as `V1ErrorBoundary` does; each slot has its own error boundary. A failed load is reported once per slot until a load succeeds, and the slot waits 30 seconds (`SLOT_RETRY_MS`) before fetching the chunk again. A render error is reported each time a boundary catches one.

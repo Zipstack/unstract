@@ -5,7 +5,7 @@ import { DEMO_PAGES, PAGES, REGISTERED_PAGES } from "./entries";
 import { buildLiveRegistry } from "./live";
 import { patternProblem, patternsOverlap } from "./patterns";
 import type { RegistryEntry } from "./types";
-import { registryProblems } from "./validate";
+import { isPageKey, registryProblems } from "./validate";
 
 describe("the app's registry", () => {
   const declared = [...PAGES, ...DEMO_PAGES];
@@ -55,6 +55,21 @@ describe("the app's registry", () => {
     expect(
       hub.filter((p) => p.distributions.join() !== "cloud").map((p) => p.page),
     ).toEqual([]);
+  });
+
+  it.each([
+    "PORT-LW-MARKETPLACE",
+    "PORT-LW-CHECKOUT",
+  ] as const)("ships %s to cloud only, even previewed", (page) => {
+    const live = (distribution: "oss" | "cloud" | "onprem") =>
+      buildLiveRegistry({
+        devRoutes: true,
+        distribution,
+        storage: { getItem: () => JSON.stringify([page]) },
+      }).entries.map((e) => e.page);
+    expect(live("cloud")).toContain(page);
+    expect(live("oss")).not.toContain(page);
+    expect(live("onprem")).not.toContain(page);
   });
 
   // The guard sends users to these v0 pages; a v1 page there would redirect to itself.
@@ -224,9 +239,11 @@ describe("registryProblems", () => {
       "AH00",
       "AH08",
       "DEMO-",
+      "PORT-",
+      "PORT-lw",
     ] as const) {
       expect(problemsOf({ ...base, page })).toEqual([
-        `${page}: not a page key (UN01–UN20, LW01–LW07, AH01–AH07 or DEMO-…)`,
+        `${page}: not a page key (UN01–UN20, LW01–LW07, AH01–AH07, PORT-… or DEMO-…)`,
       ]);
     }
   });
@@ -237,6 +254,15 @@ describe("registryProblems", () => {
     }
   });
 
+  it("accepts port page keys", () => {
+    expect(isPageKey("PORT-LW-CHECKOUT")).toBe(true);
+    expect(isPageKey("PORT-LW-MARKETPLACE")).toBe(true);
+    for (const key of ["PORT-", "PORT-lw", "PORT-LW-", "LW08"]) {
+      expect(isPageKey(key)).toBe(false);
+    }
+    expect(problemsOf({ ...base, page: "PORT-LW-CHECKOUT" })).toEqual([]);
+  });
+
   it("rejects an admin page that ships to OSS, as v0 hides admin pages there", () => {
     const admin: RegistryEntry = { ...base, access: "admin" };
     expect(
@@ -244,6 +270,36 @@ describe("registryProblems", () => {
     ).toEqual(["UN05: an admin page cannot ship to oss"]);
     expect(
       problemsOf({ ...admin, distributions: ["cloud", "onprem"] }),
+    ).toEqual([]);
+  });
+
+  it("rejects a public route with a param other than :orgName, or a splat", () => {
+    const at = (page: RegistryEntry["page"], route: string): RegistryEntry => ({
+      ...base,
+      page,
+      v1Routes: [route],
+      replaces: [route],
+      toV0: { [route]: route },
+      toV1: { [route]: route },
+      access: "public",
+    });
+    expect(
+      problemsOf(
+        at("PORT-A", "/llm-whisperer/landing"),
+        at("PORT-B", "/llm-whisperer/:orgName/landing"),
+      ),
+    ).toEqual([]);
+    expect(problemsOf(at("PORT-A", "/llm-whisperer/:org/landing"))).toEqual([
+      "PORT-A: public route /llm-whisperer/:org/landing may take no param but :orgName",
+    ]);
+    expect(problemsOf(at("PORT-A", "/llm-whisperer/open/*"))).toEqual([
+      "PORT-A: public route /llm-whisperer/open/* may take no param but :orgName",
+    ]);
+    expect(
+      problemsOf({
+        ...at("PORT-A", "/llm-whisperer/:org/landing"),
+        access: "authenticated",
+      }),
     ).toEqual([]);
   });
 
@@ -261,7 +317,7 @@ describe("registryProblems", () => {
     ).toEqual(["UN05: has no v1 routes", "UN05: ships in no distribution"]);
     const unguarded = { ...base, access: "anyone" } as unknown as RegistryEntry;
     expect(problemsOf(unguarded)).toEqual([
-      "UN05: access must be one of guest, authenticated, admin, platform-admin",
+      "UN05: access must be one of guest, public, authenticated, admin, platform-admin",
     ]);
     expect(
       problemsOf(v1Only("UN05", ["workflows", "/:orgName/:id?", "/a/*/b"])),

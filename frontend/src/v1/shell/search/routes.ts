@@ -18,6 +18,7 @@ import type { SearchRoute } from "@v1/services/globalSearch";
 export type SearchPageKey =
   | `UN${string}`
   | `LW${string}`
+  | `PORT-${string}`
   | `AH${string}`
   | `DEMO-${string}`;
 

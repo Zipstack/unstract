@@ -17,6 +17,16 @@ export const PAGE_COMPONENTS: Readonly<
       default: m.LlmWhispererAccountPage,
     })),
   ),
+  "PORT-LW-MARKETPLACE": lazy(() =>
+    import("@v1/pages/lw-marketplace").then((m) => ({
+      default: m.LlmWhispererMarketplacePage,
+    })),
+  ),
+  "PORT-LW-CHECKOUT": lazy(() =>
+    import("@v1/pages/lw-checkout").then((m) => ({
+      default: m.LlmWhispererCheckoutPage,
+    })),
+  ),
   AH02: lazy(() =>
     import("@v1/pages/hub").then((m) => ({ default: m.HubHomePage })),
   ),

@@ -58,7 +58,12 @@ const within = (path: string, prefix: string): boolean =>
  */
 export function shellProduct(entry: RegistryEntry): ShellProduct | null {
   const routes = entry.v1Routes;
-  if (entry.access === "guest" || routes.length === 0) {
+  // A public page keeps one frame whether or not the visitor is signed in.
+  if (
+    entry.access === "guest" ||
+    entry.access === "public" ||
+    routes.length === 0
+  ) {
     return null;
   }
   const found = PRODUCT_PREFIXES.find(([, prefix]) =>

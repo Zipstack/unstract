@@ -492,6 +492,76 @@ describe("RouteGate", () => {
     });
   });
 
+  it("renders a public page for a guest, past no cloud gate", async () => {
+    mockApi(...guestHandlers());
+    const entitlement = vi.fn(passThrough("entitled"));
+    renderGate("public", {
+      route: "/sign-in-page",
+      wrap: gates({ "route.entitlement": entitlement }),
+      page: <p>public page</p>,
+    });
+    expect(await screen.findByText("public page")).toBeInTheDocument();
+    expect(screen.queryByText(/entitled:/)).not.toBeInTheDocument();
+    expect(entitlement).not.toHaveBeenCalled();
+  });
+
+  it("renders a public page for a member inside the entitlement gate, with the session", async () => {
+    mockApi(...sessionHandlers(member));
+    renderGate("public", {
+      wrap: gates({ "route.entitlement": passThrough("entitled") }),
+    });
+    expect(await screen.findByText(/entitled:/)).toHaveTextContent(
+      "entitled: page for Ada in Example Org",
+    );
+  });
+
+  it.each([
+    "authenticated",
+    "public",
+  ] as const)("sends a user with several organisations and none current to selection, on a %s page", async (access) => {
+    const organizations = [
+      organizationRow(member),
+      organizationRow(
+        makeSession({ organization: { id: "org-2", urlName: "other" } }),
+      ),
+    ];
+    mockApi(...sessionHandlers(member, { current: null, organizations }));
+    renderGate(access);
+    const { at, state } = await landed();
+    expect(at).toBe("/setOrg");
+    expect(state).toEqual(organizations);
+  });
+
+  it.each([
+    "authenticated",
+    "public",
+  ] as const)("offers sign-out to a user in no organisation, on a %s page", async (access) => {
+    mockApi(...sessionHandlers(member, { organizations: [] }));
+    renderGate(access);
+    expect(
+      await screen.findByText(
+        "Your account does not belong to any organisation.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/page for/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("where")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    "authenticated",
+    "public",
+  ] as const)("sends a member on a %s page naming another organisation away", async (access) => {
+    mockApi(...sessionHandlers(member));
+    renderGate(access, { route: "/someone-else/page" });
+    expect((await landed()).at).toBe("/landing");
+  });
+
+  it("sends a guest on a public page naming an organisation to sign in", async () => {
+    mockApi(...guestHandlers());
+    renderGate("public");
+    expect((await landed()).at).toBe("/landing");
+  });
+
   it("shows a failed load inline with Retry", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     mockApi(
