@@ -232,11 +232,9 @@ def _merge_manifest(
     inherit the base ``defaults`` unless they declare their own; a name collision
     is an error rather than a silent override.
 
-    ``disable:`` lists groups from prior manifests the overlay drops, for one
-    that a downstream repo replaces with its own; they are recorded in
-    ``disabled``. A name no prior manifest defines is an error, as is a
-    remaining group that depends on a dropped one or a critical path whose
-    ``covered_by`` names one.
+    ``disable:`` removes inherited groups the overlay replaces with its own and
+    records which overlay removed them in ``disabled``. References to removed
+    groups fail dependency or registry validation.
     """
     raw = _load_manifest_dict(manifest_path)
     defaults = {**base_defaults, **(raw.get("defaults") or {})}
