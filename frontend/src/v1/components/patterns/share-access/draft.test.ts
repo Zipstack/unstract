@@ -195,10 +195,12 @@ describe("accessRows", () => {
     expect(rows.map((r) => r.role)).toEqual(["owner", "co-owner"]);
   });
 
-  it("leaves admins out of the people, since they reach everything", () => {
+  it("lists an admin added to the people, so they can be made co-owner", () => {
     const draft = addPrincipals(draftFrom(shareAccess), [userValue("4")]);
     expect(draft.viewers).toContain("4");
-    expect(accessRows(draft, sources).some((r) => r.id === "4")).toBe(false);
+    expect(accessRows(draft, sources).find((r) => r.id === "4")?.role).toBe(
+      "viewer",
+    );
   });
 
   it("names people and groups the directory no longer holds", () => {

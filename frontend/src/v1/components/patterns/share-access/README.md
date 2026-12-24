@@ -60,10 +60,11 @@ shareable resource adds one there: backend URLs live only in `services/`.
   kept and a warning offers Start over, which shows the new list and clears
   the last Apply's error. With nothing unsaved the new list just shows.
 - **Search.** People by name or e-mail and groups by name, in one picker
-  (`PrincipalPicker`). Never offered: yourself, admins (they reach every
-  resource), service accounts, anyone or any group already listed, and an
-  owner removed in this draft (adding them back would drop their ownership
-  first; Cancel brings them back).
+  (`PrincipalPicker`). Never offered: yourself, service accounts, anyone or
+  any group already listed, and an owner removed in this draft (adding them
+  back would drop their ownership first; Cancel brings them back). Admins are
+  offered, as in v0's co-owner picker: they reach every resource already, but
+  making one a co-owner gives a resource whose only owner left an owner again.
 - **Organisation-wide.** With the switch on, the list shows owners and
   co-owners only and the picker is hidden. People and groups stay shared
   underneath, so switching it off again brings them back.
