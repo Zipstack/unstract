@@ -41,7 +41,7 @@ export function RailItemBody({
         <>
           <span className="ui:truncate">{item.label}</span>
           {item.badge && (
-            <span className="ui:shrink-0 ui:rounded-sm ui:bg-primary-muted ui:px-1.25 ui:py-0.5 ui:text-overline ui:font-semibold ui:tracking-wide ui:text-primary">
+            <span className="ui:shrink-0 ui:rounded-sm ui:bg-primary-muted ui:px-1.25 ui:py-0.5 ui:text-overline ui:font-semibold ui:tracking-wide ui:text-accent-foreground">
               {item.badge}
             </span>
           )}
