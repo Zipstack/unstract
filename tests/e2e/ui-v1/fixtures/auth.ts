@@ -31,8 +31,9 @@ import {
   ORG_ID,
   RIG_MANAGED,
 } from "./env.ts";
+import { ORG_SETUP, setUpOrg } from "./org-setup.ts";
 import { settle } from "./settle.ts";
-import { test as base } from "./tags.ts";
+import { test as base } from "./storage.ts";
 
 /**
  * A seeded user's role. `admin` is the stack's seeded user; any other role
@@ -388,15 +389,18 @@ async function authenticate(
 interface AuthFixtures {
   /** Which seeded user signs in: `test.use({ role: "viewer" })`. */
   role: Role;
+  /** Org-scoped POSTs after sign-in: this run's UNSTRACT_E2E_ORG_SETUP unless a spec overrides it. */
+  orgSetup: readonly string[];
   session: Session;
   app: App;
 }
 
 export const test = base.extend<AuthFixtures>({
   role: ["admin", { option: true }],
+  orgSetup: [ORG_SETUP, { option: true }],
 
   session: [
-    async ({ page, context, role }, use) => {
+    async ({ page, context, role, orgSetup }, use) => {
       const creds = credentialsFor(role);
       if (!creds) {
         const reason = `no credentials for role "${role}": set UNSTRACT_E2E_${roleEnvKey(role)}_USER and _PASSWORD`;
@@ -425,6 +429,7 @@ export const test = base.extend<AuthFixtures>({
         test.skip(true, reason);
         return;
       }
+      await setUpOrg(context, signedIn.org.id, orgSetup);
       await use({
         role,
         mode,
