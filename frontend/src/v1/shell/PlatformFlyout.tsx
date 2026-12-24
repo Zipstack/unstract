@@ -31,6 +31,8 @@ export type PlatformFlyoutProps = Readonly<{
   expanded: boolean;
   orgName: string;
   pathname: string;
+  /** The rail's one active item is this one (Rail's `activeItemId`). */
+  active: boolean;
   resolveUrl: UrlResolver;
 }>;
 
@@ -43,9 +45,9 @@ export function PlatformFlyout({
   expanded,
   orgName,
   pathname,
+  active,
   resolveUrl,
 }: PlatformFlyoutProps): JSX.Element {
-  const active = isActive(item, orgName, pathname);
   return (
     <li className="ui:flex ui:justify-center">
       <DropdownMenu>

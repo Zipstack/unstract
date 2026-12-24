@@ -11,7 +11,7 @@ import { buildRegistry, makeSlot, PluginProvider } from "@v1/lib/plugins";
 import { makeSession, renderV1 } from "@v1/test";
 import type { ReactNode } from "react";
 import { describe, expect, it } from "vitest";
-import { DOCUMENT_STUDIO } from "./destinations";
+import { API_HUB, DOCUMENT_STUDIO } from "./destinations";
 import { SIDEBAR_ICON_BUTTON_CLASS } from "./sidebar";
 import { TopBar, type TopBarProps } from "./TopBar";
 
@@ -43,6 +43,12 @@ describe("TopBar", () => {
     expect(name).toHaveClass("ui:text-body", "ui:font-semibold");
     // The identity is not a control.
     expect(name.closest("a, button")).toBeNull();
+  });
+
+  it("shows the name alone for a product without a mark of its own", () => {
+    setup({ product: API_HUB });
+    expect(screen.getByText("API Hub")).toBeInTheDocument();
+    expect(screen.getByRole("banner").querySelector("img")).toBeNull();
   });
 
   it("a plugin's product switcher replaces the identity", async () => {

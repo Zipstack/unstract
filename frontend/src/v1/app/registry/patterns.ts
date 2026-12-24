@@ -43,10 +43,13 @@ export function paramNames(pattern: string): string[] {
  * reservation, not a guarantee.
  *
  * The E2E harness loads this file with plain Node, where `@v1` does not
- * resolve, so it spells out lib/organizations' LLM_WHISPERER_PREFIX instead of
- * importing it; patterns.test.ts keeps the two equal.
+ * resolve, so it spells out lib/organizations' LLM_WHISPERER_PREFIX and
+ * API_HUB_PREFIX instead of importing them; patterns.test.ts keeps them equal.
  */
-export const RESERVED_FIRST_SEGMENTS: readonly string[] = ["llm-whisperer"];
+export const RESERVED_FIRST_SEGMENTS: readonly string[] = [
+  "llm-whisperer",
+  "verticals",
+];
 
 const isReserved = (segment: string) =>
   RESERVED_FIRST_SEGMENTS.includes(segment.toLowerCase());

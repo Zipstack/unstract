@@ -28,6 +28,8 @@ export const SLOT_IDS = [
   "page.lw-account",
   "page.lw-marketplace",
   "page.lw-checkout",
+  "page.hub-home",
+  "page.hub-subscriptions",
 ] as const;
 export type SlotId = (typeof SLOT_IDS)[number];
 
@@ -70,7 +72,7 @@ export interface PluginManifest {
   routes?: readonly PluginRoute[];
   /**
    * Left-rail destinations this plugin provides; the shell shows a
-   * plugin-only destination (Agentic Studio, Human Review) only when one does.
+   * plugin-only destination only when one does.
    */
   rail?: readonly RailDestination[];
 }

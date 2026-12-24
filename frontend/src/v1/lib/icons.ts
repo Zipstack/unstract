@@ -23,6 +23,7 @@ import {
   CircleAlert,
   CircleCheck,
   Copy,
+  CreditCard,
   Database,
   Download,
   EllipsisVertical,
@@ -90,6 +91,9 @@ export const RAIL_ICONS = {
   "lw-api-keys": KeyRound,
   "lw-playground": FlaskConical,
   "lw-account": UserRoundCog,
+  "hub-home": LayoutGrid,
+  "hub-subscriptions": CreditCard,
+  "hub-administration": Settings,
 } as const satisfies Record<RailDestination, LucideIcon>;
 
 /** Top bar and head row (node 1195:231). */

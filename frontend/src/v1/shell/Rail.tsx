@@ -10,8 +10,8 @@ import { useLocation } from "react-router-dom";
 import { useStore } from "zustand";
 import type { StoreApi } from "zustand/vanilla";
 import {
+  activeItemId,
   destinationHref,
-  isActive,
   type RailGroup,
   type UrlResolver,
 } from "./destinations";
@@ -109,6 +109,7 @@ export function Rail({
   useToggleShortcut(toggle);
 
   const { pathname } = useLocation();
+  const activeId = activeItemId(groups, orgName, pathname);
   const navId = useId();
   const groupId = useId();
   const expanded = state === "expanded";
@@ -183,6 +184,7 @@ export function Rail({
                       expanded={expanded}
                       orgName={orgName}
                       pathname={pathname}
+                      active={item.id === activeId}
                       resolveUrl={resolveUrl}
                     />
                   ) : (
@@ -191,7 +193,7 @@ export function Rail({
                       item={item}
                       href={destinationHref(item, orgName, resolveUrl)}
                       expanded={expanded}
-                      active={isActive(item, orgName, pathname)}
+                      active={item.id === activeId}
                     />
                   ),
                 )}

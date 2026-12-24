@@ -117,6 +117,8 @@ describe("shellProduct", () => {
     ],
     [["/:orgName/workflows"], "document-studio"],
     [["/:orgName/llm-whisperer"], "document-studio"],
+    [["/verticals"], "verticals"],
+    [["/verticals", "/verticals/subscriptions"], "verticals"],
   ])("frames %j in the %s shell", (routes, key) => {
     expect(shellProduct(entry(routes))?.key).toBe(key);
   });
@@ -125,6 +127,8 @@ describe("shellProduct", () => {
     [["/landing"]],
     [["/llm-whisperer/marketplace-landing"]],
     [["/:orgName/a", "/llm-whisperer/:orgName/a"]],
+    [["/verticalsx"]],
+    [["/verticals", "/:orgName/a"]],
   ])("frames %j in no shell", (routes) => {
     expect(shellProduct(entry(routes))).toBeNull();
   });

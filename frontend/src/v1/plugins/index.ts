@@ -8,6 +8,7 @@
 import { DEMO_PAGES, PAGES } from "@v1/app/registry/entries";
 import { patternProblem, patternsOverlap } from "@v1/app/registry/patterns";
 import { DISTRIBUTIONS } from "@v1/app/registry/types";
+import { recoverFromStaleChunk } from "@v1/lib/chunkReload";
 import { notify } from "@v1/lib/notify";
 import {
   buildRegistry,
@@ -64,10 +65,19 @@ export const registry = pluginRegistry(manifests, currentDistribution());
 const isGate = (slot: SlotId): boolean =>
   (GATE_SLOT_IDS as readonly SlotId[]).includes(slot);
 
-/** Logs the failure and raises one error notification per plugin slot; a route gate shows its own alert instead. */
+const isPage = (slot: SlotId): boolean => slot.startsWith("page.");
+
+/**
+ * Logs the failure and raises one error notification per plugin slot. A route
+ * gate and a page slot show their own error instead; a page slot also reloads
+ * once on a stale chunk, as every other v1 page does.
+ */
 export const reportPluginError: PluginErrorReporter = (owner, slot, error) => {
   console.error(`v1 plugin ${owner} failed in slot ${slot}`, error);
-  if (isGate(slot)) {
+  if (isPage(slot)) {
+    recoverFromStaleChunk(error);
+  }
+  if (isGate(slot) || isPage(slot)) {
     return;
   }
   notify({

@@ -52,6 +52,7 @@ export type Destination = Readonly<{
   plugin?: boolean;
   /** Stored session roles that may see it; absent means everyone. */
   roles?: readonly string[];
+  staffOnly?: boolean;
   /** Opens a flyout of these rows instead of navigating. */
   menu?: readonly MenuRow[];
 }>;
@@ -63,9 +64,10 @@ export type RailGroup = Readonly<{
 }>;
 
 export type ShellProduct = Readonly<{
-  key: "document-studio" | "llm-whisperer";
+  key: "document-studio" | "llm-whisperer" | "verticals";
   name: string;
-  mark: Product;
+  /** Null when only the product switcher draws the mark; without a switcher the top bar shows the name alone. */
+  mark: Product | null;
   groups: readonly RailGroup[];
   /**
    * What the top bar's global search queries; null for a product with no
@@ -90,6 +92,7 @@ export type Viewer = Readonly<{
   /** The organisation role as stored: `admin`/`user` in OSS, `unstract_*` in cloud. */
   role: string;
   isAdmin: boolean;
+  isStaff: boolean;
   /** Rail destinations this build's plugins provide (`registry.rail`). */
   pluginDestinations: readonly RailDestination[];
 }>;
@@ -316,8 +319,48 @@ export const LLM_WHISPERER: ShellProduct = {
   ],
 };
 
+/** API Hub's rail (frames NEW01, NEW02). */
+export const API_HUB: ShellProduct = {
+  key: "verticals",
+  search: null,
+  name: "API Hub",
+  mark: null,
+  groups: [
+    {
+      id: "navigation",
+      label: "NAVIGATION",
+      items: [
+        destination({
+          id: "hub-home",
+          label: "Home",
+          v0Path: "/verticals",
+          page: { key: "AH02", pattern: "/verticals" },
+          plugin: true,
+        }),
+        destination({
+          id: "hub-subscriptions",
+          label: "Subscriptions",
+          v0Path: "/verticals/subscriptions",
+          page: { key: "AH07", pattern: "/verticals/subscriptions" },
+          plugin: true,
+        }),
+        destination({
+          id: "hub-administration",
+          label: "Administration",
+          v0Path: "/verticals/administration",
+          plugin: true,
+          staffOnly: true,
+        }),
+      ],
+    },
+  ],
+};
+
 function canSee(item: Destination, viewer: Viewer): boolean {
   if (item.plugin && !viewer.pluginDestinations.some((id) => id === item.id)) {
+    return false;
+  }
+  if (item.staffOnly && !viewer.isStaff) {
     return false;
   }
   return !item.roles || item.roles.includes(viewer.role);
@@ -380,15 +423,53 @@ function under(pathname: string, pattern: string, orgName: string): boolean {
   );
 }
 
+type Matchable = Pick<Destination, "v0Path" | "activeOn" | "menu">;
+
+/** Segments in the longest of the item's patterns, or its rows', the pathname is under; 0 for none. */
+function matchedDepth(
+  item: Matchable,
+  orgName: string,
+  pathname: string,
+): number {
+  const patterns = [item, ...(item.menu ?? [])].flatMap((d) => [
+    d.v0Path,
+    ...(d.activeOn ?? []),
+  ]);
+  return Math.max(
+    0,
+    ...patterns
+      .filter((p) => under(pathname, p, orgName))
+      .map((p) => p.split("/").filter(Boolean).length),
+  );
+}
+
 /** True when the pathname is this item's page or below it; a menu item when any row is. */
 export function isActive(
-  item: Pick<Destination, "v0Path" | "activeOn" | "menu">,
+  item: Matchable,
   orgName: string,
   pathname: string,
 ): boolean {
-  const patterns = [item.v0Path, ...(item.activeOn ?? [])];
-  return (
-    patterns.some((p) => under(pathname, p, orgName)) ||
-    (item.menu ?? []).some((row) => isActive(row, orgName, pathname))
-  );
+  return matchedDepth(item, orgName, pathname) > 0;
+}
+
+/**
+ * The one rail item to show as active: the item whose matching pattern is
+ * the most specific, so API Hub's Home (`/verticals`) gives way to
+ * Subscriptions on `/verticals/subscriptions`. Null when none matches.
+ */
+export function activeItemId(
+  groups: readonly RailGroup[],
+  orgName: string,
+  pathname: string,
+): string | null {
+  let active: string | null = null;
+  let best = 0;
+  for (const item of groups.flatMap((group) => group.items)) {
+    const depth = matchedDepth(item, orgName, pathname);
+    if (depth > best) {
+      active = item.id;
+      best = depth;
+    }
+  }
+  return active;
 }

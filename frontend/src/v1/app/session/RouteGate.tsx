@@ -13,6 +13,13 @@ import {
   LoadingDetail,
   NoPermission,
 } from "@v1/components/patterns/screen-states";
+import { Button } from "@v1/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+} from "@v1/components/ui/dialog";
 import { identifyUser } from "@v1/lib/analytics";
 import {
   CHOOSE_ORGANIZATION_PATH,
@@ -24,6 +31,7 @@ import { type Session, SessionProvider } from "@v1/lib/session";
 import { registry } from "@v1/plugins";
 import { setOrganizationId } from "@v1/services/context";
 import {
+  currentSessionOrganization,
   loadSession,
   type SessionLoad,
   sessionKeys,
@@ -305,6 +313,88 @@ function Stopped({ load }: Readonly<{ load: Stop }>): JSX.Element {
   }
 }
 
+function useOrganizationCheck(id: string) {
+  const { data, isError, isFetching, refetch } = useQuery({
+    queryKey: sessionKeys.organization(),
+    queryFn: ({ signal }) => currentSessionOrganization({ signal }),
+    initialData: id,
+    staleTime: Number.POSITIVE_INFINITY,
+    refetchOnMount: "always",
+  });
+  useEffect(() => {
+    const check = () => void refetch();
+    window.addEventListener("focus", check);
+    return () => window.removeEventListener("focus", check);
+  }, [refetch]);
+  const differs = data !== null && data !== id;
+  // Kept until reload: the page's cache may hold the other organisation's data.
+  const [switched, setSwitched] = useState(false);
+  if (differs && !switched) {
+    setSwitched(true);
+  }
+  return { switched: switched || differs, isError, isFetching, refetch };
+}
+
+/** Covers the page, which stays mounted; closing it checks again too, as only a confirmed organisation may close it. */
+function Unconfirmed({
+  open,
+  checking,
+  onRetry,
+}: Readonly<{ open: boolean; checking: boolean; onRetry: () => void }>) {
+  return (
+    <Dialog
+      open={open}
+      busy={checking}
+      dismissible={false}
+      onOpenChange={(next) => next || onRetry()}
+    >
+      <DialogContent size="sm" role="alertdialog">
+        <DialogHeader
+          title="Could not confirm your organisation."
+          titleSize="section"
+          description="Check it again before you go on."
+        />
+        <DialogFooter>
+          <Button size="lg" loading={checking} onClick={onRetry}>
+            Retry
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/**
+ * For a page whose URL names no organisation, which neither the guard nor the
+ * backend can check: closes the page if another tab switched the session's
+ * organisation, and covers it while that cannot be confirmed.
+ */
+function SameOrganization({
+  id,
+  children,
+}: Readonly<{ id: string; children: ReactNode }>): ReactNode {
+  const { switched, isError, isFetching, refetch } = useOrganizationCheck(id);
+  if (switched) {
+    return (
+      <ErrorState
+        title="Your organisation was changed in another tab."
+        onRetry={() => window.location.reload()}
+        retryLabel="Reload"
+      />
+    );
+  }
+  return (
+    <>
+      {children}
+      <Unconfirmed
+        open={isError}
+        checking={isFetching}
+        onRetry={() => void refetch()}
+      />
+    </>
+  );
+}
+
 function Guarded({
   access,
   load,
@@ -324,7 +414,13 @@ function Guarded({
   const decision = guardRoute({ access, session, urlOrganization });
   return (
     <Decided decision={decision} load={load} shell={shell}>
-      {children}
+      {session && urlOrganization === undefined ? (
+        <SameOrganization id={session.organization.id}>
+          {children}
+        </SameOrganization>
+      ) : (
+        children
+      )}
     </Decided>
   );
 }
