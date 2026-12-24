@@ -67,7 +67,8 @@ export function ShareAccessDialog({
   const queryClient = useQueryClient();
   const queries = useShareAccess(adapter, resourceId, open);
   // A plan built from a cached list could undo someone else's change, so a
-  // reopened form waits for the read that opening starts.
+  // reopened form waits for the read that opening starts, and stays locked
+  // if it fails.
   const [openedAt, setOpenedAt] = useState(() => Date.now());
   const [wasOpen, setWasOpen] = useState(open);
   if (wasOpen !== open) {
@@ -78,7 +79,6 @@ export function ShareAccessDialog({
   }
   const stale = queries.access.dataUpdatedAt < openedAt;
   const rereading = stale && queries.access.isFetching;
-  // That read failed: the form stays locked until a Retry reads the list.
   const rereadFailed =
     stale &&
     !queries.access.isFetching &&
