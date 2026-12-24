@@ -25,6 +25,8 @@ export const SLOT_IDS = [
   "dashboard.attention-items",
   "route.entitlement",
   "route.platform-admin",
+  // Cloud's single pass switch and run button in the workspace header.
+  "prompt-studio.single-pass",
   "page.lw-account",
   "page.lw-marketplace",
   "page.lw-checkout",
