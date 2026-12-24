@@ -393,6 +393,15 @@ describe("leave guard", () => {
     await waitFor(async () => expect(await canLeave()).toBe(false));
   });
 
+  it("does not run what onLeaveGuard returns when the tab closes", async () => {
+    serve();
+    const returned = vi.fn();
+    const { unmount } = renderTab({ onLeaveGuard: () => returned });
+    await loaded();
+    unmount();
+    expect(returned).not.toHaveBeenCalled();
+  });
+
   it("stops asking once the changes are saved", async () => {
     serve();
     let canLeave: () => Promise<boolean> = async () => false;

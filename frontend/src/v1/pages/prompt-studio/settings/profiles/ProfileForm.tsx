@@ -170,7 +170,7 @@ export function ProfileForm({
             )}
           </FormField>
         ))}
-        <div className="ui:grid ui:grid-cols-2 ui:gap-4">
+        <div className="ui:grid ui:grid-cols-2 ui:items-start ui:gap-4">
           <ChunkSizeField form={form} />
           <FormField form={form} name="chunk_overlap" label="Chunk overlap">
             {(field) => <Input {...field} inputMode="numeric" />}
@@ -191,7 +191,7 @@ export function ProfileForm({
               toolId={toolId}
               disabled={isSubmitting}
             />
-            <div className="ui:grid ui:grid-cols-2 ui:gap-4">
+            <div className="ui:grid ui:grid-cols-2 ui:items-start ui:gap-4">
               <FormField
                 form={form}
                 name="similarity_top_k"

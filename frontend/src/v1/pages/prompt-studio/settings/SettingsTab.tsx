@@ -96,7 +96,10 @@ function ProjectSettings({
     };
   }, []);
   const canLeave = useLeaveGuard(dirty.size > 0, askDiscard);
-  useEffect(() => onLeaveGuard?.(canLeave), [onLeaveGuard, canLeave]);
+  // Braces: a value the host's callback returns must not become the effect's cleanup.
+  useEffect(() => {
+    onLeaveGuard?.(canLeave);
+  }, [onLeaveGuard, canLeave]);
 
   /** A cloud section's slot, when this build shows it. */
   const cloud = (slot: SettingsSlotId) => {
