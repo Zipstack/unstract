@@ -230,8 +230,6 @@ class ConnectorInstanceViewSet(
                 raise OAuthTimeOut from exc
         # TODO: Handle specific exceptions instead of using a generic Exception.
         except Exception:
-            # Any other fault is not an expired sign-in: with a key sent it
-            # surfaces as itself rather than asking the user to sign in again.
             if oauth_key_sent:
                 raise
             # Suppress here to not shout during partial updates
