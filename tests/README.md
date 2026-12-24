@@ -115,6 +115,8 @@ Optional knobs (see `groups.yaml` for examples):
 | `timeout_seconds` | Override the default 600s. |
 | `optional` | Two effects: (1) skip silently if paths/workdir are missing (placeholders, gitignored cloud-only dirs); (2) **non-blocking** — if the group runs and fails, its red result still shows in the summary but does not gate the overall exit code. Use for groups that need infra CI doesn't provision (e.g. live-DB connector tests) where a red run shouldn't block merge. |
 
+A downstream repo adds groups through overlay manifests listed in `UNSTRACT_RIG_EXTRA_MANIFESTS` (`os.pathsep`-separated, relative to the repo root). An overlay may not redefine a group, but its top-level `disable: [<group>, ...]` drops inherited groups it replaces with its own. A group that depends on a dropped one, or a critical path whose `covered_by` names one, fails validation.
+
 ### Frontend groups (`vitest` / `playwright`)
 
 Three groups run Node suites rather than pytest:
