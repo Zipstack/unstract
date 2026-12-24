@@ -723,6 +723,37 @@ it("starts a fresh draft when the dialog moves to another resource", async () =>
   expect(calls).toEqual([]);
 });
 
+it("locks a resource the dialog moves back to when its fresh read fails", async () => {
+  const second = { fail: false };
+  mockApi(
+    ...adapterHandlers([]),
+    http.get(path("/adapter/users/r-2/"), () =>
+      second.fail
+        ? HttpResponse.json({ detail: "Server error" }, { status: 500 })
+        : HttpResponse.json(accessFixture),
+    ),
+  );
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  // r-2's list is read after the dialog opened, and stays cached.
+  const { rerender } = renderV1(<Harness resourceId="r-2" />);
+  await openDialog();
+  rerender(<Harness resourceId="r-1" />);
+  await openDialog();
+  // The move back must come later than r-2's cached read.
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  second.fail = true;
+  rerender(<Harness resourceId="r-2" />);
+  const dialog = await openDialog();
+  expect(
+    await within(dialog).findByText("Could not read who has access"),
+  ).toBeInTheDocument();
+  expect(
+    within(dialog).getByRole("switch", {
+      name: "Share with everyone in Example Org",
+    }),
+  ).toBeDisabled();
+});
+
 it("keeps the next resource's edits when an earlier resource's Retry ends", async () => {
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
   let r1Reads = 0;

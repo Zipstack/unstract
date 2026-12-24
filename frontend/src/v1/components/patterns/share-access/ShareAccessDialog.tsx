@@ -66,9 +66,13 @@ export function ShareAccessDialog({
   const session = useSession();
   const queryClient = useQueryClient();
   const queries = useShareAccess(adapter, resourceId, open);
+  // Edits made while Retry reads would be lost when its success remounts the form.
+  const [retrying, setRetrying] = useState(false);
+  // The re-read after a partly saved Apply failed; the cached list predates the Apply.
+  const [refreshFailed, setRefreshFailed] = useState(false);
   // A plan built from a cached list could undo someone else's change, so a
-  // reopened form waits for the read that opening starts, and stays locked
-  // if it fails.
+  // reopened form, or one moved to another resource, waits for the read that
+  // starts, and stays locked if it fails.
   const [openedAt, setOpenedAt] = useState(() => Date.now());
   const [wasOpen, setWasOpen] = useState(open);
   if (wasOpen !== open) {
@@ -76,6 +80,15 @@ export function ShareAccessDialog({
     if (open) {
       setOpenedAt(Date.now());
     }
+  }
+  // A draft belongs to one resource: Apply never sends its edits to another.
+  const target = `${session.organization.id}:${adapter.resource}:${resourceId}`;
+  const [shownTarget, setShownTarget] = useState(target);
+  if (shownTarget !== target) {
+    setShownTarget(target);
+    setRefreshFailed(false);
+    setRetrying(false);
+    setOpenedAt(Date.now());
   }
   const stale = queries.access.dataUpdatedAt < openedAt;
   const rereading = stale && queries.access.isFetching;
@@ -88,18 +101,6 @@ export function ShareAccessDialog({
   // Remounting the form after a partly saved Apply drops the draft, so the
   // refetched list shows what was saved instead of the user's leftovers.
   const [formKey, setFormKey] = useState(0);
-  // The re-read after a partly saved Apply failed; the cached list predates the Apply.
-  const [refreshFailed, setRefreshFailed] = useState(false);
-  // Edits made while Retry reads would be lost when its success remounts the form.
-  const [retrying, setRetrying] = useState(false);
-  // A draft belongs to one resource: Apply never sends its edits to another.
-  const target = `${session.organization.id}:${adapter.resource}:${resourceId}`;
-  const [shownTarget, setShownTarget] = useState(target);
-  if (shownTarget !== target) {
-    setShownTarget(target);
-    setRefreshFailed(false);
-    setRetrying(false);
-  }
   // A Retry or Apply that ends after the target changed must not remount the
   // new target's form.
   const targetRef = useRef(target);
