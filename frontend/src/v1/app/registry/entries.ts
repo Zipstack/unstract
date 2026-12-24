@@ -8,10 +8,7 @@
 
 import type { PageKey, RegistryEntry } from "./types";
 
-/**
- * An API Hub page: cloud only, its v1 URL the same as v0's (D15). Its host
- * page renders a `page.hub-*` slot that the cloud plugin fills.
- */
+/** Its host page fills a `page.hub-*` slot. */
 function apiHubPage(
   page: PageKey,
   path: string,
