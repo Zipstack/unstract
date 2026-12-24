@@ -163,7 +163,6 @@ export type ConfigureStepProps = Readonly<{
   onBusyChange: (busy: boolean) => void;
 }>;
 
-/** Step two and three: configure from the provider's schema, test, save (L07, L16). */
 export function ConfigureStep({
   api,
   provider,

@@ -57,7 +57,7 @@ const PROFILE_LISTS: readonly Readonly<{
   { title: "Connectors", target: { kind: "connector" } },
 ];
 
-/** `/v1-demo/profiles`: the P2-T05 flows on plain lists, until the list pages exist. */
+/** Plain lists stand in until the list pages exist. */
 function DemoProfilesPage(): JSX.Element {
   return (
     <div
