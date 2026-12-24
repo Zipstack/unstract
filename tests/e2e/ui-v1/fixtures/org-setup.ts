@@ -23,10 +23,18 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/** `path` under `prefix`, or null when it would resolve anywhere else. */
+/**
+ * `path` under `prefix`, or null when it would resolve anywhere else or not
+ * parse at all, so the caller's error names the variable.
+ */
 function urlUnder(prefix: string, path: string): string | null {
   const root = new URL(`${prefix}/`);
-  const url = new URL(path.replace(/^\/+/, ""), root);
+  let url: URL;
+  try {
+    url = new URL(path.replace(/^\/+/, ""), root);
+  } catch {
+    return null;
+  }
   const inside =
     url.origin === root.origin &&
     url.pathname.startsWith(root.pathname) &&

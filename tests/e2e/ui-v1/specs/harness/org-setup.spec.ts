@@ -94,6 +94,7 @@ test.describe("harness: org setup", { tag: DIST.all }, () => {
       '["/"]',
       '["https://elsewhere/x/"]',
       '["x/?a=1"]',
+      '[" https://["]',
       '["../escape/"]',
       '["%2e%2e/%2e%2e/x/"]',
       '[".%2E/x"]',
