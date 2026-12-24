@@ -603,6 +603,18 @@ class Scenario(unittest.TestCase):
             out,
         )
         self.assertIn("next_minor: 1.7", out)
+        for opening in (
+            "States:",
+            "- stabilizing: no GA yet; still supported.",
+            "- stabilized: has a GA, and at least one product is inside its support rule",
+            "- past-eos: past end of support",
+            "- An on-prem target with RCs but no GA stays stabilizing",
+        ):
+            self.assertIn(opening, out)
+        self.assertIn(
+            f"on-prem: newest {rs.WINDOW_LINES} on-prem GA lines, up to {rs.WINDOW.days} days from the line's first stable chart",
+            out,
+        )
         web = "https://github.com/Zipstack/unstract-cloud"
         env = {
             "GITHUB_SERVER_URL": "https://github.com",

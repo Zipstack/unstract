@@ -40,8 +40,9 @@ export function RailItemBody({
       {expanded && (
         <>
           <span className="ui:truncate">{item.label}</span>
+          {/* Foreground, as Badge: primary on primary-muted is under 4.5:1. */}
           {item.badge && (
-            <span className="ui:shrink-0 ui:rounded-sm ui:bg-primary-muted ui:px-1.25 ui:py-0.5 ui:text-overline ui:font-semibold ui:tracking-wide ui:text-primary">
+            <span className="ui:shrink-0 ui:rounded-sm ui:bg-primary-muted ui:px-1.25 ui:py-0.5 ui:text-overline ui:font-semibold ui:tracking-wide ui:text-foreground">
               {item.badge}
             </span>
           )}
