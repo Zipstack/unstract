@@ -1,7 +1,5 @@
 import { format } from "date-fns";
 
-/* Text for run captions: the timer, the failure time, tokens, cost and time. */
-
 const pad = (n: number) => String(n).padStart(2, "0");
 
 /** Elapsed time as "00:07", or "1:01:05" past an hour. */
@@ -26,7 +24,6 @@ export function formatTokens(tokens: number | null): string {
   return tokens === null ? NOT_AVAILABLE : tokens.toLocaleString("en-US");
 }
 
-/** Dollars to five places, as v0 shows them. */
 export function formatCost(dollars: number | null): string {
   return dollars === null
     ? NOT_AVAILABLE
@@ -36,7 +33,6 @@ export function formatCost(dollars: number | null): string {
       })}`;
 }
 
-/** Seconds to one place; "0s" when unknown, as v0 shows it. */
 export function formatSeconds(seconds: number | null): string {
   return `${seconds === null ? 0 : Math.round(seconds * 10) / 10}s`;
 }

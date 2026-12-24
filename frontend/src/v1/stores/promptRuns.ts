@@ -12,8 +12,10 @@ import { createStore, type StoreApi } from "zustand/vanilla";
  * leaves the workspace and comes back.
  */
 
-/** In-flight POSTs at once, as in v0. */
+/** In-flight POSTs at once. */
 export const MAX_ACTIVE_REQUESTS = 5;
+/** Enough to outlast the gap between a run's two events. */
+const MAX_EARLY_RESULTS = 100;
 export const TIMEOUT_MESSAGE = "Prompt execution timed out. Please try again.";
 
 export type RunStatus = "queued" | "running" | "completed" | "failed";
@@ -81,6 +83,8 @@ export type RunState = Readonly<{
   active: number;
   singlePass: Readonly<Record<string, SinglePassRun>>;
   singlePassMode: boolean;
+  /** Runs whose result matched nothing here: their started event may still come. */
+  earlyResults: readonly string[];
 }>;
 
 export const EMPTY_RUN_STATE: RunState = {
@@ -89,6 +93,7 @@ export const EMPTY_RUN_STATE: RunState = {
   active: 0,
   singlePass: {},
   singlePassMode: false,
+  earlyResults: [],
 };
 
 export const runKey = (
@@ -293,6 +298,9 @@ export function markRunStarted(
   serverStartedAt: number | null,
   now: number,
 ): RunState {
+  if (signal.runId !== null && state.earlyResults.includes(signal.runId)) {
+    return state;
+  }
   const begin = <T extends RunEntry | SinglePassRun>(
     current: T | undefined,
     fresh: T,
@@ -355,12 +363,16 @@ function settleRun(
   signal: RunSignal,
   settle: <T extends RunEntry | SinglePassRun>(e: T) => T,
 ): RunState {
-  if (signal.singlePass) {
-    return updateSinglePass(state, signal, (run) =>
-      run && settles(run, signal) ? settle(run) : undefined,
-    );
+  const next = signal.singlePass
+    ? updateSinglePass(state, signal, (run) =>
+        run && settles(run, signal) ? settle(run) : undefined,
+      )
+    : settleEntries(state, signal, settle);
+  if (next !== state || signal.runId === null) {
+    return next;
   }
-  return settleEntries(state, signal, settle);
+  const earlyResults = [...state.earlyResults, signal.runId];
+  return { ...state, earlyResults: earlyResults.slice(-MAX_EARLY_RESULTS) };
 }
 
 export function markRunCompleted(
