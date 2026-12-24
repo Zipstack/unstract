@@ -275,7 +275,6 @@ function ChunkSizeField({ form }: Readonly<{ form: Form }>): JSX.Element {
   );
 }
 
-/** Label and help on the left, the switch on the right. */
 function ReindexSwitch({ form }: Readonly<{ form: Form }>): JSX.Element {
   const on = useWatch({ control: form.control, name: "reindex" });
   const id = useId();
