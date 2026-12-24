@@ -12,7 +12,8 @@
  * test's first page, and once per worker: later sessions skip a path already
  * done, whichever user signed in, so a step must be the org's, not a user's.
  * A 2xx is done, and so is a 409 or a 400 saying it "already exists", which
- * is how a step already taken answers. Anything else fails the test.
+ * is how a step already taken answers. Anything else fails the test, a
+ * redirect included: following one would turn the POST into a GET.
  */
 
 import type { APIRequestContext, BrowserContext } from "@playwright/test";
@@ -100,7 +101,7 @@ export async function runOrgSetup(
       continue;
     }
     const res = await api
-      .post(url, { headers, failOnStatusCode: false })
+      .post(url, { headers, failOnStatusCode: false, maxRedirects: 0 })
       .catch((err: unknown) => {
         throw new Error(
           `${ORG_SETUP_ENV}: POST ${url} failed: ${errorText(err)}`,

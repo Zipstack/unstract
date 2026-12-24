@@ -52,6 +52,13 @@ test.beforeAll(async () => {
     const token = req.headers["x-csrftoken"];
     tokens.set(path, Array.isArray(token) ? token[0] : token);
     const last = path.split("/").filter(Boolean).pop() ?? "";
+    // A slashless path redirects to its slash form, which answers a GET:
+    // what a list endpoint behind Django's APPEND_SLASH does.
+    if (last === "moved") {
+      res.writeHead(path.endsWith("/") ? 200 : 301, { location: `${path}/` });
+      res.end();
+      return;
+    }
     const [status, body] =
       req.method === "POST" ? (ANSWERS[last] ?? [404, ""]) : [405, ""];
     res.writeHead(status, { "content-type": "application/json" });
@@ -154,6 +161,7 @@ test.describe("harness: org setup", { tag: DIST.all }, () => {
       ["bad-400/", 400],
       ["forbidden/", 403],
       ["missing/", 404],
+      ["moved", 301],
     ] as const) {
       await expect(
         runOrgSetup(request, prefix, [path], HEADERS),
