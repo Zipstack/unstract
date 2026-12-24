@@ -8,6 +8,10 @@
  */
 
 import { useQuery } from "@tanstack/react-query";
+import {
+  ProfileListSeam,
+  type ProfileTarget,
+} from "@v1/components/patterns/profile-flow";
 import { QueryView } from "@v1/components/patterns/QueryView";
 import { adapterQueries } from "@v1/services/adapters";
 import { ContextBar, TabBar } from "@v1/shell";
@@ -34,7 +38,45 @@ function LlmAdapters(): JSX.Element {
   );
 }
 
+// Every settings list's target, so the flow can be tried on each.
+const PROFILE_LISTS: readonly Readonly<{
+  title: string;
+  target: ProfileTarget;
+}>[] = [
+  { title: "LLMs", target: { kind: "adapter", adapterType: "LLM" } },
+  { title: "Embedding", target: { kind: "adapter", adapterType: "EMBEDDING" } },
+  {
+    title: "Vector DBs",
+    target: { kind: "adapter", adapterType: "VECTOR_DB" },
+  },
+  {
+    title: "Text extractors",
+    target: { kind: "adapter", adapterType: "X2TEXT" },
+  },
+  { title: "OCR", target: { kind: "adapter", adapterType: "OCR" } },
+  { title: "Connectors", target: { kind: "connector" } },
+];
+
+/** Plain lists stand in until the list pages exist. */
+function DemoProfilesPage(): JSX.Element {
+  return (
+    <div
+      className="ui:flex ui:flex-col ui:gap-8"
+      data-testid="v1-demo-profiles"
+    >
+      <ContextBar title="Profile flows" />
+      {PROFILE_LISTS.map(({ title, target }) => (
+        <ProfileListSeam key={title} title={title} target={target} />
+      ))}
+    </div>
+  );
+}
+
 export function DemoPage(): JSX.Element {
+  // useMatch also takes the URL with a trailing slash.
+  if (useMatch("/:orgName/v1-demo/profiles")) {
+    return <DemoProfilesPage />;
+  }
   return (
     <div className="ui:flex ui:flex-col ui:gap-4" data-testid="v1-demo">
       <ContextBar title="v1 demo page" />
