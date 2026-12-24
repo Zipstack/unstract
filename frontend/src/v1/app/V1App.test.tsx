@@ -133,6 +133,12 @@ describe("shellProduct", () => {
     expect(shellProduct(entry(["/:orgName/a"], "guest"))).toBeNull();
   });
 
+  it("frames a public page in no shell, even inside a product's organisation", () => {
+    expect(
+      shellProduct(entry(["/llm-whisperer/:orgName/x"], "public")),
+    ).toBeNull();
+  });
+
   // Such an entry never renders, as it has no route to match.
   it("frames a page with no routes in no shell", () => {
     expect(shellProduct(entry([]))).toBeNull();
