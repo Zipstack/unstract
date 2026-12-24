@@ -1112,3 +1112,57 @@ it("offers only Remove access on a person no longer in the organisation", async 
   const items = screen.getAllByRole("menuitem").map((item) => item.textContent);
   expect(items).toEqual(["Remove access"]);
 });
+
+it("keeps a reopened dialog locked when its fresh read fails, until Retry reads it", async () => {
+  const read = { fail: false };
+  mockApi(
+    ...directoryHandlers(DEFAULT_SESSION),
+    http.get(path("/adapter/users/r-1/"), () =>
+      read.fail
+        ? HttpResponse.json({ detail: "Server error" }, { status: 500 })
+        : HttpResponse.json(accessFixture),
+    ),
+  );
+  function Reopen(): JSX.Element {
+    const [open, setOpen] = useState(true);
+    return (
+      <>
+        <button type="button" onClick={() => setOpen(true)}>
+          Open share
+        </button>
+        <ShareAccessDialog
+          open={open}
+          onOpenChange={setOpen}
+          adapter={shareAdapters.adapter}
+          resourceId="r-1"
+          resourceName="Sonnet 5 bedrock"
+          canEdit
+        />
+      </>
+    );
+  }
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  const { user } = renderV1(<Reopen />);
+  let dialog = await openDialog();
+  await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+  read.fail = true;
+  await user.click(screen.getByRole("button", { name: "Open share" }));
+  dialog = await openDialog();
+  const toggle = () =>
+    within(dialog).getByRole("switch", {
+      name: "Share with everyone in Example Org",
+    });
+  expect(
+    await within(dialog).findByText("Could not read who has access"),
+  ).toBeInTheDocument();
+  expect(toggle()).toBeDisabled();
+
+  read.fail = false;
+  await user.click(within(dialog).getByRole("button", { name: /retry/i }));
+  await waitFor(() => expect(toggle()).toBeEnabled());
+  expect(
+    within(dialog).queryByText("Could not read who has access"),
+  ).not.toBeInTheDocument();
+});

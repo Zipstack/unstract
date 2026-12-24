@@ -76,8 +76,14 @@ export function ShareAccessDialog({
       setOpenedAt(Date.now());
     }
   }
-  const rereading =
-    queries.access.isFetching && queries.access.dataUpdatedAt < openedAt;
+  const stale = queries.access.dataUpdatedAt < openedAt;
+  const rereading = stale && queries.access.isFetching;
+  // That read failed: the form stays locked until a Retry reads the list.
+  const rereadFailed =
+    stale &&
+    !queries.access.isFetching &&
+    queries.access.isError &&
+    queries.access.errorUpdatedAt >= openedAt;
   const apply = useApplyShare(adapter, resourceId, session.user.id);
   // Remounting the form after a partly saved Apply drops the draft, so the
   // refetched list shows what was saved instead of the user's leftovers.
@@ -154,7 +160,7 @@ export function ShareAccessDialog({
             applying={apply.isPending}
             // Against a list from before the partly saved Apply, another
             // Apply would resend the saved steps, which the backend refuses.
-            locked={retrying || refreshFailed || rereading}
+            locked={retrying || refreshFailed || rereading || rereadFailed}
             error={
               applyError ? (
                 <ApplyFailed
@@ -162,6 +168,13 @@ export function ShareAccessDialog({
                   refreshFailed={refreshFailed}
                   onRetry={retrying ? undefined : retryRead}
                 />
+              ) : rereadFailed ? (
+                <InlineAlert
+                  title="Could not read who has access"
+                  onRetry={() => void queries.access.refetch()}
+                >
+                  {queries.access.error?.message}
+                </InlineAlert>
               ) : null
             }
             onStartOver={() => {
