@@ -621,9 +621,9 @@ class Scenario(unittest.TestCase):
     def test_summary_retired_lines(self):
         self.cloud_ga()
         st = self.state()
-        self.assertNotIn("Retired lines", rs.summary(st, self.repo))  # none yet
-        for i in range(6):
-            when = f"2026-01-0{i + 1}T00:00:00+00:00"
+        self.assertNotIn("Retired lines", rs.summary(st, self.repo))
+        # Tag dates run against name order, so a sort by name would pick other tags.
+        for i, day in enumerate([3, 6, 1, 5, 2, 4]):
             reason = "line one\nline two" if i == 5 else f"reason {i}"
             subprocess.run(
                 [
@@ -641,14 +641,27 @@ class Scenario(unittest.TestCase):
                     f"retired release/1.{i}: {reason}",
                 ],
                 check=True,
-                env={**os.environ, "GIT_COMMITTER_DATE": when},
+                env={
+                    **os.environ,
+                    "GIT_COMMITTER_DATE": f"2026-01-0{day}T00:00:00+00:00",
+                },
             )
         with unittest.mock.patch.dict(os.environ, {"GITHUB_SERVER_URL": ""}):
             out = rs.summary(st, self.repo)
-            self.assertNotIn("Retired lines", rs.summary(st))  # no repo, no list
-        self.assertIn("- 1.5, 2026-01-06: line one line two (`retired/1.5-abc5`)", out)
-        self.assertIn("- 1.1, 2026-01-02: reason 1 (`retired/1.1-abc1`)", out)
-        self.assertNotIn("retired/1.0-abc0", out)  # only the newest RETIRED_SHOWN
+            self.assertNotIn("Retired lines", rs.summary(st))
+        self.assertIn(
+            "\n".join(
+                [
+                    "- 1.1, 2026-01-06: reason 1 (`retired/1.1-abc1`)",
+                    "- 1.3, 2026-01-05: reason 3 (`retired/1.3-abc3`)",
+                    "- 1.5, 2026-01-04: line one line two (`retired/1.5-abc5`)",
+                    "- 1.0, 2026-01-03: reason 0 (`retired/1.0-abc0`)",
+                    "- 1.4, 2026-01-02: reason 4 (`retired/1.4-abc4`)",
+                ]
+            ),
+            out,
+        )
+        self.assertNotIn("retired/1.2-abc2", out)
 
     def test_ahead_of_ga(self):
         self.cloud_ga()
