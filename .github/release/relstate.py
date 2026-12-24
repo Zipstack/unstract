@@ -806,13 +806,15 @@ def enable_blockers(state, branch, target):
 
 LEGEND = [
     "States:",
-    "- stabilizing: RCs only, no GA yet; still supported.",
-    "- stabilized: has a GA and is inside its support rule (cloud: newest cloud GA; on-prem: newest "
-    f"{WINDOW_LINES} on-prem GA lines, up to {WINDOW.days} days from the line's first stable chart; oss: while the branch exists).",
+    "- stabilizing: no GA yet; still supported.",
+    "- stabilized: has a GA, and at least one product is inside its support rule or has no GA yet (cloud: newest "
+    f"cloud GA; on-prem: newest {WINDOW_LINES} on-prem GA lines, up to {WINDOW.days} days from the line's first stable chart; "
+    "oss: while the branch exists).",
     "- past-eos: past end of support (for a line: for every product on it); the next after-Cut Retire run "
     "deletes the branch (tags and artifacts kept).",
     "- An on-prem target with RCs but no GA stays stabilizing and keeps its line from being retired automatically; "
-    "use Retire one shipped line now.",
+    "use Retire one shipped line now (force when the target is late; not while its cloud is production), or Abandon a "
+    "line that never shipped when no target has a GA.",
 ]
 
 
