@@ -266,7 +266,6 @@ export function ShareAccessForm({
   );
 }
 
-/** Chips left in the picker count, unless the switch has hidden the picker. */
 const stagedDraft = (
   draft: ShareDraft,
   picked: readonly string[],
