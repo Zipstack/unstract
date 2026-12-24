@@ -512,6 +512,41 @@ describe("ProfileFlowDialog: connectors", () => {
     ]);
   });
 
+  it("puts the server's connector name error beside the Name field", async () => {
+    connectorApi();
+    mockApi(
+      http.post(path("/connector/"), () =>
+        HttpResponse.json(
+          {
+            type: "validation_error",
+            errors: [
+              {
+                code: "unique",
+                detail: "Name already used.",
+                attr: "connector_name",
+              },
+            ],
+          },
+          { status: 400 },
+        ),
+      ),
+    );
+    const { user, onSaved } = renderDialog({
+      target: CONNECTOR,
+      providerId: MINIO_ID,
+    });
+    await user.type(await screen.findByLabelText("Access key *"), "AK");
+    await user.click(screen.getByRole("button", { name: "Save connector" }));
+    const name = screen.getByLabelText("Name *");
+    await waitFor(() =>
+      expect(name).toHaveAccessibleDescription(
+        expect.stringContaining("Name already used."),
+      ),
+    );
+    expect(screen.queryByText("Could not save")).not.toBeInTheDocument();
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
   it("signs in through the popup, then tests with the key inside and saves with it in the query", async () => {
     const calls = connectorApi();
     const { popup, open } = fakePopup();
@@ -686,6 +721,28 @@ describe("ProfileFlowDialog: connectors", () => {
     ]);
   });
 
+  it("offers no new sign-in while a save runs", async () => {
+    connectorApi();
+    let release: (() => void) | undefined;
+    mockApi(
+      http.patch(path("/connector/c1/"), async () => {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return HttpResponse.json(gdriveDetail);
+      }),
+    );
+    const { user, onSaved } = renderDialog({ target: CONNECTOR, editId: "c1" });
+    await screen.findByLabelText("Name of the connector *");
+    const signIn = screen.getByRole("button", { name: "Sign in with Google" });
+    expect(signIn).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(release).toBeDefined());
+    expect(signIn).toBeDisabled();
+    release?.();
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+  });
+
   it("signs in first when an edited connector has no stored tokens", async () => {
     connectorApi();
     mockApi(
@@ -754,6 +811,12 @@ describe("ProfileFlowDialog: connectors", () => {
             refresh_token: "ref",
             provider: "google-oauth2",
             uid: "someone",
+            // What social-auth stores beside the tokens for Azure AD.
+            id_token: "eyJ.id.token",
+            expires_on: 1798000000,
+            first_name: "Some",
+            last_name: "One",
+            resource: "https://graph.microsoft.com",
           },
         }),
       ),
@@ -796,23 +859,28 @@ describe("ProfileFlowDialog: connectors", () => {
 });
 
 describe("ProfileFlowDialog: review fixes", () => {
-  it("keeps settings the form cannot show when editing", async () => {
+  it("keeps nested settings and those the form cannot show when editing", async () => {
     const calls = adapterApi();
     const schema = {
       json_schema: {
         ...openaiSchema.json_schema,
         properties: {
           ...(openaiSchema.json_schema.properties as object),
+          // An object the form shows, field by field.
           safety_settings: {
             type: "object",
+            title: "Safety settings",
             properties: {
               hate_speech: {
                 type: "string",
-                enum: ["BLOCK_NONE"],
+                title: "Hate speech",
+                enum: ["BLOCK_NONE", "BLOCK_LOW_AND_ABOVE"],
                 default: "BLOCK_NONE",
               },
             },
           },
+          // An object with no properties: the form cannot show it.
+          extra_headers: { type: "object" },
         },
       },
     };
@@ -824,18 +892,23 @@ describe("ProfileFlowDialog: review fixes", () => {
           adapter_metadata: {
             ...openaiDetail.adapter_metadata,
             safety_settings: { hate_speech: "BLOCK_LOW_AND_ABOVE" },
+            extra_headers: { "x-team": "finance" },
           },
         }),
       ),
     );
     const { user, onSaved } = renderDialog({ editId: "a1" });
     await screen.findByLabelText("Name *");
+    expect(
+      screen.getByRole("combobox", { name: /Hate speech/ }),
+    ).toHaveTextContent("BLOCK_LOW_AND_ABOVE");
     await user.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
     expect(calls.update).toMatchObject([
       {
         adapter_metadata: {
           safety_settings: { hate_speech: "BLOCK_LOW_AND_ABOVE" },
+          extra_headers: { "x-team": "finance" },
         },
       },
     ]);
@@ -870,6 +943,124 @@ describe("ProfileFlowDialog: review fixes", () => {
     const { user } = renderDialog({ providerId: OPENAI_ID });
     await user.click(await screen.findByRole("switch", { name: "Thinking" }));
     expect(await screen.findByLabelText("Budget")).toHaveValue(1024);
+  });
+
+  it("shows a save's error for a field the form is not showing above the form", async () => {
+    adapterApi();
+    mockApi(
+      http.get(path("/adapter_schema/"), () =>
+        HttpResponse.json({
+          json_schema: {
+            ...openaiSchema.json_schema,
+            properties: {
+              ...(openaiSchema.json_schema.properties as object),
+              thinking: { type: "boolean", title: "Thinking", default: false },
+            },
+            if: { properties: { thinking: { const: true } } },
+            // biome-ignore lint/suspicious/noThenProperty: JSON Schema's if/then keyword.
+            then: {
+              properties: {
+                budget_tokens: { type: "integer", title: "Budget" },
+              },
+            },
+          },
+        }),
+      ),
+      http.post(path("/adapter/"), () =>
+        HttpResponse.json(
+          {
+            type: "validation_error",
+            errors: [
+              {
+                code: "invalid",
+                detail: "Budget is too small.",
+                attr: "budget_tokens",
+              },
+            ],
+          },
+          { status: 400 },
+        ),
+      ),
+    );
+    const { user, onSaved } = renderDialog({ providerId: OPENAI_ID });
+    await user.type(await screen.findByLabelText("Name *"), "p");
+    await user.type(screen.getByLabelText("API Key *"), "k");
+    await user.click(screen.getByRole("button", { name: "Save LLM profile" }));
+    expect(
+      await screen.findByText(/Budget is too small\./),
+    ).toBeInTheDocument();
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it("ignores a key that arrives for an abandoned sign-in", async () => {
+    const calls = connectorApi();
+    let keys = 0;
+    let releaseFirst: (() => void) | undefined;
+    mockApi(
+      http.get("/api/v1/oauth/cache-key/google-oauth2", async () => {
+        keys += 1;
+        if (keys === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirst = resolve;
+          });
+          return HttpResponse.json({ cache_key: "oauth:stale" });
+        }
+        return HttpResponse.json({ cache_key: "oauth:fresh" });
+      }),
+    );
+    const first = fakePopup();
+    const { user } = renderDialog({ target: CONNECTOR, providerId: GDRIVE_ID });
+    await user.click(
+      await screen.findByRole("button", { name: "Sign in with Google" }),
+    );
+    await waitFor(() => expect(releaseFirst).toBeDefined());
+    first.popup.closed = true;
+    await screen.findByText(
+      "The sign-in window closed before it finished.",
+      {},
+      { timeout: 2000 },
+    );
+
+    const second = fakePopup();
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() =>
+      expect(second.popup.location.href).toContain("oauth%3Afresh"),
+    );
+    releaseFirst?.();
+    await waitFor(() => expect(keys).toBe(2));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    signalOAuth("success");
+    await screen.findByText("Signed in with Google");
+    await user.click(screen.getByRole("button", { name: "Test connection" }));
+    await screen.findByText("Connected");
+    expect(calls.test).toEqual([
+      {
+        connector_id: GDRIVE_ID,
+        connector_metadata: { "oauth-key": "oauth:fresh" },
+      },
+    ]);
+  });
+
+  it("closes its sign-in window when the dialog goes, and a reopened one ignores that window", async () => {
+    connectorApi();
+    const { popup } = fakePopup();
+    const first = renderDialog({ target: CONNECTOR, providerId: GDRIVE_ID });
+    await first.user.click(
+      await screen.findByRole("button", { name: "Sign in with Google" }),
+    );
+    await waitFor(() => expect(popup.location.href).toContain("oauth-key="));
+    first.unmount();
+    expect(popup.close).toHaveBeenCalled();
+
+    renderDialog({ target: CONNECTOR, providerId: GDRIVE_ID });
+    await screen.findByRole("button", { name: "Sign in with Google" });
+    // The old window's outcome arrives with no sign-in under way.
+    signalOAuth("success");
+    expect(screen.queryByText("Signed in with Google")).not.toBeInTheDocument();
+    expect(screen.queryByText("Sign-in failed")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Save connector" }),
+    ).toBeDisabled();
   });
 
   it("frees the sign-in when its window closes without an outcome", async () => {

@@ -88,3 +88,22 @@ def test_an_expired_sign_in_is_not_tested_with_stored_tokens():
             {"access_token": "other-account", ConnectorAuthKey.OAUTH_KEY: "gone"},
         )
     kit.assert_not_called()
+
+
+def test_a_failed_cache_read_is_an_expired_sign_in():
+    with (
+        mock.patch(
+            f"{MODULE}.fetch_connectors_by_key_value",
+            return_value=[{"id": SHAREPOINT_ID, "oauth": True}],
+        ),
+        mock.patch(
+            f"{MODULE}.ConnectorAuthHelper.get_oauth_creds_from_cache",
+            side_effect=ConnectionError("cache down"),
+        ),
+        mock.patch(f"{MODULE}.Connectorkit") as kit,
+        pytest.raises(OAuthTimeOut),
+    ):
+        ConnectorProcessor.test_connectors(
+            SHAREPOINT_ID, {ConnectorAuthKey.OAUTH_KEY: "oauth:key"}
+        )
+    kit.assert_not_called()

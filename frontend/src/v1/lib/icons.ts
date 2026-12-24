@@ -31,6 +31,7 @@ import {
   FileCheckCorner,
   FileText,
   FileType,
+  FlaskConical,
   Info,
   KeyRound,
   LayoutDashboard,
@@ -39,6 +40,7 @@ import {
   LoaderCircle,
   LogOut,
   type LucideIcon,
+  Monitor,
   MonitorSmartphone,
   PanelLeft,
   Pencil,
@@ -57,11 +59,15 @@ import {
   Trash2,
   TriangleAlert,
   Upload,
+  UserRoundCog,
   Users,
   Workflow,
   X,
   Zap,
 } from "lucide-react";
+import type { RailDestination } from "./rail";
+
+export type { RailDestination } from "./rail";
 
 /** Left-rail destinations (dev spec §9, node 1192:226), in rail order. */
 export const RAIL_ICONS = {
@@ -80,9 +86,11 @@ export const RAIL_ICONS = {
   "text-extractor": FileType,
   connectors: Plug,
   platform: SlidersHorizontal,
-} as const satisfies Record<string, LucideIcon>;
-
-export type RailDestination = keyof typeof RAIL_ICONS;
+  "lw-dashboard": LayoutDashboard,
+  "lw-api-keys": KeyRound,
+  "lw-playground": FlaskConical,
+  "lw-account": UserRoundCog,
+} as const satisfies Record<RailDestination, LucideIcon>;
 
 /** Top bar and head row (node 1195:231). */
 export const SHELL_ICONS = {
@@ -95,6 +103,7 @@ export const SHELL_ICONS = {
   back: ArrowLeft,
   signOut: LogOut,
   signOutEverywhere: MonitorSmartphone,
+  unsupportedWidth: Monitor,
 } as const satisfies Record<string, LucideIcon>;
 
 /** The Platform flyout's four drawn rows ("Menu · Platform"). */

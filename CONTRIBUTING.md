@@ -21,8 +21,10 @@ labels decide what it copies, so set them when you open the PR.
     included. `backport/X.Y` is the same label.
     A line released for cloud whose on-prem is still in RC counts as released: if only
     its on-prem RC needs the fix, label it `patch/X.Y` for that line.
-  - **`security-update`:** a security fix for every active line, read as
-    `patch/<oldest active line>`. Never with a line label.
+  - **`security-update`:** rare, not for every security fix: only when you
+    explicitly want the fix on every active line. Read as
+    `patch/<oldest active line>`; Auto RC then takes an on-prem RC on each
+    released line. Never with a line label.
   - **`main-only`:** it stays on `main`. Never with a line label.
   - **A revert** takes the routing label of the PR it reverts. GitHub's Revert
     button opens it with no label.

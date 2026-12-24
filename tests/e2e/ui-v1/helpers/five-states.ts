@@ -49,7 +49,10 @@ type StateLocator = (page: Page) => Locator;
 export interface Screen {
   /** Navigates to the screen; called once per state. */
   open: () => Promise<unknown>;
-  /** URL glob or regex of the API call the screen renders from. */
+  /**
+   * URL glob or regex of the API call the screen renders from. It must not
+   * match the route gate's session requests, or the gate's own state passes.
+   */
   api: string | RegExp;
   /** What proves the screen is at rest with data. */
   rest: StateLocator;
@@ -131,7 +134,9 @@ async function driveState(
         release = resolve;
       });
       const rest = passThrough(screen);
+      let held = false;
       const hold = async (route: Route) => {
+        held = true;
         await gate;
         // The page may have navigated away after a failure; nothing to answer.
         await rest(route).catch(() => null);
@@ -147,6 +152,13 @@ async function driveState(
           (err: unknown) => err,
         );
         try {
+          // Wait for the screen's own request: the route gate's skeleton carries the loading id too.
+          await expect
+            .poll(() => held, {
+              timeout,
+              message: "the screen's request was never held",
+            })
+            .toBe(true);
           await expect(locatorFor("loading")).toBeVisible({ timeout });
           await expect(screen.rest(page)).toBeHidden({ timeout });
         } finally {
@@ -177,12 +189,23 @@ async function driveState(
     case "error":
     case "noPermission": {
       const { status, body } = STATUS_BODIES[state];
+      let answered = false;
       await withRoute(
         page,
         screen,
-        (route) => json(route, status, body),
+        (route) => {
+          answered = true;
+          return json(route, status, body);
+        },
         async () => {
           await screen.open();
+          // The route gate's own error and no-permission carry these ids too.
+          await expect
+            .poll(() => answered, {
+              timeout,
+              message: "the screen's request was never answered",
+            })
+            .toBe(true);
           await expect(locatorFor(state)).toBeVisible({ timeout });
         },
       );

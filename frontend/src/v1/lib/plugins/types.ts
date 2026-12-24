@@ -1,3 +1,4 @@
+import type { RailDestination } from "@v1/lib/rail";
 import type { ComponentType, ReactNode } from "react";
 
 /*
@@ -24,6 +25,9 @@ export const SLOT_IDS = [
   "dashboard.attention-items",
   "route.entitlement",
   "route.platform-admin",
+  "page.lw-account",
+  "page.lw-marketplace",
+  "page.lw-checkout",
 ] as const;
 export type SlotId = (typeof SLOT_IDS)[number];
 
@@ -43,9 +47,10 @@ export type GateSlotId = (typeof GATE_SLOT_IDS)[number];
 export type GateProps = Readonly<{ children: ReactNode }>;
 
 /*
- * The props a filler receives; the host passes them.
- * ponytail: props are empty until the host page that renders each slot is
- * built; that task adds the fields it passes.
+ * The props a filler receives; the host passes them. Page slots (`page.*`)
+ * take no props: the filler is the whole page and its host page passes none.
+ * Other non-gate slots are empty until the host that renders them adds the
+ * fields it passes.
  */
 export type SlotProps = {
   [K in SlotId]: K extends GateSlotId ? GateProps : Record<string, never>;
@@ -63,4 +68,9 @@ export interface PluginManifest {
   distributions: readonly PluginDistribution[];
   slots?: { [K in SlotId]?: ComponentLoader<SlotProps[K]> };
   routes?: readonly PluginRoute[];
+  /**
+   * Left-rail destinations this plugin provides; the shell shows a
+   * plugin-only destination (Agentic Studio, Human Review) only when one does.
+   */
+  rail?: readonly RailDestination[];
 }

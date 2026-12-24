@@ -34,6 +34,11 @@ export function useOAuthSignIn(
   const [state, setState] = useState<OAuthState>({ status: "idle" });
   const keyRef = useRef<string | null>(null);
   const watchRef = useRef<number | null>(null);
+  // A key request from an abandoned attempt must not overwrite the current one.
+  const attemptRef = useRef(0);
+  // The outcome names only the provider, so an abandoned popup is closed
+  // before it can report over a newer attempt.
+  const popupRef = useRef<Window | null>(null);
 
   const stopWatching = useCallback(() => {
     if (watchRef.current !== null) {
@@ -41,12 +46,26 @@ export function useOAuthSignIn(
       watchRef.current = null;
     }
   }, []);
-  useEffect(() => stopWatching, [stopWatching]);
+  const closePopup = useCallback(() => {
+    popupRef.current?.close();
+    popupRef.current = null;
+  }, []);
+  useEffect(
+    () => () => {
+      stopWatching();
+      closePopup();
+    },
+    [stopWatching, closePopup],
+  );
   const statusKey = oauthStatusKey(providerId);
 
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
-      if (event.key !== statusKey || event.newValue === null) {
+      if (
+        event.key !== statusKey ||
+        event.newValue === null ||
+        watchRef.current === null
+      ) {
         return;
       }
       localStorage.removeItem(statusKey);
@@ -68,6 +87,10 @@ export function useOAuthSignIn(
     if (!backend) {
       return;
     }
+    attemptRef.current += 1;
+    const attempt = attemptRef.current;
+    keyRef.current = null;
+    closePopup();
     // Opened before any await, so it still counts as the click's popup.
     // The popup copies sessionStorage when it opens, so the id goes in first.
     sessionStorage.setItem(OAUTH_CURRENT_CONNECTOR, providerId);
@@ -78,6 +101,7 @@ export function useOAuthSignIn(
       setState({ status: "blocked" });
       return;
     }
+    popupRef.current = popup;
     setState({ status: "pending" });
     stopWatching();
     // A popup closed before it reports leaves nothing to wait for. The
@@ -103,10 +127,16 @@ export function useOAuthSignIn(
     }, POPUP_POLL_MS);
     getOAuthCacheKey(backend).then(
       (cacheKey) => {
+        if (attempt !== attemptRef.current) {
+          return;
+        }
         keyRef.current = cacheKey;
         popup.location.href = oauthLoginUrl(backend, cacheKey);
       },
       (error: unknown) => {
+        if (attempt !== attemptRef.current) {
+          return;
+        }
         stopWatching();
         popup.close();
         setState({
@@ -118,13 +148,15 @@ export function useOAuthSignIn(
         });
       },
     );
-  }, [backend, providerId, statusKey, stopWatching]);
+  }, [backend, providerId, statusKey, stopWatching, closePopup]);
 
   const reset = useCallback(() => {
     stopWatching();
+    closePopup();
+    attemptRef.current += 1;
     keyRef.current = null;
     setState({ status: "idle" });
-  }, [stopWatching]);
+  }, [stopWatching, closePopup]);
 
   return { state, start, reset };
 }

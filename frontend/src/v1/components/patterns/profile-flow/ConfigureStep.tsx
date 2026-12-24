@@ -1,4 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  fieldKeys,
+  type JsonSchema,
+  resolveSchema,
+  SchemaForm,
+  submitValues,
+  validate,
+  withDefaults,
+} from "@v1/components/patterns/schema-form";
 import { Button, Link } from "@v1/components/ui/button";
 import {
   DialogBody,
@@ -14,16 +23,6 @@ import { toast } from "@v1/lib/notify";
 import { ApiError, mapFieldErrors } from "@v1/services/errors";
 import { type JSX, useMemo, useState } from "react";
 import { isSignInExpired, type ProfileApi, type TestOutcome } from "./api";
-import {
-  fieldKeys,
-  type JsonSchema,
-  resolveSchema,
-  submittable,
-  VARIANT_PREFIX,
-  validate,
-  withDefaults,
-} from "./schema-form/resolve";
-import { SchemaForm } from "./schema-form/SchemaForm";
 import type { Profile, Provider } from "./types";
 import { type OAuthState, useOAuthSignIn } from "./useOAuthSignIn";
 
@@ -32,7 +31,11 @@ const PROVIDER_LABELS: Readonly<Record<string, string>> = {
   "azuread-tenant-oauth2": "Microsoft",
 };
 
-/** A sign-in's stored state: the account (provider, uid) and its tokens. */
+/**
+ * A sign-in's stored state: the account (provider, uid), its tokens
+ * (`connector_auth_v2` `OAUTH_TOKEN_KEYS`) and what social-auth stores beside
+ * them for Azure AD (`id_token`, the name, `resource`, the token times).
+ */
 const OAUTH_KEYS: ReadonlySet<string> = new Set([
   "provider",
   "uid",
@@ -44,6 +47,12 @@ const OAUTH_KEYS: ReadonlySet<string> = new Set([
   "auth_time",
   "refresh_after",
   "scope",
+  "id_token",
+  "expires_on",
+  "not_before",
+  "first_name",
+  "last_name",
+  "resource",
 ]);
 
 /** OAuth applies unless the form chose another way to authenticate (SharePoint's client credentials). */
@@ -62,12 +71,15 @@ function OAuthPanel({
   state,
   onStart,
   signedIn,
+  disabled,
 }: Readonly<{
   backend: string;
   state: OAuthState;
   onStart: () => void;
   /** The saved connector carries an account already. */
   signedIn: boolean;
+  /** True while the in-flight request carries the current account. */
+  disabled: boolean;
 }>): JSX.Element {
   const provider = PROVIDER_LABELS[backend] ?? "the provider";
   if (state.status === "blocked") {
@@ -75,7 +87,7 @@ function OAuthPanel({
       <InlineAlert kind="warning" title="The sign-in window was blocked">
         Allow pop-ups for this site in your browser, then{" "}
         <Link asChild>
-          <button type="button" onClick={onStart}>
+          <button type="button" onClick={onStart} disabled={disabled}>
             try again
           </button>
         </Link>
@@ -95,7 +107,7 @@ function OAuthPanel({
       {state.status === "failed" && (
         <InlineAlert
           title="Sign-in failed"
-          onRetry={onStart}
+          onRetry={disabled ? undefined : onStart}
           retryLabel="Try again"
         >
           {state.message}
@@ -111,6 +123,7 @@ function OAuthPanel({
           variant={signedIn ? "outline" : "primary"}
           onClick={onStart}
           loading={state.status === "pending"}
+          disabled={disabled}
         >
           Sign in with {provider}
         </Button>
@@ -246,9 +259,7 @@ function ConfigureForm({
     needsOAuth && oauth.state.status === "signed-in"
       ? oauth.state.cacheKey
       : undefined;
-  // Nothing is tested or saved without an account: a connector with no stored
-  // tokens (new, or switched to OAuth on edit) signs in first. Nor while a
-  // sign-in is open: its account would be lost.
+  // Test and save wait for a sign-in when there are no stored tokens, or one is open.
   const storedTokens = Boolean(
     editing?.values.access_token || editing?.values.refresh_token,
   );
@@ -256,21 +267,24 @@ function ConfigureForm({
     needsOAuth &&
     ((!storedTokens && !oauthKey) || oauth.state.status === "pending");
 
-  // Shown fields, plus what the form does not show: OAuth tokens, object
-  // settings and their defaults. Fields of hidden branches are dropped, and
-  // so is a stored sign-in once the form authenticates another way.
+  // Shown fields, plus what the form does not show (OAuth tokens, settings
+  // it cannot show). A stored sign-in is dropped once the form authenticates
+  // another way.
   const payload = () => {
+    const all = submitValues(schema, values);
+    if (needsOAuth || oauthBackend === null) {
+      return all;
+    }
     const fields = fieldKeys(schema);
-    const kept = Object.fromEntries(
-      Object.entries(values).filter(
-        ([key]) =>
-          !fields.has(key) &&
-          !key.startsWith(VARIANT_PREFIX) &&
-          (needsOAuth || oauthBackend === null || !OAUTH_KEYS.has(key)),
+    return Object.fromEntries(
+      Object.entries(all).filter(
+        ([key]) => fields.has(key) || !OAUTH_KEYS.has(key),
       ),
     );
-    return { ...kept, ...submittable(resolved, values) };
   };
+  // Only shown fields can show an error; one for any other key goes above the form.
+  const fieldNames = () =>
+    resolved.fields.filter((f) => f.kind !== "hidden").map((f) => f.name);
 
   const check = (): boolean => {
     const found = validate(resolved, values);
@@ -306,10 +320,7 @@ function ConfigureForm({
       onSaved(profile);
     },
     onError: (error) => {
-      const { fields } = mapFieldErrors(
-        error,
-        resolved.fields.map((f) => f.name),
-      );
+      const { fields } = mapFieldErrors(error, fieldNames());
       setErrors(fields as Record<string, string>);
       if (isSignInExpired(error)) {
         oauth.reset();
@@ -319,10 +330,7 @@ function ConfigureForm({
   });
 
   const formError = save.isError
-    ? mapFieldErrors(
-        save.error,
-        resolved.fields.map((f) => f.name),
-      ).form
+    ? mapFieldErrors(save.error, fieldNames()).form
     : null;
   const busy = test.isPending || save.isPending;
 
@@ -360,6 +368,7 @@ function ConfigureForm({
               oauth.start();
             }}
             signedIn={storedTokens}
+            disabled={busy}
           />
         )}
         <SchemaForm

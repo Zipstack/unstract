@@ -1,4 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
+import {
+  type FieldSpec,
+  type ResolvedForm,
+  resolveSchema,
+} from "@v1/components/patterns/schema-form";
 import { ProviderLogo } from "@v1/components/ui/BrandMark";
 import { Button } from "@v1/components/ui/button";
 import {
@@ -11,7 +16,6 @@ import { ApiError } from "@v1/services/errors";
 import { type JSX, type ReactNode, useMemo } from "react";
 import type { ProfileApi } from "./api";
 import { normaliseProviderName } from "./providers";
-import { resolveSchema } from "./schema-form/resolve";
 import { TestStatus } from "./TestStatus";
 import type { Profile } from "./types";
 import type { ProfilePermissions } from "./usePermissions";
@@ -67,6 +71,50 @@ function display(value: unknown): string {
   return text.replace(/(\/\/[^/\s:@]*):[^@\s/]*@/g, "$1:••••@");
 }
 
+type SettingRow = Readonly<{
+  key: string;
+  label: string;
+  field: FieldSpec;
+  value: unknown;
+  /** The field or an object holding it reads as a credential. */
+  sensitive: boolean;
+}>;
+
+/** The shown fields, an object's own under its label; hidden ones never. */
+function settingRows(
+  form: ResolvedForm,
+  values: Readonly<Record<string, unknown>>,
+  parent?: Readonly<{ key: string; label: string; sensitive: boolean }>,
+): SettingRow[] {
+  return form.fields.flatMap((field): SettingRow[] => {
+    if (field.kind === "hidden") {
+      return [];
+    }
+    const key = parent ? `${parent.key}.${field.name}` : field.name;
+    const label = parent ? `${parent.label} · ${field.label}` : field.label;
+    const value = values[field.name];
+    const sensitive = (parent?.sensitive ?? false) || isSensitive(field);
+    if (field.kind === "object" && field.form) {
+      const nested =
+        typeof value === "object" && value !== null
+          ? (value as Record<string, unknown>)
+          : {};
+      return settingRows(field.form, nested, { key, label, sensitive });
+    }
+    return [{ key, label, field, value, sensitive }];
+  });
+}
+
+/** A choice's label for the stored value, item by item for a list. */
+function optionText(field: FieldSpec, value: unknown): string {
+  const label = (item: unknown) =>
+    field.options.find((o) => o.raw === item)?.label;
+  if (Array.isArray(value) && field.options.length > 0) {
+    return value.map((item) => label(item) ?? display(item)).join(", ");
+  }
+  return label(value) ?? display(value);
+}
+
 /** The settings as the schema labels them; secrets are never shown here. */
 function Configuration({
   api,
@@ -83,9 +131,10 @@ function Configuration({
     if (!settings.data || !form.data?.schema) {
       return [];
     }
-    return resolveSchema(form.data.schema, settings.data.values).fields.filter(
-      (field) => field.name !== api.texts.nameField,
-    );
+    return settingRows(
+      resolveSchema(form.data.schema, settings.data.values),
+      settings.data.values,
+    ).filter((row) => row.key !== api.texts.nameField);
   }, [api, settings.data, form.data]);
 
   if (settings.isPending || form.isPending) {
@@ -109,22 +158,19 @@ function Configuration({
       </InlineAlert>
     );
   }
-  const values = settings.data?.values ?? {};
   return (
     <dl>
       <Row label="Provider" value={providerName} />
-      {rows.map((field) => (
+      {rows.map(({ key, label, field, value, sensitive }) => (
         <Row
-          key={field.name}
-          label={field.label}
+          key={key}
+          label={label}
           value={
-            isSensitive(field)
-              ? values[field.name]
+            sensitive
+              ? value
                 ? "Stored encrypted"
                 : "—"
-              : (field.options.find(
-                  (o) => o.value === String(values[field.name]),
-                )?.label ?? display(values[field.name]))
+              : optionText(field, value)
           }
         />
       ))}

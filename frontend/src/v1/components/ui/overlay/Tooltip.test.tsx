@@ -1,4 +1,4 @@
-import { act, fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import { Button, IconButton } from "@v1/components/ui/button";
 import {
   DropdownMenu,
@@ -42,6 +42,25 @@ describe("Tooltip", () => {
     expect(copyButton()).toHaveFocus();
     expect(screen.getByRole("tooltip")).toHaveTextContent("Copy endpoint");
     expect(copyButton()).toHaveAccessibleDescription("Copy endpoint");
+  });
+
+  it("never shows while disabled, and shows once enabled, on the same trigger", async () => {
+    const tip = (disabled: boolean) => (
+      <Tooltip content="Copy endpoint" disabled={disabled}>
+        <IconButton aria-label="Copy" icon={ACTION_ICONS.copy} />
+      </Tooltip>
+    );
+    const { rerender } = renderV1(tip(true));
+    const copy = copyButton();
+    act(() => copy.focus());
+    await act(() => vi.advanceTimersByTimeAsync(TOOLTIP_DELAY_MS));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(copy).not.toHaveAccessibleDescription();
+    rerender(tip(false));
+    expect(copyButton()).toBe(copy);
+    act(() => copy.blur());
+    act(() => copy.focus());
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Copy endpoint");
   });
 
   it("does not show on focus the keyboard did not bring", () => {
@@ -131,6 +150,33 @@ describe("Tooltip", () => {
       coords: { clientX: 400, clientY: 400 },
     });
     expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("shows a bold title above the content and describes its trigger by the content", async () => {
+    const { user } = renderV1(
+      <Tooltip title="ETL Pipelines" content="Run a workflow on a schedule">
+        <IconButton aria-label="ETL" icon={ACTION_ICONS.copy} />
+      </Tooltip>,
+      { userEventOptions: { advanceTimers: vi.advanceTimersByTime } },
+    );
+    await user.tab();
+    const tooltip = screen.getByRole("tooltip");
+    expect(tooltip).toHaveTextContent("Run a workflow on a schedule");
+    const surface = document.querySelector<HTMLElement>(
+      '[data-slot="tooltip"]',
+    );
+    if (!surface) {
+      throw new Error("no tooltip surface");
+    }
+    expect(surface).toHaveTextContent(
+      "ETL PipelinesRun a workflow on a schedule",
+    );
+    expect(within(surface).getByText("ETL Pipelines")).toHaveClass(
+      "ui:font-semibold",
+    );
+    expect(
+      screen.getByRole("button", { name: "ETL" }),
+    ).toHaveAccessibleDescription("Run a workflow on a schedule");
   });
 
   it("takes text only", () => {

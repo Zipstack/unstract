@@ -17,9 +17,11 @@ metrics_health = DashboardMetricsViewSet.as_view({"get": "health"})
 metrics_recent_activity = DashboardMetricsViewSet.as_view({"get": "recent_activity"})
 metrics_attention = DashboardMetricsViewSet.as_view({"get": "attention"})
 metrics_attribution = DashboardMetricsViewSet.as_view({"get": "attribution"})
+metrics_superextract = DashboardMetricsViewSet.as_view({"get": "superextract"})
 metrics_workflow_token_usage = DashboardMetricsViewSet.as_view(
     {"get": "workflow_token_usage"}
 )
+metrics_page_totals = DashboardMetricsViewSet.as_view({"get": "page_totals"})
 
 urlpatterns = format_suffix_patterns(
     [
@@ -42,6 +44,10 @@ urlpatterns = format_suffix_patterns(
             metrics_workflow_token_usage,
             name="metrics-workflow-token-usage",
         ),
+        # Page totals
+        path("page-totals/", metrics_page_totals, name="metrics-page-totals"),
+        # SuperExtract usage
+        path("superextract/", metrics_superextract, name="metrics-superextract"),
         # Dashboard attention feed and failure attribution (PB-T14)
         path("attention/", metrics_attention, name="metrics-attention"),
         path("attribution/", metrics_attribution, name="metrics-attribution"),

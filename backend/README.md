@@ -4,9 +4,10 @@ Contains the backend services for Document Studio written with Django and DRF.
 
 ## Dependencies
 
-1. Postgres
+1. Postgres (also holds the task queue)
 1. Redis
-1. RabbitMQ
+
+Set `LOG_TRANSPORT=redis` in `backend/.env` when running outside Docker. The code default is `celery`, which publishes execution logs through the `CELERY_BROKER_*` settings instead of Redis.
 
 ## Getting started
 
@@ -61,7 +62,7 @@ DB_NAME='unstract_db'
 DB_PORT=5432
 ```
 
-- If you've made changes to the model, run `uv run manage.py makemigrations`, else ignore this step
+- If you've made changes to the model, run `uv run manage.py makemigrations`, else ignore this step. A migration has to keep the previous release working: see [Writing migrations](#writing-migrations)
 - Run the following to apply any migrations to the DB and start the server
 
 ```bash
@@ -70,6 +71,143 @@ uv run manage.py runserver localhost:8000
 ```
 
 - Server will start and run at port 8000. (<http://localhost:8000>)
+
+## Writing migrations
+
+During an upgrade the schema changes while pods of the previous release are still
+serving, and rolling back the image puts that release back on the new schema. So every
+migration has to leave the previous release working. CI checks this in
+`backend/tests/test_migration_compat.py`. It fails a new migration that:
+
+- adds a NOT NULL column without a database default. Django 4.2 drops the default it
+  used to fill existing rows, so keep one in the same migration:
+
+  ```python
+  migrations.AddField("user", "language", models.CharField(default="en-US", max_length=16)),
+  migrations.RunSQL(
+      """ALTER TABLE "user" ALTER COLUMN "language" SET DEFAULT 'en-US'""",
+      reverse_sql="""ALTER TABLE "user" ALTER COLUMN "language" DROP DEFAULT""",
+  ),
+  ```
+
+- drops or renames a column or table, changes a column type, makes a column NOT NULL,
+  or adds a unique, check or foreign-key constraint, on a table an earlier release
+  created. Split the change over releases (recipes below): first stop using the old
+  shape, then remove it. A drop or rename of something the previous release still uses
+  cannot be waived: only what the failure message's "Do instead" says clears it (for a rename,
+  keeping the old database name is enough). Except for NOT NULL, the second step is still
+  reported; clear it with a waiver naming the release that stopped using the old shape
+  (the failure message shows the waiver to add). On a table another service also uses (`SHARED_TABLES` in
+  `backend/tests/migration_compat.py`), waiting a release does not make it safe: a
+  drop, rename, type change or NOT NULL is reported for that service as well (a raw
+  `DROP INDEX` is not: it names no table). A new constraint there is not reported for
+  it either, so its waiver should say what that service writes.
+- removes a unique constraint without saying which `ON CONFLICT` users were checked.
+- removes a relation from the models only, or points it at another table (a state-only
+  `RemoveField` of a `ForeignKey` or `ManyToManyField`, `DeleteModel` of a model with
+  one, or an `AlterField` that changes the target), and leaves its foreign key
+  constraint in the database (`state-drop-foreign-key`). To point a relation at another
+  table, run the `AlterField` in `database_operations` too, so Django swaps the
+  constraint (reported as `add-constraint`).
+- builds an index on an existing table without `AddIndexConcurrently` (which needs
+  `atomic = False`).
+- runs `RunPython`, or SQL the check does not recognise, without saying why the previous
+  release is unaffected. SQL it does not recognise that says `DROP`, `RENAME` or
+  `SET SCHEMA` cannot be waived: give `RunSQL` one plain statement per item, outside
+  any `DO` block, so it is classified. One plain statement that renames (`RENAME TO`),
+  or drops without `CASCADE`, a sequence, view, materialized view, trigger, function,
+  procedure, type or domain stays waivable. Rename an index with `RenameIndex`. A
+  statement still reported as `unclassified-drop` once split has no way through but a
+  change to the check.
+
+**Dropping a column or table.** Release 1 removes it from the models only: a state-only
+`RemoveField` or `DeleteModel` in a `SeparateDatabaseAndState`. In the same
+`database_operations`, add `DROP NOT NULL` for a NOT NULL column, and drop every foreign
+key constraint that goes with what is removed: the column's for a `ForeignKey`, the
+table's for a model, and the join table's for a `ManyToManyField` (or a model with one).
+Use one `RunSQL("ALTER TABLE <t> DROP CONSTRAINT <fk>")` per constraint; Django names it
+with a hash, so read the name with `\d <t>` in `psql`. Put
+`RunSQL("SET LOCAL lock_timeout = '5s'")` first, so the drop fails and can be retried
+instead of queueing behind a long query and blocking every query on the table. The check
+reports each drop as `drop-unique`, because it cannot tell a foreign key from a unique
+constraint: waive each, saying it is a foreign key. Without the drop, the new release no longer cascades
+to those rows, so its delete of a parent row fails on the constraint. Release 2 drops
+the column or table with `RunSQL`.
+
+**Renaming a column or changing its type** takes four releases (a rename only in Python
+keeps the database name with `db_column` instead):
+
+1. N adds the new column, writes both and backfills.
+2. N+1 keeps writing both, copies again every row that differs and switches reads to
+   the new column. Pods of N-1 changed old values during N's rollout, so a copy of only
+   `WHERE new IS NULL` misses rows; a copy of every row rewrites every row and holds a
+   lock on each until it commits. Use
+   `UPDATE <t> SET new = old WHERE new IS DISTINCT FROM old`, and for a type change
+   compare and copy the converted value
+   (`SET new = old::bigint WHERE new IS DISTINCT FROM old::bigint`), so that the
+   statement compiles and a batch loop that repeats until no row changes ends. On a
+   large table run it in batches, in a migration with `atomic = False`.
+3. N+2 stops writing the old column and starts the two-release drop above.
+4. N+3 drops the old column.
+
+**Adding a `ForeignKey` to an existing table.** The previous release does not know the
+column, so its delete of a parent row that a new row points at fails on the constraint.
+Keep the constraint when that release rarely deletes those parent rows and only a user
+does it; otherwise declare the key with `db_constraint=False`. Either way the
+`implicit-index` waiver (or the PR description, if nothing is reported) says which was
+chosen and why.
+
+"New" means not on the newest `release/X.Y` branch. CI lists that branch's migrations
+with `backend/tests/released_migrations.py`; run locally, the test reads your clone's
+`origin/release/X.Y` refs, so `git fetch origin` first. A table created by a new
+migration is exempt. Do not edit a released migration: the test fails until it matches
+the release branch again, so add a new one. A new squash (a migration with `replaces`
+that is not released) is refused, and no waiver clears that: one needs a manual review
+and a change to the check. A squash already on the release branch, such as `pg_queue`'s,
+is released like any other migration.
+
+If a finding is a deliberate, safe exception, say so in the migration. `op` is the
+position in `operations` that the failure message prints, and one entry clears one
+finding. A waiver needs only the PR's ordinary approval; a line added to
+`backend/tests/migration_third_party.txt` (migrations of installed packages) needs a
+code owner's. `drop-column`, `drop-table`,
+`rename-column`, `rename-table`, `state-drop-not-null` and `unclassified-drop` cannot be
+waived, whatever the reason:
+
+```python
+class Migration(migrations.Migration):
+    backward_compat_waivers = [
+        {"op": "1", "rule": "data-migration",
+         "reason": "Backfills a table created in this release; older code never reads it."},
+    ]
+```
+
+One break the check does not look for, so look for it yourself: a new table with a
+`ForeignKey` to an existing table. The previous release does not know the new table, so
+when it deletes a row the new table points at, nothing cascades and the delete fails on
+the constraint. Choose as for a `ForeignKey` added to an existing table (above): keep the
+constraint, or declare the key with `db_constraint=False`, and say which and why in the
+PR description.
+
+The check compares new migrations only against the newest release branch. A migration
+backported to an older release line that is still maintained is not checked against
+that line's schema: check it by hand against that line's models.
+
+The check protects one release step: an upgrade from a release to the next one. It
+does not make an upgrade that skips releases safe, because the second step of a
+two-release change may ship in the release right after the first. A self-hosted
+install that skips releases should upgrade in a maintenance window, with nothing of
+the old release still running, and back up the database first: rolling back across
+more than one release means restoring that backup, not only the previous image.
+
+The same holds for an environment that deploys every other release line: during its
+rollout, the pods still serving are two releases old, so the second step of a
+two-release change can briefly break them. That is accepted for test environments.
+
+Run the check from the repository root: `tox -e groups -- unit-backend --no-coverage`.
+That runs the whole backend unit group. The check is the
+`backend/tests/test_migration_compat.py` lines of its report; a failure in another file
+is not this check's.
 
 ## Authentication
 
@@ -102,58 +240,37 @@ Now you can login with the new credentials.
 
 ## Asynchronous Execution
 
-This project uses Celery for handling asynchronous execution. Celery tasks are managed through various queues and consumed by workers.
+ETL, Task and API Deployment executions, webhook notifications and scheduled jobs run asynchronously in the workers under [`workers/`](../workers/README.md), not in the backend process. The backend enqueues work onto PostgreSQL-backed queues (`pg_queue_message`), and `pg-queue-consumer` workers claim it with `SELECT ... FOR UPDATE SKIP LOCKED`. No task goes through a message broker.
 
-> ETL, TASK, and API Deployment tasks are handled by these asynchronous workers. Log management also utilizes Celery.
+Execution logs take a different path: with `LOG_TRANSPORT=redis`, which the compose stack sets on the backend, the runner and every worker service except `worker-sandbox`, they are published to Redis and drained by `worker-log-stream-consumer`.
 
 ### Queues
 
-| Queue Name                 | Description                                    | Tasks                                                 |
-|----------------------------|------------------------------------------------|-------------------------------------------------------|
-| `celery`                   | Default queue for general Celery tasks, including those without a specific queue. | Webhook notifications, Pipeline (ETL, Tasks) Executions. |
-| `celery_periodic_logs`     | Queue for persisting logs into the database.   |                                                       |
-| `celery_log_task_queue`    | Queue for publishing logs to WebSocket clients. |                                                       |
-| `celery_api_deployments`   | Queue for managing API deployment tasks.       |                                                       |
+Several queue names keep their old `celery` prefix.
 
-### Run Execution Worker
+| Queue Name                 | Description                                              |
+|----------------------------|----------------------------------------------------------|
+| `celery_api_deployments`   | API deployment executions.                               |
+| `celery`                   | ETL and Task pipeline executions.                        |
+| `file_processing`, `api_file_processing` | File batches of an execution.              |
+| `file_processing_callback`, `celery_callback`, `api_file_processing_callback` | Finalising an execution once all its batches are done. |
+| `celery_executor_*`        | LLM extraction, indexing and Prompt Studio runs.         |
+| `ide_callback`             | Prompt Studio post-run callbacks.                        |
+| `agent_kv_callback`        | Agent KV job completion and webhooks.                    |
+| `notifications*`           | Webhook notifications.                                   |
 
-To start a Celery worker, use the following command:
+[`workers/README.md`](../workers/README.md) lists which worker drains each queue. [`workers/queue_backend/pg_queue/README.md`](../workers/queue_backend/pg_queue/README.md) is the configuration reference for the queue itself.
 
-```bash
-celery -A backend worker --loglevel=info -Q <queue_name>
-```
+### Run the Workers
 
-### Autoscaling Workers
-
-```bash
-  celery -A backend worker --loglevel=info -Q <queue_name> --autoscale=<max_workers>,<min_workers>
-```
-
-Celery supports autoscaling of worker processes, allowing you to dynamically adjust the number of workers based on workload.
-
-- **Max Workers (`max_workers`)**: This value is related to your CPU resources and the level of concurrency you need.
-  - For CPU-bound tasks: Consider setting `max_workers` close to or slightly above the number of CPU cores.
-  - For I/O-bound tasks: You can set a higher `max_workers` value, typically 2-3 times the number of CPU cores.
-
-- **Min Workers (`min_workers`)**: This is the minimum number of worker processes that will always be running.
-
-### Worker Dashboard
-
-- We have to ensure the package flower is installed in the current environment
-- Run command
+The compose stack runs one container per worker role (`worker-pg-*`, plus `worker-sandbox`, `worker-log-stream-consumer` and `worker-log-history-scheduler-v2`). To run them outside Docker, use [`workers/run-worker.sh`](../workers/run-worker.sh):
 
 ```bash
-celery -A backend flower
+cd ../workers
+./run-worker.sh pg    # every PG-queue role + the reaper, in the background
 ```
 
-This command will start Flower on the default port (5555) and can be accessed via a web browser. Flower provides a user-friendly interface for monitoring and managing Celery tasks
-
-### Broker Dashboard
-
-- RabbitMQ provides a web interface for monitoring and managing the broker
-- Access the dashboard at `http://localhost:15672`
-- Default credentials: `admin` / `password`
-- These can be configured with `RABBITMQ_DEFAULT_USER` and `RABBITMQ_DEFAULT_PASS` envs in [essentials.env](../docker/essentials.env)
+The roles are listed in `PG_CONSUMER_ROLES` at the top of `run-worker.sh`; `pg-ide-callback` and `pg-notification` start only as part of `pg`. The log-stream consumer is not one of them; run `worker-log-stream-consumer` from compose to see execution logs.
 
 ## Connecting to Postgres
 

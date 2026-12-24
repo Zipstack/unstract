@@ -1,7 +1,7 @@
+import type { JsonSchema } from "@v1/components/patterns/schema-form";
 import type { CapabilityKey } from "@v1/lib/permissions";
 import type { AdapterType, TestStatus } from "@v1/services/adapters";
 import type { ConnectorMode } from "@v1/services/connectors";
-import type { JsonSchema } from "./schema-form/resolve";
 
 /**
  * What a flow manages: adapter profiles of one type, or connectors. The

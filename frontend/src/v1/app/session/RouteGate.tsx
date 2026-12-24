@@ -4,11 +4,15 @@
  * Sign-in, organisation selection and the error page are still v0's.
  */
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
-import type { RouteAccess } from "@v1/app/registry/types";
+import { resolveUrl } from "@v1/app/api";
+import type { PageKey, RouteAccess } from "@v1/app/registry/types";
 import { V1ErrorBoundary } from "@v1/app/V1ErrorBoundary";
-import { NoPermission } from "@v1/components/patterns/NoPermission";
 import { QueryView } from "@v1/components/patterns/QueryView";
-import { InlineAlert, SkeletonText } from "@v1/components/ui/feedback";
+import {
+  ErrorState,
+  LoadingDetail,
+  NoPermission,
+} from "@v1/components/patterns/screen-states";
 import { identifyUser } from "@v1/lib/analytics";
 import {
   CHOOSE_ORGANIZATION_PATH,
@@ -17,6 +21,7 @@ import {
 } from "@v1/lib/organizations";
 import { type GateSlotId, Slot } from "@v1/lib/plugins";
 import { type Session, SessionProvider } from "@v1/lib/session";
+import { registry } from "@v1/plugins";
 import { setOrganizationId } from "@v1/services/context";
 import {
   loadSession,
@@ -24,6 +29,13 @@ import {
   sessionKeys,
   signOutAndLeave,
 } from "@v1/services/session";
+import {
+  AppShell,
+  type ShellProduct,
+  SIDEBAR_ICON_BUTTON_CLASS,
+  type UrlResolver,
+} from "@v1/shell";
+import { GlobalSearch } from "@v1/shell/search";
 import { useOldVersionStore } from "@v1/stores/oldVersion";
 import { type JSX, type ReactNode, Suspense, useEffect, useState } from "react";
 import { Navigate, useLocation, useParams } from "react-router-dom";
@@ -31,14 +43,14 @@ import { type GuardDecision, guardRoute } from "./guard";
 
 const LOADING = (
   <div className="ui:p-6">
-    <SkeletonText />
+    <LoadingDetail />
   </div>
 );
 
 // A gate whose plugin fails to load stays closed rather than skip its check.
 const GATE_FAILED = (
   <div className="ui:p-6">
-    <InlineAlert
+    <ErrorState
       title="This page could not be loaded."
       onRetry={() => window.location.reload()}
       retryLabel="Reload"
@@ -73,7 +85,15 @@ export function useSessionLoad(): UseQueryResult<SessionLoad> {
   });
 }
 
-/** The page's own error boundary and loading state, inside any gate, so a page error is never a plugin's. */
+// The rail names pages by plain string (shell/ may not import app/);
+// resolveUrl gives null for a key that is not a declared page.
+const resolveRailUrl: UrlResolver = (page, pattern, params) =>
+  resolveUrl(page as PageKey, pattern, params);
+
+/**
+ * The page's own error boundary and loading state. Inside the shell when the
+ * page has one, so a page error leaves the rail and top bar standing.
+ */
 function PageFrame({ children }: Readonly<{ children: ReactNode }>) {
   const { pathname } = useLocation();
   return (
@@ -100,17 +120,48 @@ function Gate({
   );
 }
 
-/** A signed-in page: cloud's entitlement gate, and the platform-admin gate where asked. */
+/**
+ * A gate that withholds the page shows its own screen without the shell. The
+ * shell sits inside both gates, so moving between platform-admin and other
+ * pages remounts it. The shell has its own error boundary inside the gates,
+ * as the page has, so neither one's error is reported as a gate plugin's, and
+ * navigating clears it: the gate's boundary resets only when its plugin does.
+ */
 function SignedIn({
   session,
   platformAdmin,
+  shell,
   children,
 }: Readonly<{
   session: Session;
   platformAdmin: boolean;
+  shell: ShellProduct | null;
   children: ReactNode;
 }>) {
-  const page = <PageFrame>{children}</PageFrame>;
+  const { pathname } = useLocation();
+  const framed = <PageFrame>{children}</PageFrame>;
+  const page = shell ? (
+    <V1ErrorBoundary resetKey={pathname}>
+      <AppShell
+        product={shell}
+        resolveUrl={resolveRailUrl}
+        pluginDestinations={registry.rail}
+        search={
+          shell.search && (
+            <GlobalSearch
+              source={shell.search}
+              resolveUrl={resolveUrl}
+              triggerClassName={SIDEBAR_ICON_BUTTON_CLASS}
+            />
+          )
+        }
+      >
+        {framed}
+      </AppShell>
+    </V1ErrorBoundary>
+  ) : (
+    framed
+  );
   const allowed = platformAdmin ? (
     <Gate id="route.platform-admin" page={page} fallback={<NoPermission />} />
   ) : (
@@ -127,10 +178,12 @@ function SignedIn({
 function Allowed({
   load,
   platformAdmin,
+  shell,
   children,
 }: Readonly<{
   load: SessionLoad;
   platformAdmin: boolean;
+  shell: ShellProduct | null;
   children: ReactNode;
 }>) {
   if (load.kind !== "signed-in") {
@@ -141,7 +194,11 @@ function Allowed({
     );
   }
   return (
-    <SignedIn session={load.session} platformAdmin={platformAdmin}>
+    <SignedIn
+      session={load.session}
+      platformAdmin={platformAdmin}
+      shell={shell}
+    >
       {children}
     </SignedIn>
   );
@@ -150,10 +207,11 @@ function Allowed({
 type Outcome = Readonly<{
   decision: GuardDecision;
   load: SessionLoad;
+  shell: ShellProduct | null;
   children: ReactNode;
 }>;
 
-function Decided({ decision, load, children }: Outcome): ReactNode {
+function Decided({ decision, load, shell, children }: Outcome): ReactNode {
   const location = useLocation();
   switch (decision) {
     case "sign-in":
@@ -167,7 +225,11 @@ function Decided({ decision, load, children }: Outcome): ReactNode {
     case "allow":
     case "platform-admin":
       return (
-        <Allowed load={load} platformAdmin={decision === "platform-admin"}>
+        <Allowed
+          load={load}
+          platformAdmin={decision === "platform-admin"}
+          shell={shell}
+        >
           {children}
         </Allowed>
       );
@@ -191,7 +253,10 @@ const NO_ACCESS = {
 } as const;
 
 /** Signed in with no organisation to enter: signing in again starts afresh. */
-function NoAccess({ kind }: Readonly<{ kind: keyof typeof NO_ACCESS }>) {
+function NoAccess({
+  kind,
+  requestId,
+}: Readonly<{ kind: keyof typeof NO_ACCESS; requestId?: string }>) {
   const [leaving, setLeaving] = useState(false);
   // One sign-out per page: a second click could skip the provider's sign-out.
   const signOut = () => {
@@ -203,8 +268,9 @@ function NoAccess({ kind }: Readonly<{ kind: keyof typeof NO_ACCESS }>) {
   }
   return (
     <div className="ui:p-6">
-      <InlineAlert
+      <ErrorState
         title={NO_ACCESS[kind]}
+        requestId={requestId}
         onRetry={signOut}
         retryLabel="Sign out"
       />
@@ -228,15 +294,28 @@ function Stopped({ load }: Readonly<{ load: Stop }>): JSX.Element {
         />
       );
     default:
-      return <NoAccess kind={load.kind} />;
+      return (
+        <NoAccess
+          kind={load.kind}
+          requestId={
+            load.kind === "access-removed" ? load.requestId : undefined
+          }
+        />
+      );
   }
 }
 
 function Guarded({
   access,
   load,
+  shell,
   children,
-}: Readonly<{ access: RouteAccess; load: SessionLoad; children: ReactNode }>) {
+}: Readonly<{
+  access: RouteAccess;
+  load: SessionLoad;
+  shell: ShellProduct | null;
+  children: ReactNode;
+}>) {
   const urlOrganization = useParams().orgName;
   if (load.kind !== "signed-in" && load.kind !== "guest") {
     return <Stopped load={load} />;
@@ -244,7 +323,7 @@ function Guarded({
   const session = load.kind === "signed-in" ? load.session : null;
   const decision = guardRoute({ access, session, urlOrganization });
   return (
-    <Decided decision={decision} load={load}>
+    <Decided decision={decision} load={load} shell={shell}>
       {children}
     </Decided>
   );
@@ -252,16 +331,22 @@ function Guarded({
 
 export type RouteGateProps = Readonly<{
   access: RouteAccess;
+  /** The product whose shell frames a signed-in page; null for none. */
+  shell: ShellProduct | null;
   children: ReactNode;
 }>;
 
 /** Renders `children` (a page) once the session allows it, else redirects or explains. */
-export function RouteGate({ access, children }: RouteGateProps): JSX.Element {
+export function RouteGate({
+  access,
+  shell,
+  children,
+}: RouteGateProps): JSX.Element {
   const load = useSessionLoad();
   return (
     <QueryView query={load} loading={LOADING}>
       {(found) => (
-        <Guarded access={access} load={found}>
+        <Guarded access={access} load={found} shell={shell}>
           {children}
         </Guarded>
       )}

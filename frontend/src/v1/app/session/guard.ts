@@ -38,6 +38,10 @@ export function guardRoute({
   if (access === "guest") {
     return session ? "enter-app" : "allow";
   }
+  // A public URL naming an organisation is guarded as a signed-in one, as in v0.
+  if (access === "public" && urlOrganization === undefined) {
+    return "allow";
+  }
   if (!session) {
     return "sign-in";
   }

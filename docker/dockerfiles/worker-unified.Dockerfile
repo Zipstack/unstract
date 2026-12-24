@@ -1,5 +1,5 @@
 # Unified Worker Dockerfile - Optimized for fast builds
-FROM python:3.12.9-slim AS base
+FROM python:3.12-slim-trixie AS base
 
 LABEL maintainer="Zipstack Inc." \
     description="Unified Worker Container for All Worker Types"
@@ -15,6 +15,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     OTEL_TRACES_EXPORTER=none \
     OTEL_LOGS_EXPORTER=none \
     OTEL_SERVICE_NAME=unstract_workers
+
+# Copy packages into the venv instead of hard-linking them from uv's cache, and
+# keep no cache in the image. NLTK's path guard (nltk>=3.10.3) refuses to read a
+# file with more than one hard link, so llama-index-core 0.14 fails to load its
+# bundled NLTK stopwords from a hard-linked install. The cache would only add the
+# size of every installed package again.
+ENV UV_LINK_MODE=copy \
+    UV_NO_CACHE=1
 
 # Install system dependencies (minimal for workers)
 RUN apt-get update \
@@ -34,12 +42,9 @@ COPY --from=ghcr.io/astral-sh/uv:0.6.14 /uv /uvx /bin/
 # Create non-root user early to avoid ownership issues.
 #
 # UID/GID pinned to 999 EXPLICITLY. `useradd -r` without `-u` takes the next
-# free system id descending from 999, which on this base (python:3.12.9-slim)
-# is 999 today -- verified by running the same two commands in it -- so this
-# pin changes nothing now. What it buys is determinism: a future base image
-# that ships one more system user would silently shift this to 998, and any
-# manifest or volume ownership assuming 999 would break on a rebuild with no
-# code change.
+# free system id descending from 999, so a base image that ships one more
+# system user would silently shift this to 998, and any manifest or volume
+# ownership assuming 999 would break on a rebuild with no code change.
 #
 # It is also what lets a pod set a numeric `runAsUser` at all. The sandbox
 # worker (templates/worker-sandbox) does, so that `runAsNonRoot: true` does not
