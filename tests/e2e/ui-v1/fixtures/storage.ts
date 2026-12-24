@@ -56,7 +56,10 @@ export function parseLocalStorageSeed(
 /** This run's seed. Parsed once, so a malformed value fails the whole run. */
 export const LOCAL_STORAGE_SEED = parseLocalStorageSeed(rawLocalStorageSeed());
 
-type StorageState = Exclude<PlaywrightTestOptions["storageState"], undefined>;
+type StorageState = Exclude<
+  PlaywrightTestOptions["storageState"],
+  string | undefined
+>;
 
 /**
  * The browser storage that holds `seed` in `origin`'s localStorage, or
@@ -76,9 +79,34 @@ export function seededStorageState(
   return { cookies: [], origins: [{ origin, localStorage }] };
 }
 
+/** Storage states built from a seed, so an override can be told apart. */
+const seededStates = new WeakSet<object>();
+
+/**
+ * Throws when `seed` is set but the context's `storageState` is not the one
+ * built from it: a spec's `test.use({ storageState })` replaces the fixture
+ * that applies the seed instead of feeding it.
+ */
+export function assertSeedApplied(
+  seed: LocalStorageSeed,
+  storageState: PlaywrightTestOptions["storageState"],
+): void {
+  if (!Object.keys(seed).length) {
+    return;
+  }
+  if (typeof storageState === "object" && seededStates.has(storageState)) {
+    return;
+  }
+  throw new Error(
+    `${LOCAL_STORAGE_SEED_ENV} and a spec's own storageState cannot be combined`,
+  );
+}
+
 interface StorageFixtures {
   /** The seed: this run's UNSTRACT_E2E_LOCAL_STORAGE unless a spec overrides it. */
   localStorageSeed: LocalStorageSeed;
+  /** Fails the test when a spec's storageState displaced the seed. */
+  localStorageSeedApplied: undefined;
 }
 
 /*
@@ -89,11 +117,23 @@ export const test = base.extend<StorageFixtures>({
   localStorageSeed: [LOCAL_STORAGE_SEED, { option: true }],
   storageState: async ({ storageState, localStorageSeed }, use) => {
     const seeded = seededStorageState(localStorageSeed);
-    if (seeded && storageState) {
+    if (!seeded) {
+      await use(storageState);
+      return;
+    }
+    if (storageState) {
       throw new Error(
-        `${LOCAL_STORAGE_SEED_ENV} and a spec's own storageState cannot be combined`,
+        `${LOCAL_STORAGE_SEED_ENV} and the config's storageState cannot be combined`,
       );
     }
-    await use(seeded ?? storageState);
+    seededStates.add(seeded);
+    await use(seeded);
   },
+  localStorageSeedApplied: [
+    async ({ storageState, localStorageSeed }, use) => {
+      assertSeedApplied(localStorageSeed, storageState);
+      await use(undefined);
+    },
+    { auto: true },
+  ],
 });

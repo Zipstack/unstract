@@ -10,6 +10,7 @@ import type { Page } from "@playwright/test";
 import { FRONTEND_URL } from "../../fixtures/env.ts";
 import { DIST, expect, test } from "../../fixtures/index.ts";
 import {
+  assertSeedApplied,
   LOCAL_STORAGE_SEED,
   parseLocalStorageSeed,
 } from "../../fixtures/storage.ts";
@@ -92,6 +93,33 @@ test.describe("harness: localStorage seed", { tag: DIST.all }, () => {
       const app = new URL(FRONTEND_URL);
       const other = `${app.protocol}//elsewhere.localhost:${app.port || 80}/`;
       expect((await openStub(page, other))[PROBE]).toBeUndefined();
+    });
+  });
+
+  test("a seed not applied to the context is refused, naming the variable", () => {
+    const seed = { [PROBE]: "seeded" };
+    for (const state of [
+      undefined,
+      "state.json",
+      { cookies: [], origins: [] },
+    ]) {
+      expect(() => assertSeedApplied(seed, state)).toThrow(
+        /UNSTRACT_E2E_LOCAL_STORAGE/,
+      );
+    }
+    expect(() => assertSeedApplied({}, "state.json")).not.toThrow();
+  });
+
+  test.describe("a seed with a spec's own storageState", () => {
+    test.use({
+      localStorageSeed: { [PROBE]: "seeded" },
+      storageState: { cookies: [], origins: [] },
+    });
+
+    // The override replaces the fixture that applies the seed; the guard
+    // must fail the test rather than let it run without the seed.
+    test.fail("fails the test", async ({ page }) => {
+      await openStub(page);
     });
   });
 });
