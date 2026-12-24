@@ -811,7 +811,7 @@ LEGEND = [
     f"{WINDOW_LINES} on-prem GA lines, up to {WINDOW.days} days from the line's first stable chart; oss: while the branch exists).",
     "- past-eos: past end of support (for a line: for every product on it); the next after-Cut Retire run "
     "deletes the branch (tags and artifacts kept).",
-    "- A line whose on-prem has RCs but no GA stays stabilizing and is never retired automatically; "
+    "- An on-prem target with RCs but no GA stays stabilizing and keeps its line from being retired automatically; "
     "use Retire one shipped line now.",
 ]
 
