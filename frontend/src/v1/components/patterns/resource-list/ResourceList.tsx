@@ -150,7 +150,13 @@ export function ResourceList<TRow>(
       if (gone) {
         setSelected((ids) => ids.filter((held) => held !== id));
         const page = list.state.page;
-        if (paging.mode === "server" && page > 1 && data.rows?.length === 1) {
+        // Only when this row was the page's last: a drawer opened by link can
+        // delete a row the page does not hold.
+        const onlyRow =
+          data.rows?.length === 1 &&
+          data.rows[0] !== undefined &&
+          getRowId(data.rows[0]) === id;
+        if (paging.mode === "server" && page > 1 && onlyRow) {
           setStepBack({ id, page });
         }
         // As the URL stands now: Back during the delete may have closed it.

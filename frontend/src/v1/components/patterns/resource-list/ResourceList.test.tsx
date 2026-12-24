@@ -848,6 +848,38 @@ describe("delete on the last server page", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("stays on the page when a drawer opened by link deletes a row the page does not hold", async () => {
+    const { user } = render(
+      <BarePage
+        data={onePage(ROWS.slice(0, 1), 11)}
+        remove={removeOk}
+        drawer={{
+          title: (row) => row.name,
+          content: (row) => row.workflow,
+          rowQuery: (id) => ({
+            queryKey: ["mock-elsewhere", id],
+            queryFn: async () => ({ ...ROWS[1], id, name: "elsewhere API" }),
+          }),
+          actions: (_row, { remove }) => (
+            <button type="button" onClick={() => void remove?.()}>
+              Delete
+            </button>
+          ),
+        }}
+      />,
+      "/?page=2&pageSize=10&id=dep-900",
+    );
+    const drawer = await screen.findByRole("dialog", { name: "elsewhere API" });
+    await user.click(
+      await within(drawer).findByRole("button", { name: "Delete" }),
+    );
+    await confirmDelete(user);
+    expect(
+      await screen.findByText("Deleted “elsewhere API”"),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(search()).toBe("?page=2&pageSize=10"));
+  });
+
   it("stays on the page when other rows remain on it", async () => {
     const { user } = render(
       <BarePage data={onePage(ROWS.slice(0, 2), 12)} remove={removeOk} />,
