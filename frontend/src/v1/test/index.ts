@@ -26,6 +26,13 @@ export {
   galleryMarkup,
 } from "./gallery";
 export {
+  type HostPage,
+  itHostsPluginPage,
+  type PageFiller,
+  type PageSlotId,
+  renderHostPage,
+} from "./hostPage";
+export {
   apiPath,
   delay,
   HttpResponse,
