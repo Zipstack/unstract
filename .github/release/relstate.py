@@ -804,6 +804,18 @@ def enable_blockers(state, branch, target):
     ]
 
 
+LEGEND = [
+    "States:",
+    "- stabilizing: RCs only, no GA yet; still supported.",
+    "- stabilized: has a GA and is inside its support rule (cloud: newest cloud GA; on-prem: newest "
+    f"{WINDOW_LINES} on-prem GA lines, up to {WINDOW.days} days from the line's first stable chart; oss: while the branch exists).",
+    "- past-eos: past end of support (for a line: for every product on it); the next after-Cut Retire run "
+    "deletes the branch (tags and artifacts kept).",
+    "- An on-prem target with RCs but no GA stays stabilizing and keeps its line from being retired automatically; "
+    "use Retire one shipped line now.",
+]
+
+
 def summary(state):
     """Markdown table of derive()'s output for $GITHUB_STEP_SUMMARY; the JSON stays the machine input."""
 
@@ -840,6 +852,8 @@ def summary(state):
                 f"- retire: {state['retire']}",
                 f"- next_minor: {state['next_minor']}",
                 f"- anomalies: {len(state['anomalies'])}",
+                "",
+                *LEGEND,
             ]
         )
         + "\n"

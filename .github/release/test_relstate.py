@@ -603,6 +603,7 @@ class Scenario(unittest.TestCase):
             out,
         )
         self.assertIn("next_minor: 1.7", out)
+        self.assertIn("- past-eos: past end of support", out)
         web = "https://github.com/Zipstack/unstract-cloud"
         env = {
             "GITHUB_SERVER_URL": "https://github.com",
