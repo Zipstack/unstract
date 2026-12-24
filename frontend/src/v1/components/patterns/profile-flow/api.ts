@@ -190,7 +190,6 @@ export function isInUse(error: unknown): error is ApiError {
   return error instanceof ApiError && error.status === 409;
 }
 
-/** A flow query: one shape for adapters and connectors, keyed under the service's keys. */
 export type FlowQuery<T> = UseQueryOptions<T, Error, T, readonly unknown[]>;
 
 function flowQuery<T>(
