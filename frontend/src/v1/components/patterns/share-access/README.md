@@ -63,8 +63,7 @@ shareable resource adds one there: backend URLs live only in `services/`.
   (`PrincipalPicker`). Never offered: yourself, service accounts, anyone or
   any group already listed, and an owner removed in this draft (adding them
   back would drop their ownership first; Cancel brings them back). Admins are
-  offered, as in v0's co-owner picker: they reach every resource already, but
-  making one a co-owner gives a resource whose only owner left an owner again.
+  offered, so a resource whose only owner left can get an owner again.
 - **Organisation-wide.** With the switch on, the list shows owners and
   co-owners only and the picker is hidden. People and groups stay shared
   underneath, so switching it off again brings them back.
