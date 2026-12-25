@@ -1,8 +1,10 @@
 import logging
 
 from api_v2.models import APIDeployment
+from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.viewsets import ViewSet
+from scheduler.tasks import disable_if_subscription_lapsed
 from utils.organization_utils import filter_queryset_by_organization
 
 from pipeline_v2.models import Pipeline
@@ -172,3 +174,29 @@ class PipelineInternalViewSet(ViewSet):
             return Response(
                 {"status": "error", "message": "Internal server error"}, status=500
             )
+
+    @action(detail=True, methods=["post"], url_path="check-scheduled-run")
+    def check_scheduled_run(self, request, pk=None):
+        """Say whether a triggered run may start, disabling the schedule if not.
+
+        ``run_allowed`` is false only on a definite answer. If the check fails,
+        the caller gets a 500 and must let the run go ahead.
+        """
+        pipeline = filter_queryset_by_organization(
+            Pipeline.objects.filter(id=pk), request, "organization"
+        ).first()
+        if pipeline is None:
+            return Response(
+                {"status": "error", "message": "Pipeline not found"}, status=404
+            )
+
+        try:
+            lapsed = disable_if_subscription_lapsed(
+                pipeline.organization.organization_id, str(pipeline.id)
+            )
+        except Exception:
+            logger.exception(f"Could not check the subscription for pipeline {pk}")
+            return Response(
+                {"status": "error", "message": "Internal server error"}, status=500
+            )
+        return Response({"status": "success", "run_allowed": not lapsed})

@@ -382,9 +382,8 @@ key prevent stale-config replay (the FileHistory lesson).
   admitted every request. Two consequences worth stating plainly: **(a)** there is no
   spend reservation — an org with a valid subscription can still run unlimited jobs,
   because Unstract enforces no such thing anywhere; **(b)** an org with **no**
-  subscription row is admitted, matching the middleware exactly (and differing from
-  `validate_etl_run`, which denies). Both are properties of the shared policy, not of
-  Agent-KV, and tightening them should tighten it for every caller at once.
+  subscription row is admitted, matching the middleware exactly.
+  Both are properties of the shared policy, not of Agent-KV, and tightening them should tighten it for every caller at once.
 - *(Original intent, not implemented:)* Worst-case job spend bounded pre-dispatch
   (page cap × known pricing); admission gated by the cloud subscription plugin —
   **fail-closed**. Precision from review: the only
