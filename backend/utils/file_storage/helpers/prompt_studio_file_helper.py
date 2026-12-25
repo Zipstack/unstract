@@ -2,20 +2,53 @@ import base64
 import glob
 import logging
 import os
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
-from file_management.exceptions import InvalidFileType
+from file_management.exceptions import InvalidFileType, UnsupportedFileType
 from file_management.file_management_helper import FileManagerHelper
 
 from unstract.core.utilities import UnstractUtils
 from unstract.sdk1.file_storage import FileStorage
 from unstract.sdk1.file_storage.constants import StorageType
 from unstract.sdk1.file_storage.env_helper import EnvHelper
+from unstract.sdk1.file_storage.permanent import PermanentFileStorage
 from utils.file_storage.constants import FileStorageConstants, FileStorageKeys
 from utils.file_storage.helpers.streaming_writer import write_streaming
 
 logger = logging.getLogger(__name__)
+
+
+# libmagic stops looking after this many bytes (MAGIC_PARAM_BYTES_MAX is 7 MiB
+# in file 5.45), so a longer sample cannot change the detected type, while a
+# short one can: a 2 KiB sample of an xlsx is reported as ``application/zip``.
+MIME_DETECTION_READ_LENGTH = 7 * 1024 * 1024
+
+
+def is_mime_type_allowed(mime_type: str, allowed_content_types: list[str]) -> bool:
+    """Case-insensitive MIME allow-list check.
+
+    MIME types are case-insensitive (RFC 2045), and libmagic may report some in
+    mixed case (``application/vnd.ms-excel.sheet.macroEnabled.12``) while the
+    allow-lists spell them in lower case.
+    """
+    allowed = {content_type.lower() for content_type in allowed_content_types}
+    return mime_type.lower() in allowed
+
+
+@dataclass(frozen=True)
+class StoredFile:
+    """A located prompt studio file, ready to be streamed."""
+
+    fs: PermanentFileStorage
+    path: str
+    mime_type: str
+    size: int
+
+    def open(self) -> BinaryIO:
+        """Open the file for a streamed binary read; the caller closes it."""
+        return self.fs.fs.open(self.path, mode="rb")
 
 
 class PromptStudioFileHelper:
@@ -110,20 +143,19 @@ class PromptStudioFileHelper:
         write_streaming(fs_instance, converted_path, file_data)
 
     @staticmethod
-    def fetch_file_contents(
+    def _resolve_file_paths(
+        fs_instance: PermanentFileStorage,
         org_id: str,
         user_id: str,
         tool_id: str,
         file_name: str,
-        allowed_content_types: list[str],
-    ) -> dict[str, Any]:
-        """Method to fetch file contents from the remote location.
-        The path is constructed in runtime based on the args
+    ) -> tuple[str, str]:
+        """Resolve a prompt studio file's remote path and its legacy path.
+
+        Returns:
+            tuple[str, str]: (path in permanent remote storage, legacy local
+            path used for the lazy copy-on-read)
         """
-        fs_instance = EnvHelper.get_storage(
-            storage_type=StorageType.PERMANENT,
-            env_name=FileStorageKeys.PERMANENT_REMOTE_STORAGE,
-        )
         # Fetching legacy file path for lazy copy
         # This has to be removed once the usage of FS APIs
         # are standadized.
@@ -155,6 +187,82 @@ class PromptStudioFileHelper:
             )
         file_path = str(Path(file_system_path) / file_name)
         legacy_file_path = str(Path(legacy_file_system_path) / file_name)
+        return file_path, legacy_file_path
+
+    @staticmethod
+    def open_original_file(
+        org_id: str,
+        user_id: str,
+        tool_id: str,
+        file_name: str,
+        allowed_content_types: list[str],
+    ) -> StoredFile:
+        """Locate a prompt studio document's original upload for streaming.
+
+        Only the original file in the project directory is reachable: a name
+        with a directory part (``converted/``, ``extract/``, ``../``) is
+        treated as missing.
+
+        Raises:
+            FileNotFoundError: The name is not a bare file name, or the file
+                is in neither the remote nor the legacy location.
+            UnsupportedFileType: The file's detected MIME type is not allowed.
+        """
+        if file_name in ("", ".", "..") or Path(file_name).name != file_name:
+            raise FileNotFoundError(file_name)
+        fs_instance = EnvHelper.get_storage(
+            storage_type=StorageType.PERMANENT,
+            env_name=FileStorageKeys.PERMANENT_REMOTE_STORAGE,
+        )
+        # get_storage is typed as the base FileStorage, whose mime_type has no
+        # legacy_storage_path.
+        if not isinstance(fs_instance, PermanentFileStorage):
+            raise TypeError("Prompt Studio documents need permanent storage.")
+        file_path, legacy_file_path = PromptStudioFileHelper._resolve_file_paths(
+            fs_instance=fs_instance,
+            org_id=org_id,
+            user_id=user_id,
+            tool_id=tool_id,
+            file_name=file_name,
+        )
+        # Reading through the legacy path also lazily copies a legacy file to
+        # remote storage, so the path is servable once this returns.
+        mime_type = fs_instance.mime_type(
+            path=file_path,
+            read_length=MIME_DETECTION_READ_LENGTH,
+            legacy_storage_path=legacy_file_path,
+        )
+        if not is_mime_type_allowed(mime_type, allowed_content_types):
+            raise UnsupportedFileType(f"File type '{mime_type}' is not allowed.")
+        return StoredFile(
+            fs=fs_instance,
+            path=file_path,
+            mime_type=mime_type,
+            size=fs_instance.size(file_path),
+        )
+
+    @staticmethod
+    def fetch_file_contents(
+        org_id: str,
+        user_id: str,
+        tool_id: str,
+        file_name: str,
+        allowed_content_types: list[str],
+    ) -> dict[str, Any]:
+        """Method to fetch file contents from the remote location.
+        The path is constructed in runtime based on the args
+        """
+        fs_instance = EnvHelper.get_storage(
+            storage_type=StorageType.PERMANENT,
+            env_name=FileStorageKeys.PERMANENT_REMOTE_STORAGE,
+        )
+        file_path, legacy_file_path = PromptStudioFileHelper._resolve_file_paths(
+            fs_instance=fs_instance,
+            org_id=org_id,
+            user_id=user_id,
+            tool_id=tool_id,
+            file_name=file_name,
+        )
         file_content_type = fs_instance.mime_type(
             path=file_path, legacy_storage_path=legacy_file_path
         )
@@ -176,7 +284,9 @@ class PromptStudioFileHelper:
                 legacy_storage_path=legacy_file_path,
                 encoding="utf-8",
             )
-        elif file_content_type in (
+        # MIME types are case-insensitive; libmagic may spell xlsm
+        # "...macroEnabled.12".
+        elif file_content_type.lower() in (
             "application/vnd.ms-excel",
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             "application/vnd.ms-excel.sheet.macroenabled.12",
