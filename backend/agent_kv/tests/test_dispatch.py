@@ -587,6 +587,34 @@ def test_absent_custom_data_is_an_empty_object_not_none(m_objects, m_disp, m_key
     assert params["custom_data"] == {}
 
 
+_THREE_ROLES = {"llm": "a", "lite_llm": "b", "x2text": "c"}
+
+
+@pytest.mark.parametrize(
+    "adapters",
+    [_THREE_ROLES, {**_THREE_ROLES, "image_x2text": "d"}],
+    ids=["without-image-adapter", "with-image-adapter"],
+)
+@mock.patch.object(dispatch, "_platform_api_key", return_value="pk")
+@mock.patch.object(dispatch, "_dispatcher")
+@mock.patch.object(AgentKVJob, "objects")
+def test_the_adapters_reach_the_engine_as_submitted(m_objects, m_disp, m_key, adapters):
+    """The optional `image_x2text` rides in the same dict, and an absent one
+    stays absent: the engine reads `adapters.get("image_x2text")` as "render
+    the pages locally".
+    """
+    _not_cancelled(m_objects)
+    dispatch.dispatch_job(
+        _job(),
+        extractor=TABLE_EXTRACTOR_NAME,
+        schema={},
+        options={},
+        adapters=dict(adapters),
+    )
+    params = m_disp.return_value.dispatch_with_callback.call_args.args[0].executor_params
+    assert params["adapters"] == adapters
+
+
 @mock.patch.object(dispatch, "_platform_api_key", return_value="pk")
 @mock.patch.object(dispatch, "_dispatcher")
 @mock.patch.object(AgentKVJob, "objects")

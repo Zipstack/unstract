@@ -58,6 +58,7 @@ from agent_kv.queueing import (
 from agent_kv.rate_limiter import AgentKVConcurrencyLimiter, check_key_rate
 from agent_kv.storage import delete_job_files, document_name, stage_input
 from unstract.agent_kv_schema.compile import SchemaError, compile_schema
+from unstract.sdk1.adapters.x2text.constants import ImageOutputConstants
 
 logger = logging.getLogger(__name__)
 
@@ -758,7 +759,33 @@ def _resolved_adapters(entry: dict, agent_kv_key) -> dict:
                     )
                 }
             )
+        # The page images come from LLMWhisperer's pdf-to-images service, which
+        # only an LLMWhisperer V2 adapter in image output mode reaches; any
+        # other X2TEXT adapter would fail the job mid-run instead.
+        if role == "image_x2text" and not _is_image_output_adapter(adapter):
+            raise ValidationError(
+                {
+                    "adapters": (
+                        f"{role}: '{adapter.adapter_name}' must be an LLMWhisperer "
+                        "adapter in image output mode"
+                    )
+                }
+            )
     return requested
+
+
+def _is_image_output_adapter(adapter) -> bool:
+    """True when ``adapter`` is LLMWhisperer V2 with ``output_mode == image``.
+
+    Keyed on the adapter id as well as the mode, as Prompt Studio's
+    ``_is_image_output_mode`` is: ``output_mode`` is user-editable metadata.
+    """
+    if adapter.adapter_id != LLM_WHISPERER_ADAPTER_ID:
+        return False
+    metadata = adapter.metadata or {}
+    return (
+        metadata.get(ImageOutputConstants.OUTPUT_MODE) == ImageOutputConstants.IMAGE_MODE
+    )
 
 
 def _document_for(spec: dict, v: dict, batch_deadline: float | None = None) -> tuple:

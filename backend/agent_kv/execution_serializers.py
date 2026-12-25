@@ -724,9 +724,10 @@ class _ThreeRoleAdaptersSerializer(serializers.Serializer):
 
     `extractor_name` is only used to name the extractor in the unknown-field
     error, so a knob aimed at the wrong extractor says which one it was aimed
-    at. Subclasses set it; the field set and the validate() below are
-    identical, because the two engines need the same three roles for the same
-    reasons (see `TableAdaptersSerializer` for those reasons in full).
+    at. Subclasses set it; the three roles and the validate() below are
+    shared, because the two engines need the same three roles for the same
+    reasons (see `TableAdaptersSerializer` for those reasons in full, and for
+    the optional role only `table` adds).
     """
 
     extractor_name = ""
@@ -768,9 +769,19 @@ class TableAdaptersSerializer(_ThreeRoleAdaptersSerializer):
     per-page presence detection and the advanced one for structure and
     extraction; collapsing them would silently multiply the cost of the
     highest-volume stage.
+
+    `image_x2text` is the one OPTIONAL role, and only this extractor has it:
+    an LLMWhisperer adapter in image output mode that supplies the PDF page
+    images instead of the engine rendering them. Omitted, it is absent from
+    `validated_data` and so from the executor's `adapters` dict, which the
+    engine reads as "render locally" -- the behaviour before the role existed.
+    The `kv` engine does not use page images from it, so `kv` keeps refusing
+    the role as unknown.
     """
 
     extractor_name = TABLE_EXTRACTOR_NAME
+
+    image_x2text = serializers.UUIDField(required=False)
 
 
 class KVAdaptersSerializer(_ThreeRoleAdaptersSerializer):
@@ -810,6 +821,8 @@ class KVAdaptersSerializer(_ThreeRoleAdaptersSerializer):
 #: The roles here must stay a superset of what each executor requires, or a
 #: submit passes and the job fails mid-run: `agentic_kv` enforces
 #: `ParamKeys.REQUIRED_ADAPTERS` and `agentic_table` its `API_REQUIRED_ADAPTERS`.
+#: A role here may be optional (`table`'s `image_x2text`): whatever was
+#: supplied is type-checked against this map, and an absent one is not sent.
 _ADAPTERS_SERIALIZERS = {
     V1_EXTRACTOR_NAME: (
         KVAdaptersSerializer,
@@ -825,6 +838,7 @@ _ADAPTERS_SERIALIZERS = {
             "llm": AdapterTypes.LLM,
             "lite_llm": AdapterTypes.LLM,
             "x2text": AdapterTypes.X2TEXT,
+            "image_x2text": AdapterTypes.X2TEXT,
         },
     ),
 }

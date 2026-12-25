@@ -89,6 +89,32 @@ def test_every_supported_extractor_has_a_route_stage_list_and_options_serializer
         assert name in _ADAPTERS_SERIALIZERS, name
 
 
+def test_every_accepted_adapter_role_has_an_expected_type():
+    """`_resolved_adapters` indexes the type map by every role the serializer
+    accepted, so a role in one and not the other is a KeyError (a 500) at
+    submit, or a type the view never checks.
+    """
+    from agent_kv.execution_serializers import _ADAPTERS_SERIALIZERS
+
+    for name, (adapters_cls, expected_types) in _ADAPTERS_SERIALIZERS.items():
+        assert set(adapters_cls().fields) == set(expected_types), name
+
+
+def test_only_the_table_extractor_takes_the_optional_image_adapter():
+    """`image_x2text` feeds the table engine's page images; `kv` does not use
+    it, so it must stay an unknown role there rather than a silent no-op.
+    """
+    from agent_kv.execution_serializers import _ADAPTERS_SERIALIZERS
+    from unstract.sdk1.constants import AdapterTypes
+
+    table_cls, table_types = _ADAPTERS_SERIALIZERS[TABLE_EXTRACTOR_NAME]
+    kv_cls, _ = _ADAPTERS_SERIALIZERS[V1_EXTRACTOR_NAME]
+
+    assert table_types["image_x2text"] is AdapterTypes.X2TEXT
+    assert table_cls().fields["image_x2text"].required is False
+    assert "image_x2text" not in kv_cls().fields
+
+
 def test_the_table_route_targets_the_existing_executor():
     """R1: the queue is derived from the executor name, and
     celery_executor_agentic_table is already wired. A new executor name here

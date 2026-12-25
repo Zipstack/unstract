@@ -41,6 +41,7 @@ from account_v2.models import Organization  # noqa: E402
 from adapter_processor_v2.models import AdapterInstance  # noqa: E402
 from rest_framework.exceptions import ValidationError  # noqa: E402
 
+from agent_kv.constants import LLM_WHISPERER_ADAPTER_ID  # noqa: E402
 from agent_kv.execution_views import (  # noqa: E402
     _lookup_adapter,
     _resolved_adapters,
@@ -242,6 +243,93 @@ class TestResolvedAdaptersAgainstRealRows(TestCase):
     def test_no_adapters_requested_is_a_no_op(self):
         """The `kv` shape: env-configured extractors send `{}` and must pass."""
         self.assertEqual(_resolved_adapters({"name": "kv", "adapters": {}}, self.key), {})
+
+    # -- the optional `image_x2text` role (table only) --
+
+    def _image_adapter(
+        self, *, org=None, adapter_id=LLM_WHISPERER_ADAPTER_ID, output_mode="image"
+    ):
+        """An x2text row with REAL encrypted metadata, as the platform saves it.
+
+        `create_adapter()` is what moves `adapter_metadata` into the encrypted
+        `adapter_metadata_b` that `AdapterInstance.metadata` reads.
+        """
+        adapter = AdapterInstance(
+            adapter_name=f"img-{uuid.uuid4().hex[:8]}",
+            adapter_id=adapter_id,
+            adapter_type="X2TEXT",
+            adapter_metadata={"output_mode": output_mode},
+            organization=org or self.org,
+        )
+        adapter.create_adapter()
+        return adapter
+
+    def test_an_image_adapter_in_image_mode_resolves_and_is_passed_on(self):
+        entry = self._full_entry(image_x2text=self._image_adapter().id)
+
+        resolved = _resolved_adapters(entry, self.key)
+
+        self.assertEqual(resolved, entry["adapters"])
+        self.assertIn("image_x2text", resolved)
+
+    def test_a_table_entry_without_an_image_adapter_is_unchanged(self):
+        entry = self._full_entry()
+
+        resolved = _resolved_adapters(entry, self.key)
+
+        self.assertEqual(set(resolved), {"llm", "lite_llm", "x2text"})
+
+    def test_an_image_adapter_of_the_wrong_type_is_refused(self):
+        entry = self._full_entry(image_x2text=self._adapter().id)
+
+        with self.assertRaises(ValidationError) as caught:
+            _resolved_adapters(entry, self.key)
+
+        self.assertIn("image_x2text", str(caught.exception))
+        self.assertIn("expected 'X2TEXT'", str(caught.exception))
+
+    def test_another_org_s_image_adapter_is_refused(self):
+        entry = self._full_entry(image_x2text=self._image_adapter(org=self.other).id)
+
+        with self.assertRaises(ValidationError) as caught:
+            _resolved_adapters(entry, self.key)
+
+        self.assertIn(
+            "image_x2text: no such adapter in this organization",
+            str(caught.exception),
+        )
+
+    def test_an_exhausted_image_adapter_is_refused(self):
+        adapter = self._image_adapter()
+        adapter.is_usable = False
+        adapter.save()
+        entry = self._full_entry(image_x2text=adapter.id)
+
+        with self.assertRaises(ValidationError) as caught:
+            _resolved_adapters(entry, self.key)
+
+        self.assertIn("image_x2text: free usage", str(caught.exception))
+
+    def test_an_llmwhisperer_adapter_in_text_mode_is_refused(self):
+        entry = self._full_entry(
+            image_x2text=self._image_adapter(output_mode="layout_preserving").id
+        )
+
+        with self.assertRaises(ValidationError) as caught:
+            _resolved_adapters(entry, self.key)
+
+        self.assertIn("image output mode", str(caught.exception))
+
+    def test_an_image_mode_flag_on_another_x2text_adapter_is_refused(self):
+        """Keyed on the adapter id too: `output_mode` is user-editable metadata."""
+        entry = self._full_entry(
+            image_x2text=self._image_adapter(adapter_id="unstructured|abc").id
+        )
+
+        with self.assertRaises(ValidationError) as caught:
+            _resolved_adapters(entry, self.key)
+
+        self.assertIn("image output mode", str(caught.exception))
 
 
 class TestTheJobRowRecordsWhatItSpent(TestCase):
