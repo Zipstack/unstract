@@ -530,7 +530,7 @@ SUBMIT_SCHEMA = extend_schema_view(
             ),
             402: OpenApiResponse(
                 ErrorResponse,
-                description="The organisation's subscription does not admit this " "job.",
+                description="The organisation's subscription does not admit this job.",
             ),
             500: OpenApiResponse(
                 # Three shapes. A single-document submit answers `SubmitFailed`;

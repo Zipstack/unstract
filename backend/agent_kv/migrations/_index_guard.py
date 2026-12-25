@@ -59,8 +59,7 @@ def assert_index_matches(index_name: str, definition_suffix: str):
 
         if row is None:
             raise RuntimeError(
-                f"Index {index_name} is missing from schema {schema} after "
-                f"CREATE INDEX."
+                f"Index {index_name} is missing from schema {schema} after CREATE INDEX."
             )
         definition, valid = row
         if not valid:

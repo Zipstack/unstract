@@ -11,6 +11,7 @@ from plugins import get_plugin
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from unstract.agent_kv_schema.compile import SchemaError, compile_schema
 
 from agent_kv import job_log, multi, presigned, queueing, result_shape
 from agent_kv.constants import (
@@ -57,7 +58,6 @@ from agent_kv.queueing import (
 )
 from agent_kv.rate_limiter import AgentKVConcurrencyLimiter, check_key_rate
 from agent_kv.storage import delete_job_files, document_name, stage_input
-from unstract.agent_kv_schema.compile import SchemaError, compile_schema
 
 logger = logging.getLogger(__name__)
 
