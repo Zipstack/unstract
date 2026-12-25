@@ -136,6 +136,25 @@ def _send_pipeline_status_notification(
         )
 
 
+def _is_run_allowed(api_client, pipeline_id: str, organization_id: str) -> bool:
+    """Whether the organization's subscription lets this run start.
+
+    Only an explicit ``run_allowed: false`` stops a run. A failed check (timeout,
+    5xx, or a 404 from a backend that predates the endpoint) must not stop it.
+    """
+    try:
+        response = api_client.check_scheduled_run(
+            pipeline_id=pipeline_id, organization_id=organization_id
+        )
+        return response.get("run_allowed") is not False
+    except Exception as e:
+        logger.warning(
+            f"Could not check the subscription for pipeline {pipeline_id}, "
+            f"running it anyway: {e}"
+        )
+        return True
+
+
 def _execute_scheduled_workflow(
     api_client,
     context: ScheduledPipelineContext,
@@ -344,10 +363,13 @@ def execute_pipeline_task_v2(
             )
             return
 
-        # Check subscription if validation is enabled
-        # Note: In workers, we'll skip subscription validation for now as it requires
-        # backend plugins. This can be added later via internal API if needed.
-        logger.debug("Skipping subscription validation in worker context")
+        # Before any status update, notification or execution for this run.
+        if not _is_run_allowed(api_client, pipeline_id, organization_id):
+            logger.info(
+                f"Subscription expired or inactive for organization {organization_id}, "
+                f"skipping the run of pipeline {pipeline_id}"
+            )
+            return
 
         # Update pipeline status to INPROGRESS when scheduled execution starts
         try:
