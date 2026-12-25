@@ -1,4 +1,4 @@
-"""The internal endpoint a worker asks before it starts a pipeline run (UN-4149).
+"""The internal endpoint a worker asks before it starts a pipeline run.
 
 Driven through the routed view against real rows, because the point of a refusal
 is what it leaves in the tables: both schedulers off, and the pipeline paused.

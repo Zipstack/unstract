@@ -1,4 +1,4 @@
-"""The subscription check at the start of a triggered pipeline run (UN-4149).
+"""The subscription check at the start of a triggered pipeline run.
 
 A run is stopped only by an explicit ``run_allowed: false`` from the backend,
 and then before any status update, notification or execution. Every failed or
