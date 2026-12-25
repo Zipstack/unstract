@@ -162,6 +162,17 @@ is convention.
   toggle does not read and names nothing. A `RadioGroup` never goes inside
   `Field`.
 
+## File inputs
+
+- Drop zones and upload lists come from `components/ui/file-input/`
+  (`Dropzone`, `MultiFileQueue`, `FileRow`, `UploadProgressRow`), imported
+  from `@v1/components/ui/file-input`; its README lists every prop. Do not
+  build another drop zone or upload row.
+- They hold no network code: the page uploads, keeps the `FileQueueItem`
+  list and changes one item on Retry, so a failed file retries alone.
+- Types and size limits are the page's (`accept`, `maxSize`); rejected files
+  come back with a reason and show as `rejected` rows.
+
 ## Buttons and links
 
 - Buttons, icon buttons, inline links, key chips and button groups come from
