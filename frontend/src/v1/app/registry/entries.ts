@@ -27,6 +27,51 @@ export const PAGES: readonly RegistryEntry[] = [
     distributions: ["cloud"],
     registeredBy: "P7-T08",
   },
+  {
+    // LLMWhisperer's marketplace landing, at Tackle's static redirect URL and
+    // the organisation's own; signed-out buyers start sign-up from it.
+    page: "PORT-LW-MARKETPLACE",
+    v1Routes: [
+      "/llm-whisperer/marketplace-landing",
+      "/llm-whisperer/:orgName/marketplace-landing",
+    ],
+    replaces: [
+      "/llm-whisperer/marketplace-landing",
+      "/llm-whisperer/:orgName/marketplace-landing",
+    ],
+    access: "public",
+    toV0: {
+      "/llm-whisperer/marketplace-landing":
+        "/llm-whisperer/marketplace-landing",
+      "/llm-whisperer/:orgName/marketplace-landing":
+        "/llm-whisperer/:orgName/marketplace-landing",
+    },
+    toV1: {
+      "/llm-whisperer/marketplace-landing":
+        "/llm-whisperer/marketplace-landing",
+      "/llm-whisperer/:orgName/marketplace-landing":
+        "/llm-whisperer/:orgName/marketplace-landing",
+    },
+    toggle: false,
+    distributions: ["cloud"],
+    registeredBy: "P9-T04",
+  },
+  {
+    // LLMWhisperer's custom plan checkout: hands the user to Stripe.
+    page: "PORT-LW-CHECKOUT",
+    v1Routes: ["/llm-whisperer/custom-checkout"],
+    replaces: ["/llm-whisperer/custom-checkout"],
+    access: "authenticated",
+    toV0: {
+      "/llm-whisperer/custom-checkout": "/llm-whisperer/custom-checkout",
+    },
+    toV1: {
+      "/llm-whisperer/custom-checkout": "/llm-whisperer/custom-checkout",
+    },
+    toggle: false,
+    distributions: ["cloud"],
+    registeredBy: "P9-T04",
+  },
 ];
 
 /** The pages users get as v1 (D9): a page's go-live task adds its key here. */
