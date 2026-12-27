@@ -81,11 +81,8 @@ type HostProps = { [K in SettingsSlotId]: SettingsSectionProps };
 /*
  * The props a filler receives; the host passes them. Page slots (`page.*`)
  * take no props: the filler is the whole page and its host page passes none.
- * Other non-gate slots are empty until the host that renders them adds the
- * fields it passes.
- * The props a filler receives; the host passes them.
- * ponytail: any other slot's props stay empty until the host page that
- * renders it is built; that task adds the slot to HostProps.
+ * ponytail: any other slot's props stay empty until the host that renders it
+ * is built; that task adds the slot to HostProps.
  */
 export type SlotProps = {
   [K in SlotId]: K extends GateSlotId
