@@ -117,7 +117,7 @@ export type RunPlan = Readonly<{
 }>;
 
 /**
- * The requests for a run, in v0's order (profile, then document). One prompt
+ * The requests for a run, by profile, then document. One prompt
  * gets a request per profile and document; several share one bulk request
  * per profile and document, so an unindexed document is indexed once.
  */

@@ -39,7 +39,7 @@ import type { RunChannel } from "./channel";
  * workspace, so a run keeps going when the user leaves the project.
  */
 
-/** v0's stale-run limit: a run with no result after this is treated as lost. One LLM adapter call defaults to 900 s. */
+/** A run with no result after this is treated as lost. One LLM adapter call defaults to 900 s. */
 export const STALE_RUN_MS = 16 * 60 * 1000;
 /** How often the stale-run check looks at the runs in flight. */
 const STALE_CHECK_MS = 5_000;

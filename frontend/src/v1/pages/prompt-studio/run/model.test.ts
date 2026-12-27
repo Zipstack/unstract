@@ -331,7 +331,7 @@ describe("format", () => {
     expect(formatClock(at)).toBe("14:06:22");
   });
 
-  it("formats tokens, cost and time as v0 does, NA when unknown", () => {
+  it("formats tokens, cost and time, NA when unknown", () => {
     expect(formatTokens(10_014)).toBe("10,014");
     expect(formatTokens(null)).toBe("NA");
     expect(formatCost(0.02507)).toBe("$0.02507");
