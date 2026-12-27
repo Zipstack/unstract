@@ -27,6 +27,13 @@ if (!axios[GLOBAL_INTERCEPTOR_FLAG]) {
   axios[GLOBAL_INTERCEPTOR_FLAG] = true;
 }
 
+try {
+  // Runs for its effect: sign-in for products that keep their own session.
+  await import("./plugins/portal-session/install.js");
+} catch {
+  // Not available without the plugin
+}
+
 let GoogleTagManagerHelper;
 try {
   const mod = await import(
