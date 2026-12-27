@@ -28,6 +28,8 @@ export const SLOT_IDS = [
   // Cloud's single pass switch and run button in the workspace header.
   "prompt-studio.single-pass",
   "page.lw-account",
+  "page.lw-marketplace",
+  "page.lw-checkout",
 ] as const;
 export type SlotId = (typeof SLOT_IDS)[number];
 

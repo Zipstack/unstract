@@ -65,9 +65,10 @@ export function organizationInitials(name: string): string {
 }
 
 /**
- * The first path segment of every LLMWhisperer page, defined once here: the
- * registry reserves it (`app/registry/patterns.ts`) and the app frames pages
- * under it in LLMWhisperer's shell (`app/V1App.tsx`). It is a reservation by
+ * The first path segment of every LLMWhisperer page: the registry reserves it
+ * (`app/registry/patterns.ts`, which repeats it so the E2E harness can load
+ * that file without the `@v1` alias; a test keeps them equal) and the app
+ * frames pages under it in LLMWhisperer's shell (`app/V1App.tsx`). It is a reservation by
  * v0's cloud router, which serves it ahead of `/:orgName/`; the backend does
  * not stop an organisation taking the name.
  */

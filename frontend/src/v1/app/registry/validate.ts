@@ -4,9 +4,10 @@ import { type PageKey, type RegistryEntry, ROUTE_ACCESS } from "./types";
 /** Pages allowed to honour the old-version preference: Human Review (D14) and its demo stand-in. */
 export const TOGGLE_PAGES: readonly PageKey[] = ["UN11", "DEMO-REVIEW"];
 
-const PAGE_KEY = /^(UN(0[1-9]|1\d|20)|LW0[1-7]|DEMO-[A-Z0-9]+(-[A-Z0-9]+)*)$/;
+const PAGE_KEY =
+  /^(UN(0[1-9]|1\d|20)|LW0[1-7]|(PORT|DEMO)-[A-Z0-9]+(-[A-Z0-9]+)*)$/;
 
-/** True for UN01–UN20, LW01–LW07 and `DEMO-…` keys. */
+/** True for UN01–UN20, LW01–LW07, `PORT-…` and `DEMO-…` keys. */
 export function isPageKey(value: unknown): value is PageKey {
   return typeof value === "string" && PAGE_KEY.test(value);
 }
@@ -44,7 +45,9 @@ function checkMapping(
 function checkShape(entry: RegistryEntry, problems: string[]): void {
   const { page, v1Routes, replaces } = entry;
   if (!isPageKey(page)) {
-    problems.push(`${page}: not a page key (UN01–UN20, LW01–LW07 or DEMO-…)`);
+    problems.push(
+      `${page}: not a page key (UN01–UN20, LW01–LW07, PORT-… or DEMO-…)`,
+    );
   }
   for (const pattern of [...v1Routes, ...replaces]) {
     const problem = patternProblem(pattern);
@@ -67,6 +70,21 @@ function checkShape(entry: RegistryEntry, problems: string[]): void {
 function checkAdmin(entry: RegistryEntry, problems: string[]): void {
   if (entry.access === "admin" && entry.distributions.includes("oss")) {
     problems.push(`${entry.page}: an admin page cannot ship to oss`);
+  }
+}
+
+// The guard learns that a URL names an organisation only from `:orgName`.
+function checkPublic(entry: RegistryEntry, problems: string[]): void {
+  if (entry.access !== "public") {
+    return;
+  }
+  for (const pattern of entry.v1Routes) {
+    const other = paramNames(pattern).filter((p) => p !== "orgName");
+    if (other.length) {
+      problems.push(
+        `${entry.page}: public route ${pattern} may take no param but :orgName`,
+      );
+    }
   }
 }
 
@@ -113,6 +131,7 @@ function checkEntry(entry: RegistryEntry, problems: string[]): void {
   const { v1Routes, replaces } = entry;
   checkShape(entry, problems);
   checkAdmin(entry, problems);
+  checkPublic(entry, problems);
   checkToggle(entry, problems);
   checkSamePageOverlap(entry, problems);
   checkMapping(entry, "toV1", replaces, v1Routes, problems);
