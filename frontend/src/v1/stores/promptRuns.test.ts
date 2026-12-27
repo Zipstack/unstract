@@ -245,6 +245,26 @@ describe("events", () => {
     ).toBe("completed");
   });
 
+  it.each([
+    false,
+    true,
+  ])("ignores a started event whose result came first, for a run started elsewhere (single pass: %s)", (singlePass) => {
+    const store = createPromptRunStore();
+    const run = (runId: string) => signal({ runId, singlePass });
+    const runs = () => {
+      const { entries, singlePass: passes } = store.getState();
+      return [...Object.values(entries), ...Object.values(passes)];
+    };
+    store.getState().failed(run("other-tab-1"), failure, 10);
+    store.getState().started(run("other-tab-1"), 5, 20);
+    expect(runs()).toEqual([]);
+    store.getState().completed(run("other-tab-2"), 1, 30);
+    store.getState().started(run("other-tab-2"), 25, 40);
+    expect(runs()).toEqual([]);
+    store.getState().started(run("other-tab-3"), 45, 50);
+    expect(runs()).toMatchObject([{ runId: "other-tab-3", status: "running" }]);
+  });
+
   it("starts a different run on a slot whose earlier run settled", () => {
     const run = request();
     let [state] = takeNextRequests(enqueueRuns(EMPTY_RUN_STATE, [run]), 1000);
