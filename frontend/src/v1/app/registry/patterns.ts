@@ -1,7 +1,5 @@
 /** Route-pattern helpers for the registry: the subset of React Router patterns it accepts. */
 
-import { LLM_WHISPERER_PREFIX } from "@v1/lib/organizations";
-
 const PARAM = /^:[A-Za-z_]\w*$/;
 const STATIC = /^[A-Za-z0-9._~-]+$/;
 
@@ -43,10 +41,12 @@ export function paramNames(pattern: string): string[] {
  * ahead of `/:orgName/`, so an organisation with that name would be
  * unreachable there; the backend does not refuse the name, so this is a
  * reservation, not a guarantee.
+ *
+ * The E2E harness loads this file with plain Node, where `@v1` does not
+ * resolve, so it spells out lib/organizations' LLM_WHISPERER_PREFIX instead of
+ * importing it; patterns.test.ts keeps the two equal.
  */
-export const RESERVED_FIRST_SEGMENTS: readonly string[] = [
-  LLM_WHISPERER_PREFIX,
-];
+export const RESERVED_FIRST_SEGMENTS: readonly string[] = ["llm-whisperer"];
 
 const isReserved = (segment: string) =>
   RESERVED_FIRST_SEGMENTS.includes(segment.toLowerCase());
