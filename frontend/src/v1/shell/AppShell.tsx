@@ -60,9 +60,10 @@ export function AppShell({
       visibleGroups(product, {
         role: user.role,
         isAdmin: user.isAdmin,
+        isStaff: user.isStaff,
         pluginDestinations,
       }),
-    [product, user.role, user.isAdmin, pluginDestinations],
+    [product, user.role, user.isAdmin, user.isStaff, pluginDestinations],
   );
   // State, not refs: the bars re-render into the elements once they attach.
   const [contextBar, setContextBar] = useState<HTMLElement | null>(null);

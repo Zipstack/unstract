@@ -110,6 +110,18 @@ describe("Dialog", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("has no close button when its header is not closable", () => {
+    renderV1(
+      <Dialog defaultOpen>
+        <DialogContent>
+          <DialogHeader title="Choose a product" closable={false} />
+        </DialogContent>
+      </Dialog>,
+    );
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+  });
+
   it("ignores every close path while busy and turns Close and Cancel off", async () => {
     const { user } = await openSample(<Sample busy />);
     for (const close of Object.values(CLOSE_PATHS)) {

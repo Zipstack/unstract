@@ -12,6 +12,27 @@ type PageComponent = LazyExoticComponent<() => JSX.Element>;
 export const PAGE_COMPONENTS: Readonly<
   Partial<Record<PageKey, PageComponent>>
 > = {
+  LW05: lazy(() =>
+    import("@v1/pages/lw-account").then((m) => ({
+      default: m.LlmWhispererAccountPage,
+    })),
+  ),
+  "PORT-LW-MARKETPLACE": lazy(() =>
+    import("@v1/pages/lw-marketplace").then((m) => ({
+      default: m.LlmWhispererMarketplacePage,
+    })),
+  ),
+  "PORT-LW-CHECKOUT": lazy(() =>
+    import("@v1/pages/lw-checkout").then((m) => ({
+      default: m.LlmWhispererCheckoutPage,
+    })),
+  ),
+  AH02: lazy(() =>
+    import("@v1/pages/hub").then((m) => ({ default: m.HubHomePage })),
+  ),
+  AH07: lazy(() =>
+    import("@v1/pages/hub").then((m) => ({ default: m.HubSubscriptionsPage })),
+  ),
   "DEMO-PAGE": lazy(() =>
     import("@v1/pages/demo").then((m) => ({ default: m.DemoPage })),
   ),
