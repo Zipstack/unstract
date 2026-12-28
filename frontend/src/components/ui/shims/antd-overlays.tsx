@@ -971,8 +971,11 @@ const AntPopover = React.forwardRef<HTMLDivElement, PopoverProps>(
       : undefined;
 
     // An explicit `open`/`visible` still wins, so controlled call-sites are
-    // unaffected by the hover tracking above.
-    const isOpen = controlledOpen ?? (isHover ? hoverOpen : undefined);
+    // unaffected by the hover tracking above. With nothing to show it stays
+    // closed, as in antd.
+    const isEmpty = !title && !content;
+    const isOpen =
+      !isEmpty && (controlledOpen ?? (isHover ? hoverOpen : undefined));
 
     return (
       <Popover
