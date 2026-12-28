@@ -868,3 +868,45 @@ def test_correct_from_custom_data_is_refused_where_one_value_cannot_apply():
         compile_schema({"a": {**leaf, "multivalued": True}})
     with pytest.raises(SchemaError, match="array column"):
         compile_schema({"rows": {"_array": {"a": leaf}}})
+
+
+# --- A list inside a list row, even under a group, is refused, never dropped ---
+
+
+def test_list_under_a_group_in_a_row_is_refused():
+    spec = {
+        "items": {
+            "_array": {
+                "sku": {"description": "s"},
+                "tax": {"lines": {"_array": {"rate": {"description": "r"}}}},
+            }
+        }
+    }
+    with pytest.raises(SchemaError, match=r"Nested array at items\.tax\.lines"):
+        compile_schema(spec)
+
+
+def test_list_deep_under_a_group_in_a_row_is_refused():
+    from unstract.agent_kv_schema import kv_schema
+
+    spec = {
+        "items": {
+            "_array": {"a": {"b": {"lines": {"_array": {"x": {"description": "x"}}}}}}
+        }
+    }
+    # The engine's uncapped entry point refuses too.
+    with pytest.raises(ValueError, match=r"Nested array at items\.a\.b\.lines"):
+        kv_schema.compile_arrays(spec)
+
+
+def test_a_group_in_a_row_still_compiles_to_dotted_columns():
+    spec = {
+        "items": {
+            "_array": {
+                "sku": {"description": "s"},
+                "tax": {"rate": {"description": "r"}, "amt": {"description": "a"}},
+            }
+        }
+    }
+    (arr,) = compile_schema(spec).array_specs
+    assert [c.path for c in arr.item_specs] == ["sku", "tax.rate", "tax.amt"]

@@ -169,9 +169,9 @@ A schema node is one of three shapes, decided structurally:
   ```
 
   `_array`'s value is itself a flat object of leaf columns (row-local paths, not
-  dotted). `description` is optional context. A nested array inside an array's row
-  schema is rejected at compile time ("not supported in P8a") — arrays are
-  single-level only in v1.
+  dotted). `description` is optional context. A list anywhere inside an array's row
+  schema, including one under a group of columns, is rejected at compile time
+  ("Nested array at ...") — arrays are single-level only in v1.
 
   `_key` (optional) names **the column that identifies a row**, and it must be one
   of the array's own columns. What it changes is `_dedup` below: with a `_key`, two
@@ -377,7 +377,7 @@ choice and LLM spend sit on your account**, per job.
 | `structured_output` | Disabled by default; enabled per deployment via `AGENT_KV_STRUCTURED_OUTPUT_ENABLED`. |
 | `calculations` | Post-processing instructions; opt-in codegen. Disabled by default; enabled per deployment via `AGENT_KV_CALCULATIONS_ENABLED`. |
 | `document_class` | Free-text hint (as CLI). |
-| `key_notes` | Free-text notes appended to the prompt (as CLI). Up to 50,000 characters. |
+| `key_notes` | Free-text notes appended to the prompt (as CLI). Up to 200,000 characters; they go with every extraction pass, so long notes cost more. |
 | `enable_highlight` | Default **off**. Adds `highlight` (a coordinate box) and `confidence` to each `keys[]` entry — see [§5a](#5a-highlight-and-confidence-data). Requires an **LLMWhisperer** `x2text` adapter — any other is a 400 at submit naming the adapter. Gated by `AGENT_KV_HIGHLIGHT_ENABLED`. **Free**: this extractor's OCR already requests the line metadata on every job, and this stops it being discarded. **Nothing returned for spreadsheet inputs** — see §5a. |
 | `enable_word_confidence` | Default **off**. Adds `word_confidence` to each `keys[]` entry: the OCR's per-word scores for the lines the value was read off. **Requires `enable_highlight`** — on its own it is a 400, not a silent force-off. `kv` only; see the `table` table below. |
 
