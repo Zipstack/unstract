@@ -248,7 +248,7 @@
         "type": "string"
       },
       "BatchJobHandle": {
-        "description": "One document's outcome inside a batch submit.\n\nEvery key is present on every item. A document that was rejected after\nthe batch had already begun carries its `error` and nulls the rest: by\nthen the earlier documents are staged, dispatched and being billed, so\nthere is nothing to roll back. A malformed *request* is still a 400 for\nthe whole batch, before anything is staged.",
+        "description": "One document's outcome inside a batch submit.\n\nEvery key is present on every item. A rejected document -- the wrong\ntype, unreadable, too large -- carries its `error` and nulls the rest, and\nthe other documents still run. A malformed *request* is a 400 for the\nwhole batch, before anything is staged, and so is a batch of uploads in\nwhich every document was rejected.",
         "properties": {
           "created_at": {
             "format": "date-time",
@@ -799,6 +799,9 @@
             "description": "The extraction, keyed by extractor name. Absent on a plain failure or an ordinary cancel, where there is nothing to serve.",
             "type": "object"
           },
+          "hitl_packet_id": {
+            "type": "string"
+          },
           "hitl_push_decision": {
             "type": "string"
           },
@@ -861,6 +864,10 @@
             },
             "description": "Keyed by extractor name.",
             "type": "object"
+          },
+          "hitl_packet_id": {
+            "description": "The review packet you named.",
+            "type": "string"
           },
           "hitl_push_decision": {
             "description": "Why the job was or was not pushed for review. **Read the text, not which fields are present** -- the prefixes are published in `docs/agent-kv-api.md` \u00a73d.",
@@ -1011,7 +1018,7 @@
   "paths": {
     "/api/v1/agentic-extract/": {
       "post": {
-        "description": "Starts an extraction. Takes an Agent-KV API key, which carries the organisation the job is billed to.\n\nThe response is a handle, not a result: read the outcome from the status and result endpoints, or have it delivered by setting `webhook_url`. A `timeout` above zero waits for the result inline instead, for one document only.\n\nA batch is N independent jobs sharing one `batch_id` -- each keeps its own id, status, result, concurrency slot and billing. Jobs beyond the organisation's concurrency limit are queued server-side and promoted as slots free, so a batch larger than the limit is accepted rather than refused.",
+        "description": "Starts an extraction. Takes an Agent-KV API key, which carries the organisation the job is billed to.\n\nThe response is a handle, not a result: read the outcome from the status and result endpoints, or have it delivered by setting `webhook_url`. A `timeout` above zero waits for the result inline instead, for one document only.\n\nA batch is N independent jobs sharing one `batch_id` -- each keeps its own id, status, result, concurrency slot and billing. Jobs beyond the organisation's concurrency limit are queued server-side and promoted as slots free, so a batch larger than the limit is accepted rather than refused. A document the batch cannot use carries its own `error` and the others still run.",
         "operationId": "agentic_extract_submit",
         "parameters": [
           {
@@ -1186,7 +1193,7 @@
                 }
               }
             },
-            "description": "The request was refused rather than queued or left unmetered. `errors[0].code` distinguishes them: `key_rate_limit_exceeded` (the key's per-minute rate), `limiter_unavailable` (the limiter is unreachable), `queue_full` (the organisation is at its queue depth bound), and `org_concurrency_limit_exceeded` / `platform_concurrency_limit_exceeded` (a ceiling, with queueing disabled or on a multi-extractor submit, which is not queueable). `Retry-After` is sent on `key_rate_limit_exceeded` and `limiter_unavailable`, where the wait is known. The other three clear as jobs finish rather than after a fixed interval, so they carry no header and a caller should poll or back off. The generic `throttled` example alongside these is the error library's own placeholder for DRF throttling, which this project does not configure; no endpoint here emits that code, so do not branch on it."
+            "description": "The request was refused rather than queued or left unmetered. `errors[0].code` distinguishes them: `key_rate_limit_exceeded` (the key's per-minute rate), `limiter_unavailable` (the limiter is unreachable), `queue_full` (the organisation is at its queue depth bound), and `org_concurrency_limit_exceeded` / `platform_concurrency_limit_exceeded` (a ceiling, with queueing disabled). `Retry-After` is sent on `key_rate_limit_exceeded` and `limiter_unavailable`, where the wait is known. The other three clear as jobs finish rather than after a fixed interval, so they carry no header and a caller should poll or back off. The generic `throttled` example alongside these is the error library's own placeholder for DRF throttling, which this project does not configure; no endpoint here emits that code, so do not branch on it."
           },
           "500": {
             "content": {

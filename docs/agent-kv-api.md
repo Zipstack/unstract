@@ -637,8 +637,9 @@ which fields are present** — it says which way the decision went:
 | begins `no match: ` | Your rules declined this job, and the text names the rule. |
 | `rules could not be evaluated; pushed anyway` | The gate itself failed and pushed the job rather than dropping it. `hitl_queue_class` may be absent. |
 | `review packet named: the push is unconditional` | You named a `hitl_packet_id` (§3i), so no rules were consulted. `hitl_queue_class` is **absent by design** — the packet id is the read-back coordinate. |
-| absent | No rules governed this job — you sent none and none were configured — or the push failed, which is in the server logs. |
-| anything else | The evaluator reported something this table does not cover. Treat it as "pushed" if `hitl_queue_class` is present and as unknown otherwise, rather than as a decline — the two prefixes above are the only decline signal. |
+| begins `no review record: ` | A push was due and failed, so no review copy exists. The text says why, and the job's log carries the same line. |
+| absent | No rules governed this job — you sent none and none were configured. |
+| anything else | The evaluator reported something this table does not cover. Treat it as "pushed" if `hitl_queue_class` is present and as unknown otherwise, rather than as a decline — `no match: ` is the only decline signal. |
 
 **`hitl_pushed`** says it directly: `true` once the job is in its review queue,
 `false` when the rules declined it or the push failed, and absent until a push
@@ -838,9 +839,11 @@ That decision is what keeps a batch from touching anything else — `input_ref`
 and `result_ref` stay the scalars the OSS↔cloud `executor_params` contract
 requires, and `run_id` stays the unit of billing attribution.
 
-Validation is still all-or-nothing and still free: a malformed request is a
-400 for the whole batch before anything is staged, slotted or billed, and a
-refusal names the upload it is about (`{"files": {"2": [...]}}`).
+A malformed **request** is a 400 for the whole batch before anything is staged,
+slotted or billed. A rejected **document** — wrong type, unreadable, empty, too
+large, over the page cap — is that document's `error` in the 202 instead, and the
+others still run. When every document is a rejected upload there is nothing to
+start, so that is a 400 too, keyed by upload (`{"files": {"0": "..."}}`).
 
 The 202 body:
 
@@ -944,6 +947,9 @@ extension, size, content type read from the bytes (never from the server's
 `Content-Type`), and the page cap. A URL is a way of handing over a document,
 not a way around the rules about what may be in one.
 
+The URL's path does not have to end in a file extension. When it does not end in
+a supported one, the type is taken from the document's bytes.
+
 
 ### 3i. `hitl_packet_id` — review this document as part of a packet
 
@@ -982,10 +988,12 @@ Four consequences:
 * **The packet is not checked against the packets that exist.** That lookup
   belongs to the review app, happens when the job finishes, and a packet can
   be created or closed in between. A packet this endpoint cannot route to is a
-  failed push recorded on the job (`hitl_pushed: false`), not a 400 on a
-  request that was well-formed when it arrived.
+  failed push recorded on the job (`hitl_pushed: false`, with the reason in
+  `hitl_push_decision` and in the job's log), not a 400 on a request that was
+  well-formed when it arrived.
 
-The job's result echoes `hitl_pushed` as usual. There is no `hitl_queue_class`
+The status document and the result echo `hitl_packet_id`, and `hitl_pushed` as
+usual. There is no `hitl_queue_class`
 for a packet push: the packet id *is* the read-back coordinate, and you
 already have it.
 
@@ -2138,9 +2146,10 @@ own module docstring says so:
   `ide_callback` slot at all — not done here, because it is a queue change.
 - **Terminal notifications retry; the one follow-up does not.** This changed
   when the backend took ownership of the terminal POST. `agent_kv_finalized`
-  and `agent_kv_cancelled` are queued tasks with `autoretry_for=(Exception,)`
-  and `max_retries=3` (backoff, jitter): `_deliver_terminal_webhook` RAISES on
-  a connection failure or a non-2xx, so the delivery is retried. A URL the
+  and `agent_kv_cancelled` are queued tasks: on a connection failure or a
+  non-2xx, `_deliver_terminal_webhook` queues the task again with a delay. The
+  URL is called **at most 4 times**, about 30, 60 and 120 seconds apart, each
+  wait up to half as long again. A URL the
   SSRF guard refuses permanently is the exception — retrying cannot change a
   property of the URL, so it is logged at ERROR and the message acknowledged.
 
@@ -2942,8 +2951,8 @@ full concurrency ceiling:
 | Over `AGENT_KV_KEY_RATE_LIMIT_PER_MINUTE` | `key_rate_limit_exceeded` |
 | Limiter backend unreachable | `limiter_unavailable` |
 | Queue at the organisation's derived depth bound | `queue_full` |
-| At the org ceiling, queueing disabled or several extractors named | `org_concurrency_limit_exceeded` |
-| At the platform ceiling, queueing disabled or several extractors named | `platform_concurrency_limit_exceeded` |
+| At the org ceiling, queueing disabled | `org_concurrency_limit_exceeded` |
+| At the platform ceiling, queueing disabled | `platform_concurrency_limit_exceeded` |
 
 The body **shape** is unchanged. A client matching the literal string
 `"error"`, or matching on `detail` text, needs updating; one branching on the

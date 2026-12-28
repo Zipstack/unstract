@@ -35,6 +35,7 @@ from agent_kv.execution_serializers import (
     SubmitSerializer,
     UploadRefused,
     _never_selects_on_table,
+    named_by_content,
     page_counts,
     validated_upload,
 )
@@ -196,6 +197,8 @@ def _job_level_fields(job) -> dict:
     # this job has nothing to do with review.
     if job.hitl_queue_name:
         doc["hitl_queue_name"] = job.hitl_queue_name
+    if job.hitl_packet_id:
+        doc["hitl_packet_id"] = job.hitl_packet_id
     # Only once a push has actually landed: it is the `{class}` the
     # approved-results endpoint needs, and before that there is nothing to read.
     if job.hitl_queue_class:
@@ -781,7 +784,7 @@ def _document_for(spec: dict, v: dict, batch_deadline: float | None = None) -> t
         return spec["upload"], None
     upload = presigned.fetch(spec["url"], batch_deadline=batch_deadline)
     try:
-        validated_upload(upload)
+        validated_upload(named_by_content(upload))
         spec["pages_total"], spec["pages_selected"] = page_counts(
             upload, v["page_start"], v["page_end"]
         )
@@ -791,6 +794,56 @@ def _document_for(spec: dict, v: dict, batch_deadline: float | None = None) -> t
         # another's, and the index alone would not say which URL it was.
         return upload, f"{presigned.sanitized(spec['url'])}: {refusal.message}"
     return upload, None
+
+
+def _refuse_over_depth(job, depth_bound: int) -> str | None:
+    """Re-check the queue's depth now that `job`'s row is in it.
+
+    The first check ran before the row existed -- see `queued_ahead_of`. The
+    row is the reservation, so a refusal here costs only the upload; reserving
+    before the fetch would hold a place across a `presigned` download and leak
+    it on a crash.
+
+    Returns the refusal message, "" when the job keeps its place, or None when
+    a promoter dispatched it first.
+    """
+    ahead = queued_ahead_of(job.organization_id, job.created_at)
+    if depth_bound <= 0 or ahead is None or ahead < depth_bound:
+        return ""
+    full = _queue_full_message(depth_bound)
+    # Refuse by CLAIMING the row, and lose the race rather than win it. The row
+    # has matched `queueing.QUEUED` since it was saved, so a promoter can take
+    # it in this window: an unguarded refusal would ZREM the slot that promoter
+    # just acquired and terminalize a row whose executor is billing.
+    try:
+        claimed = AgentKVJob.mark_terminal(
+            job.id,
+            job.organization_id,
+            JobStatus.FAILED,
+            error=full,
+            require=queueing.QUEUED,
+        )
+    except Exception:
+        # Contained as `_abandon_job` contains its own write: a dropped
+        # connection must not abort the batch. The row may still be QUEUED and
+        # a promoter may still dispatch it, so it is reported as accepted:
+        # calling it refused is what gets the document extracted twice, once
+        # here and once on the retry.
+        logger.exception(
+            "agent-kv could not refuse over-depth job %s; it stays "
+            "queued and the sweep reconciles it",
+            job.id,
+        )
+        return ""
+    if not claimed:
+        return None
+    if job.is_multi:
+        queueing.fail_undispatched_children(job, full)
+    # No release: a queued job holds no slot, so the only id in the ZSET under
+    # its name belongs to a promoter. Promotion is offered on, as after every
+    # other refusal, because the row just left the queue.
+    promote_after_release(job.organization_id)
+    return full
 
 
 def _accept_one_file(
@@ -843,6 +896,10 @@ def _accept_one_file(
         webhook_url=v["webhook_url"],
         expires_at=timezone.now() + timedelta(days=settings.AGENT_KV_RESULT_TTL_DAYS),
     )
+
+    if spec.get("error"):
+        # Refused at validation, so it needs no slot and gets no row.
+        return {"job": job, "queued": False, "error": spec["error"]}
 
     decision = AgentKVConcurrencyLimiter.acquire_slot(org_id, str(job.id))
     # A ceiling being full no longer refuses the job -- it queues it, and a
@@ -960,56 +1017,15 @@ def _accept_one_file(
         if error is not None:
             return {"job": job, "queued": False, "error": error}
     else:
-        # Admission re-count: the check above ran before this row existed --
-        # see `queued_ahead_of`. The row is the reservation, so a refusal here
-        # costs only the upload; reserving before the fetch would hold a place
-        # across a `presigned` download and leak it on a crash.
-        ahead = queued_ahead_of(job.organization_id, job.created_at)
-        if depth_bound > 0 and ahead is not None and ahead >= depth_bound:
-            full = _queue_full_message(depth_bound)
-            # Refuse by CLAIMING the row, and lose the race rather than win
-            # it. The row has matched `queueing.QUEUED` since `job.save()`
-            # above, so a promoter can take it in this window keyed on this
-            # same job id: an unguarded refusal would ZREM the slot that
-            # promoter just acquired and terminalize a row whose executor is
-            # billing. `require=QUEUED` is the promoter's own claim predicate
-            # re-stated in the write, as `fail_expired_queued_jobs` states its
-            # selection.
-            try:
-                claimed = AgentKVJob.mark_terminal(
-                    job.id,
-                    job.organization_id,
-                    JobStatus.FAILED,
-                    error=full,
-                    require=queueing.QUEUED,
-                )
-            except Exception:
-                # Contained as `_abandon_job` contains its own write: a dropped
-                # connection must not abort the batch.
-                logger.exception(
-                    "agent-kv could not refuse over-depth job %s; it stays "
-                    "queued and the sweep reconciles it",
-                    job.id,
-                )
-                claimed = None
-            if claimed:
-                # No release: a queued job holds no slot (`queued` is
-                # `not decision.acquired`), which is why the refusal has to be
-                # guarded -- the only id in the ZSET under this job's name
-                # belongs to a promoter. Promotion is offered on, as after
-                # every other refusal, because the row just left the queue.
-                promote_after_release(job.organization_id)
-                if not accepted_any:
-                    raise QueueFull(full)
-                return {"job": job, "queued": False, "error": full}
-            if claimed is False:
-                # A promoter got there first: dispatched and running on a slot
-                # of its own, so it is accepted work.
-                return {"job": job, "queued": False, "error": None}
-            # `None` -- the refusal was never confirmed, so the row may still
-            # be QUEUED and a promoter may still dispatch it. Reported as
-            # accepted for that reason: calling it refused is what gets the
-            # document extracted twice, once here and once on the retry.
+        full = _refuse_over_depth(job, depth_bound)
+        if full:
+            if not accepted_any:
+                raise QueueFull(full)
+            return {"job": job, "queued": False, "error": full}
+        if full is None:
+            # A promoter got there first: dispatched and running on a slot
+            # of its own, so it is accepted work.
+            return {"job": job, "queued": False, "error": None}
 
         # Promote once now that the row exists. The slot was refused back at
         # `acquire_slot`, but the row that makes this job visible to a promoter
@@ -1326,21 +1342,18 @@ def _accept_multi(
        it is dispatched (`multi.dispatch_child`), not here: until its leader's
        OCR finishes it would only hold one idle.
 
-       This path does NOT queue on a refusal, unlike the single-extractor one:
-       it refuses with a 429. Queueing a multi-extractor job needs the queue
-       promoter to understand children -- they carry `dispatch_spec` rather
-       than the `dispatch_payload` it dispatches from, and a follower must not
-       be promoted ahead of its own OCR leader. Until that exists, refusing is
-       the honest answer; accepting would hand the caller a 202 for a job
-       nothing would ever dispatch.
+       With every slot busy the job queues, as a single-extractor one does.
+       The PARENT is what waits: it carries the `dispatch_payload` that means
+       "queued", and the promoter dispatches its leader when a slot frees.
     2. The upload staged once per child, under the child's own directory. The
        executor refuses an input outside the directory of the job id it was
        given, so a child cannot read its parent's copy. The parent gets a
        copy too only when it will push to review, which is the one thing it
        reads the document for.
     3. Every row in one transaction, so a failure leaves no half-created job.
-    4. The OCR leader dispatched. The others wait for its OCR pass and are
-       dispatched from its stage report (``multi.release_followers``).
+    4. The OCR leader dispatched, unless the job queued. The others wait for
+       its OCR pass and are dispatched from its stage report
+       (``multi.release_followers``).
     """
     # The leader's slot is taken BEFORE the document is resolved, not after.
     # `_accept_one_file` states the rule and `mcp_server/tools/execution.py`
@@ -1352,13 +1365,14 @@ def _accept_multi(
     leader_name = multi.leader_of(entry["name"] for entry in v["extractors"])
     leader_id = uuid.uuid4()
     decision = AgentKVConcurrencyLimiter.acquire_slot(org_id, str(leader_id))
-    if not decision.acquired:
+    queued = not decision.acquired
+    if queued and decision.limit_type == "unavailable":
+        raise LimiterUnavailable("Concurrency limiter unavailable")
+    if queued and not settings.AGENT_KV_QUEUEING_ENABLED:
         # A CODED refusal, not the bare `RateLimited` this path raised before
         # the merge: a caller cannot act on "rate limited" alone -- their own
         # ceiling is a retry, the platform's is a wait, and an unusable
         # limiter is a degraded deployment.
-        if decision.limit_type == "unavailable":
-            raise LimiterUnavailable("Concurrency limiter unavailable")
         raise ConcurrencyLimited(
             "Platform is at its concurrent job limit"
             if decision.limit_type == "platform"
@@ -1369,6 +1383,17 @@ def _accept_multi(
                 else "org_concurrency_limit_exceeded"
             ),
         )
+    depth_bound = 0
+    if queued:
+        has_room, depth_bound = queue_has_room(agent_kv_key.organization_id)
+        if not has_room:
+            raise QueueFull(_queue_full_message(depth_bound))
+
+    def _hand_on_slot():
+        # A job that queued never held one.
+        if not queued:
+            AgentKVConcurrencyLimiter.release(org_id, str(leader_id))
+            promote_after_release(agent_kv_key.organization_id)
 
     # A document we FETCHED is ours to close; an uploaded one is the request's
     # and is left alone. `TemporaryUploadedFile` does unlink on close, and its
@@ -1425,6 +1450,8 @@ def _accept_multi(
             hitl_rules=hitl.rules,
             hitl_ttl_hours=hitl.ttl_hours,
             webhook_url=v["webhook_url"],
+            # Marks the job queued. The children carry the real specs.
+            dispatch_payload=queueing.payload_for(None, {}) if queued else None,
             **common,
         )
         children = [
@@ -1454,8 +1481,7 @@ def _accept_multi(
         # No row exists for this claim yet, so no finalize, cancel or sweep
         # will ever release it: an escape here costs the organisation a slot
         # for SLOT_TTL_SECONDS (6h).
-        AgentKVConcurrencyLimiter.release(org_id, str(leader_id))
-        promote_after_release(agent_kv_key.organization_id)
+        _hand_on_slot()
         if fetched is not None:
             fetched.close()
         raise
@@ -1482,12 +1508,10 @@ def _accept_multi(
         logger.exception("agent-kv staging/save failed for job %s", parent.id)
         for job in staged:
             _discard_orphaned_input(job)
-        # The leader only: it is the single child slotted above.
-        AgentKVConcurrencyLimiter.release(org_id, str(leader.id))
-        # And hand it on, as every other release on this path does -- the
-        # sweep is not scheduled in this repo, so a release that does not
-        # promote leaves the slot idle until the next submit.
-        promote_after_release(parent.organization_id)
+        # The leader's, and handed on: the sweep is not scheduled in this repo,
+        # so a release that does not promote leaves the slot idle until the
+        # next submit.
+        _hand_on_slot()
         message = "Job could not be accepted; nothing was billed."
         return Response(
             {"job_id": str(parent.id), "status": "failed", "error": message},
@@ -1498,7 +1522,17 @@ def _accept_multi(
         if fetched is not None:
             fetched.close()
 
-    if not multi.dispatch_child(leader, parent=parent, slot_held=True):
+    if queued:
+        full = _refuse_over_depth(parent, depth_bound)
+        if full:
+            raise QueueFull(full)
+        if full is None:
+            queued = False
+        else:
+            # A slot may have freed before the row was visible to a promoter,
+            # with no release still to come -- see `_accept_one_file`.
+            promote_after_release(parent.organization_id)
+    elif not multi.dispatch_child(leader, parent=parent, slot_held=True):
         # The leader is FAILED and its slot released (`dispatch_child`). A job
         # whose first run cannot be enqueued is refused whole, as a
         # single-extractor one is: the followers would hit the same fault,
@@ -1547,9 +1581,8 @@ def _accept_multi(
     # over `JobHandle` and `BatchSubmitResponse` with no discriminator, and
     # `JobHandle.required` includes `queued` -- which this body omitted, so it
     # matched neither branch of the spec the client's transport is GENERATED
-    # from. `queued=False` is the truth here: the multi path never queues, it
-    # takes the leader's slot at submit or is refused.
-    return Response(_job_handle(parent, queued=False), status=202)
+    # from.
+    return Response(_job_handle(parent, queued=queued), status=202)
 
 
 class ValidateView(APIView):

@@ -52,7 +52,7 @@ QUEUED = {
 #: predicate above excludes it. Before followers took their slots lazily that
 #: was correct -- a follower held its slot from submit and could not be
 #: waiting on one. Now it can, and nothing else bounds that wait:
-#: `_WAITING_FOLLOWER_EXCLUDED` deliberately keeps it out of the abandoned
+#: `_waiting_child_excluded` deliberately keeps it out of the abandoned
 #: sweep while its parent is live, so without this a starved follower would
 #: sit until the result TTL reaped it and the caller would be told nothing.
 #:
@@ -121,6 +121,51 @@ def payload_for(schema, options: dict) -> dict:
     return {"schema": schema, "options": options}
 
 
+def fail_undispatched_children(parent, error: str) -> None:
+    """Fail the children of a multi-extractor job that was failed in the queue."""
+    for child in AgentKVJob.objects.filter(parent_id=parent.id).exclude(
+        status__in=list(AgentKVJob.TERMINAL)
+    ):
+        if AgentKVJob.mark_terminal(
+            child.id, child.organization_id, JobStatus.FAILED, error=error
+        ):
+            _drop_staged_input(child)
+
+
+def _dispatch_leader(parent, leader) -> bool:
+    """Dispatch a promoted multi-extractor job's OCR leader, on a slot held.
+
+    A job whose first run cannot be enqueued fails whole, as at submit.
+    """
+    # `multi` imports this module.
+    from agent_kv import multi
+
+    if multi.dispatch_child(leader, parent=parent, slot_held=True):
+        return True
+    AgentKVConcurrencyLimiter.release(str(leader.organization_id), str(leader.id))
+    # The parent first: a cancel that got here before this owns the children.
+    if AgentKVJob.mark_terminal(
+        parent.id,
+        parent.organization_id,
+        JobStatus.FAILED,
+        error=multi.DISPATCH_FAILED_ERROR,
+    ):
+        fail_undispatched_children(parent, multi.DISPATCH_FAILED_ERROR)
+        dispatch_terminal_webhook(parent, "failed")
+    return False
+
+
+def _slot_job(job):
+    """The row whose slot runs `job`: itself, or a multi-extractor job's leader."""
+    if not job.is_multi:
+        return job
+    from agent_kv import multi
+
+    children = multi.children_of(job)
+    leader_name = multi.leader_of(child.extractor for child in children)
+    return next(child for child in children if child.extractor == leader_name)
+
+
 def promote_for_organization(organization_id, budget: int = 1) -> int:
     """Dispatch up to `budget` queued jobs for one organisation, oldest first.
 
@@ -172,7 +217,9 @@ def promote_for_organization(organization_id, budget: int = 1) -> int:
         # The payload must be read BEFORE the claim, because claiming is what
         # clears it.
         payload = job.dispatch_payload or {}
-        decision = AgentKVConcurrencyLimiter.acquire_slot(org_id, str(job.id))
+        slot_job = _slot_job(job)
+        slot_id = str(slot_job.id)
+        decision = AgentKVConcurrencyLimiter.acquire_slot(org_id, slot_id)
         if decision.limit_type == "already_held":
             # Another promoter is on this job. Leave its slot alone and move
             # on: capacity is not what stopped us.
@@ -209,13 +256,19 @@ def promote_for_organization(organization_id, budget: int = 1) -> int:
             # against a job that is still QUEUED, so every later promoter picks
             # that same head-of-queue row, gets `already_held` and returns 0 --
             # promotion stops for this organisation until SLOT_TTL_SECONDS.
-            AgentKVConcurrencyLimiter.release(org_id, str(job.id))
+            AgentKVConcurrencyLimiter.release(org_id, slot_id)
             raise
         if claimed != 1:
             # Someone else took it, or it was cancelled between the select and
             # here. Give the slot straight back; holding it would shrink the
             # organisation's ceiling by one for six hours.
-            AgentKVConcurrencyLimiter.release(org_id, str(job.id))
+            AgentKVConcurrencyLimiter.release(org_id, slot_id)
+            continue
+
+        if job.is_multi:
+            if _dispatch_leader(job, slot_job):
+                promoted += 1
+                logger.info("agent-kv promoted queued job %s", job.id)
             continue
 
         try:
@@ -677,6 +730,8 @@ def fail_expired_queued_jobs() -> int:
             # and 2 were already fixed for.
             dispatch_terminal_webhook(job, "failed")
             _drop_staged_input(job)
+            if job.is_multi:
+                fail_undispatched_children(job, error)
     return failed
 
 

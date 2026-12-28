@@ -83,6 +83,7 @@ def dispatch(
     queue: str | None = None,
     fairness: FairnessKey | None = None,
     backend: QueueBackend | None = None,
+    countdown: float | None = None,
 ) -> DispatchHandle:
     """Enqueue a task by name onto its selected transport.
 
@@ -97,9 +98,11 @@ def dispatch(
     only remaining dial, and nothing in production passes one. It forces the
     *transport* only; it does not bypass ``_enqueue_pg``'s no-silent-fallback
     contract.
+
+    ``countdown`` delays delivery by at least that many seconds.
     """
     if resolve_backend(task_name, backend) is QueueBackend.PG:
-        return _enqueue_pg(task_name, args, kwargs, queue, fairness)
+        return _enqueue_pg(task_name, args, kwargs, queue, fairness, countdown)
 
     headers = fairness.as_header() if fairness is not None else None
     return current_app.send_task(
@@ -108,6 +111,7 @@ def dispatch(
         kwargs=kwargs,
         queue=queue,
         headers=headers,
+        countdown=countdown,
     )
 
 
@@ -117,6 +121,7 @@ def _enqueue_pg(
     kwargs: Mapping[str, Any] | None,
     queue: str | None,
     fairness: FairnessKey | None,
+    countdown: float | None = None,
 ) -> PgDispatchHandle:
     """Serialise + enqueue a PG-routed task to ``pg_queue_message``.
 
@@ -150,6 +155,7 @@ def _enqueue_pg(
             priority=(
                 fairness.pipeline_priority if fairness is not None else DEFAULT_PRIORITY
             ),
+            countdown=countdown,
         )
     except Exception:
         # Re-raise with a breadcrumb (raw psycopg2.Error / a json.dumps

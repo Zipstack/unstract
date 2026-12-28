@@ -308,7 +308,8 @@ class TestSubmit(MultiExtractorTestCase):
         }
         assert str(parent.id) not in {c.args[1] for c in m_acquire.call_args_list}
 
-    def test_a_refused_leader_slot_creates_nothing(self):
+    @override_settings(AGENT_KV_QUEUEING_ENABLED=False)
+    def test_a_refused_leader_slot_creates_nothing_with_queueing_off(self):
         """One slot is asked for, so a refusal has nothing to hand back.
 
         This replaces an all-or-nothing acquire over every child, where the
@@ -350,6 +351,160 @@ class TestSubmit(MultiExtractorTestCase):
         assert all(c.hitl_queue_name == "" for c in children.values())
         # The leader is asked for the OCR text the parent's record needs.
         assert self.dispatched[0][1]["include_review_text"] is True
+
+
+@override_settings(AGENT_KV_QUEUEING_ENABLED=True)
+class TestQueueing(MultiExtractorTestCase):
+    """With every slot busy the job waits, as a single-extractor one does."""
+
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(
+            queueing, "dispatch_terminal_webhook", side_effect=self._webhook
+        )
+        p.start()
+        self.addCleanup(p.stop)
+        p = mock.patch.object(queueing, "delete_job_files", return_value=["input_ref"])
+        self.deleted = p.start()
+        self.addCleanup(p.stop)
+
+    def _slots(self, decision):
+        return mock.patch.object(
+            AgentKVConcurrencyLimiter, "acquire_slot", return_value=decision
+        )
+
+    def submit_queued(self, **over):
+        with self._slots(SlotDecision(acquired=False, limit_type="org", limit=5)):
+            resp = self.submit(**over)
+        assert resp.status_code == 202, resp.data
+        return (resp, *self.parent_and_children(resp))
+
+    def _age(self, seconds, *jobs):
+        AgentKVJob.objects.filter(id__in=[j.id for j in jobs]).update(
+            created_at=timezone.now() - timedelta(seconds=seconds)
+        )
+
+    def test_a_busy_organisation_queues_the_job(self):
+        resp, parent, children = self.submit_queued()
+
+        assert resp.data["queued"] is True
+        assert resp.data["status"] == "pending"
+        assert self.dispatched == []
+        assert self.released == []
+        assert AgentKVJob.objects.filter(id=parent.id, **queueing.QUEUED).exists()
+        assert {c.status for c in children.values()} == {JobStatus.PENDING}
+
+    def test_a_freed_slot_dispatches_the_leader_and_then_the_follower(self):
+        _, parent, children = self.submit_queued()
+
+        with self._slots(SlotDecision(acquired=True)) as m_acquire:
+            assert queueing.promote_for_organization(self.org.id) == 1
+            # Once: the job has left the queue.
+            assert queueing.promote_for_organization(self.org.id) == 0
+
+        assert [c.args[1] for c in m_acquire.call_args_list] == [str(children["kv"].id)]
+        assert [name for name, _ in self.dispatched] == ["kv"]
+        assert self.dispatched[0][1]["schema"] == KV_KEYS
+        parent.refresh_from_db()
+        assert parent.status == JobStatus.DISPATCHED
+        self.stage(children["kv"], multi.OCR_STAGE_NAME)
+        assert [name for name, _ in self.dispatched] == ["kv", "table"]
+
+    def test_a_slot_freed_during_the_submit_is_taken_at_once(self):
+        busy = SlotDecision(acquired=False, limit_type="org", limit=5)
+        with mock.patch.object(
+            AgentKVConcurrencyLimiter,
+            "acquire_slot",
+            side_effect=[busy, SlotDecision(acquired=True)],
+        ):
+            self.submit()
+        assert [name for name, _ in self.dispatched] == ["kv"]
+
+    def test_a_promoted_job_that_cannot_be_dispatched_fails_whole(self):
+        _, parent, children = self.submit_queued()
+
+        with mock.patch.object(multi, "dispatch_job", side_effect=RuntimeError("down")):
+            assert queueing.promote_for_organization(self.org.id) == 0
+
+        parent.refresh_from_db()
+        assert parent.status == JobStatus.FAILED
+        assert parent.error == multi.DISPATCH_FAILED_ERROR
+        assert {c.status for c in AgentKVJob.objects.filter(parent=parent)} == {
+            JobStatus.FAILED
+        }
+        assert set(self.released) == {str(children["kv"].id)}
+        assert self.webhooks == [(parent.id, "failed")]
+
+    def test_a_job_that_waits_too_long_fails_with_its_children(self):
+        _, parent, children = self.submit_queued()
+        self._age(10**7, parent, *children.values())
+
+        assert queueing.fail_expired_queued_jobs() == 1
+
+        rows = AgentKVJob.objects.filter(organization=self.org)
+        assert {r.status for r in rows} == {JobStatus.FAILED}
+        assert {r.error for r in rows} == {queueing.QUEUE_TIMEOUT_ERROR}
+        assert {c.args[0].id for c in self.deleted.call_args_list} == {r.id for r in rows}
+        assert self.webhooks == [(parent.id, "failed")]
+
+    def test_the_sweep_does_not_call_a_waiting_job_abandoned(self):
+        _, parent, children = self.submit_queued()
+        grace = maintenance.settings.AGENT_KV_SWEEP_GRACE_SECONDS
+        self._age(grace + 60, parent, *children.values())
+        with self._slots(SlotDecision(acquired=False, limit_type="org", limit=5)):
+            maintenance.run_sweep()
+        live = AgentKVJob.objects.filter(organization=self.org)
+        assert {j.status for j in live} == {JobStatus.PENDING}
+
+        # Nor one a promoter has just claimed and is dispatching.
+        AgentKVJob.objects.filter(id=parent.id).update(
+            dispatch_payload=None, dispatched_at=timezone.now()
+        )
+        maintenance.run_sweep()
+        assert {j.status for j in live.all()} == {JobStatus.PENDING}
+
+        # But a promoter that died there does not strand it.
+        AgentKVJob.objects.filter(id=parent.id).update(
+            dispatched_at=timezone.now() - timedelta(seconds=grace + 60)
+        )
+        maintenance.run_sweep()
+        assert {j.status for j in live.all()} == {JobStatus.FAILED}
+
+    def test_cancelling_a_queued_job_cancels_its_children(self):
+        _, parent, _ = self.submit_queued()
+
+        resp = ev.JobCancelView.as_view()(self._authed("post"), job_id=parent.id)
+
+        assert resp.status_code == 200, resp.data
+        rows = AgentKVJob.objects.filter(organization=self.org)
+        assert {r.status for r in rows} == {JobStatus.CANCELLED}
+        assert queueing.promote_for_organization(self.org.id) == 0
+        assert self.dispatched == []
+
+    def test_a_full_queue_refuses_before_anything_is_stored(self):
+        with mock.patch.object(ev, "queue_has_room", return_value=(False, 1)):
+            with self._slots(SlotDecision(acquired=False, limit_type="org", limit=5)):
+                resp = self.submit()
+        assert resp.status_code == 429
+        assert not AgentKVJob.objects.exists()
+
+    def test_a_queue_that_filled_meanwhile_refuses_the_whole_job(self):
+        with (
+            mock.patch.object(ev, "queue_has_room", return_value=(True, 1)),
+            mock.patch.object(ev, "queued_ahead_of", return_value=1),
+            self._slots(SlotDecision(acquired=False, limit_type="org", limit=5)),
+        ):
+            resp = self.submit()
+        assert resp.status_code == 429
+        rows = AgentKVJob.objects.all()
+        assert {r.status for r in rows} == {JobStatus.FAILED}
+        assert self.dispatched == []
+
+    def test_an_unreachable_limiter_still_refuses(self):
+        with self._slots(SlotDecision(acquired=False, limit_type="unavailable")):
+            resp = self.submit()
+        assert resp.status_code == 429
+        assert not AgentKVJob.objects.exists()
 
 
 class TestFollowerRelease(MultiExtractorTestCase):
