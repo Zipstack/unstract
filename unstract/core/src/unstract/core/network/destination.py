@@ -14,24 +14,42 @@ dials a default when the setting is empty, what that default is
 the settings and those declarations. The host-level rules are
 ``ssrf.host_refusal``, shared with the webhook guard.
 
+Refused in every mode: link-local addresses (``169.254.0.0/16``, ``fe80::/10``)
+and the cloud metadata service (``fd00:ec2::254``, ``metadata.google.internal``),
+which almost no adapter or connector has a reason to use. See "Outside
+``enforce``" below. ``DESTINATION_GUARD_MODE`` decides about everything else.
+
 Settings, read from the environment:
 
 ``DESTINATION_GUARD_MODE``
-    ``off`` (the default): nothing is checked and nothing is resolved, so
+    ``off`` (the default): only the destinations above are refused, so
     docker-compose and on-prem installs, whose adapters routinely point at
-    Ollama, MinIO or a database on a private address, behave exactly as before.
-    ``report``: every refusal is logged and nothing is blocked, not even by an
-    error in the guard itself; the rollout step that shows what enforcement
-    would break. It does the same lookups as ``enforce``, so it adds the same
-    latency (bounded as below) to the calls it guards. ``enforce``: a refusal
-    raises :class:`DestinationRefusedError`.
+    Ollama, MinIO or a database on localhost, a private address or a container
+    name, keep working. ``report``: as ``off``, and everything ``enforce``
+    would refuse is logged but not blocked; the rollout step that shows what
+    enforcement would break. It does the same lookups as ``enforce``, so it
+    adds the same latency (bounded as below) to the calls it guards.
+    ``enforce``: any refusal raises :class:`DestinationRefusedError`.
     Any other value is treated as ``report`` and logged once as an error, so a
     typo neither breaks tenants nor goes unseen.
 
 ``DESTINATION_GUARD_ALLOWED_HOSTS``
     Comma-separated exact host names (case-insensitive, no wildcards, ports or
     ranges) that are exempt from the address check: in-cluster services that
-    tenants are meant to reach. An allowlisted name is not resolved.
+    tenants are meant to reach. An allowlisted name is not resolved. It applies
+    in every mode, so it is also how an install that does need a link-local
+    host (Podman's ``host.containers.internal`` can be one) allows it.
+
+Outside ``enforce``, a check must not break a setup that works, so it refuses
+only what it can tell is link-local or metadata. Names are looked up, because a
+name can point at such an address as well as a literal can, but a lookup that
+fails, times out or finds nothing lets the name through. A value the guard
+cannot read is let through too, unless one of those addresses or names is
+written in it; names in such a value are not looked up, as it may hold a
+credential. An error in the guard itself is logged and blocks nothing.
+Google credentials are not judged.
+
+The rest of this description is about ``enforce``, and what ``report`` logs.
 
 Platform-provided adapters are trusted by destination: a host and port taken
 from the ``FRICTION_LESS_*`` and ``PUBLIC_*`` adapter configs in the
@@ -93,6 +111,7 @@ the control, and OSS and on-prem deployments do not have it.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import os
@@ -100,6 +119,7 @@ import re
 import socket
 import threading
 import time
+import unicodedata
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -112,6 +132,7 @@ from urllib3.exceptions import LocationParseError
 from urllib3.util import parse_url
 
 from unstract.core.network.ssrf import (
+    _EMBEDS_IPV4,
     REFUSED_EMPTY_HOST,
     REFUSED_INTERNAL_LITERAL,
     REFUSED_NON_PUBLIC,
@@ -155,6 +176,8 @@ REFUSED_CREDENTIAL_TYPE = "unsupported-credential-type"
 REFUSED_CREDENTIAL_FORMAT = "unsupported-credential-format"
 REFUSED_NONEXISTENT = "nonexistent-name"
 REFUSED_TOO_MANY_HOSTS = "too-many-hosts"
+# Refused whatever the mode is.
+REFUSED_LINK_LOCAL_OR_METADATA = "link-local-or-metadata"
 # Reasons that say the check could not be completed, not that the destination
 # is wrong. A retry may pass, so the user is told to retry, not to change it.
 TRANSIENT_REASONS = frozenset({REFUSED_DNS_TIMEOUT, REFUSED_DNS_FAILURE})
@@ -187,6 +210,17 @@ MAX_HOSTS_PER_FIELD = 32
 # error that quick is likely brief, while a slow one is the OS resolver's own
 # timeout, and retrying it would hold the slot that long again.
 _DNS_RETRY_WITHIN_SECONDS = 0.5
+
+# What is refused in every mode. These are registry entries and documented
+# provider endpoints, not deployment addresses.
+_ALWAYS_REFUSED_NETWORKS = (
+    ipaddress.ip_network("169.254.0.0/16"),  # NOSONAR - IPv4 link-local (RFC 3927)
+    ipaddress.ip_network("fe80::/10"),  # NOSONAR - IPv6 link-local (RFC 4291)
+    ipaddress.ip_network("fd00:ec2::254/128"),  # NOSONAR - AWS metadata over IPv6
+)
+_ALWAYS_REFUSED_NAMES = frozenset({"metadata.google.internal"})
+# What separates hosts from the text around them in a value that does not parse.
+_NOT_HOST_CHARS_RE = re.compile(r"[^0-9A-Za-z._:-]+")
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
@@ -312,6 +346,11 @@ class DestinationRefusedError(ValueError):
             message = (
                 f"The destination in '{fields}' is not allowed. Adapters and "
                 "connectors must point at a public address."
+            )
+        elif any(r.reason == REFUSED_LINK_LOCAL_OR_METADATA for r in refusals):
+            message = (
+                f"The destination in '{fields}' is not allowed. Adapters and "
+                "connectors cannot use link-local or cloud metadata addresses."
             )
         elif any(
             r.reason in (REFUSED_CREDENTIAL_TYPE, REFUSED_CREDENTIAL_FORMAT)
@@ -1007,13 +1046,44 @@ def _is_trusted(endpoint: _Endpoint, trusted: frozenset[_Endpoint]) -> bool:
     )
 
 
+def _is_always_refused(host: str) -> bool:
+    """Whether a normalized host is itself refused in every mode: a link-local
+    or metadata address, in any form ``_as_ip`` reads, or a metadata name.
+    """
+    ip = _as_ip(host)
+    if ip is None:
+        return host in _ALWAYS_REFUSED_NAMES
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        elif any(ip in net for net in _EMBEDS_IPV4):
+            ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    return any(ip in net for net in _ALWAYS_REFUSED_NETWORKS)
+
+
+def _names_always_refused(value: Any, allowed: frozenset[str]) -> bool:
+    """Whether a value the guard cannot parse has an always-refused host
+    written in it. Only the text is examined; nothing is looked up.
+    """
+    # NFKC and the ideographic full stop: how clients map a non-ASCII host.
+    raw = unicodedata.normalize("NFKC", str(value)).replace("\u3002", ".")
+    for text in (raw, unquote(raw)):
+        for token in _NOT_HOST_CHARS_RE.split(text):
+            # Whole for an IPv6 address, in parts for ``host:port``.
+            for part in (token, *token.split(":")):
+                host = _normalize_host(part)
+                if host and host not in allowed and _is_always_refused(host):
+                    return True
+    return False
+
+
 # A stand-in for the lookup: a name's addresses (empty if it does not exist), or
 # the reason the lookup failed, exactly as ``_lookup`` answers.
 _Resolver = Callable[[str], "Iterable[str] | str"]
 
 
 class _Check:
-    """State shared by every endpoint of one ``find_refusals`` call."""
+    """State shared by every endpoint of one check."""
 
     def __init__(self, resolver: _Resolver | None, tenant: str) -> None:
         self.allowed = _allowed_hosts()
@@ -1030,21 +1100,13 @@ class _Check:
             return REFUSED_UNPARSEABLE
         if host in self.allowed or _is_trusted(endpoint, self.trusted):
             return None
-        addresses: Iterable[str] | None = None
-        loopback_name = host == "localhost" or host.endswith(".localhost")
-        if _as_ip(host) is None and not loopback_name:
+        addresses: _LookupResult | None = None
+        if self._needs_lookup(host):
             # Look up here rather than inside host_refusal, so a failed or
             # timed-out lookup can be told apart from a name that does not exist.
-            remaining = min(DNS_TIMEOUT_SECONDS, self.deadline - time.monotonic())
-            if remaining <= 0:
-                return REFUSED_DNS_TIMEOUT
-            if self.resolver is not None:
-                result = self.resolver(host)
-            else:
-                result = _lookup(host, remaining, self.tenant)
-            if isinstance(result, str):
-                return result
-            addresses = tuple(result)
+            addresses = self._addresses(host)
+            if isinstance(addresses, str):
+                return addresses
             if not addresses:
                 return REFUSED_NONEXISTENT
         reason = host_refusal(host, addresses=addresses)
@@ -1052,6 +1114,68 @@ class _Check:
         # which ``ssrf`` treats as retryable. Every name it sees here has
         # addresses, so this is only reached if that changes; refuse it.
         return REFUSED_DNS_FAILURE if reason == UNRESOLVABLE else reason
+
+    def always_refused(self, endpoint: _Endpoint) -> bool:
+        """Whether an endpoint is refused in every mode. A name whose lookup
+        fails, times out or finds nothing is not.
+        """
+        host = _normalize_host(endpoint.host)
+        if not _is_valid_host(host):
+            return _names_always_refused(endpoint.host, self.allowed)
+        if host in self.allowed or _is_trusted(endpoint, self.trusted):
+            return False
+        if _is_always_refused(host):
+            return True
+        if not self._needs_lookup(host):
+            return False
+        addresses = self._addresses(host)
+        return not isinstance(addresses, str) and any(
+            _is_always_refused(addr) for addr in addresses
+        )
+
+    @staticmethod
+    def _needs_lookup(host: str) -> bool:
+        loopback_name = host == "localhost" or host.endswith(".localhost")
+        return _as_ip(host) is None and not loopback_name
+
+    def _addresses(self, host: str) -> _LookupResult:
+        """What looking ``host`` up answers, within what is left of the budget."""
+        remaining = min(DNS_TIMEOUT_SECONDS, self.deadline - time.monotonic())
+        if remaining <= 0:
+            return REFUSED_DNS_TIMEOUT
+        if self.resolver is None:
+            return _lookup(host, remaining, self.tenant)
+        result = self.resolver(host)
+        return result if isinstance(result, str) else tuple(result)
+
+
+def _declared_value(
+    settings: Mapping[str, Any], field: str, declared: Declaration
+) -> tuple[DestinationKind, Any]:
+    """A field's kind and the value to judge: what its driver dials by default
+    when it is empty and the declaration says so, or None to skip the field.
+    """
+    default = None
+    if isinstance(declared, EmptyMeans):
+        kind, default = DestinationKind(declared.kind), declared.default
+    else:
+        kind = DestinationKind(declared)
+    value = settings.get(field)
+    # ``false`` is empty to a driver (``host or "localhost"``), like "".
+    if value is None or value is False or (isinstance(value, str) and not value.strip()):
+        value = default or None
+    return kind, value
+
+
+def _is_bad_port(raw_port: Any) -> bool:
+    """Whether a sibling port is set but is not a port. The driver splices it
+    into its connection string as it is (``5432?hostaddr=...``).
+    """
+    return (
+        raw_port is not None
+        and str(raw_port).strip() != ""
+        and _as_port(raw_port) is None
+    )
 
 
 def find_refusals(
@@ -1070,39 +1194,28 @@ def find_refusals(
     answers as ``_lookup`` does, a reason string when the lookup failed.
     ``tenant`` keys the per-tenant cap on DNS lookups in flight.
     """
-    check = _Check(resolver, tenant)
-    raw_port = settings.get("port")
-    sibling_port = _as_port(raw_port)
-    # A sibling port that is set but is not a port is spliced into the
-    # driver's connection string as it is (``5432?hostaddr=...``).
-    bad_sibling_port = (
-        raw_port is not None and str(raw_port).strip() != "" and sibling_port is None
-    )
+    return _find_refusals(settings, declarations, _Check(resolver, tenant))
+
+
+def _find_refusals(
+    settings: Mapping[str, Any],
+    declarations: Mapping[str, Declaration],
+    check: _Check,
+) -> list[DestinationRefusal]:
+    sibling_port = _as_port(settings.get("port"))
+    bad_sibling_port = _is_bad_port(settings.get("port"))
     refusals: list[DestinationRefusal] = []
 
     for field, declared in declarations.items():
-        default = None
-        if isinstance(declared, EmptyMeans):
-            kind, default = DestinationKind(declared.kind), declared.default
-        else:
-            kind = DestinationKind(declared)
-        value = settings.get(field)
+        kind, value = _declared_value(settings, field, declared)
+        if value is None:
+            continue
         if value is True:
             # A JSON ``true`` where a destination belongs is not one a driver
             # can dial as given, nor one the guard can read.
             refusals.append(DestinationRefusal(field, kind, REFUSED_UNPARSEABLE))
             continue
-        # ``false`` is empty to a driver (``host or "localhost"``), like "".
-        empty = value is None or value is False
-        if default is not None and (
-            empty or (isinstance(value, str) and not value.strip())
-        ):
-            value = default
-        elif empty:
-            continue
         if kind is DestinationKind.GCP_CREDENTIALS:
-            if isinstance(value, str) and not value.strip():
-                continue
             reason = _gcp_credentials_refusal(value)
             if reason is not None:
                 refusals.append(DestinationRefusal(field, kind, reason))
@@ -1115,8 +1228,6 @@ def find_refusals(
             # A list or mapping where a destination belongs is not something a
             # driver dials as given, and not something the guard can read.
             refusals.append(DestinationRefusal(field, kind, REFUSED_UNPARSEABLE))
-            continue
-        if not value.strip():
             continue
 
         if kind is DestinationKind.HOST_FRAGMENT:
@@ -1159,6 +1270,57 @@ def find_refusals(
     return refusals
 
 
+def _find_always_refused(
+    settings: Mapping[str, Any],
+    declarations: Mapping[str, Declaration],
+    check: _Check,
+) -> list[DestinationRefusal]:
+    """The declared destinations that are refused outside ``enforce`` too."""
+    raw_port = settings.get("port")
+    refusals: list[DestinationRefusal] = []
+    for field, declared in declarations.items():
+        kind, value = _declared_value(settings, field, declared)
+        if value is None or kind is DestinationKind.GCP_CREDENTIALS:
+            continue
+        host = ""
+        endpoints = _readable_endpoints(kind, value)
+        if endpoints is None:
+            refused = _names_always_refused(value, check.allowed)
+        else:
+            if kind in (DestinationKind.HOST, DestinationKind.MSSQL_SERVER):
+                endpoints = _with_port(endpoints, _as_port(raw_port))
+            match = next((e for e in endpoints if check.always_refused(e)), None)
+            refused = match is not None
+            if match is not None:
+                host = _normalize_host(match.host)
+                host = host if _is_valid_host(host) else ""
+        if (
+            not refused
+            and kind in (DestinationKind.HOST, DestinationKind.MSSQL_SERVER)
+            and _is_bad_port(raw_port)
+        ):
+            refused = _names_always_refused(raw_port, check.allowed)
+        if refused:
+            refusals.append(
+                DestinationRefusal(field, kind, REFUSED_LINK_LOCAL_OR_METADATA, host)
+            )
+    return refusals
+
+
+def _readable_endpoints(kind: DestinationKind, value: Any) -> list[_Endpoint] | None:
+    """The distinct endpoints a value names, or None if it cannot be read."""
+    if isinstance(value, int | float) and value is not True:
+        value = str(value)
+    if not isinstance(value, str):
+        return None
+    if kind is DestinationKind.HOST_FRAGMENT:
+        return [] if _HOST_FRAGMENT_RE.match(value.strip()) else None
+    try:
+        return list(dict.fromkeys(_ENDPOINT_PARSERS[kind](value)))
+    except _Unparseable:
+        return None
+
+
 def guard_destinations(
     settings: Mapping[str, Any],
     declarations: Mapping[str, Declaration],
@@ -1172,24 +1334,41 @@ def guard_destinations(
     ``subject`` names what is being checked in logs, e.g. ``adapter
     qdrant|41f6...``. ``tenant`` (the organization) keys the per-tenant DNS cap
     and is logged; ``context`` adds identifiers such as the instance id. In
-    ``enforce`` mode a refusal raises :class:`DestinationRefusedError`; in
-    ``report`` mode refusals, and any error in the guard, are only logged.
+    ``enforce`` mode any refusal raises :class:`DestinationRefusedError`. In
+    the other modes only a link-local or metadata destination does; ``report``
+    logs the other refusals, and an error in the guard is only logged.
     """
+    if not declarations:
+        return
     mode = current_mode()
-    if mode is Mode.OFF or not declarations:
-        return
-    try:
-        refusals = find_refusals(settings, declarations, tenant=tenant)
-    except Exception:
-        if mode is Mode.ENFORCE:
-            raise
-        # Report mode promises never to block; a guard bug must not either.
-        logger.exception("Destination guard failed on %s; nothing was blocked", subject)
-        return
-    if not refusals:
-        return
-    verdict = "refused" if mode is Mode.ENFORCE else "would refuse (report-only)"
     extra = " ".join(f"{k}={v}" for k, v in {"tenant": tenant, **(context or {})}.items())
+    refused: list[DestinationRefusal] = []
+    if mode is Mode.ENFORCE:
+        refused = find_refusals(settings, declarations, tenant=tenant)
+    else:
+        try:
+            # One check for both passes, so they share one DNS budget.
+            check = _Check(None, tenant)
+            refused = _find_always_refused(settings, declarations, check)
+            if mode is Mode.REPORT:
+                fields = {r.field for r in refused}
+                rest = {f: d for f, d in declarations.items() if f not in fields}
+                reported = _find_refusals(settings, rest, check)
+                _log_refusals("would refuse (report-only)", subject, reported, extra)
+        except Exception:
+            # Outside enforce a guard bug must not block anything by itself; a
+            # refusal found before it still stands.
+            logger.exception(
+                "Destination guard failed on %s; the error blocked nothing", subject
+            )
+    if refused:
+        _log_refusals("refused", subject, refused, extra)
+        raise DestinationRefusedError(refused)
+
+
+def _log_refusals(
+    verdict: str, subject: str, refusals: Iterable[DestinationRefusal], extra: str
+) -> None:
     for r in refusals:
         logger.warning(
             "Destination guard %s %s: field=%s kind=%s reason=%s host=%s %s",
@@ -1201,8 +1380,6 @@ def guard_destinations(
             r.host or "-",
             extra,
         )
-    if mode is Mode.ENFORCE:
-        raise DestinationRefusedError(refusals)
 
 
 __all__ = [
@@ -1217,6 +1394,7 @@ __all__ = [
     "REFUSED_DNS_TIMEOUT",
     "REFUSED_HOST_FRAGMENT",
     "REFUSED_INTERNAL_LITERAL",
+    "REFUSED_LINK_LOCAL_OR_METADATA",
     "REFUSED_NONEXISTENT",
     "REFUSED_ORACLE_ALIAS",
     "REFUSED_TOO_MANY_HOSTS",
