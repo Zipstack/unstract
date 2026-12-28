@@ -190,6 +190,15 @@ class LLMWhispererV2(X2TextAdapter):
             WhispererConfig.OUTPUT_MODE, OutputModes.LAYOUT_PRESERVING.value
         )
         enable_highlight = kwargs.get(X2TextConstants.ENABLE_HIGHLIGHT, False)
+        include_word_boxes = bool(kwargs.get(X2TextConstants.INCLUDE_WORD_BOXES, False))
+        auto_drop_to_native = bool(kwargs.get(X2TextConstants.AUTO_DROP_TO_NATIVE, False))
+        # The service needs line numbers for word boxes, and highlighting is what
+        # turns them on; without it the service would answer 400 after the upload.
+        if include_word_boxes and not enable_highlight:
+            raise ExtractorError(
+                "Word boxes need highlighting: enable highlight to include word boxes.",
+                status_code=400,
+            )
         if output_mode == OutputModes.IMAGE.value:
             # Highlighting produces line-level source references over extracted
             # text; image mode yields no text, so the combination is rejected
@@ -215,6 +224,8 @@ class LLMWhispererV2(X2TextAdapter):
         extra_params = WhispererRequestParams(
             tag=kwargs.get(X2TextConstants.TAGS),
             enable_highlight=enable_highlight,
+            include_word_boxes=include_word_boxes,
+            auto_drop_to_native=auto_drop_to_native,
         )
         response = LLMWhispererHelper.send_whisper_request(
             input_file_path=input_file_path,
@@ -234,6 +245,9 @@ class LLMWhispererV2(X2TextAdapter):
             confidence_metadata=(
                 response.get("confidence_metadata") if enable_highlight else None
             ),
+            # Gated like `confidence_metadata`, though the service only sends it
+            # when asked: a service that predates the option sends none.
+            word_metadata=(response.get("word_metadata") if include_word_boxes else None),
         )
 
         return TextExtractionResult(

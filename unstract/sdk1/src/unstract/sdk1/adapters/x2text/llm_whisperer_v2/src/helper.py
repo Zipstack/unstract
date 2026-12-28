@@ -298,6 +298,12 @@ class LLMWhispererHelper:
             WhispererConfig.ADD_LINE_NOS: extra_params.enable_highlight,
             WhispererConfig.INCLUDE_LINE_CONFIDENCE: extra_params.enable_highlight,
         }
+        # Sent only when asked: unset, the client leaves it out of the query, so
+        # a caller that does not ask sends today's request.
+        if extra_params.include_word_boxes:
+            params[WhispererConfig.INCLUDE_WORD_BOXES] = True
+        if extra_params.auto_drop_to_native:
+            params[WhispererConfig.AUTO_DROP_TO_NATIVE] = True
         logger.info(
             "HIGHLIGHT_DEBUG whisper params: ADD_LINE_NOS=%s",
             params.get(WhispererConfig.ADD_LINE_NOS),

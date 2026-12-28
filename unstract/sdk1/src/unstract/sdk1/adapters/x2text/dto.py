@@ -33,6 +33,21 @@ class TextExtractionMetadata:
     #: of the document, and no consumer that does not ask for it should carry
     #: that in memory.
     confidence_metadata: list[Any] | None = None
+    #: Every word on each line, with its box on the page, when the extractor
+    #: was asked for word boxes.
+    #:
+    #: Shape, as LLMWhisperer builds it: one entry per ``line_metadata`` row,
+    #: entry ``i`` describing the same line as ``line_metadata[str(i)]``, which
+    #: is line ``i + 1`` of ``extracted_text``. Each entry is a list of
+    #: ``{"text": str, "confidence": float, "box": [left, top, width, height]}``,
+    #: the box in fractions of the page as printed. A line with no words, or
+    #: one LLMWhisperer added itself (a rule or a table row), is an empty list.
+    #:
+    #: Kept beside ``line_metadata`` rather than inside its entries, because
+    #: callers copy ``line_metadata`` into highlight payloads and the words
+    #: would ride along. Optional and additive: ``None`` unless word boxes were
+    #: asked for, and ``None`` from a service that predates them.
+    word_metadata: list[Any] | None = None
 
 
 @dataclass
