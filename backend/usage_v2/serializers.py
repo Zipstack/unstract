@@ -30,8 +30,13 @@ class UsageRecordCreateSerializer(serializers.Serializer):
     model_name = serializers.CharField(required=True, allow_blank=False)
     usage_type = serializers.CharField(required=True, allow_blank=False)
 
-    workflow_id = serializers.CharField(required=False, allow_blank=True, default="")
-    execution_id = serializers.CharField(required=False, allow_blank=True, default="")
+    # Studio runs may send null; store it like a missing id.
+    workflow_id = serializers.CharField(
+        required=False, allow_blank=True, allow_null=True, default=""
+    )
+    execution_id = serializers.CharField(
+        required=False, allow_blank=True, allow_null=True, default=""
+    )
     run_id = serializers.UUIDField(required=False, allow_null=True, default=None)
     llm_usage_reason = serializers.CharField(
         required=False, allow_null=True, allow_blank=True, default=None
@@ -52,6 +57,12 @@ class UsageRecordCreateSerializer(serializers.Serializer):
     )
     # Opaque carrier forwarded to post-write hooks; OSS never reads it.
     cloud_extras = serializers.DictField(required=False, allow_null=True, default=None)
+
+    def validate_workflow_id(self, value: str | None) -> str:
+        return value or ""
+
+    def validate_execution_id(self, value: str | None) -> str:
+        return value or ""
 
 
 class UsageBatchCreateSerializer(serializers.Serializer):
