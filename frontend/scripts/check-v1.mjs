@@ -723,23 +723,42 @@ function nativeControl(opening) {
   return jsxAttr(opening, "role") === "tooltip" ? "tooltip" : undefined;
 }
 
+/* `Portal`, `X.Portal`, and Radix's named exports such as `PopoverPortal`. */
 const isPortalName = (name) =>
-  (name.type === "JSXIdentifier" && name.name === "Portal") ||
-  (name.type === "JSXMemberExpression" && name.property.name === "Portal");
+  (name.type === "JSXIdentifier" && /Portal$/.test(name.name)) ||
+  (name.type === "JSXMemberExpression" && /Portal$/.test(name.property.name));
 
+/* `document.body`, also reached through `window` or `globalThis`. */
 function isDocumentBody(node) {
   const member = unwrap(node);
+  if (
+    member?.type !== "MemberExpression" ||
+    member.computed ||
+    member.property.name !== "body"
+  ) {
+    return false;
+  }
+  const doc = unwrap(member.object);
   return (
-    member?.type === "MemberExpression" &&
-    !member.computed &&
-    unwrap(member.object)?.name === "document" &&
-    member.property.name === "body"
+    doc?.name === "document" ||
+    (doc?.type === "MemberExpression" &&
+      !doc.computed &&
+      doc.property.name === "document" &&
+      ["window", "globalThis"].includes(unwrap(doc.object)?.name))
   );
 }
 
-/* A className built by a template with holes or by `+`. */
+function portalContainer(opening) {
+  const attr = opening.attributes.find(
+    (a) => a.type === "JSXAttribute" && a.name.name === "container",
+  );
+  return attr && unwrap(attr.value?.expression);
+}
+
+/* A className, or a prop such as listClassName, built by a template with
+ * holes, by `+` or by joining an array. */
 function isBuiltClassName(attr) {
-  if (attr.name.name !== "className") {
+  if (!/^(className|\w+ClassName)$/.test(attr.name.name)) {
     return false;
   }
   return isBuiltString(unwrap(attr.value?.expression));
@@ -752,6 +771,12 @@ function isBuiltString(value) {
       return value.expressions.length > 0;
     case "BinaryExpression":
       return value.operator === "+";
+    case "CallExpression":
+      return (
+        unwrap(value.callee)?.type === "MemberExpression" &&
+        value.callee.property?.name === "join" &&
+        unwrap(value.callee.object)?.type === "ArrayExpression"
+      );
     case "ConditionalExpression":
       return (
         isBuiltString(unwrap(value.consequent)) ||
@@ -883,7 +908,10 @@ function* elementBypasses(node, rel) {
       rule: "native",
     };
   }
-  if (isPortalName(node.name) && !jsxAttr(node, "container")) {
+  if (
+    isPortalName(node.name) &&
+    (!jsxAttr(node, "container") || isDocumentBody(portalContainer(node)))
+  ) {
     yield { msg: PORTAL_MSG, rule: "portal" };
   }
 }

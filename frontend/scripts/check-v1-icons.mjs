@@ -197,11 +197,18 @@ function lucideLocals(ast) {
   return locals;
 }
 
+/* A member such as `ACTION_ICONS.add` is named by its object, which says it
+ * holds icons. */
 function jsxName(name) {
   if (name.type === "JSXIdentifier") {
     return name.name;
   }
-  return name.type === "JSXMemberExpression" ? name.property.name : "";
+  if (name.type !== "JSXMemberExpression") {
+    return "";
+  }
+  return /icons?$/i.test(name.object.name ?? "")
+    ? "Icon"
+    : name.property.name;
 }
 
 const isIconElement = (name, lucide) =>

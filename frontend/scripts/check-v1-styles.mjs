@@ -410,7 +410,7 @@ function isClassString(text) {
 /* S9: `ui:focus-visible:ring-2`, `ui:focus:hover:outline-primary`,
  * `ui:group-focus-visible/row:ring-2`; not outline-none. */
 const FOCUS_RING_RE =
-  /^ui:(?:[^:]+:)*(?:[a-z]+-)*focus(?:-visible|-within)?(?:\/[\w-]+)?:(?:[^:]+:)*(?:ring|outline)(?:-|$)/;
+  /^ui:(?:[^:]+:)*(?:[a-z]+-)*(?:\[:)?focus(?:-visible|-within)?\]?(?:\/[\w-]+)?:(?:[^:]+:)*(?:inset-)?(?:ring|outline)(?:-|$)/;
 const isBespokeFocus = (token) =>
   FOCUS_RING_RE.test(token) && !token.endsWith(":outline-none");
 

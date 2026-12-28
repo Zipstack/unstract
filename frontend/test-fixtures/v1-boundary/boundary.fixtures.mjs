@@ -191,6 +191,7 @@ const CASES = parseTable(`
   v1-styles-focus-ring           | lint:v1         | Draw focus with ui:focus-visible:focus-ring
   v1-styles-focus-stacked        | lint:v1         | Draw focus with ui:focus-visible:focus-ring
   v1-styles-focus-group          | lint:v1         | Draw focus with ui:focus-visible:focus-ring
+  v1-styles-focus-arbitrary      | lint:v1         | Draw focus with ui:focus-visible:focus-ring
   # Core components: one component per job, built in components/ui/.
   v1-radix-outside-ui            | lint:v1         | Radix is imported only in components/ui/
   v1-native-table                | lint:v1         | No native table outside components/ui/
@@ -203,15 +204,19 @@ const CASES = parseTable(`
   v1-confirm-callback-ok         | lint:v1         | -
   v1-confirm-method-param-ok     | lint:v1         | -
   v1-portal-no-container         | lint:v1         | Pass container={getPortalContainer()}
+  v1-portal-container-body       | lint:v1         | Pass container={getPortalContainer()}
+  v1-portal-named-export         | lint:v1         | Pass container={getPortalContainer()}
   v1-portal-document-body        | lint:v1         | Pass container={getPortalContainer()}
   v1-portal-reactdom-namespace   | lint:v1         | Pass container={getPortalContainer()}
   v1-portal-renamed              | lint:v1         | Pass container={getPortalContainer()}
   v1-portal-container-ok         | lint:v1         | -
   v1-classname-template          | lint:v1         | Merge classes with cn()
   v1-classname-conditional       | lint:v1         | Merge classes with cn()
+  v1-classname-prop-join         | lint:v1         | Merge classes with cn()
   v1-classname-cn-ok             | lint:v1         | -
   v1-clsx-import                 | lint:v1         | Import clsx, classnames and tailwind-merge only in lib/cn.ts
   v1-icon-size-prop              | lint:v1         | Size icons with a ui:size-* class
+  v1-icon-member-map             | lint:v1         | Size icons with a ui:size-* class
   v1-icon-bare-name              | lint:v1         | Size icons with a ui:size-* class
   v1-icon-size-class-ok          | lint:v1         | -
   # Quality (P0-T10): accessibility rules, and every other warning, fail v1.
