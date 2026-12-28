@@ -43,3 +43,17 @@ export function reloadOnce(
   reload();
   return true;
 }
+
+function sessionStore(): Storage | null {
+  try {
+    return window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+export function recoverFromStaleChunk(error: unknown): void {
+  if (isChunkLoadError(error)) {
+    reloadOnce(sessionStore(), () => window.location.reload());
+  }
+}
