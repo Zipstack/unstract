@@ -31,8 +31,9 @@ import {
   ORG_ID,
   RIG_MANAGED,
 } from "./env.ts";
+import { ORG_SETUP, setUpOrg } from "./org-setup.ts";
 import { settle } from "./settle.ts";
-import { test as base } from "./tags.ts";
+import { test as base } from "./storage.ts";
 
 /**
  * A seeded user's role. `admin` is the stack's seeded user; any other role
@@ -232,24 +233,38 @@ async function selectOrg(context: BrowserContext): Promise<Attempt<SignedIn>> {
   return { ok: true, value: { org: routedOrganization(org, body), userId } };
 }
 
+/** Transport errors where the backend closed the socket without a response. */
+const DROPPED_CONNECTION = /socket hang up|ECONNRESET/;
+
 async function loginOss(
   context: BrowserContext,
   creds: Credentials,
 ): Promise<Attempt<SignedIn>> {
   const step = "POST /api/v1/login";
-  const login = await settledResponse(
-    context.request.post(`${BACKEND_URL}/api/v1/login`, {
-      form: { username: creds.username, password: creds.password },
-      maxRedirects: 0,
-      failOnStatusCode: false,
-    }),
-  );
+  const post = () =>
+    settledResponse(
+      context.request.post(`${BACKEND_URL}/api/v1/login`, {
+        form: { username: creds.username, password: creds.password },
+        maxRedirects: 0,
+        failOnStatusCode: false,
+      }),
+    );
+  let login = await post();
+  // A connection the backend dropped before answering gets one more try; any
+  // answer, a refusal included, is final.
+  let retried = "";
+  if (login instanceof Error && DROPPED_CONNECTION.test(login.message)) {
+    console.warn(`${step}: ${login.message}; retrying once`);
+    retried = `first try: ${login.message}; second try: `;
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    login = await post();
+  }
   if (login instanceof Error) {
-    return failed(step, login.message);
+    return failed(step, `${retried}${login.message}`);
   }
   // 200 is the login form re-rendering: bad credentials, or not an OSS stack.
   if (login.status() !== 302) {
-    return failed(step, `expected 302, got ${login.status()}`);
+    return failed(step, `${retried}expected 302, got ${login.status()}`);
   }
   return await selectOrg(context);
 }
@@ -374,15 +389,18 @@ async function authenticate(
 interface AuthFixtures {
   /** Which seeded user signs in: `test.use({ role: "viewer" })`. */
   role: Role;
+  /** Org-scoped POSTs after sign-in: this run's UNSTRACT_E2E_ORG_SETUP unless a spec overrides it. */
+  orgSetup: readonly string[];
   session: Session;
   app: App;
 }
 
 export const test = base.extend<AuthFixtures>({
   role: ["admin", { option: true }],
+  orgSetup: [ORG_SETUP, { option: true }],
 
   session: [
-    async ({ page, context, role }, use) => {
+    async ({ page, context, role, orgSetup }, use) => {
       const creds = credentialsFor(role);
       if (!creds) {
         const reason = `no credentials for role "${role}": set UNSTRACT_E2E_${roleEnvKey(role)}_USER and _PASSWORD`;
@@ -411,6 +429,7 @@ export const test = base.extend<AuthFixtures>({
         test.skip(true, reason);
         return;
       }
+      await setUpOrg(context, signedIn.org.id, orgSetup);
       await use({
         role,
         mode,

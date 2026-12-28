@@ -9,7 +9,70 @@
 import type { PageKey, RegistryEntry } from "./types";
 
 /** Every declared v1 page, live or not. */
-export const PAGES: readonly RegistryEntry[] = [];
+export const PAGES: readonly RegistryEntry[] = [
+  {
+    // LLMWhisperer's My Account: its host page renders the page.lw-account
+    // slot, which the cloud llmw plugin fills.
+    page: "LW05",
+    v1Routes: ["/llm-whisperer/:orgName/account"],
+    replaces: ["/llm-whisperer/:orgName/account"],
+    access: "authenticated",
+    toV0: {
+      "/llm-whisperer/:orgName/account": "/llm-whisperer/:orgName/account",
+    },
+    toV1: {
+      "/llm-whisperer/:orgName/account": "/llm-whisperer/:orgName/account",
+    },
+    toggle: false,
+    distributions: ["cloud"],
+    registeredBy: "P7-T08",
+  },
+  {
+    // LLMWhisperer's marketplace landing, at Tackle's static redirect URL and
+    // the organisation's own; signed-out buyers start sign-up from it.
+    page: "PORT-LW-MARKETPLACE",
+    v1Routes: [
+      "/llm-whisperer/marketplace-landing",
+      "/llm-whisperer/:orgName/marketplace-landing",
+    ],
+    replaces: [
+      "/llm-whisperer/marketplace-landing",
+      "/llm-whisperer/:orgName/marketplace-landing",
+    ],
+    access: "public",
+    toV0: {
+      "/llm-whisperer/marketplace-landing":
+        "/llm-whisperer/marketplace-landing",
+      "/llm-whisperer/:orgName/marketplace-landing":
+        "/llm-whisperer/:orgName/marketplace-landing",
+    },
+    toV1: {
+      "/llm-whisperer/marketplace-landing":
+        "/llm-whisperer/marketplace-landing",
+      "/llm-whisperer/:orgName/marketplace-landing":
+        "/llm-whisperer/:orgName/marketplace-landing",
+    },
+    toggle: false,
+    distributions: ["cloud"],
+    registeredBy: "P9-T04",
+  },
+  {
+    // LLMWhisperer's custom plan checkout: hands the user to Stripe.
+    page: "PORT-LW-CHECKOUT",
+    v1Routes: ["/llm-whisperer/custom-checkout"],
+    replaces: ["/llm-whisperer/custom-checkout"],
+    access: "authenticated",
+    toV0: {
+      "/llm-whisperer/custom-checkout": "/llm-whisperer/custom-checkout",
+    },
+    toV1: {
+      "/llm-whisperer/custom-checkout": "/llm-whisperer/custom-checkout",
+    },
+    toggle: false,
+    distributions: ["cloud"],
+    registeredBy: "P9-T04",
+  },
+];
 
 /** The pages users get as v1 (D9): a page's go-live task adds its key here. */
 export const REGISTERED_PAGES: readonly PageKey[] = [];
@@ -59,5 +122,21 @@ export const DEMO_PAGES: readonly RegistryEntry[] = [
     toggle: false,
     distributions: ["oss", "cloud", "onprem"],
     registeredBy: "P1-T21",
+  },
+  {
+    // Proves the LLMWhisperer shell.
+    page: "DEMO-LLMW",
+    v1Routes: ["/llm-whisperer/:orgName/v1-demo"],
+    replaces: ["/llm-whisperer/:orgName/v0-demo"],
+    access: "authenticated",
+    toV0: {
+      "/llm-whisperer/:orgName/v1-demo": "/llm-whisperer/:orgName/v0-demo",
+    },
+    toV1: {
+      "/llm-whisperer/:orgName/v0-demo": "/llm-whisperer/:orgName/v1-demo",
+    },
+    toggle: false,
+    distributions: ["cloud"],
+    registeredBy: "P2-T03",
   },
 ];

@@ -24,7 +24,9 @@ export type AppShellProps = Readonly<{
   resolveUrl: UrlResolver;
   /** Rail destinations this build's plugins provide (`registry.rail`). */
   pluginDestinations: readonly RailDestination[];
+  /** The top bar's search control; style it with SIDEBAR_ICON_BUTTON_CLASS. */
   search?: ReactNode;
+  /** The top bar's notifications control; style it with SIDEBAR_ICON_BUTTON_CLASS. */
   notifications?: ReactNode;
   children: ReactNode;
 }>;

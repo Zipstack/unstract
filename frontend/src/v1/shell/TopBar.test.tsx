@@ -107,6 +107,29 @@ describe("TopBar", () => {
     expect(divider(container)).not.toBeNull();
   });
 
+  it("hides the divider when the controls passed render nothing", () => {
+    // jsdom loads no Tailwind CSS, so this checks the structure the classes
+    // act on: an empty controls group the divider follows as its peer.
+    const Nothing = () => null;
+    const { container } = setup({ notifications: <Nothing /> });
+    const line = divider(container);
+    const controls = line?.previousElementSibling;
+    expect(controls).toHaveAttribute("data-slot", "top-bar-controls");
+    expect(controls?.matches(":empty")).toBe(true);
+    expect(controls).toHaveClass("ui:peer", "ui:empty:hidden");
+    expect(line).toHaveClass("ui:peer-empty:hidden");
+  });
+
+  it("keeps the divider's peer non-empty when a control renders", () => {
+    const { container } = setup({ search: SEARCH });
+    const controls = divider(container)?.previousElementSibling;
+    expect(controls).toHaveAttribute("data-slot", "top-bar-controls");
+    expect(controls?.matches(":empty")).toBe(false);
+    expect(controls).toContainElement(
+      screen.getByRole("button", { name: "Search" }),
+    );
+  });
+
   it("a consumer's popover anchors to its own trigger and returns focus to it", async () => {
     const search = (
       <Popover>

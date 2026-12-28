@@ -7,7 +7,7 @@ import { Link } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppShell } from "./AppShell";
 import { ContextBar, TabBar } from "./bars";
-import { DOCUMENT_STUDIO } from "./destinations";
+import { DOCUMENT_STUDIO, LLM_WHISPERER } from "./destinations";
 import { UnsupportedWidth } from "./UnsupportedWidth";
 
 const TABS = [
@@ -462,6 +462,68 @@ function viewport(width: number) {
     }),
   );
 }
+
+describe("AppShell for LLMWhisperer", () => {
+  function LlmWhispererShell() {
+    return (
+      <AppShell
+        product={LLM_WHISPERER}
+        resolveUrl={() => null}
+        pluginDestinations={[
+          "lw-dashboard",
+          "lw-api-keys",
+          "lw-playground",
+          "lw-account",
+        ]}
+      >
+        <ContextBar
+          title="Sample_Acord_Form.pdf"
+          back={{
+            to: "/llm-whisperer/example-org/playground",
+            label: "Back to Playground",
+          }}
+          subtitle={<span>2 pages</span>}
+        />
+        <TabBar
+          label="Result views"
+          tabs={[
+            { value: "text", label: "Extracted text" },
+            { value: "confidence", label: "Confidence" },
+            { value: "raw", label: "Raw response" },
+          ]}
+          value="text"
+          onValueChange={() => undefined}
+        />
+        <p>Page content</p>
+      </AppShell>
+    );
+  }
+
+  it("lists its four destinations in the rail, in order", () => {
+    renderV1(<LlmWhispererShell />, {
+      route: "/llm-whisperer/example-org/playground",
+    });
+    const nav = screen.getByRole("navigation", { name: "Main" });
+    expect(
+      within(nav)
+        .getAllByRole("link")
+        .map((link) => link.textContent),
+    ).toEqual(["Dashboard", "API Keys", "Playground", "My Account"]);
+  });
+
+  it("has no accessibility violations in light, dark and unstract", async () => {
+    for (const theme of ["light", "dark", "unstract"] as const) {
+      const { container, unmount } = renderV1(<LlmWhispererShell />, {
+        route: "/llm-whisperer/example-org/playground",
+        theme,
+      });
+      await expect(container, theme).toHaveNoA11yViolations({
+        rules: { region: { enabled: true } },
+      });
+      unmount();
+    }
+  });
+});
 
 describe("UnsupportedWidth", () => {
   it("shows the notice below the minimum width and the page at or above it", () => {

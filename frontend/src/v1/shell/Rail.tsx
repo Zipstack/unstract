@@ -18,6 +18,7 @@ import {
 import { underModalLayer } from "./modalLayer";
 import { PlatformFlyout } from "./PlatformFlyout";
 import { RailItem } from "./RailItem";
+import { isApplePlatform } from "./search/shortcut";
 import { SIDEBAR_ICON_BUTTON_CLASS } from "./sidebar";
 
 export type RailProps = Readonly<{
@@ -30,7 +31,25 @@ export type RailProps = Readonly<{
 
 /** The toggle shortcut as its tooltip shows it: ⌘B on Apple platforms, Ctrl+B elsewhere. */
 export function railShortcutLabel(platform: string): string {
-  return /Mac|iPhone|iPad|iPod/.test(platform) ? "⌘B" : "Ctrl+B";
+  return isApplePlatform(platform) ? "⌘B" : "Ctrl+B";
+}
+
+/** With both held the press is another shortcut's, so the rail leaves it alone. */
+function hasShortcutModifier(event: KeyboardEvent): boolean {
+  return isApplePlatform()
+    ? event.metaKey && !event.ctrlKey
+    : event.ctrlKey && !event.metaKey;
+}
+
+/**
+ * The key that types "b", wherever the layout puts it. A layout with no
+ * Latin letters (Cyrillic, Greek) is read by position instead.
+ */
+function isShortcutKey(event: KeyboardEvent): boolean {
+  if (event.key.toLowerCase() === "b") {
+    return true;
+  }
+  return event.code === "KeyB" && !/^[a-z]$/i.test(event.key);
 }
 
 /** True when B there belongs to text editing ("bold"), not to the rail. */
@@ -44,20 +63,21 @@ function isEditable(target: EventTarget | null): boolean {
 }
 
 /**
- * Ctrl+B or ⌘B anywhere outside a text field toggles the rail; a held key
- * toggles once. A key another handler has already claimed, or one pressed
- * while a modal layer is open, is left alone (and not prevented).
+ * ⌘B on Apple platforms, Ctrl+B elsewhere, anywhere outside a text field
+ * toggles the rail; a held key toggles once. A key another handler has
+ * already claimed, or one pressed while a modal layer is open, is left alone
+ * (and not prevented).
  */
 function useToggleShortcut(toggle: () => void): void {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (
         !event.defaultPrevented &&
-        (event.metaKey || event.ctrlKey) &&
+        hasShortcutModifier(event) &&
         !event.repeat &&
         !event.altKey &&
         !event.shiftKey &&
-        event.key.toLowerCase() === "b" &&
+        isShortcutKey(event) &&
         !isEditable(event.target) &&
         !underModalLayer()
       ) {

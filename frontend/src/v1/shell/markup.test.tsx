@@ -1,32 +1,36 @@
 import { Button } from "@v1/components/ui/button";
+import type { RailDestination } from "@v1/lib/icons";
 import type { RailState } from "@v1/lib/rail";
 import { useRailStore } from "@v1/stores/rail";
 import { mockMatchMedia, renderV1 } from "@v1/test";
+import type { ReactNode } from "react";
 import { expect, it } from "vitest";
 import { AppShell } from "./AppShell";
 import { ContextBar, TabBar } from "./bars";
-import { DOCUMENT_STUDIO } from "./destinations";
+import {
+  DOCUMENT_STUDIO,
+  LLM_WHISPERER,
+  type ShellProduct,
+} from "./destinations";
 
 // React's useId values come from a counter shared by every render in the
 // file, so they are replaced with a stable placeholder.
 const stableIds = (html: string) => html.replace(/_r_[0-9a-z]+_/g, "_id_");
 
-/** The three-bar shell (frame 586:28) with the rail in `state`. */
-function shellMarkup(state: RailState): string {
-  // happy-dom's window is 1024 wide, which would collapse the rail as narrow.
-  mockMatchMedia();
-  useRailStore.setState({
-    stored: state,
-    state,
-    narrow: false,
-    touched: false,
-  });
-  const { container, unmount } = renderV1(
-    <AppShell
-      product={DOCUMENT_STUDIO}
-      resolveUrl={() => null}
-      pluginDestinations={["agentic-studio"]}
-    >
+type Frame = Readonly<{
+  product: ShellProduct;
+  pluginDestinations: readonly RailDestination[];
+  route: string;
+  page: ReactNode;
+}>;
+
+/** Document Studio's three-bar shell (frame 586:28). */
+const DOCUMENT_STUDIO_FRAME: Frame = {
+  product: DOCUMENT_STUDIO,
+  pluginDestinations: ["agentic-studio"],
+  route: "/example-org/tools/1",
+  page: (
+    <>
       <ContextBar
         title="Sample Credit Card Parser Automation"
         back={{ to: "/example-org/tools", label: "Back to Prompt Studio" }}
@@ -43,8 +47,64 @@ function shellMarkup(state: RailState): string {
         onValueChange={() => undefined}
       />
       <p>Your screen content</p>
+    </>
+  ),
+};
+
+/** LLMWhisperer's three-bar shell (frames LW02 and LW01), every destination provided. */
+const LLM_WHISPERER_FRAME: Frame = {
+  product: LLM_WHISPERER,
+  pluginDestinations: [
+    "lw-dashboard",
+    "lw-api-keys",
+    "lw-playground",
+    "lw-account",
+  ],
+  route: "/llm-whisperer/example-org/playground",
+  page: (
+    <>
+      <ContextBar
+        title="Sample_Acord_Form.pdf"
+        back={{
+          to: "/llm-whisperer/example-org/playground",
+          label: "Back to Playground",
+        }}
+        subtitle={<span>2 pages</span>}
+      />
+      <TabBar
+        label="Result views"
+        tabs={[
+          { value: "text", label: "Extracted text" },
+          { value: "confidence", label: "Confidence" },
+          { value: "raw", label: "Raw response" },
+        ]}
+        value="text"
+        onValueChange={() => undefined}
+      />
+      <p>Your screen content</p>
+    </>
+  ),
+};
+
+/** The frame's shell with the rail in `state`. */
+function shellMarkup(frame: Frame, state: RailState): string {
+  // happy-dom's window is 1024 wide, which would collapse the rail as narrow.
+  mockMatchMedia();
+  useRailStore.setState({
+    stored: state,
+    state,
+    narrow: false,
+    touched: false,
+  });
+  const { container, unmount } = renderV1(
+    <AppShell
+      product={frame.product}
+      resolveUrl={() => null}
+      pluginDestinations={frame.pluginDestinations}
+    >
+      {frame.page}
     </AppShell>,
-    { route: "/example-org/tools/1" },
+    { route: frame.route },
   );
   const html = stableIds((container.firstChild as HTMLElement).outerHTML);
   unmount();
@@ -56,10 +116,24 @@ function shellMarkup(state: RailState): string {
  * class change shows in review. Markdown rather than a `.snap`, because v1
  * holds no `.snap` files.
  */
-it("matches the committed markup of the shell, expanded and collapsed", async () => {
+it("matches the committed markup of each product's shell, expanded and collapsed", async () => {
   const sections = [
-    ["Three bars, rail expanded", shellMarkup("expanded")],
-    ["Three bars, rail collapsed", shellMarkup("collapsed")],
+    [
+      "Three bars, rail expanded",
+      shellMarkup(DOCUMENT_STUDIO_FRAME, "expanded"),
+    ],
+    [
+      "Three bars, rail collapsed",
+      shellMarkup(DOCUMENT_STUDIO_FRAME, "collapsed"),
+    ],
+    [
+      "LLMWhisperer, rail expanded",
+      shellMarkup(LLM_WHISPERER_FRAME, "expanded"),
+    ],
+    [
+      "LLMWhisperer, rail collapsed",
+      shellMarkup(LLM_WHISPERER_FRAME, "collapsed"),
+    ],
   ] as const;
   const doc = [
     "# Shell markup",

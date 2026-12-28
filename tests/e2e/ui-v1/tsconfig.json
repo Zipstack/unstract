@@ -13,7 +13,11 @@
     "isolatedModules": true,
     "allowImportingTsExtensions": true,
     "noEmit": true,
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "paths": {
+      "@v1": ["../../../frontend/src/v1/index.ts"],
+      "@v1/*": ["../../../frontend/src/v1/*"]
+    }
   },
   "include": ["**/*.ts"],
   "exclude": ["node_modules", "reports", "test-results", "playwright-report"]

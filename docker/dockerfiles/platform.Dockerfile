@@ -17,6 +17,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     OTEL_LOGS_EXPORTER=none \
     OTEL_SERVICE_NAME=unstract_platform
 
+# Copy packages into the venv instead of hard-linking them from uv's cache, and
+# keep no cache in the image. NLTK's path guard (nltk>=3.10.3) refuses to read a
+# file with more than one hard link, so llama-index-core 0.14 fails to load its
+# bundled NLTK stopwords from a hard-linked install. The cache would only add the
+# size of every installed package again.
+ENV UV_LINK_MODE=copy \
+    UV_NO_CACHE=1
+
 # Install system dependencies and create user in one layer
 RUN apt-get update \
     && apt-get --no-install-recommends install -y \

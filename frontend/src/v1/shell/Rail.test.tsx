@@ -3,7 +3,7 @@ import { Drawer } from "@v1/components/ui/overlay";
 import { RAIL_NARROW_QUERY } from "@v1/lib/rail";
 import { createRailStore } from "@v1/stores/rail";
 import { renderV1 } from "@v1/test";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DOCUMENT_STUDIO,
   type RailGroup,
@@ -166,29 +166,71 @@ describe("Rail", () => {
     );
   });
 
-  it("describes each item by its tooltip, expanded and collapsed", () => {
+  const focusItem = (role: "link" | "button", name: string) => {
+    const item = screen.getByRole(role, { name });
+    act(() => item.focus());
+    return item;
+  };
+  const bubble = () => document.querySelector('[data-slot="tooltip"]');
+  // A link (RailItem) and a flyout trigger (PlatformFlyout) share one rule.
+  const KINDS = [
+    ["link", "Workflows", "Build no-code data workflows for unstructured data"],
+    ["button", "Platform", "Settings for the platform"],
+  ] as const;
+  const undescribed: readonly RailGroup[] = groups.map((group) => ({
+    ...group,
+    items: group.items.map((item) => ({ ...item, description: undefined })),
+  }));
+
+  it.each(
+    KINDS,
+  )("describes a %s by its tooltip, expanded and collapsed", (role, name, description) => {
     const { store } = setup();
-    const first = screen.getByRole("link", { name: "Prompt Studio" });
-    act(() => first.focus());
-    expect(first).toHaveAccessibleDescription(
-      "Create structured data from unstructured documents",
-    );
-    const expanded = document.querySelector('[data-slot="tooltip"]');
-    expect(expanded).toHaveTextContent(
-      /^Create structured data from unstructured documents$/,
-    );
-    act(() => first.blur());
+    const expanded = focusItem(role, name);
+    expect(expanded).toHaveAccessibleDescription(description);
+    expect(bubble()).toHaveTextContent(new RegExp(`^${description}$`));
+    act(() => expanded.blur());
     act(() => store.getState().toggle());
-    const collapsed = screen.getByRole("link", { name: "Workflows" });
-    act(() => collapsed.focus());
-    expect(collapsed).toHaveAccessibleDescription(
-      "Build no-code data workflows for unstructured data",
-    );
-    const surface = document.querySelector('[data-slot="tooltip"]');
-    expect(surface).toHaveTextContent(
-      "WorkflowsBuild no-code data workflows for unstructured data",
-    );
-    expect(surface).toHaveAttribute("data-side", "right");
+    const collapsed = focusItem(role, name);
+    expect(collapsed).toHaveAccessibleDescription(description);
+    // The bubble repeats `content` for screen readers when it has a title.
+    expect(bubble()).toHaveTextContent(new RegExp(`^${name}${description}`));
+    expect(bubble()).toHaveAttribute("data-side", "right");
+  });
+
+  it.each(
+    KINDS,
+  )("gives a %s without a description no tooltip when expanded, and its label alone when collapsed", (role, name) => {
+    const { store } = setup({ rail: undescribed });
+    const expanded = focusItem(role, name);
+    expect(expanded).toHaveFocus();
+    expect(bubble()).toBeNull();
+    expect(expanded).not.toHaveAccessibleDescription();
+    act(() => expanded.blur());
+    act(() => store.getState().toggle());
+    focusItem(role, name);
+    expect(bubble()).toHaveTextContent(new RegExp(`^${name}$`));
+    expect(bubble()).toHaveAttribute("data-side", "right");
+  });
+
+  it.each(
+    KINDS,
+  )("keeps focus on a %s without a description as the rail toggles", (role, name) => {
+    const { store } = setup({ rail: undescribed });
+    const item = focusItem(role, name);
+    act(() => store.getState().toggle());
+    expect(item).toHaveFocus();
+    act(() => store.getState().toggle());
+    expect(item).toHaveFocus();
+  });
+
+  it("renders its toggle and no items when given no groups", () => {
+    setup({ rail: [] });
+    expect(
+      screen.getByRole("button", { name: "Collapse sidebar" }),
+    ).toBeInTheDocument();
+    expect(within(nav()).queryAllByRole("list")).toHaveLength(0);
+    expect(within(nav()).queryAllByRole("link")).toHaveLength(0);
   });
 
   it("toggles from the head-row button, which names the action and the nav it controls", async () => {
@@ -219,39 +261,84 @@ describe("Rail", () => {
     expect(railShortcutLabel("")).toBe("Ctrl+B");
   });
 
-  it("toggles on Ctrl+B and on Meta+B", async () => {
-    const { user, store } = setup();
-    await user.keyboard("{Control>}b{/Control}");
-    expect(store.getState().state).toBe("collapsed");
-    await user.keyboard("{Meta>}b{/Meta}");
-    expect(store.getState().state).toBe("expanded");
+  /** A keydown as a browser sends it (bubbling, cancelable), dispatched on `target`. */
+  const keydown = (init: KeyboardEventInit, target: EventTarget = window) => {
+    const event = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      ...init,
+    });
+    act(() => {
+      target.dispatchEvent(event);
+    });
+    return event;
+  };
+  const CTRL_B = { key: "b", code: "KeyB", ctrlKey: true } as const;
+
+  describe("the platform's modifier", () => {
+    const onPlatform = (platform: string) =>
+      vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+    afterEach(() => vi.restoreAllMocks());
+
+    it.each([
+      ["MacIntel", "Meta", "Control"],
+      ["Win32", "Control", "Meta"],
+    ])("on %s toggles on %s+B and ignores %s+B", async (platform, used, ignored) => {
+      onPlatform(platform);
+      const { user, store } = setup();
+      await user.keyboard(`{${ignored}>}b{/${ignored}}`);
+      expect(store.getState().state).toBe("expanded");
+      await user.keyboard(`{${used}>}b{/${used}}`);
+      expect(store.getState().state).toBe("collapsed");
+    });
+
+    it.each([
+      "MacIntel",
+      "Win32",
+    ])("ignores ⌘ and Ctrl held together on %s", async (platform) => {
+      onPlatform(platform);
+      const { user, store } = setup();
+      await user.keyboard("{Meta>}{Control>}b{/Control}{/Meta}");
+      expect(store.getState().state).toBe("expanded");
+    });
+
+    it.each([
+      {
+        layout: "B by position on a non-Latin layout",
+        key: "и",
+        code: "KeyB",
+        state: "collapsed",
+      },
+      {
+        layout: "b typed by another key",
+        key: "b",
+        code: "KeyN",
+        state: "collapsed",
+      },
+      {
+        layout: "x typed by the B key",
+        key: "x",
+        code: "KeyB",
+        state: "expanded",
+      },
+    ])("$layout leaves the rail $state", ({ key, code, state }) => {
+      onPlatform("Linux x86_64");
+      const { store } = setup();
+      keydown({ key, code, ctrlKey: true });
+      expect(store.getState().state).toBe(state);
+    });
   });
 
   it("ignores a held Ctrl+B's repeated keydowns", () => {
     const { store } = setup();
-    const press = (repeat: boolean) =>
-      act(() => {
-        window.dispatchEvent(
-          new KeyboardEvent("keydown", { key: "b", ctrlKey: true, repeat }),
-        );
-      });
-    press(false);
-    press(true);
+    keydown({ ...CTRL_B, repeat: false });
+    keydown({ ...CTRL_B, repeat: true });
     expect(store.getState().state).toBe("collapsed");
   });
 
   it("prevents the browser's own Ctrl+B", () => {
     setup();
-    const event = new KeyboardEvent("keydown", {
-      key: "b",
-      ctrlKey: true,
-      bubbles: true,
-      cancelable: true,
-    });
-    act(() => {
-      window.dispatchEvent(event);
-    });
-    expect(event.defaultPrevented).toBe(true);
+    expect(keydown(CTRL_B).defaultPrevented).toBe(true);
   });
 
   it("ignores B with Alt or Shift, or without a modifier", async () => {
@@ -273,81 +360,56 @@ describe("Rail", () => {
 
   it("does not toggle on Ctrl+B inside a contenteditable", () => {
     const { store } = setup();
-    const editor = screen.getByTestId("editor");
     const inner = document.createElement("p");
-    editor.append(inner);
-    act(() => {
-      inner.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "b",
-          ctrlKey: true,
-          bubbles: true,
-        }),
-      );
-    });
+    screen.getByTestId("editor").append(inner);
+    keydown(CTRL_B, inner);
     expect(store.getState().state).toBe("expanded");
   });
-
-  /** A cancelable Ctrl+B on window, as a browser sends it. */
-  const ctrlB = () =>
-    new KeyboardEvent("keydown", {
-      key: "b",
-      ctrlKey: true,
-      bubbles: true,
-      cancelable: true,
-    });
 
   it("ignores a Ctrl+B another handler has already claimed", () => {
     const { store } = setup();
     const claim = (event: Event) => event.preventDefault();
     document.addEventListener("keydown", claim);
     try {
-      act(() => {
-        document.body.dispatchEvent(ctrlB());
-      });
+      keydown(CTRL_B, document.body);
     } finally {
       document.removeEventListener("keydown", claim);
     }
     expect(store.getState().state).toBe("expanded");
   });
 
-  it("ignores Ctrl+B while the Platform flyout is open, and toggles again once it closes", async () => {
-    const { user, store } = setup();
-    await user.click(screen.getByRole("button", { name: "Platform" }));
-    expect(screen.getByRole("menu")).toBeInTheDocument();
+  it.each([
+    {
+      layer: "the Platform flyout",
+      drawer: false,
+      opener: "Platform",
+      role: "menu",
+      name: "Platform",
+    },
+    {
+      layer: "a modal dialog",
+      drawer: true,
+      opener: "Open details",
+      role: "dialog",
+      name: "Edit details",
+    },
+  ] as const)("ignores Ctrl+B while $layer is open, and toggles again once it closes", async ({
+    drawer,
+    opener,
+    role,
+    name,
+  }) => {
+    const { user, store } = setup({ drawer });
+    await user.click(screen.getByRole("button", { name: opener }));
+    expect(screen.getByRole(role, { name })).toBeInTheDocument();
     await user.keyboard("{Control>}b{/Control}");
     expect(store.getState().state).toBe("expanded");
     // Ignored, so not prevented either: the key stays the page's.
-    const event = ctrlB();
-    act(() => {
-      window.dispatchEvent(event);
-    });
-    expect(event.defaultPrevented).toBe(false);
+    expect(keydown(CTRL_B).defaultPrevented).toBe(false);
     expect(store.getState().state).toBe("expanded");
 
     await user.keyboard("{Escape}");
-    expect(screen.queryByRole("menu")).toBeNull();
-    await user.keyboard("{Control>}b{/Control}");
-    expect(store.getState().state).toBe("collapsed");
-  });
-
-  it("ignores Ctrl+B while a modal dialog is open, and toggles again once it closes", async () => {
-    const { user, store } = setup({ drawer: true });
-    await user.click(screen.getByRole("button", { name: "Open details" }));
-    expect(
-      screen.getByRole("dialog", { name: "Edit details" }),
-    ).toBeInTheDocument();
-    await user.keyboard("{Control>}b{/Control}");
-    expect(store.getState().state).toBe("expanded");
-    const event = ctrlB();
-    act(() => {
-      window.dispatchEvent(event);
-    });
-    expect(event.defaultPrevented).toBe(false);
-    expect(store.getState().state).toBe("expanded");
-
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole(role)).toBeNull();
     await user.keyboard("{Control>}b{/Control}");
     expect(store.getState().state).toBe("collapsed");
   });

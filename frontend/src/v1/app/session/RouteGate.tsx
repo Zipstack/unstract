@@ -31,7 +31,7 @@ import {
 } from "@v1/services/session";
 import {
   AppShell,
-  DOCUMENT_STUDIO,
+  type ShellProduct,
   SIDEBAR_ICON_BUTTON_CLASS,
   type UrlResolver,
 } from "@v1/shell";
@@ -91,8 +91,8 @@ const resolveRailUrl: UrlResolver = (page, pattern, params) =>
   resolveUrl(page as PageKey, pattern, params);
 
 /**
- * The page's own error boundary and loading state, inside the shell, so a
- * page error leaves the rail and top bar standing.
+ * The page's own error boundary and loading state. Inside the shell when the
+ * page has one, so a page error leaves the rail and top bar standing.
  */
 function PageFrame({ children }: Readonly<{ children: ReactNode }>) {
   const { pathname } = useLocation();
@@ -135,7 +135,7 @@ function SignedIn({
 }: Readonly<{
   session: Session;
   platformAdmin: boolean;
-  shell: boolean;
+  shell: ShellProduct | null;
   children: ReactNode;
 }>) {
   const { pathname } = useLocation();
@@ -143,14 +143,17 @@ function SignedIn({
   const page = shell ? (
     <V1ErrorBoundary resetKey={pathname}>
       <AppShell
-        product={DOCUMENT_STUDIO}
+        product={shell}
         resolveUrl={resolveRailUrl}
         pluginDestinations={registry.rail}
         search={
-          <GlobalSearch
-            resolveUrl={resolveUrl}
-            triggerClassName={SIDEBAR_ICON_BUTTON_CLASS}
-          />
+          shell.search && (
+            <GlobalSearch
+              source={shell.search}
+              resolveUrl={resolveUrl}
+              triggerClassName={SIDEBAR_ICON_BUTTON_CLASS}
+            />
+          )
         }
       >
         {framed}
@@ -180,7 +183,7 @@ function Allowed({
 }: Readonly<{
   load: SessionLoad;
   platformAdmin: boolean;
-  shell: boolean;
+  shell: ShellProduct | null;
   children: ReactNode;
 }>) {
   if (load.kind !== "signed-in") {
@@ -204,7 +207,7 @@ function Allowed({
 type Outcome = Readonly<{
   decision: GuardDecision;
   load: SessionLoad;
-  shell: boolean;
+  shell: ShellProduct | null;
   children: ReactNode;
 }>;
 
@@ -310,7 +313,7 @@ function Guarded({
 }: Readonly<{
   access: RouteAccess;
   load: SessionLoad;
-  shell: boolean;
+  shell: ShellProduct | null;
   children: ReactNode;
 }>) {
   const urlOrganization = useParams().orgName;
@@ -328,8 +331,8 @@ function Guarded({
 
 export type RouteGateProps = Readonly<{
   access: RouteAccess;
-  /** Frames a signed-in page in the app shell (V1App's `usesShell`). */
-  shell: boolean;
+  /** The product whose shell frames a signed-in page; null for none. */
+  shell: ShellProduct | null;
   children: ReactNode;
 }>;
 

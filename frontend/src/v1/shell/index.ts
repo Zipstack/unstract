@@ -9,6 +9,7 @@ export {
 } from "./bars";
 export {
   DOCUMENT_STUDIO,
+  LLM_WHISPERER,
   type ShellProduct,
   type UrlResolver,
 } from "./destinations";

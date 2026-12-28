@@ -1,6 +1,7 @@
 /*
  * The signed-in session. `RouteGate` loads it once per page load and provides
- * it to every page that is not guest-only; read it with `useSession()`.
+ * it to every page that is not guest-only; read it with `useSession()`, or
+ * with `useOptionalSession()` on a public page, which a guest may open too.
  */
 import { createContext, type ReactNode, useContext } from "react";
 
@@ -43,6 +44,11 @@ export function SessionProvider({
       {children}
     </SessionContext.Provider>
   );
+}
+
+/** The session, or null for a guest; for pages that render either way. */
+export function useOptionalSession(): Session | null {
+  return useContext(SessionContext);
 }
 
 /** The signed-in session; throws on a guest-only page, which has none. */
