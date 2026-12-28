@@ -74,10 +74,7 @@ export function organizationInitials(name: string): string {
  */
 export const LLM_WHISPERER_PREFIX = "llm-whisperer";
 
-/**
- * The first path segment of every API Hub page, reserved and used the same
- * way. API Hub URLs carry no organisation (D15).
- */
+/** Reserved like `LLM_WHISPERER_PREFIX`; API Hub URLs carry no organisation. */
 export const API_HUB_PREFIX = "verticals";
 
 /**

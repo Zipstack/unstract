@@ -45,7 +45,6 @@ const PRODUCT_PREFIXES = [
   [DOCUMENT_STUDIO, "/:orgName/"],
 ] as const;
 
-/** The pattern is the prefix itself (without its final `/`) or lies below it. */
 const within = (path: string, prefix: string): boolean =>
   path.startsWith(prefix) || `${path}/` === prefix;
 
