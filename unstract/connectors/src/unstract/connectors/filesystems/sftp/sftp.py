@@ -7,6 +7,7 @@ from fsspec.implementations.sftp import SFTPFileSystem
 
 from unstract.connectors.exceptions import ConnectorError, PermissionDeniedError
 from unstract.connectors.filesystems.unstract_file_system import UnstractFileSystem
+from unstract.core.network.destination import DestinationKind
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +25,10 @@ class SettingsDefault:
 
 
 class SftpFS(UnstractFileSystem):
+    DESTINATIONS = {
+        "host": DestinationKind.HOST,
+    }
+
     def __init__(self, settings: dict[str, Any]):
         super().__init__("SFTP")
         host = settings.get(SettingsKey.HOST)

@@ -10,12 +10,15 @@ one job belonging to one org); the two maintenance views, ``SweepView`` and
 
 import logging
 
+from django.db import transaction
 from django.db.models import F, JSONField, Value
 from django.db.models.expressions import CombinedExpression
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from agent_kv import job_log, multi, queueing
 from agent_kv.dispatch import dispatch_terminal_webhook
+from agent_kv.hitl import pop_review_text, push_completed_job
 from agent_kv.maintenance import run_sweep, run_ttl_cleanup
 from agent_kv.models import AgentKVJob, JobStatus
 from agent_kv.rate_limiter import AgentKVConcurrencyLimiter
@@ -196,12 +199,68 @@ class StageReportView(APIView):
         # Re-guarded at update time: job_qs still excludes TERMINAL, so if
         # the job raced to terminal between the read above and this
         # UPDATE's WHERE clause, this becomes a silent no-op too.
-        job_qs.update(**updates)
+        updated = job_qs.update(**updates)
+        if updated and job.parent_id:
+            # A multi-extractor child: the parent follows it to RUNNING, and
+            # the OCR leader finishing `document_processing` is what releases
+            # the other extractors (`agent_kv.multi`). Isolated, because the
+            # executor reads this response for its cancel signal, and a fault
+            # in the parent's bookkeeping must not turn a stored report into
+            # a 500 it retries.
+            try:
+                multi.on_child_stage(job, stage, status_value)
+            except Exception:
+                logger.exception(
+                    "agent-kv: parent bookkeeping for stage report of job %s raised",
+                    job_id,
+                )
         return Response({"ok": True})
 
 
+class JobLogReportView(APIView):
+    """Append lines to a job's execution log (`agent_kv.job_log`).
+
+    Accepted for a job in any state, so the lines that explain a failure or a
+    cancel still land; refused as a no-op once the job's files are purged,
+    since its log was purged with them.
+    """
+
+    authentication_classes: list = []
+    permission_classes: list = []
+
+    def post(self, request, *args, job_id=None, **kwargs):
+        body = request.data
+        org_id = body.get("org_id")
+        if not org_id:
+            return Response({"detail": "org_id is required"}, status=400)
+        # The row lock `AgentKVJob.mark_files_purged` takes, so a purge and
+        # this append cannot interleave and leave lines on a purged job.
+        with transaction.atomic():
+            job = (
+                AgentKVJob.objects.select_for_update()
+                .filter(id=job_id, organization_id=org_id)
+                .first()
+            )
+            if job is None:
+                logger.warning(
+                    "agent-kv log report for unknown job %s (org=%s)", job_id, org_id
+                )
+                return Response({"ok": True, "noop": True, "reason": "unknown_job"})
+            if job.files_purged:
+                return Response({"ok": True, "noop": True, "reason": "purged"})
+            try:
+                kept = job_log.append(job, body.get("lines"))
+            except job_log.LogLineError as exc:
+                logger.warning("agent-kv log report for job %s refused: %s", job_id, exc)
+                return Response({"detail": "invalid log lines"}, status=400)
+        return Response({"ok": True, "kept": kept})
+
+
 class FinalizeView(APIView):
-    """Terminalize a job: write its result (on success) then mark it done.
+    """Terminalize a job: write its result, if it has one, then mark it done.
+
+    "If it has one" rather than "on success": a FAILED job can carry an
+    extraction too -- see ``_fail``.
 
     Idempotent: a job already in a terminal state short-circuits before any
     write, with ONE exception -- a success callback for an already-``CANCELLED``
@@ -279,7 +338,17 @@ class FinalizeView(APIView):
         finalize against a COMPLETED row, say -- which is why the attach's
         return value decides, rather than the fact that the guard was lost.
         """
-        result_ref = write_result(org_id, str(job_id), body.get("result") or {})
+        result = body.get("result") or {}
+        review_text = pop_review_text(result, job_id)
+        result_ref = write_result(org_id, str(job_id), result)
+        if job.parent_id and not job.routes_to_review:
+            # A multi-extractor child owns no review push; its parent does,
+            # once every child is done. The record needs the document's OCR
+            # text, so `kv`'s is parked for the parent -- BEFORE the child
+            # reads as completed, or the other child could finish in between
+            # and push the record without it. A finalize that then loses the
+            # guard leaves text the parent's roll-up or purge removes.
+            multi.park_review_text(job, review_text)
         finalized = AgentKVJob.mark_terminal(
             job_id,
             org_id,
@@ -289,6 +358,19 @@ class FinalizeView(APIView):
         )
         if finalized:
             job.status = JobStatus.COMPLETED
+            # Exactly once, by the request that won the guard: a retried or
+            # duplicate finalize gets `finalized is False` and falls through to
+            # the attach path below, so it cannot enqueue a second review copy.
+            #
+            # After the status is set, so a reviewer never sees a record for a
+            # job the API would still call RUNNING. Never raises -- the
+            # extraction is already stored and billed, and a push failure must
+            # not turn a paid result into a job failure (see `hitl`).
+            # Either opt-in routes a review copy. `push_completed_job`'s own
+            # guard handles the neither-set case, and a packet with no queue
+            # is a destination in its own right.
+            if job.routes_to_review:
+                push_completed_job(job, result, review_text=review_text)
             return True, False
         return False, _attach_or_discard(
             job_id, org_id, result_ref, body.get("usage_summary")
@@ -296,17 +378,81 @@ class FinalizeView(APIView):
 
     @staticmethod
     def _fail(job, job_id, org_id: str, body) -> tuple[bool, bool]:
-        """Terminalize as FAILED. ``(guard won, False)``.
+        """Terminalize as FAILED, keeping a salvaged extraction if one came.
 
-        The second element is always False: there is no result to attach to
-        anything on a failure. It exists so both handlers share one shape and
-        ``post`` can call whichever it picked without knowing which it got.
+        Returns ``(guard won, False)``. The second element is always False:
+        ``result_attached`` means "kept on a row this request did NOT
+        terminalize", which is the cancelled-race case alone. A result stored
+        here is stored by the request that won the guard, so it needs no
+        separate signal and owes no follow-up notification.
+
+        **A failure can carry a result, and this used to assume it could not.**
+        The docstring here read "there is no result to attach to anything on a
+        failure", which is true of every failure except the one that matters:
+        the `kv` engine fails a job whose `calculations` run failed, because
+        the caller asked for calculations and did not get them -- while the
+        extraction itself succeeded and its OCR and LLM spend was already
+        flushed. The executor hands that record over deliberately rather than
+        destroying it, and both this method and the callback worker dropped it,
+        so the customer paid for an extraction and got
+        ``{"success": false, "status": "failed", "error": ...}``.
+
+        ``mark_terminal`` already took ``result_ref``/``usage_summary`` for any
+        terminal status, so storing it needs no new write path and no new
+        column -- the result is written and the ref goes into the same guarded
+        UPDATE that sets FAILED, as one decision rather than two.
+
+        **The orphan case is ``_complete``'s, for the same reason.**
+        ``write_result`` has to run before the guard to have a ref to pass in,
+        so a cancel or a duplicate landing in between leaves a file with
+        nothing pointing at it; it is deleted here, best-effort, exactly as
+        ``_complete`` does.
+
+        **Unlike ``_salvage``, this needs no pre-flight read.** That one is
+        called precisely when the row was ALREADY terminal, so every
+        redelivered callback reached it and the write-then-refuse storm was the
+        ordinary case. ``post`` only calls this handler for a row that read as
+        non-terminal, so a redelivered failure callback short-circuits before
+        getting here and never touches storage.
+
+        **Known residual:** if a cancel wins the guard against a salvaging
+        failure, the extraction is discarded -- ``_salvage`` stays success-only,
+        so a CANCELLED row will not take a failed run's partial record. That
+        window is narrow (it needs the cancel to land between the write and the
+        UPDATE) and it is no worse than before this change. Widening
+        ``_salvage`` to failures would put a partial record on a cancelled row
+        through the attach path, which section 6 of ``docs/agent-kv-api.md``
+        records as reverted three times; it is not worth that for this window.
         """
+        # `salvaged` is empty on every ordinary failure, and THAT guard is
+        # load-bearing: without it every failure writes an empty result file to
+        # object storage and gives the row a ref to a document holding nothing.
+        #
+        # `result_ref=""` is then passed through unguarded, because
+        # `mark_terminal` already does `if result_ref:` and an empty one cannot
+        # change the UPDATE. A conditional here would be the dead branch the
+        # executor removed for exactly this reason after mutation testing found
+        # it ("an untested branch that cannot change the outcome is worse than
+        # no branch") -- so the same standard is applied here.
+        salvaged = body.get("result") or {}
+        pop_review_text(salvaged, job_id)  # a failed job is never reviewed
+        result_ref = write_result(org_id, str(job_id), salvaged) if salvaged else ""
         finalized = AgentKVJob.mark_terminal(
-            job_id, org_id, JobStatus.FAILED, error=body.get("error") or ""
+            job_id,
+            org_id,
+            JobStatus.FAILED,
+            error=body.get("error") or "",
+            result_ref=result_ref,
         )
         if finalized:
             job.status = JobStatus.FAILED
+            job.result_ref = result_ref
+        elif result_ref:
+            # Guard lost after the write: another terminalization won, so
+            # nothing references this file. Same best-effort delete as
+            # `_complete`'s discard path, and `storage.delete_job_files` reaps
+            # the directory later if it fails.
+            delete_result_file(result_ref)
         return finalized, False
 
     @staticmethod
@@ -376,8 +522,33 @@ class FinalizeView(APIView):
                 org_id,
             )
             return False
-        result_ref = write_result(org_id, str(job_id), body.get("result") or {})
+        result = body.get("result") or {}
+        # A cancelled job gets no review record, so the text is only dropped.
+        pop_review_text(result, job_id)
+        result_ref = write_result(org_id, str(job_id), result)
         return _attach_or_discard(job_id, org_id, result_ref, body.get("usage_summary"))
+
+    @staticmethod
+    def _report_to_parent(job) -> "multi.RolledUp | None":
+        """Tell a multi-extractor parent that one of its children is done.
+
+        Returns the parent when this call terminalized it (see
+        ``multi.on_child_terminal``).
+
+        Isolated for the same reason the review push is: the child is
+        terminal and its result stored, so nothing here may fail the finalize
+        -- the callback worker would retry it, and the retry would find the
+        child terminal and do nothing, leaving the parent to the sweep.
+        """
+        try:
+            return multi.on_child_terminal(job)
+        except Exception:
+            logger.exception(
+                "agent-kv: rolling up the parent of job %s raised; the sweep "
+                "will reconcile it",
+                job.id,
+            )
+            return None
 
     @staticmethod
     def _drop_staged_input(job, job_id, org_id: str) -> None:
@@ -416,6 +587,7 @@ class FinalizeView(APIView):
         finalized = False
         result_attached = False
         webhook_enqueued = False
+        rolled_up = None
         try:
             if job is not None and job.status not in AgentKVJob.TERMINAL:
                 handler = self._complete if success else self._fail
@@ -438,6 +610,19 @@ class FinalizeView(APIView):
                     # failure would leave neither side sending.
                     webhook_enqueued = dispatch_terminal_webhook(job, job.status.lower())
                     self._drop_staged_input(job, job_id, org_id)
+                    if job.parent_id:
+                        # Released BEFORE the parent report, which dispatches
+                        # this job's followers. A follower now takes its slot
+                        # at dispatch, so reporting first asked for a slot
+                        # this very job was still holding: at a ceiling of 1
+                        # the follower was refused, left waiting, and no
+                        # release path could ever reach it -- it then failed
+                        # on the wait budget after its leader had run and been
+                        # billed. The `finally` below still releases, and
+                        # `release` is an idempotent ZREM, so the guarantee
+                        # that a slot is freed on every exit is unchanged.
+                        AgentKVConcurrencyLimiter.release(org_id, str(job_id))
+                        rolled_up = self._report_to_parent(job)
             elif job is not None and success and job.status == JobStatus.CANCELLED:
                 # The job was already CANCELLED when this request read it, and
                 # the executor still reported success with a full output --
@@ -449,6 +634,16 @@ class FinalizeView(APIView):
                 result_attached = self._salvage(job_id, org_id, body)
         finally:
             AgentKVConcurrencyLimiter.release(org_id, str(job_id))
+            # A freed slot is the moment a queued job can run, so promote here
+            # rather than waiting for the sweep: a sweep-only queue would add
+            # up to a whole tick of latency to every job in it.
+            #
+            # Inside the `finally` with the release, so the two cannot drift
+            # apart, and swallowing its own failures (see
+            # `promote_after_release`) because this job's own accounting is
+            # already done and must not be turned into an error by a failure
+            # to drain someone else's backlog. The sweep is the backstop.
+            queueing.promote_after_release(org_id)
 
         if job is None:
             logger.warning(
@@ -460,11 +655,39 @@ class FinalizeView(APIView):
                 org_id,
             )
 
+        # Who the caller knows this job as. A child of a multi-extractor job
+        # has no webhook of its own and an id the caller has never seen, so
+        # the one notification a child's finalize can still owe -- the
+        # `result_available` follow-up for a result kept after a cancel -- is
+        # addressed to the PARENT. Every other child finalize reports no
+        # webhook: the parent's terminal notification belongs to its roll-up.
+        #
+        # The other: this finalize rolled the parent up and could not queue
+        # the parent's terminal webhook. Nothing else would send it -- the
+        # parent is terminal, so the sweep skips it -- so the worker's inline
+        # fallback is handed the parent's notification instead.
+        notify = job
+        notify_status = job.status.lower() if job else ""
+        if job is not None and job.parent_id and result_attached:
+            notify = (
+                AgentKVJob.objects.filter(id=job.parent_id)
+                .only("id", "webhook_url")
+                .first()
+            ) or job
+        elif rolled_up is not None and not rolled_up.webhook_enqueued:
+            notify = rolled_up.parent
+            notify_status = rolled_up.parent.status.lower()
+
         return Response(
             {
                 "finalized": finalized,
-                "webhook_url": job.webhook_url if job else "",
-                "status": job.status.lower() if job else "",
+                "webhook_url": notify.webhook_url if notify else "",
+                # The id the webhook is about. The finalized job's own id
+                # except in the case above. Absent from older backends, which
+                # the worker reads as "the job I finalized".
+                "webhook_job_id": str(notify.id) if notify else "",
+                # The status of the job the webhook is about.
+                "status": notify_status,
                 # Lets the callback worker tell "already terminal" (ordinary)
                 # from "no such job" (a wiring fault) -- they were byte-identical.
                 "reason": "ok" if job else "unknown_job",

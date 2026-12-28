@@ -320,7 +320,7 @@ class TestTheMarkerItself(_Rows):
 
 
 class TestDeleteEndToEnd(_Rows):
-    """`DELETE /agent-kv/{job_id}` against real rows."""
+    """`DELETE /api/v1/agentic-extract/{job_id}` against real rows."""
 
     def _delete(self, job):
         from agent_kv.execution_views import JobStatusView
@@ -581,8 +581,16 @@ class TestWhatTheResultEndpointServes(_Rows):
 
         view = JobResultView()
         with mock.patch("agent_kv.execution_views._get_job", return_value=job):
+            # `query_params` is real and empty: the result endpoint now reads
+            # the response-shaping flags off it, and a bare `Mock` reaches
+            # their serializer as a non-dict and 400s before this view runs.
+            # Empty is the right default here -- these tests assert the
+            # unshaped payload.
             return JobResultView.get.__wrapped__(
-                view, mock.Mock(), job_id=job.id, agent_kv_key=mock.Mock()
+                view,
+                mock.Mock(query_params={}),
+                job_id=job.id,
+                agent_kv_key=mock.Mock(),
             )
 
     def _fresh(self, **kwargs):

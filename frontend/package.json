@@ -5,6 +5,7 @@
   "dependencies": {
     "@fontsource/geist-mono": "^5.3.0",
     "@fontsource/inter": "^5.3.0",
+    "@hookform/resolvers": "^7.0.3",
     "@monaco-editor/react": "^4.7.0",
     "@react-awesome-query-builder/ui": "^6.7.0-alpha.0",
     "@react-pdf-viewer/core": "^3.12.0",
@@ -65,6 +66,7 @@
     "tailwind-merge": "^3.6.0",
     "tailwindcss-animate": "^1.0.7",
     "uuid": "^9.0.1",
+    "zod": "^4.6.7",
     "zustand": "^4.3.8"
   },
   "scripts": {
@@ -84,8 +86,11 @@
     "typecheck": "tsc --noEmit",
     "tokens:v1": "bun scripts/build-v1-tokens.mjs",
     "typecheck:v1": "node scripts/check-v1.mjs --files && tsc -p src/v1/tsconfig.json",
-    "lint:v1": "biome lint src/v1/ && node scripts/check-v1.mjs --code && node scripts/check-v1-styles.mjs && node scripts/check-v1-icons.mjs",
-    "test:v1": "vitest run --config vitest.v1.config.mts --coverage && vitest run --config vitest.v1-plugins.config.mts --coverage && node --test test-fixtures/v1-boundary/boundary.fixtures.mjs test-fixtures/v1-harness/harness.fixtures.mjs"
+    "lint:v1": "biome lint --error-on-warnings src/v1/ && node scripts/check-v1.mjs --code && node scripts/check-v1-styles.mjs && node scripts/check-v1-icons.mjs",
+    "test:v1": "vitest run --config vitest.v1.config.mts --coverage && vitest run --config vitest.v1-plugins.config.mts --coverage && node --test test-fixtures/v1-boundary/boundary.fixtures.mjs test-fixtures/v1-harness/harness.fixtures.mjs test-fixtures/v1-unit-gate/unit-gate.fixtures.mjs scripts/v1-plugins.fixtures.mjs",
+    "seam:v1": "node scripts/check-v1-seam.mjs --base origin/main",
+    "separation:v1": "node scripts/check-v1-separation.mjs",
+    "bundle:v1": "node scripts/check-v1-bundle.mjs"
   },
   "browserslist": {
     "production": [
@@ -117,13 +122,14 @@
     "autoprefixer": "^10.5.4",
     "axe-core": "4.14.0",
     "baseline-browser-mapping": "^2.9.19",
+    "esbuild": "^0.27.0",
     "happy-dom": "^20.10.2",
     "msw": "2.15.0",
     "postcss": "^8.5.23",
     "postcss-value-parser": "^4.2.0",
     "tailwindcss": "^4",
     "typescript": "^7.0.2",
-    "vite": "^7.3.5",
+    "vite": "^7.3.8",
     "vite-plugin-svgr": "^4.5.0",
     "vitest": "^3.2.6"
   },
@@ -135,6 +141,7 @@
     "lodash-es": "4.18.1",
     "immutable": "4.3.8",
     "socket.io-parser": "4.2.6",
-    "vite": "^7.3.5"
+    "vite": "^7.3.8",
+    "cross-spawn": "^7.1.1"
   }
 }

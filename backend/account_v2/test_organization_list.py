@@ -4,9 +4,11 @@ import secrets
 from unittest.mock import MagicMock, patch
 
 from django.db import connection
+from django.http import HttpResponse, HttpResponseRedirect
 from django.test import TestCase, override_settings
 from drf_spectacular.generators import SchemaGenerator
 from rest_framework.request import Request
+from rest_framework.response import Response
 from rest_framework.test import APIRequestFactory, force_authenticate
 from tenant_account_v2.models import OrganizationMember
 from utils.tests.auth_seam import builtin_auth_service, patch_auth_service
@@ -17,6 +19,11 @@ from account_v2.authentication_controller import AuthenticationController
 from account_v2.constants import AuthorizationErrorCode
 from account_v2.dto import OrganizationData
 from account_v2.models import Organization, User
+
+SIGN_OUT_REDIRECT = (
+    "https://app.example.com/id/logout/?client_id=c"
+    "&post_logout_redirect_uri=https%3A%2F%2Fapp.example.com%2Flanding"
+)
 
 
 class _AuthorizationError(Exception):
@@ -171,6 +178,41 @@ class OrganizationListTests(TestCase):
         self.assertIsNone(response.data)
         logout.assert_called_once()
 
+    def _refuse(self, error: Exception, signed_out: object) -> Response:
+        with (
+            patch.object(
+                self.controller.auth_service, "user_organizations", side_effect=error
+            ),
+            patch.object(self.controller, "user_logout", return_value=signed_out),
+        ):
+            return self.controller.user_organizations(self.request)
+
+    def test_known_listing_error_names_where_the_sign_out_redirects(self) -> None:
+        # Behind Unstract ID the sign-out redirects to its logout; the XHR that
+        # gets this 412 would otherwise never reach it.
+        response = self._refuse(
+            _AuthorizationError(), HttpResponseRedirect(SIGN_OUT_REDIRECT)
+        )
+        self.assertEqual(response.status_code, 412)
+        self.assertEqual(
+            response.data,
+            {"domain": "example.com", "code": "USF", "logout_url": SIGN_OUT_REDIRECT},
+        )
+
+    def test_known_listing_error_names_no_logout_when_sign_out_answers(self) -> None:
+        response = self._refuse(_AuthorizationError(), HttpResponse())
+        self.assertEqual(response.data, {"domain": "example.com", "code": "USF"})
+
+    def test_unknown_listing_error_stays_empty_even_when_sign_out_redirects(
+        self,
+    ) -> None:
+        # v0 reads a non-empty 412 body as a known refusal and shows its code.
+        response = self._refuse(
+            RuntimeError("idp down"), HttpResponseRedirect(SIGN_OUT_REDIRECT)
+        )
+        self.assertEqual(response.status_code, 412)
+        self.assertIsNone(response.data)
+
     def test_no_organizations_lists_none(self) -> None:
         with patch.object(
             self.controller.auth_service, "user_organizations", return_value=[]
@@ -245,7 +287,7 @@ class OrganizationListSchemaTests(TestCase):
         failed = schema["paths"]["/organization"]["get"]["responses"]["412"]
         body = failed["content"]["application/json"]["schema"]
         body = schema["components"]["schemas"][body["$ref"].rsplit("/", 1)[1]]
-        self.assertEqual(set(body["properties"]), {"domain", "code"})
+        self.assertEqual(set(body["properties"]), {"domain", "code", "logout_url"})
         self.assertEqual(set(body["required"]), {"domain", "code"})
         operation = schema["paths"]["/organization"]["get"]
         self.assertEqual(operation["operationId"], "organization_list")

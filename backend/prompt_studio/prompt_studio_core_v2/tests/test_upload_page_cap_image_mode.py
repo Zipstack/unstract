@@ -151,7 +151,7 @@ class TestPagesToExtract:
             profile.llm = MagicMock(name="llm")
             profile.llm.adapter_id = "bedrock|8d18571f-5e96-4505-bd28-ad0379c64064"
             profile.llm.metadata = {
-                "model": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "model": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
                 "aws_region_name": "us-east-1",
             }
         with pytest.raises(ImageModePageLimitExceeded) as excinfo:
@@ -228,7 +228,7 @@ def _llm_profile(adapter_id: str, metadata: dict, name: str = "Default") -> Magi
 
 
 _BEDROCK_META = {
-    "model": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+    "model": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
     "aws_region_name": "us-east-1",
 }
 _OPENAI_META = {
@@ -293,8 +293,7 @@ class TestModelAwareUploadCheck:
     def test_validation_error_logs_never_quote_the_metadata(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
-        # Missing ``api_base``: pydantic's error quotes the whole stored
-        # metadata dict, api_key included.
+        # Missing ``api_base``, so the SDK raises a validation error for it.
         canary = "leak-canary"
         monkeypatch.setenv("VLM_IMAGE_ANSWER_PAGE_CAP", "5")
         caplog.set_level(logging.DEBUG)
@@ -306,6 +305,10 @@ class TestModelAwareUploadCheck:
         assert canary not in str(excinfo.value.detail)
         assert "SdkError" in caplog.text
         assert canary not in caplog.text
+        # The SDK leaves settings out of this text, so the canary alone can't
+        # catch the text itself being quoted.
+        assert "api_base" not in str(excinfo.value.detail)
+        assert "api_base" not in caplog.text
         assert all(rec.exc_info is None for rec in caplog.records)
 
     def test_profile_without_llm_uses_the_fixed_cap(

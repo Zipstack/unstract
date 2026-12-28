@@ -38,7 +38,7 @@ services:
       # Same port inside and out, so one hostname:port works from containers
       # (unstract-redis-managed:6380) and from a backend on the host
       # (localhost:6380).
-      - "6380:6380"
+      - "127.0.0.1:6380:6380"
     volumes:
       - ./redis-tls/certs:/certs:ro
       - redis_managed_data:/data

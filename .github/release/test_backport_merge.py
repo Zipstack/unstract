@@ -7,6 +7,10 @@ from unittest import mock
 
 import backport_merge as bm
 
+# A test reaching main() must not write these; CI fails the run if one does.
+for _var in ("GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT"):
+    os.environ.pop(_var, None)
+
 
 def setUpModule():
     """Jitter off: each wait is its upper bound, so the schedule is exact."""
@@ -512,7 +516,7 @@ class Summary(unittest.TestCase):
                     "**Backport PR** #246 on `release/0.189`: **skipped**: its head has no commit past the base, "
                     "so nothing was declined",
                     "Next: delete the head by hand to have the fix picked again; to decline it, keep the head "
-                    "until the release manager's decline commit is on the base (the PR comment says how).",
+                    "until the decline commit is on the base (the PR comment says how).",
                 ],
             )
             self.assertEqual(

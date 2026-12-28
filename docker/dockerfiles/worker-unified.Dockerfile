@@ -1,5 +1,5 @@
 # Unified Worker Dockerfile - Optimized for fast builds
-FROM python:3.12.9-slim AS base
+FROM python:3.12-slim-trixie AS base
 
 LABEL maintainer="Zipstack Inc." \
     description="Unified Worker Container for All Worker Types"
@@ -16,6 +16,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     OTEL_LOGS_EXPORTER=none \
     OTEL_SERVICE_NAME=unstract_workers
 
+# Copy packages into the venv instead of hard-linking them from uv's cache, and
+# keep no cache in the image. NLTK's path guard (nltk>=3.10.3) refuses to read a
+# file with more than one hard link, so llama-index-core 0.14 fails to load its
+# bundled NLTK stopwords from a hard-linked install. The cache would only add the
+# size of every installed package again.
+ENV UV_LINK_MODE=copy \
+    UV_NO_CACHE=1
+
 # Install system dependencies (minimal for workers)
 RUN apt-get update \
     && apt-get --no-install-recommends install -y \
@@ -31,8 +39,18 @@ RUN apt-get update \
 # Install uv package manager
 COPY --from=ghcr.io/astral-sh/uv:0.6.14 /uv /uvx /bin/
 
-# Create non-root user early to avoid ownership issues
-RUN groupadd -r worker && useradd -r -g worker worker && \
+# Create non-root user early to avoid ownership issues.
+#
+# UID/GID pinned to 999 EXPLICITLY. `useradd -r` without `-u` takes the next
+# free system id descending from 999, so a base image that ships one more
+# system user would silently shift this to 998, and any manifest or volume
+# ownership assuming 999 would break on a rebuild with no code change.
+#
+# It is also what lets a pod set a numeric `runAsUser` at all. The sandbox
+# worker (templates/worker-sandbox) does, so that `runAsNonRoot: true` does not
+# have to depend on this Dockerfile keeping a `USER` line -- see the pod-level
+# securityContext there.
+RUN groupadd -r -g 999 worker && useradd -r -u 999 -g worker worker && \
     mkdir -p /home/worker && chown -R worker:worker /home/worker
 
 # Create working directory
@@ -87,13 +105,16 @@ RUN uv sync --group deploy --locked && \
     for plugin_dir in /app/plugins/*/; do \
       if [ -f "$plugin_dir/pyproject.toml" ] && \
          grep -qE 'unstract\.executor\.(executors|plugins)' "$plugin_dir/pyproject.toml" 2>/dev/null; then \
-        echo "Installing executor plugin: $(basename $plugin_dir)" && \
+        echo "Installing executor plugin: $(basename "$plugin_dir")" && \
         uv pip install -e "$plugin_dir" || true; \
       fi; \
     done
 
-# Switch to worker user
-USER worker
+# Switch to the worker user BY NUMERIC ID (DL3066). Equivalent to `USER worker`
+# now that the uid is pinned above, but it needs no /etc/passwd lookup and it is
+# the id a pod's `runAsUser` has to match -- see
+# templates/worker-sandbox/deployment.yaml in the cloud chart, which asserts 999.
+USER 999
 
 
 # Capture build version at the very end so it doesn't affect layer caching

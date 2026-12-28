@@ -6,6 +6,7 @@ import {
   MessagesSquare,
   Rocket,
   RotateCw,
+  Sparkles,
   Zap,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -20,6 +21,7 @@ import { Typography } from "@/components/ui/shims/antd-typography";
 import { EmptyPlaceholder } from "../../assets";
 import { evictExpiredCache } from "../../helpers/metricsCache";
 import {
+  NOT_REFRESHED,
   useMetricsOverview,
   useRecentActivity,
   useSubscriptionUsage,
@@ -30,6 +32,7 @@ import { DeploymentUsageTable } from "./LLMUsageTable";
 import { HITLChart, PagesChart, TrendAnalysisChart } from "./MetricsChart";
 import { MetricsSummary } from "./MetricsSummary";
 import { RecentActivity } from "./RecentActivity";
+import { hasSuperExtract, SuperExtractUsage } from "./SuperExtractUsage";
 
 import "./MetricsDashboard.css";
 
@@ -111,6 +114,9 @@ function MetricsDashboard() {
     stableNow.subtract(30, "day"),
     stableNow,
   ]);
+  // What the picker shows: after the first click it has no end date yet. The
+  // data stays on the last complete range until the second.
+  const [pickedRange, setPickedRange] = useState(dateRange);
 
   // Fixed 30-day range for activity charts (independent of date picker)
   const chartStart = useMemo(
@@ -133,6 +139,7 @@ function MetricsDashboard() {
   const {
     data: chartData,
     loading: chartLoading,
+    error: chartError,
     refetch: refetchChart,
   } = useMetricsOverview(chartStart, chartEnd);
 
@@ -140,6 +147,7 @@ function MetricsDashboard() {
   const {
     data: activityData,
     loading: activityLoading,
+    error: activityError,
     refetch: refetchActivity,
   } = useRecentActivity(5);
 
@@ -152,16 +160,53 @@ function MetricsDashboard() {
 
   // Ref to deployment usage refetch (exposed by DeploymentUsageTable)
   const deploymentRefetchRef = useRef(null);
+  const pageTotalsRefreshRef = useRef(NOT_REFRESHED);
+  const [usageRefreshRefs] = useState(() => ({
+    API: { current: NOT_REFRESHED },
+    ETL: { current: NOT_REFRESHED },
+    TASK: { current: NOT_REFRESHED },
+    WF: { current: NOT_REFRESHED },
+  }));
+  const superExtractRefetchRef = useRef(null);
+  const superExtractRefreshRef = useRef(NOT_REFRESHED);
 
   // Active tab (controls date picker visibility)
   const [activeTab, setActiveTab] = useState("overview");
 
   // Handle date range change
   const handleDateChange = useCallback((dates) => {
-    if (dates && dates.length === 2) {
-      setDateRange(dates);
+    setPickedRange(dates);
+    if (dates?.[0] && dates[1]) {
+      // A picked day arrives as its midnight; the range includes all of it. A
+      // preset ends now, and stays as it is: one second longer would put its 30
+      // days over the deployment tab's limit.
+      let end = dates[1];
+      if (end.isSame(end.startOf("day"))) {
+        const now = dayjs();
+        end = end.endOf("day").isAfter(now) ? now : end.endOf("day");
+      }
+      setDateRange([dates[0], end]);
     }
   }, []);
+
+  // Closing the calendar after one click drops that click.
+  const handlePickerOpenChange = useCallback(
+    (open) => {
+      if (!open) {
+        setPickedRange(dateRange);
+      }
+    },
+    [dateRange],
+  );
+
+  // Drops a half-finished pick; the picker's key drops the picker's own copy.
+  const handleTabChange = useCallback(
+    (key) => {
+      setPickedRange(dateRange);
+      setActiveTab(key);
+    },
+    [dateRange],
+  );
 
   // Handle refresh
   const handleRefresh = useCallback(() => {
@@ -169,8 +214,21 @@ function MetricsDashboard() {
     refetchChart();
     refetchActivity();
     refetchSubscription();
+    // Set here too, for a tab that is closed now.
+    pageTotalsRefreshRef.current = { at: Date.now(), pending: true };
+    for (const ref of Object.values(usageRefreshRefs)) {
+      ref.current = { at: Date.now(), pending: true };
+    }
     deploymentRefetchRef.current?.();
-  }, [refetchOverview, refetchChart, refetchActivity, refetchSubscription]);
+    superExtractRefreshRef.current = { at: Date.now(), pending: true };
+    superExtractRefetchRef.current?.();
+  }, [
+    refetchOverview,
+    refetchChart,
+    refetchActivity,
+    refetchSubscription,
+    usageRefreshRefs,
+  ]);
 
   // Check if all data sources are empty (no activity at all)
   const isDataLoading = overviewLoading || chartLoading || activityLoading;
@@ -253,13 +311,42 @@ function MetricsDashboard() {
             <DeploymentUsageTable
               startDate={dateRange[0]?.toISOString()}
               endDate={dateRange[1]?.toISOString()}
+              overviewStart={dateRange[0]?.format()}
+              overviewEnd={dateRange[1]?.format()}
               refetchRef={deploymentRefetchRef}
+              refreshRef={pageTotalsRefreshRef}
+              usageRefreshRefs={usageRefreshRefs}
             />
           </Col>
         </Row>
       ),
     },
   ];
+
+  // Only for organizations that use SuperExtract. It stays while open, so
+  // picking an empty range does not close the tab being read.
+  if (
+    activeTab === "superextract" ||
+    hasSuperExtract(overviewData) ||
+    hasSuperExtract(chartData)
+  ) {
+    tabItems.push({
+      key: "superextract",
+      label: (
+        <span>
+          <Sparkles /> SuperExtract
+        </span>
+      ),
+      children: (
+        <SuperExtractUsage
+          startDate={dateRange[0]?.format()}
+          endDate={dateRange[1]?.format()}
+          refetchRef={superExtractRefetchRef}
+          refreshRef={superExtractRefreshRef}
+        />
+      ),
+    });
+  }
 
   // Cloud-only: add subscription usage tab
   if (SubscriptionUsageTab) {
@@ -298,17 +385,40 @@ function MetricsDashboard() {
               className="metrics-error"
             />
           )}
+          {chartError && (
+            <Alert
+              message="Error loading the 30-day charts"
+              description={chartError}
+              type="error"
+              showIcon
+              closable
+              className="metrics-error"
+            />
+          )}
+
+          {activityError && (
+            <Alert
+              message="Error loading recent activity"
+              description={activityError}
+              type="error"
+              showIcon
+              closable
+              className="metrics-error"
+            />
+          )}
 
           <Tabs
             items={tabItems}
             activeKey={activeTab}
-            onChange={setActiveTab}
+            onChange={handleTabChange}
             tabBarExtraContent={
               <Space>
                 {activeTab !== "subscription" && (
                   <RangePicker
-                    value={dateRange}
+                    key={activeTab}
+                    value={pickedRange}
                     onChange={handleDateChange}
+                    onOpenChange={handlePickerOpenChange}
                     disabledDate={(current) => current && current > dayjs()}
                     allowClear={false}
                     size="middle"

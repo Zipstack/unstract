@@ -5,8 +5,8 @@ run-name: >-
       && format('record #{0}', github.event.pull_request.number)
       || format('picks {0}', inputs.commits || github.sha) }}
 
-# Fixes reach stabilized lines only with patch_released_lines; a plain fix also needs lines. Closing a pick PR
-# declines it; the close comment is the reason. pull_request_target because GitHub runs no pull_request workflow
+# A fix goes onto every supported line its label covers, released lines included; Lines narrows a dispatch. Closing a
+# pick PR declines it; the close comment is the reason. pull_request_target because GitHub runs no pull_request workflow
 # on a PR that conflicts with its base; it runs the base line's copy of this file, checks out main and never runs
 # head code.
 on:
@@ -18,13 +18,9 @@ on:
   workflow_dispatch:
     inputs:
       commits:
-        description: "Fixes to pick: PR numbers or SHAs, comma or space separated"
+        description: "Fixes to pick: PR numbers or SHAs, comma or space separated. Push runs pick owed fixes; dispatch only to retry a fix a push run left owed. A line older than the fix's label is never picked: relabel the PR instead"
         type: string
         required: false
-      patch_released_lines:
-        description: "Also pick onto released (stabilized) lines; a plain fix needs Lines"
-        type: boolean
-        default: false
       lines:
         description: "Only these lines X.Y, e.g. 0.186,0.188. Include every newer released line, or Promote blocks."
         type: string
@@ -34,11 +30,13 @@ jobs:
   pick:
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    environment: release-bot
     timeout-minutes: 30 # = backport.py PICK_TIMEOUT
     permissions:
       contents: read
     concurrency:
-      # Each dispatch has its own group, since it may carry patch_released_lines.
+      # Each dispatch has its own group: in the rescan group a newer pending run would replace it and drop the commits
+      # it names.
       # Known limit: concurrent runs race on a pick head and can open a duplicate PR.
       group: backport-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'rescan' }}
     env:
@@ -60,7 +58,7 @@ jobs:
           client-id: ${{ vars.PUSH_TO_MAIN_APP_CLIENT_ID }}
           private-key: ${{ secrets.PUSH_TO_MAIN_APP_PRIVATE_KEY }}
 
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           token: ${{ steps.bot.outputs.token }}
@@ -69,7 +67,7 @@ jobs:
         # A late push run checks out its event sha as origin/main; rescan the real tip instead.
         run: git fetch origin +refs/heads/main:refs/remotes/origin/main
 
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12" # relstate uses dt.UTC (3.11+)
 
@@ -80,22 +78,34 @@ jobs:
           python3 "$RUNNER_TEMP/relstate.py" > "$RUNNER_TEMP/state.json"
 
       - name: Pick
+        id: pick
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           RELEASE_BOT_APP_SLUG: ${{ steps.bot.outputs.app-slug }} # a leftover pick PR is squashed only if this App opened it
           COMMITS: ${{ inputs.commits }}
-          CONFIRM: ${{ inputs.patch_released_lines }}
           LINES: ${{ inputs.lines }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = push ]; then args=(--rescan); else args=(--commits="$COMMITS"); fi
-          if [ "$CONFIRM" = true ]; then args+=(--confirm-stabilized); fi
           python3 "$RUNNER_TEMP/backport.py" --state "$RUNNER_TEMP/state.json" "${args[@]}" --lines="$LINES"
+
+      # A conflict is an expected outcome, so it warns and never fails the run.
+      - name: Alert conflicts
+        if: always() && steps.pick.outputs.conflicts
+        continue-on-error: true
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
+        with:
+          webhook-type: incoming-webhook
+          payload: |
+            { "text": ${{ toJSON(format('{0} · <{1}/{2}/actions/runs/{3}|Backport run>', steps.pick.outputs.conflicts, github.server_url, github.repository, github.run_id)) }} }
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
 
   record:
     if: >-
       github.event_name == 'pull_request_target' && startsWith(github.event.pull_request.head.ref, 'backport/')
       && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    environment: release-bot
     timeout-minutes: 20
     permissions:
       contents: read
@@ -110,7 +120,7 @@ jobs:
           client-id: ${{ vars.PUSH_TO_MAIN_APP_CLIENT_ID }}
           private-key: ${{ secrets.PUSH_TO_MAIN_APP_PRIVATE_KEY }}
 
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: main
           fetch-depth: 0 # the decline reads the pick from the head and the base's history

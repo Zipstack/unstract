@@ -9,11 +9,10 @@ mock can't literally execute against a database:
 
 * "non-expired jobs untouched" -- proven by asserting the exact
   ``expires_at__lt`` filter kwarg the candidate query is built with.
-* "blank-ref rows excluded / a second run over the same set is a no-op" --
-  proven by asserting the exact ``Q(input_ref__gt="") | Q(result_ref__gt="")``
-  filter the candidate query is built with: a row TTLCleanupView just
-  blanked no longer satisfies that predicate, so it drops out of the next
-  call's candidate set.
+* "cleaned rows excluded / a second run over the same set is a no-op" --
+  proven by asserting the exact candidate ``Q`` (a non-blank ref, or not yet
+  ``files_purged``): a row TTLCleanupView just cleaned is blank and purged,
+  so it drops out of the next call's candidate set.
 
 These tests exercise the two-phase sweep and TTL-cleanup logic through the
 (now-thin) ``SweepView``/``TTLCleanupView`` -- the logic itself lives in
@@ -30,6 +29,7 @@ from datetime import timedelta
 from unittest import mock
 
 import django
+import pytest
 from django.apps import apps
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "backend.settings.test")
@@ -47,8 +47,33 @@ from utils.user_context import UserContext  # noqa: E402
 
 from agent_kv import internal_views as iv  # noqa: E402
 from agent_kv import maintenance  # noqa: E402
+from agent_kv import queueing  # noqa: E402
 from agent_kv.models import AgentKVJob, JobStatus  # noqa: E402
 from agent_kv.rate_limiter import SLOT_TTL_SECONDS  # noqa: E402
+
+
+#: The two multi-extractor phases, idle: these tests are about the
+#: single-extractor phases, whose query shapes they pin through a mocked
+#: manager the multi phases would otherwise consume. Those phases have their
+#: own tests in `test_multi_extractor.py`.
+#: Every counter a phase other than 1-3 contributes, all idle. Covers both
+#: the multi-extractor phases and the queue phases, so a sweep assertion
+#: stays about the phase under test.
+_NO_EXTRAS = {
+    "followers_dispatched": 0,
+    "rolled_up": 0,
+    "promoted": 0,
+    "queue_expired": 0,
+}
+
+
+@pytest.fixture(autouse=True)
+def _idle_multi_phases():
+    with (
+        mock.patch.object(maintenance.multi, "sweep_waiting_followers", return_value=0),
+        mock.patch.object(maintenance.multi, "sweep_stale_parents", return_value=0),
+    ):
+        yield
 
 
 def _post(path, body=None):
@@ -68,8 +93,53 @@ def _post(path, body=None):
 # other phase's identical-shaped chain aliasing it.
 
 
-def _wire_sweep_phases(m_objects, never_dispatched=(), stuck=(), cancelled=()):
-    """Wire the sweep's three phase queries.
+def _phase4_queries(queue_expired=(), queued_orgs=(), over_budget_orgs=()):
+    """Phase 4's three `objects.filter` calls, in the order the sweep makes them.
+
+    THREE, not two: the expiry phase selects its TTL rows globally and then asks
+    which ORGANISATIONS hold rows past their own wait budget -- `_over_budget_rows`
+    replaced one narrowest-budget slice with a per-organisation select, because
+    the single slice filled with rows inside their own budget and skipped them.
+    `over_budget_orgs` is empty by default, so that select answers "none" and
+    makes no follow-up call.
+
+    Declared once and appended to every `side_effect` list in this module.
+    These lists are keyed on call ORDER, so a new phase that is wired in one
+    test and not another produces a 500 in the ones it was missed in -- which
+    is useful, but only once. Sharing the definition means the next phase is
+    one edit rather than three.
+    """
+    expired_qs = mock.MagicMock()
+    expired_qs.order_by.return_value.__getitem__.return_value = list(queue_expired)
+    over_budget_qs = mock.MagicMock()
+    (
+        over_budget_qs.values.return_value.annotate.return_value.order_by.return_value
+        .values_list.return_value.__getitem__.return_value
+    ) = list(over_budget_orgs)
+    orgs_qs = mock.MagicMock()
+    # The chain the promoter ACTUALLY makes, which is
+    # `.values(...).annotate(...).order_by(...).values_list(...)[:n]` -- FIFO
+    # across organisations by each one's oldest queued job.
+    #
+    # It was wired as `.values_list(...).distinct()[:n]`, a chain with a
+    # `.distinct()` the code does not call and missing the three calls it
+    # does. MagicMock auto-creates any attribute path, so the mismatch raised
+    # nothing -- the promoter just received a fresh MagicMock whose `list()`
+    # is empty. No test had seeded this parameter non-empty, so nothing
+    # failed; the parameter read as available coverage and provided none.
+    # `test_the_sweep_promotes_for_each_queued_organisation` below is the
+    # test it was there for, and it only works with the chain right.
+    (
+        orgs_qs.values.return_value.annotate.return_value.order_by.return_value
+        .values_list.return_value.__getitem__.return_value
+    ) = list(queued_orgs)
+    return [expired_qs, over_budget_qs, orgs_qs]
+
+
+def _wire_sweep_phases(
+    m_objects, never_dispatched=(), stuck=(), cancelled=(), queue_expired=(), queued_orgs=()
+):
+    """Wire the sweep's four phase queries.
 
     Phase 2 is `filter(status__in=...).filter(Q(...) | Q(...))` -- two levels,
     because the age test is an OR: `dispatched_at < cutoff` OR
@@ -88,7 +158,12 @@ def _wire_sweep_phases(m_objects, never_dispatched=(), stuck=(), cancelled=()):
     phase2_qs.order_by.return_value.__getitem__.return_value = list(stuck)
     phase3_qs = mock.MagicMock()
     phase3_qs.order_by.return_value.__getitem__.return_value = list(cancelled)
-    m_objects.filter.side_effect = [phase1_qs, phase2_status_qs, phase3_qs]
+    m_objects.filter.side_effect = [
+        phase1_qs,
+        phase2_status_qs,
+        phase3_qs,
+        *_phase4_queries(queue_expired, queued_orgs),
+    ]
     return phase1_qs, phase2_qs, phase2_status_qs
 
 
@@ -111,7 +186,7 @@ def test_sweep_queries_pending_older_than_grace_and_undispatched(
         resp = iv.SweepView.as_view()(_post("/x"))
 
     assert resp.status_code == 200
-    assert resp.data == {"swept": 0, "timed_out": 0, "released": 0}
+    assert resp.data == {"swept": 0, "timed_out": 0, "released": 0, **_NO_EXTRAS}
     filter_kwargs = m_objects.filter.call_args_list[0].kwargs
     assert filter_kwargs["status"] == JobStatus.PENDING
     assert filter_kwargs["dispatched_at__isnull"] is True
@@ -190,7 +265,7 @@ def test_sweep_count_reflects_guard_outcomes_not_candidate_count(
     resp = iv.SweepView.as_view()(_post("/x"))
 
     assert resp.status_code == 200
-    assert resp.data == {"swept": 1, "timed_out": 0, "released": 0}
+    assert resp.data == {"swept": 1, "timed_out": 0, "released": 0, **_NO_EXTRAS}
     m_release.assert_called_once_with("org1", str(won_job.id))
 
 
@@ -205,7 +280,7 @@ def test_sweep_with_no_candidates_is_a_pure_noop(m_objects, m_mark_terminal, m_r
     resp = iv.SweepView.as_view()(_post("/x"))
 
     assert resp.status_code == 200
-    assert resp.data == {"swept": 0, "timed_out": 0, "released": 0}
+    assert resp.data == {"swept": 0, "timed_out": 0, "released": 0, **_NO_EXTRAS}
     assert not m_mark_terminal.called
     assert not m_release.called
 
@@ -231,9 +306,38 @@ def test_stuck_sweep_queries_dispatched_and_running_older_than_stuck_grace(
         resp = iv.SweepView.as_view()(_post("/x"))
 
     assert resp.status_code == 200
-    assert resp.data == {"swept": 0, "timed_out": 0, "released": 0}
-    filter_kwargs = m_objects.filter.call_args_list[1].kwargs
-    assert set(filter_kwargs["status__in"]) == {JobStatus.DISPATCHED, JobStatus.RUNNING}
+    assert resp.data == {"swept": 0, "timed_out": 0, "released": 0, **_NO_EXTRAS}
+    # Phase 2 now passes TWO positional Q objects: the parent exclusion and the
+    # status predicate. Both are asserted, because dropping either is silent --
+    # the sweep still runs and still reports.
+    args, status_kwargs = m_objects.filter.call_args_list[1]
+    assert status_kwargs == {}
+    assert maintenance._NOT_A_PARENT in args
+    (status_q,) = (a for a in args if a is maintenance._STUCK_STATUSES)
+    # The PENDING arm is the promoter's claim window, and it is load-bearing.
+    # `promote_for_organization` claims a queued job by clearing
+    # `dispatch_payload` and stamping `dispatched_at`, then dispatches. Between
+    # those two the row is PENDING WITH a `dispatched_at`, and that shape was
+    # selected by NOTHING: phase 1 requires `dispatched_at IS NULL`, phase 3
+    # wants CANCELLED, and `fail_expired_queued_jobs` requires a payload. A
+    # dispatch failure or a pod dying in that window stranded the row
+    # non-terminal forever, holding its staged document, because
+    # `run_ttl_cleanup` reaps only TERMINAL rows.
+    assert status_q == (
+        Q(status__in=[JobStatus.DISPATCHED, JobStatus.RUNNING])
+        | Q(
+            status=JobStatus.PENDING,
+            dispatch_payload__isnull=True,
+            dispatched_at__isnull=False,
+        )
+    )
+    # Both halves of that arm matter: without `dispatch_payload__isnull` this
+    # phase would force-fail the live queued backlog, and without
+    # `dispatched_at__isnull=False` it would poach the never-dispatched shape
+    # phase 1 owns.
+    pending_arm = status_q.children[1]
+    assert ("dispatch_payload__isnull", True) in pending_arm.children
+    assert ("dispatched_at__isnull", False) in pending_arm.children
     cutoff = frozen_now - timedelta(seconds=settings.AGENT_KV_STUCK_JOB_GRACE_SECONDS)
     # The age test is an OR, and the second arm is load-bearing: a `__lt`
     # filter alone can never match a NULL `dispatched_at`, so such a row would
@@ -273,7 +377,7 @@ def test_stuck_sweep_terminalizes_each_candidate_as_failed_timed_out(
     resp = iv.SweepView.as_view()(_post("/x"))
 
     assert resp.status_code == 200
-    assert resp.data == {"swept": 0, "timed_out": 1, "released": 0}
+    assert resp.data == {"swept": 0, "timed_out": 1, "released": 0, **_NO_EXTRAS}
     m_mark_terminal.assert_called_once_with(
         job.id, "org1", JobStatus.FAILED, error="Job timed out"
     )
@@ -312,7 +416,7 @@ def test_stuck_sweep_count_reflects_guard_outcomes_not_candidate_count(
     resp = iv.SweepView.as_view()(_post("/x"))
 
     assert resp.status_code == 200
-    assert resp.data == {"swept": 0, "timed_out": 1, "released": 0}
+    assert resp.data == {"swept": 0, "timed_out": 1, "released": 0, **_NO_EXTRAS}
     m_release.assert_called_once_with("org1", str(won_job.id))
 
 
@@ -334,7 +438,7 @@ def test_sweep_reports_both_phase_counts_independently(
     resp = iv.SweepView.as_view()(_post("/x"))
 
     assert resp.status_code == 200
-    assert resp.data == {"swept": 1, "timed_out": 1, "released": 0}
+    assert resp.data == {"swept": 1, "timed_out": 1, "released": 0, **_NO_EXTRAS}
 
 
 # ---------------------------------------------------------------------------
@@ -413,7 +517,12 @@ def test_ttl_cleanup_queries_expired_jobs_with_a_nonblank_ref(m_objects, m_delet
         resp = iv.TTLCleanupView.as_view()(_post("/x"))
 
     assert resp.status_code == 200
-    assert resp.data == {"cleaned": 0, "retained": 0}
+    assert resp.data == {
+        "cleaned": 0,
+        "retained": 0,
+        "cache_deleted": 0,
+        "cache_failed": 0,
+    }
     assert m_objects.filter.call_args_list[0].kwargs == {"expires_at__lt": frozen_now}
     # TERMINAL-only: a job still RUNNING past its TTL must keep its staged
     # input. The retention policy covers finished work, not running work.
@@ -423,7 +532,9 @@ def test_ttl_cleanup_queries_expired_jobs_with_a_nonblank_ref(m_objects, m_delet
         m_objects.filter.return_value.filter.return_value.filter.call_args
     )
     assert q_kwargs == {}
-    assert q_arg == (Q(input_ref__gt="") | Q(result_ref__gt=""))
+    assert q_arg == (
+        Q(input_ref__gt="") | Q(result_ref__gt="") | Q(files_purged=False)
+    )
     # Two lanes off that one narrowed set: retries first, then new expirations.
     assert lanes.filter_kwargs == [
         {"cleanup_failed_at__isnull": False},
@@ -498,7 +609,12 @@ def test_ttl_cleanup_reserves_capacity_for_retries_under_a_flood_of_new_expiries
     # Every retry was attempted even though 500 fresh rows were queued behind
     # them, and the batch cap still held: 100 + 400 == 500.
     assert m_delete.call_count == 500
-    assert resp.data == {"cleaned": 0, "retained": 500}
+    assert resp.data == {
+        "cleaned": 0,
+        "retained": 500,
+        "cache_deleted": 0,
+        "cache_failed": 0,
+    }
 
 
 # (7) files are deleted BEFORE the refs are blanked -- order matters: a
@@ -523,7 +639,12 @@ def test_ttl_cleanup_deletes_files_before_blanking_refs(m_objects, m_delete, m_p
     resp = iv.TTLCleanupView.as_view()(_post("/x"))
 
     assert resp.status_code == 200
-    assert resp.data == {"cleaned": 1, "retained": 0}
+    assert resp.data == {
+        "cleaned": 1,
+        "retained": 0,
+        "cache_deleted": 0,
+        "cache_failed": 0,
+    }
     assert [c[0] for c in manager.mock_calls] == ["delete_job_files", "update"]
     m_delete.assert_called_once_with(job)
 
@@ -572,7 +693,12 @@ def test_ttl_cleanup_returns_count_of_jobs_cleaned(m_objects, m_delete, m_purge)
 
     resp = iv.TTLCleanupView.as_view()(_post("/x"))
 
-    assert resp.data == {"cleaned": 2, "retained": 0}
+    assert resp.data == {
+        "cleaned": 2,
+        "retained": 0,
+        "cache_deleted": 0,
+        "cache_failed": 0,
+    }
     assert m_delete.call_count == 2
     assert m_qs.update.call_count == 2
 
@@ -590,7 +716,12 @@ def test_ttl_cleanup_with_no_candidates_is_a_pure_noop(m_objects, m_delete):
     resp = iv.TTLCleanupView.as_view()(_post("/x"))
 
     assert resp.status_code == 200
-    assert resp.data == {"cleaned": 0, "retained": 0}
+    assert resp.data == {
+        "cleaned": 0,
+        "retained": 0,
+        "cache_deleted": 0,
+        "cache_failed": 0,
+    }
     assert not m_delete.called
     assert not m_qs.update.called
 
@@ -629,7 +760,12 @@ def test_ttl_cleanup_keeps_the_ref_whose_file_delete_failed(m_objects, m_delete,
     assert kwargs["cleanup_failed_at"] is not None
     # Not counted as cleaned -- it is unfinished, and `retained` is what makes a
     # permanently-failing backlog visible instead of silently draining to zero.
-    assert resp.data == {"cleaned": 0, "retained": 1}
+    assert resp.data == {
+        "cleaned": 0,
+        "retained": 1,
+        "cache_deleted": 0,
+        "cache_failed": 0,
+    }
 
 
 # (10c) nothing confirmed gone -> no ref is blanked, but the failure is still
@@ -656,7 +792,12 @@ def test_ttl_cleanup_blanks_no_ref_but_still_stamps_the_failure(m_objects, m_del
     (), kwargs = m_qs.update.call_args
     assert kwargs == {"cleanup_failed_at": mock.ANY}
     assert kwargs["cleanup_failed_at"] is not None
-    assert resp.data == {"cleaned": 0, "retained": 1}
+    assert resp.data == {
+        "cleaned": 0,
+        "retained": 1,
+        "cache_deleted": 0,
+        "cache_failed": 0,
+    }
 
 
 # (10d) a row that failed before and succeeds now must have its stale failure
@@ -683,7 +824,12 @@ def test_ttl_cleanup_clears_a_stale_failure_marker_on_success(m_objects, m_delet
     m_qs.update.assert_called_once_with(
         input_ref="", result_ref="", cleanup_failed_at=None
     )
-    assert resp.data == {"cleaned": 1, "retained": 0}
+    assert resp.data == {
+        "cleaned": 1,
+        "retained": 0,
+        "cache_deleted": 0,
+        "cache_failed": 0,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -883,7 +1029,12 @@ def test_phase_three_takes_the_newest_eligible_rows_first():
     phase3.order_by.return_value.__getitem__.return_value = []
 
     with mock.patch.object(AgentKVJob, "objects") as m_objects:
-        m_objects.filter.side_effect = [phase1, phase2_status, phase3]
+        m_objects.filter.side_effect = [
+            phase1,
+            phase2_status,
+            phase3,
+            *_phase4_queries(),
+        ]
         maintenance.run_sweep()
 
     phase3.order_by.assert_called_once_with("-completed_at")
@@ -1010,6 +1161,14 @@ class TestTheSweepLosesTheRaceRatherThanTheJob(TestCase):
         assert maintenance._NEVER_DISPATCHED == {
             "status": JobStatus.PENDING,
             "dispatched_at__isnull": True,
+            # A QUEUED job is also PENDING with no `dispatched_at`, and is the
+            # one thing this phase must leave alone: it is waiting for a slot
+            # exactly as designed, not stuck. `dispatch_payload` is what the
+            # queue stores to dispatch from later, so its presence is what
+            # separates the two. Without this clause the first sweep tick
+            # after a submit terminalized every queued job in the
+            # installation with "Job was never dispatched".
+            "dispatch_payload__isnull": True,
         }
 
 
@@ -1156,6 +1315,9 @@ def _job(**kw):
     j.id = uuid.uuid4()
     j.organization_id = uuid.uuid4()
     j.webhook_url = kw.get("webhook_url", "https://hook.example/x")
+    # A top-level job. Left to MagicMock, `parent_id` is truthy and the sweep
+    # would treat every candidate as a multi-extractor child.
+    j.parent_id = None
     return j
 
 
@@ -1175,7 +1337,12 @@ def _run_sweep_with(phase1, phase2, phase3):
         mock.patch.object(maintenance.AgentKVConcurrencyLimiter, "release"),
         mock.patch.object(maintenance, "dispatch_terminal_webhook") as m_hook,
     ):
-        m_objects.filter.side_effect = [_qs(phase1), qs2_outer, _qs(phase3)]
+        m_objects.filter.side_effect = [
+            _qs(phase1),
+            qs2_outer,
+            _qs(phase3),
+            *_phase4_queries(),
+        ]
         maintenance.run_sweep()
     return m_hook, m_mark
 
@@ -1217,9 +1384,44 @@ def test_a_job_the_sweep_did_not_terminalize_gets_no_webhook():
         mock.patch.object(maintenance.AgentKVConcurrencyLimiter, "release") as m_rel,
         mock.patch.object(maintenance, "dispatch_terminal_webhook") as m_hook,
     ):
-        m_objects.filter.side_effect = [_qs([job]), qs2_outer, _qs([])]
+        m_objects.filter.side_effect = [
+            _qs([job]),
+            qs2_outer,
+            _qs([]),
+            *_phase4_queries(),
+        ]
         maintenance.run_sweep()
 
     m_hook.assert_not_called()
     # And the slot is not released either -- the winner released its own.
     m_rel.assert_not_called()
+
+
+@mock.patch.object(queueing, "promote_for_organization")
+@mock.patch.object(AgentKVJob, "objects")
+def test_the_sweep_promotes_for_each_queued_organisation(m_objects, m_promote):
+    """Phase 4's promotion half, which had no test seeding it.
+
+    This is the sweep's liveness guarantee: finalize promotes the next queued
+    job on the happy path, and this phase is what covers the cases where that
+    release never ran or its promote failed. On a deployment that has not
+    hand-registered the finalize hook it is the only promoter there is, so a
+    phase that selected nothing would leave every queued job waiting for its
+    expiry instead of its slot.
+
+    Seeds two organisations and asserts both are promoted for, through the
+    real query chain rather than a restatement of it.
+    """
+    _wire_sweep_phases(m_objects, queued_orgs=[11, 22])
+    m_promote.return_value = 1
+
+    result = maintenance.run_sweep()
+
+    # Both organisations, in the order the FIFO query returns them.
+    assert [c.args[0] for c in m_promote.call_args_list] == [11, 22]
+    assert result["promoted"] == 2, result
+    # Budgeted per organisation, so one org cannot consume the whole tick.
+    assert all(
+        c.kwargs["budget"] == queueing._PROMOTE_PER_ORG_LIMIT
+        for c in m_promote.call_args_list
+    )

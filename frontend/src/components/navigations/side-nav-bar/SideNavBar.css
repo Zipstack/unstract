@@ -31,28 +31,31 @@
   overflow: hidden;
 }
 
-/* Wrapper for scrollable content - scrollbar hidden but scrollable */
+/*
+ * Wrapper for the scrolling content.
+ *
+ * It keeps the app's global scrollbar (index.css) rather than suppressing it.
+ * The nav overflows on any short window — BUILD, MANAGE and SETTINGS do not fit
+ * together — and `scrollbar-width: none` plus a `display: none` pseudo-element
+ * left the list scrollable with nothing on screen saying so, so the sections
+ * below MANAGE read as absent and SETTINGS was reported missing. index.css
+ * records the same lesson twice in its own scrollbar rules, once for a thumb
+ * too faint to see and once for a bar too thin to notice.
+ */
 .sidebar-content-wrapper {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  scrollbar-width: none;
-}
-
-.sidebar-content-wrapper::-webkit-scrollbar {
-  display: none;
 }
 
 /*
  * The collapsed rail scrolls too.
  *
  * This rule used to set `overflow-y: hidden`, and its comment said "hide
- * scrollbar" — but the scrollbar is already hidden by `scrollbar-width: none`
- * and the ::-webkit-scrollbar rule above. Setting `hidden` did not hide a
- * scrollbar, it disabled SCROLLING: the collapsed rail needs 929px for its
- * icons in a 668px viewport, so the bottom entries were unreachable on any
- * window shorter than ~1000px.
+ * scrollbar". It hid no scrollbar — it disabled SCROLLING: the collapsed rail
+ * needs 929px for its icons in a 668px viewport, so the bottom entries were
+ * unreachable on any window shorter than ~1000px.
  */
 .side-bar.ant-layout-sider-collapsed .sidebar-content-wrapper {
   overflow-y: auto;

@@ -11,11 +11,18 @@ Mocked at the ``DeploymentHelper`` boundary so no database or Celery is needed.
 
 from __future__ import annotations
 
-from unittest.mock import patch
+import uuid
+from unittest.mock import ANY, patch
 
-from django.test import SimpleTestCase
+from account_v2.models import Organization
+from api_v2.models import APIDeployment
+from django.test import SimpleTestCase, TestCase
 from rest_framework.exceptions import ValidationError
+from utils.user_context import UserContext
 from workflow_manager.workflow_v2.dto import ExecutionResponse
+from workflow_manager.workflow_v2.enums import ExecutionStatus
+from workflow_manager.workflow_v2.models.execution import WorkflowExecution
+from workflow_manager.workflow_v2.models.workflow import Workflow
 
 from mcp_server.context import MCPContext
 from mcp_server.exceptions import MCPToolError
@@ -225,7 +232,8 @@ class ExtractDocumentTest(SimpleTestCase):
             with self.assertRaises(MCPToolError):
                 extract_document(self.context, document_urls=[DOC_URL])
 
-        release.assert_called_once()
+        # By org id string: release_slot formats it into the Redis key.
+        release.assert_called_once_with("org-mcp", ANY)
         execute.assert_not_called()
 
     def test_failed_execution_releases_the_rate_limit_slot(self) -> None:
@@ -249,7 +257,8 @@ class ExtractDocumentTest(SimpleTestCase):
             with self.assertRaises(MCPToolError):
                 extract_document(self.context, document_urls=[DOC_URL])
 
-        release.assert_called_once()
+        # By org id string: release_slot formats it into the Redis key.
+        release.assert_called_once_with("org-mcp", ANY)
 
 
 class GetExecutionStatusTest(SimpleTestCase):
@@ -313,6 +322,20 @@ class GetExecutionStatusTest(SimpleTestCase):
         assert result["execution_status"] == "COMPLETED"
         assert result["result"][0]["result"]["output"]["total"] == 42
         assert result["execution_id"] == EXECUTION_ID
+
+    def test_stopped_execution_is_enriched_too(self) -> None:
+        response = ExecutionResponse(
+            workflow_id="wf",
+            execution_id=EXECUTION_ID,
+            execution_status="STOPPED",
+            result=[{"file": "invoice.pdf", "result": {"output": {"total": 42}}}],
+        )
+
+        result, process = self._run(response, include_metrics=True)
+
+        process.assert_called_once()
+        assert process.call_args.kwargs["include_metrics"] is True
+        assert result["execution_status"] == "STOPPED"
 
     def test_pending_execution_is_not_enriched(self) -> None:
         response = ExecutionResponse(
@@ -453,3 +476,42 @@ class GetExecutionStatusTest(SimpleTestCase):
                 get_execution_status(self.context, execution_id="nope")
 
         assert "execution_id" in str(caught.exception)
+
+
+class GetExecutionStatusNotFoundTest(TestCase):
+    """The not-found path end to end, serializer included."""
+
+    def setUp(self) -> None:
+        self.addCleanup(UserContext.set_organization_identifier, None)
+        org_id = "org-mcp-status"
+        Organization.objects.create(
+            name=org_id, display_name="Org MCP", organization_id=org_id
+        )
+        UserContext.set_organization_identifier(org_id)
+        workflow = Workflow.objects.create(workflow_name="wf-mcp", is_active=True)
+        self.api_a = APIDeployment.objects.create(api_name="mcp-a", workflow=workflow)
+        api_b = APIDeployment.objects.create(api_name="mcp-b", workflow=workflow)
+        self.foreign = WorkflowExecution.objects.create(
+            workflow=workflow,
+            pipeline_id=api_b.id,
+            execution_mode=WorkflowExecution.Mode.QUEUE,
+            execution_method=WorkflowExecution.Method.DIRECT,
+            execution_type=WorkflowExecution.Type.COMPLETE,
+            status=ExecutionStatus.COMPLETED.value,
+        )
+        self.context = MCPContext(api=self.api_a, api_key="test-key", org_name=org_id)
+
+    def _assert_not_found(self, execution_id: str) -> None:
+        with patch(
+            "mcp_server.tools.execution.DeploymentHelper.get_execution_status"
+        ) as fetch:
+            with self.assertRaises(MCPToolError) as raised:
+                get_execution_status(self.context, execution_id=execution_id)
+        assert "for this deployment" in str(raised.exception)
+        fetch.assert_not_called()
+
+    def test_nonexistent_execution_is_not_found(self) -> None:
+        self._assert_not_found(str(uuid.uuid4()))
+
+    def test_another_deployments_execution_is_not_found(self) -> None:
+        self._assert_not_found(str(self.foreign.id))

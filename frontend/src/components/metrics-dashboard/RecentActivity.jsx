@@ -9,6 +9,7 @@ import {
   Info,
   Plug,
   RefreshCw,
+  Sparkles,
 } from "lucide-react";
 import PropTypes from "prop-types";
 import { useNavigate } from "react-router-dom";
@@ -17,6 +18,7 @@ import { Tooltip } from "@/components/ui/shims/antd-overlays";
 import { Card, List } from "@/components/ui/shims/antd-structure";
 import { Text } from "@/components/ui/shims/antd-typography";
 import { useSessionStore } from "../../store/session-store";
+import { extractorLabel } from "../logging/agent-kv-job-logs/extractorLabel";
 
 import "./MetricsDashboard.css";
 
@@ -44,7 +46,15 @@ const STATUS_CONFIG = {
     icon: <CircleX />,
     label: "Failed",
   },
+  CANCELLED: {
+    color: "default",
+    icon: <CircleX />,
+    label: "Cancelled",
+  },
 };
+// SuperExtract job statuses that file executions name differently. PENDING and
+// DISPATCHED fall through to "Queued".
+STATUS_CONFIG.FAILED = STATUS_CONFIG.ERROR;
 
 // Execution type configuration
 const TYPE_CONFIG = {
@@ -66,11 +76,17 @@ const TYPE_CONFIG = {
     color: "#52c41a",
     logType: "WF",
   },
+  superextract: {
+    label: "SuperExtract",
+    icon: <Sparkles />,
+    color: "#eb2f96",
+    logType: "AGENT_KV",
+  },
 };
 
 /**
  * Recent Activity component showing latest processing events.
- * Displays file executions categorized by type (ETL, API, Workflow).
+ * Displays file executions categorized by type (ETL, API, Workflow), and SuperExtract jobs.
  *
  * @return {JSX.Element} The rendered recent activity component.
  */
@@ -141,6 +157,7 @@ function RecentActivity({ data = null, loading = false }) {
                     {typeConfig.icon}
                     <Text strong style={{ marginLeft: 6 }}>
                       {typeConfig.label}
+                      {item.extractor && ` (${extractorLabel(item.extractor)})`}
                     </Text>
                   </span>
                   <Tag color={statusConfig.color}>{statusConfig.label}</Tag>
@@ -174,13 +191,15 @@ RecentActivity.propTypes = {
       PropTypes.shape({
         id: PropTypes.string.isRequired,
         execution_id: PropTypes.string,
-        type: PropTypes.oneOf(["etl", "api", "workflow"]).isRequired,
+        type: PropTypes.oneOf(["etl", "api", "workflow", "superextract"])
+          .isRequired,
         file_name: PropTypes.string.isRequired,
         status: PropTypes.string.isRequired,
         workflow_name: PropTypes.string,
         created_at: PropTypes.string.isRequired,
         execution_time: PropTypes.number,
         total_tokens: PropTypes.number,
+        extractor: PropTypes.string,
       }),
     ),
   }),

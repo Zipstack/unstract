@@ -36,7 +36,10 @@ from tenant_account_v2.sharing_helpers import (
 from utils.input_sanitizer import validate_name_field
 from utils.serializer.integrity_error_mixin import IntegrityErrorMixin
 from workflow_manager.endpoint_v2.models import WorkflowEndpoint
-from workflow_manager.workflow_v2.exceptions import ExecutionDoesNotExistError
+from workflow_manager.workflow_v2.list_aggregate_serializers import (
+    FailingRowSerializer,
+    ListAggregateSerializer,
+)
 from workflow_manager.workflow_v2.models.execution import WorkflowExecution
 from workflow_manager.workflow_v2.models.workflow import Workflow
 
@@ -547,22 +550,18 @@ class ExecutionQuerySerializer(Serializer):
     include_extracted_text = BooleanField(default=False)
 
     def validate_execution_id(self, value):
-        """Trim spaces, validate UUID format, and check if execution_id exists."""
+        """Trim spaces and validate UUID format.
+
+        Existence is left to the caller's deployment-scoped lookup; checking it
+        here would leak whether another tenant's execution id exists.
+        """
         value = value.strip()
 
-        # Validate UUID format
         try:
             uuid_obj = uuid.UUID(value)
         except ValueError:
             raise ValidationError(
                 f"Invalid execution_id '{value}'. Must be a valid UUID."
-            )
-
-        # Check if UUID exists in the database
-        exists = WorkflowExecution.objects.filter(id=uuid_obj).exists()
-        if not exists:
-            raise ExecutionDoesNotExistError(
-                f"Execution with ID '{value}' does not exist."
             )
 
         return str(uuid_obj)
@@ -643,6 +642,18 @@ class APIDeploymentListSerializer(ModelSerializer):
     def get_last_5_run_statuses(self, instance) -> list[dict]:
         """Fetch the last 5 execution statuses with timestamps for this API deployment."""
         return WorkflowExecution.get_last_run_statuses(instance.id, limit=5)
+
+
+class FailingDeploymentSerializer(FailingRowSerializer):
+    """An active API deployment whose last five finished runs all ended in error."""
+
+    name = CharField(source="row.display_name")
+
+
+class DeploymentAggregateSerializer(ListAggregateSerializer):
+    """API deployments per status, and the ones failing."""
+
+    failing = FailingDeploymentSerializer(many=True)
 
 
 class APIKeyListSerializer(ModelSerializer):

@@ -5,6 +5,7 @@ import {
   FileText,
   Plug,
   Rocket,
+  Sparkles,
   TriangleAlert,
   Zap,
 } from "lucide-react";
@@ -114,6 +115,32 @@ const METRIC_CONFIG = {
     iconColor: "#059669",
     suffix: "",
   },
+  superextract_jobs: {
+    label: "SuperExtract Jobs",
+    icon: <Sparkles />,
+    bgColor: "#fff0f6",
+    iconBg: "#ffd6e7",
+    iconColor: "#c41d7f",
+    suffix: "",
+  },
+  superextract_pages: {
+    label: "SuperExtract Pages",
+    icon: <FileText />,
+    bgColor: "#fff0f6",
+    iconBg: "#ffd6e7",
+    iconColor: "#c41d7f",
+    suffix: "",
+  },
+  superextract_cost: {
+    label: "SuperExtract Cost",
+    icon: <DollarSign />,
+    bgColor: "#fff0f6",
+    iconBg: "#ffd6e7",
+    iconColor: "#c41d7f",
+    prefix: "$",
+    precision: 2,
+    suffix: "",
+  },
 };
 
 // Priority order for displaying metrics (show top 4 first like reference)
@@ -127,7 +154,55 @@ const METRIC_PRIORITY = [
   "llm_usage",
   "hitl_reviews",
   "hitl_completions",
+  "superextract_jobs",
+  "superextract_pages",
+  "superextract_cost",
 ];
+
+const SUPEREXTRACT_JOBS = {
+  superextract_jobs_completed: "completed",
+  superextract_jobs_failed: "failed",
+  superextract_jobs_cancelled: "cancelled",
+};
+
+/**
+ * Show SuperExtract's three job counts as one tile, and say on the affected
+ * tiles that its pages and cost overlap the totals and must not be added.
+ * Returns the totals unchanged when there are no SuperExtract jobs.
+ *
+ * @param {Array} totals - The overview's `totals`
+ * @return {Array} Totals to render, some with a `note`
+ */
+function withSuperExtract(totals) {
+  const values = Object.fromEntries(
+    totals.map((m) => [m.metric_name, m.total_value || 0]),
+  );
+  const counts = Object.entries(SUPEREXTRACT_JOBS)
+    .map(([name, label]) => ({ label, value: values[name] || 0 }))
+    .filter(({ value }) => value > 0);
+  if (!counts.length) {
+    return totals;
+  }
+
+  const notes = {
+    pages_processed: "Includes SuperExtract",
+    llm_usage: "Includes SuperExtract",
+    superextract_pages: "Overlaps Pages Processed, do not add",
+    superextract_cost: "Overlaps LLM Usage Cost, do not add",
+  };
+  return [
+    ...totals
+      .filter((m) => !(m.metric_name in SUPEREXTRACT_JOBS))
+      .map((m) => ({ ...m, note: notes[m.metric_name] })),
+    {
+      metric_name: "superextract_jobs",
+      total_value: counts.reduce((sum, { value }) => sum + value, 0),
+      note: counts
+        .map(({ label, value }) => `${formatValue(value)} ${label}`)
+        .join(" · "),
+    },
+  ];
+}
 
 /**
  * Format large numbers for display.
@@ -168,7 +243,7 @@ function MetricsSummary({ data = null, loading = false }) {
   }
 
   // Sort metrics by priority, skip zero-value metrics
-  const sortedMetrics = [...data.totals]
+  const sortedMetrics = withSuperExtract(data.totals)
     .filter((m) => m.total_value > 0)
     .sort((a, b) => {
       const aIndex = METRIC_PRIORITY.indexOf(a.metric_name);
@@ -226,6 +301,9 @@ function MetricsSummary({ data = null, loading = false }) {
                     </span>
                   )}
                 </div>
+                {metric.note && (
+                  <div className="summary-card-note">{metric.note}</div>
+                )}
               </div>
             </div>
           </Col>

@@ -196,9 +196,11 @@ const Tag = React.forwardRef<HTMLDivElement, TagProps>(function Tag(
        * because Badge is `inline-flex` (that rule deliberately skips flex
        * parents). Without this a `<Tag icon={…}>` renders a 24px glyph beside
        * 12px text — e.g. the HITL reviewer chip in FetchSpecificModal.
+       *
+       * `whitespace-nowrap`: antd's Tag never wraps, but Badge does.
        */
       className={cn(
-        "ant-tag gap-1 border font-normal [&>svg]:size-3",
+        "ant-tag gap-1 whitespace-nowrap border font-normal [&>svg]:size-3",
         className,
       )}
       style={

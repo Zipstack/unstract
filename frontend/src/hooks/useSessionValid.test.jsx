@@ -21,6 +21,12 @@ vi.mock("../helpers/FeatureFlagsData.js", () => ({
   listFlags: vi.fn().mockResolvedValue({}),
 }));
 
+const followRefusalLogout = vi.fn();
+vi.mock("@v1", async (importOriginal) => ({
+  ...(await importOriginal()),
+  followRefusalLogout: (...args) => followRefusalLogout(...args),
+}));
+
 const { default: useSessionValid } = await import("./useSessionValid.js");
 
 const ORGS = [
@@ -98,5 +104,48 @@ describe("useSessionValid", () => {
 
     expect(setOrgUrls()).toEqual(["/api/v1/organization/org-a/set"]);
     expect(details.orgSwitchViaLogin).toBe(false);
+  });
+
+  describe("a refused sign-in (412)", () => {
+    const original = window.location;
+
+    afterEach(() => {
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: original,
+      });
+    });
+
+    it("ends the identity provider's session, then shows the error page", async () => {
+      const refusal = {
+        domain: "",
+        code: "INS",
+        logout_url: "https://app.example/id/logout/?client_id=c",
+      };
+      axios.mockImplementation(() =>
+        Promise.reject({
+          request: { status: 412, response: JSON.stringify(refusal) },
+        }),
+      );
+      const location = { href: "https://app.example/landing" };
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: location,
+      });
+      // Where the page was when the logout finished: still here if it was awaited.
+      const hrefAtLogout = [];
+      followRefusalLogout.mockImplementation(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        hrefAtLogout.push(location.href);
+      });
+      sessionData.mockResolvedValue({ organization_id: "org-a" });
+
+      const { result } = renderHook(() => useSessionValid());
+      await result.current();
+
+      expect(followRefusalLogout).toHaveBeenCalledWith(refusal);
+      expect(hrefAtLogout).toEqual(["https://app.example/landing"]);
+      expect(location.href).toBe("/error?code=INS&domain=");
+    });
   });
 });

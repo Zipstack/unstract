@@ -14,10 +14,11 @@ from rest_framework.test import APIRequestFactory  # noqa: E402
 
 from agent_kv import execution_views as ev  # noqa: E402
 from agent_kv.models import AgentKVKey  # noqa: E402
+from agent_kv.rate_limiter import RateDecision  # noqa: E402
 from agent_kv.tests._factories import kv_key  # noqa: E402
 
 
-def _authed(method="post", path="/agent-kv/validate", data=None):
+def _authed(method="post", path="/api/v1/agentic-extract/validate", data=None):
     if data is None:
         data = {}
     req = getattr(APIRequestFactory(), method)(
@@ -94,7 +95,7 @@ def test_validate_invalid_schema_returns_error(m_keys, m_rate):
 # (3) No key (no Authorization header) -> 403 Forbidden
 # ---------------------------------------------------------------------------
 def test_validate_no_key_returns_403():
-    req = APIRequestFactory().post("/agent-kv/validate", data={})
+    req = APIRequestFactory().post("/api/v1/agentic-extract/validate", data={})
     resp = ev.ValidateView.as_view()(req)
     assert resp.status_code == 403
 
@@ -102,7 +103,10 @@ def test_validate_no_key_returns_403():
 # ---------------------------------------------------------------------------
 # (4) Over rate limit -> 429
 # ---------------------------------------------------------------------------
-@mock.patch("agent_kv.execution_views.check_key_rate", return_value=False)
+@mock.patch(
+    "agent_kv.execution_views.check_key_rate",
+    return_value=RateDecision(allowed=False, limit_type="key", retry_after=5),
+)
 @mock.patch.object(AgentKVKey, "objects")
 def test_validate_over_rate_limit_returns_429(m_keys, m_check_rate):
     # A concrete id, because the rate limiter is keyed on it.

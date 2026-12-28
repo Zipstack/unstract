@@ -4,14 +4,16 @@ import logging
 import os
 import re
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from importlib import import_module
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 from urllib.parse import urlparse
 
 if TYPE_CHECKING:
     from typing import Any
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from unstract.core.network.destination import Declaration, Mode, current_mode
 from unstract.sdk1.adapters.constants import AdapterDocs, Common
 from unstract.sdk1.adapters.enums import AdapterTypes
 
@@ -80,6 +82,14 @@ _MODEL_ID_FIELDS: tuple[str, ...] = ("model", "model_id")
 # The membership list is not hardcoded — see `_is_bedrock_mantle_model`.
 _BEDROCK_PREFIX = "bedrock/"
 _BEDROCK_MANTLE_PREFIX = "bedrock_mantle/"
+# Vendorless Claude aliases (`claude-opus-latest`). LiteLLM lists them for
+# Mantle only; see `_reject_unroutable_bedrock_claude`.
+_BEDROCK_CLAUDE_ALIAS = re.compile(r"claude-[a-z0-9-]+-latest")
+# Claude 4 and later name the family before the version
+# (`anthropic.claude-opus-5`, `anthropic.claude-haiku-4-5-20251001-v1:0`); the
+# older ids put the version first (`anthropic.claude-3-haiku-...`) or have
+# none (`anthropic.claude-v2:1`). See `_reject_bare_profile_only_bedrock_claude`.
+_BEDROCK_FAMILY_FIRST_CLAUDE = re.compile(r"anthropic\.claude-[a-z]+-\d")
 # Default effort used when reasoning is switched on for a model that takes
 # `reasoning_effort` rather than Anthropic's `thinking` block.
 _DEFAULT_REASONING_EFFORT = "medium"
@@ -235,6 +245,14 @@ def register_adapters(adapters: dict[str, dict[str, "Any"]], adapter_type: str) 
 class BaseAdapter(ABC):
     """Adapter base class for compatibility with all SDK v1 providers."""
 
+    # Settings that name a host this adapter connects to, and in what form.
+    # ``LLM`` and ``Embedding`` check them before any call. The
+    # concrete adapters also subclass a pydantic model, so they annotate their
+    # own values as ClassVar too, or pydantic would read them as fields.
+    DESTINATIONS: ClassVar[Mapping[str, Declaration]] = {}
+    # Schema fields that look like destinations but are not dialled, with why.
+    NON_DESTINATION_FIELDS: ClassVar[Mapping[str, str]] = {}
+
     @staticmethod
     @abstractmethod
     def get_id() -> str:
@@ -286,6 +304,9 @@ class BaseChatCompletionParameters(BaseModel):
     See https://docs.litellm.ai/docs/completion/input#input-params-1
     """
 
+    # Validation errors reach logs and stored results, so they omit the settings.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     model: str
     # The sampling temperature to be used, between 0 and 2.
     temperature: float | None = Field(default=0.1, ge=0, le=2)
@@ -309,6 +330,9 @@ class BaseChatCompletionParameters(BaseModel):
 
 class BaseEmbeddingParameters(BaseModel):
     """Base parameters for all SDK v1 embedding providers."""
+
+    # Validation errors reach logs and stored results, so they omit the settings.
+    model_config = ConfigDict(hide_input_in_errors=True)
 
     model: str
     timeout: float | int | None = 600
@@ -843,6 +867,15 @@ class AzureOpenAILLMParameters(BaseChatCompletionParameters):
         return f"azure/{model}"
 
 
+VERTEX_CREDENTIALS_REQUIRED = (
+    "Vertex AI credentials are required. Paste the JSON key of the service "
+    "account to use."
+)
+VERTEX_CREDENTIALS_NOT_TEXT = (
+    "Vertex AI credentials must be the JSON key of the service account, as text."
+)
+
+
 class VertexAILLMParameters(BaseChatCompletionParameters):
     """See https://docs.litellm.ai/docs/providers/vertex."""
 
@@ -861,6 +894,36 @@ class VertexAILLMParameters(BaseChatCompletionParameters):
         loc = metadata.get("location")
         if loc and loc.strip() and not metadata.get("vertex_location"):
             metadata["vertex_location"] = loc.strip()
+
+    @staticmethod
+    def check_blank_credentials(adapter_metadata: object) -> None:
+        """Refuse a blank or missing key.
+
+        LiteLLM reads an empty ``vertex_credentials`` as none and falls back to
+        the pod's own credentials (an env var — ``VERTEXAI_CREDENTIALS``, and
+        for embeddings also ``VERTEX_CREDENTIALS`` — then
+        ``google.auth.default()``), so the call would run as the pod's Google
+        identity instead of the tenant's service account. A key that is
+        present is not judged here; its format is the destination guard's.
+
+        Applies on every deployment, including unchanged settings resubmitted
+        on save (UN-4757).
+
+        Raises:
+            ValueError: when the settings are not a mapping, or the key is
+                blank, missing or not text.
+        """
+        if not isinstance(adapter_metadata, Mapping):
+            raise ValueError("Adapter settings must be a JSON object.")
+        # Read only the key _map_vertex_fields would pass on, so a malformed
+        # sibling field (a non-string location) cannot break the check.
+        credentials = adapter_metadata.get("vertex_credentials") or adapter_metadata.get(
+            "json_credentials"
+        )
+        if credentials is not None and not isinstance(credentials, str):
+            raise ValueError(VERTEX_CREDENTIALS_NOT_TEXT)
+        if not credentials or not credentials.strip():
+            raise ValueError(VERTEX_CREDENTIALS_REQUIRED)
 
     @staticmethod
     def _get_thinking_config(
@@ -897,6 +960,7 @@ class VertexAILLMParameters(BaseChatCompletionParameters):
 
         # Map user-facing fields to litellm's vertex_* parameter names
         VertexAILLMParameters._map_vertex_fields(metadata_copy)
+        VertexAILLMParameters.check_blank_credentials(metadata_copy)
 
         # Handle Vertex AI thinking configuration (for Gemini models)
         enable_thinking = metadata_copy.get("enable_thinking", False)
@@ -1135,29 +1199,143 @@ def _is_bedrock_mantle_model(model: str) -> bool:
     Mantle (``bedrock-mantle.<region>.api.aws``) is a separate,
     OpenAI-compatible endpoint from the classic ``bedrock-runtime``
     Converse/Invoke surface, and LiteLLM exposes it as its own provider
-    (``bedrock_mantle/``). The two model-id namespaces are disjoint but look
-    confusingly similar -- ``openai.gpt-oss-120b-1:0`` is a Converse model
-    while ``openai.gpt-oss-120b`` is a Mantle one -- so membership **for an
+    (``bedrock_mantle/``). The two model-id namespaces look confusingly
+    similar -- ``openai.gpt-oss-120b-1:0`` is a Converse model while
+    ``openai.gpt-oss-120b`` is a Mantle one -- and some ids, such as
+    ``deepseek.v3.2``, are listed for both, so membership **for an
     unprefixed id** is decided by an exact lookup in LiteLLM's own registry,
     never by a family or substring match. An explicit prefix on the incoming id
     short-circuits that lookup and always wins, so an operator can override the
-    routing by typing the fully-qualified model id.
+    routing by typing the fully-qualified model id (``validate_model`` refuses
+    that override for Claude, which Mantle cannot serve here).
 
     Anything LiteLLM does not list as a Mantle model keeps the classic route:
-    Claude, Titan, Nova, ARNs, and the ``us.``/``global.`` cross-Region
-    inference profile ids that belong to ``bedrock-runtime``. Note that set is
-    not closed — it also contains any genuine Mantle model missing from the
+    Titan, Nova, ARNs, and the ``us.``/``global.`` cross-Region inference
+    profile ids that belong to ``bedrock-runtime``. Note that set is not
+    closed — it also contains any genuine Mantle model missing from the
     registry this process loaded, which routes to ``bedrock/`` and fails there.
+
+    Claude ids are the one exception to the registry lookup: an unprefixed
+    Claude id always keeps the classic route, even when LiteLLM lists it under
+    ``bedrock_mantle/`` (it does for the Claude 5 family in the remote
+    registry). Mantle serves Claude only through the Anthropic Messages API,
+    while ``litellm.completion()`` sends every ``bedrock_mantle/`` model to
+    ``/v1/chat/completions``, which Mantle does not serve for Claude.
     """
     if model.startswith(_BEDROCK_MANTLE_PREFIX):
         return True
     if model.startswith(_BEDROCK_PREFIX):
+        return False
+    if _is_bedrock_claude_model_id(model):
         return False
     # Imported lazily: base1 is imported during adapter discovery, and litellm
     # is a heavy import we do not want on that path unless it is needed.
     import litellm
 
     return f"{_BEDROCK_MANTLE_PREFIX}{model}" in litellm.model_cost
+
+
+def _is_listed_for_classic_bedrock(model: str) -> bool:
+    """Whether LiteLLM lists an unprefixed id for the classic Bedrock route."""
+    import litellm
+
+    return (
+        model in litellm.model_cost or f"{_BEDROCK_PREFIX}{model}" in litellm.model_cost
+    )
+
+
+def _uses_classic_only_feature(metadata: dict[str, "Any"]) -> bool:
+    """Whether a Guardrail or an Application Inference Profile is configured.
+
+    Accepts both forms of the Guardrail: the adapter form's
+    ``guardrail_identifier`` and the packed ``guardrailConfig``.
+    """
+    return bool(
+        _clean_str(metadata.get("guardrail_identifier"))
+        or metadata.get("guardrailConfig")
+        or _clean_str(metadata.get("model_id"))
+    )
+
+
+def _is_bedrock_claude_model_id(model: str) -> bool:
+    """Whether a Bedrock model id names a Claude model, by its vendor prefix.
+
+    Matches ``anthropic.<name>``, a geo or region qualified form of it
+    (``us.anthropic.<name>``, ``us-gov-west-1/anthropic.<name>``) and the
+    vendorless ``claude-<name>`` aliases. Deliberately not a substring match,
+    so another vendor's model with "claude" in its name still gets the
+    registry lookup.
+    """
+    name = model.rsplit("/", 1)[-1].lower()
+    return name.startswith("claude-") or "anthropic" in name.split(".")[:2]
+
+
+def _reject_unroutable_bedrock_claude(model: str, model_id: str | None = None) -> None:
+    """Fail validation for a Claude id that no Bedrock route here can serve.
+
+    Four cases can never succeed, so they are refused when the adapter is
+    saved rather than on every call:
+
+    - an explicit ``bedrock_mantle/`` prefix: LiteLLM sends it to Mantle's
+      ``/v1/chat/completions``, which AWS does not serve for Claude;
+    - a ``claude-*-latest`` alias: LiteLLM cannot resolve it on the classic
+      route and raises before any request is made;
+    - an id LiteLLM lists for Mantle only: ``bedrock-runtime`` rejects it as an
+      invalid model identifier;
+    - a bare Claude 4+ id with no inference profile: see
+      ``_reject_bare_profile_only_bedrock_claude``.
+    """
+    hint = (
+        "Enter the full Bedrock model ID or inference profile ID as AWS lists "
+        "it, e.g. 'us.anthropic.claude-haiku-4-5-20251001-v1:0'."
+    )
+    if model.startswith(_BEDROCK_MANTLE_PREFIX):
+        if _is_bedrock_claude_model_id(model):
+            raise ValueError(
+                f"'{model}': Claude models are not supported on the Bedrock "
+                f"Mantle route. Remove the '{_BEDROCK_MANTLE_PREFIX}' prefix. {hint}"
+            )
+        return
+    if _BEDROCK_CLAUDE_ALIAS.fullmatch(model.removeprefix(_BEDROCK_PREFIX)):
+        raise ValueError(f"'{model}' is an alias, not a Bedrock model ID. {hint}")
+    if _is_bedrock_claude_listed_for_mantle_only(model):
+        raise ValueError(
+            f"'{model}' is not a model ID the standard Bedrock endpoint accepts, "
+            f"and Claude models are not supported on the Bedrock Mantle route. {hint}"
+        )
+    if not model_id or _is_bare_family_first_claude(model_id):
+        _reject_bare_profile_only_bedrock_claude(model)
+
+
+def _is_bare_family_first_claude(model: str) -> bool:
+    """Whether ``model`` is a bare Claude 4+ id, with no geo or ARN prefix."""
+    bare = model.removeprefix(_BEDROCK_PREFIX).rsplit("/", 1)[-1]
+    return _BEDROCK_FAMILY_FIRST_CLAUDE.match(bare.lower()) is not None
+
+
+def _reject_bare_profile_only_bedrock_claude(model: str) -> None:
+    """Refuse a bare Claude 4+ id, which ``bedrock-runtime`` serves only via a profile.
+
+    AWS serves the bare id (``anthropic.claude-opus-5``) only through an
+    inference profile; the cross-Region profile id
+    (``us.anthropic.claude-opus-5``) works.
+
+    Scoped to the family-first ids of Claude 4 and later. The older Claude 3.x,
+    v2 and Instant ids are left alone: some are served on demand, and an
+    adapter already saved with one must keep working, because ``validate()``
+    runs again on every completion. A caller setting ``model_id`` (an
+    Application Inference Profile ARN or a profile id) is exempt, since LiteLLM
+    sends that to AWS in place of ``model``.
+    """
+    if not _is_bare_family_first_claude(model):
+        return
+    bare = model.removeprefix(_BEDROCK_PREFIX).rsplit("/", 1)[-1]
+    raise ValueError(
+        f"'{model}': Bedrock serves this Claude model only through an inference "
+        f"profile. Enter its cross-Region inference profile ID instead, e.g. "
+        f"'us.{bare}' (or the 'eu.', 'apac.', 'us-gov.' or 'global.' form your "
+        f"Region uses)."
+    )
 
 
 def _is_bedrock_anthropic_model(metadata: dict[str, "Any"]) -> bool:
@@ -1171,6 +1349,24 @@ def _is_bedrock_anthropic_model(metadata: dict[str, "Any"]) -> bool:
         str(metadata.get(field, "")) for field in _MODEL_ID_FIELDS
     ).lower()
     return "anthropic" in model_ids or "claude" in model_ids
+
+
+def _is_bedrock_claude_listed_for_mantle_only(model: str) -> bool:
+    """Whether LiteLLM lists a Claude id for Mantle and not for the classic route.
+
+    True for ``anthropic.claude-haiku-4-5`` and ``anthropic.claude-mythos-5``:
+    each has a ``bedrock_mantle/`` registry entry and none for ``bedrock/``.
+    ``bedrock-runtime`` rejects both as invalid model identifiers, so no route
+    here can serve them.
+    """
+    bare = model.removeprefix(_BEDROCK_PREFIX)
+    if not _is_bedrock_claude_model_id(bare):
+        return False
+    import litellm
+
+    if f"{_BEDROCK_MANTLE_PREFIX}{bare}" not in litellm.model_cost:
+        return False
+    return not _is_listed_for_classic_bedrock(bare)
 
 
 def _apply_bedrock_reasoning_config(metadata: dict[str, "Any"]) -> bool:
@@ -1377,15 +1573,25 @@ class AWSBedrockLLMParameters(BaseChatCompletionParameters):
 
         Models on the OpenAI-compatible Bedrock Mantle endpoint (OpenAI
         GPT-5.x, Google Gemma 4, xAI Grok) must be routed as
-        ``bedrock_mantle/<model>``; everything else keeps the classic
-        ``bedrock/<model>`` Converse/Invoke route. Idempotent: an already
-        prefixed id is returned untouched, which matters because
+        ``bedrock_mantle/<model>``; everything else, Claude included, keeps
+        the classic ``bedrock/<model>`` Converse/Invoke route. A model listed
+        for both goes to Mantle, unless the adapter has a Guardrail or an
+        Application Inference Profile, which only the classic route supports.
+        Idempotent: an
+        already prefixed id is returned untouched, which matters because
         ``LLM.complete()`` re-validates the kwargs on every call.
+
+        Raises ``ValueError`` for a Claude id no route can serve; see
+        ``_reject_unroutable_bedrock_claude``.
         """
         model = adapter_metadata.get("model", "")
+        _reject_unroutable_bedrock_claude(model, adapter_metadata.get("model_id"))
         if model.startswith((_BEDROCK_PREFIX, _BEDROCK_MANTLE_PREFIX)):
             return model
-        if _is_bedrock_mantle_model(model):
+        if _is_bedrock_mantle_model(model) and not (
+            _uses_classic_only_feature(adapter_metadata)
+            and _is_listed_for_classic_bedrock(model)
+        ):
             return f"{_BEDROCK_MANTLE_PREFIX}{model}"
         return f"{_BEDROCK_PREFIX}{model}"
 
@@ -1702,6 +1908,54 @@ class AzureAIFoundryLLMParameters(BaseChatCompletionParameters):
 # Embedding Parameter Classes
 
 
+def _force_provider_prefix(model: object, prefix: str) -> object:
+    """``model`` routed through ``prefix`` when the destination guard enforces.
+
+    Without a prefix LiteLLM picks the provider from the model name, so
+    ``ollama/x`` on an OpenAI adapter would go to localhost:11434. Forcing the
+    adapter's own provider closes that, but it also changes where a model
+    named after another provider (``cohere/...``) goes, so it applies only in
+    ``enforce``. ``report`` logs the models it would reroute; ``off`` leaves
+    the name as it was. Idempotent for an already-prefixed name.
+    """
+    # A missing model is left for the pydantic model to reject.
+    if not isinstance(model, str) or not model or model.startswith(prefix):
+        return model
+    mode = current_mode()
+    if mode is Mode.ENFORCE:
+        return f"{prefix}{model}"
+    if mode is Mode.REPORT and _names_another_provider(model):
+        logger.warning(
+            "Destination guard would route embedding model %r through %s "
+            "(report-only)",
+            model,
+            prefix,
+        )
+    return model
+
+
+def _names_another_provider(model: str) -> bool:
+    import litellm
+
+    return model.split("/", 1)[0] in litellm.provider_list
+
+
+def _keep_usage_model_name(
+    validated: dict[str, "Any"], original_model: object
+) -> dict[str, "Any"]:
+    """Record usage and cost under the model name the user configured.
+
+    The OpenAI, Vertex and Bedrock embedding validators force their LiteLLM
+    provider prefix in enforce mode. ``Embedding`` records usage and looks up
+    pricing under ``cost_model`` when set, else ``model``, so without this the
+    same model would be reported under a new, prefixed name after the change.
+    ``cost_model`` is popped before the call, so LiteLLM never sees it.
+    """
+    if isinstance(original_model, str) and original_model:
+        validated["cost_model"] = original_model
+    return validated
+
+
 class OpenAIEmbeddingParameters(BaseEmbeddingParameters):
     """See https://docs.litellm.ai/docs/providers/openai."""
 
@@ -1714,16 +1968,19 @@ class OpenAIEmbeddingParameters(BaseEmbeddingParameters):
 
     @staticmethod
     def validate(adapter_metadata: dict[str, "Any"]) -> dict[str, "Any"]:
+        original_model = adapter_metadata.get("model")
         adapter_metadata["model"] = OpenAIEmbeddingParameters.validate_model(
             adapter_metadata
         )
 
-        return OpenAIEmbeddingParameters(**adapter_metadata).model_dump()
+        validated = OpenAIEmbeddingParameters(**adapter_metadata).model_dump()
+        return _keep_usage_model_name(validated, original_model)
 
     @staticmethod
     def validate_model(adapter_metadata: dict[str, "Any"]) -> str:
-        model = adapter_metadata.get("model", "")
-        return model
+        return _force_provider_prefix(
+            adapter_metadata.get("model"), _OPENAI_PROVIDER_PREFIX
+        )
 
 
 # custom_openai has no embedding support, so these route through LiteLLM's
@@ -1860,6 +2117,8 @@ class VertexAIEmbeddingParameters(BaseEmbeddingParameters):
     embed_batch_size: int | None = 10
     embed_mode: str | None = "default"
 
+    check_blank_credentials = staticmethod(VertexAILLMParameters.check_blank_credentials)
+
     @staticmethod
     def validate(adapter_metadata: dict[str, "Any"]) -> dict[str, "Any"]:
         # Make a copy so we don't modify the original
@@ -1870,13 +2129,15 @@ class VertexAIEmbeddingParameters(BaseEmbeddingParameters):
 
         # Map user-facing fields to litellm's vertex_* parameter names
         VertexAILLMParameters._map_vertex_fields(metadata_copy)
+        VertexAIEmbeddingParameters.check_blank_credentials(metadata_copy)
 
-        return VertexAIEmbeddingParameters(**metadata_copy).model_dump()
+        validated = VertexAIEmbeddingParameters(**metadata_copy).model_dump()
+        return _keep_usage_model_name(validated, adapter_metadata.get("model"))
 
     @staticmethod
     def validate_model(adapter_metadata: dict[str, "Any"]) -> str:
-        model = adapter_metadata.get("model", "")
-        return model
+        # The Vertex LLM adapter forces its provider the same way.
+        return _force_provider_prefix(adapter_metadata.get("model"), "vertex_ai/")
 
 
 class AWSBedrockEmbeddingParameters(BaseEmbeddingParameters):
@@ -1895,6 +2156,7 @@ class AWSBedrockEmbeddingParameters(BaseEmbeddingParameters):
 
     @staticmethod
     def validate(adapter_metadata: dict[str, "Any"]) -> dict[str, "Any"]:
+        original_model = adapter_metadata.get("model")
         adapter_metadata["model"] = AWSBedrockEmbeddingParameters.validate_model(
             adapter_metadata
         )
@@ -1912,12 +2174,13 @@ class AWSBedrockEmbeddingParameters(BaseEmbeddingParameters):
 
         # Apply Bedrock auth semantics: IAM Role drops keys, Access Keys
         # requires non-blank values, legacy (no auth_type) is lenient.
-        return _resolve_bedrock_aws_credentials(adapter_metadata, validated)
+        resolved = _resolve_bedrock_aws_credentials(adapter_metadata, validated)
+        return _keep_usage_model_name(resolved, original_model)
 
     @staticmethod
     def validate_model(adapter_metadata: dict[str, "Any"]) -> str:
-        model = adapter_metadata.get("model", "")
-        return model
+        # The Bedrock LLM adapter forces its provider the same way.
+        return _force_provider_prefix(adapter_metadata.get("model"), _BEDROCK_PREFIX)
 
 
 class OllamaEmbeddingParameters(BaseEmbeddingParameters):

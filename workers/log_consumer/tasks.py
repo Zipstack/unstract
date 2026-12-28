@@ -85,8 +85,9 @@ def logs_consumer(**kwargs: Any) -> None:
     Args:
         kwargs: The arguments to process the logs.
         Expected arguments:
-            USER_SESSION_ID: The room to be processed.
-            EVENT: The event to be processed Ex: logs:{session_id}.
+            USER_SESSION_ID: The room to be processed: the log channel id,
+                never the session key.
+            EVENT: The event to be processed Ex: logs:{channel_id}.
             MESSAGE: The message to be processed Ex: execution log.
     """
     log_message = kwargs.get(LogEventArgument.MESSAGE)

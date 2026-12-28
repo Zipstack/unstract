@@ -27,6 +27,7 @@ from executor.executors.lookup_enrichment import (
     run_lookup_enrichment,
     run_webhook_postprocessing,
 )
+from executor.executors.provider_error_details import provider_error_details
 from executor.executors.vlm_image_answer import (
     detect_image_mode_config,
     run_vlm_image_answer,
@@ -167,6 +168,8 @@ class LegacyExecutor(BaseExecutor):
             failure_metadata: dict[str, Any] = {}
             if exc.partial_usage_records:
                 failure_metadata["usage_records"] = list(exc.partial_usage_records)
+            if error_details := provider_error_details(exc):
+                failure_metadata["error_details"] = error_details
             return ExecutionResult.failure(error=exc.message, metadata=failure_metadata)
 
     def _build_shim(
@@ -1647,8 +1650,16 @@ class LegacyExecutor(BaseExecutor):
             platform_key=platform_api_key,
             metadata=metadata,
         )
+        first_answer = structured_output.get(prompt_name)
         try:
             challenger.run()
+            self._convert_challenged_answer(
+                output=output,
+                first_answer=first_answer,
+                structured_output=structured_output,
+                llm=llm,
+                metadata=metadata,
+            )
         except LegacyExecutorError as e:
             # Flush before bubbling so partial rows survive.
             e.partial_usage_records = (
@@ -1659,6 +1670,39 @@ class LegacyExecutor(BaseExecutor):
         shim.stream_log(f"Challenge verification completed for: `{prompt_name}`")
         logger.info("Challenge completed: prompt=%s", prompt_name)
         return records
+
+    @staticmethod
+    def _convert_challenged_answer(
+        output: dict[str, Any],
+        first_answer: Any,
+        structured_output: dict[str, Any],
+        llm: Any,
+        metadata: dict[str, Any],
+    ) -> None:
+        """Convert the raw second answer the challenge stored to the prompt's type."""
+        from executor.executors.constants import PromptServiceConstants as PSKeys
+
+        prompt_name = output[PSKeys.NAME]
+        answer = structured_output[prompt_name]
+        if output[PSKeys.TYPE] == PSKeys.JSON or not isinstance(answer, str):
+            return
+        # The retry prompt asks for 'NA', quotes included, when nothing is found.
+        if answer.strip(" \n\t'\"`.").lower() == "na":
+            structured_output[prompt_name] = None
+        elif answer != first_answer:
+            LegacyExecutor._apply_type_conversion(
+                output=output,
+                answer=answer,
+                structured_output=structured_output,
+                llm=llm,
+                tool_settings={},
+                metadata=metadata,
+                execution_source="",
+                file_path="",
+            )
+        log = metadata.get("challenge_data", {}).get(prompt_name)
+        if log:
+            log["result"] = structured_output[prompt_name]
 
     @staticmethod
     def _run_evaluation_if_enabled(

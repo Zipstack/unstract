@@ -49,6 +49,13 @@ import { cn } from "@/lib/utils";
  *     namespaced statics with no Radix equivalent.
  *   - antd `Select` takes `options=[{label,value}]` data; Radix wants composed
  *     children. `Select.Option` children (6 files) are supported too.
+ *   - `onPressEnter` (1 site here, 7 in the cloud plugin tree) is Enter-to-
+ *     submit. docs/shim-convention.md's exit story forbids growing antd-only
+ *     props; taken anyway because every one of those sites was dropping it with
+ *     only a React dev warning to show for it. They are all Input and TextArea;
+ *     Password and Search carry it for consistency across the Input family
+ *     rather than for a call-site, and `InputNumber`, a separate control, is
+ *     deliberately left out.
  */
 
 /* ------------------------------------------------------------------ Input */
@@ -111,6 +118,15 @@ interface AntInputProps
    * Custom Synonyms writes `variant="borderless"` on its word input.
    */
   variant?: string;
+  /**
+   * antd fires this on Enter, with the keyboard event.
+   *
+   * `onPressEnter` is not a DOM event name, so until it was destructured it
+   * fell into `...props`, reached the element, and React discarded it with
+   * "Unknown event handler property `onPressEnter`" — Enter-to-submit was dead
+   * at every call-site that used it.
+   */
+  onPressEnter?: React.KeyboardEventHandler<HTMLInputElement>;
 }
 
 interface AntTextAreaProps
@@ -126,6 +142,8 @@ interface AntTextAreaProps
    * shadcn's 60px floor — 28px taller than the reference, on every prompt.
    */
   size?: "small" | "middle" | "large";
+  /** See AntInputProps.onPressEnter. */
+  onPressEnter?: React.KeyboardEventHandler<HTMLTextAreaElement>;
 }
 
 interface AntSearchProps
@@ -140,6 +158,17 @@ interface AntSearchProps
    * every render of the HITL queue search box.
    */
   allowClear?: boolean;
+  /**
+   * See AntInputProps.onPressEnter. On Enter this fires first and `onSearch`
+   * second, both under the composition guard.
+   */
+  onPressEnter?: React.KeyboardEventHandler<HTMLInputElement>;
+}
+
+interface AntPasswordProps
+  extends Omit<React.InputHTMLAttributes<HTMLInputElement>, "size" | "type"> {
+  /** See AntInputProps.onPressEnter. */
+  onPressEnter?: React.KeyboardEventHandler<HTMLInputElement>;
 }
 
 interface AntInputNumberProps
@@ -378,6 +407,56 @@ function useCountLabel({
   };
 }
 
+/**
+ * Whether a composition is in progress, so the IME owns this key: its arrows
+ * walk the candidate list and Backspace edits the candidate.
+ *
+ * Duplicated rather than imported because nothing under src/components imports
+ * from src/v1.
+ */
+function isComposing<T extends Element>(e: React.KeyboardEvent<T>): boolean {
+  return e.nativeEvent.isComposing;
+}
+
+/**
+ * Whether the IME owns an Enter, including the one that ENDS a composition —
+ * Safari reports that keydown with isComposing already false and keyCode 229 as
+ * its only mark.
+ *
+ * The key test is inside the predicate rather than left to the caller: 229 is
+ * meaningful only for Enter, and a soft keyboard reporting it on some other key
+ * would otherwise have that key's action suppressed for a mark that has nothing
+ * to do with it.
+ */
+function imeOwnsEnter<T extends Element>(e: React.KeyboardEvent<T>): boolean {
+  return e.key === "Enter" && (isComposing(e) || e.keyCode === 229);
+}
+
+/**
+ * Composes antd's `onPressEnter` onto a real `onKeyDown`.
+ *
+ * The caller's own `onKeyDown` is chained rather than replaced: a call-site
+ * that reached for `onKeyDown` while `onPressEnter` was being dropped keeps
+ * working, so both spellings can coexist on one field.
+ *
+ * Without the Enter guard the File History filter refetches on a half-composed
+ * value and discards the row selection with it.
+ */
+function usePressEnter<T extends Element>(
+  onPressEnter: React.KeyboardEventHandler<T> | undefined,
+  onKeyDown: React.KeyboardEventHandler<T> | undefined,
+) {
+  return React.useCallback(
+    (e: React.KeyboardEvent<T>) => {
+      if (e.key === "Enter" && !imeOwnsEnter(e)) {
+        onPressEnter?.(e);
+      }
+      onKeyDown?.(e);
+    },
+    [onPressEnter, onKeyDown],
+  );
+}
+
 const InputBase = React.forwardRef<HTMLInputElement, AntInputProps>(
   function Input(
     {
@@ -389,12 +468,18 @@ const InputBase = React.forwardRef<HTMLInputElement, AntInputProps>(
       bordered,
       variant,
       showCount,
+      onPressEnter,
+      onKeyDown,
       className,
       ...props
     },
     ref,
   ) {
     const count = useCountLabel({ showCount, ...props });
+    const handleKeyDown = usePressEnter<HTMLInputElement>(
+      onPressEnter,
+      onKeyDown,
+    );
 
     const control = (
       <ShadcnInput
@@ -419,6 +504,7 @@ const InputBase = React.forwardRef<HTMLInputElement, AntInputProps>(
         )}
         {...props}
         onChange={count.onChange}
+        onKeyDown={handleKeyDown}
       />
     );
 
@@ -456,10 +542,24 @@ const InputBase = React.forwardRef<HTMLInputElement, AntInputProps>(
 /** antd `<Input.TextArea rows autoSize showCount />`. */
 const TextArea = React.forwardRef<HTMLTextAreaElement, AntTextAreaProps>(
   function TextArea(
-    { rows = 3, autoSize, showCount, variant, size, className, ...props },
+    {
+      rows = 3,
+      autoSize,
+      showCount,
+      variant,
+      size,
+      onPressEnter,
+      onKeyDown,
+      className,
+      ...props
+    },
     ref,
   ) {
     const count = useCountLabel({ showCount, ...props });
+    const handleKeyDown = usePressEnter<HTMLTextAreaElement>(
+      onPressEnter,
+      onKeyDown,
+    );
 
     /*
      * antd's `autoSize` grows the field to fit its content. Only the OBJECT
@@ -543,6 +643,7 @@ const TextArea = React.forwardRef<HTMLTextAreaElement, AntTextAreaProps>(
         )}
         {...props}
         onChange={count.onChange}
+        onKeyDown={handleKeyDown}
       />
     );
 
@@ -559,40 +660,70 @@ const TextArea = React.forwardRef<HTMLTextAreaElement, AntTextAreaProps>(
 );
 
 /** antd `<Input.Password />` with the reveal toggle antd provides. */
-const Password = React.forwardRef<
-  HTMLInputElement,
-  Omit<React.InputHTMLAttributes<HTMLInputElement>, "size">
->(function Password({ className, ...props }, ref) {
-  const [show, setShow] = React.useState(false);
-  return (
-    <div className="relative flex items-center">
-      <ShadcnInput
-        ref={ref}
-        type={show ? "text" : "password"}
-        className={cn("pr-9", className)}
-        {...props}
-      />
-      <button
-        type="button"
-        aria-label={show ? "Hide password" : "Show password"}
-        className="absolute right-2 cursor-pointer text-muted-foreground"
-        onClick={() => setShow((s) => !s)}
-      >
-        {show ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-      </button>
-    </div>
-  );
-});
+const Password = React.forwardRef<HTMLInputElement, AntPasswordProps>(
+  function Password({ onPressEnter, onKeyDown, className, ...props }, ref) {
+    const [show, setShow] = React.useState(false);
+    const handleKeyDown = usePressEnter<HTMLInputElement>(
+      onPressEnter,
+      onKeyDown,
+    );
+    return (
+      <div className="relative flex items-center">
+        <ShadcnInput
+          ref={ref}
+          className={cn("pr-9", className)}
+          {...props}
+          /*
+           * After the spread, as src/v1/components/ui/form/SecretField.tsx
+           * does: masking is what this component is, so a call-site must not
+           * be able to turn it off.
+           */
+          type={show ? "text" : "password"}
+          onKeyDown={handleKeyDown}
+        />
+        <button
+          type="button"
+          aria-label={show ? "Hide password" : "Show password"}
+          className="absolute right-2 cursor-pointer text-muted-foreground"
+          onClick={() => setShow((s) => !s)}
+        >
+          {show ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+        </button>
+      </div>
+    );
+  },
+);
 
 /** antd `<Input.Search onSearch allowClear />`. */
 const Search = React.forwardRef<HTMLInputElement, AntSearchProps>(
   function Search(
-    { onSearch, allowClear, className, size: _size, ...props },
+    {
+      onSearch,
+      allowClear,
+      onPressEnter,
+      onKeyDown,
+      className,
+      size: _size,
+      ...props
+    },
     ref,
   ) {
     // antd only draws the clear affordance once there is something to clear.
     const showClear =
       allowClear && props.value !== undefined && props.value !== "";
+
+    // Through usePressEnter rather than its own key test, so Enter is decided
+    // in one place for the four Input shims.
+    const handleKeyDown = usePressEnter<HTMLInputElement>(
+      React.useCallback(
+        (e: React.KeyboardEvent<HTMLInputElement>) => {
+          onPressEnter?.(e);
+          onSearch?.((e.target as HTMLInputElement).value);
+        },
+        [onPressEnter, onSearch],
+      ),
+      onKeyDown,
+    );
 
     return (
       <div className="relative flex items-center">
@@ -600,13 +731,8 @@ const Search = React.forwardRef<HTMLInputElement, AntSearchProps>(
         <ShadcnInput
           ref={ref}
           className={cn("pl-8", showClear && "pr-8", className)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              onSearch?.((e.target as HTMLInputElement).value);
-            }
-            props.onKeyDown?.(e);
-          }}
           {...props}
+          onKeyDown={handleKeyDown}
         />
         {showClear ? (
           <button
@@ -821,9 +947,33 @@ function TagsInput({
           }
         }}
         onKeyDown={(e) => {
+          /*
+           * Gated per branch, not by one early return at the top — the shape
+           * src/v1/components/ui/select/useListbox.ts uses — because
+           * preventDefault has to be decided per key. It blocks that key's OWN
+           * default action: submission for Enter, insertion for the comma. So
+           * Enter is prevented whether or not the IME owns it, while a composing
+           * comma is left alone or it never reaches the draft.
+           *
+           * Escape carries no gate. Radix dismisses the popover from a
+           * document-level capture listener before this handler runs, so a gate
+           * would change nothing observable, and letting the branch run keeps
+           * its stopPropagation, which is what holds the surrounding modal open.
+           */
+          const composing = isComposing(e);
           if (e.key === "Enter" || e.key === ",") {
-            // Enter would otherwise submit the surrounding antd Form.
-            e.preventDefault();
+            if (e.key === "Enter") {
+              // Prevented even while composing: Enter would otherwise submit
+              // the surrounding antd Form.
+              e.preventDefault();
+              if (imeOwnsEnter(e)) {
+                return;
+              }
+            } else if (composing) {
+              return;
+            } else {
+              e.preventDefault();
+            }
             // With the list open Enter takes the highlighted option, as antd
             // does; otherwise it commits whatever has been typed.
             commit(
@@ -832,7 +982,7 @@ function TagsInput({
                 : draft.trim(),
             );
           } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-            if (!items.length) {
+            if (composing || !items.length) {
               return;
             }
             e.preventDefault();
@@ -855,6 +1005,9 @@ function TagsInput({
             e.stopPropagation();
             setOpen(false);
           } else if (e.key === "Backspace" && !draft && tags.length) {
+            if (composing) {
+              return;
+            }
             onChange?.(tags.slice(0, -1));
           }
         }}
@@ -1289,14 +1442,24 @@ const SearchableSelect = React.forwardRef<
               setActiveIndex(0);
             }}
             onKeyDown={(e) => {
+              const composing = isComposing(e);
               if (e.key === "ArrowDown") {
+                if (composing) {
+                  return;
+                }
                 e.preventDefault();
                 move(1);
               } else if (e.key === "ArrowUp") {
+                if (composing) {
+                  return;
+                }
                 e.preventDefault();
                 move(-1);
               } else if (e.key === "Enter") {
                 e.preventDefault();
+                if (imeOwnsEnter(e)) {
+                  return;
+                }
                 choose(visible[active]);
               }
             }}
@@ -1650,17 +1813,32 @@ function MultiSelect({
               setActiveIndex(0);
             }}
             onKeyDown={(event) => {
+              const composing = isComposing(event);
               if (event.key === "ArrowDown") {
+                if (composing) {
+                  return;
+                }
                 event.preventDefault();
                 move(1);
               } else if (event.key === "ArrowUp") {
+                if (composing) {
+                  return;
+                }
                 event.preventDefault();
                 move(-1);
               } else if (event.key === "Enter") {
-                // Would otherwise submit the antd Form these sit in.
+                // Prevented even while composing, uniformly with the other two
+                // handlers. This box is portalled out of the form, so there is
+                // no implicit submission here to stop.
                 event.preventDefault();
+                if (imeOwnsEnter(event)) {
+                  return;
+                }
                 toggle(visible[active]);
               } else if (event.key === "Backspace" && !query && values.length) {
+                if (composing) {
+                  return;
+                }
                 onValuesChange(values.slice(0, -1));
               }
             }}

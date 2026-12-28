@@ -10,8 +10,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
  * `pointer-events: none` on <body> for as long as it is open, so the click
  * that would have followed never lands and the handler never runs. Edit
  * therefore navigated to /users/edit carrying `state: undefined`, and
- * InviteEditUser bounces a stateless edit straight to the dashboard: the Edit
- * action looked like it did nothing but log you out of the page. Delete's
+ * InviteEditUser bounced a stateless edit straight to the dashboard: the Edit
+ * action looked like it did nothing but throw you off the page. Delete's
  * confirmation named no user at all.
  *
  * jsdom does no hit-testing, so it would dispatch that swallowed click
@@ -83,7 +83,7 @@ describe("Manage Users kebab menu", () => {
   it("sends the clicked row to the edit page", async () => {
     fireEvent.click(await openRowMenu("grace@example.com", "Edit"));
 
-    expect(navigate).toHaveBeenCalledWith("/my-org/users/edit", {
+    expect(navigate).toHaveBeenCalledWith("edit", {
       state: expect.objectContaining({
         email: "grace@example.com",
         role: "unstract_user",
@@ -94,7 +94,7 @@ describe("Manage Users kebab menu", () => {
   it("edits the row whose kebab was opened, not the first one", async () => {
     fireEvent.click(await openRowMenu("ada@example.com", "Edit"));
 
-    expect(navigate).toHaveBeenCalledWith("/my-org/users/edit", {
+    expect(navigate).toHaveBeenCalledWith("edit", {
       state: expect.objectContaining({ email: "ada@example.com" }),
     });
   });

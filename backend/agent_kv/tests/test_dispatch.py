@@ -95,6 +95,9 @@ def test_dispatch_success_stamps_job(m_objects, m_disp, m_key):
     # (job.pages_total, which rides separately and is None for Excel).
     assert ctx.executor_params["max_pages"] == settings.AGENT_KV_MAX_PAGES
     assert ctx.executor_params["pages_total"] == 3
+    # No review queue, so no OCR text is asked for.
+    assert ctx.executor_params["include_review_text"] is False
+    assert ctx.executor_params["pages_counted_by_leader"] is False
 
     kw = m_disp.return_value.dispatch_with_callback.call_args.kwargs
     assert kw["on_success"].task == "agent_kv_complete"
@@ -318,10 +321,17 @@ def test_bookkeeping_failure_does_not_fail_an_already_queued_dispatch(
     job = _job()
 
     # Must not raise: raising is what would mark the live job FAILED.
-    dispatch.dispatch_job(job, extractor=TABLE_EXTRACTOR_NAME, schema={}, options={})
+    result = dispatch.dispatch_job(
+        job, extractor=TABLE_EXTRACTOR_NAME, schema={}, options={}
+    )
 
     # And the enqueue did happen, so the task is genuinely on the queue.
     assert m_disp.return_value.dispatch_with_callback.called
+    # TRUE even though the bookkeeping failed, which is the documented
+    # intent: losing the bookkeeping is recoverable by the sweep, while
+    # reporting a dispatch that did happen as a no-op would have the caller
+    # release a slot the executor is about to use.
+    assert result is True
 
 
 @mock.patch.object(dispatch, "_platform_api_key", return_value="pk")
@@ -354,15 +364,65 @@ def test_bookkeeping_failure_is_logged_at_error_level(m_objects, m_disp, m_key, 
 @mock.patch.object(dispatch, "_platform_api_key", return_value="pk")
 @mock.patch.object(dispatch, "_dispatcher")
 @mock.patch.object(AgentKVJob, "objects")
+def test_a_successful_dispatch_reports_true(m_objects, m_disp, m_key):
+    """The PRODUCER half of the bool contract, which nothing asserted.
+
+    Every other test in this file calls `dispatch_job` and discards what it
+    returns, so both mutants survived. Dropping `return True` makes a
+    successful dispatch falsy, and the callers read that as "nothing was
+    enqueued": `queueing.promote_for_organization` hands back a slot the
+    executor is about to use and under-reports `promoted`, and
+    `multi.dispatch_child` terminalizes a child that is genuinely running.
+
+    The CONSUMER guard is already mutation-killed by
+    `test_a_job_terminalized_before_its_enqueue_gives_the_slot_back`, but that
+    test sets `return_value = False` on a MagicMock, so by construction it
+    cannot detect whether the producer reports correctly.
+    """
+    _not_cancelled(m_objects)
+    job = _job()
+
+    result = dispatch.dispatch_job(
+        job, extractor=TABLE_EXTRACTOR_NAME, schema={}, options={}
+    )
+
+    assert result is True
+    assert m_disp.return_value.dispatch_with_callback.called
+
+
+@mock.patch.object(dispatch, "_platform_api_key", return_value="pk")
+@mock.patch.object(dispatch, "_dispatcher")
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_dispatch_refused_by_the_terminal_check_reports_false(
+    m_objects, m_disp, m_key
+):
+    """The other mutant: flipping this `return False` to `return True` tells
+    the caller a cancelled job was enqueued, so its slot is never handed back
+    -- the exact slot leak the bool contract was introduced to close.
+    """
+    job = _job()
+    m_objects.filter.return_value.exists.return_value = True  # already terminal
+
+    result = dispatch.dispatch_job(
+        job, extractor=TABLE_EXTRACTOR_NAME, schema={}, options={}
+    )
+
+    assert result is False
+    assert not m_disp.return_value.dispatch_with_callback.called
+
+
+@mock.patch.object(dispatch, "_platform_api_key", return_value="pk")
+@mock.patch.object(dispatch, "_dispatcher")
+@mock.patch.object(AgentKVJob, "objects")
 def test_a_job_cancelled_before_enqueue_is_not_dispatched(m_objects, m_disp, m_key):
     job = _job()
     m_objects.filter.return_value.exists.return_value = True  # already terminal
 
     dispatch.dispatch_job(job, extractor=TABLE_EXTRACTOR_NAME, schema={}, options={})
 
-    assert (
-        not m_disp.return_value.dispatch_with_callback.called
-    ), "paid work was enqueued for a job that was already cancelled"
+    assert not m_disp.return_value.dispatch_with_callback.called, (
+        "paid work was enqueued for a job that was already cancelled"
+    )
     # And no bookkeeping UPDATE either -- there is nothing to advance.
     assert not m_objects.filter.return_value.update.called
 
@@ -477,3 +537,90 @@ def test_a_failed_enqueue_is_logged_not_raised(monkeypatch, caplog):
         dispatch.dispatch_terminal_webhook(_FakeJob(), "completed")
 
     assert "could not queue the completed webhook" in caplog.text
+
+
+@mock.patch.object(dispatch, "_platform_api_key", return_value="pk")
+@mock.patch.object(dispatch, "_dispatcher")
+@mock.patch.object(AgentKVJob, "objects")
+def test_custom_data_and_the_highlight_flags_reach_the_engine(m_objects, m_disp, m_key):
+    """The gap this closes: `custom_data` was accepted, stored, and then left
+    out of `executor_params` entirely, so no engine ever saw it.
+
+    The highlight flags need no plumbing of their own -- they are extractor
+    options, and `options` was already passed through. Asserted here anyway,
+    because "it rides inside options" is the kind of fact that stops being
+    true when someone starts filtering options.
+    """
+    _not_cancelled(m_objects)
+    job = _job()
+    job.custom_data = {"vendor": "Acme", "nested": {"k": "v"}}
+
+    dispatch.dispatch_job(
+        job,
+        extractor=TABLE_EXTRACTOR_NAME,
+        schema={"a": {"description": "d"}},
+        options={"enable_highlight": True, "enable_word_confidence": True},
+        custom_data=job.custom_data,
+    )
+
+    params = m_disp.return_value.dispatch_with_callback.call_args.args[0].executor_params
+    assert params["custom_data"] == {"vendor": "Acme", "nested": {"k": "v"}}
+    assert params["options"]["enable_highlight"] is True
+    assert params["options"]["enable_word_confidence"] is True
+
+
+@mock.patch.object(dispatch, "_platform_api_key", return_value="pk")
+@mock.patch.object(dispatch, "_dispatcher")
+@mock.patch.object(AgentKVJob, "objects")
+def test_absent_custom_data_is_an_empty_object_not_none(m_objects, m_disp, m_key):
+    """`{}` rather than `None`, so an engine reading it never has to test for
+    both falsy forms -- the same reason the status document echoes `{}`.
+    """
+    _not_cancelled(m_objects)
+    dispatch.dispatch_job(
+        _job(),
+        extractor=TABLE_EXTRACTOR_NAME,
+        schema={},
+        options={},
+    )
+    params = m_disp.return_value.dispatch_with_callback.call_args.args[0].executor_params
+    assert params["custom_data"] == {}
+
+
+@mock.patch.object(dispatch, "_platform_api_key", return_value="pk")
+@mock.patch.object(dispatch, "_dispatcher")
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_job_with_a_review_queue_asks_for_the_review_text(m_objects, m_disp, m_key):
+    """The text is what the review record's Raw View shows."""
+    _not_cancelled(m_objects)
+    job = _job()
+    job.hitl_queue_name = "coa"
+    dispatch.dispatch_job(
+        job,
+        extractor=TABLE_EXTRACTOR_NAME,
+        schema={"a": {"description": "d"}},
+        options={},
+    )
+
+    ctx = m_disp.return_value.dispatch_with_callback.call_args.args[0]
+    assert ctx.executor_params["include_review_text"] is True
+
+
+@mock.patch.object(dispatch, "_platform_api_key", return_value="pk")
+@mock.patch.object(dispatch, "_dispatcher")
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_follower_is_told_its_leader_counted_the_pages(m_objects, m_disp, m_key):
+    """The literal is the name the cloud table executor reads
+    (`ParamKeys.PAGES_COUNTED_BY_LEADER`); a drift bills the document twice.
+    """
+    _not_cancelled(m_objects)
+    dispatch.dispatch_job(
+        _job(),
+        extractor=TABLE_EXTRACTOR_NAME,
+        schema={},
+        options={},
+        pages_counted_by_leader=True,
+    )
+
+    ctx = m_disp.return_value.dispatch_with_callback.call_args.args[0]
+    assert ctx.executor_params["pages_counted_by_leader"] is True

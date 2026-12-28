@@ -8,11 +8,19 @@ from fsspec.implementations.http import HTTPFileSystem
 
 from unstract.connectors.exceptions import ConnectorError
 from unstract.connectors.filesystems.unstract_file_system import UnstractFileSystem
+from unstract.core.network.destination import DestinationKind
 
 logger = logging.getLogger(__name__)
 
 
 class HttpFS(UnstractFileSystem):
+    # Only base_url is checked. fsspec's HTTPFileSystem fetches a path that is
+    # an absolute URL as it is, ignoring base_url, so this connector must not
+    # be re-enabled for tenants without refusing absolute paths first.
+    DESTINATIONS = {
+        "base_url": DestinationKind.URL,
+    }
+
     def __init__(self, settings: dict[str, Any]):
         super().__init__("HTTP(S)")
         # # TODO: Enforce this assertion?

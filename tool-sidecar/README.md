@@ -1,6 +1,6 @@
-# Unstract Tool Sidecar
+# Unstract Document Studio Tool Sidecar
 
-A companion container that runs alongside main tool containers in Unstract for log processing, monitoring, and real-time streaming.
+A companion container that runs alongside main tool containers in Document Studio for log processing, monitoring, and real-time streaming.
 
 ## Key Features
 - Log processing and real-time streaming to Redis
@@ -10,4 +10,4 @@ A companion container that runs alongside main tool containers in Unstract for l
 - Part of containerized tool execution infrastructure
 
 ## Architecture
-The sidecar container operates as part of Unstract's containerized infrastructure, working in tandem with the main tool containers to provide real-time monitoring and log management capabilities. It uses Redis for efficient log publishing and streaming.
+The sidecar container operates as part of Document Studio's containerized infrastructure, working in tandem with the main tool containers to provide real-time monitoring and log management capabilities. It uses Redis for efficient log publishing and streaming.

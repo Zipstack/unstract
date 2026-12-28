@@ -6,7 +6,7 @@ services:
     # set shared memory limit when using docker-compose
     shm_size: 128mb
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data/
       - ./scripts/db-setup/db_setup.sh:/docker-entrypoint-initdb.d/db_setup.sh
@@ -22,7 +22,7 @@ services:
     # uncomment below command if persistance required.
     #command: redis-server --save 20 1 --loglevel warning --
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     labels:
@@ -38,8 +38,8 @@ services:
     hostname: minio
     restart: unless-stopped
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
     volumes:
       - minio_data:/data
     env_file:
@@ -85,7 +85,7 @@ services:
       # The HTTP port
       - "80:80"
       # The Web UI (enabled by --api.insecure=true)
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     volumes:
       # So that Traefik can listen to the Docker events
       - /var/run/docker.sock:/var/run/docker.sock
@@ -101,8 +101,8 @@ services:
     container_name: unstract-flipt
     restart: unless-stopped
     ports: # Forwarded to available host ports
-      - "8082:8080" # REST API port
-      - "9005:9000" # gRPC port
+      - "127.0.0.1:8082:8080" # REST API port
+      - "127.0.0.1:9005:9000" # gRPC port
     volumes:
       - flipt_data:/var/opt/flipt
     labels:
@@ -117,7 +117,7 @@ services:
     container_name: unstract-unstructured-io
     restart: unless-stopped
     ports: # Forwarded to available host ports
-      - "8083:8000"
+      - "127.0.0.1:8083:8000"
     labels:
       - traefik.enable=false
 
@@ -129,7 +129,7 @@ services:
     container_name: unstract-vector-db
     restart: unless-stopped
     ports:
-      - "6333:6333"
+      - "127.0.0.1:6333:6333"
     volumes:
       - qdrant_data:/var/lib/qdrant/data/
     labels:
@@ -145,8 +145,8 @@ services:
     env_file:
       - ./essentials.env
     ports:
-      - "5672:5672" # AMQP port
-      - "15672:15672" # Management UI port
+      - "127.0.0.1:5672:5672" # AMQP port
+      - "127.0.0.1:15672:15672" # Management UI port
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
 

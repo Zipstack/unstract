@@ -5,13 +5,14 @@ from datetime import timedelta
 from api_v2.models import APIDeployment
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import models
-from django.db.models import Q, QuerySet, Sum
+from django.db.models import ExpressionWrapper, Q, QuerySet, Sum
 from pipeline_v2.models import Pipeline
 from tags.models import Tag
 from tenant_account_v2.organization_member_service import OrganizationMemberService
 from usage_v2.constants import UsageKeys
 from usage_v2.helper import UsageHelper
 from usage_v2.models import Usage
+from utils.cache_service import CACHE_UNAVAILABLE_ERRORS
 from utils.common_utils import CommonUtils
 from utils.models.base_model import BaseModel, BaseModelManager
 from utils.user_context import UserContext
@@ -435,7 +436,7 @@ class WorkflowExecution(BaseModel):
             # self.queue_message_id — unless the caller passes row_locked=True, i.e.
             # this instance was itself read under the lock (see the docstring): a PG row snapshotted before dispatch recorded its
             # handle, mis-routed to an unlocked legacy full save(), would write NULL
-            # back into queue_message_id and permanently disable every guard. Under
+            # back into queue_message_id and permanently drop the COMPLETED guard. Under
             # this lock a concurrent _record_dispatch_handle serializes after us.
             #
             # no_key=True takes FOR NO KEY UPDATE rather than FOR UPDATE. Status
@@ -460,7 +461,11 @@ class WorkflowExecution(BaseModel):
                 )
             if locked is None:
                 return
-            if locked["queue_message_id"] is None:
+            # A stopped row takes the guarded write too, so nothing replaces the stop.
+            if (
+                locked["queue_message_id"] is None
+                and locked["status"] != ExecutionStatus.STOPPED.value
+            ):
                 should_release_rate_limit = self._apply_legacy_update(
                     status, error, increment_attempt
                 )
@@ -492,8 +497,9 @@ class WorkflowExecution(BaseModel):
         error: str | None,
         increment_attempt: bool,
     ) -> bool:
-        """Celery-path (queue_message_id NULL) — unchanged full save(); runs inside the
-        caller's locked transaction. Returns whether to release the rate-limit slot.
+        """Celery-path (queue_message_id NULL, not STOPPED) — unchanged full save();
+        runs inside the caller's locked transaction. Returns whether to release the
+        rate-limit slot.
         """
         should_release = False
         if status is not None:
@@ -520,12 +526,13 @@ class WorkflowExecution(BaseModel):
         error: str | None,
         increment_attempt: bool,
     ) -> bool:
-        """PG-path terminal-one-way guarded write, inside the caller's row lock. Refuses
-        a revert of a protected-terminal (COMPLETED/STOPPED) status — ERROR stays
-        correctable — while still applying error / increment_attempt. Field-scoped
-        (``update_fields``) so a stale object can never clobber counters or the marker,
-        and the post-save cache publishes the status actually persisted. Returns whether
-        to release the rate-limit slot.
+        """Terminal-one-way guarded write for PG and STOPPED rows, inside the caller's
+        row lock. Refuses a revert of a protected-terminal (COMPLETED/STOPPED) status
+        — ERROR stays correctable — while still applying error / increment_attempt
+        (a STOPPED row keeps its error text).
+        Field-scoped (``update_fields``) so a stale object can never clobber counters or
+        the marker, and the post-save cache publishes the status actually persisted.
+        Returns whether to release the rate-limit slot.
         """
         committed = locked["status"]
         should_release = False
@@ -535,7 +542,7 @@ class WorkflowExecution(BaseModel):
                 ExecutionStatus(status), committed, error, increment_attempt
             )
             update_fields.extend(status_fields)
-        if error:
+        if error and self._saves_error(committed):
             self.error_message = error[:EXECUTION_ERROR_LENGTH]
             update_fields.append("error_message")
         if increment_attempt:
@@ -546,6 +553,11 @@ class WorkflowExecution(BaseModel):
             update_fields.append("modified_at")
             self.save(update_fields=update_fields)
         return should_release
+
+    @staticmethod
+    def _saves_error(committed: str) -> bool:
+        """A stopped run keeps the abort's message."""
+        return bool(committed != ExecutionStatus.STOPPED.value)
 
     def _apply_guarded_status(
         self,
@@ -558,7 +570,7 @@ class WorkflowExecution(BaseModel):
 
         Returns ``(update_fields, should_release_rate_limit)``. On a refused revert of
         a protected-terminal (COMPLETED/STOPPED) row, keeps ``self.status == committed``
-        and returns ``([], False)`` — the caller still applies error / increment.
+        and returns ``([], False)``.
         """
         if (
             committed in ExecutionStatus.protected_terminal_values()
@@ -566,12 +578,12 @@ class WorkflowExecution(BaseModel):
         ):
             logger.warning(
                 "update_execution: refusing to revert protected status '%s' with "
-                "'%s' for execution %s (stale-writer guard); error=%s "
-                "increment_attempt=%s still applied",
+                "'%s' for execution %s (stale-writer guard); error_saved=%s "
+                "increment_attempt=%s",
                 committed,
                 status.value,
                 self.id,
-                bool(error),
+                bool(error) and self._saves_error(committed),
                 increment_attempt,
             )
             self.status = committed  # keep self + post-save cache consistent with DB
@@ -619,7 +631,40 @@ class WorkflowExecution(BaseModel):
         """
         self.update_execution(status=ExecutionStatus.ERROR, error=err_msg)
 
-    def _handle_execution_cache(self):
+    def _handle_execution_cache(self) -> None:
+        """Mirror this row's status into the execution cache, best effort.
+
+        The cache is a read-through copy for the sync-wait poll
+        (WorkflowHelper._get_execution_status), which falls back to this row on a
+        miss. It is not a dedup or billing record, so a Redis outage must not fail
+        the save: the row is already written, and raising here turned a Redis
+        restart into a 500 on API deployments (UN-4706).
+
+        On failure the stale entry is dropped if Redis lets us, so the poll reads
+        the row instead of a status this save could not update. Accepted gap: if
+        the drop fails too and Redis comes back with persisted data, the poll can
+        read the old status until the sync wait times out. Before UN-4706 the save
+        raised and a caller's retry could repair the entry after recovery. The
+        status API reads the row, so the next status call is correct either way.
+        """
+        try:
+            self._sync_execution_cache()
+        except CACHE_UNAVAILABLE_ERRORS:
+            logger.warning(
+                "Execution cache unavailable; not updated for execution %s "
+                "(status %s). The DB row is the source of truth.",
+                self.id,
+                self.status,
+                exc_info=True,
+            )
+            try:
+                ExecutionCacheUtils.delete_execution(
+                    workflow_id=self.workflow.id, execution_id=self.id
+                )
+            except CACHE_UNAVAILABLE_ERRORS:
+                pass
+
+    def _sync_execution_cache(self) -> None:
         if not ExecutionCacheUtils.is_execution_exists(
             workflow_id=self.workflow.id, execution_id=self.id
         ):
@@ -641,6 +686,15 @@ class WorkflowExecution(BaseModel):
         super().save(*args, **kwargs)
         self._handle_execution_cache()
 
+    @staticmethod
+    def partial_success() -> Q:
+        """A COMPLETED run where some files failed and some succeeded."""
+        return Q(
+            status=ExecutionStatus.COMPLETED.value,
+            successful_files__gt=0,
+            failed_files__gt=0,
+        )
+
     @classmethod
     def get_last_run_statuses(cls, pipeline_id: uuid.UUID, limit: int = 5) -> list[dict]:
         """Fetch the last N execution statuses for a pipeline.
@@ -656,9 +710,14 @@ class WorkflowExecution(BaseModel):
             List of dicts with execution_id, status, timestamp, and file counts.
             Ordered oldest to newest (for left-to-right timeline display).
         """
-        executions = cls.objects.filter(pipeline_id=pipeline_id).order_by("-created_at")[
-            :limit
-        ]
+        partial = ExpressionWrapper(
+            cls.partial_success(), output_field=models.BooleanField()
+        )
+        executions = (
+            cls.objects.filter(pipeline_id=pipeline_id)
+            .annotate(is_partial=partial)
+            .order_by("-created_at")[:limit]
+        )
 
         result = []
         for e in executions:
@@ -666,9 +725,7 @@ class WorkflowExecution(BaseModel):
             failed = e.failed_files or 0
 
             # Compute display_status: PARTIAL_SUCCESS if completed with mixed results
-            display_status = e.status
-            if e.status == "COMPLETED" and failed > 0 and successful > 0:
-                display_status = "PARTIAL_SUCCESS"
+            display_status = "PARTIAL_SUCCESS" if e.is_partial else e.status
 
             result.append(
                 {

@@ -8,6 +8,7 @@ import itertools
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -24,8 +25,11 @@ import oss
 import relmgr as rm
 import relstate as rs
 
+# A test reaching main() must not write these; CI fails the run if one does.
+for _var in ("GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT"):
+    os.environ.pop(_var, None)
+
 os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
-os.environ.pop("GITHUB_STEP_SUMMARY", None)
 
 
 def dev_git(repo, *a):
@@ -304,41 +308,44 @@ class Lines(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "did not run"):
             oss.promote(self.cloud, self.oss, "v1.7.1-rc.2", force=True, reason="x")
 
-    def test_stabilized_promote_tags_the_line_once(self):
-        # only --stabilized writes the tag, once; a later promote keeps it on the GA commit
+    def test_first_promote_stabilizes_the_oss_line(self):
+        # The OSS line did not move since the cut: the first promote, of any cloud product, still tags its GA, and
+        # that GA alone makes the OSS line stabilized. No stabilized/X.Y mark is written.
+        self.addCleanup(rs.use, rs.SLUG)
+        rs.use("unstract")
+        state = lambda: rs.derive(
+            self.oss,
+            dt.datetime.now(dt.UTC),
+            lambda a: self.fail(f"registry read of {a}"),
+        )
         self.quiet(oss.cut, self.oss, "1.7")
         self.pin("ee-v1.7.0-rc.1", "v1.7.0-rc.1")
-        # Cloud GA, on-prem still enabled.
-        oss.promote(self.cloud, self.oss, "v1.7.0-rc.1")
-        self.assertEqual(self.remote("tag", "-l", "stabilized/*"), "")
-        self.clone()
-        oss.promote(self.cloud, self.oss, "v1.7.0-rc.1", stabilized=True)
-        ga = self.remote("rev-parse", "ee-v1.7.0^{commit}")
-        self.assertEqual(self.remote("rev-parse", "stabilized/1.7^{commit}"), ga)
-        self.work("release/1.7", "oss fix")
-        self.quiet(oss.rc, self.oss, "release/1.7")
-        self.pin("ee-v1.7.1-rc.1", "v1.7.1-rc.1")
-        self.clone()
+        st = state()
         self.assertEqual(
-            oss.promote(self.cloud, self.oss, "v1.7.1-rc.1", stabilized=True), "ee-v1.7.1"
+            (st["branches"][0]["state"], st["backport_targets"]["rc"]),
+            ("stabilizing", ["release/1.7"]),
         )
-        self.assertEqual(self.remote("rev-parse", "stabilized/1.7^{commit}"), ga)
+        self.assertEqual(oss.promote(self.cloud, self.oss, "v1.7.0-rc.1"), "ee-v1.7.0")
+        st = state()
+        self.assertEqual(
+            (st["branches"][0]["state"], st["backport_targets"]["rc"]),
+            ("stabilized", []),
+        )
+        self.assertEqual(st["branches"][0]["targets"]["oss"]["ga"]["tag"], "ee-v1.7.0")
+        self.assertEqual(
+            self.remote("tag", "-l", "ee-v*").split(), ["ee-v1.7.0", "ee-v1.7.0-rc.1"]
+        )
+        self.assertEqual(self.remote("tag", "-l", "stabilized/*"), "")
 
-    def test_cli_stabilized_flag(self):
+    def test_cli_promote(self):
         self.quiet(oss.cut, self.oss, "1.7")
         self.pin("ee-v1.7.0-rc.1", "v1.7.0-rc.1")
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.cloud)  # main promotes the cloud clone in the working directory
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            code = oss.main(
-                ["--oss-repo", self.oss, "promote", "--rc", "v1.7.0-rc.1", "--stabilized"]
-            )
+            code = oss.main(["--oss-repo", self.oss, "promote", "--rc", "v1.7.0-rc.1"])
         self.assertEqual((code, out.getvalue()), (0, "ee-v1.7.0\n"))
-        self.assertEqual(
-            self.remote("rev-parse", "stabilized/1.7^{commit}"),
-            self.remote("rev-parse", "ee-v1.7.0^{commit}"),
-        )
 
     def test_promote_refuses_a_downgrade(self):
         self.quiet(oss.cut, self.oss, "1.7")
@@ -628,7 +635,7 @@ class Gate(unittest.TestCase):
             g("branch", "release/1.6")
             g("branch", "release/1.7")
             with open(os.path.join(d, "f.txt"), "w") as fh:
-                fh.write("fix")
+                fh.write("rc")
             g("add", "f.txt")
             g("commit", "-q", "-m", "F: oss fix (#7)")
             f = g("rev-parse", "HEAD")
@@ -779,16 +786,31 @@ def run_name(workflow, **ctx):
                 lambda line: line.startswith("  "), lines[i + 1 :]
             )
         )
-    expr = re.fullmatch(r"\$\{\{(.*)\}\}", expr).group(1)
+    return gh_expr(re.fullmatch(r"\$\{\{(.*)\}\}", expr).group(1), **ctx)
+
+
+def gh_expr(expr, **ctx):
+    """An expression evaluated as Actions does, ctx and operators as run_name takes them."""
     py = re.sub(
         r"\b(?:inputs|github)\.[\w.-]+", lambda m: f"ctx.get({m.group(0)!r}, '')", expr
     )
     py = py.replace("&&", " and ").replace("||", " or ")
+    py = re.sub(r"!(?!=)", " not ", py)
     fns = {
         "format": lambda f, *a: f.format(*a),
         "startsWith": lambda v, p: str(v).lower().startswith(p.lower()),
+        "endsWith": lambda v, p: str(v).lower().endswith(p.lower()),
     }
     return eval(py, fns, {"ctx": ctx})
+
+
+def job_value(workflow, key):
+    """The expression of a job-level `key:` line (an env value, or the job's if)."""
+    with open(os.path.join(HERE, "..", "workflows", workflow)) as fh:
+        m = re.search(
+            rf"^      {key}: \$\{{\{{(.*)\}}\}}$|^    {key}: (.*)$", fh.read(), re.M
+        )
+    return m.group(1) or m.group(2)
 
 
 def dispatch_inputs(workflow):
@@ -807,6 +829,13 @@ def dispatch_inputs(workflow):
         elif name:
             inputs[name].append(line.strip())
     return inputs
+
+
+def cloud_apps():
+    """take-rc-build's environment -> ArgoCD app map, read from the workflow so no app is named here."""
+    with open(os.path.join(HERE, "..", "workflows", "take-rc-build.yaml")) as fh:
+        m = re.search(r"APP: \$\{\{ fromJSON\('(\{.*?\})'\)", fh.read())
+    return json.loads(m.group(1))
 
 
 def step(workflow, name, exprs=()):
@@ -830,6 +859,18 @@ def step(workflow, name, exprs=()):
         lambda m: dict(exprs).get(m.group(1), ""),
         "\n".join(body),
     )
+
+
+def unfinished_run(title):
+    """A runs listing, as inflight.runs reads it after gh applies its --jq."""
+    run = {
+        "status": "in_progress",
+        "conclusion": None,
+        "html_url": "https://example.test/runs/9",
+        "display_title": title,
+        "created_at": "2026-01-01T00:00:00Z",
+    }
+    return json.dumps(run) + "\n"
 
 
 @unittest.skipUnless(
@@ -889,10 +930,15 @@ urllib.request.urlopen = _urlopen
         with open(os.path.join(bin_, "gh"), "w") as fh:
             fh.write(f"""#!/bin/sh
 case "$*" in
+  "pr list -R "*"--state merged"*) echo "$GH_TOKEN $*" >> {d}/gh.log; [ -e {d}/mergedfail ] && exit 1
+    cat "{d}/merged-$(echo "$4" | tr / _).json" 2>/dev/null || echo "[]";;
   "pr list -R "*) echo "$GH_TOKEN $*" >> {d}/gh.log; [ -e {d}/prfail ] && exit 1
     cat "{d}/$(echo "$4" | tr / _).json" 2>/dev/null || echo "[]";;
   *"/pulls"*) echo "$GH_TOKEN $*" >> {d}/gh.log; [ -e {d}/pullsfail ] && exit 1
     cat {d}/pulls.json 2>/dev/null || echo "[]";;
+  *"/labels/"*) echo "$GH_TOKEN $*" >> {d}/gh.log; [ -e {d}/labelsfail ] && echo "gh: Forbidden (HTTP 403)" >&2 && exit 1;;
+  *"/actions/workflows/"*) echo "$GH_TOKEN $*" >> {d}/gh.log; [ -e {d}/runsfail ] && exit 1
+    wf=${{2#*/actions/workflows/}}; cat "{d}/runs-${{wf%%/*}}" 2>/dev/null;;
 esac
 true
 """)
@@ -927,6 +973,7 @@ true
             "PYTHONPATH": self.site,
             "FORCE": "false",
             "REASON": "",
+            "ENVIRONMENT": "none",
             "OSS_REPO": self.repos["oss"][1],
             "OSS_TOKEN": "oss-token",
             "GH_TOKEN": "cloud-token",
@@ -980,6 +1027,36 @@ class RetireWorkflow(Workflow):
         self.line("1.7")
         self.retire(ACTION=ABANDON, LINE="1.7", REASON="cut by mistake")
         self.assert_gone("1.7")
+        for slug in ("Zipstack/unstract-cloud", oss.OSS):  # re-described, never deleted
+            self.assertIn(
+                f"oss-token api -X PATCH repos/{slug}/labels/backport%2F1.7 -f description=Retired line release/1.7 "
+                "(abandoned); kept so old PRs keep their label\n",
+                self.read("gh.log"),
+            )
+        self.assertNotIn("DELETE", self.read("gh.log"))
+
+    def test_a_label_failure_fails_the_run_after_the_branch_is_gone(self):
+        self.line("1.7")
+        self.write("labelsfail", "")
+        r = self.run_step(
+            inline("retire.yaml", "Derive and retire"),
+            ACTION=ABANDON,
+            LINE="1.7",
+            REASON="cut by mistake",
+            DRY_RUN="false",
+        )
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assert_gone("1.7")
+        self.assertIn(
+            "::error::cannot edit label `backport/1.7` in Zipstack/unstract-cloud",
+            r.stdout,
+        )
+        self.assertIn(
+            "- ⚠ cannot edit label `backport/1.7` in Zipstack/unstract (", r.stdout
+        )
+        self.assertIn(
+            "By hand: gh label edit 'backport/1.7' -R Zipstack/unstract-cloud", r.stdout
+        )
 
     def test_abandon_deletes_one_rc_and_keeps_the_last(self):
         self.line("1.7", "v1.7.0-rc.1", "v1.7.0-rc.2")
@@ -1101,6 +1178,55 @@ class RetireWorkflow(Workflow):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("other/packages/backend/versions/sha256:rc1 is outside r", r.stdout)
         self.assertFalse(os.path.exists(os.path.join(self.d, "ar.log")))
+
+    def test_an_unfinished_run_refuses_before_any_change(self):
+        self.line("1.7", "v1.7.0-rc.1")
+        self.write(
+            "runs-take-rc-build.yaml", unfinished_run("Take RC · release/1.7 · on-prem")
+        )
+        origin = self.repos["cloud"][0]
+        tags = rm.git(origin, "tag", "-l")
+        for dry in ("true", "false"):
+            r = self.run_step(
+                inline("retire.yaml", "Derive and retire"),
+                ACTION=ABANDON,
+                LINE="1.7",
+                REASON="cut by mistake",
+                DRY_RUN=dry,
+                RELSTATE_AR_TOKEN="t",
+            )
+            self.assertEqual(r.returncode, dry == "false", r.stdout + r.stderr)
+            if dry == "true":
+                self.assertIn(
+                    "::warning::a real run would refuse while this run is unfinished: https://example.test/runs/9",
+                    r.stdout,
+                )
+        self.assertIn(
+            "::error::wait for these runs to finish, then run Retire again: https://example.test/runs/9",
+            r.stdout,
+        )
+        self.assertIn(
+            "cloud-token api repos/Zipstack/unstract-cloud/actions/workflows/promote.yaml/runs?per_page=100 ",
+            self.read("gh.log"),
+        )
+        self.assertIn("release/1.7", rm.git(origin, "branch", "-l", "release/*"))
+        self.assertEqual(rm.git(origin, "tag", "-l"), tags)
+        self.assertFalse(os.path.exists(os.path.join(self.d, "ar.log")))
+
+    def test_a_failed_run_list_refuses(self):
+        self.line("1.6", "v1.6.0-rc.1", "v1.6.0")
+        self.line(
+            "1.7", "v1.7.0-rc.1", "v1.7.0"
+        )  # 1.6 is past end of support: the runs are listed
+        self.write("runsfail", "")
+        r = self.run_step(
+            inline("retire.yaml", "Derive and retire"),
+            ACTION=PAST_EOS,
+            LINE="",
+            DRY_RUN="true",
+        )
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("::error::could not list the cut.yaml runs", r.stdout)
 
     def kept_line(self, x_y, msg, **env):
         origin = self.repos["cloud"][0]
@@ -1386,6 +1512,23 @@ class RetireWorkflow(Workflow):
             FORCE="true",
         )
 
+    def test_nothing_past_end_of_support_is_quiet(self):
+        self.line("1.7", "v1.7.0-rc.1", "v1.7.0")
+        tags = rm.git(self.repos["cloud"][0], "tag", "-l")
+        self.retire()
+        self.assertEqual(
+            self.read("summary").split("\n")[1:], ["Nothing past end of support.", ""]
+        )
+        self.assertEqual(rm.git(self.repos["cloud"][0], "tag", "-l"), tags)
+        self.assertFalse(os.path.exists(os.path.join(self.d, "gh.log")))
+
+    def test_nothing_past_end_of_support_ignores_other_runs(self):
+        self.line("1.7", "v1.7.0-rc.1", "v1.7.0")
+        self.write("runs-promote.yaml", unfinished_run("Promote RC · release/1.7"))
+        self.retire()  # real, Promote unfinished: nothing to retire, so it does not wait
+        self.assertIn("Nothing past end of support.", self.read("summary"))
+        self.assertFalse(os.path.exists(os.path.join(self.d, "gh.log")))
+
     def test_an_omitted_action_retires_past_end_of_support(self):
         self.line("1.6", "v1.6.0-rc.1", "v1.6.0")
         self.line("1.7", "v1.7.0-rc.1", "v1.7.0")
@@ -1522,7 +1665,20 @@ class SyncArgocdParameters(unittest.TestCase):
     REG = "l-docker.pkg.dev/p/rc"
     DEV = "d-docker.pkg.dev/p/dev"
 
-    def merge(self, current, tag="", cloud_rc="", revision="main"):
+    STABLE = "s-docker.pkg.dev/p/stable"
+
+    def merge(
+        self, current, tag="", cloud_rc="", revision="main", values="", env_file=""
+    ):
+        """Run the step; a test that passes the values file gh returns runs as staging."""
+        env_file = env_file or ("staging" if values else "")
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        with open(os.path.join(d, "values"), "w") as fh:
+            fh.write(values)
+        with open(os.path.join(d, "gh"), "w") as fh:
+            fh.write(f"#!/bin/sh\ncat {d}/values\n")
+        os.chmod(os.path.join(d, "gh"), 0o755)
         return subprocess.run(
             [
                 sys.executable,
@@ -1531,11 +1687,14 @@ class SyncArgocdParameters(unittest.TestCase):
             ],
             env={
                 **os.environ,
+                "PATH": f"{d}:{os.environ['PATH']}",
                 "CURRENT": json.dumps(current),
                 "IMAGE_TAG": tag,
                 "CLOUD_RC": cloud_rc,
                 "DEV_REGISTRY": self.DEV,
                 "TARGET_REVISION": revision,
+                "ENV_FILE": env_file,
+                "STABLE_REGISTRY": self.STABLE,
                 "APP_NAME": "dev-unstract-dev",
             },
             capture_output=True,
@@ -1602,6 +1761,17 @@ class SyncArgocdParameters(unittest.TestCase):
         self.assertNotIn("global.unstract.image.tag", got)
         self.assertNotIn("runner.configMap.TOOL_SIDECAR_IMAGE_TAG", got)
 
+    def test_an_rc_revision_drops_a_pinned_tag(self):
+        # an app pinned to a dev tag; an RC deploys the images its chart names
+        pinned = {"name": "global.unstract.image.tag", "value": "snapshot.1018"}
+        got = self.merged([self.OTHER, pinned], cloud_rc=self.REG, revision="v1.1.0-rc.2")
+        self.assertNotIn("global.unstract.image.tag", got)
+        self.assertEqual(got["backend.image.registry"], self.REG)
+        self.assertNotIn("runner.configMap.TOOL_SIDECAR_IMAGE_TAG", got)
+        # a branch revision keeps it
+        got = self.merged([self.OTHER, pinned], cloud_rc=self.REG, revision="main")
+        self.assertEqual(got["global.unstract.image.tag"], "snapshot.1018")
+
     def test_an_rc_tag_without_cloud_rc_fails(self):
         tag = {"name": "global.unstract.image.tag", "value": "v2.0.0-rc.1"}
         for current, kwargs in (
@@ -1666,6 +1836,94 @@ class SyncArgocdParameters(unittest.TestCase):
                 self.merged([self.OTHER], tag)["backend.image.registry"], self.DEV, tag
             )
 
+    def staging_values(self):
+        path = os.path.join(
+            HERE, "..", "..", "charts", "cloud-deployment-values", "staging.values.yaml"
+        )
+        with open(path) as fh:
+            text = fh.read()
+        reg = re.search(r"^    registry: (\S+)$", text, re.M).group(1)  # global.image
+        return text, reg
+
+    def test_an_rc_whose_values_name_cloud_rc_writes_no_registries(self):
+        values, reg = self.staging_values()
+        previous = [
+            {"name": n, "value": v}
+            for n, v in self.merged([self.OTHER], "v2.0.0-rc.1", reg).items()
+        ]
+        self.assertIn("backend.image.registry", {p["name"] for p in previous})
+        for current, kwargs in (
+            (previous, {"revision": "v1.1.0-rc.2"}),
+            ([self.OTHER], {"revision": "v1.1.0-rc.2"}),
+        ):
+            got = self.merged(current, cloud_rc=reg, values=values, **kwargs)
+            self.assertEqual(got, {"postgresql.enabled": "false"}, kwargs)
+        # an image tag still moves the sidecar tag with it
+        got = self.merged([self.OTHER], "v2.0.0-rc.1", reg, values=values)
+        self.assertEqual(
+            got,
+            {
+                "postgresql.enabled": "false",
+                "global.unstract.image.tag": "v2.0.0-rc.1",
+                "runner.configMap.TOOL_SIDECAR_IMAGE_TAG": "v2.0.0-rc.1",
+            },
+        )
+
+    def test_an_rc_whose_values_lack_cloud_rc_writes_the_registries(self):
+        values, _ = (
+            self.staging_values()
+        )  # names another registry, as an older tag's file names none
+        for v in (values, ""):
+            got = self.merged(
+                [self.OTHER], cloud_rc=self.REG, revision="v1.1.0-rc.2", values=v
+            )
+            self.assertEqual(got["backend.image.registry"], self.REG)
+            self.assertEqual(
+                got["runner.configMap.TOOL_SIDECAR_IMAGE_NAME"],
+                f"{self.REG}/tool-sidecar",
+            )
+
+    def test_only_global_image_registry_naming_cloud_rc_counts(self):
+        values, reg = self.staging_values()
+        line = f"    registry: {reg}"
+        for v in (
+            values.replace(line, f"{line}-old"),
+            values.replace(line, f"    # registry: {reg}"),
+            # another key names it, ahead of a global that does not
+            f"zid:\n  image:\n    registry: {reg}\n"
+            + values.replace(line, f"    registry: {self.STABLE}"),
+        ):
+            got = self.merged(
+                [self.OTHER], cloud_rc=reg, revision="v1.1.0-rc.2", values=v
+            )
+            self.assertEqual(got["backend.image.registry"], reg)
+
+    def test_staging_and_integration_point_other_tags_at_the_stable_registry(self):
+        values, reg = self.staging_values()
+        for tag, revision in (("v0.189.0", "main"), ("rc.457", "main"), ("", "main")):
+            got = self.merged(
+                [self.OTHER], tag, reg, revision, values=values, env_file="staging"
+            )
+            self.assertEqual(got["backend.image.registry"], self.STABLE, tag)
+            self.assertEqual(
+                got["runner.configMap.TOOL_SIDECAR_IMAGE_NAME"],
+                f"{self.STABLE}/tool-sidecar",
+            )
+            self.assertNotIn("runner.configMap.TOOL_SIDECAR_IMAGE_TAG", got)
+        # a dev app keeps the chart's registry
+        got = self.merged([self.OTHER], "v0.189.0", reg)
+        self.assertNotIn("backend.image.registry", got)
+
+    def test_stable_registry_is_the_cloud_default(self):
+        with open(os.path.join(HERE, "..", "workflows", "sync-argocd.yaml")) as fh:
+            stable = re.findall(r"\n +STABLE_REGISTRY: (.*)\n", fh.read())
+        self.assertEqual(stable, [cloud_registry()])
+
+    def test_values_naming_cloud_rc_leave_a_dev_tag_on_the_dev_registry(self):
+        values, reg = self.staging_values()
+        got = self.merged([self.OTHER], "snapshot.7", reg, values=values)
+        self.assertEqual(got["backend.image.registry"], self.DEV)
+
     def test_a_release_tag_after_a_dev_tag_drops_the_dev_registry(self):
         dev = [
             {"name": n, "value": v}
@@ -1690,6 +1948,20 @@ class SyncArgocdParameters(unittest.TestCase):
 
 RC = "projects/p/locations/l/repositories/rc"
 RC_HOST = "l-docker.pkg.dev/p/rc"
+
+
+def cloud_registry():
+    """cloud.values.yaml's global.image.registry, where every non-RC, non-dev tag's images are."""
+    path = os.path.join(
+        HERE, "..", "..", "charts", "cloud-deployment-values", "cloud.values.yaml"
+    )
+    with open(path) as fh:
+        m = re.search(
+            r"^global:\n(?:  .*\n|\n)*?  image:\n    registry: (\S+)$", fh.read(), re.M
+        )
+    return m.group(1)
+
+
 # The dev repositories, as the build workflows name them; read from there (only the cloud repo has them) to keep the
 # names out of this shared file, and pinned by hash in test_dev_repositories_are_pinned
 _dev = os.path.join(HERE, "..", "workflows", "cloud-backend-docker-build-push.yaml")
@@ -1709,8 +1981,8 @@ DEV_REPOS, DEV_REPOS_ON_PREM = (
     "the cloud repo's workflows",
 )
 class GuardSteps(unittest.TestCase):
-    """Workflow steps run as bash against stub curl, crane and docker; the stubs read and log files in self.d,
-    and img/<image> holds an image's digest.
+    """Workflow steps run as bash against stub curl, crane, docker and gh; the stubs read and log files in self.d,
+    and img/<image> holds an image's digest. gh serves the file values, or fails while it is absent.
     """
 
     APP = {
@@ -1761,7 +2033,15 @@ case "$1 $2 $3" in
   *) cat > /dev/null;;
 esac
 """)
-        for tool in ("crane", "docker"):
+        with open(os.path.join(d, "gh"), "w") as fh:
+            fh.write(f"""#!/bin/sh
+echo "$*" >> {d}/gh.log
+[ -e {d}/values ] || {{ echo "HTTP 404: Not Found" >&2; exit 1; }}
+cat {d}/values
+""")
+        with open(os.path.join(d, "values"), "w"):
+            pass  # an older tag's values file, which names no registry
+        for tool in ("crane", "docker", "gh"):
             os.chmod(os.path.join(d, tool), 0o755)
 
     def bash(self, script, **env):
@@ -1829,6 +2109,7 @@ esac
                 "IMAGE_TAG": "",
                 "CLOUD_RC": "",
                 "DEV_REGISTRY": DEV_REPOS,
+                "STABLE_REGISTRY": cloud_registry(),
                 "TRIGGERED_BY": "dev",
                 "ARGOCD_SERVER": "argocd",
                 "ARGOCD_TOKEN": "t",
@@ -1858,8 +2139,152 @@ esac
                 "returned no .spec.source", r.stdout, body
             )  # named, not a traceback
             self.assertIsNone(params, body)
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(os.path.join(self.d, "out"))
         r, params = self.sync(self.APP, code=403)
         self.assertEqual((r.returncode, params), (1, None))
+        with (
+            contextlib.suppress(FileNotFoundError),
+            open(os.path.join(self.d, "out")) as fh,
+        ):
+            self.assertNotIn("previous=", fh.read())  # set only once the update lands
+
+    def test_sync_reports_what_the_app_ran_before(self):
+        pinned = {
+            "spec": {
+                "source": {
+                    "targetRevision": "main",
+                    "helm": {
+                        "parameters": [
+                            {
+                                "name": "global.unstract.image.tag",
+                                "value": "snapshot.1018",
+                            }
+                        ]
+                    },
+                }
+            }
+        }
+        for app, before in (
+            (pinned, "snapshot.1018"),
+            ({"spec": {"source": {"targetRevision": "v1.7.0-rc.2"}}}, "v1.7.0-rc.2"),
+            (  # an empty tag parameter is no tag
+                {
+                    "spec": {
+                        "source": {
+                            "targetRevision": "v1.7.0-rc.2",
+                            "helm": {
+                                "parameters": [
+                                    {"name": "global.unstract.image.tag", "value": ""}
+                                ]
+                            },
+                        }
+                    }
+                },
+                "v1.7.0-rc.2",
+            ),
+        ):
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(os.path.join(self.d, "out"))
+            r, params = self.sync(
+                app,
+                APP_NAME=cloud_apps()["integration"],
+                TARGET_REVISION="v1.7.1-rc.1",
+                CLOUD_RC=RC,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertNotIn("global.unstract.image.tag", params)
+            with open(os.path.join(self.d, "out")) as fh:
+                self.assertEqual(fh.read(), f"previous={before}\n")
+        # A near miss of a real app name, so a loosened allowlist fails here.
+        near_miss = cloud_apps()["staging"].replace("staging", "prod")
+        r, params = self.sync(pinned, APP_NAME=near_miss)
+        self.assertEqual((r.returncode, params), (1, None))
+
+    def test_sync_reads_the_values_file_at_the_target_revision(self):
+        for env in ("staging", "integration"):
+            path = os.path.join(
+                HERE,
+                "..",
+                "..",
+                "charts",
+                "cloud-deployment-values",
+                f"{env}.values.yaml",
+            )
+            shutil.copy(path, os.path.join(self.d, "values"))
+            with open(path) as fh:
+                reg = re.search(r"^    registry: (\S+)$", fh.read(), re.M).group(1)
+            rc = "projects/{1}/locations/{0}/repositories/{2}".format(
+                *re.fullmatch(r"(.+)-docker\.pkg\.dev/(.+)/(.+)", reg).groups()
+            )
+            r, params = self.sync(
+                self.APP,
+                APP_NAME=cloud_apps()[env],
+                TARGET_REVISION="v1.7.1-rc.1",
+                CLOUD_RC=rc,
+                GITHUB_REPOSITORY="o/r",
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(params, {"postgresql.enabled": "false"}, env)
+            with open(os.path.join(self.d, "gh.log")) as fh:
+                self.assertIn(
+                    "repos/o/r/contents/charts/cloud-deployment-values/"
+                    f"{env}.values.yaml?ref=v1.7.1-rc.1",
+                    log := fh.read(),
+                )
+                self.assertIn("Accept: application/vnd.github.raw", log)
+            with open(os.path.join(self.d, "env")) as fh:
+                self.assertIn(
+                    f"IMAGE_REGISTRY_APPLIED={reg} (from the values file)", fh.read()
+                )
+        app = cloud_apps()["integration"]
+        os.remove(os.path.join(self.d, "values"))
+        r, params = self.sync(
+            self.APP, APP_NAME=app, TARGET_REVISION="v1.7.1-rc.1", CLOUD_RC=rc
+        )
+        # an unreadable file deploys as an older tag does
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(params["backend.image.registry"], reg)
+        self.assertIn(
+            "Could not read charts/cloud-deployment-values/integration.values.yaml",
+            r.stderr,
+        )
+        os.remove(os.path.join(self.d, "gh.log"))
+        r, _ = self.sync(self.APP, IMAGE_TAG="snapshot.7")  # a dev app reads nothing
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.d, "gh.log")))
+
+    def test_a_non_rc_staging_sync_takes_the_stable_registry_unread(self):
+        values = os.path.join(
+            HERE, "..", "..", "charts", "cloud-deployment-values", "staging.values.yaml"
+        )
+        shutil.copy(values, os.path.join(self.d, "values"))
+        app = cloud_apps()["staging"]
+        for tag in ("rc.457", "v0.189.0"):
+            r, params = self.sync(self.APP, APP_NAME=app, IMAGE_TAG=tag, CLOUD_RC=RC)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(params["backend.image.registry"], cloud_registry(), tag)
+            self.assertEqual(
+                params["runner.configMap.TOOL_SIDECAR_IMAGE_NAME"],
+                f"{cloud_registry()}/tool-sidecar",
+            )
+            self.assertNotIn("runner.configMap.TOOL_SIDECAR_IMAGE_TAG", params)
+            self.assertFalse(os.path.exists(os.path.join(self.d, "gh.log")), tag)
+        # a release-line RC tag kept on the app is still read for
+        kept = {
+            "spec": {
+                "source": {
+                    "helm": {
+                        "parameters": [
+                            {"name": "global.unstract.image.tag", "value": "v1.7.0-rc.2"}
+                        ]
+                    }
+                }
+            }
+        }
+        r, params = self.sync(kept, APP_NAME=app, TARGET_REVISION="main", CLOUD_RC=RC)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(os.path.exists(os.path.join(self.d, "gh.log")))
 
     def test_sync_of_an_app_with_no_parameters(self):
         r, params = self.sync({"spec": {"source": {}}}, IMAGE_TAG="v1.2.0")
@@ -2643,7 +3068,6 @@ class PendingPicksWorkflow(Workflow):
             inline("promote.yaml", "Plan"),
             RC=rc,
             TARGET="cloud",
-            PRODUCTS='["cloud"]',
             **env,
         )
 
@@ -2682,12 +3106,16 @@ class PendingPicksWorkflow(Workflow):
             f"ship it; open conflict PRs: {oss.OSS}#40",
         )
 
-    def test_promote_marks_a_cloud_only_line_stabilized(self):
-        # A cloud-only line: its cloud promote leaves every enabled target GA, so the OSS step gets --stabilized.
-        self.line("1.7", "v1.7.0-rc.1")
-        r = self.promote()
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("stabilized=true\n", self.read("output"))
+    def test_every_product_promotes_the_pinned_oss_rc(self):
+        # The OSS GA, which stabilizes the OSS line, comes from whichever product promotes the line first, on-prem
+        # alone included: the OSS step runs for every product, before the cloud tag.
+        with open(os.path.join(HERE, "..", "workflows", "promote.yaml")) as fh:
+            wf = fh.read()
+        start = wf.index("      - name: Promote the pinned OSS RC\n")
+        step = wf[start : wf.index("      - name: ", start + 1)]
+        self.assertNotIn("if:", step)
+        self.assertIn("oss.py promote", step)
+        self.assertLess(start, wf.index("      - name: GA commit and tag\n"))
 
     def test_promote_needs_the_rc_on_every_image(self):
         self.line("1.7", "v1.7.0-rc.1")
@@ -2699,7 +3127,7 @@ class PendingPicksWorkflow(Workflow):
 
     def test_promote_fails_a_product_with_no_rc_build(self):
         self.line("1.7", "v1.7.0-rc.1")
-        dev_git(self.cloud, "commit", "-q", "--allow-empty", "-m", "fix")
+        dev_git(self.cloud, "commit", "-q", "--allow-empty", "-m", "rc")
         dev_git(self.cloud, "tag", "v1.7.0-rc.2")
         dev_git(
             self.cloud,
@@ -2735,6 +3163,8 @@ class PendingPicksWorkflow(Workflow):
     def test_promote_refuses_a_stable_tag_already_promoted(self):
         self.line("1.7", "v1.7.0-rc.1")
         self.reg("v1.7.0", "sha256:v1.7.0-rc.1")
+        dev_git(self.cloud, "tag", "v1.7.0", "v1.7.0-rc.1")
+        dev_git(self.cloud, "push", "-q", "origin", "v1.7.0")
         self.blocked(
             self.promote(),
             "::error::cloud/backend:v1.7.0 already exists (same digest: already promoted)",
@@ -2743,6 +3173,92 @@ class PendingPicksWorkflow(Workflow):
             "gh workflow run publish.yaml -f version=v1.7.0 -f cloud=true",
             self.read("summary"),
         )
+
+    def test_promote_resumes_a_stable_tag_whose_git_tag_was_deleted(self):
+        # The retag landed but the git tag is gone: Promote redoes the GA commit and tag.
+        self.line("1.7", "v1.7.0-rc.1")
+        self.reg("v1.7.0", "sha256:v1.7.0-rc.1")
+        r = self.promote()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(
+            "::notice::cloud/backend:v1.7.0 already has v1.7.0-rc.1's digest", r.stdout
+        )
+        self.assertIn("new_tag=true\n", self.read("output"))
+
+    def test_promote_after_the_line_moved(self):
+        # A backport merged during QA: the RC is still promoted (its GA commit stays off the line).
+        self.line("1.7", "v1.7.0-rc.1")
+        dev_git(self.cloud, "commit", "-q", "--allow-empty", "-m", "fix during QA")
+        dev_git(self.cloud, "push", "-q", "origin", "HEAD:refs/heads/release/1.7")
+        r = self.promote()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("new_tag=true\n", self.read("output"))
+
+    @unittest.skipUnless(
+        os.path.exists(os.path.join(HERE, "..", "..", rm.CHART)), "the cloud repo's chart"
+    )
+    def test_promote_ga_commit_and_tag(self):
+        root = os.path.join(HERE, "..", "..")
+        for f in (rm.CHART, rm.VALUES):
+            os.makedirs(os.path.join(self.cloud, os.path.dirname(f)), exist_ok=True)
+            with (
+                open(os.path.join(root, f)) as src,
+                open(os.path.join(self.cloud, f), "w") as out,
+            ):
+                out.write(src.read())
+            dev_git(self.cloud, "add", f)
+        dev_git(self.cloud, "commit", "-q", "-m", "chart")
+        dev_git(self.cloud, "push", "-q", "origin", "main")
+        self.line("1.7", "v1.7.0-rc.1")
+        origin = self.repos["cloud"][0]
+        rc = rm.git(origin, "rev-parse", "v1.7.0-rc.1^{commit}")
+        tip = rm.git(origin, "rev-parse", "release/1.7")
+
+        def ga_step(**env):
+            return subprocess.run(
+                ["bash", "-e", "-c", step("promote.yaml", "GA commit and tag")],
+                cwd=self.cloud,
+                env={
+                    **os.environ,
+                    "GITHUB_OUTPUT": os.path.join(self.d, "ga"),
+                    "SHA": rc,
+                    "STABLE": "v1.7.0",
+                    "RC": "v1.7.0-rc.1",
+                    "TARGET": "cloud",
+                    **env,
+                },
+                capture_output=True,
+                text=True,
+            )
+
+        r = ga_step(OSS_TAG="ee-v1.7.0")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        ga = rm.git(origin, "rev-parse", "v1.7.0^{commit}")
+        self.assertEqual(self.read("ga"), f"ga={ga}\n")
+        self.assertTrue(rm.is_ga_bump(origin, ga, rc, "v1.7.0"))
+        self.assertEqual(
+            rm.git(origin, "rev-parse", "release/1.7"), tip
+        )  # never pushed to the line
+        self.assertIn(
+            "oss: ee-v1.7.0",
+            rm.git(origin, "tag", "-l", "--format=%(contents)", "v1.7.0"),
+        )
+        # A rerun finds the tag on the GA commit and does not tag again.
+        r = self.promote()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("new_tag=false\n", self.read("output"))
+        self.assertIn(f"ga={ga}\n", self.read("output"))
+        # The guard: a second anchor line the sed also rewrites is refused, and nothing is tagged.
+        dev_git(self.cloud, "checkout", "-q", "--detach", rc)
+        with open(os.path.join(self.cloud, rm.VALUES), "a") as fh:
+            fh.write("other: &UNSTRACT_APPS_VERSION v0\n")
+        dev_git(self.cloud, "commit", "-q", "-am", "second anchor")
+        r = ga_step(SHA=dev_git(self.cloud, "rev-parse", "HEAD"), STABLE="v1.7.9")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(
+            "::error::HEAD is not the GA commit for v1.7.9", r.stderr + r.stdout
+        )
+        self.assertEqual(rm.git(origin, "tag", "-l", "v1.7.9"), "")
 
     def test_promote_refuses_a_stable_tag_at_another_digest(self):
         self.line("1.7", "v1.7.0-rc.1")
@@ -2759,7 +3275,6 @@ class PendingPicksWorkflow(Workflow):
             inline("promote.yaml", "Plan"),
             RC="v1.7.0-rc.1",
             TARGET="on-prem",
-            PRODUCTS='["on-prem"]',
         )
         self.blocked(
             r, "::error::on-prem is not enabled on release/1.7 (enabled: ['cloud'])"
@@ -2786,7 +3301,7 @@ class PendingPicksWorkflow(Workflow):
                     {
                         "number": 5,
                         "title": "[FIX] y",
-                        "labels": [{"name": "fix/needs-backport"}],
+                        "labels": [{"name": "backport/1.6"}],
                     }
                 ]
             ),
@@ -2815,34 +3330,36 @@ class PendingPicksWorkflow(Workflow):
             self.forced(self.promote(FORCE="true", REASON="hotfix")), "hotfix"
         )
 
-    def test_promote_of_both_products_stabilizes_on_the_second(self):
-        # Cloud, promoted first in this run, has tagged v1.7.0; its registry retag is not read back yet.
-        self.line("1.7", "v1.7.0-rc.1")
+    def test_promote_held_oss_fixes_after_oss_ga(self):
+        self.line("1.7", "v1.7.0-rc.1")  # no cloud GA yet: the cloud line is stabilizing
+        oss_work = self.repos["oss"][1]
+        r = self.promote("v1.7.0-rc.1")  # nothing held: passes
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        dev_git(
+            oss_work, "tag", "ee-v1.7.0", "origin/release/1.7"
+        )  # an earlier Promote's OSS step, then a failure
+        dev_git(oss_work, "push", "-q", "origin", "ee-v1.7.0")
+        dev_git(oss_work, "pull", "-q", "origin", "main")
+        dev_git(oss_work, "commit", "-q", "--allow-empty", "-m", "fix: z (#9)")
+        dev_git(oss_work, "push", "-q", "origin", "main")
+        dev_git(oss_work, "fetch", "-q", "origin")
+        dev_git(self.cloud, "commit", "-q", "--allow-empty", "-m", "[FIX] x (#9)")
+        dev_git(self.cloud, "push", "-q", "origin", "main")
         self.write(
-            "reg-on-prem_backend.jsonl",
+            "pulls.json",
             json.dumps(
-                {
-                    "digest": "sha256:op",
-                    "pushed_at": "2026-09-01T00:00:00Z",
-                    "tags": ["v1.7.0-rc.1"],
-                }
-            )
-            + "\n",
+                [{"number": 9, "title": "[FIX] x", "labels": [{"name": "backport/1.7"}]}]
+            ),
         )
-        dev_git(self.cloud, "tag", "v1.7.0", "v1.7.0-rc.1")
-        dev_git(self.cloud, "push", "-q", "origin", "v1.7.0")
-        plan = lambda products: self.run_step(
-            inline("promote.yaml", "Plan"),
-            RC="v1.7.0-rc.1",
-            TARGET="on-prem",
-            PRODUCTS=products,
+        r = self.promote("v1.7.0-rc.1")
+        self.blocked(r, "::error::pending picks")
+        self.assertRegex(
+            r.stdout,
+            rf"::error::[0-9a-f]{{7}} \(1.7, PR {re.escape(oss.OSS)}#9\) needed in release/1\.7, not yet picked",
         )
-        r = plan('["cloud", "on-prem"]')
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("stabilized=true\n", self.read("output"))
-        r = plan('["on-prem"]')  # cloud not in this run and not GA: the line stays open
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("stabilized=false\n", self.read("output"))
+        self.assertNotRegex(
+            r.stdout, r"\(1.7, PR #9\)"
+        )  # the cloud line is still stabilizing: not checked
 
     def test_promote_held_fixes(self):
         self.line("1.7", "v1.7.0-rc.1", "v1.7.0")  # cloud GA: the line is stabilized
@@ -2864,18 +3381,19 @@ class PendingPicksWorkflow(Workflow):
             )
         dev_git(
             self.cloud, "commit", "-q", "--allow-empty", "-m", "[FIX] x (#9)"
-        )  # on main only: held for 1.7
+        )  # on main only: owed on 1.7
         dev_git(self.cloud, "push", "-q", "origin", "main")
         self.write(
             "pulls.json",
             json.dumps(
-                [{"number": 9, "title": "[FIX] x", "labels": [{"name": "fix/security"}]}]
+                [{"number": 9, "title": "[FIX] x", "labels": [{"name": "backport/1.7"}]}]
             ),
         )
         r = self.promote("v1.7.1-rc.1")
         self.blocked(r, "::error::pending picks")
         self.assertRegex(
-            r.stdout, r"::error::[0-9a-f]{7} \(security, PR #9\) held for release/1\.7"
+            r.stdout,
+            r"::error::[0-9a-f]{7} \(1.7, PR #9\) needed in release/1\.7, not yet picked",
         )
         self.assertNotIn(
             f"oss-token api repos/{oss.OSS}/", self.read("gh.log")
@@ -2897,7 +3415,7 @@ class PendingPicksWorkflow(Workflow):
         self.assertEqual(
             len(
                 re.findall(
-                    r"::error::[0-9a-f]{7} \(security, PR #9\) held for release/1\.7",
+                    r"::error::[0-9a-f]{7} \(1.7, PR #9\) needed in release/1\.7, not yet picked",
                     r.stdout,
                 )
             ),
@@ -2905,14 +3423,14 @@ class PendingPicksWorkflow(Workflow):
         )
         self.assertRegex(
             r.stdout,
-            rf"::error::[0-9a-f]{{7}} \(security, PR {re.escape(oss.OSS)}#9\) held for release/1\.7",
+            rf"::error::[0-9a-f]{{7}} \(1.7, PR {re.escape(oss.OSS)}#9\) needed in release/1\.7, not yet picked",
         )
         take = self.run_step(
             inline("take-rc-build.yaml", "Plan checks"),
             BRANCH="release/1.7",
             TARGETS="cloud",
         )  # Take RC lists the OSS-held fix too, and never blocks on it
-        held = f"Held for the RM on {oss.OSS} [`release/1.7`](https://github.com/{oss.OSS}/tree/release/1.7)"
+        held = f"⚠ Owed, not yet picked on {oss.OSS} [`release/1.7`](https://github.com/{oss.OSS}/tree/release/1.7)"
         self.assertIn(held, self.read("notes.md"), take.stdout + take.stderr)
         self.assertIn(held, self.read("summary"))
         self.assertIn(f"backport.yaml -R {oss.OSS} -f commits=#9", self.read("summary"))
@@ -2926,12 +3444,12 @@ class PendingPicksWorkflow(Workflow):
         )
         self.assertEqual(take.returncode, 0, take.stdout + take.stderr)
         self.assertIn(
-            "::warning::⚠ Could not list held fixes on Zipstack/unstract-cloud",
+            "::warning::⚠ Could not list owed fixes on Zipstack/unstract-cloud",
             take.stdout,
         )
         self.blocked(
             self.promote("v1.7.1-rc.1", FORCE="true", REASON="x"),
-            "::error::cannot list held security/critical fixes",
+            "::error::cannot list owed fixes",
         )
         self.assertIn("rerun Promote once GitHub answers", self.read("summary"))
 
@@ -2998,7 +3516,7 @@ class PendingPicksWorkflow(Workflow):
 
 
 class LateTargetWorkflow(Workflow):
-    """On-prem enabled after the cloud GA: built from the tip, and owed main fixes never block or reach the line."""
+    """On-prem enabled after the cloud GA: built from the tip; a fix owed on the line blocks its on-prem RC unless forced."""
 
     def setUp(self):
         super().setUp()
@@ -3017,7 +3535,7 @@ class LateTargetWorkflow(Workflow):
                     {
                         "number": 5,
                         "title": "[FIX] y",
-                        "labels": [{"name": "fix/needs-backport"}],
+                        "labels": [{"name": "backport/1.7"}],
                     }
                 ]
             ),
@@ -3062,34 +3580,132 @@ class LateTargetWorkflow(Workflow):
     def test_unchanged_tip_reuses_its_rc_and_promotes_onto_the_cloud_ga(self):
         notes, out = self.take_rc()
         self.assertIn(
-            "| [#5](https://github.com/Zipstack/unstract-cloud/pull/5) | [FIX] y | fix |",
-            notes,
-        )  # owed, shown
-        self.assertIn(
-            "dispatch Backport with its commit, `patch_released_lines=true` and `lines=1.7`",
+            "- Zipstack/unstract-cloud#5 [FIX] y: pick it with `gh workflow run backport.yaml -R "
+            "Zipstack/unstract-cloud -f commits=#5 -f lines=1.7`, or decline it on release/1.7",
             notes,
         )
         self.assertEqual(
             out,
-            "tag=v1.7.0-rc.3\nbump=false\ntargets=on-prem\nwant=on-prem\nnewest=release/1.7\nchart=true\n",
+            "tag=v1.7.0-rc.3\nbump=false\ntargets=on-prem\nwant=on-prem\nchart=true\n",
         )
         self.built("v1.7.0-rc.3")
         st = self.state()
         self.assertEqual(st["branches"][0]["state"], "stabilized")
-        self.assertEqual(st["backport_targets"]["fix"], [])
-        r = self.run_step(
-            inline("promote.yaml", "Plan"),
-            RC="v1.7.0-rc.3",
-            TARGET="on-prem",
-            PRODUCTS='["on-prem"]',
+        self.assertEqual(st["backport_targets"]["rc"], [])
+        promote = lambda: self.run_step(
+            inline("promote.yaml", "Plan"), RC="v1.7.0-rc.3", TARGET="on-prem"
         )
+        # A fix whose label covers the released line holds its Promote; one labelled for a newer line does not.
+        r = promote()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("(1.7, PR #5) needed in release/1.7, not yet picked", r.stdout)
+        self.label("backport/1.8")
+        r = promote()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         out = dict(line.split("=", 1) for line in self.read("output").splitlines())
         ga = dev_git(self.cloud, "rev-parse", "v1.7.0^{commit}")
         self.assertEqual(
-            (out["stable"], out["sha"], out["new_tag"], out["forced"], out["stabilized"]),
-            ("v1.7.0", ga, "false", "", "true"),
+            (out["stable"], out["sha"], out["new_tag"], out["forced"]),
+            ("v1.7.0", ga, "false", ""),
         )
+
+    def label(self, name):
+        self.write(
+            "pulls.json",
+            json.dumps([{"number": 5, "title": "[FIX] y", "labels": [{"name": name}]}]),
+        )
+
+    def test_on_prem_rc_blocks_on_a_held_fix_its_label_covers(self):
+        # On-prem already built on the stabilized line, so only the held fix can refuse its next RC.
+        self.built("v1.7.0-rc.3")
+        checks = lambda **env: self.run_step(
+            inline("take-rc-build.yaml", "Plan checks"), BRANCH="release/1.7", **env
+        )
+        cmd = (
+            "- Zipstack/unstract-cloud#5 [FIX] y: pick it with `gh workflow run backport.yaml -R "
+            "Zipstack/unstract-cloud -f commits=#5 -f lines=1.7`, or decline it on "
+            "release/1.7"
+        )
+        for name in ("backport/1.7", "backport/1.6"):  # this line, or an older one
+            self.label(name)
+            r = checks(TARGETS="on-prem")
+            self.blocked(
+                r,
+                "::error::owed fixes not yet on release/1.7, which the on-prem RC needs",
+            )
+            self.assertIn(cmd, self.read("summary"))
+            self.assertIn(
+                "**Next:** pick or decline each fix, then run Take RC build again",
+                self.read("summary"),
+            )
+            r = checks(TARGETS="cloud")  # only an on-prem RC waits for them
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.label("backport/1.8")  # owed from a newer line only
+        r = checks(TARGETS="on-prem")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("owed fixes not yet on", r.stdout)
+        self.label("backport/1.7")
+        # The OSS line it pins counts too, read with the OSS token.
+        oss_work = self.repos["oss"][1]
+        dev_git(oss_work, "pull", "-q", "origin", "main")
+        dev_git(oss_work, "commit", "-q", "--allow-empty", "-m", "fix: z (#5)")
+        dev_git(oss_work, "push", "-q", "origin", "main")
+        dev_git(oss_work, "fetch", "-q", "origin")
+        self.blocked(
+            checks(TARGETS="on-prem"), "::error::owed fixes not yet on release/1.7"
+        )
+        self.assertIn(
+            f"- {oss.OSS}#5 [FIX] y: pick it with `gh workflow run backport.yaml -R {oss.OSS} ",
+            self.read("summary"),
+        )
+        self.assertIn(f"oss-token api repos/{oss.OSS}/commits/", self.read("gh.log"))
+        r = checks(TARGETS="on-prem", FORCE="true", REASON="customer ask")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        notes = self.read("notes.md")
+        self.assertIn(cmd, notes)
+        self.assertIn("Forced: customer ask", notes)
+        # A decline (the same trailer as a pick) on each line unblocks the RC.
+        for work, name in ((self.cloud, "cloud"), (oss_work, "oss")):
+            fix = rm.git(work, "rev-parse", "origin/main")
+            dev_git(work, "fetch", "-q", "origin")
+            dev_git(work, "checkout", "-q", "-B", "decline", "origin/release/1.7")
+            dev_git(
+                work,
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                f"decline: not needed\n\n(cherry picked from commit {fix})",
+            )
+            dev_git(work, "push", "-q", "origin", "decline:release/1.7")
+            dev_git(work, "fetch", "-q", "origin")
+        r = checks(TARGETS="on-prem")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("owed fixes not yet on", r.stdout)
+
+    def test_on_prem_rc_fails_closed_when_held_fixes_cannot_be_listed(self):
+        self.built("v1.7.0-rc.3")
+        self.write("pullsfail", "")
+        checks = lambda **env: self.run_step(
+            inline("take-rc-build.yaml", "Plan checks"),
+            BRANCH="release/1.7",
+            TARGETS="on-prem",
+            **env,
+        )
+        self.blocked(
+            checks(), "::error::cannot list owed fixes (Zipstack/unstract-cloud: "
+        )
+        self.assertIn(
+            "**Next:** retry Take RC build once GitHub answers", self.read("summary")
+        )
+        r = checks(FORCE="true", REASON="gh down")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("⚠ Owed fixes: unchecked, the listing failed", r.stdout)
+        self.assertIn("Forced: gh down", self.read("notes.md"))
+
+    def blocked(self, r, msg):
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(msg, r.stdout)
 
     def test_after_a_patch_pick_builds_the_next_patch_rc(self):
         dev_git(self.cloud, "commit", "-q", "--allow-empty", "-m", "pick")
@@ -3105,7 +3721,7 @@ class LateTargetWorkflow(Workflow):
             ("stabilized", True),
         )
 
-    def test_take_rc_never_deletes_the_oss_stabilized_tag(self):
+    def test_take_rc_never_reopens_a_line(self):
         with open(os.path.join(HERE, "..", "workflows", "take-rc-build.yaml")) as fh:
             self.assertNotIn("reopen", fh.read())
         self.assertFalse(hasattr(oss, "reopen"))
@@ -3118,27 +3734,44 @@ class TakeRcVersion(Workflow):
             inline("take-rc-build.yaml", "Plan checks"), BRANCH="release/1.7", **env
         )
 
-    def test_late_target_on_a_stabilized_line_is_refused_unless_forced(self):
+    def test_late_target_on_a_stabilized_line_needs_no_force(self):
         self.line("1.7", "v1.7.0-rc.1", "v1.7.0")  # cloud GA: stabilized
         r = self.checks(TARGETS="cloud,on-prem")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("::error::", r.stdout)
+
+    def test_late_target_on_a_past_eos_line_is_refused_unless_forced(self):
+        self.line("1.7", "v1.7.0-rc.1", "v1.7.0")
+        dev_git(self.cloud, "commit", "-q", "--allow-empty", "-m", "next")
+        dev_git(self.cloud, "push", "-q", "origin", "main")
+        # A cloud GA on a newer line makes 1.7 past-eos.
+        self.line("1.8", "v1.8.0-rc.1", "v1.8.0")
+        r = self.checks(TARGETS="on-prem")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn(
-            "::error::release/1.7 is stabilized: adding on-prem here skips every main fix merged while the line was "
-            "stabilized (none were picked). Cut the next line (release/1.8)",
+            "::error::release/1.7 is past-eos: adding on-prem here skips every main fix",
             r.stdout,
         )
-        r = self.checks(TARGETS="cloud,on-prem", FORCE="true", REASON="customer ask")
+        r = self.checks(TARGETS="on-prem", FORCE="true", REASON="customer ask")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn(
-            "::warning::Forced late target on-prem on release/1.7 (stabilized): customer ask",
+            "::warning::Forced late target on-prem on release/1.7 (past-eos): customer ask",
             r.stdout,
         )
 
-    def test_new_target_while_stabilizing_is_not_late(self):
+    def test_a_stabilizing_line_never_waits_on_held_fixes(self):
         self.line("1.7", "v1.7.0-rc.1")
-        r = self.checks(TARGETS="cloud,on-prem")
+        dev_git(self.cloud, "commit", "-q", "--allow-empty", "-m", "[FIX] y (#5)")
+        dev_git(self.cloud, "push", "-q", "origin", "main")
+        self.write(
+            "pulls.json",
+            json.dumps(
+                [{"number": 5, "title": "[FIX] y", "labels": [{"name": "backport/1.7"}]}]
+            ),
+        )
+        r = self.checks(TARGETS="on-prem")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertNotIn("Forced late target", r.stdout)
+        self.assertNotIn("owed fixes", r.stdout)
 
     def test_allocates_past_a_registry_rc(self):
         # An earlier run pushed the cloud artifact of v1.7.0-rc.1, then its tag push failed and the tip moved.
@@ -3156,7 +3789,7 @@ class TakeRcVersion(Workflow):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(
             self.read("output"),
-            "tag=v1.7.0-rc.2\nbump=true\ntargets=cloud\nwant=cloud\nnewest=release/1.7\nchart=false\n",
+            "tag=v1.7.0-rc.2\nbump=true\ntargets=cloud\nwant=cloud\nchart=false\n",
         )
 
     def test_allocates_past_a_kept_rc_chart(self):
@@ -3177,20 +3810,8 @@ class TakeRcVersion(Workflow):
         self.assertIn("tag=v1.7.0-rc.2\n", self.read("output"))
         self.assertIn("\nchart=true\n", self.read("output"))
 
-    def test_plan_names_the_newest_line(self):
-        self.line("1.7", "v1.7.0")
-        self.line("1.8")
-        dev_git(self.cloud, "checkout", "-q", "-b", "release/1.7", "origin/release/1.7")
-        r = self.run_step(
-            inline("take-rc-build.yaml", "Plan version and targets"),
-            BRANCH="release/1.7",
-            TARGETS="cloud",
-        )
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("\nnewest=release/1.8\n", self.read("output"))
-
     def test_a_failed_rc_chart_fails_the_summary(self):
-        def summary(chart):
+        def summary(chart, version="v1.7.1-rc.1"):
             out = os.path.join(self.d, "summary")
             with contextlib.suppress(FileNotFoundError):
                 os.remove(out)
@@ -3203,8 +3824,8 @@ class TakeRcVersion(Workflow):
                     "BUILD": "on-prem",
                     "RESULT": "success",
                     "CHART": chart,
+                    "CHART_VERSION": version,
                     "BRANCH": "release/1.7",
-                    "NEWEST": "release/1.7",
                     "GITHUB_STEP_SUMMARY": out,
                 },
                 capture_output=True,
@@ -3214,15 +3835,94 @@ class TakeRcVersion(Workflow):
 
         code, text = summary("success")
         self.assertEqual(code, 0)
-        self.assertIn("On-prem RC chart `unstract-platform:1.7.1-rc.1`: success", text)
+        self.assertIn("On-prem RC chart `unstract-platform:v1.7.1-rc.1`: success", text)
         self.assertIn("QA tests", text)
+        # A chart bumped before the v came back is reported under the version it was pushed as.
+        self.assertIn(
+            "unstract-platform:1.7.1-rc.1`: success", summary("success", "1.7.1-rc.1")[1]
+        )
         code, text = summary("failure")
         self.assertEqual(code, 1)
         self.assertNotIn("QA tests", text)
         self.assertEqual(summary("skipped")[0], 0)
 
-    def test_staging_is_left_alone_for_an_older_line(self):
-        def summary(build, newest, **env):
+    def test_the_one_slack_line(self):
+        ok = {"result": "success"}
+
+        def text(needs, **env):
+            out = os.path.join(self.d, "out")
+            open(out, "w").close()
+            subprocess.run(
+                ["bash", "-e", "-c", step("take-rc-build.yaml", "Slack text")],
+                env={
+                    **os.environ,
+                    "GITHUB_OUTPUT": out,
+                    "NEEDS": json.dumps(needs),
+                    "JOB": "success",
+                    **env,
+                },
+                check=True,
+            )
+            with open(out) as fh:
+                return fh.read().removeprefix("headline=").removesuffix("\n")
+
+        # A run that started Cut posts nothing: the take-rc job skipped, and Cut posts its own.
+        skipped = {"result": "skipped"}
+        self.assertEqual(
+            text({"line": ok, "take-rc": skipped}, LINE="release/0.191", CUT="true"), ""
+        )
+        built = {"LINE": "release/0.190", "TAG": "v0.190.2-rc.1"}
+        self.assertEqual(
+            text(
+                {"line": ok, "build": ok},
+                **built,
+                BUILD="cloud on-prem",
+                DEPLOYED_FROM="v0.190.2-rc.0",
+                ENVIRONMENT="integration",
+                REASON="Auto RC for security #2177",
+            ),
+            "🧪 RC v0.190.2-rc.1 built for release/0.190 (cloud + on-prem, deployed to "
+            "integration) — Auto RC for security #2177",
+        )
+        self.assertEqual(
+            text({"line": ok, "build": {"result": "failure"}}, **built),
+            "❌ Take RC › build failed for release/0.190 (v0.190.2-rc.1)",
+        )
+        self.assertEqual(  # dispatch-form text: no Slack markup, one short line
+            text(
+                {"line": {"result": "failure"}},
+                INVALID="true",
+                RAW_LINE="<!here> 0.19&\n" + "9" * 60,
+            ),
+            "❌ Take RC: invalid line input '!here 0.19" + "9" * 30 + "'",
+        )
+        self.assertEqual(
+            text({"line": {"result": "failure"}}, INVALID="false"),
+            "❌ Take RC › line failed",
+        )
+        self.assertEqual(
+            text({"line": ok, "build": {"result": "cancelled"}}, **built),
+            "❌ Take RC › build cancelled for release/0.190 (v0.190.2-rc.1)",
+        )
+        self.assertEqual(  # a failed run still names the security fix
+            text(
+                {"line": ok, "build": {"result": "failure"}},
+                **built,
+                REASON="Auto RC for security #2177",
+            ),
+            "❌ Take RC › build failed for release/0.190 (v0.190.2-rc.1) — Auto RC for security #2177",
+        )
+        self.assertEqual(  # this job failed though its needs passed
+            text({"line": ok, "build": ok}, **built, JOB="failure"),
+            "❌ Take RC › summary failed for release/0.190 (v0.190.2-rc.1)",
+        )
+        self.assertEqual(  # the reason is dispatch-form text too
+            text({"line": ok}, **built, REASON="<!channel> hi\nnext=x"),
+            "🧪 RC v0.190.2-rc.1 built for release/0.190 (not deployed) — !channel hinext=x",
+        )
+
+    def test_summary_says_where_the_rc_deployed(self):
+        def summary(build, env, deployed_from, **extra):
             out = os.path.join(self.d, "summary")
             with contextlib.suppress(FileNotFoundError):
                 os.remove(out)
@@ -3235,48 +3935,156 @@ class TakeRcVersion(Workflow):
                     "BUILD": build,
                     "RESULT": "success",
                     "BRANCH": "release/1.7",
-                    "NEWEST": newest,
+                    "ENVIRONMENT": env,
+                    "DEPLOYED_FROM": deployed_from,
+                    "APP": apps.get(env, ""),
+                    "ARGOCD_APPS": "https://argo/applications",
+                    "GITHUB_SERVER_URL": "",
                     "GITHUB_STEP_SUMMARY": out,
-                    **env,
+                    **extra,
                 },
                 capture_output=True,
                 text=True,
             )
-            self.assertEqual(r.returncode, 0, r.stderr)
+            ok = extra.get("RESULT", "success") == "success"
+            self.assertEqual(r.returncode, 0 if ok else 1, r.stderr)
             return self.read("summary")
 
+        apps = cloud_apps()
+        stg, intg = apps["staging"], apps["integration"]
+        text = summary("cloud", "integration", "v1.7.0-rc.3")
+        self.assertIn(
+            "Deployed to: integration (v1.7.0-rc.3 → v1.7.1-rc.1), "
+            f"[{intg}](https://argo/applications/{intg})\n",
+            text,
+        )
+        self.assertNotIn("sync-argocd.yaml", text)
+        text = summary("cloud on-prem", "none", "")
+        self.assertIn("Deployed to: none", text)
+        self.assertIn(
+            f"Apps: [{stg}](https://argo/applications/{stg}), "
+            f"[{intg}](https://argo/applications/{intg})\n",
+            text,
+        )
+        self.assertIn(
+            f"gh workflow run sync-argocd.yaml -f app_name={stg} -f target_revision=v1.7.1-rc.1",
+            text,
+        )
+        self.assertNotIn("sync-argocd.yaml", summary("on-prem", "none", ""))
+        self.assertNotIn("Apps:", summary("on-prem", "none", ""))
+        self.assertIn(
+            "Deployed to: none (the integration deploy did not complete)",
+            summary("cloud", "integration", ""),
+        )
+        self.assertIn(  # the app was updated but its sync failed
+            "Deployed to: integration updated (v1.7.0-rc.3 → v1.7.1-rc.1), but the build ended failure; check "
+            f"its sync in [{intg}](https://argo/applications/{intg})",
+            summary("cloud", "integration", "v1.7.0-rc.3", RESULT="failure"),
+        )
+        self.assertIn(  # a rerun that rebuilt only on-prem leaves the cloud RC where it is
+            "Deployed to: not redeployed (this run built no cloud images)",
+            summary("on-prem", "staging", ""),
+        )
         with open(os.path.join(HERE, "..", "workflows", "build-push.yaml")) as fh:
-            (staging,) = set(
-                re.findall(r"\n +app_name: (\S+)\n", fh.read())
-            )  # the app the build deploys
-        note = f"gh workflow run sync-argocd.yaml -f app_name={staging} -f target_revision=v1.7.1-rc.1"
-        self.assertIn(
-            "Staging not updated: it runs the newest line, `release/1.8`",
-            summary("cloud", "release/1.8", GITHUB_SERVER_URL=""),
-        )
-        self.assertIn(note, summary("cloud on-prem", "release/1.8"))
-        web = "https://github.com/Zipstack/unstract-cloud"
-        self.assertIn(
-            f"newest line, [`release/1.8`]({web}/tree/release/1.8). To deploy "
-            f"[`v1.7.1-rc.1`]({web}/releases/tag/v1.7.1-rc.1) there anyway:",
-            summary("cloud", "release/1.8", GITHUB_SERVER_URL="https://github.com"),
-        )
-        self.assertIn(
-            note, summary("cloud", "release/1.8", GITHUB_SERVER_URL="https://github.com")
-        )
-        self.assertNotIn(note, summary("cloud", "release/1.7"))
-        self.assertNotIn(note, summary("on-prem", "release/1.8"))
+            build_push = fh.read()
+        maps = re.findall(r"fromJSON\('(\{.*?\})'\)\[inputs\.environment\]", build_push)
+        self.assertEqual(len(maps), 2)  # the standalone build posts no ArgoCD link
+        with open(os.path.join(HERE, "..", "workflows", "take-rc-build.yaml")) as fh:
+            maps += re.findall(
+                r"fromJSON\('(\{.*?\})'\)\[needs\.take-rc\.outputs\.environment\]",
+                fh.read(),
+            )
+        self.assertEqual(len(maps), 3)
+        for m in maps:  # every map keys the environments relstate names, to the same apps
+            self.assertEqual(json.loads(m), apps)
+        self.assertEqual(set(apps), set(rs.LINE_ENVS))
         with open(os.path.join(HERE, "..", "workflows", "take-rc-build.yaml")) as fh:
             text = fh.read()
         for wire in (
-            "\n      newest: ${{ steps.plan.outputs.newest }}\n",  # the job output both of these read
-            "\n      skip_argocd_deployment: ${{ inputs.skip_argocd_deployment || "
-            "needs.take-rc.outputs.newest != needs.take-rc.outputs.branch }}\n",
-            "\n      NEWEST: ${{ needs.take-rc.outputs.newest }}\n",
-            "\n      branch: ${{ needs.line.outputs.branch }}\n",  # release/X.Y, as newest is
-            "\n      BRANCH: ${{ needs.take-rc.outputs.branch }}\n",
+            "\n      environment: ${{ steps.checks.outputs.environment }}\n",
+            "\n      skip_argocd_deployment: ${{ needs.take-rc.outputs.environment == 'none' }}\n",
+            "\n      ENVIRONMENT: ${{ needs.take-rc.outputs.environment }}\n",
+            "\n      DEPLOYED_FROM: ${{ needs.build.outputs.deployed-from }}\n",
         ):
             self.assertIn(wire, text)
+        self.assertRegex(text, r"\n      ARGOCD_APPS: https://[^\s/]+/applications\n")
+
+    def test_environment_of_a_stabilizing_line(self):
+        self.line("1.7")
+        own = rs.line_env("1.7")
+        other = "staging" if own == "integration" else "integration"
+        r = self.checks(TARGETS="cloud", ENVIRONMENT="auto")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"environment={own}\n", self.read("output"))
+        for env in (own, "none"):
+            r = self.checks(TARGETS="cloud", ENVIRONMENT=env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn(f"environment={env}\n", self.read("output"))
+        r = self.checks(TARGETS="cloud", ENVIRONMENT=other)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(
+            f"::error::release/1.7 deploys to {own}; to deploy it to {other}, rerun with force",
+            r.stdout,
+        )
+        r = self.checks(TARGETS="cloud", ENVIRONMENT=other, FORCE="true", REASON="soak")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"environment={other}\n", self.read("output"))
+        self.assertIn(f"Forced deploy to {other}", self.read("notes.md"))
+        r = self.checks(TARGETS="cloud", ENVIRONMENT="prod")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("::error::unknown environment 'prod'", r.stdout)
+
+    def test_environment_shared_by_two_lines_in_rc(self):
+        self.line("1.7")
+        self.line("1.9")  # same parity, so the same own environment
+        own = rs.line_env("1.7")
+        r = self.checks(TARGETS="cloud", ENVIRONMENT="auto")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(
+            f"::error::{own} is held by release/1.9, still in RC; to deploy it to {own}, rerun with force",
+            r.stdout,
+        )
+        r = self.checks(TARGETS="cloud", ENVIRONMENT="auto", FORCE="true", REASON="soak")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"environment={own}\n", self.read("output"))
+
+    def test_environment_of_a_patch_rc(self):
+        self.line("1.7", "v1.7.0-rc.1", "v1.7.0")
+        r = self.checks(TARGETS="cloud", ENVIRONMENT="auto")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"environment={rs.LINE_ENVS[0]}\n", self.read("output"))
+        for env in ("staging", "integration", "none"):  # free environments need no force
+            r = self.checks(TARGETS="cloud", ENVIRONMENT=env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn(f"environment={env}\n", self.read("output"))
+        self.line("1.8")  # in RC on its own environment
+        held = rs.line_env("1.8")
+        r = self.checks(TARGETS="cloud", ENVIRONMENT=held)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(
+            f"::error::{held} is held by release/1.8, still in RC; to deploy it to {held}, rerun with force",
+            r.stdout,
+        )
+        r = self.checks(TARGETS="cloud", ENVIRONMENT=held, FORCE="true", REASON="hotfix")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"Forced deploy to {held}", self.read("notes.md"))
+        r = self.checks(TARGETS="cloud", ENVIRONMENT="auto")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        (free,) = set(rs.LINE_ENVS) - {held}
+        self.assertIn(f"environment={free}\n", self.read("output"))
+        self.line("1.9")  # every environment now held by a line in RC
+        r = self.checks(TARGETS="cloud", ENVIRONMENT="auto")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(
+            "::error::release/1.7 is stabilized: every environment is held by a line in RC",
+            r.stdout,
+        )
+        # An on-prem-only RC deploys nothing, so auto passes.
+        r = self.checks(
+            TARGETS="on-prem", ENVIRONMENT="auto", FORCE="true", REASON="late"
+        )
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("environment=none\n", self.read("output"))
 
     def test_patch_rc_on_a_ga_line(self):
         self.line("1.7", "v1.7.0")
@@ -3289,7 +4097,7 @@ class TakeRcVersion(Workflow):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(
             self.read("output"),
-            "tag=v1.7.1-rc.1\nbump=true\ntargets=cloud\nwant=cloud\nnewest=release/1.7\nchart=false\n",
+            "tag=v1.7.1-rc.1\nbump=true\ntargets=cloud\nwant=cloud\nchart=false\n",
         )
 
     def test_rerun_on_a_tagged_tip_builds_only_the_missing_target(self):
@@ -3320,7 +4128,7 @@ class TakeRcVersion(Workflow):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(
             self.read("output"),
-            "tag=v1.7.1-rc.1\nbump=false\ntargets=cloud\nwant=cloud on-prem\nnewest=release/1.7\nchart=true\n",  # on-prem built earlier: still push its chart
+            "tag=v1.7.1-rc.1\nbump=false\ntargets=cloud\nwant=cloud on-prem\nchart=true\n",  # on-prem built earlier: still push its chart
         )
 
 
@@ -3383,7 +4191,12 @@ class InputSteps(unittest.TestCase):
     def test_raw_input_feeds_only_its_check(self):
         # Every job reads the normalised output; the raw input is left to the names a run shows.
         for wf, raw, uses in (
-            ("take-rc-build.yaml", "inputs.line", ("run-name:", "group:", "LINE:")),
+            # RAW_LINE: the alert quotes an input that failed its check.
+            (
+                "take-rc-build.yaml",
+                "inputs.line",
+                ("run-name:", "group:", "LINE:", "RAW_LINE:"),
+            ),
             ("promote.yaml", "inputs.rc", ("run-name:", "RC:")),
             ("publish.yaml", "inputs.version", ("run-name:", "VERSION:")),
         ):
@@ -3419,6 +4232,121 @@ class InputSteps(unittest.TestCase):
         for gone in ("abandon", "retire_line", "now"):
             self.assertNotIn(f"inputs.{gone}", text)
         self.assertIn("\n      FORCE: ${{ inputs.force }}\n", text)
+
+    def test_retire_follows_each_successful_cut(self):
+        with open(os.path.join(HERE, "..", "workflows", "cut.yaml")) as fh:
+            cut = re.search(r"^name: (.+)$", fh.read(), re.M).group(1)
+        with open(os.path.join(HERE, "..", "workflows", "retire.yaml")) as fh:
+            self.assertIn(
+                f'  workflow_run:\n    workflows: ["{cut}"]\n    types: [completed]\n    branches: [main]\n',
+                fh.read(),
+            )
+        run = {"github.event_name": "workflow_run"}
+        cut_inputs = {"inputs.line": "1.8", "inputs.cloud": True}
+        for conclusion, retire_past_eos, runs in (
+            ("success", True, True),
+            ("success", False, False),
+            ("failure", True, False),
+            ("cancelled", True, False),
+        ):
+            title = run_name(
+                "cut.yaml", **cut_inputs, **{"inputs.retire_past_eos": retire_past_eos}
+            )
+            ctx = {
+                **run,
+                "github.event.workflow_run.conclusion": conclusion,
+                "github.event.workflow_run.display_title": title,
+            }
+            self.assertEqual(
+                bool(gh_expr(job_value("retire.yaml", "if"), **ctx)),
+                runs,
+                (conclusion, title),
+            )
+        self.assertEqual(gh_expr(job_value("retire.yaml", "DRY_RUN"), **run), "false")
+        self.assertEqual(gh_expr(job_value("retire.yaml", "ACTION"), **run), PAST_EOS)
+        dispatch = {
+            "github.event_name": "workflow_dispatch",
+            "inputs.dry_run": True,
+            "inputs.action": ONE,
+        }
+        self.assertTrue(gh_expr(job_value("retire.yaml", "if"), **dispatch))
+        self.assertIs(gh_expr(job_value("retire.yaml", "DRY_RUN"), **dispatch), True)
+        self.assertEqual(gh_expr(job_value("retire.yaml", "ACTION"), **dispatch), ONE)
+
+    def test_the_run_after_a_cut_has_its_own_group_and_alerts_when_cancelled(self):
+        with open(os.path.join(HERE, "..", "workflows", "retire.yaml")) as fh:
+            head, jobs = fh.read().split("\njobs:\n", 1)
+        self.assertNotIn("concurrency:", head)  # on the job: a skipped run joins no group
+        group = re.search(r"^      group: retire-\$\{\{(.*)\}\}$", jobs, re.M).group(1)
+        for event, dry, want in (
+            ("workflow_run", "", "after-cut"),
+            ("workflow_dispatch", False, "real"),
+            ("workflow_dispatch", True, "dry-run"),
+        ):
+            ctx = {"github.event_name": event, "inputs.dry_run": dry}
+            self.assertEqual(gh_expr(group, **ctx), want, event)
+        cond = jobs.split("      - name: Alert Slack\n", 1)[1]
+        cond = re.search(r"^        if: (.*)$", cond, re.M).group(1)
+        for event, failed, cancelled, want in (
+            ("workflow_run", True, False, True),
+            ("workflow_run", False, True, True),  # a timeout cancels the job
+            ("workflow_dispatch", True, False, True),
+            ("workflow_dispatch", False, True, False),
+            ("workflow_run", False, False, False),
+        ):
+            expr = cond.replace("failure()", str(failed)).replace(
+                "cancelled()", str(cancelled)
+            )
+            self.assertEqual(
+                bool(gh_expr(expr, **{"github.event_name": event})),
+                want,
+                (event, failed, cancelled),
+            )
+
+    def test_cut_run_name(self):
+        ctx = {"inputs.line": "1.8", "inputs.cloud": True, "inputs.on-prem": True}
+        for retire_past_eos, want in (
+            (True, "Cut 1.8 · cloud + on-prem"),
+            (False, "Cut 1.8 · cloud + on-prem (no retire)"),
+            (
+                "",
+                "Cut 1.8 · cloud + on-prem (no retire)",
+            ),  # empty reads as off: skipping deletes nothing
+        ):
+            self.assertEqual(
+                run_name(
+                    "cut.yaml", **ctx, **{"inputs.retire_past_eos": retire_past_eos}
+                ),
+                want,
+            )
+        self.assertEqual(
+            dispatch_inputs("cut.yaml")["retire_past_eos"][1:3],
+            ["type: boolean", "default: true"],
+        )
+
+    def test_the_alert_names_the_cut_it_followed(self):
+        with open(os.path.join(HERE, "..", "workflows", "retire.yaml")) as fh:
+            alert = fh.read().split("      - name: Alert Slack\n", 1)[1]
+        headline = re.search(r'headline: "(.*)"\n', alert).group(1)
+
+        def render(**ctx):
+            parts = re.split(r"\$\{\{ (.*?) \}\}", headline)
+            for k in range(1, len(parts), 2):  # gh_expr reads only inputs and github
+                expr = parts[k].replace("env.LINE", "inputs.line")
+                expr = expr.replace("steps.derive.outputs.retire", "inputs.retire")
+                parts[k] = gh_expr(expr, **ctx)
+            return "".join(parts)
+
+        ctx = {"github.event_name": "workflow_run", "inputs.retire": "release/0.180"}
+        self.assertEqual(
+            render(**ctx), "❌ Retire › retire failed for release/0.180 (after Cut)"
+        )
+        ctx = {"github.event_name": "workflow_dispatch", "inputs.line": "0.181"}
+        self.assertEqual(render(**ctx), "❌ Retire › retire failed for release/0.181")
+        self.assertEqual(
+            render(**{"github.event_name": "workflow_dispatch"}),
+            "❌ Retire › retire failed for lines past end of support",
+        )
 
     def test_retire_run_name(self):
         for action, line, dry, want in (
@@ -3489,19 +4417,24 @@ class InputSteps(unittest.TestCase):
                 run_name(wf, **{**ctx, "inputs.force": True}), want + " (forced)"
             )
             form = dispatch_inputs(wf)
-            self.assertTrue(
-                form["force"][0].startswith('description: "Force: overrides '), wf
-            )
+            # Short on purpose: each refusal says when force applies.
+            self.assertTrue(form["force"][0].startswith('description: "Force'), wf)
             self.assertEqual(
                 form["reason"][0], 'description: "Reason (required with Force)"', wf
             )
 
     def test_backport_form(self):
         form = dispatch_inputs("backport.yaml")
-        self.assertEqual(list(form), ["commits", "patch_released_lines", "lines"])
-        self.assertIn("required: true", form["commits"])
+        self.assertEqual(list(form), ["commits", "lines", "auto_rc_dry_run"])
+        self.assertIn(
+            "required: false", form["commits"]
+        )  # empty only for an Auto RC dry run
+        self.assertIn("type: boolean", form["auto_rc_dry_run"])
+        self.assertIn("default: false", form["auto_rc_dry_run"])
         with open(os.path.join(HERE, "..", "workflows", "backport.yaml")) as fh:
-            self.assertNotIn("confirm_stabilized", fh.read())
+            text = fh.read()
+        for old in ("confirm_stabilized", "confirm-stabilized", "CONFIRM:"):
+            self.assertNotIn(old, text)
 
     def test_backport_run_name(self):
         dispatch = {"github.event_name": "workflow_dispatch", "inputs.commits": "#12 #13"}
@@ -3528,6 +4461,16 @@ class InputSteps(unittest.TestCase):
             ),
             "picks abc123",
         )
+        self.assertEqual(
+            run_name(
+                "backport.yaml",
+                **{
+                    "github.event_name": "workflow_dispatch",
+                    "inputs.auto_rc_dry_run": True,
+                },
+            ),
+            "Auto RC (dry run)",
+        )
 
     def test_publish_version(self):
         for v in ("v1.7.0", "1.7.0"):
@@ -3541,10 +4484,65 @@ class InputSteps(unittest.TestCase):
     os.path.exists(os.path.join(HERE, "..", "workflows", "cut.yaml")),
     "the cloud repo's workflows",
 )
+class CutLabels(unittest.TestCase):
+    """Cut's label step: creates backport/X.Y in both repos, or stops the cut with the command to run by hand."""
+
+    def run_labels(self, gh_body):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "gh"), "w") as fh:
+                fh.write(f'#!/bin/sh\necho "$*" >> {d}/calls\n{gh_body}\n')
+            os.chmod(os.path.join(d, "gh"), 0o755)
+            r = subprocess.run(
+                [sys.executable, "-"],
+                input=inline("cut.yaml", "Backport labels"),
+                cwd=os.path.join(HERE, "..", ".."),
+                env={
+                    **os.environ,
+                    "PATH": f"{d}:{os.environ['PATH']}",
+                    "LINE": "1.9",
+                    "GITHUB_REPOSITORY": "Zipstack/unstract-cloud",
+                },
+                capture_output=True,
+                text=True,
+            )
+            with open(os.path.join(d, "calls")) as fh:
+                return r, fh.read()
+
+    def test_creates_a_missing_label_in_both_repos(self):
+        r, calls = self.run_labels(
+            'case "$*" in *"-X PATCH"*) echo "gh: Not Found (HTTP 404)" >&2; exit 1;; esac'
+        )
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for slug in ("Zipstack/unstract-cloud", oss.OSS):
+            self.assertIn(
+                f"api repos/{slug}/labels -f name=backport/1.9 -f color=0e8a16", calls
+            )
+            self.assertIn(f"- label `backport/1.9` created in {slug}", r.stdout)
+
+    def test_a_denied_token_fails_the_step(self):
+        r, calls = self.run_labels(
+            'echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1'
+        )
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn("-f name=", calls)
+        self.assertIn("::error::", r.stderr)
+        self.assertIn(
+            "By hand: gh label create 'backport/1.9' -R Zipstack/unstract-cloud", r.stderr
+        )
+
+
+@unittest.skipUnless(
+    os.path.exists(os.path.join(HERE, "..", "workflows", "cut.yaml")),
+    "the cloud repo's workflows",
+)
 class CutPickLine(unittest.TestCase):
     """Cut's line input: X.Y or release/X.Y; empty takes relstate's next minor."""
 
-    def pick(self, line):
+    def pick(
+        self,
+        line,
+        state='{"branches": [], "next_minor": "1.8", "backport_targets": {"rc": []}}',
+    ):
         with tempfile.TemporaryDirectory() as d:
             work, bin_ = os.path.join(d, "work"), os.path.join(d, "bin")
             rm.git(d, "init", "-q", "--bare", os.path.join(d, "origin.git"))
@@ -3559,7 +4557,7 @@ class CutPickLine(unittest.TestCase):
                 fh.write(
                     "#!/bin/sh\n"
                     'case "$1$2" in\n'
-                    """.github/release/relstate.py) echo '{"branches": [], "next_minor": "1.8"}' ;;\n"""
+                    f".github/release/relstate.py) echo '{state}' ;;\n"
                     "*used_tags*) echo ;;\n"
                     f'*) exec {sys.executable} "$@" ;;\n'
                     "esac\n"
@@ -3580,7 +4578,8 @@ class CutPickLine(unittest.TestCase):
             )
             with open(out, "a+") as fh:
                 fh.seek(0)
-                return r.returncode, fh.read(), r.stderr
+                # ::error:: lines go to stdout
+                return r.returncode, fh.read(), r.stderr + r.stdout
 
     def test_line(self):
         self.assertEqual(self.pick("")[:2], (0, "line=1.8\n"))
@@ -3589,6 +4588,225 @@ class CutPickLine(unittest.TestCase):
         code, out, err = self.pick("1.9.0")
         self.assertEqual((code, out), (1, ""))
         self.assertIn("::error::not a release line X.Y", err)
+
+    def test_rc_cap_and_environment(self):
+        def state(*rc):
+            return json.dumps({"branches": [], "backport_targets": {"rc": list(rc)}})
+
+        self.assertEqual(
+            self.pick("0.189", state("release/0.188"))[:2], (0, "line=0.189\n")
+        )
+        code, out, err = self.pick("0.190", state("release/0.188"))
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn(
+            "::error::cannot cut 0.190: its environment staging is held by release/0.188, still in RC",
+            err,
+        )
+        code, out, err = self.pick("0.189", state("release/0.187"))
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("its environment integration is held by release/0.187", err)
+        code, out, err = self.pick("0.189", state("release/0.188", "release/0.187"))
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn(
+            "2 lines already in RC (release/0.188, release/0.187); the cap is 2", err
+        )
+
+
+@unittest.skipUnless(
+    os.path.exists(os.path.join(HERE, "..", "workflows", "cut.yaml")),
+    "the cloud repo's workflows",
+)
+class TakeRcMissingLine(unittest.TestCase):
+    """Take RC on a line not cut yet: the next minor starts Cut, anything else refuses."""
+
+    def run(self, result=None):
+        with tempfile.TemporaryDirectory() as d:
+            self.d = d
+            return super().run(result)
+
+    def exists(self, branch="release/1.8"):
+        d = self.d
+        origin, work = os.path.join(d, "origin.git"), os.path.join(d, "work")
+        if not os.path.exists(work):
+            rm.git(d, "init", "-q", "--bare", "-b", "main", origin)
+            rm.git(d, "clone", "-q", origin, work)
+            dev_git(work, "commit", "-q", "--allow-empty", "-m", "base")
+            dev_git(work, "push", "-q", "origin", "main", "main:release/1.7")
+        out = os.path.join(d, "out")
+        open(out, "w").close()
+        r = subprocess.run(
+            ["bash", "-e", "-c", step("take-rc-build.yaml", "Line exists")],
+            cwd=work,
+            env={
+                **os.environ,
+                "BRANCH": branch,
+                "GITHUB_OUTPUT": out,
+            },
+            capture_output=True,
+            text=True,
+        )
+        with open(out) as fh:
+            return r.returncode, fh.read(), r.stdout + r.stderr
+
+    def cut(self, branch, next_minor="1.8", busy="", retire="[]", **env):
+        d = self.d
+        inflight = ".github/release/inflight.py cut.yaml"
+        bin_, out, summary, log = (
+            os.path.join(d, n) for n in ("bin", "out", "summary", "gh.log")
+        )
+        os.makedirs(bin_, exist_ok=True)
+        stubs = {
+            "python3": "#!/bin/sh\n"
+            f'[ "$*" = "{inflight}" ] && {{ printf "{busy}"; exit $INFLIGHT_RC; }}\n'
+            '[ "$*" = ".github/release/relstate.py --repo .main" ] || exit 9\n'
+            f'echo \'{{"branches": [], "next_minor": "{next_minor}", "retire": {retire}}}\'\n',
+            "gh": f'#!/bin/sh\necho "$*" >> {log}\n',
+        }
+        for name, text in stubs.items():
+            with open(os.path.join(bin_, name), "w") as fh:
+                fh.write(text)
+            os.chmod(os.path.join(bin_, name), 0o755)
+        for f in (out, summary, log):
+            open(f, "w").close()
+        r = subprocess.run(
+            ["bash", "-e", "-c", step("take-rc-build.yaml", "Cut the next line")],
+            cwd=d,
+            env={
+                **os.environ,
+                "PATH": f"{bin_}:{os.environ['PATH']}",
+                "BRANCH": branch,
+                "FORCE": "false",
+                "ENVIRONMENT": "auto",
+                "GITHUB_REF": "refs/heads/main",
+                "INFLIGHT_RC": "0",
+                "CLOUD": "true",
+                "ONPREM": "false",
+                "SLACK_URL": "https://x.slack.com/archives/C1/p1",
+                "GITHUB_REPOSITORY": "Zipstack/unstract-cloud",
+                "GITHUB_SERVER_URL": "https://github.com",
+                "GITHUB_OUTPUT": out,
+                "GITHUB_STEP_SUMMARY": summary,
+                **env,
+            },
+            capture_output=True,
+            text=True,
+        )
+        with open(out) as o, open(summary) as s, open(log) as g:
+            return r.returncode, o.read(), s.read(), g.read(), r.stdout + r.stderr
+
+    def test_existing_line_passes_through(self):
+        self.assertEqual(self.exists("release/1.7"), (0, "", ""))
+
+    def test_missing_line(self):
+        self.assertEqual(self.exists()[:2], (0, "missing=true\n"))
+
+    def test_first_rc_refusals(self):
+        for env, msg in (
+            (
+                {"FORCE": "true"},
+                "release/1.8 doesn't exist yet: force does not apply to its first RC",
+            ),
+            (
+                {"ENVIRONMENT": "staging"},
+                "release/1.8 doesn't exist yet: its first RC deploys to its own environment; use environment auto",
+            ),
+            (
+                {"ENVIRONMENT": "none"},
+                "release/1.8 doesn't exist yet: its first RC deploys to its own environment; use environment auto",
+            ),
+            ({"GITHUB_REF": "refs/heads/x"}, "Run this from main"),
+            ({"INFLIGHT_RC": "1"}, "could not list the Cut runs; re-run the job"),
+        ):
+            with self.subTest(env=env):
+                code, out, _, gh, err = self.cut("release/1.8", **env)
+                self.assertEqual((code, out, gh), (1, "", ""))
+                self.assertIn(f"::error::{msg}", err)
+        code, out, _, gh, err = self.cut(
+            "release/1.8", busy="https://x/1\\nhttps://x/2\\n"
+        )
+        self.assertEqual((code, out, gh), (1, "", ""))
+        self.assertIn(
+            "::error::a Cut run is unfinished; wait for it to finish, then run again: https://x/1 https://x/2",
+            err,
+        )
+        code, out, _, gh, err = self.cut(
+            "release/1.8", retire='["release/1.5", "release/1.6"]'
+        )
+        self.assertEqual((code, out, gh), (1, "", ""))
+        self.assertIn(
+            "::error::release/1.8 doesn't exist yet and release/1.5 release/1.6 are due to retire; "
+            "run Cut release branch to choose retirement",
+            err,
+        )
+        # A mistyped line says so before anything else.
+        code, _, _, _, err = self.cut("release/1.9", FORCE="true")
+        self.assertIn("isn't the next line (next: 1.8)", err)
+
+    def test_listing_fails(self):
+        self.exists()
+        rm.git(
+            os.path.join(self.d, "work"),
+            "remote",
+            "set-url",
+            "origin",
+            os.path.join(self.d, "gone.git"),
+        )
+        code, out, err = self.exists()
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("::error::could not list release/1.8; re-run the job", err)
+
+    def test_next_minor_dispatches_cut(self):
+        code, out, summary, gh, err = self.cut("release/1.8")
+        self.assertEqual((code, out), (0, "cut=true\n"), err)
+        self.assertEqual(
+            gh,
+            "workflow run cut.yaml -R Zipstack/unstract-cloud --ref main -f line=1.8 -f cloud=true "
+            "-f on-prem=false -f slack_url=https://x.slack.com/archives/C1/p1\n",
+        )
+        self.assertIn(
+            "release/1.8 doesn't exist yet: started Cut release branch", summary
+        )
+        self.assertIn(
+            "(https://github.com/Zipstack/unstract-cloud/actions/workflows/cut.yaml)",
+            summary,
+        )
+
+    def test_other_line_refuses(self):
+        for branch in ("release/1.9", "release/2.0", "release/1.7"):
+            with self.subTest(branch=branch):
+                code, out, summary, gh, err = self.cut(branch)
+                self.assertEqual((code, out, gh), (1, "", ""))
+                self.assertIn(
+                    f"::error::{branch} doesn't exist and isn't the next line (next: 1.8); "
+                    "run Cut release branch for a major bump",
+                    err,
+                )
+        code, _, _, gh, err = self.cut("release/1.8", next_minor="")
+        self.assertEqual((code, gh), (1, ""))
+        self.assertIn("isn't the next line (next: none)", err)
+
+    def test_wiring(self):
+        with open(os.path.join(HERE, "..", "workflows", "take-rc-build.yaml")) as fh:
+            wf = fh.read()
+        # Never when Cut calls this: there github.workflow_ref names cut.yaml.
+        self.assertIn(
+            "- name: Line exists\n        id: exists\n"
+            "        if: contains(github.workflow_ref, '/take-rc-build.yaml@')\n",
+            wf,
+        )
+        self.assertIn(
+            "        id: cut\n        if: steps.exists.outputs.missing == 'true'\n", wf
+        )
+        self.assertIn("      cut: ${{ steps.cut.outputs.cut }}\n", wf)
+        self.assertIn("    needs: line\n    if: needs.line.outputs.cut != 'true'\n", wf)
+        # A called workflow's job may not ask for more than its caller grants.
+        with open(os.path.join(HERE, "..", "workflows", "cut.yaml")) as fh:
+            cut = fh.read()
+        rc = cut[cut.index("\n  rc:\n") :]
+        self.assertIn(
+            "      actions: write",
+            rc[: rc.index("    uses: ./.github/workflows/take-rc-build.yaml")],
+        )
 
 
 class TakeRcBump(Workflow):
@@ -3602,7 +4820,7 @@ class TakeRcBump(Workflow):
     def setUp(self):
         super().setUp()
         os.makedirs(os.path.join(self.cloud, "charts", "unstract-platform"))
-        self.chart("0.1.0")
+        self.chart("v0.1.0")
         dev_git(self.cloud, "add", "charts")
         dev_git(self.cloud, "commit", "-q", "-m", "chart")
         dev_git(self.cloud, "push", "-q", "origin", "main")
@@ -3611,9 +4829,9 @@ class TakeRcBump(Workflow):
 
     def chart(self, ver):
         with open(os.path.join(self.cloud, self.CHART), "w") as fh:
-            fh.write(f'name: unstract-platform\nversion: {ver}\nappVersion: "v{ver}"\n')
+            fh.write(f'name: unstract-platform\nversion: {ver}\nappVersion: "{ver}"\n')
         with open(os.path.join(self.cloud, self.VALUES), "w") as fh:
-            fh.write(f"tag: &UNSTRACT_APPS_VERSION v{ver}\n")
+            fh.write(f"tag: &UNSTRACT_APPS_VERSION {ver}\n")
 
     def bump(self, tag="v1.7.0-rc.1"):
         return subprocess.run(
@@ -3646,10 +4864,10 @@ class TakeRcBump(Workflow):
         return tip
 
     def test_fresh_tip_bumps_the_chart(self):
-        self.tagged(self.bump(), "release: chart 1.7.0-rc.1")
+        self.tagged(self.bump(), "release: chart v1.7.0-rc.1")
         chart = self.origin("show", f"release/1.7:{self.CHART}")
         self.assertRegex(
-            chart, r'(?m)^version: 1\.7\.0-rc\.1\nappVersion: "v1\.7\.0-rc\.1"$'
+            chart, r'(?m)^version: v1\.7\.0-rc\.1\nappVersion: "v1\.7\.0-rc\.1"$'
         )
         self.assertEqual(
             self.origin("show", f"release/1.7:{self.VALUES}"),
@@ -3658,7 +4876,7 @@ class TakeRcBump(Workflow):
 
     def test_already_bumped_tip_is_tagged_as_it_is(self):
         # An earlier run pushed the bump and stopped before the tag push.
-        self.chart("1.7.0-rc.1")
+        self.chart("v1.7.0-rc.1")
         dev_git(
             self.cloud,
             "-c",
@@ -3666,21 +4884,21 @@ class TakeRcBump(Workflow):
             "commit",
             "-q",
             "-am",
-            "release: chart 1.7.0-rc.1",
+            "release: chart v1.7.0-rc.1",
         )
         dev_git(self.cloud, "push", "-q", "origin", "HEAD:release/1.7")
         before = self.origin("rev-parse", "release/1.7")
         r = self.bump()
-        self.assertEqual(self.tagged(r, "release: chart 1.7.0-rc.1"), before)
+        self.assertEqual(self.tagged(r, "release: chart v1.7.0-rc.1"), before)
         self.assertIn("is already the bump commit for v1.7.0-rc.1", r.stdout)
 
     def test_chart_already_at_the_version_gets_an_empty_bump(self):
-        self.chart("1.7.0-rc.1")
+        self.chart("v1.7.0-rc.1")
         dev_git(self.cloud, "commit", "-q", "-am", "chart by hand")
         dev_git(self.cloud, "push", "-q", "origin", "HEAD:release/1.7")
         before = self.origin("rev-parse", "release/1.7")
         r = self.bump()
-        tip = self.tagged(r, "release: chart 1.7.0-rc.1")
+        tip = self.tagged(r, "release: chart v1.7.0-rc.1")
         self.assertEqual(self.origin("rev-parse", f"{tip}^"), before)
         self.assertEqual(self.origin("diff", "--name-only", before, tip), "")
         self.assertIn("made an empty bump commit", r.stdout)
@@ -3728,12 +4946,13 @@ class PublishWorkflow(Workflow):
                 )
         dev_git(self.cloud, "push", "-q", "--tags", "origin", "main")
 
-    def plan(self):
+    def plan(self, **env):
         r = self.run_step(
             inline("publish.yaml", "Plan"),
             VERSION="v1.7.0",
             TARGET="cloud",
             OWNER_REPO="Zipstack/unstract-cloud",
+            **env,
         )
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         return r.stdout, dict(
@@ -3760,6 +4979,36 @@ class PublishWorkflow(Workflow):
         self.release(None, "v1.7.0-rc.1", "v1.7.0")
         out, o = self.plan()
         self.assertEqual((o["prev"], o["exclude"]), ("v1.6.0", "5"), out)
+
+    def plan_after_oss_pick(self, **env):
+        # OSS fix #41 merged on main and was picked into ee-v1.6.0, the pin of v1.6.0; v1.7.0's OSS notes drop #41.
+        work = self.repos["oss"][1]
+        base = dev_git(work, "rev-parse", "HEAD")
+        with open(os.path.join(work, "z.txt"), "w") as fh:
+            fh.write("z")
+        dev_git(work, "add", "z.txt")
+        dev_git(work, "commit", "-q", "-m", "[FIX] z (#41)")
+        fix = dev_git(work, "rev-parse", "HEAD")
+        dev_git(work, "tag", "ee-v1.7.0-rc.1")
+        dev_git(work, "checkout", "-q", "-b", "release/1.6", base)
+        dev_git(work, "cherry-pick", "-x", fix)
+        dev_git(work, "tag", "ee-v1.6.0")
+        dev_git(work, "checkout", "-q", "main")
+        dev_git(work, "push", "-q", "--tags", "origin", "main", "release/1.6")
+        self.release("ee-v1.6.0", "v1.6.0")
+        self.release("ee-v1.7.0-rc.1", "v1.7.0-rc.1", "v1.7.0")
+        return self.plan(**env)
+
+    def test_exclude_oss_is_what_the_previous_oss_pin_shipped(self):
+        out, o = self.plan_after_oss_pick()
+        self.assertEqual(o["exclude_oss"], "41", out)
+
+    def test_without_the_oss_clone_nothing_is_excluded_from_oss(self):
+        out, o = self.plan_after_oss_pick(OSS_REPO="")
+        self.assertEqual(o["exclude_oss"], "", out)
+        self.assertIn(
+            "::warning::OSS shipped-PR scan failed, excluding nothing: no OSS clone", out
+        )
 
     def test_oss_range_is_the_two_pins(self):
         self.release("ee-v1.6.0", "v1.6.0")
@@ -3827,11 +5076,13 @@ def main():
             OSS="ee-v1.7.0-rc.1",
             PREV_OSS="ee-v1.6.0",
             EXCLUDE="12,14",
+            EXCLUDE_OSS="41",
         )
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn(
             "argv ['--release-version', 'v1.7.0', '--rc-tag', 'v1.7.0-rc.1', '--previous-stable', 'v1.6.0', "
-            "'--current-oss', 'ee-v1.7.0-rc.1', '--previous-oss', 'ee-v1.6.0', '--exclude-prs', '12,14']",
+            "'--current-oss', 'ee-v1.7.0-rc.1', '--previous-oss', 'ee-v1.6.0', '--exclude-prs', '12,14', "
+            "'--exclude-oss-prs', '41']",
             r.stdout,
         )
         self.assertEqual(
@@ -3922,7 +5173,7 @@ sys.exit(int(codes[os.environ["BUILD"].split().index(t)] if len(codes) > 1 else 
         r = self.gate(2)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn(
-            "::error::convergence gate: MISSING picks; a release manager may override this with force and a reason",
+            "::error::convergence gate: MISSING picks; to override, rerun with force and a reason",
             r.stdout,
         )
         summary = self.read("summary")
@@ -3998,7 +5249,6 @@ sys.exit(int(codes[os.environ["BUILD"].split().index(t)] if len(codes) > 1 else 
                     "RESULT": "success",
                     "CHART": "skipped",
                     "BRANCH": "release/1.7",
-                    "NEWEST": "release/1.7",
                     "FORCE": force,
                     "GITHUB_SERVER_URL": "",
                     "GITHUB_STEP_SUMMARY": os.path.join(self.d, "summary"),
@@ -4015,11 +5265,11 @@ sys.exit(int(codes[os.environ["BUILD"].split().index(t)] if len(codes) > 1 else 
             job = fh.read().split("\n  summary:\n", 1)[1].split("\n    steps:\n", 1)[0]
         self.assertIn("\n      FORCE: ${{ inputs.force }}\n", job)
         self.assertEqual(
-            next_line("false"), "**Next:** QA tests `v1.7.1-rc.1`, then RM runs Promote."
+            next_line("false"), "**Next:** QA tests `v1.7.1-rc.1`, then run Promote."
         )
         self.assertEqual(
             next_line("true"),
-            "**Next:** QA tests `v1.7.1-rc.1`, then RM runs Promote. A gate forced here blocks Promote "
+            "**Next:** QA tests `v1.7.1-rc.1`, then run Promote. A gate forced here blocks Promote "
             "again unless forced there too; see the RC notes.",
         )
 
@@ -4062,6 +5312,157 @@ sys.exit(int(codes[os.environ["BUILD"].split().index(t)] if len(codes) > 1 else 
         self.assertEqual(pin("true", 1), 1)
         self.assertIn(
             f"--force --reason known gap --notes {self.d}/notes.md", self.read("args")
+        )
+
+
+@unittest.skipUnless(
+    os.path.exists(os.path.join(HERE, "..", "workflows", "take-rc-build.yaml")),
+    "the cloud repo's workflows",
+)
+class TakeRcShipped(Workflow):
+    """The RC prerelease leaves out PRs the previous stable shipped, as Publish leaves them out of stable notes."""
+
+    GH = """#!/usr/bin/env python3
+import base64, os, shutil, subprocess, sys
+a, cwd = sys.argv[1:], os.getcwd()
+if a[:2] == ["release", "view"]:
+    sys.exit("release not found")
+if a[:2] == ["release", "create"]:
+    shutil.copy(a[a.index("--notes-file") + 1], os.path.join(os.environ["RUNNER_TEMP"], "sent"))
+elif "/git/matching-refs/tags/" in a[1]:
+    print(subprocess.run(["git", "tag", "-l", "v*"], capture_output=True, text=True).stdout, end="")
+elif "/contents/pyproject.toml" in a[1]:
+    toml = subprocess.run(["git", "show", a[1].split("ref=")[1] + ":pyproject.toml"], capture_output=True).stdout
+    print(base64.b64encode(toml).decode())
+elif a[1].endswith("/releases/generate-notes"):
+    print("## What's Changed")
+    for n in (5, 6):  # both repos number PRs 5 and 6
+        print(f"* [FIX] fix {n} by @dev in https://github.com/{a[1].split('/')[1]}/{a[1].split('/')[2]}/pull/{n}")
+"""  # a commit's PR lookup prints nothing: no PR
+
+    # update-changelogs reads GitHub through requests, not gh: generate-notes as above, and no PR is readable.
+    REQUESTS = """
+from unittest.mock import Mock
+class exceptions:
+    class RequestException(Exception):
+        pass
+def post(url, **_):
+    owner, repo = url.split("/repos/")[1].split("/")[:2]
+    lines = [f"* [FIX] fix {n} by @dev in https://github.com/{owner}/{repo}/pull/{n}" for n in (5, 6)]
+    return Mock(json=lambda: {"body": "## What's Changed\\n" + "\\n".join(lines)})
+def get(url, **_):
+    raise exceptions.RequestException(url)
+"""
+
+    def pick(self, work, subject, tag, stable):
+        # Fix `subject` merged on main, tagged `tag`, and was picked into `stable`.
+        base = dev_git(work, "rev-parse", "HEAD")
+        with open(os.path.join(work, "y.txt"), "w") as fh:
+            fh.write("y")
+        dev_git(work, "add", "y.txt")
+        dev_git(work, "commit", "-q", "-m", subject)
+        fix = dev_git(work, "rev-parse", "HEAD")
+        dev_git(work, "tag", tag)
+        dev_git(work, "checkout", "-q", "-b", "release/1.6", base)
+        dev_git(work, "cherry-pick", "-x", fix)
+        dev_git(work, "tag", stable)
+        dev_git(work, "checkout", "-q", "main")
+        dev_git(work, "push", "-q", "--tags", "origin", "main", "release/1.6")
+        return fix
+
+    def prerelease(self, subject, oss_subject=None, oss_clone=True):
+        # Fix `subject` merged on main and was picked into v1.6.0; v1.7.0-rc.1 comes from main after it.
+        # With `oss_subject`, an OSS fix did the same between ee-v1.6.0 and ee-v1.7.0-rc.1.
+        c = self.cloud
+        with open(os.path.join(c, "pyproject.toml"), "w") as fh:
+            fh.write('unstract-platform-version = "ee-v1.6.0"\n')
+        dev_git(c, "add", "pyproject.toml")
+        dev_git(c, "commit", "-q", "-m", "pin")
+        fix = self.pick(c, subject, "v1.7.0-rc.1", "v1.6.0")
+        if oss_subject:
+            self.pick(self.repos["oss"][1], oss_subject, "ee-v1.7.0-rc.1", "ee-v1.6.0")
+        env = {"OSS_REPO": self.repos["oss"][1]} if oss_clone else {}
+        os.makedirs(os.path.join(c, ".github"))
+        os.symlink(HERE, os.path.join(c, ".github", "release"))
+        os.makedirs(os.path.join(c, ".github", "actions"))
+        os.symlink(
+            os.path.join(HERE, "..", "actions", "update-changelogs"),
+            os.path.join(c, ".github", "actions", "update-changelogs"),
+        )
+        bin_ = os.path.join(self.d, "bin-shipped")
+        os.mkdir(bin_)
+        with open(os.path.join(bin_, "requests.py"), "w") as fh:
+            fh.write(self.REQUESTS)
+        with open(os.path.join(bin_, "gh"), "w") as fh:
+            fh.write(self.GH)
+        os.chmod(os.path.join(bin_, "gh"), 0o755)
+        r = subprocess.run(
+            ["bash", "-e", "-c", step("take-rc-build.yaml", "Create the RC prerelease")],
+            cwd=c,
+            env={
+                **os.environ,
+                "PATH": f"{bin_}:{self.path}",
+                "PYTHONPATH": bin_,
+                "GH_TOKEN": "t",
+                "TAG": "v1.7.0-rc.1",
+                "SHA": fix,
+                **env,
+                "OSS": "ee-v1.7.0-rc.1" if oss_subject else "ee-v1.6.0",
+                "BRANCH": "release/1.7",
+                "TARGETS": "cloud",
+                "RC_NOTES": "",
+                "RUNNER_TEMP": self.d,
+                "GITHUB_REPOSITORY": "Zipstack/unstract-cloud",
+                "GITHUB_SERVER_URL": "https://github.com",
+                "GITHUB_RUN_ID": "42",
+                "GITHUB_STEP_SUMMARY": os.path.join(self.d, "summary"),
+            },
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return self.read("sent"), r.stderr
+
+    def sections(self, sent):
+        cloud, oss = sent.split("## Platform OSS Changes")
+        return cloud, oss
+
+    def test_each_section_leaves_out_its_own_repos_shipped_prs(self):
+        # Cloud shipped #5 and OSS shipped #6: the numbers overlap, the lists must not.
+        cloud, oss = self.sections(self.prerelease("[FIX] y (#5)", "[FIX] y (#6)")[0])
+        self.assertNotIn("unstract-cloud/pull/5\n", cloud)
+        self.assertIn("unstract-cloud/pull/6\n", cloud)
+        self.assertIn("Zipstack/unstract/pull/5\n", oss)
+        self.assertNotIn("Zipstack/unstract/pull/6\n", oss)
+
+    def test_a_failed_oss_scan_keeps_every_oss_pr_and_says_so(self):
+        sent = self.prerelease("[FIX] y (#5)", "[FIX] y")[0]
+        cloud, oss = self.sections(sent)
+        self.assertNotIn("unstract-cloud/pull/5\n", cloud)
+        self.assertIn("Zipstack/unstract/pull/5\n", oss)
+        self.assertIn("Zipstack/unstract/pull/6\n", oss)
+        self.assertIn("Could not list the PRs `ee-v1.6.0` already shipped", sent)
+
+    def test_without_the_oss_clone_the_oss_notes_keep_every_pr(self):
+        sent = self.prerelease("[FIX] y (#5)", "[FIX] y (#6)", oss_clone=False)[0]
+        cloud, oss = self.sections(sent)
+        self.assertNotIn("unstract-cloud/pull/5\n", cloud)
+        self.assertIn("Zipstack/unstract/pull/6\n", oss)
+        self.assertIn("Could not list the PRs `ee-v1.6.0` already shipped", sent)
+
+    def test_shipped_prs_are_left_out(self):
+        sent, _ = self.prerelease("[FIX] y (#5)")
+        self.assertNotIn("/pull/5\n", sent)
+        self.assertIn("/pull/6\n", sent)
+
+    def test_a_failed_scan_keeps_every_pr_and_says_so(self):
+        sent, err = self.prerelease("[FIX] y")  # no (#n), and the lookup finds no PR
+        self.assertIn("/pull/5\n", sent)
+        self.assertIn("/pull/6\n", sent)
+        self.assertIn("Could not list the PRs `v1.6.0` already shipped", sent)
+        self.assertIn(
+            "::warning::Zipstack/unstract-cloud: could not list the PRs v1.6.0 shipped",
+            err,
         )
 
 
@@ -4204,15 +5605,58 @@ elif a[:2] in (["release", "edit"], ["release", "create"]):
 class LintPrStep(unittest.TestCase):
     """The Classify PR step judges each PR against its own base."""
 
-    def classify(self, title, labels, base):
+    def classify(
+        self,
+        title,
+        labels,
+        base,
+        gh_exit=0,
+        files=(),
+        files_exit=0,
+        heads=("0.186",),
+        heads_exit=0,
+    ):
+        """labels: what the API returns now; the event payload's labels are a stale decoy. files: the PR's files,
+        in the pulls files API's shape; the advice reads them and the PR itself. heads: the release/X.Y branches.
+        """
         with tempfile.TemporaryDirectory() as d:
+            pr = {
+                "base": {"ref": base, "sha": "b" * 40},
+                "head": {"ref": "dev", "sha": "h" * 40},
+                "title": title,
+                "labels": [{"name": n} for n in labels],
+            }
+            for name, data in (("labels", labels), ("pr", pr), ("files", [list(files)])):
+                with open(os.path.join(d, name), "w") as fh:
+                    json.dump(data, fh)
+            with open(os.path.join(d, "heads"), "w") as fh:
+                fh.write("".join(f"refs/heads/release/{h}\n" for h in heads))
+            with open(os.path.join(d, "gh"), "w") as fh:  # fake gh, jq already applied
+                fh.write(f"""#!/bin/sh
+echo "$*" >> "{d}/calls"
+case "$*" in
+  *"/issues/7/labels"*) cat "{d}/labels"; exit {gh_exit};;
+  *"/pulls/7/files"*) cat "{d}/files"; exit {files_exit};;
+  *"/pulls/7/commits"*) echo '[[{{"commit": {{"message": "x"}}}}]]';;
+  *"/pulls/7") cat "{d}/pr";;
+  *"/git/matching-refs/heads/release/ --jq .[].ref") cat "{d}/heads"; exit {heads_exit};;
+  *"/compare/{"b" * 40}...{"h" * 40} --jq .merge_base_commit.sha") echo {"m" * 40};;
+  *"/branches?per_page=100 --jq .[].name") echo release/0.186;;
+  *"/git/trees/release/0.186?recursive=1") echo '{{"truncated": false, "tree": [{{"path": "backend/x.py"}}]}}';;
+  *) exit 1;;
+esac
+""")
+            os.chmod(os.path.join(d, "gh"), 0o755)
             r = subprocess.run(
                 ["bash", "-e", "-c", step("lint-pr.yaml", "Classify PR")],
                 cwd=os.path.join(HERE, "..", ".."),
                 env={
                     **os.environ,
+                    "PATH": f"{d}:{os.environ['PATH']}",
                     "TITLE": title,
-                    "LABELS": json.dumps(labels),
+                    "LABELS": json.dumps(["main-only", "backport/rc"]),
+                    "GITHUB_REPOSITORY": "Zipstack/unstract-cloud",
+                    "PR": "7",
                     "BASE": base,
                     "GITHUB_STEP_SUMMARY": os.path.join(d, "summary"),
                     "GITHUB_OUTPUT": os.path.join(d, "output"),
@@ -4220,7 +5664,116 @@ class LintPrStep(unittest.TestCase):
                 capture_output=True,
                 text=True,
             )
+            with open(os.path.join(d, "calls")) as fh:
+                self.assertEqual(
+                    fh.readline(),
+                    "api repos/Zipstack/unstract-cloud/issues/7/labels?per_page=100 --jq [.[].name]\n",
+                )
             return r.returncode, r.stdout
+
+    def test_a_decided_label_differing_warns_only(self):
+        docs = [{"filename": "docs/x.md"}, {"filename": ".github/workflows/y.yaml"}]
+        rc, out = self.classify("UN-1 [FIX] x", ["backport/0.186"], "main", files=docs)
+        self.assertEqual(rc, 0, out)
+        self.assertIn(
+            "::warning title=Lint PR::the advice is `main-only` (only docs, tests or repo tooling change; "
+            "none ships); this PR has backport/0.186",
+            out,
+        )
+
+    def test_an_unlabelled_type_that_needs_none_is_not_warned(self):
+        docs = [{"filename": "docs/x.md"}]
+        rc, out = self.classify("UN-1 [FEAT] x", [], "main", files=docs)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("::warning", out)
+        # A label it does carry still routes it, so it is checked.
+        rc, out = self.classify("UN-1 [FEAT] x", ["patch/0.186"], "main", files=docs)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("this PR has patch/0.186", out)
+
+    def test_a_suggestion_is_never_checked(self):
+        # The code is on release/0.186, so the advice only suggests backport/0.186: main-only is the author's call.
+        rc, out = self.classify(
+            "UN-1 [FIX] x", ["main-only"], "main", files=[{"filename": "backend/x.py"}]
+        )
+        self.assertEqual((rc, out), (0, "class=none\n"))
+
+    def test_a_failed_advice_lookup_neither_fails_nor_warns(self):
+        rc, out = self.classify("UN-1 [FIX] x", ["main-only"], "main", files_exit=1)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("::notice title=Lint PR::label advice unavailable", out)
+        self.assertNotIn("::warning", out)
+
+    def test_a_retired_label_is_refused_with_the_active_lines(self):
+        for old in ("backport/rc", "backport/ga"):
+            rc, out = self.classify(
+                "UN-1 [FIX] x", [old], "main", heads=("0.188", "0.187", "0.186")
+            )
+            self.assertEqual(rc, 1, out)
+            self.assertIn(
+                f"::error title=Lint PR::`{old}` is no longer used: label the oldest release line that needs the "
+                "fix, as `patch/X.Y` (active: `patch/0.188`, `patch/0.187`, `patch/0.186`)",
+                out,
+            )
+
+    def test_a_retired_label_is_inert_on_a_release_base(self):
+        # Pick and conflict PRs carry their source PR's labels, so one opened before line labels keeps the old one.
+        for old in ("backport/rc", "backport/ga"):
+            for labels in ([old, "backport-conflict"], [old, "backport/0.186"]):
+                rc, out = self.classify("UN-1 [FIX] x", labels, "release/0.186")
+                self.assertEqual(rc, 0, (labels, out))
+                self.assertNotIn("::error", out)
+
+    def test_an_inactive_line_is_refused_with_the_active_lines(self):
+        heads = ("0.188", "v0.181.1001", "0.187")  # a legacy head is not a line
+        rc, out = self.classify("UN-1 [FIX] x", ["backport/0.186"], "main", heads=heads)
+        self.assertEqual(rc, 1, out)
+        self.assertIn(
+            "::error title=Lint PR::`backport/0.186` names no active release line: use one of `patch/0.188`, "
+            "`patch/0.187`, or `main-only`",
+            out,
+        )
+        rc, out = self.classify("UN-1 [FIX] x", ["backport/0.187"], "main", heads=heads)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(out.startswith("class=0.187\n"), out)
+        # Backport's pick PR into a release line carries its source PR's label, which may name a retired line.
+        rc, out = self.classify(
+            "UN-1 [FIX] x", ["backport/0.186"], "release/0.187", heads=heads
+        )
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("::error", out)
+
+    def test_unlisted_active_lines_fail_and_ask_for_a_rerun(self):
+        for kw in ({"heads_exit": 1}, {"heads": ()}):
+            rc, out = self.classify("UN-1 [FIX] x", ["main-only"], "main", **kw)
+            self.assertEqual(rc, 1, (kw, out))
+            self.assertIn(
+                "::error title=Lint PR::could not list the active release lines", out
+            )
+            self.assertIn("re-run the job", out)
+            self.assertNotIn("class=", out)
+
+    def test_the_newest_event_run_reports(self):
+        with open(os.path.join(HERE, "..", "workflows", "lint-pr.yaml")) as fh:
+            self.assertIn(
+                "\nconcurrency:\n  group: lint-pr-${{ github.event.pull_request.number }}\n"
+                "  cancel-in-progress: true\n",
+                fh.read(),
+            )
+
+    def test_a_failed_label_read_fails_the_step(self):
+        # A release base: there an empty label list would pass, so only the failed read can fail the step.
+        rc, out = self.classify("UN-1 [FIX] x", [], "release/0.186", gh_exit=1)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("could not read this PR's labels", out)
+        self.assertNotIn("class=", out)
+
+    def test_a_release_failure_omits_the_main_label_menu(self):
+        rc, out = self.classify("fix: x", [], "release/0.186")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("no recognised '[TYPE]'", out)
+        self.assertNotIn("PR into main needs", out)
+        self.assertIn("Title: `[TYPE] text`", out)
 
     def test_a_main_pr_needs_a_backport_label(self):
         rc, out = self.classify("UN-1 [FIX] x", [], "main")
@@ -4237,24 +5790,219 @@ class LintPrStep(unittest.TestCase):
         self.assertEqual(
             re.findall(r"relmgr\.\w+\([^)]*\)", body),
             [
+                "relmgr.active_lines(slug, gh)",
+                "relmgr.pr_fix_class(title, labels, active)",
                 "relmgr.pr_fix_class(title, labels)",
+                'relmgr.release_only_refusal(os.environ["BASE"], labels, *gate)',
                 'relmgr.release_only_refusal(os.environ["BASE"], labels)',
             ],
         )
+        self.assertIn(
+            'gate = (title,) if "title" in inspect.signature(relmgr.release_only_refusal).parameters else ()',
+            body,
+        )
+        # The newer calls run only with a relmgr that has active_lines; without one, the two-argument call.
+        self.assertLess(
+            body.index('hasattr(relmgr, "active_lines")'),
+            body.index("relmgr.active_lines("),
+        )
+        self.assertIn(
+            "relmgr.pr_fix_class(title, labels, active) if active else relmgr.pr_fix_class(title, labels)",
+            body,
+        )
 
     def test_a_release_pr_needs_none_and_refuses_main_only(self):
-        self.assertEqual(
-            self.classify("UN-1 [FIX] x", [], "release/0.186"), (0, "class=none\n")
-        )
+        rc, out = self.classify("UN-1 [FIX] x", [], "release/0.186")
+        self.assertEqual(rc, 0, out)  # the label advice only warns
+        self.assertTrue(out.startswith("class=none\n"), out)
         rc, out = self.classify("UN-1 [FIX] x", ["main-only"], "release/0.186")
         self.assertEqual(rc, 1, out)
         self.assertIn("label `main-only` is for PRs into main", out)
+
+    def test_only_fix_hotfix_and_misc_need_a_label(self):
+        for t in ("FIX", "HOT-FIX", "MISC"):
+            rc, out = self.classify(f"UN-1 [{t}] x", [], "main")
+            self.assertEqual(rc, 1, (t, out))
+            self.assertIn(
+                "::error title=Lint PR::no backport label: add `patch/X.Y`", out
+            )
+            self.assertIn(
+                "`security-update`: rare; only when every active line must get it", out
+            )
+            self.assertIn("Auto RC then takes an on-prem RC on each released line", out)
+        for t in ("FEAT", "GATED-FEAT", "DOCS", "DEPS", "DEV", "WIP"):
+            rc, out = self.classify(f"UN-1 [{t}] x", [], "main")
+            self.assertEqual(rc, 0, (t, out))
+            self.assertTrue(out.startswith("class=none\n"), (t, out))
+
+    def test_patch_and_security_update_class_on_main(self):
+        heads = ("0.188", "0.187", "0.186")
+        for labels, cls in ((["patch/0.187"], "0.187"), (["security-update"], "0.186")):
+            rc, out = self.classify("UN-1 [FIX] x", labels, "main", heads=heads)
+            self.assertEqual(rc, 0, (labels, out))
+            self.assertTrue(out.startswith(f"class={cls}\n"), (labels, out))
+        rc, out = self.classify(
+            "UN-1 [FIX] x", ["patch/0.188", "security-update"], "main", heads=heads
+        )
+        self.assertEqual(rc, 1, out)
+        self.assertIn(
+            "`security-update` already reaches every active line: remove `patch/0.188`",
+            out,
+        )
+        rc, out = self.classify("UN-1 [FIX] x", ["security-update"], "release/0.186")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("label `security-update` is for PRs into main", out)
 
     def test_one_run_names_a_bad_title_and_a_missing_label(self):
         rc, out = self.classify("fix: x", [], "main")
         self.assertEqual(rc, 1, out)
         self.assertIn("::error title=Lint PR::no recognised '[TYPE]'", out)
         self.assertIn("%0Ano backport label", out)
+
+
+class ReleaseBranchCiLabels(unittest.TestCase):
+    """Release-branch-only is read from the PR's live labels."""
+
+    WF = os.path.join(HERE, "..", "workflows", "release-branch-ci.yaml")
+
+    def test_each_label_reader_grants_the_read(self):
+        # A private repo answers 403 to the issue labels API for a PR without it.
+        for wf in ("release-branch-ci.yaml", "lint-pr.yaml"):
+            with open(os.path.join(HERE, "..", "workflows", wf)) as fh:
+                self.assertRegex(
+                    fh.read().split("\njobs:", 1)[0], r"\n  pull-requests: read", wf
+                )
+
+    def labels(self, answer, gh_exit=0):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "gh"), "w") as fh:  # fake gh: jq already applied
+                fh.write(
+                    f'#!/bin/sh\necho "$*" >> "{d}/calls"\necho {answer}\nexit {gh_exit}\n'
+                )
+            os.chmod(os.path.join(d, "gh"), 0o755)
+            r = subprocess.run(
+                ["bash", "-e", "-c", step("release-branch-ci.yaml", "Labels")],
+                env={
+                    **os.environ,
+                    "PATH": f"{d}:{os.environ['PATH']}",
+                    "GITHUB_REPOSITORY": "o/r",
+                    "PR": "7",
+                    "GITHUB_OUTPUT": os.path.join(d, "output"),
+                },
+                capture_output=True,
+                text=True,
+            )
+            with open(os.path.join(d, "calls")) as fh:
+                self.assertEqual(
+                    fh.read(),
+                    "api repos/o/r/issues/7/labels?per_page=100 "
+                    '--jq any(.[]; .name == "release-branch-only")\n',
+                )
+            out = os.path.join(d, "output")
+            return r.returncode, r.stdout, open(out).read() if os.path.exists(out) else ""
+
+    def test_the_live_label_reaches_both_steps(self):
+        self.assertEqual(self.labels("true"), (0, "", "rbo=true\n"))
+        self.assertEqual(self.labels("false"), (0, "", "rbo=false\n"))
+        with open(self.WF) as fh:
+            wf = fh.read()
+        self.assertEqual(
+            wf.count("RBO_LABEL: ${{ steps.labels.outputs.rbo == 'true' }}\n"), 2
+        )
+        self.assertNotIn("pull_request.labels", wf)
+
+    def test_a_failed_label_read_fails_the_step(self):
+        rc, out, written = self.labels("true", gh_exit=1)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("could not read this PR's labels", out)
+        self.assertEqual(written, "")
+
+    def test_the_newest_pr_event_run_reports(self):
+        with open(self.WF) as fh:
+            self.assertIn(
+                "\nconcurrency:\n  group: release-branch-ci-${{ github.event.pull_request.number || github.run_id }}\n"
+                "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n",
+                fh.read(),
+            )
+
+
+@unittest.skipUnless(
+    os.path.exists(os.path.join(HERE, "..", "workflows", "take-rc-build.yaml")),
+    "take-rc-build.yaml and promote.yaml are cloud-only",
+)
+@unittest.skipUnless(shutil.which("jq"), "needs jq")
+class NoRetireRunning(unittest.TestCase):
+    """Take RC build and Promote refuse while a real Retire run is unfinished."""
+
+    def run_check(self, wf, runs, gh_exit=0):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "runs.json"), "w") as fh:
+                json.dump({"workflow_runs": runs}, fh)
+            with open(
+                os.path.join(d, "gh"), "w"
+            ) as fh:  # fake gh: applies --jq to runs.json
+                fh.write(
+                    f'#!/bin/sh\n[ {gh_exit} = 0 ] || exit {gh_exit}\necho "$1 $2" >> "{d}/calls"\n'
+                    f'jq -c "$4" "{d}/runs.json"\n'
+                )
+            os.chmod(os.path.join(d, "gh"), 0o755)
+            r = subprocess.run(
+                ["bash", "-e", "-c", step(wf, "No Retire running")],
+                cwd=os.path.join(HERE, "..", ".."),
+                env={
+                    **os.environ,
+                    "PATH": f"{d}:{os.environ['PATH']}",
+                    "GITHUB_REPOSITORY": "o/r",
+                },
+                capture_output=True,
+                text=True,
+            )
+            calls = open(os.path.join(d, "calls")).read() if gh_exit == 0 else ""
+            return r.returncode, r.stdout, calls
+
+    # display_title is retire.yaml's run-name.
+    DRY = {
+        "status": "in_progress",
+        "display_title": "Abandon 1.7 (dry run)",
+        "html_url": "https://x/1",
+    }
+    DONE = {
+        "status": "completed",
+        "display_title": "Retire 1.6",
+        "html_url": "https://x/2",
+    }
+    REAL = {
+        "status": "queued",
+        "display_title": "Retire 1.7 (forced)",
+        "html_url": "https://x/3",
+    }
+
+    def test_a_real_retire_refuses_and_a_dry_one_does_not(self):
+        for wf in ("take-rc-build.yaml", "promote.yaml"):
+            rc, out, calls = self.run_check(wf, [self.DRY, self.DONE])
+            self.assertEqual(rc, 0, (wf, out))
+            self.assertEqual(
+                calls, "api repos/o/r/actions/workflows/retire.yaml/runs?per_page=100\n"
+            )
+            rc, out, _ = self.run_check(wf, [self.DRY, self.DONE, self.REAL])
+            self.assertEqual(rc, 1, (wf, out))
+            self.assertIn("a Retire run is unfinished", out)
+            self.assertIn("https://x/3", out)
+            self.assertNotIn("https://x/1", out)
+
+    def test_a_failed_run_list_refuses(self):
+        for wf in ("take-rc-build.yaml", "promote.yaml"):
+            rc, out, _ = self.run_check(wf, [], gh_exit=1)
+            self.assertEqual(rc, 1, (wf, out))
+            self.assertIn("could not list the Retire runs", out)
+
+    def test_each_caller_grants_the_read(self):
+        for wf in ("take-rc-build.yaml", "promote.yaml"):
+            with open(os.path.join(HERE, "..", "workflows", wf)) as fh:
+                self.assertRegex(fh.read().split("\njobs:", 1)[0], r"\n  actions: read")
+        with open(os.path.join(HERE, "..", "workflows", "cut.yaml")) as fh:
+            rc_job = fh.read().split("\n  rc:\n", 1)[1]
+        self.assertRegex(rc_job.split("uses:", 1)[0], r"\n      actions: (read|write)")
 
 
 if __name__ == "__main__":

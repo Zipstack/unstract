@@ -41,6 +41,10 @@ PUBLISHED_PATH_PREFIXES = (
     "deployment",
     "api/v1/unstract/whoami",
     "api/v1/unstract/{org_id}/api/deployment",
+    # Agentic Extraction. NOT under the tenant mount: it resolves its
+    # organisation from the Bearer key rather than a URL segment, so
+    # `_restore_organisation_segment` never touches these paths.
+    "api/v1/agentic-extract",
 )
 # Named in every failure message: the repos that regenerate from this file are
 # the ones a spec change actually breaks, and nothing there watches this repo.

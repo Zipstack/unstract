@@ -1,10 +1,16 @@
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, ClassVar
 
+from unstract.core.network.destination import DestinationKind
 from unstract.sdk1.adapters.base1 import AzureOpenAIEmbeddingParameters, BaseAdapter
 from unstract.sdk1.adapters.enums import AdapterTypes
 
 
 class AzureOpenAIEmbeddingAdapter(AzureOpenAIEmbeddingParameters, BaseAdapter):
+    DESTINATIONS: ClassVar[Mapping[str, DestinationKind]] = {
+        "azure_endpoint": DestinationKind.URL,
+    }
+
     @staticmethod
     def get_id() -> str:
         return "azureopenai|9770f3f6-f8ba-4fa0-bb3a-bef48a00e66f"

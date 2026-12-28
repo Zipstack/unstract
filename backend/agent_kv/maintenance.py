@@ -13,7 +13,10 @@ there is exactly one implementation shared by both invocation paths:
   cloud deployment.
 
 Both callers get the identical dict shape back (``{"swept": N, "timed_out":
-M}`` / ``{"cleaned": N}``), and both entrypoints are equally safe to call
+M, "released": N, "promoted": N, "queue_expired": N, "followers_dispatched":
+N, "rolled_up": N}`` /
+``{"cleaned": N, "retained": N, "cache_deleted": N, "cache_failed": N}``), and
+both entrypoints are equally safe to call
 more often than needed, or concurrently with each other -- everything below
 is either a guarded UPDATE (``AgentKVJob.mark_terminal``) or a targeted
 single-row write, never a queryset-wide one.
@@ -23,14 +26,16 @@ import logging
 from datetime import timedelta
 
 from django.conf import settings
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
+from agent_kv import multi, queueing
+from agent_kv.constants import MULTI_EXTRACTOR_NAME
 from agent_kv.dispatch import dispatch_terminal_webhook
 from agent_kv.models import AgentKVJob, JobStatus
 from agent_kv.rate_limiter import SLOT_TTL_SECONDS, AgentKVConcurrencyLimiter
-from agent_kv.storage import delete_job_files
+from agent_kv.storage import delete_job_files, sweep_document_cache
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +46,11 @@ _MAINTENANCE_BATCH_LIMIT = 500
 # the implementation starving each side in turn when one ordering tried to do
 # both. 20% leaves 400 slots for the normal case, where nothing is retrying.
 _TTL_RETRY_RESERVE = 100
+#: Cache objects examined-and-acted-on per tick. Separate from
+#: `_MAINTENANCE_BATCH_LIMIT`: that one bounds DB rows and the writes they
+#: drive, while this bounds object-store calls on a tier with no rows at all,
+#: so sharing the number would couple two unrelated costs.
+_CACHE_SWEEP_LIMIT = 500
 #: What "never dispatched" means, declared once because it is applied TWICE:
 #: as the sweep's candidate query and again inside the guarded UPDATE that
 #: terminalizes each candidate (`mark_terminal(require=...)`).
@@ -55,13 +65,83 @@ _TTL_RETRY_RESERVE = 100
 #: job (Greptile P1).
 #:
 #: The age cutoff is deliberately NOT in here: `created_at` never changes, so
-#: re-checking it would be noise. Only the two columns a dispatch mutates are.
-_NEVER_DISPATCHED = {
-    "status": JobStatus.PENDING,
-    "dispatched_at__isnull": True,
-}
+#: re-checking it would be noise. Of the three keys below, `status` is the
+#: terminal-race re-check and the other two are the columns a dispatch mutates.
+#: `dispatch_payload__isnull` is what separates a NEVER-DISPATCHED job from a
+#: QUEUED one. A never-dispatched job and a queued job are both PENDING with no
+#: `dispatched_at`, so without that clause every job waiting for a free slot
+#: would be force-failed as "never dispatched" one grace period after it was
+#: accepted -- the queue would work for an hour and then start killing its own
+#: backlog. Queued jobs have their own bound and their own error; see
+#: `queueing.fail_expired_queued_jobs`.
+#: DERIVED from `queueing.QUEUED`, not restated beside it. The two are the
+#: same predicate differing in that one column, so deriving is what makes the
+#: coupling structural: a key added to `QUEUED` reaches this phase instead of
+#: silently leaving it selecting a shape the queue no longer means.
+_NEVER_DISPATCHED = {**queueing.QUEUED, "dispatch_payload__isnull": True}
+
+#: Phase 2's candidates. DISPATCHED/RUNNING is the ordinary case; the PENDING
+#: arm is the promoter's claim window.
+#:
+#: `queueing.promote_for_organization` claims a queued job by clearing
+#: `dispatch_payload` and stamping `dispatched_at` in one UPDATE, then calls
+#: `dispatch_job`. Between those two the row is PENDING with a `dispatched_at`,
+#: and until this arm existed that shape was selected by NOTHING: phase 1
+#: requires `dispatched_at IS NULL`, phase 3 wants CANCELLED, and
+#: `fail_expired_queued_jobs` requires a payload. A dispatch failure, a lost
+#: `_record_dispatch`, or a pod dying in that window therefore stranded the row
+#: non-terminal forever, holding its staged document because `run_ttl_cleanup`
+#: only reaps TERMINAL rows.
+#:
+#: Both halves of the arm are load-bearing. `dispatch_payload__isnull=True`
+#: excludes a job that is merely waiting for a slot, and
+#: `dispatched_at__isnull=False` excludes the never-dispatched shape phase 1
+#: owns -- without them this phase would force-fail the live backlog.
+_STUCK_STATUSES = Q(status__in=[JobStatus.DISPATCHED, JobStatus.RUNNING]) | Q(
+    status=JobStatus.PENDING,
+    dispatch_payload__isnull=True,
+    dispatched_at__isnull=False,
+)
 _NEVER_DISPATCHED_ERROR = "Job was never dispatched"
+#: Excludes the parent row of a multi-extractor job from phases 1 and 2.
+_NOT_A_PARENT = ~Q(extractor=MULTI_EXTRACTOR_NAME)
+#: Excludes a multi-extractor follower that is legitimately waiting for its
+#: OCR leader: unclaimed, with a parent that is still live, in a job whose
+#: dispatch has begun (some child is claimed). When no child was ever claimed
+#: the submit died before dispatching its leader; nothing will release those
+#: children, so every one of them is abandoned.
+_WAITING_FOLLOWER_EXCLUDED = ~(
+    Q(parent__isnull=False)
+    & Q(task_id__isnull=True)
+    & ~Q(parent__status__in=[JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED])
+    & Exists(
+        AgentKVJob.objects.filter(parent_id=OuterRef("parent_id"), task_id__isnull=False)
+    )
+)
 _STUCK_JOB_ERROR = "Job timed out"
+
+
+def _fail_unclaimed_siblings(child) -> int:
+    # `task_id` is in the guard as well: a sibling claimed since has a
+    # dispatch in flight and is no longer abandoned.
+    unclaimed = {**_NEVER_DISPATCHED, "task_id__isnull": True}
+    failed = 0
+    siblings = AgentKVJob.objects.filter(parent_id=child.parent_id, **unclaimed).exclude(
+        id=child.id
+    )
+    for sibling in siblings:
+        if AgentKVJob.mark_terminal(
+            sibling.id,
+            sibling.organization_id,
+            JobStatus.FAILED,
+            error=_NEVER_DISPATCHED_ERROR,
+            require=unclaimed,
+        ):
+            failed += 1
+            AgentKVConcurrencyLimiter.release(
+                str(sibling.organization_id), str(sibling.id)
+            )
+    return failed
 
 
 def run_sweep() -> dict:
@@ -111,15 +191,41 @@ def run_sweep() -> dict:
     """
     now = timezone.now()
 
+    # Phase 0 -- multi-extractor followers whose trigger was lost. A follower
+    # is dispatched when its OCR leader reports `document_processing` done or
+    # terminalizes; both triggers are best-effort, so this is what guarantees
+    # a follower whose leader has moved on is never left waiting. Runs first
+    # so phase 1 below never mistakes a releasable follower for an abandoned
+    # submit. `release_followers` claims each dispatch, so racing a live
+    # trigger cannot enqueue a follower twice.
+    followers_dispatched = multi.sweep_waiting_followers(_MAINTENANCE_BATCH_LIMIT)
+
     never_dispatched_cutoff = now - timedelta(
         seconds=settings.AGENT_KV_SWEEP_GRACE_SECONDS
     )
     never_dispatched_candidates = AgentKVJob.objects.filter(
+        # A multi-extractor parent is never dispatched itself -- its children
+        # are -- and its terminal state is its children's to decide
+        # (`multi.roll_up`), so neither phase 1 nor phase 2 may fail it.
+        _NOT_A_PARENT,
+        # A follower still waiting on a live parent is not abandoned: it is
+        # waiting for its leader's OCR, and phase 0 dispatches it the moment
+        # that leader moves on. Once the parent is terminal it is fair game.
+        #
+        # UNCLAIMED followers only. A claimed one (`task_id` set) whose
+        # dispatch never landed is exactly what this phase exists for: its
+        # claim keeps phase 0 from retrying it, so nothing else would ever
+        # terminalize it, and its parent would wait forever.
+        _WAITING_FOLLOWER_EXCLUDED,
         created_at__lt=never_dispatched_cutoff,
         **_NEVER_DISPATCHED,
     ).order_by("created_at")[:_MAINTENANCE_BATCH_LIMIT]
 
     swept = 0
+    # Children told to their parent only after the whole batch is failed:
+    # telling the parent about one releases its siblings, which would
+    # dispatch the very children being swept.
+    swept_children = []
     for job in never_dispatched_candidates:
         # Per-job isolation is structural, not a try/except here:
         # mark_terminal is a guarded UPDATE that can't raise on a
@@ -151,6 +257,15 @@ def run_sweep() -> dict:
             # False`, and correctly decline to send. The caller simply never
             # heard again about a job they were told was accepted.
             dispatch_terminal_webhook(job, "failed")
+            if job.parent_id:
+                swept_children.append(job)
+    for job in swept_children:
+        if job.task_id is None:
+            # An abandoned submit: no child was ever claimed. Its siblings
+            # may lie past this batch's limit, and the release below would
+            # dispatch them -- one extractor billed for a job already failed.
+            swept += _fail_unclaimed_siblings(job)
+        multi.on_child_terminal(job)
 
     stuck_cutoff = now - timedelta(seconds=settings.AGENT_KV_STUCK_JOB_GRACE_SECONDS)
     # `dispatched_at__lt` OR `dispatched_at IS NULL`, not just the former.
@@ -165,7 +280,14 @@ def run_sweep() -> dict:
     # has.
     stuck_candidates = (
         AgentKVJob.objects.filter(
-            status__in=[JobStatus.DISPATCHED, JobStatus.RUNNING],
+            # Both predicates. `_NOT_A_PARENT` keeps a multi-extractor parent
+            # out (its terminal state is its children's to decide), and
+            # `_STUCK_STATUSES` carries the PENDING arm the queue promoter's
+            # claim window needs -- a row the promoter claimed but never
+            # dispatched is PENDING with `dispatched_at` set, which the
+            # DISPATCHED/RUNNING list alone does not select.
+            _NOT_A_PARENT,
+            _STUCK_STATUSES,
         )
         .filter(
             Q(dispatched_at__lt=stuck_cutoff)
@@ -196,6 +318,15 @@ def run_sweep() -> dict:
             # owes the notification. Best-effort, like every other enqueue
             # site -- a queue failure must not abort the rest of the batch.
             dispatch_terminal_webhook(job, "failed")
+            if job.parent_id:
+                multi.on_child_terminal(job)
+
+    # Phase 2b -- multi-extractor parents whose children are all terminal but
+    # which are not. Every child's terminal transition rolls its parent up, so
+    # this finds only a roll-up that was lost: a finalize that died between
+    # the child's terminal write and the roll-up, or two children finishing
+    # together inside transactions that each read the other as still running.
+    rolled_up = multi.sweep_stale_parents(_MAINTENANCE_BATCH_LIMIT)
 
     # Phase 3: release slots still held by jobs that were CANCELLED after being
     # dispatched.
@@ -224,7 +355,7 @@ def run_sweep() -> dict:
     #
     # The ceiling used `completed_at`, the CANCEL time, to decide whether Redis
     # still holds the slot -- but the slot is scored by when it was ACQUIRED,
-    # at submit (`rate_limiter.check_and_acquire` zadds with `now` and trims
+    # at submit (`rate_limiter.acquire_slot` zadds with `now` and trims
     # below `now - SLOT_TTL`). A job submitted seven hours ago and cancelled a
     # minute ago has a recent `completed_at` and no slot left to release, and
     # the old bound would have selected it every sweep.
@@ -246,7 +377,7 @@ def run_sweep() -> dict:
     #
     # The ceiling stays on `dispatched_at`: it asks whether Redis still holds
     # the slot, and slots are scored by acquisition at submit
-    # (`check_and_acquire` zadds `now` and trims below `now - SLOT_TTL`).
+    # (`acquire_slot` zadds `now` and trims below `now - SLOT_TTL`).
     # Asking that question of the cancel time was the original bug.
     #
     # Different columns, so the window cannot collapse the way it did when
@@ -327,7 +458,70 @@ def run_sweep() -> dict:
     # that frees it. Without this key, "the cap is being hit and the sweep is
     # recovering slots" and "the cap is being hit and nothing is recovering
     # anything" produce identical output.
-    return {"swept": swept, "timed_out": timed_out, "released": released}
+    if followers_dispatched or rolled_up:
+        logger.warning(
+            "agent-kv sweep dispatched %s multi-extractor follower(s) and rolled "
+            "up %s parent(s) whose trigger was lost",
+            followers_dispatched,
+            rolled_up,
+        )
+
+    # Phase 4 -- the queue. Two halves, both here rather than on the release
+    # path, because the release path is best-effort by design: it runs inside
+    # finalize's `finally` and must never turn a completed job into an error.
+    #
+    # `fail_expired` runs BEFORE `promote`, so a tick never promotes a job it
+    # is about to fail for having waited too long -- which would dispatch
+    # billable work and then terminalize it.
+    # Both halves guarded, for the same reason `promote_all_organizations`
+    # guards its own per-organisation loop: by this point phases 1-3 have
+    # already made durable changes and counted them, and `run_sweep`'s return
+    # value is the ONLY place those counts exist -- `SweepView` returns this
+    # dict verbatim and the scheduler task logs it. One transient failure here
+    # therefore discarded the record of every slot phase 3 had just recovered
+    # and every job phases 1-2 had terminalized, which is the "counted, then
+    # lost before the caller sees it" shape this function has already been
+    # fixed for twice.
+    #
+    # Each half is independently useful, so they are guarded separately rather
+    # than together: a failing `fail_expired` must not cost the tick its
+    # promotions, and the sweep is a backstop that runs again next tick.
+    try:
+        queue_expired = queueing.fail_expired_queued_jobs()
+    except Exception:
+        logger.exception(
+            "agent-kv sweep: the queue-expiry phase failed; the counts below "
+            "are from the phases that did run, and the next tick retries this"
+        )
+        queue_expired = 0
+    try:
+        promoted = queueing.promote_all_organizations()
+    except Exception:
+        logger.exception(
+            "agent-kv sweep: the promotion phase failed; queued jobs stay "
+            "queued and the next tick retries this"
+        )
+        promoted = 0
+    if queue_expired:
+        logger.warning(
+            "agent-kv sweep failed %s queued job(s) past "
+            "AGENT_KV_MAX_QUEUE_WAIT_SECONDS; the organisation's ceiling is "
+            "too low for its submit rate, or jobs are not completing",
+            queue_expired,
+        )
+    if promoted:
+        # INFO, not warning: the sweep promoting is normal when a release-path
+        # promote was missed, and only becomes interesting in volume.
+        logger.info("agent-kv sweep promoted %s queued job(s)", promoted)
+    return {
+        "swept": swept,
+        "timed_out": timed_out,
+        "released": released,
+        "promoted": promoted,
+        "queue_expired": queue_expired,
+        "followers_dispatched": followers_dispatched,
+        "rolled_up": rolled_up,
+    }
 
 
 def run_ttl_cleanup() -> dict:
@@ -337,9 +531,9 @@ def run_ttl_cleanup() -> dict:
     paths are dropped, once nothing can read them any more (the status/
     result endpoints already 404 past ``expires_at`` -- Task 9). Blanking a ref
     after its file is deleted is what makes a repeat call a no-op: the filters
-    below only match rows still carrying a non-blank ref, so a job already
-    cleaned (or one that never staged an input/produced a result) drops out of
-    the candidate set on the next pass.
+    below only match rows still carrying a non-blank ref or not yet marked
+    ``files_purged``, so a job already cleaned drops out of the candidate set
+    on the next pass.
 
     Platform-wide by design, same as :func:`run_sweep`.
 
@@ -384,7 +578,10 @@ def run_ttl_cleanup() -> dict:
     expired = (
         AgentKVJob.objects.filter(expires_at__lt=now)
         .filter(status__in=list(AgentKVJob.TERMINAL))
-        .filter(Q(input_ref__gt="") | Q(result_ref__gt=""))
+        # `files_purged=False` as well: a failed job can have both refs blank
+        # already (no result, input dropped at finalize) and still hold its
+        # execution log, which `mark_files_purged` below deletes.
+        .filter(Q(input_ref__gt="") | Q(result_ref__gt="") | Q(files_purged=False))
     )
 
     # Retries first, capped at the reserve so they cannot crowd out fresh work.
@@ -465,4 +662,20 @@ def run_ttl_cleanup() -> dict:
         )
     elif cleaned:
         logger.info("agent-kv TTL cleanup removed %s expired job(s)", cleaned)
-    return {"cleaned": cleaned, "retained": retained}
+    # The OCR document-cache tier, swept HERE so both invocation paths get it
+    # with no new wiring -- this module's contract is one implementation shared
+    # by the CronJob command and the internal endpoint, and a second entrypoint
+    # would have been a second thing to schedule and a second thing to forget.
+    #
+    # It is last and cannot affect the counts above: the cache sweep swallows
+    # every storage failure, so a cache that cannot be listed still leaves the
+    # job cleanup reported exactly as it happened.
+    cache_deleted, cache_failed = sweep_document_cache(
+        settings.AGENT_KV_CACHE_TTL_DAYS, _CACHE_SWEEP_LIMIT
+    )
+    return {
+        "cleaned": cleaned,
+        "retained": retained,
+        "cache_deleted": cache_deleted,
+        "cache_failed": cache_failed,
+    }

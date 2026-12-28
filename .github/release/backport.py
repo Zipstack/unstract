@@ -1,10 +1,10 @@
 """Backport: cherry-pick (-x) main fixes onto every release branch that accepts them.
 
-Usage: backport.py --state state.json (--commits SHA|PR[,...] | --rescan) [--confirm-stabilized] [--lines X.Y[,...]]
+Usage: backport.py --state state.json (--commits SHA|PR[,...] | --rescan) [--lines X.Y[,...]]
 
---rescan (every push to main): pick every main commit since each target's cut that no trailer there names
-(security/critical only on stabilized targets, held without --confirm-stabilized). --commits (dispatch): only these;
-with --confirm-stabilized a plain fix also goes onto the stabilized lines --lines names.
+--rescan (every push to main): pick every main commit since each target's cut that its label owes there and no
+trailer there names, on stabilizing and stabilized lines alike. --commits (dispatch): only these, onto every target
+their label covers; --lines narrows which.
 
 Run from a full clone whose `origin` pushes with the bot token, with GH_TOKEN set to the bot token and
 RELEASE_BOT_APP_SLUG set to the release App's slug.
@@ -17,7 +17,6 @@ Targets come only from relstate's backport_targets: --lines narrows them, never 
 """
 
 import argparse
-import collections
 import datetime
 import json
 import os
@@ -34,10 +33,11 @@ import relstate as rs
 REPO = "."
 MAIN = "origin/main"
 BOT_ENV = {"GIT_COMMITTER_NAME": "releases-bot", "GIT_COMMITTER_EMAIL": rm.BOT_EMAIL}
-# The daily State run fails on an owed fix on a stabilizing line merged longer ago than this, and on a backport
+# The daily State run fails on an owed fix on a supported line merged longer ago than this, and on a backport
 # conflict PR open longer than CONFLICT_GRACE.
 OWED_GRACE = datetime.timedelta(hours=2)
 CONFLICT_GRACE = datetime.timedelta(hours=24)
+EOF = "EOF_7c1e9b"  # a GITHUB_OUTPUT heredoc delimiter no alert line can equal
 
 
 def run(*args, check=True, input=None, env=None, retry=True):
@@ -144,14 +144,16 @@ def fix_class(slug, sha, token=None):
     out = gh("api", f"repos/{slug}/commits/{sha}/pulls", token=token)
     prs = json.loads(out)
     pr = prs[0] if prs else _subject_pr(slug, sha, token)
-    return pr_class(pr) if pr else (None, "no PR", None)
+    return pr_class(pr, slug, token) if pr else (None, "no PR", None)
 
 
-def pr_class(pr):
+def pr_class(pr, slug, token=None):
     """A PR main_fix_class rejects is UNCLASSIFIABLE, keeping its #N; the error goes after its title."""
     try:
         return (
-            rm.main_fix_class(pr["title"], _labels(pr)),
+            rm.main_fix_class(
+                pr["title"], _labels(pr), _oldest_line(_labels(pr), slug, token)
+            ),
             f"#{pr['number']}",
             pr["title"],
         )
@@ -182,12 +184,31 @@ def _labels(pr):
     return [label["name"] for label in pr["labels"]]
 
 
-def pr_body(sha, src, branch, head, files=()):
+_OLDEST = {}
+
+
+def _oldest_line(labels, slug, token=None):
+    """The oldest active line, which `security-update` stands for; read only for a PR carrying it. None when it
+    cannot be read, so main_fix_class refuses the PR rather than dropping the fix.
+    """
+    if rm.SECURITY_UPDATE not in labels:
+        return None
+    if slug not in _OLDEST:
+        try:
+            _OLDEST[slug] = rm.active_lines(slug, lambda *a: gh(*a, token=token))[-1]
+        except RuntimeError as e:
+            print(f"::warning::could not list the active release lines: {e}")
+            return None
+    return _OLDEST[slug]
+
+
+def pr_body(sha, src, branch, head, files=(), author=None):
     origin = f"Backport of {src} (`{sha}`) to `{branch}`"
     if not files:
         return f"{origin}. Clean pick; the bot squash-merges it in the same Backport run."
     return (
-        f"{origin} conflicted. The conflicted tree is committed **with markers** in:\n\n"
+        (f"@{author}: this pick of your fix needs you.\n\n" if author else "")
+        + f"{origin} conflicted. The conflicted tree is committed **with markers** in:\n\n"
         + "".join(f"- `{p}`\n" for p in files)
         + f"\nResolve on this branch (`{head}`): amend the pick commit or push a fix-up commit; the "
         f"first commit's `(cherry picked from commit {sha})` line carries into the squash. Conflict markers "
@@ -205,19 +226,10 @@ def only_listed(targets, listed):
 def held_line(sha, cls, pr, branch, annotate="warning", slug=None, title=""):
     if cls == UNCLASSIFIABLE:  # a pick would fail: name the error instead
         return (
-            f"::{annotate}::{sha[:7]} ({cls}, PR {slug or ''}{pr}, {title}) held for {branch}: "
+            f"::{annotate}::{sha[:7]} ({cls}, PR {slug or ''}{pr}, {title}) needed in {branch}: "
             "add a backport label or fix its PR title, or record a decline"
         )
-    return f"::{annotate}::{sha[:7]} ({cls}, PR {slug or ''}{pr}) held for {branch}: stabilized, needs patch_released_lines"
-
-
-def held_warnings(awaiting):
-    # Held for the RM is a known state, not a missed pick: Promote blocks on it.
-    counts = collections.Counter(b for _, b, *_ in awaiting)
-    return [
-        f"::warning::{b}: {n} held security/critical fix{'es' if n > 1 else ''}, Backport with patch_released_lines"
-        for b, n in counts.items()
-    ]
+    return f"::{annotate}::{sha[:7]} ({cls}, PR {slug or ''}{pr}) needed in {branch}, not yet picked: dispatch Backport with it"
 
 
 STALE_DAYS = 5
@@ -255,8 +267,14 @@ def link_result(res):
 
 
 def latest_tag(repo, branch):
-    """A stable tag ranks above the RC it was promoted from (same commit, same patch)."""
-    tags = rs.line_tags(repo, branch.split("/", 1)[1], "--merged", f"origin/{branch}")
+    """A stable tag ranks above the RC it was promoted from (same patch). A stable tag sits on Promote's GA commit,
+    off the line, so a tag counts when its RC commit is on the line.
+    """
+    tags = [
+        t
+        for t in rs.line_tags(repo, branch.split("/", 1)[1])
+        if rm.is_ancestor(repo, rm.rc_commit(repo, t, rs.PREFIX), f"origin/{branch}")
+    ]
     if not tags:
         return None, None
     m = lambda t: rs.VER_RE.fullmatch(t)
@@ -264,12 +282,10 @@ def latest_tag(repo, branch):
     return tag, int(rm.git(repo, "rev-list", "--count", f"{tag}..origin/{branch}"))
 
 
-def next_step(conflicts, held_n, tag, unbuilt):
+def next_step(conflicts, tag, unbuilt):
     """The one thing to do next on a line; first match wins."""
     if conflicts:
         return f"resolve {rm.pr_link(conflicts[0])}"
-    if held_n:
-        return f"RM: confirm {held_n} security fix" + ("es" if held_n > 1 else "")
     driver = "cloud " if rs.PREFIX else ""  # OSS lines are built by the cloud workflows
     if unbuilt:
         return f"{driver}Take RC"
@@ -278,20 +294,17 @@ def next_step(conflicts, held_n, tag, unbuilt):
     return "-"
 
 
-def status_row(branch, state, tag, unbuilt, missing, conflicts, held_n):
+def status_row(branch, state, tag, unbuilt, missing, conflicts):
     if tag is None:
         built = "none"
     else:
         built = f"{rm.tag_link(tag)} · " + (
             f"+{unbuilt} not built" if unbuilt else "all built"
         )
-    pending = ", ".join(
-        ([f"{len(conflicts)} conflict"] if conflicts else [])
-        + ([f"{held_n} RM"] if held_n else [])
-    )
+    pending = f"{len(conflicts)} conflict" if conflicts else "-"
     return (
-        f"| {rm.branch_link(branch)} | {state} | {built} | {missing} | {pending or '-'} | "
-        f"{next_step(conflicts, held_n, tag, unbuilt)} |"
+        f"| {rm.branch_link(branch)} | {state} | {built} | {missing} | {pending} | "
+        f"{next_step(conflicts, tag, unbuilt)} |"
     )
 
 
@@ -319,46 +332,18 @@ def stale(days):
     return f"{days} day{'s' if days != 1 else ''}" + (" ⚠" if days >= STALE_DAYS else "")
 
 
-def pending_block(conflicts, held_rows):
-    groups = {}
-    for sha, b, cls, pr, days in held_rows:
-        groups.setdefault(sha, [cls, pr, days, []])[3].append(b)
-    n = len(conflicts) + len(groups)
-    if not n:
+def pending_block(conflicts):
+    if not conflicts:
         return []
-    out = [f"<details><summary>Pending ({n})</summary>", ""]
-    if conflicts:
-        out += [
-            "**Conflict PRs** (resolve and merge, or close with `Declined: <reason>`):",
-            "",
-        ]
-        out += [
-            f"- {rm.pr_link(c)} on {rm.branch_link(b)} · open {stale(d)}"
-            for c, b, d in conflicts
-        ] + [""]
-    if groups:
-        out += [
-            "**Held for the RM** (stabilized lines; pick with `patch_released_lines`):",
-            "",
-        ]
-        out += [
-            f"- {link_src(sha, pr)} {cls} → "
-            + ", ".join(map(rm.branch_link, bs))
-            + f" · merged {stale(d)} ago"
-            for sha, (cls, pr, d, bs) in groups.items()
-        ]
-        commits = ",".join(_commit_arg(sha, pr) for sha, (_, pr, _, _) in groups.items())
-        branches = ",".join(
-            dict.fromkeys(rm.line(b) for _, _, _, bs in groups.values() for b in bs)
-        )
-        out += [
-            "",
-            "```",
-            f"gh workflow run backport.yaml -f commits={commits} -f lines={branches} "
-            "-f patch_released_lines=true",
-            "```",
-            "",
-        ]
+    out = [f"<details><summary>Pending ({len(conflicts)})</summary>", ""]
+    out += [
+        "**Conflict PRs** (resolve and merge, or close with `Declined: <reason>`):",
+        "",
+    ]
+    out += [
+        f"- {rm.pr_link(c)} on {rm.branch_link(b)} · open {stale(d)}"
+        for c, b, d in conflicts
+    ] + [""]
     return out + ["</details>"]
 
 
@@ -383,29 +368,27 @@ def push_summary(head, table, done, pending):
     return out + pending
 
 
-HELD = {"security", "critical"}
-OWED = {"fix", "security", "critical"}
 UNCLASSIFIABLE = (
     "UNCLASSIFIABLE"  # no PR found, or a PR main_fix_class rejects: shown, never dropped
 )
 
 
-def held_filter(commits, classes, trailers, accept=HELD):
-    """Pure core of held(); trailers may be abbreviated."""
+def held_filter(commits, classes, trailers, branch):
+    """Pure core of held(); trailers may be abbreviated. A class is the label's line X.Y: owed on X.Y and newer."""
     return [
         (s, *classes[s])
         for s in commits
-        if classes[s][0] in accept | {UNCLASSIFIABLE}
+        if (classes[s][0] == UNCLASSIFIABLE or rm.owes(classes[s][0], branch))
         and not any(s.startswith(t) for t in trailers)
     ]
 
 
-def classes_from_listing(prs):
+def classes_from_listing(prs, slug):
     out = {}
     for pr in prs:
         if not pr.get("mergeCommit"):
             continue
-        out[pr["mergeCommit"]["oid"]] = pr_class(pr)
+        out[pr["mergeCommit"]["oid"]] = pr_class(pr, slug)
     return out
 
 
@@ -434,11 +417,11 @@ def pr_classes(slug, since):
     except RuntimeError as e:  # safe: held() looks each commit up on its own
         print(f"::warning::PR listing failed, classing commit by commit: {e}")
         return {}
-    return classes_from_listing(json.loads(out))
+    return classes_from_listing(json.loads(out), slug)
 
 
-def held(slug, repo, branch, accept=HELD, cache=None, token=None):
-    """Main commits since branch's cut whose class is in accept (or UNCLASSIFIABLE), neither picked nor declined.
+def held(slug, repo, branch, cache=None, token=None):
+    """Main commits since branch's cut owed to it (or UNCLASSIFIABLE), neither picked nor declined.
     cache is shared across calls, so a commit is looked up on its own at most once per run.
     """
     remote = f"origin/{branch}"
@@ -476,8 +459,12 @@ def held(slug, repo, branch, accept=HELD, cache=None, token=None):
     print(
         f"held: {len(commits)} main commit(s) since the cut of {branch}, {looked} fix_class lookup(s)"
     )
-    # A decline carries the same trailer as a pick, so one grep covers both.
-    trailers = {
+    return held_filter(commits, classes, _trailers(repo, base, remote), branch)
+
+
+def _trailers(repo, base, remote):
+    """Main commits the line's pick trailers name. A decline carries the same trailer as a pick, so one grep covers both."""
+    return {
         o
         for c in rm.git(
             repo,
@@ -489,7 +476,91 @@ def held(slug, repo, branch, accept=HELD, cache=None, token=None):
         ).split()
         for o in rm.picked_from(repo, c)
     }
-    return held_filter(commits, classes, trailers, accept)
+
+
+HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? ", re.M)
+
+
+def changed_paths(repo, a, b, *opts):
+    """Paths a..b changes, read NUL-separated: a diff header quotes some names and ends a spaced one with a tab."""
+    out = rm.git(repo, "diff", "-z", "--name-only", "--no-renames", *opts, a, b)
+    return [p for p in out.split("\0") if p]
+
+
+def path_diff(repo, a, b, path, *opts):
+    return rm.git(
+        repo,
+        "--literal-pathspecs",
+        "diff",
+        "--no-color",
+        "--no-renames",
+        *opts,
+        a,
+        b,
+        "--",
+        path,
+    )
+
+
+def _blamed(repo, sha):
+    """Commits behind the lines sha changes or removes, blamed at its parent."""
+    out = set()
+    for path in changed_paths(repo, f"{sha}^", sha):
+        for start, n in HUNK_RE.findall(path_diff(repo, f"{sha}^", sha, path, "-U0")):
+            n = 1 if n == "" else int(n)
+            if not n:
+                continue  # a pure addition
+            blame = rm.git(
+                repo,
+                "blame",
+                "--porcelain",
+                "-L",
+                f"{start},+{n}",
+                f"{sha}^",
+                "--",
+                path,
+            )
+            out |= set(re.findall(r"^([0-9a-f]{40}) \d+ \d+", blame, re.M))
+    return out
+
+
+def under_backported(repo, branch, classes):
+    """Main fixes since branch's cut whose label names a newer line, not picked here, though code they change
+    reached branch (before its cut, or by a pick): maybe owed here too.
+    """
+    remote = f"origin/{branch}"
+    base = rm.git(repo, "merge-base", MAIN, remote)
+    done = _trailers(repo, base, remote)
+    rows = []
+    for sha in rm.git(
+        repo,
+        "log",
+        "--first-parent",
+        "--no-merges",
+        "--format=%H",
+        f"{base}..origin/main",
+    ).split():
+        cls, pr, title = classes.get(sha, (None, None, None))
+        if cls in (None, UNCLASSIFIABLE) or rm.owes(cls, branch) or sha in done:
+            continue
+        if any(
+            c in done  # picked_from resolves short SHAs
+            or rm.git(
+                repo, "merge-base", "--is-ancestor", c, base, check=False
+            ).returncode
+            == 0
+            for c in _blamed(repo, sha)
+        ):
+            rows.append((sha, cls, pr, title))
+    return rows
+
+
+def search_since(repo, base):
+    """The date to pass GitHub's `merged:>=` for PRs merged after base: a day early, since GitHub reads the date
+    as UTC and main's commits carry +0530. Callers keep only commits after base, so the margin costs nothing.
+    """
+    at = datetime.datetime.fromisoformat(rm.git(repo, "log", "-1", "--format=%cI", base))
+    return (at - datetime.timedelta(days=1)).date().isoformat()
 
 
 def backport_head(branch, sha):
@@ -502,23 +573,18 @@ def backport_heads():
     return {row.split("\t")[1].removeprefix("refs/heads/") for row in out.splitlines()}
 
 
-def unsettled(targets, held_by_branch, rows, heads):
+def unsettled(held_by_branch, rows, heads):
     """Owed commits a run leaves in no known state.
 
-    held() already leaves out picked, declined and proven non-fixes; what remains must be held for the RM, on a pick
-    head, or answered by a row of this run (a failed row fails the run on its own).
+    held() already leaves out picked, declined and proven non-fixes; what remains must be on a pick head, or answered
+    by a row of this run (a failed row fails the run on its own).
     """
-    stabilized = {
-        t["branch"] for t in targets["security_critical"] if t["needs_rm_confirmation"]
-    }
     answered = {(r[0], r[3]) for r in rows}
     return [
         (sha, pr, b, cls)
         for b, owed in held_by_branch.items()
         for sha, cls, pr, _ in owed
-        if (sha, b) not in answered
-        and not (b in stabilized and cls in HELD)
-        and backport_head(b, sha) not in heads
+        if (sha, b) not in answered and backport_head(b, sha) not in heads
     ]
 
 
@@ -534,10 +600,10 @@ def unsettled_lines(left, ran):
         why = (
             "was left undone"
             if sha in ran
-            else "was owed before this run, not caused by it"
+            else "was needed before this run, not caused by it"
         )
-        print(f"::error::{sha[:7]} ({cls}, PR {pr}) is owed on {b} and {why}: {do}")
-        before = "" if sha in ran else "owed before this run, not caused by it; "
+        print(f"::error::{sha[:7]} ({cls}, PR {pr}) is needed in {b} and {why}: {do}")
+        before = "" if sha in ran else "needed before this run, not caused by it; "
         out.append(f"- {link_src(sha, pr)} ({cls}) → {rm.branch_link(b)}: {before}{do}")
     return out
 
@@ -548,7 +614,7 @@ def owed_now(slug, targets):
     for b in scan:
         fetch_branch(b)
     cache = _rescan_classes(slug, scan)
-    return {b: held(slug, REPO, b, accept=a, cache=cache) for b, a in scan.items()}
+    return {b: held(slug, REPO, b, cache=cache) for b in scan}
 
 
 def overdue(sha, now):
@@ -560,74 +626,102 @@ def state_check(state, others=(), slug=None, now=None):
     """Daily State run: 1 when a pick is overdue, a commit cannot be classed, or a conflict PR is stale."""
     slug = slug or os.environ["GITHUB_REPOSITORY"]
     now = now or datetime.datetime.now(datetime.UTC)
-    lines = {
-        r["branch"]: OWED if r["state"] == "stabilizing" else HELD
+    lines = [
+        r["branch"]
         for r in state["branches"]
         if r["state"] in ("stabilizing", "stabilized")
-    }
-    errors = []
+    ]
+    errors, bad, stale = [], [], []
     prs = [
         (repo, p) for repo in dict.fromkeys([slug, *others]) for p in conflict_prs(repo)
     ]
     for repo, p in prs:
         if now - rm.ts(p["createdAt"]) > CONFLICT_GRACE:
+            stale.append((repo, p))
             errors.append(
                 f"{repo}#{p['number']} on {p['baseRefName']}: backport conflict PR open since {p['createdAt']}; "
                 "resolve and merge it, or close it to decline"
             )
     in_pr = {p["headRefName"] for repo, p in prs if repo == slug}
     cache = _rescan_classes(slug, lines)
-    for b, accept in lines.items():
-        for sha, cls, pr, title in held(slug, REPO, b, accept=accept, cache=cache):
+    for b in lines:
+        for sha, cls, pr, title in held(slug, REPO, b, cache=cache):
             if cls == UNCLASSIFIABLE:
+                bad.append((sha, pr, cls, b, ""))
                 errors.append(
                     f"{sha[:7]} ({pr}, {title}) cannot be classed for {b}: fix its PR title or labels, or record a decline"
                 )
-            elif accept is HELD:  # listed, not failed: it waits for the RM's confirm
-                print(held_line(sha, cls, pr, b, "notice"))
             elif backport_head(b, sha) in in_pr:
                 continue  # the conflict PR's own age decides
             elif overdue(sha, now):
+                bad.append((sha, pr, cls, b, ""))
                 errors.append(
-                    f"{sha[:7]} ({cls}, PR {pr}) owed on stabilizing {b} and not picked: "
+                    f"{sha[:7]} ({cls}, PR {pr}) needed in {b} and not picked: "
                     f"dispatch Backport with commits={sha[:12]}, or record a decline"
                 )
+        try:  # information only, so a failure here must not hide the errors above
+            rows = under_backported(REPO, b, cache)
+        except RuntimeError as e:
+            print(f"::warning::cannot check {b} for fixes labelled too narrowly: {e}")
+            rows = []
+        for sha, cls, pr, title in rows:
+            print(
+                f"::notice::{sha[:7]} ({pr}, {title}) is labelled patch/{cls}, but code it changes is also on "
+                f"{b}: if {b} needs the fix, relabel the PR patch/{rm.line(b)}"
+            )
     for e in errors:
         print(f"::error::{e}")
+    if errors and os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+            f.write(state_alert(slug, bad, stale))
     return 1 if errors else 0
 
 
-def owed_summary(rows, branch):
-    """Information only: a stabilized line takes a plain fix only when the RM dispatches Backport naming the line."""
-    out = [
-        f"**Owed picks** for {rm.branch_link(branch)}: main fixes since the cut, neither picked nor declined",
-        "",
-    ]
-    if not rows:
-        return "\n".join(out + ["none"])
-    out += ["| commit | PR | title | class |", "|---|---|---|---|"]
-    cell = lambda t: t.replace("|", r"\|")  # a pipe in a title would split the row
-    out += [
-        f"| {link_sha(s)} | {link_pr(pr)} | {cell(title)} | {cls} |"
-        for s, cls, pr, title in rows
-    ]
-    return "\n".join(
-        out
-        + [
-            "",
-            f"To pick a fix: dispatch Backport with its commit, `patch_released_lines=true` and `lines={rm.line(branch)}`"
-            " plus every newer released line. Backport skips an unclassifiable row.",
-        ]
-    )
+def state_alert(slug, bad, stale):
+    """GITHUB_OUTPUT lines for the State run's Slack alert: a fix needed, else a stale conflict PR, and what to do next."""
+    if bad:
+        return pick_alert(bad, len(stale))
+    repo, p = stale[0]
+    name = f"PR #{p['number']}" if repo == slug else f"{repo}#{p['number']}"
+    failed = f"{name} conflicts on {p['baseRefName']} since {p['createdAt'][:10]}"
+    if len(stale) > 1:
+        failed += f" (+{len(stale) - 1} more)"
+    return f"failed={failed}\nnext=merge or close it (skill: release)\n"
 
 
 def warn_held(slug, repo, branch, annotate="warning", token=None):
-    """For Take RC / Promote on a stabilized branch: Promote blocks on held fixes unless forced."""
+    """Fixes owed on a stabilized branch, not yet picked; Promote blocks on them unless forced."""
     rows = held(slug, repo, branch, token=token)
     other = slug if token else None  # a token means another repo: name it
     for s, cls, pr, title in rows:
         print(held_line(s, cls, pr, branch, annotate, other, title))
     return held_note(rows, branch, other)
+
+
+def onprem_rc_blockers(sources, branch):
+    """(lines, failures) for an on-prem RC of a stabilized branch: each fix owed there and not yet picked, in any of
+    sources [(slug, repo, gh kwargs)], blocks until picked or declined; so does a commit whose labels cannot tell, and a fix
+    main later reverted (decline it).
+    """
+    out, failed = [], []
+    line = rm.line(branch)
+    for slug, repo, kw in sources:
+        try:
+            rows = held(slug, repo, branch, **kw)
+        except RuntimeError as e:
+            failed.append(f"{slug}: {e}")
+            continue
+        out += [
+            (
+                f"- {slug} {s[:7]} ({pr}) {title}: {UNCLASSIFIABLE}, so it may be owed here; fix its PR's labels, "
+                f"or decline it on {branch}"
+                if cls == UNCLASSIFIABLE
+                else f"- {slug}{pr} {title}: pick it with `gh workflow run backport.yaml -R {slug} "
+                f"-f commits={_commit_arg(s, pr)} -f lines={line}`, or decline it on {branch}"
+            )
+            for s, cls, pr, title in rows
+        ]
+    return out, failed
 
 
 def held_note(rows, branch, slug=None):
@@ -636,13 +730,13 @@ def held_note(rows, branch, slug=None):
     # Backport refuses an unclassifiable commit, so it stays out of the suggested pick.
     pick = [r for r in rows if r[1] != UNCLASSIFIABLE]
     bad = [r for r in rows if r[1] == UNCLASSIFIABLE]
-    note = f"⚠ Held for the RM on {f'{slug} ' if slug else ''}{rm.branch_link(branch, slug)} (stabilized; Promote blocks unless forced): "
+    note = f"⚠ Owed, not yet picked on {f'{slug} ' if slug else ''}{rm.branch_link(branch, slug)} (Promote blocks unless forced): "
     if pick:
         commits = ",".join(_commit_arg(s, pr) for s, _, pr, _ in pick)
         note += (
             ", ".join(f"{link_src(s, pr, slug)} {cls}" for s, cls, pr, _ in pick)
             + f". Pick with `gh workflow run backport.yaml{f' -R {slug}' if slug else ''} -f commits={commits} "
-            f"-f lines={rm.line(branch)} -f patch_released_lines=true`"
+            f"-f lines={rm.line(branch)}`"
         )
     if bad:
         note += (" " if pick else "") + (
@@ -652,40 +746,14 @@ def held_note(rows, branch, slug=None):
     return note
 
 
-def patch_lines(state, slug=None):
-    """Release state: per stabilized line, main fixes since its cut that it lacks, as Backport commits."""
-    slug = slug or os.environ["GITHUB_REPOSITORY"]
-    out = [
-        "**Patch a released line**: main fixes since the line's cut, neither picked nor declined. Paste into Backport "
-        "`commits` with `patch_released_lines` and `lines` (every newer released line too).",
-        "",
-    ]
-    branches = [r["branch"] for r in state["branches"] if r["state"] == "stabilized"]
-    if not branches:
-        return "\n".join(out + ["no stabilized line"])
-    # From the cut, not the GA: a fix merged before the GA is still owed when its label came later or its push run
-    # failed. One listing from the oldest GA covers the newer lines; the oldest line's RC period is looked up per commit.
-    gas = [
-        tt["ga"]["pushed_at"]
-        for r in state["branches"]
-        if r["state"] == "stabilized"
-        for tt in r["targets"].values()
-        if tt.get("ga")
-    ]
-    cache = pr_classes(slug, min(gas, key=rs._ts)) if gas else {}
-    for branch in branches:
-        out.append(f"- {rm.branch_link(branch)}: {_owed_cell(slug, branch, cache)}")
-    return "\n".join(out)
-
-
 def _owed_cell(slug, branch, cache):
     """Owed main fixes on branch as Backport `commits`. A gh or git failure on one line must not fail the State run."""
     try:
-        rows = held(slug, REPO, branch, accept=OWED, cache=cache)
+        rows = held(slug, REPO, branch, cache=cache)
     # Safe as a warning: State's check step repeats the lookup and fails the run.
     except RuntimeError as e:
-        print(f"::warning::{branch}: patch list unavailable: {e}")
-        return "patch list unavailable (see the run log)"
+        print(f"::warning::{branch}: owed list unavailable: {e}")
+        return "list unavailable (see the run log)"
     commits = " ".join(
         _commit_arg(s, pr) for s, cls, pr, _ in rows if cls != UNCLASSIFIABLE
     )
@@ -696,18 +764,22 @@ def _owed_cell(slug, branch, cache):
 
 
 def missed_picks(state, others=(), slug=None):
-    """Release state: per stabilizing line, main fixes Backport has not landed there and open conflict PRs on it here
-    and in others, so a miss shows before QA tests the RC rather than at Promote's gate.
+    """Release state: per supported (stabilizing or stabilized) line, main fixes Backport has not landed there and open
+    conflict PRs on it here and in others, so a miss shows before QA tests the RC rather than at Promote's gate.
     """
     slug = slug or os.environ["GITHUB_REPOSITORY"]
     out = [
-        "**Missed picks on stabilizing lines**: main fixes since the line's cut, neither picked nor declined, and open "
+        "**Missed picks on supported lines**: main fixes since the line's cut, neither picked nor declined, and open "
         "backport conflict PRs. Paste the commits into Backport `commits`.",
         "",
     ]
-    branches = [r["branch"] for r in state["branches"] if r["state"] == "stabilizing"]
+    branches = [
+        r["branch"]
+        for r in state["branches"]
+        if r["state"] in ("stabilizing", "stabilized")
+    ]
     if not branches:
-        return "\n".join(out + ["no stabilizing line"])
+        return "\n".join(out + ["no supported line"])
     cut = lambda b: rm.git(
         REPO, "log", "-1", "--format=%cs", rm.git(REPO, "merge-base", MAIN, f"origin/{b}")
     )
@@ -735,28 +807,22 @@ def missed_picks(state, others=(), slug=None):
 
 
 def rescan_targets(targets, listed):
-    """Fix targets owe plain fixes too (OWED); stabilized ones only security/critical (HELD)."""
-    scan = dict.fromkeys(targets["fix"], OWED)
-    for t in targets["security_critical"]:
-        scan.setdefault(t["branch"], HELD)
-    kept, others = only_listed(list(scan), listed)
-    return {b: scan[b] for b in kept}, others
+    """Every supported line; held() decides which fixes each is owed by their labels."""
+    return only_listed([t["branch"] for t in targets["ga"]], listed)
 
 
-def rescan_plan(targets, held_by_branch, confirm):
-    stabilized = {
-        t["branch"] for t in targets["security_critical"] if t["needs_rm_confirmation"]
-    }
-    plan, awaiting, unclassifiable = [], [], []
+def rescan_plan(held_by_branch):
+    plan, unclassifiable = [], []
     for b, rows in held_by_branch.items():
         for sha, cls, pr, title in rows:
             if cls == UNCLASSIFIABLE:
                 unclassifiable.append((sha, b, pr, title))
-            elif b in stabilized and not confirm:
-                awaiting.append((sha, b, cls, pr))
             else:
                 plan.append((b, sha, cls, pr, title))
-    return plan, awaiting, unclassifiable
+    return plan, unclassifiable
+
+
+_PICKED = []  # every row pick_row made this run, so a later failure still alerts on it
 
 
 def pick_row(slug, sha, b, cls, pr, title):
@@ -776,7 +842,7 @@ def pick_row(slug, sha, b, cls, pr, title):
         run("git", "cherry-pick", "--abort", check=False)
         outcome, detail = "failed", f"{type(e).__name__}: {e}"
     print(f"{sha[:7]} {cls} {b}: {outcome} {detail}")
-    return (
+    row = (
         sha,
         pr,
         cls,
@@ -784,6 +850,8 @@ def pick_row(slug, sha, b, cls, pr, title):
         f"{outcome}{':' if outcome in ('skipped', 'failed') else ''} {detail}",
         rel,
     )
+    _PICKED.append(row)
+    return row
 
 
 def _rescan_classes(slug, scan):
@@ -815,7 +883,7 @@ def _rescan_missing(scan, rows, held_by_branch):
     return missing
 
 
-def rescan(slug, targets, confirm, listed):
+def rescan(slug, targets, listed):
     scan, others = rescan_targets(targets, listed)
     rows = []
     for b in others:
@@ -823,18 +891,16 @@ def rescan(slug, targets, confirm, listed):
         rows.append(("-" * 7, "-", "-", b, "failed: not a target", "-"))
     classes = _rescan_classes(slug, scan)
     listed_n = len(classes)
-    held_by_branch = {
-        b: held(slug, REPO, b, accept=accept, cache=classes) for b, accept in scan.items()
-    }
+    held_by_branch = {b: held(slug, REPO, b, cache=classes) for b in scan}
     print(f"rescan: {listed_n} PRs listed, {len(classes) - listed_n} fallback lookup(s)")
-    plan, awaiting, unclassifiable = rescan_plan(targets, held_by_branch, confirm)
+    plan, unclassifiable = rescan_plan(held_by_branch)
     # Fails every push until the commit is picked or declined: a skip here is never seen.
     for sha, b, pr, title in unclassifiable:
         print(f"::error::{sha[:7]} ({pr}, {title}) cannot be classed for {b}: not picked")
         rows.append((sha, pr, UNCLASSIFIABLE, b, "failed: unclassifiable", "-"))
     for b, sha, cls, pr, title in plan:
         rows.append(pick_row(slug, sha, b, cls, pr, title))
-    return rows, awaiting, _rescan_missing(scan, rows, held_by_branch), held_by_branch
+    return rows, _rescan_missing(scan, rows, held_by_branch), held_by_branch
 
 
 PUSH_WAITS = (5, 20)  # seconds before the 2nd and 3rd push attempt
@@ -908,13 +974,122 @@ CONFLICTS_RE = re.compile(r"^Conflicts:\n\t", re.M)
 
 
 def fix_labels(slug, src):
-    """Lint PR classes a pick PR by its fix/* labels too."""
+    """Lint PR classes a pick PR by its line label too. `security-update` is refused off main, so it is not copied."""
     if not re.fullmatch(r"#\d+", src):
         return []
     names = gh("api", f"repos/{slug}/pulls/{src[1:]}", "--jq", ".labels[].name").split(
         "\n"
     )
-    return [x for x in names if x.startswith("fix/")]
+    return [x for x in names if rm.LINE_LABEL_RE.fullmatch(x)]
+
+
+_AUTHORS = {}
+
+
+def fix_author(slug, src):
+    """(login, is_bot, merger) of the fix PR, else None; merger is "" when unmerged or a bot.
+
+    Cached per run so the PR and the alert agree.
+    """
+    if not re.fullmatch(r"#\d+", src):
+        return None
+    if (slug, src) in _AUTHORS:
+        return _AUTHORS[slug, src]
+    try:
+        out = gh(
+            "api",
+            f"repos/{slug}/pulls/{src[1:]}",
+            "--jq",
+            '[.user.login, .user.type, .merged_by.login // "", .merged_by.type // ""] | join(" ")',
+        )
+    except RuntimeError as e:
+        print(f"::warning::author of {src}: {str(e).splitlines()[0]}")
+        out = ""
+    login, kind, merger, merger_kind = (out.split(" ") + [""] * 4)[:4]
+    merger = merger if merger_kind == "User" else ""
+    _AUTHORS[slug, src] = (login, kind == "Bot", merger) if login else None
+    return _AUTHORS[slug, src]
+
+
+def by_line(who, slack_ids):
+    """' by ...' for a fix_author result; never mentions a bot.
+
+    The author by Slack ID when mapped, else the merger when mapped, else the plain login.
+    """
+    if not who:
+        return ""
+    if not who[1] and slack_ids.get(who[0]):
+        return f" by <@{slack_ids[who[0]]}>"
+    if slack_ids.get(who[2]):
+        return f" by @{who[0]}, merged by <@{slack_ids[who[2]]}>"
+    return f" by @{who[0]}"
+
+
+def commit_by(slug, title, author, slack_ids):
+    """by_line for a main commit, via the (#N) its squash title ends in; else the plain author."""
+    m = re.search(r"\(#(\d+)\)\s*$", title)
+    who = fix_author(slug, f"#{m[1]}") if m else None
+    # Slack reads <, > and & as markup; a GitHub login never has them, a commit author name may.
+    plain = author.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return by_line(who, slack_ids) or (f" by @{plain}" if author else "")
+
+
+def conflict_alert(slug, rows, slack_ids):
+    """One Slack line per conflict PR this run opened.
+
+    Mentions the fix's author by Slack ID when mapped, else whoever merged it when mapped; never a bot.
+    """
+    out = []
+    for _, src, _, b, res, _ in rows:
+        if not res.startswith("pr "):
+            continue
+        url = res[3:]
+        by = by_line(fix_author(slug, src), slack_ids).removeprefix(" by ")
+        text = f"⚠️ Backport: {src} conflicts on {b} · resolve <{url}|PR #{url.rsplit('/', 1)[1]}> (skill: release)"
+        out.append(f"{text} · {by}" if by else text)
+    return "\n".join(out)
+
+
+def pick_alert(bad, more=0):
+    """GITHUB_OUTPUT lines for the Slack alert: the first fix a run failed or left undone, and what to do next.
+
+    bad: (sha, PR, class, branch, result) rows, result empty for a fix left undone; more: other problems to count.
+    """
+    sha, pr, cls, b, res = bad[0]
+    failed = f"{pr if pr.startswith('#') else sha[:7]} " + (
+        f"needed in {b}" if b != "-" else "failed"
+    )
+    if "not a target" in res:
+        failed = f"{b} is not a target"
+    if len(bad) - 1 + more:
+        failed += f" (+{len(bad) - 1 + more} more)"
+    # A dispatch fails these the same way again.
+    if cls in (UNCLASSIFIABLE, "error") or b == "-":
+        nxt = "fix its PR title or labels, or record a decline (skill: label-pr)"
+    elif "older than" in res:
+        nxt = f"relabel {pr} patch/{rm.line(b)} (skill: label-pr)"
+    elif "not a target" in res:
+        nxt = f"drop {rm.line(b)} from lines"
+    else:
+        nxt = f"dispatch Backport with commits={sha[:12]} lines={rm.line(b)}, or record a decline (skill: release)"
+    return f"failed={failed}\nnext={nxt}\n"
+
+
+def slack_ids():
+    """RELEASE_SLACK_IDS: a JSON object of GitHub login to Slack user ID; unset on the public repo."""
+    try:
+        ids = json.loads(os.environ.get("RELEASE_SLACK_IDS") or "{}")
+    except ValueError as e:
+        print(
+            f"::warning::RELEASE_SLACK_IDS is not JSON ({e}); Slack alerts name GitHub logins"
+        )
+        return {}
+    if not isinstance(ids, dict):
+        print(
+            "::warning::RELEASE_SLACK_IDS is not a JSON object; Slack alerts name GitHub logins"
+        )
+        return {}
+    return ids
 
 
 def _closed_pr(slug, branch, head):
@@ -1029,11 +1204,27 @@ def finish_open(slug, branch, head):
             "backport-conflict, then resolve and merge it, or close it to decline"
         )
     try:
-        if not bm.squash(slug, pr, msg):
+        if not bm.squash(slug, pr, squash_message(pr["headRefOid"])):
             return "failed", f"#{pr['number']} merge pending check"
     except RuntimeError as e:
         return "failed", f"#{pr['number']} merge retry: {str(e).splitlines()[0]}"
     return _land(slug, branch, head, pr["number"], retried=True)
+
+
+def squash_message(sha):
+    """The pick's message with a Co-authored-by trailer for its author, since the bot authors the squash.
+    Known limit: blame still shows the bot. Rebase merges, which keep the author, are disabled on the repos and in the
+    release ruleset, and the merge API takes no author.
+    """
+    msg = rm.message(REPO, sha)
+    author = rm.git(REPO, "log", "-1", "--format=%an <%ae>", sha)
+    if "[bot]" in author or f"Co-authored-by: {author}" in msg:
+        return msg
+    # GitHub reads co-authors from the final trailer block only, so join one that already names a co-author.
+    msg = msg.rstrip()
+    joined = re.search(r"(?mi)^Co-authored-by: ", msg.rsplit("\n\n", 1)[-1])
+    sep = "\n" if joined else "\n\n"
+    return f"{msg}{sep}Co-authored-by: {author}"
 
 
 def _land(slug, branch, head, n, retried=False):
@@ -1109,7 +1300,7 @@ def _land_clean(slug, sha, branch, title, src, head, labels):
     n = int(url.rsplit("/", 1)[1])
     # False: a required check is pending; PR and head stay for the next run.
     if not bm.squash(
-        slug, {"number": n, "headRefOid": pick_sha}, rm.message(REPO, pick_sha)
+        slug, {"number": n, "headRefOid": pick_sha}, squash_message(pick_sha)
     ):
         return "failed", f"{url} opened, merge pending check"
     return _land(slug, branch, head, n)
@@ -1162,17 +1353,31 @@ def pick(slug, sha, branch, title, src):
     run("git", "commit", "-q", "--no-verify", "-F", "-", input=msg)
     if failed := push_head(slug, sha, branch, head, src):
         return failed
+    who = fix_author(slug, src)
+    person = who[0] if who and not who[1] else None
     url = _open_pr(
         slug,
         branch,
         head,
-        pr_body(sha, src, branch, head, files),
+        pr_body(sha, src, branch, head, files, person),
         "--label",
         "backport-conflict",
         *labels,
         "--title",
         title,
     )
+    if person:
+        n = url.rsplit("/", 1)[1]
+        soft(
+            "assign",
+            "gh",
+            "api",
+            "-X",
+            "POST",
+            f"repos/{slug}/issues/{n}/assignees",
+            "-f",
+            f"assignees[]={person}",
+        )
     return "pr", url
 
 
@@ -1183,6 +1388,8 @@ def push_title(slug, sha):
     except ValueError as e:  # the picks are done, only this line is left
         print(f"::warning::{sha[:7]}: fix class: {e}")
         cls, pr = UNCLASSIFIABLE, "-"
+    if pr == "no PR":  # as rescan classes it: shown, never "not a fix"
+        cls, title = UNCLASSIFIABLE, "no PR found, so it cannot be classed"
     if cls == UNCLASSIFIABLE and pr != "-":
         print(f"::warning::{sha[:7]}: fix class: {title}")
     return f"Backport · push {rm.commit_link(sha)} ({link_pr(pr)}, {cls or 'not a fix'})"
@@ -1207,7 +1414,6 @@ def main():
     mode.add_argument(
         "--rescan", action="store_true", help="every target since its cut (push to main)"
     )
-    p.add_argument("--confirm-stabilized", action="store_true")
     p.add_argument(
         "--lines",
         default="",
@@ -1222,38 +1428,45 @@ def main():
         listed = listed_branches(a.lines)
     except ValueError as e:
         sys.exit(f"::error::lines: {e}")
-    if a.rescan:
-        rows, awaiting, missing, owed = rescan(
-            slug, targets, a.confirm_stabilized, listed
-        )
-    else:
-        rows, awaiting = dispatch(slug, targets, a.commits, a.confirm_stabilized, listed)
+    # Written however the run ends, before the summary work: a later run won't re-alert.
+    try:
+        if a.rescan:
+            rows, missing, owed = rescan(slug, targets, listed)
+        else:
+            rows = dispatch(slug, targets, a.commits, listed)
+    finally:
+        if (alert := conflict_alert(slug, _PICKED, slack_ids())) and os.environ.get(
+            "GITHUB_OUTPUT"
+        ):
+            with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                f.write(f"conflicts<<{EOF}\n{alert}\n{EOF}\n")
     failed = sum(res.startswith("failed") for *_, res, _ in rows)
-    # Every owed commit ends the run picked, declined, held, on a pick head, or not a fix; else the run is red.
+    # Every owed commit ends the run picked, declined, on a pick head, or not a fix; else the run is red.
     try:
         if not a.rescan:
             owed = owed_now(slug, targets)
         ran, now = {r[0] for r in rows}, datetime.datetime.now(datetime.UTC)
-        left = unsettled(targets, owed, rows, backport_heads())
-        undone = unsettled_lines(
-            [u for u in left if u[0] in ran or overdue(u[0], now)], ran
-        )
+        left = [
+            u
+            for u in unsettled(owed, rows, backport_heads())
+            if u[0] in ran or overdue(u[0], now)
+        ]
+        undone = unsettled_lines(left, ran)
     except RuntimeError as e:
         print(f"::error::cannot check what this run left undone: {e}")
-        undone = ["- unchecked: see the run log"]
-    if awaiting:
-        print("\n".join(held_warnings(awaiting)))  # a held pick is never silent
+        left, undone = [], ["- unchecked: see the run log"]
 
     now = datetime.datetime.now(datetime.UTC)
     days = lambda iso: (now - rm.ts(iso)).days
     conflicts = sorted(
         (p["number"], p["baseRefName"], days(p["createdAt"])) for p in conflict_prs(slug)
     )
-    held_rows = [
-        (s, b, c, pr, days(rm.git(REPO, "log", "-1", "--format=%cI", s)))
-        for s, b, c, pr in awaiting
-    ]
-    pending = pending_block(conflicts, held_rows)
+    bad = [r[:5] for r in rows if r[4].startswith("failed")]
+    bad += [(sha, pr, cls, b, "") for sha, pr, b, cls in left]
+    if bad and os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+            f.write(pick_alert(bad))
+    pending = pending_block(conflicts)
     if a.rescan:
         head = push_title(
             slug, os.environ.get("GITHUB_SHA") or rm.git(REPO, "rev-parse", "origin/main")
@@ -1270,7 +1483,6 @@ def main():
                     unbuilt,
                     missing[b],
                     [n for n, base, _ in conflicts if base == b],
-                    sum(x[1] == b for x in awaiting),
                 )
             )
         out = push_summary(head, table, this_run(rows), pending)
@@ -1286,7 +1498,7 @@ def main():
     if undone:
         out += [
             "",
-            "**⛔ Left undone**: owed, and not picked, declined, held or on a pick PR",
+            "**⛔ Left undone**: needed, and not picked, declined or on a pick PR",
             "",
             *undone,
         ]
@@ -1297,8 +1509,8 @@ def main():
     return 1 if failed or undone else 0
 
 
-def dispatch(slug, targets, commits, confirm, listed):
-    # Commas or spaces: State's patch-lines list pastes as is.
+def dispatch(slug, targets, commits, listed):
+    # Commas or spaces: State's missed-picks list pastes as is.
     items = [c for c in re.split(r"[,\s]+", commits) if c]
     prs = {}
     shas = [resolve(slug, c, prs) for c in items]
@@ -1307,41 +1519,16 @@ def dispatch(slug, targets, commits, confirm, listed):
         sys.exit(f"::error::refused: not merged commits on main: {bad or 'none given'}")
     shas = main_order(REPO, shas)
 
-    rows, awaiting = [], []
+    rows = []
     for sha in shas:
-        rows += _dispatch_commit(
-            slug, targets, sha, confirm, listed, awaiting, prs.get(sha)
-        )
-    return rows, awaiting
+        rows += _dispatch_commit(slug, targets, sha, listed, prs.get(sha))
+    return rows
 
 
-def _dispatch_targets(targets, sha, cls, pr, confirm, listed):
-    if cls == "fix":
-        # A plain fix reaches a stabilized line only when the RM names it: patch_released_lines and lines.
-        named = [
-            t["branch"]
-            for t in targets["security_critical"]
-            if t["needs_rm_confirmation"] and confirm and t["branch"] in listed
-        ]
-        return targets["fix"] + named, []
-    branches = [
-        t["branch"]
-        for t in targets["security_critical"]
-        if confirm or not t["needs_rm_confirmation"]
-    ]
-    return branches, [
-        (sha, t["branch"], cls, pr)
-        for t in targets["security_critical"]
-        if t["needs_rm_confirmation"]
-        and not confirm
-        and (not listed or t["branch"] in listed)
-    ]
-
-
-def _dispatch_commit(slug, targets, sha, confirm, listed, awaiting, named_pr=None):
-    """Appends its held picks to awaiting. named_pr: the PR the RM named, already fetched."""
+def _dispatch_commit(slug, targets, sha, listed, named_pr=None):
+    """named_pr: the PR the dispatch named, already fetched."""
     try:
-        cls, pr, title = pr_class(named_pr) if named_pr else fix_class(slug, sha)
+        cls, pr, title = pr_class(named_pr, slug) if named_pr else fix_class(slug, sha)
     except ValueError as e:
         print(f"::error::{sha[:7]}: fix class: {e}")
         # A named commit nothing could pick fails the dispatch.
@@ -1353,41 +1540,21 @@ def _dispatch_commit(slug, targets, sha, confirm, listed, awaiting, named_pr=Non
         print(f"::error::{sha[:7]}: no PR found, so it cannot be classed")
         return [(sha, pr, "error", "-", "failed: no PR found", "-")]
     if cls is None:
-        route = f"swap {pr}'s main-only label for fix/needs-backport (or the fix label it needs) and rerun"
+        route = f"label {pr} `patch/X.Y` (in place of any `main-only`) and rerun"
         return [(sha, pr, "none", "-", f"skipped: not a fix; {route}", "-")]
-    branches, held_picks = _dispatch_targets(targets, sha, cls, pr, confirm, listed)
-    awaiting += held_picks
+    branches = [t["branch"] for t in targets["ga"] if rm.owes(cls, t["branch"])]
     rows = []
     branches, others = only_listed(branches, listed)
-    others = [b for b in others if (sha, b, cls, pr) not in awaiting]
-    stabilized = {
-        t["branch"] for t in targets["security_critical"] if t["needs_rm_confirmation"]
-    }
+    supported = {t["branch"] for t in targets["ga"]}
     for b in others:
-        if cls == "fix" and b in stabilized:  # named, but patch_released_lines is off
+        if b in supported and not rm.owes(cls, b):
             print(
-                f"::error::{sha[:7]} (fix, PR {pr}): {b} is stabilized, needs patch_released_lines"
+                f"::error::{sha[:7]} (patch/{cls}, PR {pr}): {b} is older than its label; relabel the PR to pick it"
             )
-            rows.append(
-                (sha, pr, cls, b, "failed: stabilized; needs patch_released_lines", "-")
-            )
+            rows.append((sha, pr, cls, b, f"failed: older than patch/{cls}", "-"))
             continue
         print(f"::error::{sha[:7]} ({cls}, PR {pr}): {b} is not a target, not picked")
         rows.append((sha, pr, cls, b, "failed: not a target", "-"))
-    if cls == "fix" and confirm and not listed:
-        for t in targets["security_critical"]:
-            if t["needs_rm_confirmation"]:
-                print(f"::error::{sha[:7]} (fix, PR {pr}): {t['branch']} needs lines")
-                rows.append(
-                    (
-                        sha,
-                        pr,
-                        cls,
-                        t["branch"],
-                        "failed: stabilized; a plain fix needs lines",
-                        "-",
-                    )
-                )
     if not branches and not others and not rows:
         rows.append((sha, pr, cls, "-", "skipped: no target branch", "-"))
     rows += [pick_row(slug, sha, b, cls, pr, title) for b in branches]

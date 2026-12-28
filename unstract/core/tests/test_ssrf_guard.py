@@ -21,6 +21,7 @@ from unstract.core.network.ssrf import (
     REFUSED_UNPARSEABLE,
     UNRESOLVABLE,
     _normalize_host,
+    checked_addresses,
     is_retryable_refusal,
     is_safe_webhook_url,
     safe_host,
@@ -29,6 +30,8 @@ from unstract.core.network.ssrf import (
 from unstract.core.notification_utils import send_webhook_request
 
 _REAL_GETADDRINFO = socket.getaddrinfo
+
+_POST = "unstract.core.network.pinned.requests.Session.post"
 
 # Hosts the stub resolver answers for. Anything else fails to resolve.
 _FAKE_DNS = {
@@ -350,13 +353,13 @@ class TestNotificationSink:
         ],
     )
     def test_blocked_url_never_reaches_the_network(self, url):
-        with patch("unstract.core.notification_utils.requests.post") as post:
+        with patch(_POST) as post:
             result = send_webhook_request(url=url, payload={"payload": 1})
         post.assert_not_called()
         assert result["success"] is False
 
     def test_redirects_are_not_followed(self):
-        with patch("unstract.core.notification_utils.requests.post") as post:
+        with patch(_POST) as post:
             post.return_value.status_code = 200
             post.return_value.text = "ok"
             send_webhook_request(url="https://example.com/hook", payload={})
@@ -364,7 +367,7 @@ class TestNotificationSink:
         assert post.call_args.kwargs["allow_redirects"] is False
 
     def test_public_url_is_still_delivered(self):
-        with patch("unstract.core.notification_utils.requests.post") as post:
+        with patch(_POST) as post:
             post.return_value.status_code = 200
             post.return_value.text = "ok"
             result = send_webhook_request(url="https://example.com/hook", payload={})
@@ -378,7 +381,7 @@ class TestNotificationSink:
         Every attempt would re-issue getaddrinfo for a tenant-supplied
         hostname and delay dead-lettering by up to max_retries × retry_delay.
         """
-        with patch("unstract.core.notification_utils.requests.post"):
+        with patch(_POST):
             result = send_webhook_request(url="https://internal.corp/hook", payload={})
 
         assert result["success"] is False
@@ -386,7 +389,7 @@ class TestNotificationSink:
 
     def test_a_resolver_outage_stays_retryable(self):
         """A blip is not a security refusal, and must not be reported as one."""
-        with patch("unstract.core.notification_utils.requests.post"):
+        with patch(_POST):
             result = send_webhook_request(url="https://nowhere.invalid/hook", payload={})
 
         assert result["success"] is False
@@ -401,7 +404,7 @@ class TestNotificationSink:
         parse in the sink turned a deterministic refusal into an exception that
         the caller wraps as DeliveryError and retries like a transient failure.
         """
-        with patch("unstract.core.notification_utils.requests.post") as post:
+        with patch(_POST) as post:
             result = send_webhook_request(url="http://[::1", payload={})
 
         post.assert_not_called()
@@ -436,7 +439,13 @@ class TestRetryabilityIsClassifiedOnce:
 
 @pytest.mark.parametrize("resolve", [True, False])
 @pytest.mark.parametrize(
-    "url", ["http://\x00/", "http://a\x00b/", "http://127.0.0.1\x00.example.com/", "http://a\x7fb/"]
+    "url",
+    [
+        "http://\x00/",
+        "http://a\x00b/",
+        "http://127.0.0.1\x00.example.com/",
+        "http://a\x7fb/",
+    ],
 )
 def test_control_character_in_host_is_unparseable_not_raised(url, resolve):
     # inet_aton raises on a NUL and the resolver truncates at one, so neither
@@ -445,3 +454,30 @@ def test_control_character_in_host_is_unparseable_not_raised(url, resolve):
     with patch("socket.getaddrinfo") as resolver:
         assert webhook_url_refusal(url, resolve=resolve) == REFUSED_UNPARSEABLE
     resolver.assert_not_called()
+
+
+def test_checked_addresses_returns_what_was_checked():
+    """A sink pins its connection to these, so they must be the checked ones."""
+    assert checked_addresses("https://example.com/hook") == (None, ("93.184.216.34",))
+    assert checked_addresses("http://10.0.0.5/") == (REFUSED_NON_PUBLIC, ())
+    assert checked_addresses("http://api.localhost/") == (REFUSED_INTERNAL_LITERAL, ())
+    assert checked_addresses("https://internal.corp/") == (REFUSED_NON_PUBLIC, ())
+    assert checked_addresses("https://rebind.test/") == (REFUSED_NON_PUBLIC, ())
+    assert checked_addresses("https://nowhere.test/") == (UNRESOLVABLE, ())
+    assert checked_addresses("ftp://example.com/") == (REFUSED_SCHEME, ())
+    assert checked_addresses("http://example.com/", allowed_schemes=("https",)) == (
+        REFUSED_SCHEME,
+        (),
+    )
+
+
+def test_checked_addresses_keeps_resolver_order_without_duplicates(monkeypatch):
+    answers = ["2606:4700::1", "93.184.216.34", "2606:4700::1"]
+    monkeypatch.setattr(
+        "unstract.core.network.ssrf.socket.getaddrinfo",
+        lambda *_a, **_k: [(None, None, None, "", (a, 0)) for a in answers],
+    )
+    assert checked_addresses("https://example.com/") == (
+        None,
+        ("2606:4700::1", "93.184.216.34"),
+    )

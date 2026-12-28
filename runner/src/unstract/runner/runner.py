@@ -1,5 +1,6 @@
 import ast
 import json
+import logging
 import os
 import shlex
 from datetime import UTC, datetime
@@ -15,6 +16,7 @@ from unstract.core.file_execution_tracker import (
     FileExecutionStageStatus,
     FileExecutionStatusTracker,
 )
+from unstract.core.network.destination import ALLOWED_HOSTS_ENV, MODE_ENV, current_mode
 from unstract.core.pubsub_helper import LogPublisher
 from unstract.core.tool_execution_status import (
     ToolExecutionData,
@@ -33,6 +35,44 @@ from unstract.runner.utils import Utils
 load_dotenv()
 # Loads the container client class.
 client_class = ContainerClientHelper.get_container_client()
+
+
+# The destination guard's settings (unstract.core.network.destination), which
+# tool containers only receive if the runner forwards them.
+DESTINATION_GUARD_ENVS = (MODE_ENV, ALLOWED_HOSTS_ENV)
+
+
+def destination_guard_envs() -> dict[str, str]:
+    """The destination guard settings set on the runner, to pass to a tool."""
+    return {
+        name: os.environ[name] for name in DESTINATION_GUARD_ENVS if name in os.environ
+    }
+
+
+def log_destination_guard_settings(log: logging.Logger) -> None:
+    """Log the guard mode tool containers will get, so a runner left without
+    it, while backend and workers enforce, shows in its startup log.
+
+    The mode logged is the one the guard applies, not the raw setting: an
+    unknown value such as ``enforced`` is applied as ``report``.
+    """
+    envs = destination_guard_envs()
+    raw = envs.get(MODE_ENV, "").strip()
+    mode = current_mode()
+    if raw and raw.lower() != mode.value:
+        log.error(
+            "%s=%r on the runner is not one of off, report, enforce; "
+            "tool containers will apply %s",
+            MODE_ENV,
+            raw,
+            mode.value,
+        )
+    log.info(
+        "Destination guard for tool containers: mode=%s%s, allowed hosts=%s",
+        mode.value,
+        "" if raw else " (unset on the runner)",
+        envs.get(ALLOWED_HOSTS_ENV) or "none",
+    )
 
 
 class UnstractRunner:
@@ -479,6 +519,9 @@ class UnstractRunner:
         envs[Env.WORKFLOW_EXECUTION_FILE_STORAGE_CREDENTIALS] = os.getenv(
             Env.WORKFLOW_EXECUTION_FILE_STORAGE_CREDENTIALS, "{}"
         )
+        # Tools build sdk1 adapters too, so they apply the same destination
+        # guard as backend and workers; unset here leaves it off.
+        envs.update(destination_guard_envs())
 
         # Get additional environment variables to pass to the container
         additional_env = self._parse_additional_envs()

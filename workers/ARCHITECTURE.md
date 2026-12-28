@@ -1,8 +1,10 @@
-# Unstract Workers Architecture
+# Unstract Document Studio Workers Architecture
 
 ## Overview
 
-This package implements lightweight Celery workers that communicate with the Unstract Django backend via internal APIs, eliminating Django ORM dependencies and enabling independent deployment and scaling.
+This package implements lightweight workers that communicate with the Document Studio Django backend via internal APIs, eliminating Django ORM dependencies and enabling independent deployment and scaling.
+
+> **Transport.** Tasks are carried by PostgreSQL (`pg_queue_message`), claimed by `pg-queue-consumer` processes with `SELECT ... FOR UPDATE SKIP LOCKED`. PG is the only task transport; RabbitMQ is no longer used for tasks. Each worker still builds a Celery app object, but only to register its tasks; no Celery worker consumes them. See [`queue_backend/pg_queue/README.md`](queue_backend/pg_queue/README.md).
 
 ## Architecture Decision
 
@@ -34,7 +36,7 @@ backend/
 ### 🎯 **Complete Separation**
 - **Zero Django Dependencies**: Workers don't import anything from Django
 - **Independent Packaging**: Own `pyproject.toml` with minimal dependencies
-- **Microservices Alignment**: Follows existing pattern (`platform-service/`, `prompt-service/`)
+- **Microservices Alignment**: Follows existing pattern (`platform-service/`, `x2text-service/`)
 
 ### 🚀 **Deployment Flexibility**
 - **Independent Versioning**: Workers can be versioned separately from backend
@@ -135,12 +137,11 @@ uv sync                          # Install dependencies
 
 ### **Local Development**
 ```bash
-# Run individual worker
-cd api_deployment
-python -m worker
+# Run one PG-queue consumer role
+./run-worker.sh -l DEBUG pg-orchestrator-api
 
-# Run with specific queue
-celery -A worker worker --loglevel=debug -Q celery_api_deployments
+# Run every PG-queue role + the reaper (always in the background)
+./run-worker.sh pg
 ```
 
 ### **Testing**
@@ -170,7 +171,7 @@ pytest --cov                    # Run with coverage
 ### **Independent Scaling**
 - Scale each worker type based on specific workload patterns
 - Different concurrency settings per worker type
-- Auto-scaling rules based on queue depth
+- Auto-scaling rules based on queue depth (`pg_queue_message` rows per queue)
 
 ### **Resource Optimization**
 - Deploy file processing workers on high-memory nodes
@@ -182,4 +183,4 @@ pytest --cov                    # Run with coverage
 - Circuit breaker patterns prevent cascade failures
 - Independent health monitoring and recovery
 
-This architecture provides the foundation for a highly scalable, maintainable, and efficient distributed task processing system for the Unstract platform.
+This architecture provides the foundation for a highly scalable, maintainable, and efficient distributed task processing system for the Document Studio platform.

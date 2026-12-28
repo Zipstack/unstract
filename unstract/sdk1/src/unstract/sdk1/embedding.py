@@ -5,10 +5,14 @@ import os
 from typing import TYPE_CHECKING
 
 import litellm
-import unstract.sdk1.patches.litellm_cohere_timeout  # noqa: F401
 from llama_index.core.embeddings import BaseEmbedding
 from pydantic import ValidationError
+from unstract.sdk1.adapters.blank_credentials import check_vertex_route
 from unstract.sdk1.adapters.constants import Common
+from unstract.sdk1.adapters.destinations import (
+    check_adapter_destinations,
+    check_validated_destinations,
+)
 from unstract.sdk1.adapters.embedding1 import adapters
 from unstract.sdk1.constants import Common as SdkCommon
 from unstract.sdk1.constants import ToolEnv
@@ -103,14 +107,36 @@ class Embedding:
                 "Embedding adapter not supported: " + adapter_id or adapter_instance_id
             ) from e
 
+        # Before the test embedding below is sent: refuse an internal
+        # destination.
+        check_adapter_destinations(
+            self.adapter,
+            self._adapter_metadata,
+            adapter_instance_id=self._adapter_instance_id,
+        )
+
         try:
             self.platform_kwargs: dict[str, object] = kwargs
             self.kwargs: dict[str, object] = self.adapter.validate(self._adapter_metadata)
+            # Refuse a keyless call LiteLLM would route to Vertex AI, which
+            # would run on the pod's own Google identity (UN-4757).
+            check_vertex_route(self.kwargs)
             self._cost_model: str | None = self.kwargs.pop("cost_model", None)
             # Client-side batching hint, not an API field — keep it off the wire.
             self.kwargs.pop("embed_batch_size", None)
         except (ValidationError, ValueError) as e:
-            raise SdkError("Invalid embedding adapter metadata: " + str(e)) from e
+            raise SdkError(
+                f"Invalid embedding adapter metadata for {self._get_adapter_info()}: {e}"
+            ) from e
+
+        # Again on what LiteLLM will be given, which can name the destination
+        # under LiteLLM's own keys.
+        check_validated_destinations(
+            self.adapter,
+            self._adapter_metadata,
+            self.kwargs,
+            adapter_instance_id=self._adapter_instance_id,
+        )
 
         # Test connection - wrap in error handling
         try:

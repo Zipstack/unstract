@@ -114,7 +114,11 @@ groups:
     workdir: workers
     # executor/tests: the executor's own unit tests (image-limit resolution,
     # the vlm_image_answer bridge); no lane collected them before UN-4427.
-    paths: [tests, shared/tests, shared/infrastructure/config/tests,
+    # sandbox/tests: the Agent-KV codegen sandbox's own unit tests, added on
+    # this branch. Both are independent additions to this lane -- main added
+    # executor/tests while this branch added sandbox/tests, so the merge keeps
+    # both rather than choosing.
+    paths: [tests, shared/tests, sandbox/tests, shared/infrastructure/config/tests,
             ide_callback/tests, executor/tests]
     # Negative filter: worker unit tests aren't tagged `unit` (~1100 of them),
     # so select by exclusion. `conftest.py` marks real-Postgres tests
@@ -308,7 +312,7 @@ groups:
     depends_on: [e2e-smoke]
     optional: true
 
-  # Agent-KV product API (/agent-kv/...). Needs the cloud `agentic_kv`
+  # Agent-KV product API (/api/v1/agentic-extract/...). Needs the cloud `agentic_kv`
   # executor plugin installed (docs/agent-kv-api.md §11) -- an OSS-only image
   # 501s every submit, so this is optional: an OSS-only CI run must not go
   # red just because the plugin isn't there. The module itself additionally
@@ -355,3 +359,24 @@ groups:
     depends_on: [e2e-smoke]
     timeout_seconds: 1800
     optional: true
+
+  # ── Frontend v1 (epic UN-4257) ─────────────────────────────────────────────
+  # `frontend-v1` prefix (D10): v1 results sort together and apart from
+  # `frontend` and `ui`, so v1 never pollutes v0 results.
+  frontend-v1-e2e:
+    # Playwright over the v1 pages: one spec per page task in specs/, the
+    # P8-T01 journeys in journeys/. Self-contained like `ui` (own package.json,
+    # lock and Playwright). Tests tagged for UNSTRACT_DISTRIBUTION (default
+    # oss) run, tests tagged only for another are not collected, and untagged
+    # ones fail; see tests/e2e/ui-v1/fixtures/tags.ts.
+    # Gating in OSS CI: ci-test.yaml's e2e job installs its node_modules and
+    # browser, so a red run fails the build. Locally, install them first
+    # (tests/e2e/ui-v1/README.md). Like every Node group, it reads as skipped
+    # (exit 5) on a machine with no `npx` at all.
+    tier: e2e
+    runner: playwright
+    workdir: tests/e2e/ui-v1
+    paths: ["."]
+    requires_platform: true
+    depends_on: [e2e-smoke]
+    timeout_seconds: 1800

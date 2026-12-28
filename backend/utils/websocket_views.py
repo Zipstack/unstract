@@ -33,8 +33,8 @@ def emit_websocket(request):
 
     Expected payload:
     {
-        "room": "session_id",
-        "event": "logs:session_id",
+        "room": "<channel_id>",
+        "event": "logs:<channel_id>",
         "data": {...}
     }
 

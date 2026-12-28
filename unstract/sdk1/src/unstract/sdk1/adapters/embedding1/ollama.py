@@ -1,10 +1,16 @@
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, ClassVar
 
+from unstract.core.network.destination import DestinationKind
 from unstract.sdk1.adapters.base1 import BaseAdapter, OllamaEmbeddingParameters
 from unstract.sdk1.adapters.enums import AdapterTypes
 
 
 class OllamaEmbeddingAdapter(OllamaEmbeddingParameters, BaseAdapter):
+    DESTINATIONS: ClassVar[Mapping[str, DestinationKind]] = {
+        "base_url": DestinationKind.URL,
+    }
+
     @staticmethod
     def get_id() -> str:
         return "ollama|d58d7080-55a9-4542-becd-8433528e127b"

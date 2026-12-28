@@ -19,6 +19,7 @@ from fsspec.spec import AbstractBufferedFile
 
 from unstract.connectors.exceptions import ConnectorError
 from unstract.connectors.filesystems.unstract_file_system import UnstractFileSystem
+from unstract.core.network.destination import DestinationKind
 
 logger = logging.getLogger(__name__)
 
@@ -396,6 +397,10 @@ class SharePointFS(UnstractFileSystem):
     - Client credentials (app-only): tenant_id, client_id, client_secret
     - OAuth 2.0 (user delegated): access_token, refresh_token
     """
+
+    DESTINATIONS = {
+        "site_url": DestinationKind.URL,
+    }
 
     def __init__(self, settings: dict[str, Any]):
         super().__init__("SharePoint")

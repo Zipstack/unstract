@@ -261,8 +261,8 @@ class TestClaimOrchestration:
         assert try_claim_orchestration("exec-2", "org-1") is True  # keyed on execution_id
 
     def test_claim_persists_as_tombstone(self, claim_db):
-        # NOT cleared at finalise (unlike per-batch markers): a post-completion
-        # redelivery still finds it, so a finished execution can't be re-orchestrated.
+        # NOT cleared at finalise: a post-completion redelivery still finds it,
+        # so a finished execution can't be re-orchestrated.
         assert try_claim_orchestration("exec-keep", "org-1") is True
         assert _claim_count(claim_db, "exec-keep") == 1
         assert try_claim_orchestration("exec-keep", "org-1") is False

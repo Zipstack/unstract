@@ -36,13 +36,15 @@ dependencies = [
     "adlfs~=2026.8.0",          # For AzureCloudStorage
     "Office365-REST-Python-Client~=2.6.0",  # For SharePoint/OneDrive
     # Database connectors
-    "psycopg2-binary==2.9.9",                     # For Postgres, Redshift
+    "psycopg2-binary==2.9.13",                     # For Postgres, Redshift
     "snowflake-connector-python[pandas]~=4.6.0", # For Snowflake
     "google-cloud-bigquery==3.11.4",              # For Bigquery
     "pymssql==2.3.4",                             # For MSSQL
     "PyMySQL==1.1.1",                             # For MySQL
     "oracledb==2.4.0",                            # For OracleDB
     "fsspec[sftp]~=2026.9.0",                     # For SFTP
+    # Destination guard for connector settings (SSRF)
+    "unstract-core",
 ]
 
 # [build-system]
@@ -60,6 +62,7 @@ test = [
 ]
 
 [tool.uv.sources]
+unstract-core = { path = "../core", editable = true }
 unstract-filesystem = { path = "../filesystem", editable = true }
 
 [tool.pytest.ini_options]

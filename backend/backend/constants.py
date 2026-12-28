@@ -30,12 +30,6 @@ class RequestMethod:
     SAFE_METHODS = frozenset({GET, HEAD, OPTIONS})
 
 
-class RequestHeader:
-    """Request header constants."""
-
-    X_API_KEY = "X-API-KEY"
-
-
 class UrlPathConstants:
     PROMPT_STUDIO = "prompt-studio/"
 

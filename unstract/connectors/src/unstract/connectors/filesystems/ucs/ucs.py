@@ -3,6 +3,7 @@ import os
 from s3fs.core import S3FileSystem
 
 from unstract.connectors.filesystems.minio.minio import MinioFS
+from unstract.core.network.destination import DestinationKind
 
 
 class UnstractCloudStorage(MinioFS):
@@ -10,6 +11,12 @@ class UnstractCloudStorage(MinioFS):
 
     Implemented with Google Cloud Storage through Minio.
     """
+
+    # MinioFS dials ``endpoint_url``; ``endpointURL`` is this schema's field.
+    DESTINATIONS = {
+        **MinioFS.DESTINATIONS,
+        "endpointURL": DestinationKind.URL,
+    }
 
     # UCS credentials always have full access to UCS buckets, so skip the
     # per-bucket access probe that MinioFS runs on its fsspec filesystem.

@@ -26,6 +26,8 @@ import contextlib
 import logging
 from typing import Any
 
+from django.db import transaction
+from django.utils.decorators import method_decorator
 from rest_framework import status
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -101,6 +103,9 @@ class _MetricsTaskAPIView(APIView):
             )
 
 
+# With ATOMIC_REQUESTS on, each organization's lock would be held until the last
+# one is done, blocking the other scheduled run.
+@method_decorator(transaction.non_atomic_requests, name="dispatch")
 class AggregateMetricsAPIView(_MetricsTaskAPIView):
     """Run the metrics aggregation.
 

@@ -1,23 +1,29 @@
 from utils.cache_service import CacheService
+from utils.log_channel import log_channel_id
 
 
 class LogService:
     @staticmethod
-    def remove_logs_on_logout(session_id: str) -> None:
-        if session_id:
-            key_pattern = f"{LogService.generate_redis_key(session_id=session_id)}*"
-
-            # Delete keys matching the pattern
-            CacheService.clear_cache(key_pattern=key_pattern)
+    def remove_logs_on_logout(session_key: str) -> None:
+        if session_key:
+            CacheService.clear_cache(
+                key_pattern=f"{LogService.generate_redis_key(session_key=session_key)}*"
+            )
+            # TODO(UN-4677): drop one release after the change. Logs stored
+            # before it are keyed by the raw session key; clear them too so
+            # sign-out doesn't leave that key in Redis until the logs expire.
+            CacheService.clear_cache(key_pattern=f"logs:{session_key}*")
 
     @staticmethod
-    def generate_redis_key(session_id):
-        """Generate a Redis key for logs based on the provided session_id.
+    def generate_redis_key(session_key: str) -> str:
+        """Generate the Redis key prefix for a session's UI notification logs.
 
         Parameters:
-        session_id (str): The session identifier to include in the Redis key.
+        session_key (str): The raw Django session key, hashed here into the
+            session's log channel id. Never pass the channel id itself (e.g.
+            LOG_EVENTS_ID): it would be hashed again and miss every key.
 
         Returns:
-        str: The constructed Redis key.
+        str: The constructed Redis key, which never contains the session key.
         """
-        return f"logs:{session_id}"
+        return f"logs:{log_channel_id(session_key)}"

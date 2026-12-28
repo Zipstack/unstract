@@ -12,6 +12,7 @@ from account_v2.models import Organization
 from celery.exceptions import SoftTimeLimitExceeded
 from django.apps import apps
 from django.core.cache import cache
+from django.core.management import call_command
 from django.db import connection
 from django.db.utils import DatabaseError
 from django.test import TestCase, override_settings
@@ -727,6 +728,62 @@ class TestMonthlyThroughTheTask(TestCase):
 
         assert result["monthly"] == {"upserted": 0, "failed": True}
         assert result["success"] is False
+
+
+class TestTheOldestHourIsWhole(TestCase):
+    """A run replaces each hour it covers, so it must count the whole hour."""
+
+    HOUR = datetime(2026, 11, 18, 10, 0, tzinfo=UTC)
+
+    def setUp(self):
+        self.org = Organization.objects.create(
+            organization_id="hour-org", name="hour-org", display_name="Hour Org"
+        )
+        for minute in (5, 50):
+            row = PageUsage.objects.create(
+                organization_id=self.org.organization_id,
+                file_name="doc.pdf",
+                file_type="application/pdf",
+                run_id=f"run-{minute}",
+                pages_processed=10,
+                file_size=1,
+            )
+            PageUsage.objects.filter(pk=row.pk).update(
+                created_at=self.HOUR + timedelta(minutes=minute)
+            )
+
+    def _stored(self):
+        return EventMetricsHourly._base_manager.get(
+            timestamp=self.HOUR, metric_name="pages_processed"
+        ).metric_value
+
+    def test_an_hour_keeps_its_total_as_it_leaves_the_window(self):
+        # 24h30m later, the window's cut-off falls between the two rows.
+        for minutes in (65, 24 * 60 + 30):
+            with self.subTest(minutes=minutes):
+                with patch(
+                    "dashboard_metrics.tasks.timezone.now",
+                    return_value=self.HOUR + timedelta(minutes=minutes),
+                ):
+                    _run_aggregation(AggregationTier.HOURLY)
+                assert self._stored() == 20
+
+    def test_a_backfill_restores_an_hour_already_lowered(self):
+        EventMetricsHourly._base_manager.create(
+            organization=self.org,
+            timestamp=self.HOUR,
+            metric_name="pages_processed",
+            metric_type=MetricType.HISTOGRAM,
+            metric_value=10,
+            metric_count=1,
+            project="default",
+            tag="",
+        )
+        with patch(
+            "django.utils.timezone.now", return_value=self.HOUR + timedelta(days=7)
+        ):
+            call_command("backfill_metrics", days=8)
+        assert self._stored() == 20
 
 
 class TestMonthlyMatchesTheOldDerivation(TestCase):

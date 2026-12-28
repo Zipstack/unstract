@@ -52,11 +52,12 @@ def ver_re(prefix):
 
 
 def use(slug):
-    global TARGETS, LATEST_ONLY, KEPT, PINS, PREFIX, VER_RE
+    global SLUG, TARGETS, LATEST_ONLY, KEPT, PINS, PREFIX, VER_RE
     if slug not in REPOS:
         raise RuntimeError(
-            f"relstate has no config for repo {slug!r} (GITHUB_REPOSITORY); known: {', '.join(REPOS)}"
+            f"relstate has no config for repo {slug!r}; known: {', '.join(REPOS)}"
         )
+    SLUG = slug
     TARGETS, LATEST_ONLY, KEPT, PINS, PREFIX = REPOS[slug]
     VER_RE = ver_re(PREFIX)
 
@@ -82,9 +83,6 @@ def missing_images(target, tag):
 
 
 AR_API = "https://artifactregistry.googleapis.com/v1"
-# OSS tag stabilized/X.Y: every enabled target of the paired cloud line reached GA. OSS git cannot see the cloud
-# registry, so cloud Promote writes it.
-STABILIZED = "stabilized/"
 
 
 def ar_repository(kind):
@@ -97,30 +95,47 @@ def ar_repository(kind):
     return repo
 
 
+AR_TRIES = 3
+
+
 def _ar_get(url, what):
-    """GET an Artifact Registry API url as JSON, or None when it answers 404. Raises on any other failure."""
+    """GET an Artifact Registry API url as JSON, or None when it answers 404. Retries a 5xx, 429 or network error;
+    raises on any other failure, and once the tries run out.
+    """
     if not (token := os.environ.get("RELSTATE_AR_TOKEN")):
         raise RuntimeError(
             f"registry read {what}: set RELSTATE_AR_TOKEN to an access token"
         )
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
-    try:
-        with urllib.request.urlopen(req, timeout=60) as r:
-            return json.load(r)
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            return None
+    for attempt in range(1, AR_TRIES + 1):
         try:
-            detail = e.read().decode(errors="replace")[:300]
-        except (OSError, http.client.HTTPException) as r:  # the error body itself cut off
-            detail = repr(r)
-        raise RuntimeError(f"registry read {what}: HTTP {e.code}: {detail}") from e
-    except (
-        OSError,
-        http.client.HTTPException,
-        ValueError,
-    ) as e:  # network (URLError), timeout, a cut-off response, bad JSON
-        raise RuntimeError(f"registry read {what}: {e!r}") from e
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            try:
+                detail = e.read().decode(errors="replace")[:300]
+            except (
+                OSError,
+                http.client.HTTPException,
+            ) as r:  # the error body itself cut off
+                detail = repr(r)
+            err, last = f"HTTP {e.code}: {detail}", e
+            if e.code < 500 and e.code != 429:
+                raise RuntimeError(f"registry read {what}: {err}") from e
+        except ValueError as e:  # bad JSON is not retried; a body cut short of its Content-Length raises IncompleteRead
+            raise RuntimeError(f"registry read {what}: {e!r}") from e
+        except (
+            OSError,
+            http.client.HTTPException,
+        ) as e:  # network (URLError), timeout, a cut-off response
+            err, last = repr(e), e
+        if attempt < AR_TRIES:
+            time.sleep(2**attempt)
+    raise RuntimeError(
+        f"registry read {what}: {err} (after {AR_TRIES} attempts)"
+    ) from last
 
 
 def ar_repositories(kind):
@@ -215,7 +230,7 @@ def registry_tags(artifact, repos=None):
 
 
 def _read(artifact, registry):
-    """registry(artifact), with chart tags X.Y.Z read as vX.Y.Z (charts are tagged without the v)."""
+    """registry(artifact), with chart tags X.Y.Z read as vX.Y.Z (some charts were pushed without the v)."""
     tags = registry(artifact)
     if not artifact.startswith("chart/"):
         return tags
@@ -240,8 +255,11 @@ def rc_chart_tags(registry=registry_tags):
     """
     if "on-prem" not in TARGETS:
         return set()
+    # Some RC charts were pushed without the v.
     return {
-        "v" + t for t in registry(RC_CHART) if re.fullmatch(r"\d+\.\d+\.\d+-rc\.\d+", t)
+        "v" + t.removeprefix("v")
+        for t in registry(RC_CHART)
+        if re.fullmatch(r"v?\d+\.\d+\.\d+-rc\.\d+", t)
     }
 
 
@@ -253,7 +271,7 @@ def used_tags(repo, line, registry=registry_tags):
     tags = set(line_tags(repo, line)) | {
         t for a in _artifacts() for t in _read(a, registry) if ver.fullmatch(t)
     }
-    return sorted(tags, key=_vkey)
+    return sorted(tags, key=vkey)
 
 
 def _artifacts(git=False):
@@ -269,7 +287,7 @@ def _key(line):
     return tuple(int(p) for p in line.split("."))
 
 
-def _vkey(tag):
+def vkey(tag):
     m = re.fullmatch(r"(?:[a-z]+-)?" + ver_re("").pattern, tag)
     return int(m[3]), int(m[4] or 0)
 
@@ -360,9 +378,9 @@ def target_state(t, name, rows, now):
 
     On-prem: stabilized for WINDOW after the line's first stable chart push (a patch does not extend it), and only while
     among the newest WINDOW_LINES lines with an on-prem GA. A LATEST_ONLY target (cloud): only the latest GA branch
-    for it stays stabilized; older GA branches are past-eos for it. A KEPT target (OSS): stabilizing until every
-    enabled target of its paired cloud line is GA (the STABILIZED tag, which `oss.py promote --stabilized` writes;
-    nothing removes it, so a target added later does not reopen it), then stabilized while the branch exists; the cloud lines pinning it decide its retirement, and cloud Retire names it.
+    for it stays stabilized; older GA branches are past-eos for it. A KEPT target (OSS): stabilized from its GA
+    (the paired cloud line's first Promote, of either product, tags it) while the branch exists; the cloud lines pinning it
+    decide its retirement, and cloud Retire names it.
     """
     ga = rows[name]["targets"][t]["ga"]
     # Known limit: a target never GA stays stabilizing. Its line goes by Retire one shipped line now (force when the
@@ -370,7 +388,7 @@ def target_state(t, name, rows, now):
     if not ga:
         return "stabilizing"
     if t in KEPT:
-        return "stabilized" if rows[name]["targets"][t]["stabilized"] else "stabilizing"
+        return "stabilized"
     t_ga = sorted(
         (n for n, r in rows.items() if r["targets"].get(t, {}).get("ga")),
         key=lambda n: _key(rows[n]["line"]),
@@ -439,7 +457,7 @@ def _anomaly_reason(repo, name, refs, sha):
         return "no branch"
     if not sha:
         return "no git tag"
-    if not rm.is_ancestor(repo, sha, refs[name]):
+    if not rm.is_ancestor(repo, rm.rc_commit(repo, sha, PREFIX), refs[name]):
         return "commit not on branch"
     return None
 
@@ -482,7 +500,7 @@ def _fill_ga(repo, t, builds, anchor, reg, refs, rows):
         tt = row["targets"].get(t)
         if not tt:
             continue
-        tt["rcs"].sort(key=_vkey)
+        tt["rcs"].sort(key=vkey)
         # ga: the anchor's first stable (state, window). promoted: the build artifact's latest stable (ships next).
         stable = re.compile(rf"{re.escape(PREFIX)}v{re.escape(row['line'])}\.\d+")
         for key, artifact, pick in (("ga", anchor, 0), ("promoted", builds, -1)):
@@ -492,13 +510,13 @@ def _fill_ga(repo, t, builds, anchor, reg, refs, rows):
                     for g in reg[artifact]
                     if stable.fullmatch(g)
                     and (c := _tag_commit(repo, g))
-                    and rm.is_ancestor(repo, c, refs[row["branch"]])
+                    and rm.is_ancestor(
+                        repo, rm.rc_commit(repo, c, PREFIX), refs[row["branch"]]
+                    )
                 ),
-                key=_vkey,
+                key=vkey,
             ):
                 tt[key] = {"tag": tags[pick], **reg[artifact][tags[pick]]}
-        if t in KEPT:
-            tt["stabilized"] = bool(_tag_commit(repo, STABILIZED + row["line"]))
 
 
 def _line_state(states):
@@ -537,11 +555,12 @@ def _set_states(rows, now):
             tt["state"] = target_state(t, name, rows, now)
         row["enabled"] = sorted(row["targets"])
         # No enabled target (cut, nothing built yet) is stabilizing: every line builds cloud by default.
-        # A late target with no GA counts as stabilized: it adds no auto-picks, and the line stays supported (Retire one
-        # shipped line now needs force) until it has a GA; a line where no target has a GA goes by Abandon.
+        # The first GA of any target stabilizes the line. A target with no GA yet stays stabilizing: still supported,
+        # it blocks its Promote on newer lines.
+        any_ga = any(tt["ga"] for tt in row["targets"].values())
         row["state"] = _line_state(
             {
-                "stabilized" if tt["late"] and not tt["ga"] else tt["state"]
+                "stabilized" if any_ga and not tt["ga"] else tt["state"]
                 for tt in row["targets"].values()
             }
         )
@@ -558,12 +577,9 @@ def _sets(ordered):
             for t in TARGETS
         },
         "backport_targets": {
-            "fix": [r["branch"] for r in ordered if r["state"] == "stabilizing"],
-            "security_critical": [
-                {
-                    "branch": r["branch"],
-                    "needs_rm_confirmation": r["state"] == "stabilized",
-                }
+            "rc": [r["branch"] for r in ordered if r["state"] == "stabilizing"],
+            "ga": [
+                {"branch": r["branch"]}
                 for r in ordered
                 if r["state"] in ("stabilizing", "stabilized")
             ],
@@ -629,7 +645,7 @@ def retire_line_refusal(state, branch, force=False):
     if row["targets"].get("cloud", {}).get("state") == "stabilized":
         return "cloud is production (newest cloud GA); it retires once a newer line is promoted"
     if held and not force:
-        return f"{', '.join(held)} still supported (stabilized, or late with no GA yet); a release manager may retire it inside the window with force"
+        return f"{', '.join(held)} still supported (stabilized, or late with no GA yet); to retire it inside the window, rerun with force"
     return None
 
 
@@ -640,6 +656,29 @@ def retire_line_held(state, branch):
         for t, tt in sorted(_branch_row(state, branch)["targets"].items())
         if tt["state"] == "stabilized" or (tt["late"] and not tt["ga"])
     ]
+
+
+# Release-line environments, indexed by minor parity (even, odd), so nothing is stored. Each repo maps the
+# label to its own deployment; nothing here names one.
+LINE_ENVS = ("staging", "integration")
+RC_CAP = len(LINE_ENVS)  # lines in RC (stabilizing) at once, one per environment
+
+
+def line_env(line):
+    """The environment a release line's RCs deploy to; line is X.Y or release/X.Y."""
+    return LINE_ENVS[int(rm.line(line).split(".")[1]) % 2]
+
+
+def cut_refusal(state, line):
+    """Why Cut refuses a new line now, or None: the RC cap is reached, or the line's environment is held."""
+    rc = state["backport_targets"]["rc"]
+    if len(rc) >= RC_CAP:
+        return f"{len(rc)} lines already in RC ({', '.join(rc)}); the cap is {RC_CAP}"
+    env = line_env(line)
+    held = [b for b in rc if line_env(b) == env]
+    if held:
+        return f"its environment {env} is held by {held[0]}, still in RC"
+    return None
 
 
 def _branch_row(state, branch):
@@ -654,11 +693,11 @@ def _by_version(tags):
     """{id or digest: {id, digest, tags}}: one digest in two repositories is two versions."""
     by_version = {}
 
-    # Version order, so the last version is the newest RC (rc.10 after rc.9); other tags first. Chart versions
+    # Version order, so the last version is the newest RC (rc.10 after rc.9); other tags first. Some chart versions
     # carry no "v".
     def key(kv):
         t = kv[0] if VER_RE.fullmatch(kv[0]) else f"{PREFIX}v{kv[0]}"
-        return (_vkey(t) if VER_RE.fullmatch(t) else (-1, -1), kv[0])
+        return (vkey(t) if VER_RE.fullmatch(t) else (-1, -1), kv[0])
 
     for t, info in sorted(tags.items(), key=key):
         by_version.setdefault(
@@ -720,7 +759,7 @@ def abandon_plan(repo, branch, registry=registry_tags, services=rc_service_tags)
             for t in rm.git(repo, "tag", "-l", f"{PREFIX}v{x}.{y}.*").split()
             if rc_re.fullmatch(t)
         ),
-        key=_vkey,
+        key=vkey,
     )
     return {
         "ga": ga,
@@ -729,15 +768,6 @@ def abandon_plan(repo, branch, registry=registry_tags, services=rc_service_tags)
         "versions": versions,
         "kept": kept,
     }
-
-
-def stabilizes(row, target, done=()):
-    """Whether promoting target leaves every enabled target of the line row GA: each is target, in done (promoted
-    earlier in the same run), or already GA. Cloud Promote then marks the pinned OSS line stabilized.
-    """
-    return all(
-        u == target or u in done or row["targets"][u]["ga"] for u in row["enabled"]
-    )
 
 
 def promote_blockers(state, branch, target):
@@ -749,7 +779,7 @@ def promote_blockers(state, branch, target):
         return []
     line = _key(branch.split("/", 1)[1])
     return [
-        f"{b['branch']} is not GA for {target} yet: promote and publish it first, or retire it (Retire one shipped line now; Abandon a line that never shipped when it has no GA); a release manager may override this with force and a reason"
+        f"{b['branch']} is not GA for {target} yet: promote and publish it first, or retire it (Retire one shipped line now; Abandon a line that never shipped when it has no GA); to override, rerun with force and a reason"
         for b in state["branches"]
         if _key(b["line"]) < line
         and target in b["targets"]
@@ -772,6 +802,20 @@ def enable_blockers(state, branch, target):
         and target in b["targets"]
         and b["targets"][target]["ga"]
     ]
+
+
+LEGEND = [
+    "States:",
+    "- stabilizing: no GA yet; still supported.",
+    "- stabilized: has a GA, and at least one product is inside its support rule or has no GA yet (cloud: newest "
+    f"cloud GA; on-prem: newest {WINDOW_LINES} on-prem GA lines, up to {WINDOW.days} days from the line's first stable chart; "
+    "oss: while the branch exists).",
+    "- past-eos: past end of support (for a line: for every product on it); the next after-Cut Retire run "
+    "deletes the branch (tags and artifacts kept).",
+    "- An on-prem target with RCs but no GA stays stabilizing and keeps its line from being retired automatically; "
+    "use Retire one shipped line now (force when the target is late; not while its cloud is production), or Abandon a "
+    "line that never shipped when no target has a GA.",
+]
 
 
 def summary(state):
@@ -806,10 +850,12 @@ def summary(state):
                 "",
                 "- supported: "
                 + "; ".join(f"{t} {v}" for t, v in state["supported"].items()),
-                f"- backport_targets.fix: {state['backport_targets']['fix']}",
+                f"- backport_targets.rc: {state['backport_targets']['rc']}",
                 f"- retire: {state['retire']}",
                 f"- next_minor: {state['next_minor']}",
                 f"- anomalies: {len(state['anomalies'])}",
+                "",
+                *LEGEND,
             ]
         )
         + "\n"
