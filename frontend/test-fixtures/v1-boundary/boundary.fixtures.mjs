@@ -208,6 +208,7 @@ const CASES = parseTable(`
   v1-portal-renamed              | lint:v1         | Pass container={getPortalContainer()}
   v1-portal-container-ok         | lint:v1         | -
   v1-classname-template          | lint:v1         | Merge classes with cn()
+  v1-classname-conditional       | lint:v1         | Merge classes with cn()
   v1-classname-cn-ok             | lint:v1         | -
   v1-clsx-import                 | lint:v1         | Import clsx, classnames and tailwind-merge only in lib/cn.ts
   v1-icon-size-prop              | lint:v1         | Size icons with a ui:size-* class

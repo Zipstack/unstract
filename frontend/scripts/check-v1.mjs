@@ -742,11 +742,28 @@ function isBuiltClassName(attr) {
   if (attr.name.name !== "className") {
     return false;
   }
-  const value = unwrap(attr.value?.expression);
-  return (
-    (value?.type === "TemplateLiteral" && value.expressions.length > 0) ||
-    (value?.type === "BinaryExpression" && value.operator === "+")
-  );
+  return isBuiltString(unwrap(attr.value?.expression));
+}
+
+/* A joined string, also as a branch of `a ? b : c` or `a && b`. */
+function isBuiltString(value) {
+  switch (value?.type) {
+    case "TemplateLiteral":
+      return value.expressions.length > 0;
+    case "BinaryExpression":
+      return value.operator === "+";
+    case "ConditionalExpression":
+      return (
+        isBuiltString(unwrap(value.consequent)) ||
+        isBuiltString(unwrap(value.alternate))
+      );
+    case "LogicalExpression":
+      return (
+        isBuiltString(unwrap(value.left)) || isBuiltString(unwrap(value.right))
+      );
+    default:
+      return false;
+  }
 }
 
 /* Names the file binds, so a local or imported `confirm` is not the browser's.
