@@ -16,8 +16,6 @@ import requests as pyrequests
 from executor.executors.constants import VariableConstants, VariableType
 from executor.executors.exceptions import CustomDataError, LegacyExecutorError
 from requests.exceptions import RequestException
-from urllib3.util import parse_url
-
 from unstract.core.network.pinned import dial_order, post_pinned, proxy_for
 from unstract.core.network.ssrf import (
     REFUSED_INTERNAL_LITERAL,
@@ -27,6 +25,7 @@ from unstract.core.network.ssrf import (
     safe_host,
     webhook_url_refusal,
 )
+from urllib3.util import parse_url
 
 logger = logging.getLogger(__name__)
 

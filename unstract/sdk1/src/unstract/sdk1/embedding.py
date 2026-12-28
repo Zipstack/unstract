@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import litellm
 from llama_index.core.embeddings import BaseEmbedding
 from pydantic import ValidationError
+
 from unstract.sdk1.adapters.blank_credentials import check_vertex_route
 from unstract.sdk1.adapters.constants import Common
 from unstract.sdk1.adapters.destinations import (

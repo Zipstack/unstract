@@ -6,6 +6,7 @@ from urllib.parse import quote, quote_plus
 
 from llama_index.vector_stores.supabase import SupabaseVectorStore
 from unstract.core.network.destination import Declaration, DestinationKind, EmptyMeans
+
 from unstract.sdk1.adapters.exceptions import AdapterError
 from unstract.sdk1.adapters.vectordb.constants import VectorDbConstants
 from unstract.sdk1.adapters.vectordb.helper import VectorDBHelper
