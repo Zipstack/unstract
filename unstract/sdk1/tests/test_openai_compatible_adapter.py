@@ -66,19 +66,34 @@ def test_openai_compatible_validate_preserves_prefixed_model() -> None:
     )
 
     assert validated["model"] == "custom_openai/openai/gpt-4o"
-    assert validated["api_key"] is None
 
 
-def test_openai_compatible_validate_normalizes_blank_api_key_to_none() -> None:
+@pytest.mark.parametrize(
+    "key", [{}, {"api_key": None}, {"api_key": ""}, {"api_key": " "}]
+)
+def test_openai_compatible_works_without_an_api_key(key: dict) -> None:
+    """The OpenAI SDK refuses to send a request without a key."""
+    metadata = {
+        "api_base": "https://gateway.example.com/v1",
+        "model": "gateway-model",
+        **key,
+    }
+    validated = OpenAICompatibleLLMParameters.validate(metadata)
+
+    assert validated["api_key"] == "no-auth"
+    assert OpenAICompatibleLLMParameters.validate(validated)["api_key"] == "no-auth"
+
+
+def test_openai_compatible_keeps_a_given_api_key() -> None:
     validated = OpenAICompatibleLLMParameters.validate(
         {
             "api_base": "https://gateway.example.com/v1",
-            "api_key": "   ",
+            "api_key": "sk-test",
             "model": "gateway-model",
         }
     )
 
-    assert validated["api_key"] is None
+    assert validated["api_key"] == "sk-test"
 
 
 def test_openai_compatible_schema_is_loadable() -> None:
