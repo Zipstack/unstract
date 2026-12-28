@@ -8,6 +8,7 @@ export {
   type TabBarProps,
 } from "./bars";
 export {
+  API_HUB,
   DOCUMENT_STUDIO,
   LLM_WHISPERER,
   type ShellProduct,

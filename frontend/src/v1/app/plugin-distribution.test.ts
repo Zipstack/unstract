@@ -79,6 +79,47 @@ it("logs a route gate's failure without a notification: the gate shows its own a
   expect(shown).toEqual([]);
 });
 
+it("reloads once on a page slot's stale chunk, without a notification: the page shows its own error", async () => {
+  vi.resetModules();
+  const { reportPluginError } = await import("@v1/plugins");
+  const { setNotifier } = await import("@v1/lib/notify");
+  const show = vi.fn(() => "");
+  const unregister = setNotifier({ show, dismiss: () => undefined });
+  const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const reload = vi
+    .spyOn(window.location, "reload")
+    .mockImplementation(() => undefined);
+  window.sessionStorage.clear();
+  const stale = new Error("Failed to fetch dynamically imported module: x.js");
+  reportPluginError("hub", "page.hub-home", new Error("page bug"));
+  expect(reload).not.toHaveBeenCalled();
+  reportPluginError("hub", "page.hub-home", stale);
+  reportPluginError("hub", "page.hub-home", stale);
+  unregister();
+  expect(reload).toHaveBeenCalledTimes(1);
+  expect(logged).toHaveBeenCalledTimes(3);
+  expect(show).not.toHaveBeenCalled();
+});
+
+it("does not reload on a stale chunk outside a page slot: only a page recovers that way", async () => {
+  vi.resetModules();
+  const { reportPluginError } = await import("@v1/plugins");
+  const { setNotifier } = await import("@v1/lib/notify");
+  const unregister = setNotifier({ show: () => "", dismiss: () => undefined });
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const reload = vi
+    .spyOn(window.location, "reload")
+    .mockImplementation(() => undefined);
+  window.sessionStorage.clear();
+  reportPluginError(
+    "billing",
+    "account-menu.plan-billing",
+    new Error("Failed to fetch dynamically imported module: x.js"),
+  );
+  unregister();
+  expect(reload).not.toHaveBeenCalled();
+});
+
 it("logs a plugin failure and raises one error notification per slot", async () => {
   vi.resetModules();
   const { reportPluginError } = await import("@v1/plugins");

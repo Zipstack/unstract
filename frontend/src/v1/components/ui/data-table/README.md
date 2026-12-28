@@ -197,3 +197,20 @@ const columns: DataTableColumn<Deployment>[] = [
 `__snapshots__/markup.md` and runs the accessibility scan on each in Light,
 Dark and Unstract. Behaviour and keyboard tests are in `DataTable.test.tsx`;
 the pure helpers in `columns.test.tsx`.
+
+## Comparison table
+
+`ComparisonTable` lays items side by side, one per column, with a row header
+per feature (a plan or mode comparison). It is static reference content: no
+sorting, selection or paging. Use `DataTable` for anything with one record
+per row.
+
+```tsx
+<ComparisonTable
+  caption="Processing modes"
+  scrollLabel="Processing modes comparison, scrollable"
+  cornerLabel="Name"
+  columns={[{ id: "basic", header: "Basic" }, { id: "pro", header: "Pro" }]}
+  rows={[{ label: "Cost", emphasis: true, cells: { basic: "$1", pro: "$5" } }]}
+/>
+```
