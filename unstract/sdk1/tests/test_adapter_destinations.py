@@ -167,6 +167,16 @@ def test_off_mode_changes_nothing(
     assert qdrant_clients == ["http://10.0.0.5:6333"]
 
 
+def test_a_link_local_adapter_url_is_refused_while_the_guard_is_off(
+    monkeypatch: pytest.MonkeyPatch, qdrant_clients: list[str]
+) -> None:
+    monkeypatch.delenv(MODE_ENV, raising=False)
+    with pytest.raises(AdapterDestinationError) as exc:
+        qdrant.Qdrant({"url": "http://169.254.169.254:6333", "collection_name": "c"})
+    assert qdrant_clients == []
+    assert exc.value.status_code == 400
+
+
 def _registered_id(provider: str, adapter_type: str) -> str:
     return next(
         a.get_id()
@@ -174,6 +184,23 @@ def _registered_id(provider: str, adapter_type: str) -> str:
         if a.get_id().startswith(f"{provider}|")
         and a.get_adapter_type().name == adapter_type
     )
+
+
+def test_a_metadata_llm_or_embedding_url_is_refused_while_the_guard_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unstract.sdk1.embedding import Embedding
+    from unstract.sdk1.llm import LLM
+
+    monkeypatch.delenv(MODE_ENV, raising=False)
+    url = "http://metadata.google.internal/v1"
+    metadata = {"api_key": "k", "model": "gpt-4o", "api_base": url}
+    with pytest.raises(AdapterDestinationError):
+        LLM(adapter_id=_registered_id("openai", "LLM"), adapter_metadata=metadata)
+    with pytest.raises(AdapterDestinationError):
+        Embedding(
+            adapter_id=_registered_id("openai", "EMBEDDING"), adapter_metadata=metadata
+        )
 
 
 def test_llm_is_refused_before_anything_is_sent(enforce: None) -> None:

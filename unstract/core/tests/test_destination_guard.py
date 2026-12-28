@@ -24,6 +24,7 @@ from unstract.core.network.destination import (
     REFUSED_DNS_FAILURE,
     REFUSED_DNS_TIMEOUT,
     REFUSED_HOST_FRAGMENT,
+    REFUSED_LINK_LOCAL_OR_METADATA,
     REFUSED_NONEXISTENT,
     REFUSED_ORACLE_ALIAS,
     REFUSED_TOO_MANY_HOSTS,
@@ -60,6 +61,12 @@ _FAKE_DNS = {
     "doc6.test": {"2001:db8::1"},
     "platform-db.internal": {"10.20.0.3"},
     "unstract-platform-minio": {"10.30.0.9"},
+    "ollama": {"172.18.0.4"},
+    "linklocal.test": {"169.254.169.254"},
+    "mixed.test": {"93.184.216.34", "169.254.10.1"},
+    "linklocal6.test": {"fe80::1%eth0"},
+    "host.containers.internal": {"169.254.1.2"},
+    "metadata100.test": {"100.100.100.200"},
 }
 
 
@@ -483,11 +490,6 @@ def test_mode_parsing(monkeypatch, raw, mode):
     if raw is not None:
         monkeypatch.setenv(MODE_ENV, raw)
     assert current_mode() is mode
-
-
-def test_off_checks_and_resolves_nothing(stub_dns):
-    guard_destinations({"api_base": "http://internal.corp"}, DECL, subject="adapter x")
-    assert stub_dns == []
 
 
 def test_report_logs_and_does_not_raise(monkeypatch, caplog):
@@ -1010,7 +1012,7 @@ def test_report_mode_survives_a_guard_error(monkeypatch, caplog):
     monkeypatch.setenv(MODE_ENV, "report")
     with caplog.at_level(logging.ERROR):
         guard_destinations(PRIVATE, {"api_base": "hostname-typo"}, subject="adapter x")
-    assert "nothing was blocked" in caplog.text
+    assert "blocked nothing" in caplog.text
 
 
 def test_enforce_mode_does_not_swallow_a_guard_error(monkeypatch):
@@ -1460,3 +1462,395 @@ def test_a_test_resolver_can_report_a_failed_lookup():
 )
 def test_unix_socket_urls_are_refused(uri):
     assert reasons({"uri": uri}, {"uri": K.URL}) == [("uri", REFUSED_UNIX_SOCKET)]
+
+
+# --------------------------------------------------------------------------- #
+# Link-local and metadata destinations are refused in every mode
+# --------------------------------------------------------------------------- #
+
+EVERY_MODE = [None, "off", "report", "enforce"]
+NON_ENFORCING = [None, "off", "report"]
+
+
+def _set_mode(monkeypatch, mode):
+    if mode is not None:
+        monkeypatch.setenv(MODE_ENV, mode)
+
+
+@pytest.mark.parametrize("mode", EVERY_MODE)
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://169.254.169.254/v1",
+        "169.254.10.1:6333",
+        "http://[fe80::1]:8080",
+        "http://[fd00:ec2::254]/",
+        "http://100.100.100.200/",
+        "http://metadata100.test/v1",
+        "http://metadata.google.internal/",
+        "http://metadata.goog/",
+        "http://Metadata.Google.Internal.:80/",
+        "http://linklocal.test/v1",
+        "http://linklocal6.test/v1",
+        # One bad address among several is enough: the client may use any.
+        "http://mixed.test/v1",
+    ],
+)
+def test_link_local_and_metadata_are_refused_in_every_mode(monkeypatch, mode, url):
+    _set_mode(monkeypatch, mode)
+    with pytest.raises(DestinationRefusedError) as exc:
+        guard_destinations({"api_base": url}, DECL, subject="adapter x")
+    assert not exc.value.retryable
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://2852039166/",
+        "http://1684301000/",
+        "http://[::ffff:100.100.100.200]/",
+        "http://0xa9fea9fe/",
+        "http://0251.0376.0251.0376/",
+        "http://[::ffff:169.254.169.254]/",
+        "http://[64:ff9b::a9fe:a9fe]/",
+    ],
+)
+def test_other_spellings_of_a_link_local_address_are_refused(url):
+    with pytest.raises(DestinationRefusedError):
+        guard_destinations({"api_base": url}, DECL, subject="adapter x")
+
+
+@pytest.mark.parametrize(
+    ("settings", "declaration"),
+    [
+        ({"v": "169.254.169.254", "port": "5432"}, K.HOST),
+        ({"v": "169.254.169.254", "port": "not-a-port"}, K.HOST),
+        ({"v": "tcp:169.254.169.254,1433"}, K.MSSQL_SERVER),
+        ({"v": "host=db.example.com,169.254.169.254 dbname=d"}, K.PG_DSN),
+        ({"v": "postgres://u:p@169.254.169.254:5432/d"}, K.PG_DSN),
+        (
+            {"v": "(DESCRIPTION=(ADDRESS=(HOST=169.254.169.254)(PORT=1521)))"},
+            K.ORACLE_DSN,
+        ),
+        ({"v": ""}, EmptyMeans(K.HOST, "169.254.169.254")),
+    ],
+)
+def test_every_destination_kind_is_covered_while_off(settings, declaration):
+    with pytest.raises(DestinationRefusedError):
+        guard_destinations(settings, {"v": declaration}, subject="s")
+
+
+@pytest.mark.parametrize(
+    ("settings", "declaration"),
+    [
+        ({"v": "http://169.254.169.254\\@api.example.com/"}, K.URL),
+        ({"v": "http://[fe80::1%25eth0]/"}, K.URL),
+        ({"v": "\uff11\uff16\uff19.254\u3002169.254"}, K.HOST),
+        ({"v": "host=169.254.169.254,/var/run/postgresql"}, K.PG_DSN),
+        ({"v": "x@169.254.169.254/"}, K.HOST_FRAGMENT),
+        ({"v": "x@metadata.google.internal/"}, K.HOST_FRAGMENT),
+        ({"v": "host=100.100.100.200,/var/run/postgresql"}, K.PG_DSN),
+        ({"v": "db.example.com", "port": "1?hostaddr=169.254.169.254"}, K.HOST),
+        ({"v": ["http://169.254.169.254"]}, K.URL),
+    ],
+)
+def test_a_value_the_guard_cannot_read_is_refused_if_it_names_one(settings, declaration):
+    with pytest.raises(DestinationRefusedError):
+        guard_destinations(settings, {"v": declaration}, subject="s")
+
+
+@pytest.mark.parametrize("mode", EVERY_MODE)
+def test_a_host_list_past_the_cap_is_refused_unread_in_every_mode(
+    monkeypatch, stub_dns, mode
+):
+    _set_mode(monkeypatch, mode)
+    hosts = ",".join(f"db{i}.example" for i in range(MAX_HOSTS_PER_FIELD + 1))
+    with pytest.raises(DestinationRefusedError) as exc:
+        guard_destinations({"c": f"host={hosts}"}, {"c": K.PG_DSN}, subject="s")
+    assert [r.reason for r in exc.value.refusals] == [REFUSED_TOO_MANY_HOSTS]
+    assert "too many hosts" in str(exc.value)
+    assert stub_dns == []
+
+
+def test_a_host_list_at_the_cap_is_read_to_the_end_while_off():
+    private = [f"10.0.0.{i}" for i in range(MAX_HOSTS_PER_FIELD - 1)]
+    guard_destinations(
+        {"c": f"host={','.join([*private, '10.0.1.1'])}"}, {"c": K.PG_DSN}, subject="s"
+    )
+    with pytest.raises(DestinationRefusedError):
+        guard_destinations(
+            {"c": f"host={','.join([*private, '169.254.169.254'])}"},
+            {"c": K.PG_DSN},
+            subject="s",
+        )
+
+
+@pytest.mark.parametrize("mode", NON_ENFORCING)
+@pytest.mark.parametrize(
+    ("settings", "declaration"),
+    [
+        ({"v": "http://localhost:11434"}, K.URL),
+        ({"v": ""}, EmptyMeans(K.HOST, "localhost")),
+        ({"v": "http://127.0.0.1:11434"}, K.URL),
+        ({"v": "http://10.0.0.5:9000"}, K.URL),
+        ({"v": "172.16.3.4", "port": 5432}, K.HOST),
+        ({"v": "192.168.1.20"}, K.HOST),
+        # The rest of the shared range around 100.100.100.200 (RFC 6598).
+        ({"v": "100.100.100.100"}, K.HOST),
+        ({"v": "100.100.100.201"}, K.HOST),
+        ({"v": "http://ollama:11434"}, K.URL),
+        ({"v": "http://internal.corp"}, K.URL),
+        ({"v": "fd00::5"}, K.HOST),
+        ({"v": "https://api.example.com/v1"}, K.URL),
+        # Forms only enforce refuses.
+        ({"v": "host=/var/run/postgresql dbname=d"}, K.PG_DSN),
+        ({"v": "PRODDB.WORLD"}, K.ORACLE_DSN),
+        ({"v": "mongodb+srv://db.example.com"}, K.URL),
+        ({"v": "bad/region"}, K.HOST_FRAGMENT),
+        ({"v": {"type": "external_account"}}, K.GCP_CREDENTIALS),
+        ({"v": True}, K.URL),
+        ({"v": None}, K.URL),
+    ],
+)
+def test_everything_else_still_passes_unless_enforced(
+    monkeypatch, mode, settings, declaration
+):
+    _set_mode(monkeypatch, mode)
+    guard_destinations(settings, {"v": declaration}, subject="s")
+
+
+@pytest.mark.parametrize("mode", NON_ENFORCING)
+@pytest.mark.parametrize("host", ["servfail.example", "does-not-exist.example"])
+def test_a_failed_lookup_passes_unless_enforced(monkeypatch, mode, host):
+    _set_mode(monkeypatch, mode)
+    guard_destinations({"host": host}, {"host": K.HOST}, subject="s")
+
+
+def test_a_timed_out_lookup_passes_while_off(monkeypatch):
+    _slow_dns(monkeypatch)
+    guard_destinations({"host": "slow.example"}, {"host": K.HOST}, subject="s")
+
+
+def test_an_address_is_judged_after_the_dns_budget_is_spent(monkeypatch):
+    # An address needs no lookup, so slow names in front of it do not hide it.
+    monkeypatch.setattr(destination, "DNS_CHECK_BUDGET_SECONDS", 0.0)
+    with pytest.raises(DestinationRefusedError):
+        guard_destinations(
+            {"c": "host=slow.example,169.254.169.254"}, {"c": K.PG_DSN}, subject="s"
+        )
+
+
+@pytest.mark.parametrize("url", ["http://localhost:11434", "http://10.0.0.5"])
+def test_off_looks_up_nothing_for_an_address_or_localhost(stub_dns, url):
+    guard_destinations({"api_base": url}, DECL, subject="adapter x")
+    assert stub_dns == []
+
+
+@pytest.mark.parametrize("mode", EVERY_MODE)
+def test_an_allowlisted_link_local_host_passes(monkeypatch, mode):
+    # Podman gives the host machine a link-local address.
+    _set_mode(monkeypatch, mode)
+    monkeypatch.setenv(ALLOWED_HOSTS_ENV, "host.containers.internal")
+    guard_destinations(
+        {"api_base": "http://host.containers.internal:11434"}, DECL, subject="s"
+    )
+
+
+def test_the_always_refused_message_does_not_ask_for_a_public_address(caplog):
+    with caplog.at_level(logging.WARNING), pytest.raises(DestinationRefusedError) as exc:
+        guard_destinations(
+            {"api_base": "http://linklocal.test/token"}, DECL, subject="adapter x"
+        )
+    message = str(exc.value)
+    assert "api_base" in message
+    assert "link-local" in message.lower()
+    assert "public address" not in message
+    assert "169.254" not in message
+    assert exc.value.refusals[0].reason == REFUSED_LINK_LOCAL_OR_METADATA
+    assert "guard refused adapter x" in caplog.text
+    assert "/token" not in caplog.text
+
+
+def test_report_logs_the_rest_when_it_refuses_a_link_local_field(monkeypatch, caplog):
+    monkeypatch.setenv(MODE_ENV, "report")
+    with caplog.at_level(logging.WARNING), pytest.raises(DestinationRefusedError) as exc:
+        guard_destinations(
+            {"a": "http://10.0.0.5", "b": "http://169.254.169.254"},
+            {"a": K.URL, "b": K.URL},
+            subject="s",
+        )
+    assert [r.field for r in exc.value.refusals] == ["b"]
+    lines = [r.getMessage() for r in caplog.records]
+    assert len(lines) == 2
+    assert any("would refuse" in line and "field=a" in line for line in lines)
+    assert any("guard refused" in line and "field=b" in line for line in lines)
+
+
+def test_off_survives_a_guard_error(caplog):
+    with caplog.at_level(logging.ERROR):
+        guard_destinations(PRIVATE, {"api_base": "hostname-typo"}, subject="adapter x")
+    assert "blocked nothing" in caplog.text
+
+
+def test_an_error_while_reporting_does_not_drop_a_refusal(monkeypatch, caplog):
+    monkeypatch.setenv(MODE_ENV, "report")
+
+    def broken(*_args):
+        raise RuntimeError("guard bug")
+
+    monkeypatch.setattr(destination, "_find_refusals", broken)
+    with caplog.at_level(logging.ERROR), pytest.raises(DestinationRefusedError):
+        guard_destinations(
+            {"api_base": "http://169.254.169.254"}, DECL, subject="adapter x"
+        )
+    assert "Destination guard failed on adapter x" in caplog.text
+
+
+# --------------------------------------------------------------------------- #
+# Values are read the way their client reads them, outside enforce too
+# --------------------------------------------------------------------------- #
+
+OFF_AND_REPORT = ["off", "report"]
+
+
+def _refused_reasons(settings, declaration):
+    with pytest.raises(DestinationRefusedError) as exc:
+        guard_destinations(settings, {"v": declaration}, subject="s")
+    return [r.reason for r in exc.value.refusals]
+
+
+@pytest.mark.parametrize(
+    ("url", "host", "port"),
+    [
+        ("//db.example.com:80", "db.example.com", 80),
+        ("///db.example.com:80/x", "db.example.com", 80),
+        ("db.example.com:6333", "db.example.com", 6333),
+        ("db.example.com/x?next=http://other.example", "db.example.com", None),
+        ("//db.example.com/x?next=http://other.example", "db.example.com", None),
+        ("http://db.example.com/x", "db.example.com", 80),
+    ],
+)
+def test_schemeless_url_with_leading_slashes_is_parsed(url, host, port):
+    assert destination._url_endpoints(url) == [destination._Endpoint(host, port)]
+
+
+@pytest.mark.parametrize("mode", OFF_AND_REPORT)
+@pytest.mark.parametrize(
+    "url",
+    [
+        "//169.254.10.1:80",
+        "///169.254.10.1:80",
+        "//linklocal.test:80",
+        "169.254.10.1:80/x?next=http://db.example.com",
+        # No host where one belongs: the text of the value is examined.
+        "http:///169.254.10.1",
+    ],
+)
+def test_url_host_is_checked_without_a_scheme_or_authority(monkeypatch, mode, url):
+    _set_mode(monkeypatch, mode)
+    assert _refused_reasons({"v": url}, K.URL) == [REFUSED_LINK_LOCAL_OR_METADATA]
+
+
+@pytest.mark.parametrize("mode", OFF_AND_REPORT)
+@pytest.mark.parametrize("url", ["//ollama:11434", "//10.0.0.5:6333", "http:///x"])
+def test_other_schemeless_urls_still_pass(monkeypatch, mode, url):
+    _set_mode(monkeypatch, mode)
+    guard_destinations({"v": url}, {"v": K.URL}, subject="s")
+
+
+IGNORED_BY_IDNA = ["\u00ad", "\u200b", "\u200d", "\u2060", "\ufe0f", "\ufeff"]
+
+
+@pytest.mark.parametrize("mode", OFF_AND_REPORT)
+@pytest.mark.parametrize("char", IGNORED_BY_IDNA)
+@pytest.mark.parametrize(
+    ("template", "declaration"),
+    [
+        ("1{}69.254.10.1", K.HOST),
+        ("http://1{}69.254.10.1:80/", K.URL),
+        ("//1{}69.254.10.1:80", K.URL),
+        ("tcp:1{}69.254.10.1,1433", K.MSSQL_SERVER),
+        ("host=1{}69.254.10.1 dbname=d", K.PG_DSN),
+        ("1{}69.254.10.1:1521/svc", K.ORACLE_DSN),
+        # A name is looked up in its normalized form.
+        ("link{}local.test", K.HOST),
+    ],
+)
+def test_host_is_normalized_before_the_check(
+    monkeypatch, mode, char, template, declaration
+):
+    _set_mode(monkeypatch, mode)
+    value = template.format(char)
+    assert _refused_reasons({"v": value}, declaration) == [REFUSED_LINK_LOCAL_OR_METADATA]
+
+
+@pytest.mark.parametrize("mode", OFF_AND_REPORT)
+@pytest.mark.parametrize("name", sorted(destination._ALWAYS_REFUSED_NAMES))
+def test_known_name_is_normalized_before_the_check(monkeypatch, mode, name):
+    _set_mode(monkeypatch, mode)
+    value = f"{name[:4]}\u00ad{name[4:]}"
+    assert _refused_reasons({"v": value}, K.HOST) == [REFUSED_LINK_LOCAL_OR_METADATA]
+
+
+def test_percent_encoded_host_is_normalized_before_the_check():
+    value = "http://1%C2%AD69.254.10.1/"
+    assert _refused_reasons({"v": value}, K.URL) == [REFUSED_LINK_LOCAL_OR_METADATA]
+
+
+@pytest.mark.parametrize("mode", OFF_AND_REPORT)
+@pytest.mark.parametrize(
+    "host", ["oll\u00adama", "b\u00fccher.example", "10.0\u200b.0.5"]
+)
+def test_other_non_ascii_hosts_still_pass(monkeypatch, mode, host):
+    _set_mode(monkeypatch, mode)
+    guard_destinations({"v": host}, {"v": K.HOST}, subject="s")
+
+
+@pytest.mark.parametrize("mode", OFF_AND_REPORT)
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        r"host=1\69.254.10.1,/tmp dbname=d",
+        r"host=/tmp,1\69.254.10.1",
+        r"host='1\69.254.10.1,@abstract'",
+        r"host=1\69.254.10.1,",
+        r"host=link\local.test,/tmp",
+        r"host=,db.example.com hostaddr=1\69.254.10.1,",
+        r"host=1\69.254.10.1,db.example.com port=5432,x",
+        "postgresql://linklocal.test,%2Ftmp/d",
+    ],
+)
+def test_readable_hosts_beside_a_socket_path_are_checked(monkeypatch, mode, dsn):
+    _set_mode(monkeypatch, mode)
+    assert _refused_reasons({"v": dsn}, K.PG_DSN) == [REFUSED_LINK_LOCAL_OR_METADATA]
+
+
+@pytest.mark.parametrize("mode", OFF_AND_REPORT)
+@pytest.mark.parametrize(
+    "dsn", [r"host=1\0.0.0.5,/tmp", "host=/tmp,db.example.com", "host=localhost,/tmp"]
+)
+def test_other_connection_strings_with_a_socket_path_still_pass(monkeypatch, mode, dsn):
+    _set_mode(monkeypatch, mode)
+    guard_destinations({"v": dsn}, {"v": K.PG_DSN}, subject="s")
+
+
+def test_enforce_still_refuses_a_socket_path_beside_a_host():
+    assert reasons({"v": "host=db.example.com,/tmp"}, {"v": K.PG_DSN}) == [
+        ("v", REFUSED_UNIX_SOCKET)
+    ]
+
+
+@pytest.mark.parametrize("mode", OFF_AND_REPORT)
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://169.254.\t10.1/",
+        "169.254.\n10.1:80",
+        "//169.254.\r10.1:80",
+        "\x00http://169.254.10.1",
+        "http://link\tlocal.test/",
+    ],
+)
+def test_url_whitespace_is_dropped_as_urllib_does(monkeypatch, mode, url):
+    _set_mode(monkeypatch, mode)
+    assert _refused_reasons({"v": url}, K.URL) == [REFUSED_LINK_LOCAL_OR_METADATA]
