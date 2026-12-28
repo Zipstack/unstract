@@ -435,6 +435,18 @@ class TestQueueing(MultiExtractorTestCase):
         assert set(self.released) == {str(children["kv"].id)}
         assert self.webhooks == [(parent.id, "failed")]
 
+    def test_a_leader_cancelled_before_its_dispatch_gives_the_slot_back(self):
+        """Nothing runs, so no finalize will ever release it."""
+        _, _, children = self.submit_queued()
+        AgentKVJob.objects.filter(id=children["kv"].id).update(
+            status=JobStatus.CANCELLED
+        )
+
+        assert queueing.promote_for_organization(self.org.id) == 0
+
+        assert self.dispatched == []
+        assert str(children["kv"].id) in self.released
+
     def test_a_job_that_waits_too_long_fails_with_its_children(self):
         _, parent, children = self.submit_queued()
         self._age(10**7, parent, *children.values())
