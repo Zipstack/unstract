@@ -6,11 +6,11 @@ import { mockApiKeyManagerDeps } from "../api-key-manager/mockApiKeyManagerDeps.
 /**
  * The deployment scope on the create and edit forms (UN-4630).
  *
- * The picker is required only while "Allow all API deployments" is unchecked.
- * Toggling a `required` rule on and off per render does not work on the Form
- * shim: react-hook-form merges each render's rules into the field's
- * registration and never drops a key, so a `required` added while the box was
- * unchecked survived ticking it and blocked every "Allow all" save.
+ * The picker is required only while "Allow all API deployments" is unchecked,
+ * so its `required` rule comes and goes between renders. react-hook-form merges
+ * each render's rules into the field, so this relies on the Form shim naming
+ * `required` even when unset; without that, the rule outlives ticking the box
+ * and blocks every "Allow all" save.
  */
 const KEYS_URL = "/api/v1/unstract/org_test/global-api-deployment/keys/";
 const DEPLOYMENTS_URL =
