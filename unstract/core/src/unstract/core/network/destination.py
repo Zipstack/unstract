@@ -15,9 +15,10 @@ the settings and those declarations. The host-level rules are
 ``ssrf.host_refusal``, shared with the webhook guard.
 
 Refused in every mode: link-local addresses (``169.254.0.0/16``, ``fe80::/10``)
-and the cloud metadata service (``fd00:ec2::254``, ``metadata.google.internal``),
-which almost no adapter or connector has a reason to use. See "Outside
-``enforce``" below. ``DESTINATION_GUARD_MODE`` decides about everything else.
+and cloud metadata services (``fd00:ec2::254``, ``100.100.100.200``,
+``metadata.google.internal``, ``metadata.goog``), which almost no adapter or
+connector has a reason to use. See "Outside ``enforce``" below.
+``DESTINATION_GUARD_MODE`` decides about everything else.
 
 Settings, read from the environment:
 
@@ -46,8 +47,10 @@ name can point at such an address as well as a literal can, but a lookup that
 fails, times out or finds nothing lets the name through. A value the guard
 cannot read is let through too, unless one of those addresses or names is
 written in it; names in such a value are not looked up, as it may hold a
-credential. An error in the guard itself is logged and blocks nothing.
-Google credentials are not judged.
+credential. A field naming more than ``MAX_HOSTS_PER_FIELD`` host and port pairs
+is refused here too, so the check is bounded. An error in the guard itself is
+logged and blocks nothing. Google credentials are not judged. The ceilings
+described at the end apply in every mode.
 
 The rest of this description is about ``enforce``, and what ``report`` logs.
 
@@ -217,8 +220,9 @@ _ALWAYS_REFUSED_NETWORKS = (
     ipaddress.ip_network("169.254.0.0/16"),  # NOSONAR - IPv4 link-local (RFC 3927)
     ipaddress.ip_network("fe80::/10"),  # NOSONAR - IPv6 link-local (RFC 4291)
     ipaddress.ip_network("fd00:ec2::254/128"),  # NOSONAR - AWS metadata over IPv6
+    ipaddress.ip_network("100.100.100.200/32"),  # NOSONAR - Alibaba Cloud metadata
 )
-_ALWAYS_REFUSED_NAMES = frozenset({"metadata.google.internal"})
+_ALWAYS_REFUSED_NAMES = frozenset({"metadata.google.internal", "metadata.goog"})
 # What separates hosts from the text around them in a value that does not parse.
 _NOT_HOST_CHARS_RE = re.compile(r"[^0-9A-Za-z._:-]+")
 
@@ -1276,35 +1280,37 @@ def _find_always_refused(
     check: _Check,
 ) -> list[DestinationRefusal]:
     """The declared destinations that are refused outside ``enforce`` too."""
-    raw_port = settings.get("port")
     refusals: list[DestinationRefusal] = []
     for field, declared in declarations.items():
         kind, value = _declared_value(settings, field, declared)
         if value is None or kind is DestinationKind.GCP_CREDENTIALS:
             continue
-        host = ""
-        endpoints = _readable_endpoints(kind, value)
-        if endpoints is None:
-            refused = _names_always_refused(value, check.allowed)
-        else:
-            if kind in (DestinationKind.HOST, DestinationKind.MSSQL_SERVER):
-                endpoints = _with_port(endpoints, _as_port(raw_port))
-            match = next((e for e in endpoints if check.always_refused(e)), None)
-            refused = match is not None
-            if match is not None:
-                host = _normalize_host(match.host)
-                host = host if _is_valid_host(host) else ""
-        if (
-            not refused
-            and kind in (DestinationKind.HOST, DestinationKind.MSSQL_SERVER)
-            and _is_bad_port(raw_port)
-        ):
-            refused = _names_always_refused(raw_port, check.allowed)
-        if refused:
-            refusals.append(
-                DestinationRefusal(field, kind, REFUSED_LINK_LOCAL_OR_METADATA, host)
-            )
+        found = _always_refusal(kind, value, settings.get("port"), check)
+        if found is not None:
+            refusals.append(DestinationRefusal(field, kind, *found))
     return refusals
+
+
+def _always_refusal(
+    kind: DestinationKind, value: Any, raw_port: Any, check: _Check
+) -> tuple[str, str] | None:
+    """Why one value is refused in every mode and the host to log, or None."""
+    endpoints = _readable_endpoints(kind, value)
+    if endpoints is None:
+        if _names_always_refused(value, check.allowed):
+            return REFUSED_LINK_LOCAL_OR_METADATA, ""
+        endpoints = []
+    if len(endpoints) > MAX_HOSTS_PER_FIELD:
+        return REFUSED_TOO_MANY_HOSTS, ""
+    if kind in (DestinationKind.HOST, DestinationKind.MSSQL_SERVER):
+        if _is_bad_port(raw_port) and _names_always_refused(raw_port, check.allowed):
+            return REFUSED_LINK_LOCAL_OR_METADATA, ""
+        endpoints = _with_port(endpoints, _as_port(raw_port))
+    for endpoint in endpoints:
+        if check.always_refused(endpoint):
+            host = _normalize_host(endpoint.host)
+            return REFUSED_LINK_LOCAL_OR_METADATA, host if _is_valid_host(host) else ""
+    return None
 
 
 def _readable_endpoints(kind: DestinationKind, value: Any) -> list[_Endpoint] | None:
@@ -1335,8 +1341,9 @@ def guard_destinations(
     qdrant|41f6...``. ``tenant`` (the organization) keys the per-tenant DNS cap
     and is logged; ``context`` adds identifiers such as the instance id. In
     ``enforce`` mode any refusal raises :class:`DestinationRefusedError`. In
-    the other modes only a link-local or metadata destination does; ``report``
-    logs the other refusals, and an error in the guard is only logged.
+    the other modes only a link-local or metadata destination, or a field with
+    too many hosts, does; ``report`` logs the other refusals, and an error in
+    the guard is only logged.
     """
     if not declarations:
         return

@@ -250,7 +250,8 @@ def test_off_mode_changes_nothing(monkeypatch):
 
 @pytest.mark.parametrize("mode", [None, "off", "report"])
 @pytest.mark.parametrize(
-    "host", ["169.254.169.254", "fe80::1", "metadata.google.internal"]
+    "host",
+    ["169.254.169.254", "100.100.100.200", "fe80::1", "metadata.google.internal"],
 )
 def test_link_local_and_metadata_hosts_are_refused_in_every_mode(monkeypatch, mode, host):
     monkeypatch.delenv(MODE_ENV, raising=False)

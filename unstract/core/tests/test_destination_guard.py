@@ -66,6 +66,7 @@ _FAKE_DNS = {
     "mixed.test": {"93.184.216.34", "169.254.10.1"},
     "linklocal6.test": {"fe80::1%eth0"},
     "host.containers.internal": {"169.254.1.2"},
+    "metadata100.test": {"100.100.100.200"},
 }
 
 
@@ -1484,7 +1485,10 @@ def _set_mode(monkeypatch, mode):
         "169.254.10.1:6333",
         "http://[fe80::1]:8080",
         "http://[fd00:ec2::254]/",
+        "http://100.100.100.200/",
+        "http://metadata100.test/v1",
         "http://metadata.google.internal/",
+        "http://metadata.goog/",
         "http://Metadata.Google.Internal.:80/",
         "http://linklocal.test/v1",
         "http://linklocal6.test/v1",
@@ -1503,6 +1507,8 @@ def test_link_local_and_metadata_are_refused_in_every_mode(monkeypatch, mode, ur
     "url",
     [
         "http://2852039166/",
+        "http://1684301000/",
+        "http://[::ffff:100.100.100.200]/",
         "http://0xa9fea9fe/",
         "http://0251.0376.0251.0376/",
         "http://[::ffff:169.254.169.254]/",
@@ -1543,6 +1549,7 @@ def test_every_destination_kind_is_covered_while_off(settings, declaration):
         ({"v": "host=169.254.169.254,/var/run/postgresql"}, K.PG_DSN),
         ({"v": "x@169.254.169.254/"}, K.HOST_FRAGMENT),
         ({"v": "x@metadata.google.internal/"}, K.HOST_FRAGMENT),
+        ({"v": "host=100.100.100.200,/var/run/postgresql"}, K.PG_DSN),
         ({"v": "db.example.com", "port": "1?hostaddr=169.254.169.254"}, K.HOST),
         ({"v": ["http://169.254.169.254"]}, K.URL),
     ],
@@ -1552,10 +1559,30 @@ def test_a_value_the_guard_cannot_read_is_refused_if_it_names_one(settings, decl
         guard_destinations(settings, {"v": declaration}, subject="s")
 
 
-def test_a_host_list_past_the_cap_is_still_read_to_the_end_while_off():
-    hosts = [f"10.0.0.{i}" for i in range(MAX_HOSTS_PER_FIELD + 1)] + ["169.254.169.254"]
+@pytest.mark.parametrize("mode", EVERY_MODE)
+def test_a_host_list_past_the_cap_is_refused_unread_in_every_mode(
+    monkeypatch, stub_dns, mode
+):
+    _set_mode(monkeypatch, mode)
+    hosts = ",".join(f"db{i}.example" for i in range(MAX_HOSTS_PER_FIELD + 1))
+    with pytest.raises(DestinationRefusedError) as exc:
+        guard_destinations({"c": f"host={hosts}"}, {"c": K.PG_DSN}, subject="s")
+    assert [r.reason for r in exc.value.refusals] == [REFUSED_TOO_MANY_HOSTS]
+    assert "too many hosts" in str(exc.value)
+    assert stub_dns == []
+
+
+def test_a_host_list_at_the_cap_is_read_to_the_end_while_off():
+    private = [f"10.0.0.{i}" for i in range(MAX_HOSTS_PER_FIELD - 1)]
+    guard_destinations(
+        {"c": f"host={','.join([*private, '10.0.1.1'])}"}, {"c": K.PG_DSN}, subject="s"
+    )
     with pytest.raises(DestinationRefusedError):
-        guard_destinations({"c": f"host={','.join(hosts)}"}, {"c": K.PG_DSN}, subject="s")
+        guard_destinations(
+            {"c": f"host={','.join([*private, '169.254.169.254'])}"},
+            {"c": K.PG_DSN},
+            subject="s",
+        )
 
 
 @pytest.mark.parametrize("mode", NON_ENFORCING)
@@ -1568,6 +1595,9 @@ def test_a_host_list_past_the_cap_is_still_read_to_the_end_while_off():
         ({"v": "http://10.0.0.5:9000"}, K.URL),
         ({"v": "172.16.3.4", "port": 5432}, K.HOST),
         ({"v": "192.168.1.20"}, K.HOST),
+        # The rest of the shared range around 100.100.100.200 (RFC 6598).
+        ({"v": "100.100.100.100"}, K.HOST),
+        ({"v": "100.100.100.201"}, K.HOST),
         ({"v": "http://ollama:11434"}, K.URL),
         ({"v": "http://internal.corp"}, K.URL),
         ({"v": "fd00::5"}, K.HOST),
@@ -1632,10 +1662,13 @@ def test_the_always_refused_message_does_not_ask_for_a_public_address(caplog):
             {"api_base": "http://linklocal.test/token"}, DECL, subject="adapter x"
         )
     message = str(exc.value)
-    assert "api_base" in message and "link-local" in message.lower()
-    assert "public address" not in message and "169.254" not in message
+    assert "api_base" in message
+    assert "link-local" in message.lower()
+    assert "public address" not in message
+    assert "169.254" not in message
     assert exc.value.refusals[0].reason == REFUSED_LINK_LOCAL_OR_METADATA
-    assert "guard refused adapter x" in caplog.text and "/token" not in caplog.text
+    assert "guard refused adapter x" in caplog.text
+    assert "/token" not in caplog.text
 
 
 def test_report_logs_the_rest_when_it_refuses_a_link_local_field(monkeypatch, caplog):
