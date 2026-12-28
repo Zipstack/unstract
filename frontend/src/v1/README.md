@@ -128,7 +128,9 @@ Every folder may import from itself. Test files may also import `test/`.
 ## Plugins
 
 - `lib/plugins/types.ts` names every slot. Pages and the shell render
-  `<Slot id props fallback />`; an empty or failed slot shows its fallback.
+  `<Slot id props fallback />`; an empty or failed slot shows its fallback,
+  unless `failed` is given. A route gate must pass `loading` and `failed`,
+  so it never fails open.
 - A plugin is `plugins/<id>/manifest.ts` (`satisfies PluginManifest`, only
   `import type`). `scripts/v1-plugins.mjs` rejects clashes on every build.
 - A manifest's `rail` lists the rail destinations it provides (ids from
