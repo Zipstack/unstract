@@ -54,6 +54,8 @@ and rules.
 
 - **Declare** a page in `app/registry/entries.ts` (`PAGES`) with its routes,
   the v0 mapping and its `access`, and add it to `app/pages.ts`. It stays v0.
+  Keys are `UN01`–`UN20`, `LW01`–`LW07`, `PORT-<NAME>` (a v0 page ported
+  without a redesign) or `DEMO-<NAME>`.
 - **Register** it at go-live by adding its key to `REGISTERED_PAGES`.
   `app/registry/validate.test.ts` checks every entry. `llm-whisperer` is a
   reserved first segment, so `/:orgName/...` never matches it.
@@ -66,8 +68,11 @@ and rules.
 
 - `V1App` loads the session once per page load; read it with `useSession()`
   from `@v1/lib/session`. v1 shares v0's cookies.
-- A registry entry's `access` picks its guard: `guest`, `authenticated`,
-  `admin` (not in OSS) or `platform-admin`.
+- A registry entry's `access` picks its guard: `guest`, `public`,
+  `authenticated`, `admin` (not in OSS) or `platform-admin`.
+- A `public` page renders for a guest and for a signed-in visitor, and reads
+  the session with `useOptionalSession()`. On a URL with `:orgName` it is
+  guarded as `authenticated`.
 - Permissions come from `lib/permissions.ts`. Hide what the user may not do;
   never show it disabled.
 
@@ -79,7 +84,8 @@ the only part that scrolls.
 - `RouteGate` wraps a signed-in page in `AppShell` for the product
   `shellProduct(entry)` picks: LLMWhisperer when every `v1Routes` pattern
   starts with `/llm-whisperer/:orgName/`, Document Studio when every one
-  starts with `/:orgName/`, otherwise no shell. Gates render outside the
+  starts with `/:orgName/`, otherwise no shell; a `public` page never gets
+  one. Gates render outside the
   shell; the page's error boundary and loading state render inside it.
 - Each product in `shell/destinations.ts` has its own rail and search
   source; a product with `search: null` shows no search.
@@ -130,7 +136,8 @@ Every folder may import from itself. Test files may also import `test/`.
   destination (Agentic Studio, Human Review, every LLMWhisperer item) only
   when a plugin declares it.
 - A page slot holds a whole cloud-only page: OSS declares the page and a host
-  that renders only the slot (`page.lw-account` in `pages/lw-account/`).
+  that renders only the slot (`page.lw-account`, `page.lw-marketplace` and
+  `page.lw-checkout`, each in its `pages/lw-*/` folder).
 - No plugin route is mounted yet; the first one teaches `VersionSwitch` to
   match it.
 

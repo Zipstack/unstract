@@ -4,14 +4,13 @@
  * through this module.
  *
  * It imports the frontend's own registry data, so the harness and the app
- * cannot drift. registry/types.ts promises that types.ts, entries.ts and
- * lib/oldVersion.ts stay importable without Vite (no `import.meta.env`, no
- * `@v1` alias, only relative imports). This also reads registry/validate.ts
- * and registry/patterns.ts (which validate.ts imports) and, in v1-ui.ts,
- * lib/theme.ts, which hold to the same today without promising it; if one
- * stops, every run fails at load, not silently. registry/live.ts reads
- * `import.meta.env` when it loads, and resolve.ts imports react-router, so
- * this module rebuilds what live.ts computes for the E2E image instead.
+ * cannot drift. registry/types.ts promises that types.ts, entries.ts,
+ * validate.ts, patterns.ts and lib/oldVersion.ts stay importable without Vite
+ * (no `import.meta.env`, no `@v1` alias, only relative imports). v1-ui.ts
+ * also reads lib/theme.ts, which holds to the same today without promising
+ * it; if one stops, every run fails at load, not silently. registry/live.ts
+ * reads `import.meta.env` when it loads, and resolve.ts imports react-router,
+ * so this module rebuilds what live.ts computes for the E2E image instead.
  */
 
 import {
