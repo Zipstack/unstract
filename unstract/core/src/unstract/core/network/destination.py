@@ -47,10 +47,13 @@ name can point at such an address as well as a literal can, but a lookup that
 fails, times out or finds nothing lets the name through. A value the guard
 cannot read is let through too, unless one of those addresses or names is
 written in it; names in such a value are not looked up, as it may hold a
-credential. A field naming more than ``MAX_HOSTS_PER_FIELD`` host and port pairs
-is refused here too, so the check is bounded. An error in the guard itself is
-logged and blocks nothing. Google credentials are not judged. The ceilings
-described at the end apply in every mode.
+credential. Where only part of a connection string is a host (a socket path
+beside one), the hosts that can be read are checked. A host that is not ASCII
+is checked in the form IDNA maps it to. A field naming more than
+``MAX_HOSTS_PER_FIELD`` host and port pairs is refused here too, so the check is
+bounded. An error in the guard itself is logged and blocks nothing. Google
+credentials are not judged. The ceilings described at the end apply in every
+mode.
 
 The rest of this description is about ``enforce``, and what ``report`` logs.
 
@@ -120,6 +123,7 @@ import logging
 import os
 import re
 import socket
+import stringprep
 import threading
 import time
 import unicodedata
@@ -225,6 +229,11 @@ _ALWAYS_REFUSED_NETWORKS = (
 _ALWAYS_REFUSED_NAMES = frozenset({"metadata.google.internal", "metadata.goog"})
 # What separates hosts from the text around them in a value that does not parse.
 _NOT_HOST_CHARS_RE = re.compile(r"[^0-9A-Za-z._:-]+")
+
+# What ``urllib.parse`` drops from a URL: these anywhere, and control characters
+# and spaces at the ends.
+_URL_DROPPED = str.maketrans("", "", "\t\r\n")
+_URL_STRIPPED = "".join(map(chr, range(0x21)))
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
@@ -780,7 +789,8 @@ def _url_endpoints(value: str) -> list[_Endpoint]:
     if scheme and scheme.group().lower().removesuffix("://").endswith("+srv"):
         # The driver finds the real hosts in SRV/TXT records, not this name.
         raise _Unparseable(REFUSED_UNSUPPORTED_TRANSPORT)
-    target = v if "://" in v else f"//{v}"
+    # ``host/x?next=http://y`` has no scheme, and ``//host`` already has slashes.
+    target = v if scheme else f"//{v.lstrip('/')}"
     try:
         parsed = urlparse(target)
         host = parsed.hostname
@@ -862,6 +872,19 @@ def _pg_keyvalue_pairs(value: str) -> dict[str, str]:
 
 def _pg_endpoints(value: str) -> list[_Endpoint]:
     """Every endpoint libpq could connect to for a connection string."""
+    endpoints = []
+    for entry in _pg_entries(value):
+        if isinstance(entry, _Unparseable):
+            raise entry
+        endpoints.append(entry)
+    return endpoints
+
+
+def _pg_entries(value: str) -> list[_Endpoint | _Unparseable]:
+    """Each entry of a connection string's host list: its endpoint, or why that
+    entry is not one. libpq tries the entries one by one, so one it cannot use
+    (or a socket path) does not keep it from connecting to the others.
+    """
     v = value.strip()
     scheme = _PG_URL_RE.match(v)
     if scheme:
@@ -886,24 +909,29 @@ def _pg_endpoints(value: str) -> list[_Endpoint]:
     hosts = hosts + [""] * (count - len(hosts))
     addrs = _aligned(addrs, count) if addrs else [""] * count
     ports = _aligned(ports, count) if ports else [""] * count
-    endpoints = []
+    entries: list[_Endpoint | _Unparseable] = []
     for host, addr, port in zip(hosts, addrs, ports, strict=True):
-        host, addr = host.strip(), addr.strip()
-        # An empty entry with no hostaddr behind it is the default socket
-        # directory, exactly like a host that is a path.
-        if host.startswith(("/", "@")) or (not host and not addr):
-            raise _Unparseable(REFUSED_UNIX_SOCKET)
-        if addr:
-            # libpq connects to hostaddr and never looks host up for the
-            # connection; host is still used for the certificate check, GSSAPI
-            # and .pgpass, none of which picks the address. hostaddr must be a
-            # numeric address, as libpq requires.
-            if _as_ip(addr) is None:
-                raise _Unparseable(REFUSED_UNPARSEABLE)
-            endpoints.append(_Endpoint(addr, _port_part(port)))
-        else:
-            endpoints.append(_Endpoint(host, _port_part(port)))
-    return endpoints
+        try:
+            entries.append(_pg_endpoint(host.strip(), addr.strip(), port))
+        except _Unparseable as e:
+            entries.append(e)
+    return entries
+
+
+def _pg_endpoint(host: str, addr: str, port: str) -> _Endpoint:
+    # An empty entry with no hostaddr behind it is the default socket
+    # directory, exactly like a host that is a path.
+    if host.startswith(("/", "@")) or (not host and not addr):
+        raise _Unparseable(REFUSED_UNIX_SOCKET)
+    if addr:
+        # libpq connects to hostaddr and never looks host up for the
+        # connection; host is still used for the certificate check, GSSAPI
+        # and .pgpass, none of which picks the address. hostaddr must be a
+        # numeric address, as libpq requires.
+        if _as_ip(addr) is None:
+            raise _Unparseable(REFUSED_UNPARSEABLE)
+        return _Endpoint(addr, _port_part(port))
+    return _Endpoint(host, _port_part(port))
 
 
 def _pg_url_parts(rest: str) -> tuple[list[str], list[str], dict[str, str]]:
@@ -1065,13 +1093,34 @@ def _is_always_refused(host: str) -> bool:
     return any(ip in net for net in _ALWAYS_REFUSED_NETWORKS)
 
 
+def _is_ignored_in_host(char: str) -> bool:
+    """Whether IDNA maps a character to nothing. IDNA 2003 lists them in
+    stringprep table B.1; the format characters and variation selectors added
+    here cover the later tables (UTS #46).
+    """
+    return (
+        stringprep.in_table_b1(char)
+        or unicodedata.category(char) == "Cf"
+        or "\U000e0100" <= char <= "\U000e01ef"
+    )
+
+
+def _map_as_idna(text: str) -> str:
+    """``text`` as a client's IDNA mapping leaves it: compatibility forms
+    folded, ignored characters dropped, the ideographic full stop a dot.
+    """
+    if text.isascii():
+        return text
+    mapped = unicodedata.normalize("NFKC", text).replace("\u3002", ".")
+    return "".join(c for c in mapped if not _is_ignored_in_host(c))
+
+
 def _names_always_refused(value: Any, allowed: frozenset[str]) -> bool:
     """Whether a value the guard cannot parse has an always-refused host
     written in it. Only the text is examined; nothing is looked up.
     """
-    # NFKC and the ideographic full stop: how clients map a non-ASCII host.
-    raw = unicodedata.normalize("NFKC", str(value)).replace("\u3002", ".")
-    for text in (raw, unquote(raw)):
+    raw = _map_as_idna(str(value))
+    for text in (raw, _map_as_idna(unquote(raw))):
         for token in _NOT_HOST_CHARS_RE.split(text):
             # Whole for an IPv6 address, in parts for ``host:port``.
             for part in (token, *token.split(":")):
@@ -1124,6 +1173,8 @@ class _Check:
         fails, times out or finds nothing is not.
         """
         host = _normalize_host(endpoint.host)
+        if not _is_valid_host(host):
+            host = _normalize_host(_map_as_idna(endpoint.host))
         if not _is_valid_host(host):
             return _names_always_refused(endpoint.host, self.allowed)
         if host in self.allowed or _is_trusted(endpoint, self.trusted):
@@ -1295,11 +1346,11 @@ def _always_refusal(
     kind: DestinationKind, value: Any, raw_port: Any, check: _Check
 ) -> tuple[str, str] | None:
     """Why one value is refused in every mode and the host to log, or None."""
-    endpoints = _readable_endpoints(kind, value)
-    if endpoints is None:
-        if _names_always_refused(value, check.allowed):
-            return REFUSED_LINK_LOCAL_OR_METADATA, ""
-        endpoints = []
+    if kind is DestinationKind.URL and isinstance(value, str):
+        value = value.translate(_URL_DROPPED).strip(_URL_STRIPPED)
+    endpoints, complete = _readable_endpoints(kind, value)
+    if not complete and _names_always_refused(value, check.allowed):
+        return REFUSED_LINK_LOCAL_OR_METADATA, ""
     if len(endpoints) > MAX_HOSTS_PER_FIELD:
         return REFUSED_TOO_MANY_HOSTS, ""
     if kind in (DestinationKind.HOST, DestinationKind.MSSQL_SERVER):
@@ -1313,18 +1364,28 @@ def _always_refusal(
     return None
 
 
-def _readable_endpoints(kind: DestinationKind, value: Any) -> list[_Endpoint] | None:
-    """The distinct endpoints a value names, or None if it cannot be read."""
+def _readable_endpoints(
+    kind: DestinationKind, value: Any
+) -> tuple[list[_Endpoint], bool]:
+    """The distinct endpoints that can be read from a value, and whether that
+    is all of it. An endpoint without a host does not count as read.
+    """
     if isinstance(value, int | float) and value is not True:
         value = str(value)
     if not isinstance(value, str):
-        return None
+        return [], False
     if kind is DestinationKind.HOST_FRAGMENT:
-        return [] if _HOST_FRAGMENT_RE.match(value.strip()) else None
+        return [], bool(_HOST_FRAGMENT_RE.match(value.strip()))
+    entries: list[_Endpoint | _Unparseable]
     try:
-        return list(dict.fromkeys(_ENDPOINT_PARSERS[kind](value)))
+        if kind is DestinationKind.PG_DSN:
+            entries = _pg_entries(value)
+        else:
+            entries = list(_ENDPOINT_PARSERS[kind](value))
     except _Unparseable:
-        return None
+        return [], False
+    read = [e for e in entries if isinstance(e, _Endpoint) and _normalize_host(e.host)]
+    return list(dict.fromkeys(read)), len(read) == len(entries)
 
 
 def guard_destinations(

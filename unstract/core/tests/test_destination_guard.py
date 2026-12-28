@@ -1704,3 +1704,153 @@ def test_an_error_while_reporting_does_not_drop_a_refusal(monkeypatch, caplog):
             {"api_base": "http://169.254.169.254"}, DECL, subject="adapter x"
         )
     assert "Destination guard failed on adapter x" in caplog.text
+
+
+# --------------------------------------------------------------------------- #
+# Values are read the way their client reads them, outside enforce too
+# --------------------------------------------------------------------------- #
+
+OFF_AND_REPORT = ["off", "report"]
+
+
+def _refused_reasons(settings, declaration):
+    with pytest.raises(DestinationRefusedError) as exc:
+        guard_destinations(settings, {"v": declaration}, subject="s")
+    return [r.reason for r in exc.value.refusals]
+
+
+@pytest.mark.parametrize(
+    ("url", "host", "port"),
+    [
+        ("//db.example.com:80", "db.example.com", 80),
+        ("///db.example.com:80/x", "db.example.com", 80),
+        ("db.example.com:6333", "db.example.com", 6333),
+        ("db.example.com/x?next=http://other.example", "db.example.com", None),
+        ("//db.example.com/x?next=http://other.example", "db.example.com", None),
+        ("http://db.example.com/x", "db.example.com", 80),
+    ],
+)
+def test_schemeless_url_with_leading_slashes_is_parsed(url, host, port):
+    assert destination._url_endpoints(url) == [destination._Endpoint(host, port)]
+
+
+@pytest.mark.parametrize("mode", OFF_AND_REPORT)
+@pytest.mark.parametrize(
+    "url",
+    [
+        "//169.254.10.1:80",
+        "///169.254.10.1:80",
+        "//linklocal.test:80",
+        "169.254.10.1:80/x?next=http://db.example.com",
+        # No host where one belongs: the text of the value is examined.
+        "http:///169.254.10.1",
+    ],
+)
+def test_url_host_is_checked_without_a_scheme_or_authority(monkeypatch, mode, url):
+    _set_mode(monkeypatch, mode)
+    assert _refused_reasons({"v": url}, K.URL) == [REFUSED_LINK_LOCAL_OR_METADATA]
+
+
+@pytest.mark.parametrize("mode", OFF_AND_REPORT)
+@pytest.mark.parametrize("url", ["//ollama:11434", "//10.0.0.5:6333", "http:///x"])
+def test_other_schemeless_urls_still_pass(monkeypatch, mode, url):
+    _set_mode(monkeypatch, mode)
+    guard_destinations({"v": url}, {"v": K.URL}, subject="s")
+
+
+IGNORED_BY_IDNA = ["\u00ad", "\u200b", "\u200d", "\u2060", "\ufe0f", "\ufeff"]
+
+
+@pytest.mark.parametrize("mode", OFF_AND_REPORT)
+@pytest.mark.parametrize("char", IGNORED_BY_IDNA)
+@pytest.mark.parametrize(
+    ("template", "declaration"),
+    [
+        ("1{}69.254.10.1", K.HOST),
+        ("http://1{}69.254.10.1:80/", K.URL),
+        ("//1{}69.254.10.1:80", K.URL),
+        ("tcp:1{}69.254.10.1,1433", K.MSSQL_SERVER),
+        ("host=1{}69.254.10.1 dbname=d", K.PG_DSN),
+        ("1{}69.254.10.1:1521/svc", K.ORACLE_DSN),
+        # A name is looked up in its normalized form.
+        ("link{}local.test", K.HOST),
+    ],
+)
+def test_host_is_normalized_before_the_check(
+    monkeypatch, mode, char, template, declaration
+):
+    _set_mode(monkeypatch, mode)
+    value = template.format(char)
+    assert _refused_reasons({"v": value}, declaration) == [REFUSED_LINK_LOCAL_OR_METADATA]
+
+
+@pytest.mark.parametrize("mode", OFF_AND_REPORT)
+@pytest.mark.parametrize("name", sorted(destination._ALWAYS_REFUSED_NAMES))
+def test_known_name_is_normalized_before_the_check(monkeypatch, mode, name):
+    _set_mode(monkeypatch, mode)
+    value = f"{name[:4]}\u00ad{name[4:]}"
+    assert _refused_reasons({"v": value}, K.HOST) == [REFUSED_LINK_LOCAL_OR_METADATA]
+
+
+def test_percent_encoded_host_is_normalized_before_the_check():
+    value = "http://1%C2%AD69.254.10.1/"
+    assert _refused_reasons({"v": value}, K.URL) == [REFUSED_LINK_LOCAL_OR_METADATA]
+
+
+@pytest.mark.parametrize("mode", OFF_AND_REPORT)
+@pytest.mark.parametrize(
+    "host", ["oll\u00adama", "b\u00fccher.example", "10.0\u200b.0.5"]
+)
+def test_other_non_ascii_hosts_still_pass(monkeypatch, mode, host):
+    _set_mode(monkeypatch, mode)
+    guard_destinations({"v": host}, {"v": K.HOST}, subject="s")
+
+
+@pytest.mark.parametrize("mode", OFF_AND_REPORT)
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        r"host=1\69.254.10.1,/tmp dbname=d",
+        r"host=/tmp,1\69.254.10.1",
+        r"host='1\69.254.10.1,@abstract'",
+        r"host=1\69.254.10.1,",
+        r"host=link\local.test,/tmp",
+        r"host=,db.example.com hostaddr=1\69.254.10.1,",
+        r"host=1\69.254.10.1,db.example.com port=5432,x",
+        "postgresql://linklocal.test,%2Ftmp/d",
+    ],
+)
+def test_readable_hosts_beside_a_socket_path_are_checked(monkeypatch, mode, dsn):
+    _set_mode(monkeypatch, mode)
+    assert _refused_reasons({"v": dsn}, K.PG_DSN) == [REFUSED_LINK_LOCAL_OR_METADATA]
+
+
+@pytest.mark.parametrize("mode", OFF_AND_REPORT)
+@pytest.mark.parametrize(
+    "dsn", [r"host=1\0.0.0.5,/tmp", "host=/tmp,db.example.com", "host=localhost,/tmp"]
+)
+def test_other_connection_strings_with_a_socket_path_still_pass(monkeypatch, mode, dsn):
+    _set_mode(monkeypatch, mode)
+    guard_destinations({"v": dsn}, {"v": K.PG_DSN}, subject="s")
+
+
+def test_enforce_still_refuses_a_socket_path_beside_a_host():
+    assert reasons({"v": "host=db.example.com,/tmp"}, {"v": K.PG_DSN}) == [
+        ("v", REFUSED_UNIX_SOCKET)
+    ]
+
+
+@pytest.mark.parametrize("mode", OFF_AND_REPORT)
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://169.254.\t10.1/",
+        "169.254.\n10.1:80",
+        "//169.254.\r10.1:80",
+        "\x00http://169.254.10.1",
+        "http://link\tlocal.test/",
+    ],
+)
+def test_url_whitespace_is_dropped_as_urllib_does(monkeypatch, mode, url):
+    _set_mode(monkeypatch, mode)
+    assert _refused_reasons({"v": url}, K.URL) == [REFUSED_LINK_LOCAL_OR_METADATA]
