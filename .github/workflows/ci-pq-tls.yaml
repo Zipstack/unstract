@@ -1,7 +1,7 @@
 name: Post-quantum TLS readiness
 
 # Fails when a Python image or a TLS-bundling dependency would drop hybrid
-# post-quantum TLS. Rules and floors: .github/scripts/check_pq_tls.py.
+# post-quantum TLS. Rules and floors: https://github.com/Zipstack/pq-tls-check.
 #
 # No `paths` filter: the check takes seconds, and an untriggered workflow
 # reports no check run, so a required check would wait forever.
@@ -36,9 +36,5 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Test the checker
-        working-directory: .github/scripts
-        run: python -m unittest -v test_check_pq_tls
-
-      - name: Check base images and dependency floors
-        run: python .github/scripts/check_pq_tls.py
+      # Pinned to a commit on that repository's main. Review its diff before a bump.
+      - uses: Zipstack/pq-tls-check@8aa9451bca4648f9adfd3da20e78aee79d3e3e97 # main, 2026-12-28
