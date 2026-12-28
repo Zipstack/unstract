@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from typing import Any, ClassVar
 
 from unstract.core.network.destination import DestinationKind
+
 from unstract.sdk1.adapters.x2text.dto import TextExtractionResult
 from unstract.sdk1.adapters.x2text.helper import UnstructuredHelper
 from unstract.sdk1.adapters.x2text.x2text_adapter import X2TextAdapter

@@ -2,6 +2,7 @@ from collections.abc import Mapping
 from typing import Any, ClassVar
 
 from unstract.core.network.destination import DestinationKind
+
 from unstract.sdk1.adapters.base1 import BaseAdapter, OllamaLLMParameters
 from unstract.sdk1.adapters.enums import AdapterTypes
 
