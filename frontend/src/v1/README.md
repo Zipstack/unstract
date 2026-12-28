@@ -54,11 +54,12 @@ and rules.
 
 - **Declare** a page in `app/registry/entries.ts` (`PAGES`) with its routes,
   the v0 mapping and its `access`, and add it to `app/pages.ts`. It stays v0.
-  Keys are `UN01`–`UN20`, `LW01`–`LW07`, `PORT-<NAME>` (a v0 page ported
+  Keys are `UN01`–`UN20`, `LW01`–`LW07`, `AH01`–`AH07`, `PORT-<NAME>` (a v0 page ported
   without a redesign) or `DEMO-<NAME>`.
 - **Register** it at go-live by adding its key to `REGISTERED_PAGES`.
-  `app/registry/validate.test.ts` checks every entry. `llm-whisperer` is a
-  reserved first segment, so `/:orgName/...` never matches it.
+  `app/registry/validate.test.ts` checks every entry. `llm-whisperer` and
+  `verticals` are reserved first segments, so `/:orgName/...` never matches
+  them.
 - `VITE_V1_DEV_ROUTES=true` adds demo pages and the
   `localStorage["unstract.v1.preview"]` page preview.
 - `VITE_DISTRIBUTION` (`oss` default, `cloud`, `onprem`) drops entries and
@@ -73,6 +74,9 @@ and rules.
 - A `public` page renders for a guest and for a signed-in visitor, and reads
   the session with `useOptionalSession()`. On a URL with `:orgName` it is
   guarded as `authenticated`.
+- On a signed-in route without `:orgName` (API Hub's, LLMWhisperer's
+  checkout and marketplace), the organisation is re-checked on open and on
+  window focus; if another tab switched it, the page offers a reload.
 - Permissions come from `lib/permissions.ts`. Hide what the user may not do;
   never show it disabled.
 
@@ -83,12 +87,14 @@ the only part that scrolls.
 
 - `RouteGate` wraps a signed-in page in `AppShell` for the product
   `shellProduct(entry)` picks: LLMWhisperer when every `v1Routes` pattern
-  starts with `/llm-whisperer/:orgName/`, Document Studio when every one
-  starts with `/:orgName/`, otherwise no shell; a `public` page never gets
+  starts with `/llm-whisperer/:orgName`, API Hub when every one starts with
+  `/verticals`, Document Studio when every one starts with `/:orgName`,
+  otherwise no shell; a `public` page never gets
   one. Gates render outside the
   shell; the page's error boundary and loading state render inside it.
 - Each product in `shell/destinations.ts` has its own rail and search
-  source; a product with `search: null` shows no search.
+  source; a product with `search: null` shows no search. A `staffOnly`
+  destination shows only when `user.isStaff` is true.
 - A page names itself with `ContextBar` (`title`, `back`, `subtitle`,
   `actions`), which renders its `<h1>`, and adds a `TabBar` for tabs. Both
   portal into the shell's bars; the page renders the selected tab and drives
@@ -135,11 +141,13 @@ Every folder may import from itself. Test files may also import `test/`.
   `import type`). `scripts/v1-plugins.mjs` rejects clashes on every build.
 - A manifest's `rail` lists the rail destinations it provides (ids from
   `RAIL_DESTINATIONS` in `lib/rail.ts`); the shell shows a plugin-only
-  destination (Agentic Studio, Human Review, every LLMWhisperer item) only
+  destination (Agentic Studio, Human Review, every LLMWhisperer and API Hub
+  item) only
   when a plugin declares it.
 - A page slot holds a whole cloud-only page: OSS declares the page and a host
   that renders only the slot (`page.lw-account`, `page.lw-marketplace` and
-  `page.lw-checkout`, each in its `pages/lw-*/` folder).
+  `page.lw-checkout` in `pages/lw-*/`; `page.hub-home` and
+  `page.hub-subscriptions` in `pages/hub/`).
 - No plugin route is mounted yet; the first one teaches `VersionSwitch` to
   match it.
 
