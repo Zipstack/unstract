@@ -22,7 +22,6 @@ def _validated(record: dict) -> dict:
 
 @pytest.mark.parametrize("field", ["workflow_id", "execution_id"])
 def test_a_run_outside_any_workflow_is_accepted(field):
-    """Null, blank and missing all store the same blank id."""
     assert _validated(_record(**{field: None}))[field] == ""
     assert _validated(_record(**{field: ""}))[field] == ""
     assert _validated(_record())[field] == ""

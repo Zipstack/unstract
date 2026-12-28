@@ -30,8 +30,7 @@ class UsageRecordCreateSerializer(serializers.Serializer):
     model_name = serializers.CharField(required=True, allow_blank=False)
     usage_type = serializers.CharField(required=True, allow_blank=False)
 
-    # Null as well as "": a run that belongs to no workflow (the Studios) may
-    # send either, and refusing null would lose the whole batch's usage.
+    # Studio runs may send null; store it like a missing id.
     workflow_id = serializers.CharField(
         required=False, allow_blank=True, allow_null=True, default=""
     )
