@@ -839,7 +839,7 @@ def retired_lines(repo):
         return []
     return [
         "",
-        f"Retired lines (newest {RETIRED_SHOWN}; all: `git tag -n1 -l 'retired/*'`):",
+        f"**Retired lines** (up to {RETIRED_SHOWN} newest; all: `git tag -n1 -l 'retired/*'`):",
         *out,
     ]
 
