@@ -16,6 +16,7 @@ import useRequestUrl from "../../../hooks/useRequestUrl";
 import { useAlertStore } from "../../../store/alert-store";
 import { LogsRefreshControls } from "../logs-refresh-controls/LogsRefreshControls";
 import "./AgentKvJobLogs.css";
+import { extractorLabel } from "./extractorLabel";
 
 const LEVELS = ["INFO", "WARN", "ERROR"];
 
@@ -46,13 +47,8 @@ const TERMINAL_STATES = new Set(["COMPLETED", "FAILED", "CANCELLED"]);
 // that the thing doing the polling disagrees with.
 const REFRESH_MS = 30000;
 
-// Four different nothings, and the distinction matters to whoever is reading.
-function emptyLogText(level, extractor, unavailable) {
-  // Ahead of `unavailable`: a `table` job never writes a log, which is the more
-  // useful answer than its retention state when both are true of it.
-  if (extractor === "table") {
-    return "The table extractor does not write an execution log";
-  }
+// Three different nothings, and the distinction matters to whoever is reading.
+function emptyLogText(level, unavailable) {
   // Asserts neither that a log once existed nor that anything has been deleted.
   // Both would be false somewhere: a job older than the log feature never had
   // one, and the refusal also fires on a bare `expires_at` with the files still
@@ -187,6 +183,7 @@ const AgentKvJobLogs = () => {
           time: formattedDateTimeWithSeconds(line?.event_time),
           level: line?.level,
           stage: line?.stage,
+          extractor: line?.extractor,
           message: line?.message,
         })),
       );
@@ -358,6 +355,20 @@ const AgentKvJobLogs = () => {
       // honestly; carrying the previous line's stage down would be a guess.
       render: (_, record) => record?.stage || "-",
     },
+    // Only for a job that ran both extractors, whose log interleaves the
+    // lines of both runs. On a single-extractor job every row would repeat
+    // the extractor already shown in the header.
+    ...(job?.extractor === "multi"
+      ? [
+          {
+            title: "Extractor",
+            dataIndex: "extractor",
+            key: "extractor",
+            width: 100,
+            render: (_, record) => record?.extractor || "-",
+          },
+        ]
+      : []),
     {
       title: "Message",
       dataIndex: "message",
@@ -453,7 +464,9 @@ const AgentKvJobLogs = () => {
             </span>
             <span>
               <Typography.Text type="secondary">Extractor </Typography.Text>
-              <Typography.Text strong>{job?.extractor || "-"}</Typography.Text>
+              <Typography.Text strong>
+                {extractorLabel(job?.extractor)}
+              </Typography.Text>
             </span>
             <span>
               <Typography.Text type="secondary">Pages </Typography.Text>
@@ -519,7 +532,7 @@ const AgentKvJobLogs = () => {
             }
           }}
           locale={{
-            emptyText: emptyLogText(level, job?.extractor, logUnavailable),
+            emptyText: emptyLogText(level, logUnavailable),
           }}
         />
       </div>

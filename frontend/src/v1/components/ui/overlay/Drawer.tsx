@@ -50,7 +50,7 @@ type PanelProps = Omit<
     actions?: ReactNode;
     /** While true, Escape, a click outside and the close button do nothing. */
     busy?: boolean;
-    /** The sections, a skeleton while loading, or an InlineAlert on error. */
+    /** The sections; a page passes its `QueryView` for loading and error. */
     children: ReactNode;
   }>;
 

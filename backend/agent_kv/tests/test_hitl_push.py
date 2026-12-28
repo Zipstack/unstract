@@ -31,6 +31,7 @@ def _job(queue="high-value-invoices", **over):
     job.hitl_queue_name = queue
     job.organization = _Org()
     job.input_ref = "unstract/agent_kv/org_abc123/11111111/input.pdf"
+    job.input_name = ""
     job.status = "COMPLETED"
     job.extractor = "kv"
     job.custom_data = {"vendor": "Acme"}
@@ -44,6 +45,11 @@ def _job(queue="high-value-invoices", **over):
     # configured review lifetime, `_ttl_kwarg` would probe the plugin for
     # `ttl_seconds` on every push, and `int(<MagicMock>)` would raise.
     job.hitl_ttl_hours = None
+    # Same trap once more: a truthy attribute here makes EVERY job a packet
+    # push, which bypasses the rules gate -- so the whole rules half of this
+    # file would stop exercising the thing it names. `""` is the default a
+    # real row carries.
+    job.hitl_packet_id = ""
     job.api_key_id = None
     for k, v in over.items():
         setattr(job, k, v)
@@ -76,7 +82,7 @@ def _plugin(returns=None):
 
 
 def _without_ttl_seconds():
-    """A review app whose `enqueue_api_record` predates `ttl_seconds`.
+    """A review app whose `enqueue_api_record` takes only the original keywords.
 
     A bare `MagicMock` has signature `(*args, **kwargs)`, which `inspect`
     reports as taking no named `ttl_seconds` -- so it already stands in for
@@ -720,6 +726,7 @@ class TestTheGateFailsOpen:
             hitl_queue_name = "high-value-invoices"
             organization = _Org()
             input_ref = "x/input.pdf"
+            input_name = ""
             status = "COMPLETED"
             extractor = "kv"
             custom_data = None
@@ -767,6 +774,7 @@ class TestWhatTheRecordCarries:
 
         metadata = plugin.enqueue_api_record.call_args.kwargs["metadata"]
         assert metadata["agent_kv_key_id"] == str(key_id)
+        assert metadata["job_id"] == "11111111-2222-3333-4444-555555555555"
 
     def test_a_job_whose_key_was_deleted_carries_no_key_id(self):
         """`AgentKVJob.api_key` is SET_NULL, so this is a real row state."""
@@ -1061,3 +1069,285 @@ class TestTheResolvedTtlReachesThePush:
 
         assert "ttl_seconds" not in older.enqueue_api_record.call_args.kwargs
         assert "does not accept one" in caplog.text
+
+
+@pytest.mark.usefixtures("hitl_on")
+class TestRawViewGetsTheOcrText:
+    """The OCR text reaches the push as `extracted_text`, for Raw View."""
+
+    def test_the_text_goes_as_extracted_text(self):
+        plugin = _plugin()
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            hitl.push_completed_job(_job(), {}, review_text="L1:    Pasta COA")
+
+        assert (
+            plugin.enqueue_api_record.call_args.kwargs["extracted_text"]
+            == "L1:    Pasta COA"
+        )
+
+    def test_no_text_means_no_keyword(self):
+        plugin = _plugin()
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            hitl.push_completed_job(_job(), {})
+
+        assert "extracted_text" not in plugin.enqueue_api_record.call_args.kwargs
+
+    def test_no_text_is_logged_for_each_job(self, caplog):
+        plugin = _plugin()
+        first, second = _job(), _job()
+        second.id = "99999999-2222-3333-4444-555555555555"
+        with (
+            mock.patch.object(hitl, "_review_plugin", return_value=plugin),
+            caplog.at_level(logging.INFO, logger=hitl.logger.name),
+        ):
+            hitl.push_completed_job(first, {})
+            hitl.push_completed_job(second, {})
+
+        logged = [
+            r.getMessage() for r in caplog.records if "has no OCR text" in r.getMessage()
+        ]
+        assert logged == [
+            f"agentic-extract: job {first.id} has no OCR text; its review record "
+            "opens without Raw View",
+            f"agentic-extract: job {second.id} has no OCR text; its review record "
+            "opens without Raw View",
+        ]
+
+    def test_a_review_app_that_cannot_take_it_still_gets_the_push(self):
+        older = mock.MagicMock()
+        older.enqueue_api_record = _without_ttl_seconds()
+        with mock.patch.object(hitl, "_review_plugin", return_value=older):
+            assert hitl.push_completed_job(_job(), {}, review_text="L1:    a") is True
+
+        assert "extracted_text" not in older.enqueue_api_record.call_args.kwargs
+
+    def test_a_review_app_that_cannot_take_it_is_logged(self, caplog):
+        older = mock.MagicMock()
+        older.enqueue_api_record = _without_ttl_seconds()
+        hitl._MISSING_LOGGED.discard("text")
+        hitl._MISSING_LOGGED.add(
+            "file"
+        )  # the file_content warning must not silence this one
+        with (
+            mock.patch.object(hitl, "_review_plugin", return_value=older),
+            caplog.at_level(logging.WARNING, logger=hitl.logger.name),
+        ):
+            hitl.push_completed_job(_job(), {}, review_text="L1:    a")
+            hitl.push_completed_job(_job(), {}, review_text="L1:    a")
+
+        assert caplog.text.count("opens without Raw View") == 1
+
+
+class TestPopReviewText:
+    def test_it_is_removed_from_the_result_and_returned(self):
+        result = {"record": {}, "_review_text": "L1:    a"}
+
+        assert hitl.pop_review_text(result) == "L1:    a"
+        assert result == {"record": {}}
+
+    @pytest.mark.parametrize(
+        "result", [{}, None, {"_review_text": "  "}, {"_review_text": 3}]
+    )
+    def test_nothing_usable_is_none(self, result):
+        assert hitl.pop_review_text(result) is None
+        assert "_review_text" not in (result or {})
+
+    def test_a_value_that_is_not_text_is_logged_by_type(self, caplog):
+        with caplog.at_level(logging.WARNING, logger=hitl.logger.name):
+            assert hitl.pop_review_text({"_review_text": ["L1:    a"]}, "job-7") is None
+
+        assert "job job-7 review text arrived as list" in caplog.text
+        assert "L1:" not in caplog.text
+
+    def test_nul_is_removed(self):
+        assert hitl.pop_review_text({"_review_text": "L1:    a\x00b"}) == "L1:    ab"
+
+    def test_a_lone_surrogate_is_replaced(self):
+        text = hitl.pop_review_text({"_review_text": "L1:    a\ud800b"})
+
+        assert text == "L1:    a?b"
+        text.encode("utf-8")
+
+
+# The app that predates `hitl_packet_id` is the same spelled-out original
+# signature `_without_ttl_seconds` already builds -- one entry point that takes
+# neither parameter -- so this is an alias rather than a second copy. The name
+# is kept because it says which probe the test below is about; the fake also
+# lacks `ttl_seconds`, which these tests do not exercise (`hitl_ttl_hours` is
+# None on `_job`).
+_without_packet_id = _without_ttl_seconds
+
+
+@pytest.mark.usefixtures("hitl_on")
+class TestANamedPacketIsAnUnconditionalPush:
+    """`hitl_packet_id` beats the queue name and the rules.
+
+    The same precedence the API-deployment endpoint enforces, whose first
+    branch is "packet_id takes precedence - always push to packet queue".
+    """
+
+    def test_a_packet_reaches_the_review_app(self):
+        plugin = _plugin()
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            assert hitl.push_completed_job(_job(hitl_packet_id="pkt_4f2a"), {}) is True
+
+        assert plugin.enqueue_api_record.call_args.kwargs["hitl_packet_id"] == "pkt_4f2a"
+
+    def test_a_packet_with_no_queue_still_pushes(self):
+        # The gate at the top of the push used to be "no queue name, no push".
+        plugin = _plugin()
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            job = _job(queue="", hitl_packet_id="pkt_4f2a")
+            assert hitl.push_completed_job(job, {}) is True
+
+        kwargs = plugin.enqueue_api_record.call_args.kwargs
+        assert kwargs["hitl_packet_id"] == "pkt_4f2a"
+        # Sent empty rather than omitted: it is a required parameter of the
+        # entry point, and omitting it would be a `TypeError` inside the push.
+        assert kwargs["hitl_queue_name"] == ""
+
+    def test_neither_a_queue_nor_a_packet_is_still_a_silent_no_op(self):
+        plugin = _plugin()
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            assert hitl.push_completed_job(_job(queue="", hitl_packet_id=""), {}) is False
+
+        assert not plugin.enqueue_api_record.called
+
+    def test_the_rules_gate_is_not_consulted_at_all(self):
+        # Rules beside a packet are refused at submit and dropped by the
+        # resolver, so a row carrying both is already a defect -- the packet
+        # must still win rather than letting a stale rule decline the push.
+        plugin = _plugin()
+        plugin.should_push_record.return_value = (False, "no match: never")
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            job = _job(hitl_packet_id="pkt_4f2a", hitl_rules={"mode": "all"})
+            assert hitl.push_completed_job(job, {}) is True
+
+        assert not plugin.should_push_record.called
+
+    def test_the_recorded_reason_says_why_it_was_reviewed(self, _rows):
+        plugin = _plugin()
+        with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+            hitl.push_completed_job(_job(hitl_packet_id="pkt_4f2a"), {})
+
+        written = _rows.objects.filter.return_value.update.call_args.kwargs
+        # Not empty: `_record` drops falsy fields, and an absent decision is
+        # documented as "no rules were sent" -- true here, and useless.
+        assert written["hitl_push_decision"] == hitl.PACKET_REASON
+        assert written["hitl_pushed"] is True
+
+    def test_a_packet_push_with_no_queue_class_is_not_an_error(self, caplog):
+        # The packet IS the read-back coordinate and the caller already holds
+        # it, so complaining would be one ERROR per packet push.
+        plugin = _plugin(returns={"ok": True})
+        with (
+            mock.patch.object(hitl, "_review_plugin", return_value=plugin),
+            caplog.at_level(logging.ERROR, logger=hitl.logger.name),
+        ):
+            assert hitl.push_completed_job(_job(hitl_packet_id="pkt_4f2a"), {}) is True
+
+        assert "returned no queue class" not in caplog.text
+
+@pytest.mark.usefixtures("hitl_on")
+class TestAReviewAppThatCannotRouteAPacket:
+    """Degrading a packet away is NOT like degrading a TTL away.
+
+    A dropped TTL leaves a longer-lived record; a dropped packet leaves the
+    record in the wrong place, or nowhere at all.
+    """
+
+    def test_it_falls_back_to_the_queue_when_there_is_one(self, caplog, _rows):
+        older = mock.MagicMock()
+        older.enqueue_api_record = _without_packet_id()
+        with (
+            mock.patch.object(hitl, "_review_plugin", return_value=older),
+            caplog.at_level(logging.WARNING, logger=hitl.logger.name),
+        ):
+            job = _job(queue="high-value-invoices", hitl_packet_id="pkt_4f2a")
+            assert hitl.push_completed_job(job, {}) is True
+
+        kwargs = older.enqueue_api_record.call_args.kwargs
+        assert "hitl_packet_id" not in kwargs
+        assert kwargs["hitl_queue_name"] == "high-value-invoices"
+        assert "cannot route" in caplog.text
+
+        # THE DURABLE RECORD, not just the log line. This is the success branch,
+        # so the caller got `hitl_pushed: true` and has no other way to learn
+        # their packet was dropped and the job routed elsewhere -- and the log
+        # line is gone by the time they ask. The sibling test below asserts this
+        # for the refusal branch; asserting it only there left the silently
+        # succeeding path, which is the one a caller actually hits, uncovered.
+        written = _rows.objects.filter.return_value.update.call_args.kwargs
+        assert written["hitl_pushed"] is True
+        decision = written["hitl_push_decision"]
+        assert "pkt_4f2a" in decision, "the dropped packet is not named"
+        assert "could not be routed" in decision
+        assert "high-value-invoices" in decision, "the queue used instead"
+        assert len(decision) <= 512, "the column is CharField(max_length=512)"
+
+    def test_it_refuses_to_push_when_the_packet_was_the_only_destination(
+        self, caplog, _rows
+    ):
+        older = mock.MagicMock()
+        older.enqueue_api_record = _without_packet_id()
+        with (
+            mock.patch.object(hitl, "_review_plugin", return_value=older),
+            caplog.at_level(logging.ERROR, logger=hitl.logger.name),
+        ):
+            job = _job(queue="", hitl_packet_id="pkt_4f2a")
+            assert hitl.push_completed_job(job, {}) is False
+
+        assert not older.enqueue_api_record.called
+        assert "no review record was created" in caplog.text
+        # The outcome is on the row, because the log line is gone by the time
+        # a caller asks why their document was not reviewed.
+        written = _rows.objects.filter.return_value.update.call_args.kwargs
+        assert written["hitl_pushed"] is False
+        # And the REASON, not just the outcome. A validated 202 promised this
+        # caller a review; `hitl_pushed=False` alone is indistinguishable from
+        # rules having declined the job, so the text is the only thing that
+        # tells them a packet could not be routed and no queue was named.
+        decision = written["hitl_push_decision"]
+        assert "no review record" in decision
+        assert "could not be routed" in decision
+        assert "no queue was named" in decision
+        assert len(decision) <= 512, "the column is CharField(max_length=512)"
+
+    def test_a_long_rules_reason_under_the_prefix_still_fits_the_column(self, _rows):
+        """The fallback prefix and a full-length rules reason must fit together.
+
+        Both are present at once because dropping the packet clears
+        `packet_kwarg`, so the rules gate runs after all. The sibling above
+        carries no rules, so its length assertion covers the prefix alone.
+        """
+        older = mock.MagicMock()
+        older.enqueue_api_record = _without_packet_id()
+        older.should_push_record.return_value = (True, "matched: " + "x" * 600)
+        with mock.patch.object(hitl, "_review_plugin", return_value=older):
+            job = _job(
+                queue="high-value-invoices",
+                hitl_packet_id="pkt_4f2a",
+                hitl_rules={"mode": "all"},
+            )
+            assert hitl.push_completed_job(job, {}) is True
+
+        written = _rows.objects.filter.return_value.update.call_args.kwargs
+        assert written["hitl_pushed"] is True
+        decision = written["hitl_push_decision"]
+        assert len(decision) <= 512, "the column is CharField(max_length=512)"
+        assert decision.startswith("packet 'pkt_4f2a' could not be routed")
+
+@pytest.mark.parametrize(
+    ("input_name", "shown"),
+    [
+        ("COA 42.pdf", "COA 42.pdf"),
+        ("", "11111111-2222-3333-4444-555555555555.pdf"),
+    ],
+    ids=["named", "stored-before-the-column"],
+)
+def test_the_review_record_shows_the_callers_file_name(hitl_on, input_name, shown):
+    plugin = _plugin()
+    with mock.patch.object(hitl, "_review_plugin", return_value=plugin):
+        hitl.push_completed_job(_job(input_name=input_name), {})
+
+    assert plugin.enqueue_api_record.call_args.kwargs["document_name"] == shown

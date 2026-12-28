@@ -1,10 +1,14 @@
+import { ErrorState } from "@v1/components/patterns/screen-states";
 import { InlineCode } from "@v1/components/ui/code";
+import { Avatar, Badge } from "@v1/components/ui/display";
+// biome-ignore-start lint/style/noRestrictedImports: the switch dialog's error is a failed action, not a screen state, and the kit has no skeleton for the popover's avatar rows.
 import {
   InlineAlert,
   Skeleton,
   SkeletonAvatar,
   SkeletonText,
 } from "@v1/components/ui/feedback";
+// biome-ignore-end lint/style/noRestrictedImports: see above
 import { ACTION_ICONS, SHELL_ICONS } from "@v1/lib/icons";
 import {
   describeOrganization,
@@ -29,7 +33,12 @@ import { type ReactNode, useCallback, useRef, useState } from "react";
 // Frames NEW10 (1638:44855) and page 19, O01 to O04 (2259:182 to 2259:656).
 // ponytail: one colour for every organisation avatar; the frames rotate five,
 // which have no tokens yet. Rotate again once the tokens include an avatar palette.
-const AVATAR_COLOUR = "ui:bg-primary-muted ui:text-primary";
+// Decorative: the organisation's name is always written beside it.
+const ORG_AVATAR = {
+  shape: "square",
+  tone: "primary-muted",
+  decorative: true,
+} as const;
 const PillIcon = SHELL_ICONS.orgSwitcher;
 const SearchIcon = SHELL_ICONS.search;
 const NextIcon = ACTION_ICONS.next;
@@ -97,21 +106,6 @@ function useOrganizationList() {
     );
   }, []);
   return { state, load };
-}
-
-function OrgAvatar({ name, size }: { name: string; size: "md" | "sm" }) {
-  const box =
-    size === "md"
-      ? "ui:size-8 ui:rounded-lg ui:text-caption"
-      : "ui:size-7 ui:rounded-sm ui:text-overline";
-  return (
-    <span
-      aria-hidden
-      className={`ui:flex ui:shrink-0 ui:items-center ui:justify-center ui:font-semibold ${box} ${AVATAR_COLOUR}`}
-    >
-      {organizationInitials(name)}
-    </span>
-  );
 }
 
 function OrgLine({ org }: { org: Organization }) {
@@ -216,13 +210,23 @@ function ConfirmSwitch({
             </div>
           </div>
           <div className="ui:mx-6 ui:mb-6 ui:flex ui:items-center ui:gap-3 ui:rounded-lg ui:bg-muted ui:px-4 ui:py-3.5">
-            <OrgAvatar name={from.display_name} size="sm" />
+            <Avatar
+              name={from.display_name}
+              initials={organizationInitials(from.display_name)}
+              size="sm"
+              {...ORG_AVATAR}
+            />
             <OrgLine org={{ ...from, region: undefined }} />
             <NextIcon
               aria-hidden
               className="ui:size-4.5 ui:text-muted-foreground"
             />
-            <OrgAvatar name={to.display_name} size="sm" />
+            <Avatar
+              name={to.display_name}
+              initials={organizationInitials(to.display_name)}
+              size="sm"
+              {...ORG_AVATAR}
+            />
             <OrgLine org={{ ...to, region: undefined }} />
           </div>
           {failed && (
@@ -311,9 +315,14 @@ export function OrganizationSwitcher({
           data-testid="org-switcher-trigger"
           className="ui:flex ui:h-9 ui:w-42.75 ui:items-center ui:gap-2 ui:rounded-lg ui:border ui:border-border ui:bg-card ui:px-2 ui:outline-none ui:focus-visible:focus-ring "
         >
-          <span className="ui:flex ui:size-6 ui:shrink-0 ui:items-center ui:justify-center ui:rounded-sm ui:bg-primary ui:text-overline ui:font-semibold ui:text-primary-foreground">
-            {initial(current.displayName)}
-          </span>
+          <Avatar
+            name={current.displayName}
+            initials={initial(current.displayName)}
+            size="xs"
+            shape="square"
+            tone="primary"
+            decorative
+          />
           <span className="ui:flex-1 ui:truncate ui:text-left ui:text-body-small ui:font-medium ui:text-foreground">
             {current.displayName}
           </span>
@@ -358,12 +367,11 @@ export function OrganizationSwitcher({
               </Skeleton>
             )}
             {state.status === "error" && (
-              <InlineAlert
+              <ErrorState
                 title="Could not load your organisations."
+                requestId={state.requestId}
                 onRetry={load}
-              >
-                {requestIdNote(state.requestId)}
-              </InlineAlert>
+              />
             )}
             {state.status === "ready" && (
               <>
@@ -388,12 +396,15 @@ export function OrganizationSwitcher({
                         {...(isCurrent ? { "aria-current": "true" } : {})}
                         className={`ui:flex ui:h-14 ui:items-center ui:gap-2.5 ui:rounded-md ui:px-2.5 ${isCurrent ? "ui:bg-muted" : ""}`}
                       >
-                        <OrgAvatar name={org.display_name} size="md" />
+                        <Avatar
+                          name={org.display_name}
+                          initials={organizationInitials(org.display_name)}
+                          {...ORG_AVATAR}
+                          className="ui:rounded-lg"
+                        />
                         <OrgLine org={org} />
                         {isCurrent ? (
-                          <span className="ui:rounded-sm ui:bg-primary-muted ui:px-2 ui:py-0.75 ui:text-caption ui:font-medium ui:text-primary">
-                            Current
-                          </span>
+                          <Badge variant="count">Current</Badge>
                         ) : (
                           <button
                             type="button"

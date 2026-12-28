@@ -7,6 +7,13 @@ first:
 2. the submitting key's own `AgentKVHitlConfig` row
 3. the organisation's default row -- the one with no key
 
+Above all three sits `hitl_packet_id`, which only the request can carry. A
+packet push is unconditional, so a resolved packet DROPS the rules: they
+could only ever have declined a push the packet already decided on. The queue
+name is kept alongside it rather than dropped, because it is the coordinate a
+caller reads an ordinary review back by and a deployment whose review app
+cannot route a packet falls back to it.
+
 Why the request wins, and what that costs, is on `AgentKVHitlConfig` -- one
 statement, next to the model the configuration lives on.
 
@@ -44,6 +51,9 @@ class ResolvedHitl:
     queue_name: str
     rules: dict | None
     ttl_hours: int | None
+    #: Request-only, and highest precedence. Non-empty means the push is
+    #: unconditional, which is why `rules` is always None beside it.
+    packet_id: str = ""
 
 
 def _rows(key):
@@ -61,7 +71,13 @@ def _rows(key):
     return [by_scope.get(key.id), by_scope.get(None)]
 
 
-def resolve(key, *, requested_queue_name: str = "", requested_rules=None):
+def resolve(
+    key,
+    *,
+    requested_queue_name: str = "",
+    requested_rules=None,
+    requested_packet_id: str = "",
+):
     """The effective configuration for a job submitted with `key`.
 
     `requested_*` are what the request carried, already validated by the
@@ -74,7 +90,7 @@ def resolve(key, *, requested_queue_name: str = "", requested_rules=None):
     so returning them unexamined returns nothing.
     """
     if not settings.AGENT_KV_HITL_ENABLED:
-        return ResolvedHitl(queue_name="", rules=None, ttl_hours=None)
+        return ResolvedHitl(queue_name="", rules=None, ttl_hours=None, packet_id="")
 
     key_row, org_row = _rows(key)
 
@@ -103,6 +119,20 @@ def resolve(key, *, requested_queue_name: str = "", requested_rules=None):
         key_row.ttl_hours if key_row else None,
         org_row.ttl_hours if org_row else None,
     )
+    if rules and requested_packet_id:
+        # The packet decided; the rules cannot un-decide it. A request that
+        # carries BOTH is a 400 from the submit serializer, so reaching here
+        # means the rules came from the key's configuration or the
+        # organisation default -- which must not 400 a caller who sent neither
+        # of them, for the same reason the next branch does not.
+        logger.info(
+            "agent-kv: job under key %s names review packet %s, so its "
+            "configured review rules do not apply -- a packet push is "
+            "unconditional",
+            key.id,
+            requested_packet_id,
+        )
+        rules = None
     if rules and not queue_name and not requested_rules:
         # Rules with nowhere to send what they select. The config serializer
         # refuses this on write, so reaching it means a row predating that
@@ -130,4 +160,5 @@ def resolve(key, *, requested_queue_name: str = "", requested_rules=None):
         queue_name=queue_name or "",
         rules=rules,
         ttl_hours=ttl_hours,
+        packet_id=requested_packet_id,
     )

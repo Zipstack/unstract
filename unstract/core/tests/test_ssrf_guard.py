@@ -31,6 +31,8 @@ from unstract.core.notification_utils import send_webhook_request
 
 _REAL_GETADDRINFO = socket.getaddrinfo
 
+_POST = "unstract.core.network.pinned.requests.Session.post"
+
 # Hosts the stub resolver answers for. Anything else fails to resolve.
 _FAKE_DNS = {
     "example.com": {"93.184.216.34"},
@@ -351,13 +353,13 @@ class TestNotificationSink:
         ],
     )
     def test_blocked_url_never_reaches_the_network(self, url):
-        with patch("unstract.core.notification_utils.requests.post") as post:
+        with patch(_POST) as post:
             result = send_webhook_request(url=url, payload={"payload": 1})
         post.assert_not_called()
         assert result["success"] is False
 
     def test_redirects_are_not_followed(self):
-        with patch("unstract.core.notification_utils.requests.post") as post:
+        with patch(_POST) as post:
             post.return_value.status_code = 200
             post.return_value.text = "ok"
             send_webhook_request(url="https://example.com/hook", payload={})
@@ -365,7 +367,7 @@ class TestNotificationSink:
         assert post.call_args.kwargs["allow_redirects"] is False
 
     def test_public_url_is_still_delivered(self):
-        with patch("unstract.core.notification_utils.requests.post") as post:
+        with patch(_POST) as post:
             post.return_value.status_code = 200
             post.return_value.text = "ok"
             result = send_webhook_request(url="https://example.com/hook", payload={})
@@ -379,7 +381,7 @@ class TestNotificationSink:
         Every attempt would re-issue getaddrinfo for a tenant-supplied
         hostname and delay dead-lettering by up to max_retries × retry_delay.
         """
-        with patch("unstract.core.notification_utils.requests.post"):
+        with patch(_POST):
             result = send_webhook_request(url="https://internal.corp/hook", payload={})
 
         assert result["success"] is False
@@ -387,7 +389,7 @@ class TestNotificationSink:
 
     def test_a_resolver_outage_stays_retryable(self):
         """A blip is not a security refusal, and must not be reported as one."""
-        with patch("unstract.core.notification_utils.requests.post"):
+        with patch(_POST):
             result = send_webhook_request(url="https://nowhere.invalid/hook", payload={})
 
         assert result["success"] is False
@@ -402,7 +404,7 @@ class TestNotificationSink:
         parse in the sink turned a deterministic refusal into an exception that
         the caller wraps as DeliveryError and retries like a transient failure.
         """
-        with patch("unstract.core.notification_utils.requests.post") as post:
+        with patch(_POST) as post:
             result = send_webhook_request(url="http://[::1", payload={})
 
         post.assert_not_called()

@@ -16,8 +16,8 @@ function sessionStore(): Storage | null {
  * deploy reloads the page once to fetch the new one (React caches a failed
  * lazy import, so nothing short of a reload retries it); anything else, or a
  * repeat failure, shows the fallback. Navigating to another URL clears it, as
- * v0's backstop does with `resetKeys`. RouteGate also wraps each page in one,
- * so a page error stays the page's, not a gate plugin's.
+ * v0's backstop does with `resetKeys`. RouteGate also wraps the shell and
+ * each page in one, so their errors stay theirs, not a gate plugin's.
  */
 export class V1ErrorBoundary extends Component<
   { children: ReactNode; resetKey: string },

@@ -14,11 +14,13 @@ const CACHE_PREFIX = "dashboard_metrics_";
 // Cache TTLs matching backend settings (in milliseconds)
 const CACHE_TTL = {
   overview: 5 * 60 * 1000, // 5 minutes (DASHBOARD_CACHE_TTL_OVERVIEW)
+  superextract: 5 * 60 * 1000, // Same as overview
   summary: 15 * 60 * 1000, // 15 minutes (DASHBOARD_CACHE_TTL_SUMMARY)
   series: 30 * 60 * 1000, // 30 minutes (DASHBOARD_CACHE_TTL_SERIES)
   "live-summary": 15 * 60 * 1000, // Same as summary
   "live-series": 30 * 60 * 1000, // Same as series
   workflow_token_usage: 60 * 60 * 1000, // 1 hour (DASHBOARD_CACHE_TTL_WORKFLOW_USAGE)
+  "page-totals": 60 * 60 * 1000, // Same as workflow_token_usage
 };
 
 /**
@@ -51,9 +53,10 @@ function buildCacheKey(endpoint, params) {
  *
  * @param {string} endpoint - API endpoint name
  * @param {Object} params - Query parameters used in the request
+ * @param {number} since - Ignore data requested before this time (ms)
  * @return {Object|null} Cached data or null if not found/expired
  */
-function getCached(endpoint, params = {}) {
+function getCached(endpoint, params = {}, since = 0) {
   try {
     const key = buildCacheKey(endpoint, params);
     const cached = sessionStorage.getItem(key);
@@ -61,9 +64,12 @@ function getCached(endpoint, params = {}) {
       return null;
     }
 
-    const { data, expiry } = JSON.parse(cached);
+    const { data, expiry, timestamp } = JSON.parse(cached);
     if (Date.now() > expiry) {
       sessionStorage.removeItem(key);
+      return null;
+    }
+    if (timestamp < since) {
       return null;
     }
     return data;
@@ -75,20 +81,24 @@ function getCached(endpoint, params = {}) {
 }
 
 /**
- * Store data in cache with TTL.
+ * Store data in cache with TTL, unless a newer request's data is there.
  *
  * @param {string} endpoint - API endpoint name
  * @param {Object} params - Query parameters used in the request
  * @param {Object} data - Data to cache
+ * @param {number} requestedAt - When the data was requested (ms)
  */
-function setCache(endpoint, params = {}, data) {
+function setCache(endpoint, params = {}, data, requestedAt = Date.now()) {
   try {
     const key = buildCacheKey(endpoint, params);
     const ttl = CACHE_TTL[endpoint] || CACHE_TTL.summary;
+    if (getCached(endpoint, params, requestedAt + 1)) {
+      return;
+    }
     const entry = {
       data,
-      expiry: Date.now() + ttl,
-      timestamp: Date.now(),
+      expiry: requestedAt + ttl,
+      timestamp: requestedAt,
     };
     sessionStorage.setItem(key, JSON.stringify(entry));
   } catch (error) {

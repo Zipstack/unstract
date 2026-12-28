@@ -2,6 +2,7 @@ from django.urls import path
 
 from agent_kv.hitl_config_views import AgentKVHitlConfigView, AgentKVHitlFieldsView
 from agent_kv.job_views import AgentKVJobLogViewSet, AgentKVJobViewSet
+from agent_kv.notification_views import AgentKVKeyNotificationViewSet
 from agent_kv.views import AgentKVKeyViewSet
 
 urlpatterns = [
@@ -38,6 +39,28 @@ urlpatterns = [
         "keys/<uuid:pk>/rotate/",
         AgentKVKeyViewSet.as_view({"post": "rotate"}),
         name="agent_kv_key_rotate",
+    ),
+    path(
+        "keys/<uuid:pk>/postman-collection/",
+        AgentKVKeyViewSet.as_view({"get": "download_postman_collection"}),
+        name="agent_kv_key_postman_collection",
+    ),
+    path(
+        "keys/<uuid:key_id>/notifications/",
+        AgentKVKeyNotificationViewSet.as_view({"get": "list", "post": "create"}),
+        name="agent_kv_key_notification_list",
+    ),
+    path(
+        "keys/<uuid:key_id>/notifications/<uuid:pk>/",
+        AgentKVKeyNotificationViewSet.as_view(
+            {
+                "get": "retrieve",
+                "put": "update",
+                "patch": "partial_update",
+                "delete": "destroy",
+            }
+        ),
+        name="agent_kv_key_notification_detail",
     ),
     # Read-only, session-authenticated, and NOT the public
     # `/api/v1/agentic-extract/...` surface -- see `job_views` for why the Logs

@@ -257,6 +257,7 @@ class TestFullChainEager:
 
         assert result.success is False
         assert "Invalid execution context" in result.error
+        assert result.metadata["internal_error"] is True
 
     def test_eager_dispatch_unknown_executor(self, eager_app):
         """Unknown executor returns failure (no unhandled exceptions)."""

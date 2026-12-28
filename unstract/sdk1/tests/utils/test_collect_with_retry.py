@@ -9,6 +9,7 @@ started is a failed *generation* and must not be replayed.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from typing import TYPE_CHECKING
 from unittest.mock import patch
@@ -182,7 +183,7 @@ class _ProviderIterator:
 
 
 class _Wrapper:
-    """Shaped like litellm's sync ``CustomStreamWrapper``: no ``close()``."""
+    """A stream wrapper with no ``close()`` of its own."""
 
     def __init__(self, items: list[str | Exception], log: list[str]) -> None:
         self._items = items
@@ -384,9 +385,9 @@ def test_close_stream_closes_an_openai_sdk_shaped_stream() -> None:
 def test_close_stream_reaches_the_responses_api_response() -> None:
     """The Responses-API bridge's response, reached through a non-closable iterator.
 
-    Shaped like litellm's Responses-API bridge: the response sits at wrapper
-    -> ``completion_stream`` -> ``streaming_response`` -> ``response``, and
-    ``streaming_response`` has no ``close()``.
+    The response sits where litellm's Responses-API bridge keeps it: wrapper
+    -> ``completion_stream`` -> ``streaming_response`` -> ``response``. Nothing
+    above it can be closed here, so only the walk can reach it.
     """
     log: list[str] = []
 
@@ -444,6 +445,73 @@ def test_closes_stream_when_failure_after_content_is_raised() -> None:
             is_content=_is_content,
         )
     assert sorted(log) == ["lines", "response"]
+
+
+class _SelfClosingWrapper:
+    """Shaped like litellm's ``CustomStreamWrapper``.
+
+    On an error it drops ``completion_stream`` before raising, so the response
+    can no longer be reached from the wrapper.
+    """
+
+    def __init__(self, log: list[str]) -> None:
+        self.completion_stream: object | None = _ProviderIterator(log)
+
+    def __iter__(self) -> Iterator[str]:
+        yield "c1"
+        self.completion_stream = None
+        raise TimeoutError
+
+
+def test_collect_closes_a_response_the_wrapper_dropped_on_error() -> None:
+    log: list[str] = []
+    with pytest.raises(TimeoutError):
+        collect_with_retry(
+            lambda: _SelfClosingWrapper(log),
+            max_retries=0,
+            retry_predicate=lambda _: True,
+            is_content=_is_content,
+        )
+    assert sorted(log) == ["lines", "response"]
+
+
+def test_iter_closes_a_response_the_wrapper_dropped_on_error() -> None:
+    log: list[str] = []
+    with pytest.raises(TimeoutError):
+        list(
+            retry_utils.iter_with_retry(
+                lambda: _SelfClosingWrapper(log),
+                max_retries=0,
+                retry_predicate=lambda _: True,
+            )
+        )
+    assert sorted(log) == ["lines", "response"]
+
+
+def test_close_failure_hidden_by_the_wrapper_is_still_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class _Response:
+        closed = False
+
+        def close(self) -> None:
+            if self.closed:
+                return
+            self.closed = True  # httpx marks it closed before closing it
+            raise RuntimeError("close failed")
+
+    class _Swallowing:
+        def __init__(self) -> None:
+            self.completion_stream = _Response()
+
+        def close(self) -> None:
+            with contextlib.suppress(RuntimeError):
+                self.completion_stream.close()
+
+    with caplog.at_level(logging.WARNING):
+        retry_utils.close_stream(_Swallowing())
+
+    assert "Failed to close _Response" in caplog.text
 
 
 def test_close_failure_does_not_mask_the_stream_error() -> None:

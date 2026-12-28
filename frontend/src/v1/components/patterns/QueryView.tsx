@@ -1,34 +1,35 @@
 import type { UseQueryResult } from "@tanstack/react-query";
-import { InlineCode } from "@v1/components/ui/code";
-import { InlineAlert, SkeletonText } from "@v1/components/ui/feedback";
-import { STATE_TEST_IDS } from "@v1/lib/testIds";
-import { toApiError } from "@v1/services/errors";
+import {
+  forbiddenReason,
+  isOrganizationMismatch,
+  toApiError,
+} from "@v1/services/errors";
 import type { JSX, ReactNode } from "react";
+import { ErrorState, LoadingDetail, NoPermission } from "./screen-states";
 
 export type QueryViewProps<T> = Readonly<{
   query: UseQueryResult<T>;
   /**
-   * Shown while loading; default three skeleton lines. A custom one carries
-   * `STATE_TEST_IDS.loading` itself, which the default has.
+   * Shown while loading; default the kit's `LoadingDetail`. A custom one
+   * carries `STATE_TEST_IDS.loading` itself, as the kit's loading states do.
    */
   loading?: ReactNode;
   children: (data: T) => ReactNode;
 }>;
 
 /**
- * Renders a query's three states: a skeleton while loading, an InlineAlert
- * with Retry when the first fetch failed (a 401 keeps the skeleton), and
+ * Renders a query's states: a skeleton while loading, an ErrorState with
+ * Retry when the first fetch failed (a 401 keeps the skeleton; a 403 as
+ * screen-states/README.md states), and
  * `children(data)` otherwise (a failed refresh keeps the data; app/query.ts
- * toasts it).
+ * toasts it). Its NoPermission is an `h2`, for a QueryView inside the shell.
  */
 export function QueryView<T>({
   query,
   loading,
   children,
 }: QueryViewProps<T>): JSX.Element {
-  const skeleton = (
-    <>{loading ?? <SkeletonText data-testid={STATE_TEST_IDS.loading} />}</>
-  );
+  const skeleton = <>{loading ?? <LoadingDetail />}</>;
   if (query.status === "pending") {
     return skeleton;
   }
@@ -56,17 +57,28 @@ function FirstFetchError({
   query,
 }: Readonly<{ query: UseQueryResult<unknown> }>): JSX.Element {
   const error = toApiError(query.error);
+  const staleOrganization = isOrganizationMismatch(error);
+  if (error.kind === "forbidden" && !staleOrganization) {
+    return (
+      <NoPermission
+        heading="h2"
+        title="You don't have access to this"
+        description={forbiddenReason(error)}
+        requestId={error.requestId}
+      />
+    );
+  }
   return (
-    <InlineAlert
-      title={error.message}
-      onRetry={() => void query.refetch()}
-      data-testid={STATE_TEST_IDS.error}
-    >
-      {error.requestId ? (
-        <>
-          Request ID <InlineCode variant="plain">{error.requestId}</InlineCode>
-        </>
-      ) : null}
-    </InlineAlert>
+    <ErrorState
+      title={
+        staleOrganization
+          ? "Your organisation was changed in another tab."
+          : error.message
+      }
+      requestId={error.requestId}
+      {...(staleOrganization
+        ? { onRetry: () => window.location.reload(), retryLabel: "Reload" }
+        : { onRetry: () => void query.refetch() })}
+    />
   );
 }

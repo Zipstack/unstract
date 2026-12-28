@@ -1,3 +1,4 @@
+import { RAIL_DESTINATIONS, type RailDestination } from "@v1/lib/rail";
 import {
   type ComponentLoader,
   type Distribution,
@@ -26,6 +27,8 @@ export interface PluginRegistry {
   distribution: Distribution;
   plugins: readonly string[];
   routes: readonly RouteEntry[];
+  /** The rail destinations this distribution's plugins provide. */
+  rail: readonly RailDestination[];
   slot<K extends SlotId>(id: K): SlotEntry<K> | undefined;
 }
 
@@ -69,6 +72,15 @@ function assertShape(m: PluginManifest, patternProblem: PatternProblem): void {
       );
     }
   }
+  const rail: unknown = m.rail ?? [];
+  if (!Array.isArray(rail)) {
+    fail(`${m.id} declares a rail that is not a list`);
+  }
+  for (const id of rail) {
+    if (!(RAIL_DESTINATIONS as readonly unknown[]).includes(id)) {
+      fail(`${m.id} declares unknown rail destination ${id}`);
+    }
+  }
   for (const [i, route] of (m.routes ?? []).entries()) {
     const path: unknown = route?.path;
     if (typeof path !== "string") {
@@ -110,8 +122,13 @@ function collect(
   manifests: readonly PluginManifest[],
   ossRoutes: readonly string[],
   overlaps: RouteOverlap,
-): { slots: Map<SlotId, SlotEntry<SlotId>>; routes: RouteEntry[] } {
+): {
+  slots: Map<SlotId, SlotEntry<SlotId>>;
+  routes: RouteEntry[];
+  rail: RailDestination[];
+} {
   const slots = new Map<SlotId, SlotEntry<SlotId>>();
+  const railOwners = new Map<RailDestination, string>();
   const owned: [path: string, owner: string][] = ossRoutes.map((path) => [
     path,
     "OSS",
@@ -144,15 +161,23 @@ function collect(
       owned.push([route.path, m.id]);
       routes.push({ ...route, owner: m.id });
     }
+    for (const id of m.rail ?? []) {
+      const taken = railOwners.get(id);
+      if (taken) {
+        fail(`rail destination ${id} is declared by both ${taken} and ${m.id}`);
+      }
+      railOwners.set(id, m.id);
+    }
   }
-  return { slots, routes };
+  return { slots, routes, rail: [...railOwners.keys()] };
 }
 
 /**
  * The plugins, slots and routes one distribution offers. Throws
  * PluginConflictError when any distribution would have a slot filled twice,
- * a route defined twice, a plugin that declares nowhere to ship, a manifest
- * naming a slot or distribution that does not exist, a slot or route whose
+ * a route defined twice, a rail destination declared twice, a plugin that
+ * declares nowhere to ship, a manifest naming a slot, distribution or rail
+ * destination that does not exist, a slot or route whose
  * loader is not a function, or a route path `patternProblem` rejects.
  *
  * Two routes clash when `overlaps` says some URL matches both. The app passes
@@ -178,11 +203,12 @@ export function buildRegistry(
     collect(inDistribution(d), ossRoutes, overlaps);
   }
   const offered = inDistribution(distribution);
-  const { slots, routes } = collect(offered, ossRoutes, overlaps);
+  const { slots, routes, rail } = collect(offered, ossRoutes, overlaps);
   return {
     distribution,
     plugins: offered.map((m) => m.id),
     routes,
+    rail,
     slot: <K extends SlotId>(id: K) =>
       slots.get(id) as SlotEntry<K> | undefined,
   };

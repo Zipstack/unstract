@@ -1,5 +1,5 @@
 """``metrics/recent-activity/``: the paged form with counts (DG-02) and the
-per-row ``surface`` (DG-03), and the default form left exactly as it was.
+per-row ``surface`` (DG-03), and the default form's file-execution rows.
 
 DB-backed Django ``TestCase`` → auto-marked ``integration`` by ``backend/conftest.py``.
 """
@@ -116,7 +116,7 @@ class _Seed(CoOwnerOrgTestMixin):
 
 
 class DefaultFormTests(_Seed, TestCase):
-    """No new parameter: the response is the original one, byte for byte."""
+    """No new parameter: file executions keep their original shape."""
 
     def test_default_response_is_unchanged(self) -> None:
         etl, task, api = (

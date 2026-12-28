@@ -34,6 +34,7 @@ ORG_SCOPED_MODELS = [
     ("adapter_processor_v2", "AdapterInstance"),
     ("api_v2", "APIDeployment"),
     ("api_v2", "OrganizationRateLimit"),
+    ("agent_kv", "AgentKVOrganizationRateLimit"),
     ("connector_v2", "ConnectorInstance"),
     ("pipeline_v2", "Pipeline"),
     ("tags", "Tag"),

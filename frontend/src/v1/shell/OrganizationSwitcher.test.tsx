@@ -181,6 +181,32 @@ describe("OrganizationSwitcher", () => {
     expect(switchTo).toHaveBeenCalledWith("org_td");
   });
 
+  test("switching on an LLMWhisperer page stays in LLMWhisperer", async () => {
+    vi.stubGlobal("location", {
+      ...window.location,
+      pathname: "/llm-whisperer/zipstack/playground",
+      assign,
+    });
+    list.mockResolvedValue([zipstack, personal]);
+    switchTo.mockResolvedValue();
+    await open();
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Switch to Tanushree’s organisation",
+      }),
+    );
+    await userEvent.click(
+      within(screen.getByRole("alertdialog")).getByRole("button", {
+        name: "Switch organisation",
+      }),
+    );
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith(
+        "/llm-whisperer/tanushree/playground",
+      ),
+    );
+  });
+
   test("when the identity provider picks the organisation, switching signs in again naming it", async () => {
     list.mockResolvedValue([zipstack, personal]);
     await open({ ...current, switchViaLogin: true });

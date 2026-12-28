@@ -123,8 +123,9 @@ export type BaseChartProps<Row extends ChartDatum> = Readonly<{
   /**
    * Default `ready`. Data with no rows, or whose every series value is a gap,
    * shows the empty state too. There is no
-   * error state: on a failed request render the page's `InlineAlert` (with
-   * `onRetry`) instead of the chart, so a failure never reads as "no data".
+   * error state: render the chart inside `QueryView`, with this chart in
+   * `loading` state as its `loading`. On a failed first fetch it draws
+   * `ErrorState` (or `NoPermission`) in its place, so a failure never reads as "no data".
    */
   state?: ChartState;
   /**

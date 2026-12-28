@@ -22,6 +22,7 @@ describe("clearBrowserStorage", () => {
       sidebarPinned: "false",
       "unstract.v1.theme": "dark",
       "unstract.v1.preview": "[]",
+      "unstract.v1.rail": "collapsed",
       aps_onboarding_stepper_dismissed: "true",
       unstract_welcome_card_dismissed: "true",
       "unstract.v1.oldVersion.7": "true",

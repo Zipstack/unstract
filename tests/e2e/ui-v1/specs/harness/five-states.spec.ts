@@ -160,6 +160,34 @@ test.describe("harness: five states", { tag: DIST.all }, () => {
     expect(message).toContain("toBeVisible");
   });
 
+  for (const state of ["error", "noPermission"] as const) {
+    test(`${state}: the id showing without the screen's request answered fails`, async ({
+      page,
+    }) => {
+      // The route gate's own state carries the same id, with the screen never asked.
+      const message = await failure(page, {
+        states: [state],
+        api: "**/never-requested",
+        locators: {
+          [state]: (p: Page) => p.getByTestId(FIXTURE_HEADING_TEST_ID),
+        },
+      });
+      expect(message).toContain("the screen's request was never answered");
+    });
+  }
+
+  test("loading: the skeleton showing without the screen's request held fails", async ({
+    page,
+  }) => {
+    // The route gate's skeleton carries the loading id too, with the screen never asked.
+    const message = await failure(page, {
+      states: ["loading"],
+      api: "**/never-requested",
+      locators: { loading: (p) => p.getByTestId(FIXTURE_HEADING_TEST_ID) },
+    });
+    expect(message).toContain("the screen's request was never held");
+  });
+
   test("an open that waits for networkidle does not hang on the held response", async ({
     page,
   }) => {

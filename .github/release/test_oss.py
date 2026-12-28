@@ -3355,7 +3355,7 @@ class PendingPicksWorkflow(Workflow):
         self.blocked(r, "::error::pending picks")
         self.assertRegex(
             r.stdout,
-            rf"::error::[0-9a-f]{{7}} \(1.7, PR {re.escape(oss.OSS)}#9\) owed on release/1\.7, not yet picked",
+            rf"::error::[0-9a-f]{{7}} \(1.7, PR {re.escape(oss.OSS)}#9\) needed in release/1\.7, not yet picked",
         )
         self.assertNotRegex(
             r.stdout, r"\(1.7, PR #9\)"
@@ -3393,7 +3393,7 @@ class PendingPicksWorkflow(Workflow):
         self.blocked(r, "::error::pending picks")
         self.assertRegex(
             r.stdout,
-            r"::error::[0-9a-f]{7} \(1.7, PR #9\) owed on release/1\.7, not yet picked",
+            r"::error::[0-9a-f]{7} \(1.7, PR #9\) needed in release/1\.7, not yet picked",
         )
         self.assertNotIn(
             f"oss-token api repos/{oss.OSS}/", self.read("gh.log")
@@ -3415,7 +3415,7 @@ class PendingPicksWorkflow(Workflow):
         self.assertEqual(
             len(
                 re.findall(
-                    r"::error::[0-9a-f]{7} \(1.7, PR #9\) owed on release/1\.7, not yet picked",
+                    r"::error::[0-9a-f]{7} \(1.7, PR #9\) needed in release/1\.7, not yet picked",
                     r.stdout,
                 )
             ),
@@ -3423,7 +3423,7 @@ class PendingPicksWorkflow(Workflow):
         )
         self.assertRegex(
             r.stdout,
-            rf"::error::[0-9a-f]{{7}} \(1.7, PR {re.escape(oss.OSS)}#9\) owed on release/1\.7, not yet picked",
+            rf"::error::[0-9a-f]{{7}} \(1.7, PR {re.escape(oss.OSS)}#9\) needed in release/1\.7, not yet picked",
         )
         take = self.run_step(
             inline("take-rc-build.yaml", "Plan checks"),
@@ -3598,7 +3598,7 @@ class LateTargetWorkflow(Workflow):
         # A fix whose label covers the released line holds its Promote; one labelled for a newer line does not.
         r = promote()
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("(1.7, PR #5) owed on release/1.7, not yet picked", r.stdout)
+        self.assertIn("(1.7, PR #5) needed in release/1.7, not yet picked", r.stdout)
         self.label("backport/1.8")
         r = promote()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -3846,6 +3846,81 @@ class TakeRcVersion(Workflow):
         self.assertNotIn("QA tests", text)
         self.assertEqual(summary("skipped")[0], 0)
 
+    def test_the_one_slack_line(self):
+        ok = {"result": "success"}
+
+        def text(needs, **env):
+            out = os.path.join(self.d, "out")
+            open(out, "w").close()
+            subprocess.run(
+                ["bash", "-e", "-c", step("take-rc-build.yaml", "Slack text")],
+                env={
+                    **os.environ,
+                    "GITHUB_OUTPUT": out,
+                    "NEEDS": json.dumps(needs),
+                    "JOB": "success",
+                    **env,
+                },
+                check=True,
+            )
+            with open(out) as fh:
+                return fh.read().removeprefix("headline=").removesuffix("\n")
+
+        # A run that started Cut posts nothing: the take-rc job skipped, and Cut posts its own.
+        skipped = {"result": "skipped"}
+        self.assertEqual(
+            text({"line": ok, "take-rc": skipped}, LINE="release/0.191", CUT="true"), ""
+        )
+        built = {"LINE": "release/0.190", "TAG": "v0.190.2-rc.1"}
+        self.assertEqual(
+            text(
+                {"line": ok, "build": ok},
+                **built,
+                BUILD="cloud on-prem",
+                DEPLOYED_FROM="v0.190.2-rc.0",
+                ENVIRONMENT="integration",
+                REASON="Auto RC for security #2177",
+            ),
+            "🧪 RC v0.190.2-rc.1 built for release/0.190 (cloud + on-prem, deployed to "
+            "integration) — Auto RC for security #2177",
+        )
+        self.assertEqual(
+            text({"line": ok, "build": {"result": "failure"}}, **built),
+            "❌ Take RC › build failed for release/0.190 (v0.190.2-rc.1)",
+        )
+        self.assertEqual(  # dispatch-form text: no Slack markup, one short line
+            text(
+                {"line": {"result": "failure"}},
+                INVALID="true",
+                RAW_LINE="<!here> 0.19&\n" + "9" * 60,
+            ),
+            "❌ Take RC: invalid line input '!here 0.19" + "9" * 30 + "'",
+        )
+        self.assertEqual(
+            text({"line": {"result": "failure"}}, INVALID="false"),
+            "❌ Take RC › line failed",
+        )
+        self.assertEqual(
+            text({"line": ok, "build": {"result": "cancelled"}}, **built),
+            "❌ Take RC › build cancelled for release/0.190 (v0.190.2-rc.1)",
+        )
+        self.assertEqual(  # a failed run still names the security fix
+            text(
+                {"line": ok, "build": {"result": "failure"}},
+                **built,
+                REASON="Auto RC for security #2177",
+            ),
+            "❌ Take RC › build failed for release/0.190 (v0.190.2-rc.1) — Auto RC for security #2177",
+        )
+        self.assertEqual(  # this job failed though its needs passed
+            text({"line": ok, "build": ok}, **built, JOB="failure"),
+            "❌ Take RC › summary failed for release/0.190 (v0.190.2-rc.1)",
+        )
+        self.assertEqual(  # the reason is dispatch-form text too
+            text({"line": ok}, **built, REASON="<!channel> hi\nnext=x"),
+            "🧪 RC v0.190.2-rc.1 built for release/0.190 (not deployed) — !channel hinext=x",
+        )
+
     def test_summary_says_where_the_rc_deployed(self):
         def summary(build, env, deployed_from, **extra):
             out = os.path.join(self.d, "summary")
@@ -3913,13 +3988,13 @@ class TakeRcVersion(Workflow):
         with open(os.path.join(HERE, "..", "workflows", "build-push.yaml")) as fh:
             build_push = fh.read()
         maps = re.findall(r"fromJSON\('(\{.*?\})'\)\[inputs\.environment\]", build_push)
-        self.assertEqual(len(maps), 3)
+        self.assertEqual(len(maps), 2)  # the standalone build posts no ArgoCD link
         with open(os.path.join(HERE, "..", "workflows", "take-rc-build.yaml")) as fh:
             maps += re.findall(
                 r"fromJSON\('(\{.*?\})'\)\[needs\.take-rc\.outputs\.environment\]",
                 fh.read(),
             )
-        self.assertEqual(len(maps), 4)
+        self.assertEqual(len(maps), 3)
         for m in maps:  # every map keys the environments relstate names, to the same apps
             self.assertEqual(json.loads(m), apps)
         self.assertEqual(set(apps), set(rs.LINE_ENVS))
@@ -4116,7 +4191,12 @@ class InputSteps(unittest.TestCase):
     def test_raw_input_feeds_only_its_check(self):
         # Every job reads the normalised output; the raw input is left to the names a run shows.
         for wf, raw, uses in (
-            ("take-rc-build.yaml", "inputs.line", ("run-name:", "group:", "LINE:")),
+            # RAW_LINE: the alert quotes an input that failed its check.
+            (
+                "take-rc-build.yaml",
+                "inputs.line",
+                ("run-name:", "group:", "LINE:", "RAW_LINE:"),
+            ),
             ("promote.yaml", "inputs.rc", ("run-name:", "RC:")),
             ("publish.yaml", "inputs.version", ("run-name:", "VERSION:")),
         ):
@@ -4247,21 +4327,25 @@ class InputSteps(unittest.TestCase):
     def test_the_alert_names_the_cut_it_followed(self):
         with open(os.path.join(HERE, "..", "workflows", "retire.yaml")) as fh:
             alert = fh.read().split("      - name: Alert Slack\n", 1)[1]
-        text = re.search(r'"text": \$\{\{ toJSON\((.*)\) \}\},', alert).group(1)
-        ctx = {
-            "github.event_name": "workflow_run",
-            "github.workflow": "Retire release branches",
-            "github.ref_name": "main",
-            "github.event.workflow_run.html_url": "https://example.test/runs/7",
-        }
+        headline = re.search(r'headline: "(.*)"\n', alert).group(1)
+
+        def render(**ctx):
+            parts = re.split(r"\$\{\{ (.*?) \}\}", headline)
+            for k in range(1, len(parts), 2):  # gh_expr reads only inputs and github
+                expr = parts[k].replace("env.LINE", "inputs.line")
+                expr = expr.replace("steps.derive.outputs.retire", "inputs.retire")
+                parts[k] = gh_expr(expr, **ctx)
+            return "".join(parts)
+
+        ctx = {"github.event_name": "workflow_run", "inputs.retire": "release/0.180"}
         self.assertEqual(
-            gh_expr(text, **ctx),
-            "❌ Retire release branches failed on main"
-            " (the automatic run after Cut https://example.test/runs/7)",
+            render(**ctx), "❌ Retire › retire failed for release/0.180 (after Cut)"
         )
-        ctx["github.event_name"] = "workflow_dispatch"
+        ctx = {"github.event_name": "workflow_dispatch", "inputs.line": "0.181"}
+        self.assertEqual(render(**ctx), "❌ Retire › retire failed for release/0.181")
         self.assertEqual(
-            gh_expr(text, **ctx), "❌ Retire release branches failed on main"
+            render(**{"github.event_name": "workflow_dispatch"}),
+            "❌ Retire › retire failed for lines past end of support",
         )
 
     def test_retire_run_name(self):
@@ -4525,6 +4609,203 @@ class CutPickLine(unittest.TestCase):
         self.assertEqual((code, out), (1, ""))
         self.assertIn(
             "2 lines already in RC (release/0.188, release/0.187); the cap is 2", err
+        )
+
+
+@unittest.skipUnless(
+    os.path.exists(os.path.join(HERE, "..", "workflows", "cut.yaml")),
+    "the cloud repo's workflows",
+)
+class TakeRcMissingLine(unittest.TestCase):
+    """Take RC on a line not cut yet: the next minor starts Cut, anything else refuses."""
+
+    def run(self, result=None):
+        with tempfile.TemporaryDirectory() as d:
+            self.d = d
+            return super().run(result)
+
+    def exists(self, branch="release/1.8"):
+        d = self.d
+        origin, work = os.path.join(d, "origin.git"), os.path.join(d, "work")
+        if not os.path.exists(work):
+            rm.git(d, "init", "-q", "--bare", "-b", "main", origin)
+            rm.git(d, "clone", "-q", origin, work)
+            dev_git(work, "commit", "-q", "--allow-empty", "-m", "base")
+            dev_git(work, "push", "-q", "origin", "main", "main:release/1.7")
+        out = os.path.join(d, "out")
+        open(out, "w").close()
+        r = subprocess.run(
+            ["bash", "-e", "-c", step("take-rc-build.yaml", "Line exists")],
+            cwd=work,
+            env={
+                **os.environ,
+                "BRANCH": branch,
+                "GITHUB_OUTPUT": out,
+            },
+            capture_output=True,
+            text=True,
+        )
+        with open(out) as fh:
+            return r.returncode, fh.read(), r.stdout + r.stderr
+
+    def cut(self, branch, next_minor="1.8", busy="", retire="[]", **env):
+        d = self.d
+        inflight = ".github/release/inflight.py cut.yaml"
+        bin_, out, summary, log = (
+            os.path.join(d, n) for n in ("bin", "out", "summary", "gh.log")
+        )
+        os.makedirs(bin_, exist_ok=True)
+        stubs = {
+            "python3": "#!/bin/sh\n"
+            f'[ "$*" = "{inflight}" ] && {{ printf "{busy}"; exit $INFLIGHT_RC; }}\n'
+            '[ "$*" = ".github/release/relstate.py --repo .main" ] || exit 9\n'
+            f'echo \'{{"branches": [], "next_minor": "{next_minor}", "retire": {retire}}}\'\n',
+            "gh": f'#!/bin/sh\necho "$*" >> {log}\n',
+        }
+        for name, text in stubs.items():
+            with open(os.path.join(bin_, name), "w") as fh:
+                fh.write(text)
+            os.chmod(os.path.join(bin_, name), 0o755)
+        for f in (out, summary, log):
+            open(f, "w").close()
+        r = subprocess.run(
+            ["bash", "-e", "-c", step("take-rc-build.yaml", "Cut the next line")],
+            cwd=d,
+            env={
+                **os.environ,
+                "PATH": f"{bin_}:{os.environ['PATH']}",
+                "BRANCH": branch,
+                "FORCE": "false",
+                "ENVIRONMENT": "auto",
+                "GITHUB_REF": "refs/heads/main",
+                "INFLIGHT_RC": "0",
+                "CLOUD": "true",
+                "ONPREM": "false",
+                "SLACK_URL": "https://x.slack.com/archives/C1/p1",
+                "GITHUB_REPOSITORY": "Zipstack/unstract-cloud",
+                "GITHUB_SERVER_URL": "https://github.com",
+                "GITHUB_OUTPUT": out,
+                "GITHUB_STEP_SUMMARY": summary,
+                **env,
+            },
+            capture_output=True,
+            text=True,
+        )
+        with open(out) as o, open(summary) as s, open(log) as g:
+            return r.returncode, o.read(), s.read(), g.read(), r.stdout + r.stderr
+
+    def test_existing_line_passes_through(self):
+        self.assertEqual(self.exists("release/1.7"), (0, "", ""))
+
+    def test_missing_line(self):
+        self.assertEqual(self.exists()[:2], (0, "missing=true\n"))
+
+    def test_first_rc_refusals(self):
+        for env, msg in (
+            (
+                {"FORCE": "true"},
+                "release/1.8 doesn't exist yet: force does not apply to its first RC",
+            ),
+            (
+                {"ENVIRONMENT": "staging"},
+                "release/1.8 doesn't exist yet: its first RC deploys to its own environment; use environment auto",
+            ),
+            (
+                {"ENVIRONMENT": "none"},
+                "release/1.8 doesn't exist yet: its first RC deploys to its own environment; use environment auto",
+            ),
+            ({"GITHUB_REF": "refs/heads/x"}, "Run this from main"),
+            ({"INFLIGHT_RC": "1"}, "could not list the Cut runs; re-run the job"),
+        ):
+            with self.subTest(env=env):
+                code, out, _, gh, err = self.cut("release/1.8", **env)
+                self.assertEqual((code, out, gh), (1, "", ""))
+                self.assertIn(f"::error::{msg}", err)
+        code, out, _, gh, err = self.cut(
+            "release/1.8", busy="https://x/1\\nhttps://x/2\\n"
+        )
+        self.assertEqual((code, out, gh), (1, "", ""))
+        self.assertIn(
+            "::error::a Cut run is unfinished; wait for it to finish, then run again: https://x/1 https://x/2",
+            err,
+        )
+        code, out, _, gh, err = self.cut(
+            "release/1.8", retire='["release/1.5", "release/1.6"]'
+        )
+        self.assertEqual((code, out, gh), (1, "", ""))
+        self.assertIn(
+            "::error::release/1.8 doesn't exist yet and release/1.5 release/1.6 are due to retire; "
+            "run Cut release branch to choose retirement",
+            err,
+        )
+        # A mistyped line says so before anything else.
+        code, _, _, _, err = self.cut("release/1.9", FORCE="true")
+        self.assertIn("isn't the next line (next: 1.8)", err)
+
+    def test_listing_fails(self):
+        self.exists()
+        rm.git(
+            os.path.join(self.d, "work"),
+            "remote",
+            "set-url",
+            "origin",
+            os.path.join(self.d, "gone.git"),
+        )
+        code, out, err = self.exists()
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("::error::could not list release/1.8; re-run the job", err)
+
+    def test_next_minor_dispatches_cut(self):
+        code, out, summary, gh, err = self.cut("release/1.8")
+        self.assertEqual((code, out), (0, "cut=true\n"), err)
+        self.assertEqual(
+            gh,
+            "workflow run cut.yaml -R Zipstack/unstract-cloud --ref main -f line=1.8 -f cloud=true "
+            "-f on-prem=false -f slack_url=https://x.slack.com/archives/C1/p1\n",
+        )
+        self.assertIn(
+            "release/1.8 doesn't exist yet: started Cut release branch", summary
+        )
+        self.assertIn(
+            "(https://github.com/Zipstack/unstract-cloud/actions/workflows/cut.yaml)",
+            summary,
+        )
+
+    def test_other_line_refuses(self):
+        for branch in ("release/1.9", "release/2.0", "release/1.7"):
+            with self.subTest(branch=branch):
+                code, out, summary, gh, err = self.cut(branch)
+                self.assertEqual((code, out, gh), (1, "", ""))
+                self.assertIn(
+                    f"::error::{branch} doesn't exist and isn't the next line (next: 1.8); "
+                    "run Cut release branch for a major bump",
+                    err,
+                )
+        code, _, _, gh, err = self.cut("release/1.8", next_minor="")
+        self.assertEqual((code, gh), (1, ""))
+        self.assertIn("isn't the next line (next: none)", err)
+
+    def test_wiring(self):
+        with open(os.path.join(HERE, "..", "workflows", "take-rc-build.yaml")) as fh:
+            wf = fh.read()
+        # Never when Cut calls this: there github.workflow_ref names cut.yaml.
+        self.assertIn(
+            "- name: Line exists\n        id: exists\n"
+            "        if: contains(github.workflow_ref, '/take-rc-build.yaml@')\n",
+            wf,
+        )
+        self.assertIn(
+            "        id: cut\n        if: steps.exists.outputs.missing == 'true'\n", wf
+        )
+        self.assertIn("      cut: ${{ steps.cut.outputs.cut }}\n", wf)
+        self.assertIn("    needs: line\n    if: needs.line.outputs.cut != 'true'\n", wf)
+        # A called workflow's job may not ask for more than its caller grants.
+        with open(os.path.join(HERE, "..", "workflows", "cut.yaml")) as fh:
+            cut = fh.read()
+        rc = cut[cut.index("\n  rc:\n") :]
+        self.assertIn(
+            "      actions: write",
+            rc[: rc.index("    uses: ./.github/workflows/take-rc-build.yaml")],
         )
 
 
@@ -5545,7 +5826,10 @@ esac
             self.assertIn(
                 "::error title=Lint PR::no backport label: add `patch/X.Y`", out
             )
-            self.assertIn("`security-update`: a security fix for every active line", out)
+            self.assertIn(
+                "`security-update`: rare; only when every active line must get it", out
+            )
+            self.assertIn("Auto RC then takes an on-prem RC on each released line", out)
         for t in ("FEAT", "GATED-FEAT", "DOCS", "DEPS", "DEV", "WIP"):
             rc, out = self.classify(f"UN-1 [{t}] x", [], "main")
             self.assertEqual(rc, 0, (t, out))
@@ -5718,7 +6002,7 @@ class NoRetireRunning(unittest.TestCase):
                 self.assertRegex(fh.read().split("\njobs:", 1)[0], r"\n  actions: read")
         with open(os.path.join(HERE, "..", "workflows", "cut.yaml")) as fh:
             rc_job = fh.read().split("\n  rc:\n", 1)[1]
-        self.assertRegex(rc_job.split("uses:", 1)[0], r"\n      actions: read")
+        self.assertRegex(rc_job.split("uses:", 1)[0], r"\n      actions: (read|write)")
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@ import { clearBrowserStorage } from "@v1/lib/browserStorage";
 import { SIGN_IN_PATH } from "@v1/lib/organizations";
 import type { Session } from "@v1/lib/session";
 import posthog from "posthog-js";
-import { ApiError } from "./errors";
+import { ApiError, isOrganizationMismatch } from "./errors";
 import { createHttpClient, http, orgPath, type RequestOptions } from "./http";
 import { followRefusalLogout, LOGOUT_PATH } from "./logout";
 import {
@@ -37,7 +37,8 @@ type ProfileReply = Readonly<{
  * What a page load finds. `choose-organization`: signed in to several
  * organisations and none is current. `ended`: listing them answered 412,
  * which logs the session out; `body` may name the cause. `access-removed`:
- * the session's organisation is no longer the user's. `no-organization`: the
+ * the session's organisation is no longer the user's, or a step answered 403;
+ * `requestId` names that 403. `no-organization`: the
  * user belongs to none.
  */
 export type SessionLoad =
@@ -52,7 +53,7 @@ export type SessionLoad =
       organizations: readonly Organization[];
     }>
   | Readonly<{ kind: "ended"; body: unknown }>
-  | Readonly<{ kind: "access-removed" }>
+  | Readonly<{ kind: "access-removed"; requestId?: string }>
   | Readonly<{ kind: "no-organization" }>;
 
 const SIGN_OUT_EVERYWHERE_TIMEOUT_MS = 30_000;
@@ -157,7 +158,7 @@ async function enterOrganization(
     }
     // Its 403: access lost after the list loaded, or a refused CSRF token; logged with its request id.
     reportApiError(error.cause, { notify: false });
-    return ACCESS_REMOVED;
+    return { kind: "access-removed", requestId: error.requestId };
   }
   const profile = await getProfile(org.id, signal);
   const current = { ...org, name: urlName ?? org.name };
@@ -190,6 +191,23 @@ async function listOrEnd(signal?: AbortSignal) {
 export async function loadSession({
   signal,
 }: SignalOnly = {}): Promise<SessionLoad> {
+  try {
+    return await loadSignedIn(signal);
+  } catch (error) {
+    // A 403 on any step is access lost, as the set call's is: the gate offers sign-out.
+    // Not the organisation mismatch: QueryView offers a reload for that one.
+    if (
+      !(error instanceof ApiError && error.kind === "forbidden") ||
+      isOrganizationMismatch(error)
+    ) {
+      throw error;
+    }
+    reportApiError(error, { notify: false });
+    return { kind: "access-removed", requestId: error.requestId };
+  }
+}
+
+async function loadSignedIn(signal?: AbortSignal): Promise<SessionLoad> {
   const reply = await getSessionReply(signal);
   if (!reply) {
     return GUEST;

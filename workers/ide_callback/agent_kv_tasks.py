@@ -22,10 +22,15 @@ from unstract.core.network.ssrf import (
     is_retryable_refusal,
     webhook_url_refusal,
 )
+from unstract.sdk1.execution.result import INTERNAL_ERROR
 
 logger = logging.getLogger(__name__)
 
 _UNKNOWN = "Executor failed without an error message"
+
+#: What a crashed job reports. The job's error is returned by the API and sent to
+#: the key's webhooks, so the exception's own text goes to the log only.
+_CRASHED = "The job failed because of an internal error."
 
 
 def _get_api_client():
@@ -46,7 +51,7 @@ def _get_api_client():
 
 
 def _resolve_error(failed_task_id: str, explicit: str | None = None) -> str:
-    """Resolve the real error text for the ``agent_kv_error`` link_error callback.
+    """Resolve the real error text ``agent_kv_error`` logs. The job never stores it.
 
     Mirrors ``ide_callback.tasks._get_task_error``'s precedence exactly:
     prefer ``explicit`` when the caller already has it. The PG-queue
@@ -61,7 +66,7 @@ def _resolve_error(failed_task_id: str, explicit: str | None = None) -> str:
     Falsy-aware (``explicit or ...``), matching ``_get_task_error``'s own
     ``if explicit is not None`` intent in practice: an empty-string
     ``explicit`` (e.g. an executor that raised with no message) must not be
-    persisted verbatim as a blank error -- it falls through to the result
+    logged as a blank error -- it falls through to the result
     backend lookup, then ``_UNKNOWN``, same as an absent explicit error.
 
     Kept as a sibling implementation rather than importing
@@ -88,13 +93,11 @@ def _resolve_error(failed_task_id: str, explicit: str | None = None) -> str:
         # Was a bare `pass`. The common case here is a kombu deserialization
         # failure: the executor raised a cloud-plugin exception class that is
         # not importable in the OSS ide_callback image, so the result backend
-        # has the error and this process cannot read it. The job is then
-        # finalized with "Executor failed without an error message" -- the exact
-        # useless error this lookup exists to avoid -- and silently, so the real
-        # cause was unrecoverable even from logs.
+        # has the error and this process cannot read it, so without this the
+        # real cause would be unrecoverable even from logs.
         logger.warning(
             "Could not read the executor error from the result backend for "
-            "task %s; the job will be finalized with a generic message",
+            "task %s; its cause is not in the log line that follows",
             failed_task_id,
             exc_info=True,
         )
@@ -157,6 +160,8 @@ def agent_kv_complete(
                 error,
                 bool(salvaged),
             )
+            if (result_dict.get("metadata") or {}).get(INTERNAL_ERROR):
+                error = _CRASHED
             out = api.agent_kv_finalize(
                 job_id, org_id, success=False, error=error, result=salvaged
             )
@@ -201,8 +206,7 @@ def agent_kv_error(
     -- which the consumer records as SUCCESS, deletes the message, and moves on:
     no retry, no dead letter, no failed-task record. A momentary backend blip
     during finalize therefore stranded the job until the sweep eventually
-    terminalized it with "Job timed out", overwriting the real executor error,
-    which existed only in the log line above.
+    terminalized it with "Job timed out".
 
     Now retries and RAISES on exhaustion, matching its sibling
     ``agent_kv_complete`` and the ``process_batch_callback_api`` precedent in
@@ -240,7 +244,7 @@ def agent_kv_error(
     try:
         error = _resolve_error(failed_task_id, explicit=cb.get("error"))
         logger.error("agent_kv executor task failed: job_id=%s error=%s", job_id, error)
-        out = api.agent_kv_finalize(job_id, org_id, success=False, error=error)
+        out = api.agent_kv_finalize(job_id, org_id, success=False, error=_CRASHED)
 
         _maybe_webhook(out, job_id)
         return {"job_id": job_id, "finalized": out.get("finalized", False)}
@@ -445,18 +449,23 @@ def _maybe_webhook(finalize_response: dict[str, Any], job_id: str) -> None:
     if finalize_response.get("finalized"):
         if finalize_response.get("webhook_enqueued"):
             return
+        # The job the webhook is about: the finalized one, or -- when this
+        # finalize completed a multi-extractor job whose own webhook could not
+        # be queued -- the parent job the caller submitted.
+        notify_id = finalize_response.get("webhook_job_id") or job_id
         logger.warning(
             "agent-kv: finalize for job %s did not queue a terminal webhook "
-            "(backend predates `webhook_enqueued`); sending it inline. This "
-            "delivery is lost if the finalize response does not survive",
+            "for job %s; sending it inline. This delivery is lost if the "
+            "finalize response does not survive",
             job_id,
+            notify_id,
         )
         status = finalize_response.get("status", "")
-        if not _send_webhook(url, job_id, status):
+        if not _send_webhook(url, notify_id, status):
             logger.error(
                 "agent-kv webhook not delivered for job %s (status=%s); the "
                 "caller was not notified and nothing will retry",
-                job_id,
+                notify_id,
                 status,
             )
         return
@@ -467,8 +476,12 @@ def _maybe_webhook(finalize_response: dict[str, Any], job_id: str) -> None:
     # cancellation webhook went out when that cancel won and nothing follows
     # it -- a webhook-driven caller, with no reason to poll a job they were
     # told was cancelled, would never learn the answer is there to read.
+    #
+    # Addressed to `webhook_job_id` when the backend names one: for an
+    # extractor of a job running several, that is the job the caller
+    # submitted, not the internal one this callback finalized.
     if finalize_response.get("result_attached"):
-        _notify_result_available(url, job_id)
+        _notify_result_available(url, finalize_response.get("webhook_job_id") or job_id)
 
 
 def _notify_result_available(url: str, job_id: str) -> None:

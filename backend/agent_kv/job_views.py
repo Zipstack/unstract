@@ -28,10 +28,11 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.versioning import URLPathVersioning
 from utils.pagination import CustomPagination
 
+from agent_kv import job_log
 from agent_kv.access import assert_logs_retained, get_accessible_job
 from agent_kv.job_filters import AgentKVJobFilter, AgentKVJobLogFilter
 from agent_kv.job_serializers import AgentKVJobListSerializer, AgentKVJobLogSerializer
-from agent_kv.models import AgentKVJob, AgentKVJobLog
+from agent_kv.models import AgentKVJob
 
 logger = logging.getLogger(__name__)
 
@@ -41,8 +42,8 @@ class AgentKVJobViewSet(viewsets.ReadOnlyModelViewSet):
 
     ``IsAuthenticated`` alone, deliberately **not** ``IsOrganizationAdmin`` as
     the key viewset uses. A key grants extraction and is a credential; a job log
-    carries step names, reason codes, counts and timings and never document
-    content, so it is the same class of thing as the existing Logs screen and
+    carries step names, reason codes, counts, timings and notification names and
+    never document content, so it is the same class of thing as the existing Logs screen and
     is gated the same way. Requiring admin would mean nobody doing QA or support
     could read a failing job without being handed an admin role.
     """
@@ -59,7 +60,10 @@ class AgentKVJobViewSet(viewsets.ReadOnlyModelViewSet):
         # No explicit org filter: the global ``OrganizationFilterBackend`` scopes
         # this by ``organization``, the model's own FK. ``select_related`` because
         # the serializer reads ``api_key.name`` on every row.
-        return AgentKVJob.objects.select_related("api_key").all()
+        # Parents and single-extractor jobs only: a multi-extractor job's
+        # children are its runs, not jobs anyone submitted, and listing them
+        # would show one submission as three rows.
+        return AgentKVJob.objects.select_related("api_key").filter(parent__isnull=True)
 
 
 class AgentKVJobLogViewSet(viewsets.ReadOnlyModelViewSet):
@@ -102,4 +106,4 @@ class AgentKVJobLogViewSet(viewsets.ReadOnlyModelViewSet):
         # ``OrganizationFilterBackend`` discovers ``job__organization`` by BFS
         # and fails closed if it ever cannot. ``test_job_log_views`` pins that
         # discovered path so a field reorder cannot quietly change it.
-        return AgentKVJobLog.objects.filter(job_id=job_id)
+        return job_log.lines_of(job).select_related("job")

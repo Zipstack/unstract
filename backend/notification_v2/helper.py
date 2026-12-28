@@ -6,6 +6,7 @@ from datetime import timedelta
 from typing import Any
 
 from account_v2.models import Organization
+from django.db import connection, transaction
 from django.utils import timezone
 
 from notification_v2.enums import (
@@ -45,7 +46,12 @@ def compute_auth_sig(notification: Notification) -> str:
     differing configs split into separate groups. The tuple is JSON-encoded
     before hashing so a literal delimiter byte inside auth_key/header cannot
     cause two distinct tuples to collapse to the same digest.
+
+    A SuperExtract key's notification groups only with itself: a batch is sent
+    with one notification's URL and credential, fetched by the worker.
     """
+    if notification.agent_kv_key_id:
+        return hashlib.sha256(str(notification.id).encode("utf-8")).hexdigest()
     raw = json.dumps(
         [
             notification.authorization_type or _AUTH_SIG_NONE,
@@ -87,12 +93,11 @@ def get_org_club_interval_seconds(organization: Organization) -> int:
 def build_webhook_headers(notification: Notification) -> dict[str, str]:
     """Build HTTP headers for a webhook dispatch from the notification's auth.
 
-    Used by the buffer flush in ``internal_api_views._dispatch_group`` to
-    pass live auth headers through to the Celery task.
+    The result holds the credential.
     """
     headers = {"Content-Type": "application/json"}
     auth_type_raw = (notification.authorization_type or "").upper()
-    auth_key = notification.authorization_key
+    auth_key = notification.credential
     auth_header = notification.authorization_header
     if auth_type_raw == AuthorizationType.BEARER.value and auth_key:
         headers["Authorization"] = f"Bearer {auth_key}"
@@ -108,13 +113,16 @@ def build_webhook_headers(notification: Notification) -> dict[str, str]:
 
 
 def _resolve_organization(notification: Notification) -> Organization | None:
-    """Walk pipeline/api FK to find the owning org. Notification has no direct FK."""
+    """Walk the pipeline/api/key FK to find the owning org. Notification has no direct FK."""
     pipeline = notification.pipeline
     if pipeline and pipeline.organization_id:
         return pipeline.organization
     api = notification.api
     if api and api.organization_id:
         return api.organization
+    key = notification.agent_kv_key
+    if key and key.organization_id:
+        return key.organization
     return None
 
 
@@ -136,7 +144,13 @@ def dispatch_notifications(
     """
     for notification in notifications:
         try:
-            enqueue(notification, payload)
+            # A savepoint when the caller is in a transaction, which a failed
+            # insert would otherwise break.
+            with transaction.atomic():
+                enqueue(notification, payload)
+                # A notification deleted meanwhile fails here, not at the
+                # caller's commit.
+                connection.check_constraints()
         except Exception:
             # A dropped enqueue means a failure alert may never be delivered —
             # the exact event this feature exists to surface. Emit a metric so
@@ -158,13 +172,13 @@ def enqueue(notification: Notification, payload: dict[str, Any]) -> Notification
     notification's auth changes mid-window. Returns the persisted row.
 
     Raises ValueError if the notification has no resolvable organization
-    (defensive — the FK chain via pipeline/api always provides one in practice).
+    (defensive — its owner always provides one in practice).
     """
     organization = _resolve_organization(notification)
     if organization is None:
         raise ValueError(
             f"Notification {notification.id} has no resolvable organization "
-            "(neither pipeline nor api FK populated)"
+            "(no pipeline, api or agent_kv_key FK populated)"
         )
 
     interval_seconds = get_org_club_interval_seconds(organization)

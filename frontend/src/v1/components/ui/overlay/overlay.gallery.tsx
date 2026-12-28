@@ -1,5 +1,6 @@
 import { ProviderLogo } from "@v1/components/ui/BrandMark";
 import { Button, IconButton, Link } from "@v1/components/ui/button";
+import { KeyValueList, StatusChip } from "@v1/components/ui/display";
 import {
   InlineAlert,
   Skeleton,
@@ -8,7 +9,7 @@ import {
 } from "@v1/components/ui/feedback";
 import { SearchField } from "@v1/components/ui/form";
 import { ACTION_ICONS, STATUS_ICONS } from "@v1/lib/icons";
-import type { ReactElement, ReactNode } from "react";
+import type { ReactElement } from "react";
 import { Drawer, type DrawerProps, DrawerSection } from "./Drawer";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "./HoverCard";
 import { Popover, PopoverContent, PopoverTrigger } from "./Popover";
@@ -20,30 +21,8 @@ export type GalleryEntry = Readonly<{ name: string; element: ReactElement }>;
 
 const noop = (): void => undefined;
 
-function Rows({
-  rows,
-}: Readonly<{ rows: readonly (readonly [string, string])[] }>) {
-  return (
-    <dl className="ui:m-0 ui:grid ui:grid-cols-2 ui:gap-y-2 ui:text-body-small">
-      {rows.flatMap(([label, value]) => [
-        <dt key={`${label}-label`} className="ui:text-muted-foreground">
-          {label}
-        </dt>,
-        <dd key={`${label}-value`} className="ui:m-0 ui:text-right">
-          {value}
-        </dd>,
-      ])}
-    </dl>
-  );
-}
-
-function StatusChip({ children }: Readonly<{ children: ReactNode }>) {
-  return (
-    <span className="ui:rounded-sm ui:bg-success/10 ui:px-1.5 ui:py-0.5 ui:text-caption ui:font-medium ui:text-success">
-      {children}
-    </span>
-  );
-}
+// The drawer and popover frames put each value at the right edge.
+const RIGHT_ALIGNED = "ui:grid-cols-2 ui:gap-y-2 ui:[&_dd]:text-right";
 
 const DEPLOYMENT_ACTIONS = (
   <>
@@ -59,11 +38,12 @@ const DEPLOYMENT_SECTIONS = (
       <p className="ui:m-0 ui:text-body-small">All five succeeded.</p>
     </DrawerSection>
     <DrawerSection>
-      <Rows
-        rows={[
-          ["Workflow", "health_monitoring_workflow"],
-          ["API keys", "1 active key"],
-          ["Created", "12 Mar 2026 by ritwik"],
+      <KeyValueList
+        className={RIGHT_ALIGNED}
+        items={[
+          { label: "Workflow", value: "health_monitoring_workflow" },
+          { label: "API keys", value: "1 active key" },
+          { label: "Created", value: "12 Mar 2026 by ritwik" },
         ]}
       />
     </DrawerSection>
@@ -78,7 +58,7 @@ function DeploymentDrawer({ children, ...props }: Partial<DrawerProps>) {
       trigger={<Button variant="outline">Open drawer</Button>}
       title="health-monitoring API"
       description="API deployment for health-monitoring · owner ritwik"
-      badge={<StatusChip>Success</StatusChip>}
+      badge={<StatusChip tone="done">Done</StatusChip>}
       actions={DEPLOYMENT_ACTIONS}
       {...props}
     >
@@ -144,11 +124,12 @@ const popoverEntries: GalleryEntry[] = [
           title="test3"
           description="LLM profile used by this model column"
         >
-          <Rows
-            rows={[
-              ["LLM", "claude-sonnet-4-6"],
-              ["Chunk size", "0"],
-              ["Reindex", "No"],
+          <KeyValueList
+            className={RIGHT_ALIGNED}
+            items={[
+              { label: "LLM", value: "claude-sonnet-4-6" },
+              { label: "Chunk size", value: "0" },
+              { label: "Reindex", value: "No" },
             ]}
           />
         </PopoverContent>

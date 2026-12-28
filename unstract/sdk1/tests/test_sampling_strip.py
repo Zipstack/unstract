@@ -345,7 +345,7 @@ def test_validate_strips_temperature_for_opus_4_7(
     """
     model = {
         "anthropic": "claude-opus-4-7",
-        "bedrock": "anthropic.claude-opus-4-7-20260101-v1:0",
+        "bedrock": "us.anthropic.claude-opus-4-7-20260101-v1:0",
         "azure_ai_foundry": "claude-opus-4-7",
     }[name]
     result = cls.validate({"model": model, "temperature": 0.5, **extra})
@@ -374,7 +374,7 @@ def test_validate_strips_temperature_for_sonnet_5(
     """
     model = {
         "anthropic": "claude-sonnet-5",
-        "bedrock": "anthropic.claude-sonnet-5-20260101-v1:0",
+        "bedrock": "us.anthropic.claude-sonnet-5-20260101-v1:0",
         "azure_ai_foundry": "claude-sonnet-5",
     }[name]
     result = cls.validate({"model": model, "temperature": 0.5, **extra})
@@ -399,7 +399,7 @@ def test_validate_retains_temperature_for_opus_4_6(
     """Non-deprecated Claude models must keep temperature intact."""
     model = {
         "anthropic": "claude-opus-4-6",
-        "bedrock": "anthropic.claude-opus-4-6-20251022-v1:0",
+        "bedrock": "us.anthropic.claude-opus-4-6-20251022-v1:0",
         "azure_ai_foundry": "claude-opus-4-6",
     }[name]
     result = cls.validate({"model": model, "temperature": 0.5, **extra})

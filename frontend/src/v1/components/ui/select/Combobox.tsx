@@ -1,5 +1,6 @@
 import { fieldControlClass, fieldFrameVariants } from "@v1/components/ui/form";
 import { cn } from "@v1/lib/cn";
+import { HIT_AREA_24 } from "@v1/lib/hitArea";
 import { ACTION_ICONS } from "@v1/lib/icons";
 import { mergeRefs } from "@v1/lib/merge-refs";
 import { Popover as PopoverPrimitive } from "radix-ui";
@@ -25,7 +26,6 @@ import {
   useListFieldControl,
   useLoadedOptions,
 } from "./shared";
-import { HIT_AREA_24 } from "./trigger";
 import { isComposing } from "./useListbox";
 
 const ClearIcon = ACTION_ICONS.close;

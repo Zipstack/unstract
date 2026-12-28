@@ -24,6 +24,7 @@ from django.db import transaction
 from django.urls import path
 
 from agent_kv.execution_views import (
+    BatchStatusView,
     JobCancelView,
     JobLogsView,
     JobResultView,
@@ -32,7 +33,17 @@ from agent_kv.execution_views import (
 )
 
 urlpatterns = [
-    # `non_atomic_requests`, and only on submit. A sync-wait submit
+    # `non_atomic_requests` on every view that can DISPATCH. Three do: submit,
+    # and -- since queueing -- status and cancel, both of which call
+    # `promote_after_release` when they free a slot. Dispatch inside an open
+    # transaction cannot work: a worker cannot see a row that is not committed,
+    # so it picks up nothing while the claim is already written, and the job
+    # sits until the sweep reconciles it.
+    #
+    # The sync-wait case below is the sharpest version of the same problem, and
+    # is why the flag was first added here.
+    #
+    # A sync-wait submit
     # (`timeout` > 0) polls for the job to terminalize while still inside the
     # request. Under `DJANGO_ATOMIC_REQUESTS=True` the whole view runs in one
     # transaction, so neither the job row nor the queue insert is COMMITTED
@@ -55,8 +66,24 @@ urlpatterns = [
         transaction.non_atomic_requests(SubmitView.as_view()),
         name="agent_kv_submit",
     ),
-    path("<uuid:job_id>", JobStatusView.as_view(), name="agent_kv_status"),
+    # BEFORE the `<uuid:job_id>` pattern is irrelevant to matching -- `batches`
+    # is not a UUID, so the converter rejects it either way -- but it keeps the
+    # batch route next to the submit that mints the id.
+    path(
+        "batches/<uuid:batch_id>",
+        BatchStatusView.as_view(),
+        name="agent_kv_batch_status",
+    ),
+    path(
+        "<uuid:job_id>",
+        transaction.non_atomic_requests(JobStatusView.as_view()),
+        name="agent_kv_status",
+    ),
     path("<uuid:job_id>/result", JobResultView.as_view(), name="agent_kv_result"),
-    path("<uuid:job_id>/cancel", JobCancelView.as_view(), name="agent_kv_cancel"),
+    path(
+        "<uuid:job_id>/cancel",
+        transaction.non_atomic_requests(JobCancelView.as_view()),
+        name="agent_kv_cancel",
+    ),
     path("<uuid:job_id>/logs", JobLogsView.as_view(), name="agent_kv_logs"),
 ]

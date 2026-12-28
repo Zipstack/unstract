@@ -9,6 +9,7 @@ import { useNavigate } from "react-router-dom";
 import { logsStaticContent } from "../../../helpers/GetStaticData";
 import { useSessionStore } from "../../../store/session-store";
 import { EmptyState } from "../../widgets/empty-state/EmptyState";
+import { extractorLabel } from "../agent-kv-job-logs/extractorLabel";
 
 // Search filter dropdown component for execution ID column
 const SearchFilterDropdown = ({
@@ -41,7 +42,7 @@ SearchFilterIcon.propTypes = {
   isActive: PropTypes.bool,
 };
 
-// The Agentic Extraction tab's key, shared with ExecutionLogs and used as the
+// The SuperExtract tab's key, shared with ExecutionLogs and used as the
 // `:type` segment of the drill-down route (`logs/AGENT_KV/<job_id>`).
 const AGENT_KV_TAB = "AGENT_KV";
 
@@ -100,7 +101,7 @@ const agentKvColumns = ({
     title: "Extractor",
     dataIndex: "extractor",
     key: "extractor",
-    render: (_, record) => record?.extractor || "-",
+    render: (_, record) => extractorLabel(record?.extractor),
   },
   {
     title: "Status",
@@ -299,7 +300,7 @@ const LogsTable = ({
         emptyText: isAgentKv ? (
           // No button, and `EmptyState` renders none when `btnText` is absent.
           // Every other tab offers "Add <thing>" because its executions come
-          // from something you create in the UI; an Agentic Extraction job is
+          // from something you create in the UI; a SuperExtract job is
           // submitted to the API, so there is nothing here to add and a button
           // would send the reader somewhere that cannot produce one.
           //
@@ -307,7 +308,7 @@ const LogsTable = ({
           // AGENT_KV entry, so the shared branch below would throw on
           // `.addBtn` of undefined and take the whole tab down with it the
           // first time it rendered empty.
-          <EmptyState text="No Agentic Extraction jobs in the selected range" />
+          <EmptyState text="No SuperExtract jobs in the selected range" />
         ) : (
           <EmptyState
             text={`Currently you have no ${logsStaticContent[activeTab].addBtn}`}

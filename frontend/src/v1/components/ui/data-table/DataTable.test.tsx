@@ -1,5 +1,6 @@
 import { act, fireEvent, screen, within } from "@testing-library/react";
 import { Slider } from "@v1/components/ui/toggles";
+import { STATE_TEST_IDS } from "@v1/lib/testIds";
 import { expectNoA11yViolations, renderV1 } from "@v1/test";
 import { describe, expect, it, vi } from "vitest";
 import { DataTable } from "./DataTable";
@@ -571,8 +572,9 @@ describe("states", () => {
   it("shows skeleton rows and a loading status while loading", () => {
     setup({ loading: true, selectable: true });
     expect(screen.getByText("Loading API deployments")).toBeTruthy();
-    const skeleton = document.querySelector("[data-slot=data-table-skeleton]");
-    expect(skeleton?.querySelectorAll("tr")).toHaveLength(5);
+    const skeleton = screen.getByTestId(STATE_TEST_IDS.loading);
+    expect(skeleton.dataset.slot).toBe("data-table-skeleton");
+    expect(skeleton.querySelectorAll("tr")).toHaveLength(5);
     expect(bodyRows()).toHaveLength(0);
     expect(
       screen
@@ -634,6 +636,7 @@ describe("states", () => {
       error: { title: "Could not load", message: "Timed out", onRetry },
     });
     expect(screen.getByRole("alert").textContent).toContain("Could not load");
+    expect(screen.getByRole("alert").dataset.testid).toBe(STATE_TEST_IDS.error);
     expect(bodyRows()).toHaveLength(5);
     await user.click(screen.getByRole("button", { name: "Retry" }));
     expect(onRetry).toHaveBeenCalledOnce();

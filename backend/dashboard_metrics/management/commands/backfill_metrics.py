@@ -11,7 +11,10 @@ month is not under-counted, but it is frozen at the stored figure until daily is
 repaired, and the daily tier the dashboards read stays wrong meanwhile. Repair daily.
 
 It never lowers a stored metric_value: the sources shrink after aggregation (HITL TTL
-cleanup, workflow deletes), so a lower recount keeps the stored row. The scheduled
+cleanup, workflow deletes), so a lower recount keeps the stored row. SuperExtract rows are
+the exception: its job rows are never deleted, so a recount replaces them. Its daily
+and monthly rows are replaced over whole months, whether or not --skip-monthly is
+passed. --superextract-only recounts nothing else. The scheduled
 aggregator still rewrites rows inside its own window. Monthly is summed from the
 daily rows after their check, so a month never sits below its own days.
 
@@ -22,6 +25,7 @@ Usage:
     python manage.py backfill_metrics --days=90 --active-only
     python manage.py backfill_metrics --start-date=2026-03-12 --end-date=2026-04-08 \
         --skip-hourly --skip-monthly
+    python manage.py backfill_metrics --days=60 --superextract-only
 """
 
 import logging
@@ -43,7 +47,11 @@ from dashboard_metrics.models import (
     MetricType,
 )
 from dashboard_metrics.services import MetricsQueryService
-from dashboard_metrics.tasks import truncate_to_day
+from dashboard_metrics.superextract import (
+    METRIC_FIELDS,
+    organizations_with_jobs_since,
+)
+from dashboard_metrics.tasks import aggregate_superextract, truncate_to_day
 
 logger = logging.getLogger(__name__)
 
@@ -148,7 +156,9 @@ class Command(BaseCommand):
             help=(
                 "Skip monthly aggregation. Largely a no-op for the current and "
                 "previous month: the aggregation task rederives them from daily, "
-                "except where its guard preserves a higher stored total."
+                "except where its guard preserves a higher stored total. "
+                "SuperExtract's monthly rows always follow its daily rows, so only "
+                "--skip-daily skips them."
             ),
         )
         parser.add_argument(
@@ -160,6 +170,16 @@ class Command(BaseCommand):
             ),
         )
 
+        parser.add_argument(
+            "--superextract-only",
+            action="store_true",
+            help=(
+                "Recount only the SuperExtract metrics, for the organizations that "
+                "have jobs since the first day of the range's first month. Runs none "
+                "of the other source queries."
+            ),
+        )
+
     def handle(self, *args, **options):
         days = options["days"]
         org_id = options.get("org_id")
@@ -168,6 +188,13 @@ class Command(BaseCommand):
         skip_daily = options["skip_daily"]
         skip_monthly = options["skip_monthly"]
         active_only = options["active_only"]
+        superextract_only = options["superextract_only"]
+
+        if superextract_only and skip_hourly and skip_daily:
+            raise CommandError(
+                "Nothing to do: SuperExtract's monthly rows are rebuilt with its "
+                "daily ones. Drop --skip-daily."
+            )
 
         start_date, end_date = self._resolve_window(
             days, options["start_date"], options["end_date"]
@@ -176,6 +203,7 @@ class Command(BaseCommand):
         if (
             options["start_date"]
             and not skip_monthly
+            and not superextract_only
             and not self._covers_whole_months(start_date, end_date, options["end_date"])
         ):
             raise CommandError(
@@ -186,7 +214,7 @@ class Command(BaseCommand):
 
         self.stdout.write(f"Backfill period: {start_date.date()} to {end_date.date()}")
 
-        if skip_daily and not skip_monthly:
+        if skip_daily and not skip_monthly and not superextract_only:
             self.stdout.write(
                 self.style.WARNING(
                     "--skip-daily without --skip-monthly: the daily tier is left "
@@ -203,6 +231,10 @@ class Command(BaseCommand):
             org_id=org_id,
             active_only=active_only,
         )
+
+        if superextract_only:
+            with_jobs = organizations_with_jobs_since(start_date.replace(day=1))
+            org_ids = [oid for oid in org_ids if int(oid) in with_jobs]
 
         if not org_ids:
             self.stdout.write(self.style.WARNING("No organizations to process"))
@@ -231,6 +263,18 @@ class Command(BaseCommand):
             )
 
             try:
+                if superextract_only:
+                    self._backfill_superextract(
+                        current_org_id,
+                        start_date,
+                        end_date,
+                        skip_hourly=skip_hourly,
+                        skip_daily=skip_daily,
+                        dry_run=dry_run,
+                        total_stats=total_stats,
+                    )
+                    continue
+
                 # Resolve org string identifier for PageUsage queries
                 org_id_key = (
                     int(current_org_id) if current_org_id.isdigit() else current_org_id
@@ -273,6 +317,17 @@ class Command(BaseCommand):
                         total_stats["monthly"]["upserted"] += m_count
                         self.stdout.write(f"  Monthly: {m_count} upserted")
 
+                # Last, so a failure here cannot cost the org its other metrics.
+                self._backfill_superextract(
+                    current_org_id,
+                    start_date,
+                    end_date,
+                    skip_hourly=skip_hourly,
+                    skip_daily=skip_daily,
+                    dry_run=dry_run,
+                    total_stats=total_stats,
+                )
+
             except Exception as e:
                 self.stderr.write(
                     self.style.ERROR(f"  Error processing org {current_org_id}: {e}")
@@ -297,6 +352,50 @@ class Command(BaseCommand):
                 f"{failed} error(s) during backfill; the metrics tiers are "
                 "incomplete. Re-run before the next aggregation."
             )
+
+    def _backfill_superextract(
+        self,
+        org_id: str,
+        start_date: datetime,
+        end_date: datetime,
+        *,
+        skip_hourly: bool,
+        skip_daily: bool,
+        dry_run: bool,
+        total_stats: dict,
+    ) -> None:
+        """Recount the org's SuperExtract rows, with daily widened to whole months.
+
+        Its monthly rows are replaced by the sum of the daily ones, so a month
+        the range only touches must be recounted in full.
+        """
+        if dry_run:
+            self.stdout.write(
+                "  SuperExtract rows are not counted here: a real run recounts and "
+                "replaces them"
+            )
+            return
+        next_day = truncate_to_day(end_date) + timedelta(days=1)
+        next_month = (end_date.replace(day=28) + timedelta(days=4)).replace(day=1)
+        # Ends are rounded up, so a range open to now takes in jobs created since.
+        recounts = [
+            (skip_hourly, {"hourly_start": start_date, "daily_start": None}, next_day),
+            (
+                skip_daily,
+                {"hourly_start": None, "daily_start": start_date.replace(day=1)},
+                truncate_to_day(next_month),
+            ),
+        ]
+        for skip, starts, end in recounts:
+            if skip:
+                continue
+            rows = aggregate_superextract(
+                org_id, **starts, until=end - timedelta(microseconds=1)
+            )
+            for tier, count in rows.items():
+                total_stats[tier]["upserted"] += count
+                if count:
+                    self.stdout.write(f"  SuperExtract {tier}: {count} upserted")
 
     @staticmethod
     def _resolve_window(
@@ -573,6 +672,8 @@ class Command(BaseCommand):
             EventMetricsDaily._base_manager.filter(
                 organization_id=org_id, date__gte=min(months), date__lt=after_last
             )
+            # aggregate_superextract writes these.
+            .exclude(metric_name__in=METRIC_FIELDS)
             .annotate(month=TruncMonth("date"))
             .values("month", "metric_name", "project", "tag")
             .annotate(

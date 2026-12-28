@@ -75,8 +75,10 @@ class TestSendClubbedFailureRecovery:
                 side_effect=RuntimeError("broker down"),
             ),
             patch.object(views, "NotificationBuffer") as buf,
+            patch.object(views, "_log_undelivered") as log_undelivered,
         ):
             _send(buffer_ids=["b1", "b2"])
+        log_undelivered.assert_not_called()
         # Guarded on SENDING, reverted to PENDING.
         fkw = buf.objects.filter.call_args.kwargs
         assert fkw["status"] == BufferStatus.SENDING.value
@@ -114,8 +116,10 @@ class TestSendClubbedFailureRecovery:
                 side_effect=views.PermanentDispatchError("priority out of range"),
             ),
             patch.object(views, "NotificationBuffer") as buf,
+            patch.object(views, "_log_undelivered") as log_undelivered,
         ):
             _send()
+        log_undelivered.assert_called_once_with(_BUFFER_IDS)
         # Permanent error → terminal DEAD_LETTER, no PENDING revert / refund.
         # The dead-letter update is guarded to only touch rows still SENDING
         # (same clobber-guard the transient-revert path asserts).

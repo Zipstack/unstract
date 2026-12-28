@@ -16,7 +16,7 @@ from shared.infrastructure.logging import WorkerLogger
 
 from unstract.sdk1.execution.context import ExecutionContext
 from unstract.sdk1.execution.orchestrator import ExecutionOrchestrator
-from unstract.sdk1.execution.result import ExecutionResult
+from unstract.sdk1.execution.result import INTERNAL_ERROR, ExecutionResult
 
 # Suppress Celery trace logging of task return values.
 # The trace logger prints the full result dict on task success, which can
@@ -115,7 +115,8 @@ def execute_extraction(self, execution_context_dict: dict) -> dict:
     except (KeyError, ValueError) as exc:
         logger.error("Invalid execution context: %s", exc, exc_info=True)
         return ExecutionResult.failure(
-            error=f"Invalid execution context: {exc}"
+            error=f"Invalid execution context: {exc}",
+            metadata={INTERNAL_ERROR: True},
         ).to_dict()
 
     # Build component dict for log correlation when streaming to

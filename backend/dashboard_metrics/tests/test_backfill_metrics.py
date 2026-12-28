@@ -457,6 +457,8 @@ class TestTheRebuildNeverLowersAStoredValue(TestCase):
             q["sql"]
             for q in queries.captured_queries
             if "event_metrics_daily" in q["sql"]
+            # SuperExtract rows are replaced by a full recount, not merged.
+            and "superextract_" not in q["sql"]
         ]
         assert len(daily) == 1
         assert "WHERE EXCLUDED" in daily[0]

@@ -95,6 +95,23 @@ export type CommandBaseProps = Readonly<{
   className?: string;
   /** Classes for the scrolling list. */
   listClassName?: string;
+  /** Content at the end of the search row, e.g. a close button. */
+  inputEnd?: ReactNode;
+  /** Content between the search row and the list, e.g. a partial-failure notice. */
+  banner?: ReactNode;
+  /**
+   * Shown in place of the rows while there are none (and not `loading`):
+   * a skeleton, an error with a retry, a richer empty state. `emptyText`
+   * is still announced, so give it the same message in words.
+   */
+  emptyContent?: ReactNode;
+  /** Home and End move to the first and last row instead of the caret. Default false. */
+  homeEndKeys?: boolean;
+  /**
+   * The rows answer an earlier query: they stay on screen and clickable, but
+   * no row is active, so Enter waits for the next answer. Default false.
+   */
+  pending?: boolean;
 }>;
 
 export type CommandProps = CommandBaseProps & CommandRows & CommandQuery;
@@ -161,6 +178,11 @@ export function Command({
   autoFocus = true,
   className,
   listClassName,
+  inputEnd,
+  banner,
+  emptyContent,
+  homeEndKeys = false,
+  pending = false,
 }: CommandProps): JSX.Element {
   const id = useId();
   const listId = `${id}-list`;
@@ -187,7 +209,8 @@ export function Command({
     );
     return kept >= 0 ? kept : nextEnabled(rows, -1, 1);
   }, [rows, activeId]);
-  const active = !loading && activeIndex >= 0 ? rows[activeIndex] : undefined;
+  const active =
+    !loading && !pending && activeIndex >= 0 ? rows[activeIndex] : undefined;
   // DOM ids come from the row's position, not its id, which may hold spaces
   // (an IDREF cannot) or characters a selector would need escaped.
   const positions = useMemo(
@@ -254,6 +277,15 @@ export function Command({
       if (next >= 0) {
         setActiveId(rows[next].id);
       }
+    } else if (homeEndKeys && (event.key === "Home" || event.key === "End")) {
+      event.preventDefault();
+      const next =
+        event.key === "Home"
+          ? nextEnabled(rows, -1, 1)
+          : nextEnabled(rows, 0, -1);
+      if (next >= 0) {
+        setActiveId(rows[next].id);
+      }
     } else if (event.key === "Enter" && active) {
       event.preventDefault();
       choose(active);
@@ -266,6 +298,8 @@ export function Command({
   } else if (rows.length === 0) {
     status = emptyText;
   }
+  const showEmptyContent =
+    !loading && rows.length === 0 && emptyContent !== undefined;
 
   return (
     <div
@@ -295,7 +329,9 @@ export function Command({
           onKeyDown={onKeyDown}
           className="ui:h-10 ui:min-w-0 ui:flex-1 ui:border-0 ui:bg-transparent ui:font-sans ui:text-body-small ui:text-foreground ui:outline-none ui:placeholder:text-muted-foreground"
         />
+        {inputEnd}
       </div>
+      {banner}
       <div
         role="listbox"
         id={listId}
@@ -330,13 +366,21 @@ export function Command({
       <output
         className={cn(
           "ui:font-sans ui:text-body-small ui:text-muted-foreground",
-          status === null
+          status === null || showEmptyContent
             ? "ui:sr-only"
             : "ui:block ui:px-3 ui:py-6 ui:text-center",
         )}
       >
         {status}
       </output>
+      {showEmptyContent && (
+        <div
+          data-slot="command-empty"
+          className="ui:min-h-0 ui:flex-1 ui:overflow-y-auto"
+        >
+          {emptyContent}
+        </div>
+      )}
       {footer && (
         <div
           data-slot="command-footer"

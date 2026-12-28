@@ -1,5 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { STATE_TEST_IDS } from "@v1/lib/testIds";
 import { adapterQueries } from "@v1/services/adapters";
 import { onSessionExpired, setOrganizationId } from "@v1/services/context";
 import {
@@ -40,6 +42,7 @@ it("shows a skeleton while loading, then the data", async () => {
   );
   const { container } = renderV1(<Names />);
   expect(container.querySelector("[data-slot='skeleton-text']")).not.toBeNull();
+  expect(screen.getByTestId(STATE_TEST_IDS.loading)).toBeInTheDocument();
   expect(await screen.findByText("OpenAI GPT-4o, Claude")).toBeInTheDocument();
 });
 
@@ -106,6 +109,77 @@ it("keeps the skeleton, with no alert or Retry, when the first fetch finds the s
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   cleanup();
+});
+
+it("shows NoPermission, announced and with no Retry, when the first fetch is forbidden", async () => {
+  mockApi(
+    mock.get(ADAPTERS, () =>
+      HttpResponse.json(
+        { detail: "You do not have permission to perform this action." },
+        { status: 403, headers: { "X-Request-ID": "req-43" } },
+      ),
+    ),
+  );
+  renderV1(<Names />);
+  expect(
+    await screen.findByTestId(STATE_TEST_IDS.noPermission),
+  ).toBeInTheDocument();
+  // Inside a page, under the context bar's h1.
+  expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(
+    "You don't have access to this",
+  );
+  // DRF's generic refusal names no cause, so the default next step stays.
+  const panel = screen.getByTestId(STATE_TEST_IDS.noPermission);
+  expect(panel).toHaveTextContent(
+    "Ask an admin of this organisation if you need it.",
+  );
+  expect(panel).toHaveTextContent("Request ID req-43");
+  // Announced, but as the panel rather than an error alert.
+  expect(screen.getByRole("alert")).toBe(panel);
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+});
+
+it("keeps the default next step when a forbidden first fetch has no body", async () => {
+  mockApi(mock.get(ADAPTERS, () => new HttpResponse(null, { status: 403 })));
+  renderV1(<Names />);
+  expect(
+    await screen.findByTestId(STATE_TEST_IDS.noPermission),
+  ).toHaveTextContent("Ask an admin of this organisation if you need it.");
+});
+
+it("shows the backend's reason when a forbidden first fetch gives one", async () => {
+  const reason = "Members can only use keys for deployments they own.";
+  mockApi(
+    mock.get(ADAPTERS, () =>
+      HttpResponse.json({ detail: reason }, { status: 403 }),
+    ),
+  );
+  renderV1(<Names />);
+  const panel = await screen.findByTestId(STATE_TEST_IDS.noPermission);
+  expect(panel).toHaveTextContent(reason);
+  expect(panel).not.toHaveTextContent("Ask an admin");
+});
+
+it("offers a reload, not NoPermission, when the tab's organisation is no longer the session's", async () => {
+  mockApi(
+    mock.get(ADAPTERS, () =>
+      HttpResponse.json(
+        { message: "Organization access denied" },
+        { status: 403 },
+      ),
+    ),
+  );
+  renderV1(<Names />);
+  const button = await screen.findByRole("button", { name: "Reload" });
+  // Stubbed only now: the request builds its URL from the real location.
+  const reload = vi.fn();
+  vi.stubGlobal("location", { ...window.location, reload });
+  await userEvent.click(button);
+  expect(reload).toHaveBeenCalledOnce();
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "Your organisation was changed in another tab.",
+  );
+  expect(screen.queryByTestId(STATE_TEST_IDS.noPermission)).toBeNull();
 });
 
 it("takes a custom loading view", () => {

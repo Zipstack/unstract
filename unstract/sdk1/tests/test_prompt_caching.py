@@ -25,7 +25,7 @@ VALIDATE_CASES = [
     (
         "bedrock",
         AWSBedrockLLMParameters,
-        "anthropic.claude-opus-4-8-20260101-v1:0",
+        "us.anthropic.claude-opus-4-8-20260101-v1:0",
         {"aws_region_name": "us-east-1"},
     ),
 ]

@@ -1,3 +1,4 @@
+import { KeyValueList } from "@v1/components/ui/display";
 import type { ReactElement } from "react";
 import { DataTable } from "./DataTable";
 import type { DataTableColumn, DataTableRowAction } from "./types";
@@ -123,12 +124,13 @@ export const rowActions = (
 ];
 
 const detail = (row: GalleryDeployment): ReactElement => (
-  <dl className="ui:m-0 ui:grid ui:grid-cols-2 ui:gap-2 ui:text-body-small">
-    <dt className="ui:text-muted-foreground">Workflow</dt>
-    <dd className="ui:m-0">{row.workflow}</dd>
-    <dt className="ui:text-muted-foreground">Total runs</dt>
-    <dd className="ui:m-0">{row.totalRuns}</dd>
-  </dl>
+  <KeyValueList
+    className="ui:grid-cols-2 ui:gap-2"
+    items={[
+      { label: "Workflow", value: row.workflow },
+      { label: "Total runs", value: row.totalRuns },
+    ]}
+  />
 );
 
 const FEW = galleryRows(5);

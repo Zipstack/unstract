@@ -12,7 +12,7 @@ dependencies = [
     # Worker runtime
     "celery>=5.5.3", # Latest stable version - AMQP support built into core
     # AWS/S3 client - pin to match backend for MinIO compatibility
-    "boto3==1.43.106", # Exact: must stay inside the botocore range aiobotocore (s3fs) accepts. 1.36+ dropped Content-MD5 on DeleteObjects; sdk1/connectors re-add it for MinIO < 2025-01-20 (UN-4224)
+    "boto3==1.43.117", # Exact: must stay inside the botocore range aiobotocore (s3fs) accepts. 1.36+ dropped Content-MD5 on DeleteObjects; sdk1/connectors re-add it for MinIO < 2025-01-20 (UN-4224)
     # HTTP clients and utilities (merged from shared package)
     "requests>=2.33.0,<3.0.0", # HTTP client for internal API calls
     "urllib3>=1.26.0", # HTTP utilities and retry strategies
@@ -37,7 +37,7 @@ dependencies = [
     "redis>=4.5.0,<6.0.0", # Redis client for worker cache access
     # PG Queue — direct Postgres access for the bespoke SKIP LOCKED queue
     # (reuses the backend's DB_* connection: PgBouncer in cloud, direct in OSS)
-    "psycopg2-binary==2.9.9", # matches backend; first direct-DB worker capability
+    "psycopg2-binary==2.9.13", # matches backend; first direct-DB worker capability
     "croniter>=3.0.3", # cron next-run computation for the PG scheduler tick (matches backend)
     # Streaming utilities for bulk downloads (pluggable worker)
     "zipstream-ng>=1.7.0", # Streaming zip creation for memory-efficient bulk downloads

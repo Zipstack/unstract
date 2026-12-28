@@ -2,8 +2,8 @@
  * Builds the plugin registry from the manifests the cloud overlay copies in
  * as `plugins/<id>/manifest.ts`. An absent plugin has no manifest, so its
  * slots show their fallbacks; a filler that fails to load or render is
- * reported. `V1App` provides `PluginSlot`; nothing adds `pluginRoutes()` to
- * the v1 router yet (the v1 shell).
+ * reported. `V1App` provides `PluginSlot`, and the shell takes `registry.rail`.
+ * `pluginRoutes()` stays unmounted until the first plugin route's task (R6).
  */
 import { DEMO_PAGES, PAGES } from "@v1/app/registry/entries";
 import { patternProblem, patternsOverlap } from "@v1/app/registry/patterns";

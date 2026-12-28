@@ -9,6 +9,11 @@ PromptStudioHelper) have a uniform interface.
 from dataclasses import dataclass, field
 from typing import Any
 
+#: ``metadata`` key, set to True when ``error`` is the text of an exception nobody
+#: handled rather than a message written for the caller. It can hold anything the
+#: exception did, so do not show it outside the platform.
+INTERNAL_ERROR = "internal_error"
+
 
 @dataclass
 class ExecutionResult:

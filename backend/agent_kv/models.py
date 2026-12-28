@@ -1,12 +1,22 @@
+import logging
 import uuid
 
 from account_v2.models import User
-from django.db import models, transaction
+from django.core.validators import MinValueValidator
+from django.db import DatabaseError, models, transaction
+from django.db.models.signals import post_delete
+from django.dispatch import receiver
 from django.utils import timezone
 from utils.models.base_model import BaseModel
 from utils.models.organization_mixin import DefaultOrganizationMixin
 
-from agent_kv.constants import TABLE_EXTRACTOR_NAME, V1_EXTRACTOR_NAME
+from agent_kv.constants import (
+    MULTI_EXTRACTOR_NAME,
+    TABLE_EXTRACTOR_NAME,
+    V1_EXTRACTOR_NAME,
+)
+
+logger = logging.getLogger(__name__)
 
 
 class AgentKVKey(DefaultOrganizationMixin, BaseModel):
@@ -61,8 +71,9 @@ class JobExtractor(models.TextChoices):
     questions and should not be read off this enum:
 
     * `EXTRACTOR_ROUTES` decides ROUTABILITY -- which executor and operation a
-      name dispatches to. It and this enum are currently the same set,
-      `{kv, table}`.
+      name dispatches to. It and this enum are the same set, `{kv, table}`,
+      plus `multi` here: the parent row of a multi-extractor job, which runs
+      nothing and so has no route.
     * `enabled_extractors()` decides ACCEPTANCE at submit, per deployment, from
       the settings flags in `_EXTRACTOR_ENABLE_FLAGS`. That is the only one of
       the three that varies by environment.
@@ -76,6 +87,9 @@ class JobExtractor(models.TextChoices):
 
     KV = V1_EXTRACTOR_NAME
     TABLE = TABLE_EXTRACTOR_NAME
+    #: Recorded on the PARENT of a multi-extractor job, which runs nothing
+    #: itself. Not in `EXTRACTOR_ROUTES`, so it can never be dispatched.
+    MULTI = MULTI_EXTRACTOR_NAME
 
 
 class AgentKVJob(DefaultOrganizationMixin, BaseModel):
@@ -138,10 +152,23 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
     #: provider credentials live, and this column is returned to the caller.
     adapters = models.JSONField(default=dict, blank=True)
     input_ref = models.CharField(max_length=512, blank=True, default="")
+    # `input_ref` does not carry it.
+    input_name = models.CharField(max_length=255, blank=True, default="")
     result_ref = models.CharField(max_length=512, blank=True, default="")
     usage_summary = models.JSONField(null=True, blank=True)
     error = models.TextField(blank=True, default="")
     dispatched_at = models.DateTimeField(null=True, blank=True)
+    # When this job started waiting for a concurrency slot, for the rows whose
+    # wait does NOT begin at `created_at`. A multi-extractor follower is
+    # created at submit but is not waiting for a slot until its leader's OCR
+    # pass ends and `dispatch_child` is refused one; before that it is waiting
+    # for its leader, which is not a queue and must not be charged against the
+    # queue budget. NULL therefore means "not waiting for a slot", and
+    # `fail_expired_queued_jobs` reads it as exactly that -- a follower with
+    # NULL here is healthy however long it has existed. A queued
+    # single-extractor job keeps its `created_at` clock: it joins the queue at
+    # submit, so the two are the same instant.
+    queued_at = models.DateTimeField(null=True, blank=True)
     completed_at = models.DateTimeField(null=True, blank=True)
     expires_at = models.DateTimeField(null=True, blank=True)
     # When TTL cleanup last failed to delete one of this job's files. NULL means
@@ -184,6 +211,52 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
     # as purged. "The caller asked for this to be destroyed" is a fact about the
     # request, so it is recorded as one instead of being re-derived later.
     files_purged = models.BooleanField(default=False)
+    #: What a QUEUED job needs in order to be dispatched later, and the marker
+    #: that it is queued at all. NULL on a job that was dispatched in its own
+    #: request, and cleared the moment a promoter claims the job.
+    #:
+    #: Clearing it is also the ATOMIC CLAIM: `UPDATE ... WHERE status=PENDING
+    #: AND dispatch_payload IS NOT NULL` returning 1 is what stops two
+    #: concurrent promoters dispatching the same job twice. Load-bearing for
+    #: correctness, not just storage.
+    #:
+    #: Costed deliberately: a schema may be AGENT_KV_MAX_SCHEMA_BYTES (256
+    #: KiB), so one organisation at AGENT_KV_MAX_QUEUED_PER_ORG (35) can hold
+    #: 8.75 MiB of mostly-identical schemas until they drain. The duplication
+    #: buys a self-contained row, which a promoter running minutes after the
+    #: request needs.
+    dispatch_payload = models.JSONField(
+        null=True,
+        blank=True,
+        db_comment=(
+            "Schema and options for a job awaiting a concurrency slot. NULL "
+            "for every job that is not queued; cleared atomically when a "
+            "promoter claims the job."
+        ),
+    )
+    #: Groups the N jobs one multi-file submit created.
+    #:
+    #: The "N files -> N jobs" decision is what keeps a batch from touching
+    #: anything else on this row: each file keeps its own id, status, result,
+    #: concurrency slot and billing attribution, and `input_ref` /
+    #: `result_ref` stay the scalars the OSS<->cloud `executor_params`
+    #: contract requires. This column is the only thing a batch adds, and it
+    #: exists so a caller holding one handle can poll N jobs it did not keep
+    #: ids for.
+    #:
+    #: NULL for a job submitted through the legacy single-file `file` field,
+    #: whose response carries no batch handle to look it up by. Not defaulted
+    #: to the job's own id: a non-NULL value here means "this job came from a
+    #: batch submit", and `GET /batches/{id}` must not answer for a job whose
+    #: caller was never given a batch id.
+    batch_id = models.UUIDField(
+        null=True,
+        blank=True,
+        db_comment=(
+            "Groups the jobs created by one multi-file submit. NULL for a "
+            "single-file submit through the legacy `file` field."
+        ),
+    )
     tags = models.JSONField(default=list, blank=True)
     custom_data = models.JSONField(null=True, blank=True)
     # The review queue the caller named at submit, empty when they named none.
@@ -198,6 +271,27 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
     # the caller cannot derive it. Written only when a push succeeded, so an
     # empty value means "nothing to read back", not "unknown".
     hitl_queue_class = models.CharField(max_length=64, blank=True, default="")
+    # The review PACKET the caller named at submit, empty when they named
+    # none. A packet groups documents reviewed together, and naming one is an
+    # unconditional push: it beats both the queue name and any rules, which is
+    # the precedence the API-deployment endpoint documents and enforces
+    # (`DestinationConnector.handle_hitl_processing`: "packet_id takes
+    # precedence - always push to packet queue").
+    #
+    # Short, because it is a packet's short id rather than a UUID -- the
+    # validator caps it at 16 characters, which is what the enterprise app's
+    # own generator produces. 32 here so a longer generator does not need a
+    # migration to be accepted once the validator allows it.
+    hitl_packet_id = models.CharField(
+        max_length=32,
+        blank=True,
+        default="",
+        db_comment=(
+            "Review packet named at submit. Takes precedence over "
+            "hitl_queue_name and hitl_rules: a packet push is unconditional. "
+            "Empty when the caller named none."
+        ),
+    )
     # The rules that decided whether this job was pushed. Stored because the
     # decision is made at finalize, long after the request, and a reviewer
     # asking "why did this one come to me?" has nothing else to read.
@@ -229,6 +323,34 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
     hitl_ttl_hours = models.PositiveIntegerField(null=True, blank=True)
     webhook_url = models.URLField(max_length=1024, blank=True, default="")
 
+    # Set on the CHILD rows of a multi-extractor job, NULL everywhere else.
+    #
+    # A child is an ordinary single-extractor job in every respect the
+    # executor, the callback worker and the internal API can see: its own id,
+    # staged input, stage reports, finalize, result, slot and TTL. What makes
+    # it a child is only that the caller never addresses it -- every public
+    # lookup filters `parent__isnull=True` -- and that it owns no webhook and
+    # no review push; the parent does, once every child is terminal
+    # (`agent_kv.multi.roll_up`).
+    # Indexed by `agent_kv_job_parent_idx` in Meta, built CONCURRENTLY by
+    # migration 0019, not by the FK's implicit index: that one is a plain
+    # CREATE INDEX, which blocks writes to this table while it builds.
+    parent = models.ForeignKey(
+        "self",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="children",
+        db_index=False,
+    )
+    # What a child needs to be dispatched LATER, by a request other than the
+    # submit that accepted it: `{"schema": ..., "options": ...}`, both already
+    # validated and `{{custom_data.*}}`-resolved. A follower waits for the OCR
+    # leader (see `OCR_LEADER_ORDER`), so its dispatch happens in a stage
+    # report or a sweep, neither of which has the request body. NULL on every
+    # row that is not a child.
+    dispatch_spec = models.JSONField(null=True, blank=True)
+
     class Meta:
         db_table = "agent_kv_job"
         indexes = [
@@ -247,6 +369,76 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
             # query removed the NULLS FIRST rather than adding a second index
             # with a non-default null order.
             models.Index(fields=["cleanup_failed_at", "expires_at"]),
+            # PARTIAL, on the queue predicate. `queue_depth` counts and the
+            # promoter selects FIFO on exactly these three columns, and both run
+            # on every submit and every sweep tick -- on the one table in this
+            # app that grows without bound. (organization, status) narrows to
+            # PENDING but not to QUEUED, and with queueing a saturated
+            # organisation's PENDING rows are the ones that accumulate, so the
+            # index that matters is the one carrying only them.
+            #
+            # `created_at` is in the index so the promoter's `order_by` is
+            # served by it rather than sorting the matches.
+            #
+            # The condition MUST stay identical to `queueing.QUEUED` --
+            # `test_the_queue_index_covers_exactly_the_queue_predicate` fails
+            # when it drifts, because a partial index whose predicate no longer
+            # matches the query is simply never used and nothing else says so.
+            models.Index(
+                fields=["organization", "created_at"],
+                name="agent_kv_job_queued_idx",
+                condition=models.Q(
+                    status=JobStatus.PENDING,
+                    dispatched_at__isnull=True,
+                    dispatch_payload__isnull=False,
+                ),
+            ),
+            #
+            # The expiry sweep's OTHER arm: a multi-extractor follower that
+            # was offered a slot and refused one. The index above cannot serve
+            # it -- its `dispatch_payload IS NOT NULL` predicate excludes
+            # children, which carry `dispatch_spec` and never a payload -- and
+            # the batch index cannot either, since children get no `batch_id`.
+            # Without this the best plan was a BitmapOr over
+            # `agent_kv_job_parent_idx`, which matches every multi-extractor
+            # child row ever created, on a table retained for audit
+            # indefinitely.
+            #
+            # `created_at` alone, NOT organisation-leading like the index
+            # above: that one serves `promote_for_organization`, which filters
+            # by organisation, while this sweep is installation-wide and
+            # orders by `created_at` with a LIMIT. Leading with
+            # `organization_id` would make it unusable for its own query.
+            #
+            # The condition MUST stay identical to `queueing.WAITING_FOLLOWER`
+            # -- `test_the_waiting_child_index_covers_exactly_the_follower_predicate`
+            # fails when it drifts, for the reason the index above gives.
+            models.Index(
+                fields=["created_at"],
+                name="agent_kv_job_waiting_child_idx",
+                condition=models.Q(
+                    status=JobStatus.PENDING,
+                    dispatched_at__isnull=True,
+                    task_id__isnull=True,
+                    parent__isnull=False,
+                    queued_at__isnull=False,
+                ),
+            ),
+            #
+            # `GET /batches/{batch_id}`: equality on a UUID, so one column is
+            # enough to make the lookup selective. The organisation predicate
+            # the view adds for tenancy filters the handful of rows this
+            # returns rather than needing to lead the index.
+            # Partial: `batch_id` is NULL for every single-document submit
+            # (the legacy `file` form) on the one table in this app that grows
+            # without bound, and a NULL can never match the equality lookup
+            # this serves. Indexing only the non-NULL rows carries the same
+            # lookup at a fraction of the size.
+            models.Index(
+                fields=["batch_id"],
+                name="agent_kv_job_batch_idx",
+                condition=models.Q(batch_id__isnull=False),
+            ),
             # The rules screen's field-suggestion lookup: newest completed
             # job for one key. `api_key` leads because it is the equality
             # predicate that selects the fewest rows, `status` is the second
@@ -258,7 +450,41 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
                 fields=["api_key", "status", "completed_at"],
                 name="agent_kv_job_key_status_done",
             ),
+            # A multi-extractor parent's children (`job.children`), read on
+            # every roll-up, and the CASCADE when a parent is deleted.
+            models.Index(fields=["parent"], name="agent_kv_job_parent_idx"),
+            # The dashboard: one organization's submitted jobs by creation time.
+            models.Index(
+                fields=["organization", "created_at"],
+                name="agent_kv_job_org_created_idx",
+                condition=models.Q(parent__isnull=True),
+            ),
         ]
+
+    @property
+    def is_multi(self) -> bool:
+        return self.extractor == MULTI_EXTRACTOR_NAME
+
+    @property
+    def routes_to_review(self) -> bool:
+        """Whether anything will push this job to human review.
+
+        EITHER opt-in routes a copy, and a packet with no queue is a
+        destination in its own right -- `push_completed_job` returns early
+        only when both are empty, and `hitl_packet_id` is the
+        highest-precedence of the four review sources.
+
+        One predicate with one home, because this question was asked at four
+        sites across three modules and three of them asked it as
+        `hitl_queue_name` alone, so a packet-routed job was silently never
+        pushed. Reading a bare `hitl_queue_name` anywhere outside this
+        property is how that returns.
+
+        Callers fetching with `.only()` must include BOTH columns.
+        """
+        return bool(
+            (self.hitl_queue_name or "").strip() or (self.hitl_packet_id or "").strip()
+        )
 
     @classmethod
     def mark_files_purged(cls, job_id, organization_id):
@@ -472,18 +698,39 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
                 f"mark_terminal called with non-terminal status {new_status!r}; "
                 f"expected one of {sorted(cls.TERMINAL)}"
             )
-        fields = {"status": new_status, "completed_at": timezone.now()}
+        # `dispatch_payload` is cleared on every terminal transition. It is
+        # the queue's work item, so on a terminal row it is dead weight that
+        # nothing will ever read -- and it is the LARGEST column on the row,
+        # carrying the caller's whole extractor schema. A queued job that is
+        # cancelled or times out would otherwise keep it for the row's full
+        # audit lifetime, which is the one case where the queue's own claim
+        # (`update(dispatch_payload=None)`) never runs.
+        fields = {
+            "status": new_status,
+            "completed_at": timezone.now(),
+            "dispatch_payload": None,
+        }
         if error:
             fields["error"] = error
         if result_ref:
             fields["result_ref"] = result_ref
         if usage_summary is not None:
             fields["usage_summary"] = usage_summary
+        from agent_kv.notifications import notify_terminal
+
         rows = cls.objects.filter(id=job_id, organization_id=organization_id)
         if require:
             rows = rows.filter(**require)
-        updated = rows.exclude(status__in=list(cls.TERMINAL)).update(**fields)
-        return updated == 1
+        # One transaction, so a job cannot finish and lose its notifications.
+        with transaction.atomic():
+            updated = rows.exclude(status__in=list(cls.TERMINAL)).update(**fields)
+            if updated != 1:
+                return False
+            notify_terminal(job_id)
+            if transaction.get_rollback():
+                # `atomic` would undo the status without raising.
+                raise DatabaseError(f"could not finish job {job_id}")
+        return True
 
 
 class JobLogLevel(models.TextChoices):
@@ -493,7 +740,7 @@ class JobLogLevel(models.TextChoices):
 
 
 class AgentKVJobLog(models.Model):
-    """One line of a job's execution log, as the executor reported it.
+    """One line of a job's execution log.
 
     Read back by `GET <job_id>/logs`. Ordered by `id`, which is also the
     caller's cursor. Org scoping goes through the job, which every read and
@@ -516,6 +763,11 @@ class AgentKVJobLog(models.Model):
     class Meta:
         db_table = "agent_kv_job_log"
         indexes = [models.Index(fields=["job", "id"], name="agent_kv_job_log_job_id_idx")]
+
+    @property
+    def extractor(self) -> str | None:
+        """Whose run the line is from. None for one about a whole multi-extractor job."""
+        return None if self.job.is_multi else self.job.extractor
 
 
 class AgentKVHitlConfig(DefaultOrganizationMixin, BaseModel):
@@ -618,3 +870,115 @@ class AgentKVHitlConfig(DefaultOrganizationMixin, BaseModel):
     def __str__(self):
         scope = self.key.name if self.key else "organization default"
         return f"Agent-KV HITL config ({scope})"
+
+
+class AgentKVOrganizationRateLimit(DefaultOrganizationMixin, BaseModel):
+    """Per-organisation concurrent-job ceiling for the Agent-KV API.
+
+    **Why a row rather than the setting.** `AGENT_KV_CONCURRENT_LIMIT` is one
+    integer for the whole installation, and it is set in no values file and no
+    Terraform -- so every deployment has only ever run its code default, and
+    raising the ceiling for one customer meant raising it for all of them via a
+    deploy. A row makes that an edit.
+
+    **An organisation with no row uses the setting**, which is why this is a
+    sparse table rather than one row per organisation created up front: the
+    common case stays the default, and a row exists only where someone chose a
+    different number.
+
+    `concurrent_job_limit`'s field default and `AGENT_KV_CONCURRENT_LIMIT`'s
+    agree at 5 deliberately. `api_v2`'s equivalent has three defaults that
+    disagree (field 5, constant 20, setting 20), so what a caller gets there
+    depends on which path created their row. The field default applies only to
+    a row saved without an explicit value; the setting is the fallback for
+    having no row at all.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    concurrent_job_limit = models.PositiveIntegerField(
+        default=5,
+        validators=[MinValueValidator(1)],
+        db_comment=(
+            "Maximum number of Agent-KV jobs this organization may have "
+            "extracting concurrently. Absent row means AGENT_KV_CONCURRENT_LIMIT."
+        ),
+    )
+
+    class Meta:
+        verbose_name = "Agent-KV Organization Rate Limit"
+        verbose_name_plural = "Agent-KV Organization Rate Limits"
+        db_table = "agent_kv_organization_rate_limit"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organization"],
+                name="unique_agent_kv_org_rate_limit",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Agent-KV limit for {self.organization}: {self.concurrent_job_limit}"
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        _clear_org_limit_cache(self.organization_id)
+
+
+def _clear_org_limit_cache(organization_id) -> None:
+    """Drop the cached ceiling for one organisation.
+
+    Keyed on the organisation's PRIMARY KEY, not its `organization_id` slug,
+    because that is what the limiter keys its Redis set and its cache on
+    (`execution_views` passes `agent_kv_key.organization_id`). `api_v2` caches
+    under the slug and so has to load the related row to invalidate; keying on
+    the FK column means this never touches the database.
+
+    Deferred to COMMIT. `agent_kv_set_org_limit` goes through
+    `update_or_create`, which Django wraps in `transaction.atomic`, so clearing
+    inline left a window in which a concurrent submit read the pre-edit row and
+    wrote it back into the cache. `on_commit` fires immediately when there is
+    no transaction, so the uncommitted case is unchanged.
+
+    A value written back inside the transaction is served until its own TTL
+    lapses, which is exactly as long as an operator waits for an edit they have
+    already been told succeeded.
+    """
+    from django.core.cache import cache
+    from django.db import transaction
+
+    from agent_kv.rate_limiter import org_limit_cache_key
+
+    key = org_limit_cache_key(str(organization_id))
+
+    def _delete() -> None:
+        # Contained, because this runs AFTER the commit. The row is already
+        # durable by the time this fires, so letting a Redis failure escape
+        # kills the management command with a traceback having already made the
+        # change -- an operator then reads "it failed" and re-runs or escalates
+        # against a row that was in fact written. django-redis raises by default
+        # (this project sets no `IGNORE_EXCEPTIONS`), so a Redis outage really
+        # does reach here.
+        #
+        # The stale ceiling this leaves is self-correcting: the key carries
+        # AGENT_KV_ORG_LIMIT_CACHE_TTL_SECONDS, and a Redis that is down is not
+        # serving the stale value either. Reporting it loudly is the whole fix.
+        try:
+            cache.delete(key)
+        except Exception:
+            logger.exception(
+                "agent-kv could not invalidate the cached concurrency ceiling "
+                "for organization %s; the row IS saved, and the old ceiling may "
+                "apply for up to AGENT_KV_ORG_LIMIT_CACHE_TTL_SECONDS",
+                organization_id,
+            )
+
+    transaction.on_commit(_delete)
+
+
+@receiver(post_delete, sender=AgentKVOrganizationRateLimit)
+def _clear_agent_kv_org_limit_cache_on_delete(sender, instance, **kwargs):
+    """Deleting the row must fall the organisation back to the setting at once.
+
+    Without this the cached override outlives the row for the whole TTL, so
+    "remove the custom limit" appears to do nothing for ten minutes.
+    """
+    _clear_org_limit_cache(instance.organization_id)

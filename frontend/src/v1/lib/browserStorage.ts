@@ -51,6 +51,7 @@ const KEPT_KEYS: ReadonlySet<string> = new Set([
   "sidebarPinned",
   "unstract.v1.theme",
   "unstract.v1.preview",
+  "unstract.v1.rail",
   // Enterprise plugins: dismissed-banner flags.
   "aps_onboarding_stepper_dismissed",
   "unstract_welcome_card_dismissed",

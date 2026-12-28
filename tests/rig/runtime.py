@@ -80,6 +80,7 @@ def _drop_missing_files(args: list[str]) -> list[str]:
             log.warning("compose file %s vanished; excluding it from teardown", path)
     return kept
 
+
 # Shared by the workers and the tests, so the exact completion is assertable.
 LLM_MOCK_RESPONSE_ENV = "UNSTRACT_LLM_MOCK_RESPONSE"
 DEFAULT_LLM_MOCK_RESPONSE = "MOCK_LLM_OK"
@@ -151,9 +152,7 @@ class PlatformEndpoints:
             ),
             runner_url=os.environ.get("UNSTRACT_RUNNER_URL", "http://localhost:5002"),
             x2text_url=os.environ.get("UNSTRACT_X2TEXT_URL", "http://localhost:3004"),
-            frontend_url=os.environ.get(
-                "UNSTRACT_FRONTEND_URL", "http://localhost:3000"
-            ),
+            frontend_url=os.environ.get("UNSTRACT_FRONTEND_URL", "http://localhost:3000"),
             admin_user=os.environ.get("UNSTRACT_ADMIN_USER", "unstract"),
             admin_password=os.environ.get("UNSTRACT_ADMIN_PASSWORD", "unstract"),
             infra=infra or InfraEndpoints(),
@@ -194,9 +193,7 @@ class ComposeRuntime:
         if shutil.which("docker") is None:
             raise RuntimeError("ComposeRuntime requires the `docker` CLI on PATH")
         files = _compose_file_args()
-        _run(
-            ["docker", "compose", "-p", self.project_name, *files, "up", "-d", "--wait"]
-        )
+        _run(["docker", "compose", "-p", self.project_name, *files, "up", "-d", "--wait"])
         self._compose_files = self._snapshot_config(files) or files
         endpoints = PlatformEndpoints.from_env()
         _wait_ready(endpoints)
@@ -297,7 +294,15 @@ class ComposeRuntime:
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             completed = subprocess.run(  # noqa: S603
-                ["docker", "compose", "-p", self.project_name, *files, "logs", "--no-color"],
+                [
+                    "docker",
+                    "compose",
+                    "-p",
+                    self.project_name,
+                    *files,
+                    "logs",
+                    "--no-color",
+                ],
                 capture_output=True,
                 text=True,
                 check=False,
