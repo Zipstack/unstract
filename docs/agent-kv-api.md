@@ -155,7 +155,7 @@ A schema node is one of three shapes, decided structurally:
   ("mixes object children and scalar attributes"), as is a leaf with unknown attribute
   keys or a missing `description`.
 
-- **Array node** — has an `_array` key → a flat (non-nested) row schema:
+- **Array node** — has an `_array` key → a row schema:
 
   ```json
   "line_items": {
@@ -169,9 +169,8 @@ A schema node is one of three shapes, decided structurally:
   ```
 
   `_array`'s value is itself a flat object of leaf columns (row-local paths, not
-  dotted). `description` is optional context. A list anywhere inside an array's row
-  schema, including one under a group of columns, is rejected at compile time
-  ("Nested array at ...") — arrays are single-level only in v1.
+  dotted). `description` is optional context. A row can hold lists of its own, directly
+  or under a group of its columns; see "Lists inside list rows" in §2 for the rules.
 
   `_key` (optional) names **the column that identifies a row**, and it must be one
   of the array's own columns. What it changes is `_dedup` below: with a `_key`, two
@@ -226,8 +225,8 @@ Enforced by `compile_schema` regardless of the byte-size cap below (`SchemaCaps`
 
 | Cap | Default |
 |---|---|
-| Max leaves | 200 |
-| Max arrays | 20 |
+| Max leaves | 1,500 |
+| Max arrays | 40 (top-level lists; a list inside a row does not count) |
 | Max columns per array | 40 |
 | Max nesting depth | 6 |
 | Max regex pattern length | 200 |
@@ -236,11 +235,29 @@ Enforced by `compile_schema` regardless of the byte-size cap below (`SchemaCaps`
 | Max description length | 500 |
 | Max constraints | 30 |
 
-The schema language also has lists of records and value lists inside list rows
-(`nested_rows`). **The submit validator does not enable them**: a list inside a list
-row, directly or under a group of the row's columns, is a `400` naming the path,
-and `"multivalued": "list"` keeps its comma-separated meaning. `key_notes` (§3, `kv`
-options) takes up to 200,000 characters.
+`key_notes` (§3, `kv` options) takes up to 200,000 characters.
+
+**Lists inside list rows.** A `kv` schema may nest lists in a list's rows, and the
+submit validator accepts them, with the same rules the extractor reads them by:
+
+- A row can hold a **list of records** (`"line_items": {"_array": {...}}` among a row's
+  columns, directly or under a group of columns) and a **list of values**
+  (`"multivalued": "list"` on a column, which returns a JSON list instead of the
+  comma-joined string it means at the top level or in a schema without nested rows).
+  A value list is for columns of a list row only: on a top-level key it is a `400`.
+- Lists nest at most **three levels**: a top-level list, a list in its rows, and a
+  list in those. A fourth is a `400` ("lists nest at most 3 levels").
+- A nested list takes **neither `_key` nor `_dedup`**: duplicate rows are judged on
+  whole top-level rows. Declaring either is a `400` naming the list.
+- `correct_from_custom_data` is refused on any column of a list row, nested or not.
+- A `_constraints` aggregate (`sum`, `count`, ...) over a nested list or a value list
+  is a `400`; aggregates over a top-level list's own columns still compile.
+- The caps above apply to the whole row tree: a list's 40-column limit counts the
+  columns of its nested lists too, and the leaf total, regex, alias and description
+  limits apply to nested columns exactly as to top-level ones. Only the 40-list cap
+  counts top-level lists alone.
+- The result nests each sub-list inside its row, and groups of columns inside a
+  nested row nest as they do at the top level.
 
 These caps are hardcoded in the compiler (not env-configurable); what **is**
 env-configurable is the raw byte size of the whole `keys` document
@@ -344,8 +361,9 @@ the expected adapter type. A ⇒ 400, before anything is staged or billed:
 
 - an id that is not your organization's — reported identically to one that does not
   exist, deliberately, so the endpoint cannot be used to discover which adapter ids
-  are real elsewhere. This includes any id that is not a UUID: the platform models
-  cannot be named, only left out
+  are real elsewhere
+- an id that is not a UUID (for example `platform:llm`) — a `400` for its shape, before
+  any lookup: the platform models cannot be named, only left out
 - an id of the wrong type, e.g. an `X2TEXT` adapter in the `llm` slot
 - a missing role where roles are required, or an unknown one (`ink_llm` is unknown
   to a caller)
@@ -2055,9 +2073,9 @@ to the values considered; the `via:` counts are a breakdown of `boxed`.
 A schema larger than the engine reads in one pass (more than 200 fields or 20
 lists) is read **by section**: one call per top-level group, steered by a map of
 which pages hold which group. Then the `kv` block carries `section_routing`; a
-schema within that size has no such key. The submit caps in §2 are those same
-numbers, so a submit that passes them is read in one pass and this appears only
-on a deployment that has raised them.
+schema within that size has no such key. The submit caps in §2 allow up to 1,500
+fields and 40 lists, so a schema over 200 fields or 20 lists is accepted and read by
+section, and this block appears on its result.
 
 | Field | Meaning |
 |---|---|
@@ -3135,9 +3153,11 @@ In short, with the section that documents each:
   (§12).
 - **`_key` on a list now changes extraction output**: it names the column that
   identifies a row, and rows agreeing on it collapse (below).
-- **A list under a group inside a list row is refused with a `400`** at submit, as a
-  list directly in a row always was: lists inside list rows are not enabled on the
-  submit validator (§2).
+- **Lists inside list rows are accepted at submit**, directly or under a group of the
+  row's columns, to three list levels, and `"multivalued": "list"` on a row column
+  returns a JSON list (§2). They were refused with a `400` before. Schemas up to
+  1,500 fields and 40 lists are accepted (the caps were 200 and 20); one over 200
+  fields or 20 lists is read by section (§5c).
 - **Word boxes, section routing and new drop codes**: `keys[].word_boxes` and a
   top-level `word_boxes` count on a `kv` result (§5c), `section_routing` on a large
   schema (§5c), and ten more `extraction_dropped` codes, 27 in all (§5a).

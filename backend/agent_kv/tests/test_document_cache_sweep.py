@@ -185,3 +185,14 @@ def test_unconfigured_storage_is_a_quiet_noop_not_a_raise(monkeypatch):
 
     monkeypatch.setattr(storage, "_fs", boom)
     assert storage.sweep_document_cache(7, 100) == (0, 0)
+
+
+def test_formatter_entries_age_out_like_ocr_entries(patched_fs):
+    """The formatter cache lives in the same tier (`{org}/cache/formatters-{key}.json`),
+    so the same age sweep reaches it: an old entry goes, a fresh one stays.
+    """
+    old = "p/o1/cache/formatters-abc.json"
+    fresh = "p/o1/cache/formatters-def.json"
+    fs = patched_fs(FakeFS({old: _ago(10), fresh: _ago(1)}))
+    assert storage.sweep_document_cache(7, 100) == (1, 0)
+    assert fs.removed == [old]

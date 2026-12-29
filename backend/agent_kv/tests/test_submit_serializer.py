@@ -910,11 +910,12 @@ def test_kv_calculations_cap():
         assert "20000 bytes" in str(s.errors)
 
 
-def test_kv_key_notes_takes_a_long_prompt():
+def test_kv_key_notes_takes_a_form_with_its_own_copies_of_each_field():
     with mock.patch("agent_kv.execution_serializers.settings") as m:
         _defaults(m)
         assert _kv_options(key_notes="x" * 25_726).is_valid()
-        assert _kv_options(key_notes="x" * 161_492).is_valid()  # an ExtractBench W-14 schema
+        # a form that spells out each of its own copies of a field
+        assert _kv_options(key_notes="x" * 161_492).is_valid()
 
 
 def test_kv_key_notes_cap():

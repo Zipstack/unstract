@@ -4,7 +4,7 @@ import copy
 
 import pytest
 from unstract.agent_kv_schema.compile import SchemaCaps, SchemaError, compile_schema
-from unstract.agent_kv_schema.kv_schema import compile_arrays, reassemble
+from unstract.agent_kv_schema.kv_schema import compile_all, compile_arrays, reassemble
 
 CHECKS = {
     "checks": {
@@ -172,3 +172,31 @@ def test_reassemble_without_nest_rows_leaves_rows_as_today():
     rows = [{"check_number": "1", "line_items": [{"account": "A", "src.page": "2"}]}]
     out = reassemble({}, [], arrays, {"checks": copy.deepcopy(rows)})
     assert out["checks"] == rows
+
+
+def test_compile_all_nested_rows_true_direct():
+    """`compile_all` (not just `compile_arrays`) keeps a list inside a row."""
+    keys, arrays = compile_all(CHECKS, nested_rows=True)
+    assert keys == []
+    (arr,) = arrays
+    assert [c.path for c in arr.item_specs] == ["check_number"]
+    assert [a.path for a in arr.nested_arrays] == ["line_items"]
+
+
+def test_correct_from_custom_data_refuses_a_nested_column():
+    spec = copy.deepcopy(CHECKS)
+    spec["checks"]["_array"]["line_items"]["_array"]["account"][
+        "correct_from_custom_data"
+    ] = "batch_id"
+    with pytest.raises(ValueError, match="correct_from_custom_data"):
+        compile_arrays(spec, nested_rows=True)
+
+
+def test_alias_caps_apply_to_nested_columns():
+    caps = SchemaCaps(nested_rows=True)
+    spec = copy.deepcopy(CHECKS)
+    spec["checks"]["_array"]["line_items"]["_array"]["account"]["aliases"] = [
+        f"Label {n}" for n in range(caps.max_aliases + 1)
+    ]
+    with pytest.raises(SchemaError, match=f"max_aliases={caps.max_aliases}"):
+        compile_schema(spec, caps)
