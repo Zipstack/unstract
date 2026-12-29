@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import type { ResourceDelete } from "@v1/components/patterns/resource-list";
 import { useMemo } from "react";
-import { isInUse, type ProfileApi } from "./api";
+import type { ProfileApi } from "./api";
 import type { Profile } from "./types";
 
 export type DeleteProfileOptions = Readonly<{
@@ -13,8 +13,8 @@ export type DeleteProfileOptions = Readonly<{
 }>;
 
 /**
- * Delete for the resource list (L09): the confirm's text, the call, and the
- * server's reason when it refuses because the profile is in use (409).
+ * Delete for the resource list (L09): the confirm's text and the call. The
+ * list's default refusal shows the server's reason for a 409 (in use).
  */
 export function useDeleteProfile(
   api: ProfileApi,
@@ -36,7 +36,6 @@ export function useDeleteProfile(
             !gone.every((part, index) => queryKey[index] === part),
         });
       },
-      refusal: (error) => (isInUse(error) ? error.message : null),
       blockedLink: usedIn
         ? (profile) => ({
             label: "See where it is used",

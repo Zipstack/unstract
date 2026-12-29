@@ -1,4 +1,5 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
+import { ConfirmHost } from "@v1/components/ui/dialog";
 import {
   apiPath,
   DEFAULT_SESSION,
@@ -20,7 +21,7 @@ import {
   openaiDetail,
   openaiSchema,
 } from "@v1/test/fixtures/profiles";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProfileFlowDialog } from "./ProfileFlowDialog";
 import type { ProfileTarget } from "./types";
 import { OAUTH_CURRENT_CONNECTOR, oauthStatusKey } from "./useOAuthSignIn";
@@ -1125,5 +1126,72 @@ describe("ProfileFlowDialog: review fixes", () => {
         screen.getByRole("button", { name: "Save changes" }),
       ).toBeEnabled(),
     );
+  });
+});
+
+describe("ProfileFlowDialog: closing with unsaved settings", () => {
+  // A confirm ignores answers in its first 400 ms; only Date is faked to pass it.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const passGuard = () => act(() => vi.setSystemTime(Date.now() + 400));
+
+  function renderWithConfirm() {
+    const onOpenChange = vi.fn();
+    const view = renderV1(
+      <>
+        <ProfileFlowDialog
+          target={LLM}
+          open
+          onOpenChange={onOpenChange}
+          providerId={OPENAI_ID}
+        />
+        <ConfirmHost />
+      </>,
+      { userEventOptions: { advanceTimers: () => undefined } },
+    );
+    return { ...view, onOpenChange };
+  }
+
+  it("closes an untouched form at once", async () => {
+    adapterApi();
+    const { user, onOpenChange } = renderWithConfirm();
+    await screen.findByLabelText("Name *");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+
+  it("asks before Escape drops typed settings, and Keep editing keeps them", async () => {
+    adapterApi();
+    const { user, onOpenChange } = renderWithConfirm();
+    await user.type(await screen.findByLabelText("Name *"), "draft");
+    await user.keyboard("{Escape}");
+    const ask = await screen.findByRole("alertdialog", {
+      name: "Discard your changes?",
+    });
+    passGuard();
+    await user.click(within(ask).getByRole("button", { name: "Keep editing" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
+    );
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Name *")).toHaveValue("draft");
+  });
+
+  it("closes once the user chooses Discard", async () => {
+    adapterApi();
+    const { user, onOpenChange } = renderWithConfirm();
+    await user.type(await screen.findByLabelText("Name *"), "draft");
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    const ask = await screen.findByRole("alertdialog", {
+      name: "Discard your changes?",
+    });
+    passGuard();
+    await user.click(within(ask).getByRole("button", { name: "Discard" }));
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
   });
 });

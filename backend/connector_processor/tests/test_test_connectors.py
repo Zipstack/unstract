@@ -90,7 +90,8 @@ def test_an_expired_sign_in_is_not_tested_with_stored_tokens():
     kit.assert_not_called()
 
 
-def test_a_failed_cache_read_is_an_expired_sign_in():
+def test_a_failed_cache_read_raises_rather_than_asking_to_sign_in_again():
+    # As update does: only a missing cache entry is an expired sign-in.
     with (
         mock.patch(
             f"{MODULE}.fetch_connectors_by_key_value",
@@ -101,7 +102,7 @@ def test_a_failed_cache_read_is_an_expired_sign_in():
             side_effect=ConnectionError("cache down"),
         ),
         mock.patch(f"{MODULE}.Connectorkit") as kit,
-        pytest.raises(OAuthTimeOut),
+        pytest.raises(ConnectionError),
     ):
         ConnectorProcessor.test_connectors(
             SHAREPOINT_ID, {ConnectorAuthKey.OAUTH_KEY: "oauth:key"}
