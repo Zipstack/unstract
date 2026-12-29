@@ -65,6 +65,12 @@ export type SpreadsheetFailure =
   | { kind: "too-large"; limit: "file" | "unpacked" }
   | { kind: "unsupported" }
   | { kind: "timeout" }
+  /**
+   * The viewer stopped before this request was answered, for a reason that
+   * is not the request's own: another request timed out, or the worker
+   * crashed or never loaded. Opening the file again may well succeed.
+   */
+  | { kind: "stopped" }
   | { kind: "failed"; message: string };
 
 export class SpreadsheetError extends Error {

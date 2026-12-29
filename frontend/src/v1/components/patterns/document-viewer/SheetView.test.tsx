@@ -696,3 +696,166 @@ describe("SheetView", () => {
     await expectNoA11yViolations(container);
   });
 });
+
+describe("SheetView Load all", () => {
+  const cutShort = (name: string) =>
+    sheet({ name, rowCount: 10_000, totalRows: 25_000, truncated: true });
+  const loaded = (meta: SheetMeta): SheetMeta => ({
+    ...meta,
+    rowCount: 25_000,
+    truncated: false,
+    loadable: false,
+  });
+  const loadButton = () =>
+    screen.getByRole("button", { name: "Load all rows" });
+
+  /** A Load all the test settles, for each sheet asked. */
+  function heldLoads() {
+    const settle = new Map<
+      number,
+      (failure: SpreadsheetFailure | null) => void
+    >();
+    const onLoadAll = vi.fn(
+      (index: number) =>
+        new Promise<SpreadsheetFailure | null>((resolve) => {
+          settle.set(index, resolve);
+        }),
+    );
+    const finish = async (
+      index: number,
+      failure: SpreadsheetFailure | null,
+    ) => {
+      await act(async () => {
+        settle.get(index)?.(failure);
+        await Promise.resolve();
+      });
+    };
+    return { onLoadAll, finish };
+  }
+
+  it("keeps each sheet's Load all and its failure to itself", async () => {
+    const { onLoadAll, finish } = heldLoads();
+    await renderSheets([cutShort("Data"), cutShort("Other")], { onLoadAll });
+    await userEvent.click(loadButton());
+    await userEvent.click(screen.getByRole("tab", { name: "Other" }));
+    expect(loadButton().getAttribute("aria-busy")).toBeNull();
+    await userEvent.click(loadButton());
+    expect(onLoadAll).toHaveBeenCalledWith(1);
+    await finish(0, { kind: "timeout" });
+    expect(screen.queryByText("Loading all rows took too long.")).toBeNull();
+    expect(loadButton()).toBeTruthy();
+    await userEvent.click(screen.getByRole("tab", { name: "Data" }));
+    expect(screen.getByText("Loading all rows took too long.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Load all rows" })).toBeNull();
+  });
+
+  it("keeps Load all for a sheet whose load the viewer's restart cut off", async () => {
+    await renderSheets([cutShort("Data")], {
+      onLoadAll: vi.fn(async () => ({ kind: "stopped" }) as const),
+    });
+    await userEvent.click(loadButton());
+    expect(
+      screen.getByText("The viewer restarted before all rows loaded."),
+    ).toBeTruthy();
+    expect(loadButton()).toBeTruthy();
+  });
+
+  it("says why a sheet lost the rows it had loaded in full", async () => {
+    await renderSheets([cutShort("Data")], {
+      loadFailures: new Map([[0, "timeout"]]),
+    });
+    expect(screen.getByText("Loading all rows took too long.")).toBeTruthy();
+  });
+
+  it("reads each block once after Load all, however often the grid scrolls", async () => {
+    const { onLoadAll, finish } = heldLoads();
+    const short = cutShort("Data");
+    const { container, rerender } = await renderSheets([short], {
+      onLoadAll,
+    });
+    await userEvent.click(loadButton());
+    rerender(
+      <SheetView
+        sheets={[loaded(short)]}
+        readBlock={readBlock}
+        onLoadAll={onLoadAll}
+      />,
+    );
+    await finish(0, null);
+    readBlock.mockClear();
+    const body = scrollBody(container);
+    for (const top of [24, 48]) {
+      await act(async () => {
+        body.scrollTop = top;
+        fireEvent.scroll(body);
+        await Promise.resolve();
+      });
+    }
+    expect(readBlock).not.toHaveBeenCalled();
+  });
+
+  it("leaves focus where it is if it moved away during Load all", async () => {
+    const { onLoadAll, finish } = heldLoads();
+    const short = cutShort("Data");
+    const { rerender } = render(
+      <>
+        <input aria-label="Notes" />
+        <SheetView
+          sheets={[short]}
+          readBlock={readBlock}
+          onLoadAll={onLoadAll}
+        />
+      </>,
+    );
+    await userEvent.click(loadButton());
+    const field = screen.getByRole("textbox", { name: "Notes" });
+    await userEvent.click(field);
+    rerender(
+      <>
+        <input aria-label="Notes" />
+        <SheetView
+          sheets={[loaded(short)]}
+          readBlock={readBlock}
+          onLoadAll={onLoadAll}
+        />
+      </>,
+    );
+    await finish(0, null);
+    await userEvent.keyboard("hello");
+    expect(document.activeElement).toBe(field);
+    expect((field as HTMLInputElement).value).toBe("hello");
+  });
+
+  it("moves focus to the notice when Load all fails", async () => {
+    await renderSheets([cutShort("Data")], {
+      onLoadAll: vi.fn(async () => ({ kind: "timeout" }) as const),
+    });
+    await userEvent.click(loadButton());
+    expect(document.activeElement).toBe(
+      screen.getByText("Loading all rows took too long.").closest("[role]"),
+    );
+  });
+
+  it("moves focus to the rows of a sheet that had none before Load all", async () => {
+    const { onLoadAll, finish } = heldLoads();
+    const empty = sheet({ rowCount: 0, totalRows: null, truncated: true });
+    const { container, rerender } = await renderSheets([empty], {
+      onLoadAll,
+    });
+    await userEvent.click(loadButton());
+    await finish(0, null);
+    rerender(
+      <SheetView
+        sheets={[
+          { ...empty, rowCount: 300, truncated: false, loadable: false },
+        ]}
+        readBlock={readBlock}
+        onLoadAll={onLoadAll}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(document.activeElement).toBe(scrollBody(container));
+  });
+});

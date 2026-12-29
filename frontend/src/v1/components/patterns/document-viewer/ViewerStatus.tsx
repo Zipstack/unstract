@@ -114,6 +114,11 @@ function SheetFailure({
       detail = "It may be too large or too complex to preview.";
       retry = true;
       break;
+    case "stopped":
+      heading = "The spreadsheet didn't load";
+      detail = "The spreadsheet viewer stopped.";
+      retry = true;
+      break;
     case "failed":
       heading = "The spreadsheet didn't load";
       detail = failure.message;

@@ -408,6 +408,7 @@ export function DocumentViewer({
           sheets={sheetState.sheets}
           readBlock={spreadsheet.rows}
           onLoadAll={spreadsheet.loadAll}
+          loadFailures={spreadsheet.loadFailures}
           onKeyDown={onKeyDown}
         />
       ) : (

@@ -119,19 +119,23 @@ export function openSpreadsheet(
   let failure: SpreadsheetFailure | null = null;
   let worker: WorkerLike | null = null;
 
-  /** Ends the worker for good and fails everything still waiting. */
-  const shutDown = (reason: SpreadsheetFailure) => {
+  /**
+   * Ends the worker for good and fails everything still waiting. With a
+   * `culprit`, only that request fails for `reason`; the rest, and every
+   * later request, fail as `stopped`.
+   */
+  const shutDown = (reason: SpreadsheetFailure, culprit?: Pending) => {
     if (failure) {
       return;
     }
-    failure = reason;
+    failure = culprit ? { kind: "stopped" } : reason;
     worker?.terminate();
     worker = null;
     for (const entry of pending.values()) {
       if (entry.timer !== null) {
         clearTimeout(entry.timer);
       }
-      entry.reject(new SpreadsheetError(reason));
+      entry.reject(new SpreadsheetError(entry === culprit ? reason : failure));
     }
     pending.clear();
   };
@@ -141,7 +145,7 @@ export function openSpreadsheet(
     const oldest = pending.values().next().value;
     if (oldest && oldest.timer === null) {
       oldest.timer = setTimeout(
-        () => shutDown({ kind: "timeout" }),
+        () => shutDown({ kind: "timeout" }, oldest),
         oldest.timeout,
       );
     }
@@ -198,10 +202,8 @@ export function openSpreadsheet(
     };
     // The worker's script failed to load (a deploy in between, offline) or it
     // crashed: nothing more will come back from it.
-    worker.onerror = () =>
-      shutDown({ kind: "failed", message: "The spreadsheet viewer stopped." });
-    worker.onmessageerror = () =>
-      shutDown({ kind: "failed", message: "The spreadsheet viewer stopped." });
+    worker.onerror = () => shutDown({ kind: "stopped" });
+    worker.onmessageerror = () => shutDown({ kind: "stopped" });
   }
 
   const bytes = copyOf(source.data);
