@@ -179,9 +179,10 @@ describe("openSpreadsheet", () => {
     const waiting = failureOf(rows);
     vi.advanceTimersByTime(100);
     expect(await info).toEqual({ kind: "timeout" });
-    expect(await waiting).toEqual({ kind: "timeout" });
+    // Only the request that ran out of time timed out; the rest were waiting.
+    expect(await waiting).toEqual({ kind: "stopped" });
     expect(worker.terminated).toBe(true);
-    expect(await failureOf(handle.loadAll(0))).toEqual({ kind: "timeout" });
+    expect(await failureOf(handle.loadAll(0))).toEqual({ kind: "stopped" });
   });
 
   it("times a request from when the ones before it are answered", async () => {
@@ -279,10 +280,7 @@ describe("openSpreadsheet", () => {
       const handle = openSpreadsheet(source(), { createWorker: () => worker });
       const info = failureOf(handle.info);
       worker[event]?.(new Event("error") as ErrorEvent & MessageEvent);
-      expect(await info).toEqual({
-        kind: "failed",
-        message: "The spreadsheet viewer stopped.",
-      });
+      expect(await info).toEqual({ kind: "stopped" });
     }
   });
 
