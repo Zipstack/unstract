@@ -37,14 +37,14 @@ class DateTimeProcessor:
             date_input: A string representing a date/time in any recognizable format
 
         Returns:
-            str: Normalized datetime string in ISO 8601 format (YYYY-MM-DDTHH:MM:SS)
+            str: ISO 8601 datetime to the second, preserving any UTC offset.
 
         Raises:
             ValueError: If the input string cannot be parsed as a valid datetime
         """
         try:
             dt = parse(date_str)
-            return dt.strftime("%Y-%m-%dT%H:%M:%S")
+            return dt.isoformat(timespec="seconds")
         except ValueError as e:
             logger.error(f"Error parsing datetime: {e}")
             raise InvalidDatetime(f"Invalid datetime format: {date_str}")
