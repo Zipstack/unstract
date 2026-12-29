@@ -35,6 +35,11 @@ import type {
 /** Widest column and tallest row honoured, in CSS px; a file can claim any. */
 const MAX_COLUMN_PX = 2000;
 const MAX_ROW_PX = 1000;
+/**
+ * Narrowest column and shortest row honoured. The grid renders every line in
+ * view, so a file claiming 1 px lines would put a whole sheet in the DOM.
+ */
+const MIN_LINE_PX = 16;
 
 const READ_OPTIONS: ParsingOptions = {
   type: "array",
@@ -133,7 +138,7 @@ function sizes(
     }
     const px = size(entry);
     if (px !== undefined && Number.isFinite(px) && px > 0) {
-      out[index] = Math.min(Math.round(px), max);
+      out[index] = Math.min(Math.max(Math.round(px), MIN_LINE_PX), max);
     }
   });
   return out;
