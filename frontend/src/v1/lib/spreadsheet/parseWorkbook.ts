@@ -15,13 +15,18 @@ import {
   type WorkSheet,
 } from "xlsx";
 import {
+  DEFAULT_COLUMN_PX,
+  DEFAULT_ROW_PX,
   DEFAULT_SHEET_ROWS,
   EXCEL_MAX_COLUMNS,
   EXCEL_MAX_ROWS,
   MAX_BLOCK_CELLS,
+  MAX_BLOCK_TEXT,
   MAX_CELL_TEXT,
+  MAX_GRID_PX,
   MAX_LOAD_ALL_ROWS,
   MAX_MERGES,
+  MAX_SHEETS,
 } from "./limits";
 import { readsAsOds } from "./preflight";
 import type {
@@ -74,6 +79,7 @@ export interface ParsedSheet {
 
 export interface ParsedWorkbook {
   readonly sheets: readonly ParsedSheet[];
+  readonly omittedSheets: number;
 }
 
 function clamp(value: number, low: number, high: number): number {
@@ -142,6 +148,26 @@ function sizes(
     }
   });
   return out;
+}
+
+/** How many of the first `count` lines fit in MAX_GRID_PX. */
+function linesWithin(
+  count: number,
+  sizes: Readonly<Record<number, number>>,
+  fallback: number,
+  max: number,
+): number {
+  if (count * max <= MAX_GRID_PX) {
+    return count;
+  }
+  let total = 0;
+  for (let i = 0; i < count; i += 1) {
+    total += sizes[i] ?? fallback;
+    if (total > MAX_GRID_PX) {
+      return i;
+    }
+  }
+  return count;
 }
 
 function emptyMeta(
@@ -269,17 +295,37 @@ function toParsedSheet(
   const shown = extent(sheet["!ref"]);
   const cells = sheet["!data"] ?? [];
   const merged = mergedExtent(sheet, cells, sheetRows);
-  const rows = Math.min(
+  const read = Math.min(
     Math.max(filledRows(cells), merged.rows),
     sheetRows,
     EXCEL_MAX_ROWS,
   );
-  const columns = Math.min(
-    Math.max(filledColumns(cells, rows), merged.columns),
+  const filled = Math.min(
+    Math.max(filledColumns(cells, read), merged.columns),
     EXCEL_MAX_COLUMNS,
   );
+  const columnWidths = sizes(
+    sheet["!cols"],
+    filled,
+    (entry: { wpx?: number }) => entry.wpx,
+    MAX_COLUMN_PX,
+  );
+  const rowHeights = sizes(
+    sheet["!rows"],
+    read,
+    (entry: { hpx?: number }) => entry.hpx,
+    MAX_ROW_PX,
+  );
+  const rows = linesWithin(read, rowHeights, DEFAULT_ROW_PX, MAX_ROW_PX);
+  const columns = linesWithin(
+    filled,
+    columnWidths,
+    DEFAULT_COLUMN_PX,
+    MAX_COLUMN_PX,
+  );
   const claimed = Math.max(extent(sheet["!fullref"]).rows, shown.rows);
-  const { truncated, totalRows, loadable } = cutShort(rows, claimed, sheetRows);
+  const cut = cutShort(read, claimed, sheetRows);
+  const tooTall = rows < read;
   return {
     meta: {
       name,
@@ -287,22 +333,13 @@ function toParsedSheet(
       hidden,
       rowCount: rows,
       columnCount: columns,
-      totalRows,
-      truncated,
-      loadable,
+      totalRows: tooTall && !cut.truncated ? read : cut.totalRows,
+      truncated: cut.truncated || tooTall,
+      loadable: cut.loadable && !tooTall,
+      sizeLimited: tooTall || columns < filled,
       merges: clippedMerges(sheet, rows, columns),
-      columnWidths: sizes(
-        sheet["!cols"],
-        columns,
-        (entry: { wpx?: number }) => entry.wpx,
-        MAX_COLUMN_PX,
-      ),
-      rowHeights: sizes(
-        sheet["!rows"],
-        rows,
-        (entry: { hpx?: number }) => entry.hpx,
-        MAX_ROW_PX,
-      ),
+      columnWidths,
+      rowHeights,
     },
     cells,
   };
@@ -315,15 +352,19 @@ export function parseWorkbook(
 ): ParsedWorkbook {
   const workbook = read(bytes, readOptions(bytes, sheetRows));
   const states = workbook.Workbook?.Sheets ?? [];
+  const names = workbook.SheetNames;
   return {
-    sheets: workbook.SheetNames.map((name, index) =>
-      toParsedSheet(
-        name,
-        workbook.Sheets[name],
-        Boolean(states[index]?.Hidden),
-        sheetRows,
+    sheets: names
+      .slice(0, MAX_SHEETS)
+      .map((name, index) =>
+        toParsedSheet(
+          name,
+          workbook.Sheets[name],
+          Boolean(states[index]?.Hidden),
+          sheetRows,
+        ),
       ),
-    ),
+    omittedSheets: Math.max(names.length - MAX_SHEETS, 0),
   };
 }
 
@@ -344,7 +385,10 @@ export function parseSheets(
   const states = workbook.Workbook?.Sheets ?? [];
   const parsed = new Map<number, ParsedSheet>();
   workbook.SheetNames.forEach((name, position) => {
-    if (position === index || workbook.Sheets[name]) {
+    if (
+      position < MAX_SHEETS &&
+      (position === index || workbook.Sheets[name])
+    ) {
       parsed.set(
         position,
         toParsedSheet(
@@ -368,7 +412,10 @@ export async function loadCodePages(): Promise<void> {
 }
 
 export function summarise(workbook: ParsedWorkbook): WorkbookInfo {
-  return { sheets: workbook.sheets.map((sheet) => sheet.meta) };
+  return {
+    sheets: workbook.sheets.map((sheet) => sheet.meta),
+    omittedSheets: workbook.omittedSheets,
+  };
 }
 
 /** What Excel shows in a cell: its formatted text, else its raw value. */
@@ -394,7 +441,8 @@ export function cellText(cell: CellObject | undefined): string {
 
 /**
  * The display text of a block of cells, clipped to the sheet, each cut to
- * MAX_CELL_TEXT characters. A block past MAX_BLOCK_CELLS is refused: the
+ * MAX_CELL_TEXT characters, and all of it to MAX_BLOCK_TEXT: past that each
+ * cell is cut to an even share. A block past MAX_BLOCK_CELLS is refused: the
  * viewer asks for small ones, and one string per cell of a whole sheet would
  * exhaust the worker's memory.
  */
@@ -411,15 +459,24 @@ export function readBlock(
     throw new RangeError("block too large");
   }
   const rows: string[][] = [];
+  let total = 0;
+  let filled = 0;
   for (let r = rowStart; r < rowEnd; r += 1) {
     const source = sheet.cells[r];
     const row: string[] = [];
     for (let c = columnStart; c < columnEnd; c += 1) {
-      row.push(cellText(source?.[c]).slice(0, MAX_CELL_TEXT));
+      const text = cellText(source?.[c]).slice(0, MAX_CELL_TEXT);
+      total += text.length;
+      filled += text ? 1 : 0;
+      row.push(text);
     }
     rows.push(row);
   }
-  return rows;
+  if (total <= MAX_BLOCK_TEXT) {
+    return rows;
+  }
+  const share = Math.floor(MAX_BLOCK_TEXT / filled);
+  return rows.map((row) => row.map((text) => text.slice(0, share)));
 }
 
 /** What a SheetJS error means for the viewer. Its own text is never shown. */

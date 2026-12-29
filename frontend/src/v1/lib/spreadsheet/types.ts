@@ -48,6 +48,11 @@ export interface SheetMeta {
    * row limit, not by MAX_LOAD_ALL_ROWS.
    */
   readonly loadable: boolean;
+  /**
+   * Rows or columns past MAX_GRID_PX were left out: the grid would be taller
+   * or wider than a browser can scroll. "Load all" can't bring them in.
+   */
+  readonly sizeLimited?: boolean;
   readonly merges: readonly CellRange[];
   /** Column widths in CSS px, by column index, where the file sets one. */
   readonly columnWidths: Readonly<Record<number, number>>;
@@ -57,6 +62,8 @@ export interface SheetMeta {
 
 export interface WorkbookInfo {
   readonly sheets: readonly SheetMeta[];
+  /** Sheets past MAX_SHEETS, left out. */
+  readonly omittedSheets?: number;
 }
 
 /** Why a spreadsheet could not be shown, in the terms the viewer shows. */
