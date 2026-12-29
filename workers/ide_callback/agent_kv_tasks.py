@@ -14,6 +14,7 @@ before firing the completion webhook (Task 13).
 import logging
 import os
 import random
+import time
 from typing import Any
 
 from queue_backend import dispatch, worker_task
@@ -267,6 +268,31 @@ def agent_kv_error(
 #: than a doubling, so every wait is longer than the one before.
 _WEBHOOK_MAX_ATTEMPTS = 4
 _WEBHOOK_RETRY_BASE_SECONDS = 30
+#: Pauses between tries at queueing that next call.
+_WEBHOOK_ENQUEUE_PAUSES_SECONDS = (1, 5)
+
+
+def _enqueue_webhook_retry(
+    task_name: str, callback_kwargs: dict[str, Any], *, countdown: float
+) -> None:
+    """Queue the next webhook call, retrying the enqueue rather than the call.
+
+    Raises once the pauses run out. Redelivery then repeats the webhook call
+    uncounted, because one extra call beats a lost notification.
+    """
+    for pause in (*_WEBHOOK_ENQUEUE_PAUSES_SECONDS, None):
+        try:
+            dispatch(
+                task_name,
+                kwargs={"callback_kwargs": callback_kwargs},
+                queue=QueueName.AGENT_KV_CALLBACK.value,
+                countdown=countdown,
+            )
+            return
+        except Exception:
+            if pause is None:
+                raise
+            time.sleep(pause)
 
 
 def _deliver_terminal_webhook(
@@ -325,12 +351,9 @@ def _deliver_terminal_webhook(
     )
     if attempt < _WEBHOOK_MAX_ATTEMPTS:
         wait = _WEBHOOK_RETRY_BASE_SECONDS * 2 ** (attempt - 1)
-        # If this raises, redelivery repeats the call with the count unchanged:
-        # one extra call beats a lost notification.
-        dispatch(
+        _enqueue_webhook_retry(
             task_name,
-            kwargs={"callback_kwargs": {**cb, "attempt": attempt + 1}},
-            queue=QueueName.AGENT_KV_CALLBACK.value,
+            {**cb, "attempt": attempt + 1},
             countdown=wait * random.uniform(1, 1.5),
         )
     return {"job_id": job_id, "status": status, "delivered": False}

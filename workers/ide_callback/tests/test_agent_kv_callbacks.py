@@ -707,9 +707,27 @@ class TestWebhookDeliveryResult:
 
         with (
             patch.object(akt, "dispatch", side_effect=RuntimeError("queue down")),
+            patch.object(akt.time, "sleep"),
             pytest.raises(RuntimeError, match="queue down"),
         ):
             akt.agent_kv_finalized.apply(kwargs={"callback_kwargs": self._CB}, throw=True)
+
+    @patch(_PATCH_SEND_WEBHOOK, return_value=False)
+    def test_a_failed_enqueue_is_retried_without_calling_the_webhook_again(
+        self, mock_send
+    ):
+        from ide_callback import agent_kv_tasks as akt
+
+        down = RuntimeError("queue down")
+        with (
+            patch.object(akt, "dispatch", side_effect=[down, down, None]) as dispatch,
+            patch.object(akt.time, "sleep"),
+        ):
+            akt.agent_kv_finalized.apply(kwargs={"callback_kwargs": self._CB}, throw=True)
+
+        mock_send.assert_called_once()
+        assert dispatch.call_count == 3
+        assert dispatch.call_args.kwargs["kwargs"]["callback_kwargs"]["attempt"] == 2
 
     @patch(_PATCH_SEND_WEBHOOK, return_value=True)
     def test_a_delivered_finalize_webhook_announces_the_backend_s_status(self, mock_send):
