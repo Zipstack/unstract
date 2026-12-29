@@ -8,6 +8,7 @@ import {
 } from "@v1/test/fixtures/spreadsheets";
 import { describe, expect, it } from "vitest";
 import { utils, type WorkBook } from "xlsx";
+import { MAX_BLOCK_TEXT, MAX_GRID_PX, MAX_SHEETS } from "./limits";
 import {
   cellText,
   failureOf,
@@ -424,6 +425,53 @@ describe("parseWorkbook", () => {
     expect(parsed.meta.rowHeights).toEqual({ 0: 16, 1: 16, 2: 16, 3: 30 });
   });
 
+  it("leaves out the rows past the height a browser can scroll", () => {
+    const rows = MAX_GRID_PX / 1000 + 5_000;
+    const sheet = utils.aoa_to_sheet(
+      Array.from({ length: rows }, (_, r) => [r]),
+      { dense: true },
+    );
+    sheet["!rows"] = Array.from({ length: rows }, () => ({ hpx: 1000 }));
+    const [parsed] = parseWorkbook(
+      workbookBytes(bookWith(sheet), "xlsx"),
+      rows + 1,
+    ).sheets;
+    expect(parsed.meta).toMatchObject({
+      rowCount: MAX_GRID_PX / 1000,
+      totalRows: rows,
+      truncated: true,
+      loadable: false,
+      sizeLimited: true,
+    });
+  });
+
+  it("leaves out the columns past the width a browser can scroll", () => {
+    const columns = MAX_GRID_PX / 2000 + 500;
+    const sheet = utils.aoa_to_sheet(
+      [Array.from({ length: columns }, (_, c) => c)],
+      { dense: true },
+    );
+    sheet["!cols"] = Array.from({ length: columns }, () => ({ wpx: 2000 }));
+    const [parsed] = parseWorkbook(
+      workbookBytes(bookWith(sheet), "xlsx"),
+    ).sheets;
+    expect(parsed.meta).toMatchObject({
+      columnCount: MAX_GRID_PX / 2000,
+      truncated: false,
+      sizeLimited: true,
+    });
+  });
+
+  it("keeps at most MAX_SHEETS sheets and counts the rest", () => {
+    const book = utils.book_new();
+    for (let i = 0; i < MAX_SHEETS + 3; i += 1) {
+      utils.book_append_sheet(book, utils.aoa_to_sheet([[i]]), `S${i}`);
+    }
+    const parsed = parseWorkbook(workbookBytes(book, "xlsx"));
+    expect(parsed.sheets).toHaveLength(MAX_SHEETS);
+    expect(summarise(parsed).omittedSheets).toBe(3);
+  });
+
   it("marks hidden sheets", () => {
     const book = sampleWorkbook();
     book.Workbook = { Sheets: [{ Hidden: 0 }, { Hidden: 1 }] };
@@ -501,6 +549,32 @@ describe("readBlock", () => {
       columnEnd: 1,
     });
     expect(text).toBe("x".repeat(1_000));
+  });
+
+  it("shares a block's text budget among its cells", () => {
+    const long = "y".repeat(1_000);
+    const [dense] = parseWorkbook(
+      workbookBytes(
+        bookWith(
+          utils.aoa_to_sheet(
+            Array.from({ length: 100 }, () =>
+              Array.from({ length: 50 }, () => long),
+            ),
+          ),
+        ),
+        "xlsx",
+      ),
+      100,
+    ).sheets;
+    const block = readBlock(dense, {
+      rowStart: 0,
+      rowEnd: 100,
+      columnStart: 0,
+      columnEnd: 50,
+    });
+    const total = block.flat().reduce((sum, text) => sum + text.length, 0);
+    expect(total).toBeLessThanOrEqual(MAX_BLOCK_TEXT);
+    expect(block[99][49]).toBe(long.slice(0, MAX_BLOCK_TEXT / 5_000));
   });
 
   it("shows a boolean as Excel does", () => {
