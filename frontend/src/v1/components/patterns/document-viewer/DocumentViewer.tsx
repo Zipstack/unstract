@@ -409,6 +409,7 @@ export function DocumentViewer({
           readBlock={spreadsheet.rows}
           onLoadAll={spreadsheet.loadAll}
           loadFailures={spreadsheet.loadFailures}
+          omittedSheets={spreadsheet.omittedSheets}
           onKeyDown={onKeyDown}
         />
       ) : (

@@ -74,6 +74,16 @@ describe("useSpreadsheet", () => {
     });
   });
 
+  it("passes on how many sheets the workbook left out", async () => {
+    const handle = fakeHandle(
+      Promise.resolve({ sheets: [META], omittedSheets: 4 }),
+    );
+    const opened = source();
+    const { result } = renderHook(() => useSpreadsheet(opened, () => handle));
+    await waitFor(() => expect(result.current.state.status).toBe("ready"));
+    expect(result.current.omittedSheets).toBe(4);
+  });
+
   it("keeps the same document for the same bytes, and stops it on unmount", async () => {
     const handle = fakeHandle(Promise.resolve({ sheets: [META] }));
     const open = vi.fn(() => handle);

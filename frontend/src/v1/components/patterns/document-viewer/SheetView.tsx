@@ -9,7 +9,11 @@ import {
 } from "@v1/components/ui/navigation";
 import { cn } from "@v1/lib/cn";
 import { mergeRefs } from "@v1/lib/merge-refs";
-import { MAX_LOAD_ALL_ROWS } from "@v1/lib/spreadsheet/limits";
+import {
+  DEFAULT_COLUMN_PX,
+  DEFAULT_ROW_PX,
+  MAX_LOAD_ALL_ROWS,
+} from "@v1/lib/spreadsheet/limits";
 import type {
   BlockRequest,
   CellRange,
@@ -43,19 +47,24 @@ export interface SheetViewProps {
    * why; a "Load all" from this view takes precedence.
    */
   loadFailures?: ReadonlyMap<number, SpreadsheetFailure["kind"]>;
+  /** Sheets the workbook has past those it keeps. */
+  omittedSheets?: number;
   onKeyDown?: (event: KeyboardEvent<HTMLElement>) => void;
   ref?: Ref<PdfPageListHandle>;
 }
 
-/** Sizes in CSS px where the file sets none: about Excel's at 100%. */
-export const DEFAULT_COLUMN_PX = 96;
-export const DEFAULT_ROW_PX = 24;
+export { DEFAULT_COLUMN_PX, DEFAULT_ROW_PX };
 const HEADER_PX = 24;
 /** Cells fetched from the worker at a time, and blocks kept per sheet. */
 export const BLOCK_ROWS = 100;
 export const BLOCK_COLUMNS = 50;
 const MAX_CACHED_BLOCKS = 200;
-/** Characters of cell text kept per sheet, whatever the number of blocks. */
+/**
+ * Characters of cell text kept per sheet in blocks out of view. The blocks
+ * in view are kept whatever their size: the cells in view and at most
+ * MAX_MERGE_BLOCKS for merges, each at most MAX_BLOCK_TEXT characters, so
+ * 16 merge blocks add at most 4,000,000.
+ */
 export const MAX_CACHED_CHARS = 20_000_000;
 /**
  * Most merges drawn at once, and most blocks read for their text. A merge
@@ -63,7 +72,7 @@ export const MAX_CACHED_CHARS = 20_000_000;
  * it, so a file can put every merge in view together.
  */
 export const MAX_MERGES_SHOWN = 500;
-export const MAX_MERGE_BLOCKS = 32;
+export const MAX_MERGE_BLOCKS = 16;
 
 /** Excel's name for a 0-based column: A, …, Z, AA, … */
 export function columnName(index: number): string {
@@ -103,7 +112,6 @@ function firstShown(sheets: readonly SheetMeta[]): number {
 const panel =
   "ui:flex ui:h-full ui:min-h-48 ui:flex-col ui:items-center ui:justify-center ui:gap-1 ui:p-6 ui:text-center ui:text-body ui:text-muted-foreground";
 
-/** What a sheet with no cells to show says, by kind; a grid's is an empty one. */
 const SHEET_MESSAGES: Record<SheetMeta["kind"], readonly [string, string]> = {
   chart: ["This sheet is a chart", "Charts can't be previewed."],
   unreadable: [
@@ -124,6 +132,9 @@ function SheetMessage({ sheet }: { sheet: SheetMeta }) {
 }
 
 function noticeTitle(sheet: SheetMeta): string {
+  if (!sheet.truncated) {
+    return `Showing the first ${sheet.columnCount.toLocaleString()} columns`;
+  }
   if (sheet.rowCount === 0) {
     // The cells start past the rows read, or the file overstates its size.
     return "No cells in the rows read so far";
@@ -134,7 +145,6 @@ function noticeTitle(sheet: SheetMeta): string {
     : `Showing the first ${shown} of ${sheet.totalRows.toLocaleString()} rows`;
 }
 
-/** Why "Load all" did not finish, said in place of the button. */
 function loadAllFailureText(kind: SpreadsheetFailure["kind"]): string {
   if (kind === "timeout") {
     return "Loading all rows took too long.";
@@ -168,7 +178,9 @@ function TruncationNotice({
     }
   };
   let detail = "Large sheets open cut short so the preview stays fast.";
-  if (!canLoadAll) {
+  if (sheet.sizeLimited) {
+    detail = "The rest of this sheet is too large to preview.";
+  } else if (!canLoadAll) {
     const limit = MAX_LOAD_ALL_ROWS.toLocaleString();
     detail =
       sheet.totalRows === null
@@ -665,6 +677,7 @@ export function SheetView({
   readBlock,
   onLoadAll,
   loadFailures: restartFailures = NO_FAILURES,
+  omittedSheets = 0,
   onKeyDown,
   ref,
 }: SheetViewProps) {
@@ -758,7 +771,8 @@ export function SheetView({
   }
   const showGrid =
     sheet.kind === "grid" && sheet.rowCount > 0 && sheet.columnCount > 0;
-  const cutShort = sheet.kind === "grid" && sheet.truncated;
+  const cutShort =
+    sheet.kind === "grid" && (sheet.truncated || Boolean(sheet.sizeLimited));
 
   return (
     <Tabs
@@ -799,7 +813,7 @@ export function SheetView({
           )
         )}
       </TabsContent>
-      <div className="ui:border-t ui:border-border ui:bg-muted ui:px-2 ui:py-1">
+      <div className="ui:flex ui:items-center ui:border-t ui:border-border ui:bg-muted ui:px-2 ui:py-1">
         <TabsList
           aria-label="Sheets"
           className="ui:max-w-full ui:overflow-x-auto"
@@ -819,6 +833,13 @@ export function SheetView({
             </TabsTrigger>
           ))}
         </TabsList>
+        {omittedSheets > 0 && (
+          <span className="ui:ml-2 ui:shrink-0 ui:text-caption ui:text-muted-foreground">
+            {omittedSheets === 1
+              ? "1 more sheet not shown"
+              : `${omittedSheets.toLocaleString()} more sheets not shown`}
+          </span>
+        )}
       </div>
     </Tabs>
   );
