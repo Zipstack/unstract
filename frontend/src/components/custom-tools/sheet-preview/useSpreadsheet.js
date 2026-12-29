@@ -81,6 +81,7 @@ function useSpreadsheet(source, open = openSpreadsheet) {
             state: { status: "ready", sheets: info.sheets },
             handle,
             loadFailures: NO_FAILURES,
+            omittedSheets: info.omittedSheets ?? 0,
           });
         }
       },
@@ -117,6 +118,7 @@ function useSpreadsheet(source, open = openSpreadsheet) {
   }
   const handle = current ? result.handle : null;
   const loadFailures = current ? result.loadFailures : NO_FAILURES;
+  const omittedSheets = current ? (result.omittedSheets ?? 0) : 0;
 
   /**
    * A failure that ends the worker ends the spreadsheet too, unless that
@@ -311,7 +313,7 @@ function useSpreadsheet(source, open = openSpreadsheet) {
 
   const retry = useCallback(() => setAttempt((value) => value + 1), []);
 
-  return { state, retry, rows, loadAll, loadFailures };
+  return { state, retry, rows, loadAll, loadFailures, omittedSheets };
 }
 
 export { useSpreadsheet };

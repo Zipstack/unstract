@@ -708,6 +708,38 @@ describe("SheetPreview", () => {
     expect(screen.getByText(/^AY101\./)).toBeInTheDocument();
   });
 
+  it.each([
+    [
+      "rows",
+      { rowCount: 600, totalRows: 900, truncated: true, loadable: false },
+      "Showing the first 600 of 900 rows",
+    ],
+    ["columns", {}, "Showing the first 8 columns"],
+  ])("says when %s too large to preview are left out", async (_, meta, title) => {
+    const { open } = opener(
+      Promise.resolve({ sheets: [sheet({ ...meta, sizeLimited: true })] }),
+    );
+    await renderPreview(open);
+    expect(screen.getByText(title)).toBeInTheDocument();
+    expect(
+      screen.getByText("The rest of this sheet is too large to preview."),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Load all rows" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [1, "1 more sheet not shown"],
+    [1_200, `${(1_200).toLocaleString()} more sheets not shown`],
+  ])("says when %i sheets are left out", async (omittedSheets, text) => {
+    const { open } = opener(
+      Promise.resolve({ sheets: [sheet()], omittedSheets }),
+    );
+    await renderPreview(open);
+    expect(screen.getByText(text)).toBeInTheDocument();
+  });
+
   it("offers no load-all past the limit", async () => {
     const { open } = opener(
       Promise.resolve({

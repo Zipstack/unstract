@@ -1,5 +1,11 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { MAX_FILE_BYTES, MAX_LOAD_ALL_ROWS, MAX_UNPACKED_BYTES } from "@v1";
+import {
+  DEFAULT_COLUMN_PX,
+  DEFAULT_ROW_PX,
+  MAX_FILE_BYTES,
+  MAX_LOAD_ALL_ROWS,
+  MAX_UNPACKED_BYTES,
+} from "@v1";
 import { Info } from "lucide-react";
 import PropTypes from "prop-types";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -8,14 +14,16 @@ import { cn } from "@/lib/utils";
 import { SpinnerLoader } from "../../widgets/spinner-loader/SpinnerLoader";
 import { useSpreadsheet } from "./useSpreadsheet";
 
-/** Sizes in CSS px where the file sets none: about Excel's at 100%. */
-const DEFAULT_COLUMN_PX = 96;
-const DEFAULT_ROW_PX = 24;
 const HEADER_PX = 24;
 const BLOCK_ROWS = 100;
 const BLOCK_COLUMNS = 50;
 const MAX_CACHED_BLOCKS = 200;
-/** Characters of cell text kept per sheet, whatever the number of blocks. */
+/**
+ * Characters of cell text kept per sheet in blocks out of view. The blocks
+ * in view are kept whatever their size: the cells in view and at most
+ * MAX_MERGE_BLOCKS for merges, each at most MAX_BLOCK_TEXT characters, so
+ * 16 merge blocks add at most 4,000,000.
+ */
 const MAX_CACHED_CHARS = 20_000_000;
 /**
  * Most merges drawn at once, and most blocks read for their text. A merge
@@ -23,7 +31,7 @@ const MAX_CACHED_CHARS = 20_000_000;
  * it, so a file can put every merge in view together.
  */
 const MAX_MERGES_SHOWN = 500;
-const MAX_MERGE_BLOCKS = 32;
+const MAX_MERGE_BLOCKS = 16;
 
 /** Excel's name for a 0-based column: A, …, Z, AA, … */
 function columnName(index) {
@@ -141,6 +149,9 @@ SheetMessage.propTypes = {
 };
 
 function noticeTitle(sheet) {
+  if (!sheet.truncated) {
+    return `Showing the first ${sheet.columnCount.toLocaleString()} columns`;
+  }
   if (sheet.rowCount === 0) {
     // The cells start past the rows read, or the file overstates its size.
     return "No cells in the rows read so far";
@@ -172,7 +183,9 @@ function TruncationNotice({ sheet, failure, loading, onLoadAll, ref }) {
     }
   };
   let detail = "Large sheets open cut short so the preview stays fast.";
-  if (!canLoadAll) {
+  if (sheet.sizeLimited) {
+    detail = "The rest of this sheet is too large to preview.";
+  } else if (!canLoadAll) {
     const limit = MAX_LOAD_ALL_ROWS.toLocaleString();
     detail =
       sheet.totalRows === null
@@ -635,6 +648,7 @@ function SheetTabs({
   readBlock,
   onLoadAll,
   restartFailures = NO_FAILURES,
+  omittedSheets = 0,
 }) {
   const [active, setActive] = useState(() => firstShown(sheets));
   // Why "Load all" failed, by sheet; that sheet keeps the rows it has.
@@ -726,7 +740,8 @@ function SheetTabs({
   }
   const showGrid =
     sheet.kind === "grid" && sheet.rowCount > 0 && sheet.columnCount > 0;
-  const cutShort = sheet.kind === "grid" && sheet.truncated;
+  const cutShort =
+    sheet.kind === "grid" && (sheet.truncated || Boolean(sheet.sizeLimited));
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -791,6 +806,13 @@ function SheetTabs({
             {entry.name}
           </button>
         ))}
+        {omittedSheets > 0 && (
+          <span className="ml-2 shrink-0 self-center text-xs text-muted-foreground">
+            {omittedSheets === 1
+              ? "1 more sheet not shown"
+              : `${omittedSheets.toLocaleString()} more sheets not shown`}
+          </span>
+        )}
       </div>
     </div>
   );
@@ -801,6 +823,7 @@ SheetTabs.propTypes = {
   readBlock: PropTypes.func.isRequired,
   onLoadAll: PropTypes.func.isRequired,
   restartFailures: PropTypes.instanceOf(Map),
+  omittedSheets: PropTypes.number,
 };
 
 /**
@@ -808,10 +831,8 @@ SheetTabs.propTypes = {
  * the parser v1 uses, so both versions enforce the same limits.
  */
 function SheetPreview({ source, open }) {
-  const { state, retry, rows, loadAll, loadFailures } = useSpreadsheet(
-    source,
-    open,
-  );
+  const { state, retry, rows, loadAll, loadFailures, omittedSheets } =
+    useSpreadsheet(source, open);
 
   if (state.status === "failed") {
     return <FailurePanel failure={state.failure} onRetry={retry} />;
@@ -825,6 +846,7 @@ function SheetPreview({ source, open }) {
       readBlock={rows}
       onLoadAll={loadAll}
       restartFailures={loadFailures}
+      omittedSheets={omittedSheets}
     />
   );
 }
