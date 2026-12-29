@@ -212,6 +212,36 @@ describe("createSpreadsheetHost", () => {
     ).toMatchObject({ ok: true, rows: [["Привет"]] });
   });
 
+  it("settles a sheet whose Load all reads no more rows than it had", async () => {
+    // Two rows that claim 200,000: past the first read, within Load all.
+    const bytes = withEntryText(
+      workbookBytes(sampleWorkbook(1), "xlsx"),
+      "xl/worksheets/sheet1.xml",
+      (xml) =>
+        xml.replace(
+          /<dimension ref="[^"]*"\/>/,
+          '<dimension ref="A1:D200000"/>',
+        ),
+    );
+    const host = createSpreadsheetHost();
+    const open = await host.handle({
+      id: 1,
+      type: "open",
+      bytes: buffer(bytes),
+      format: "xlsx",
+    });
+    expect(open).toMatchObject({
+      ok: true,
+      info: { sheets: [{ rowCount: 3, truncated: true, loadable: true }, {}] },
+    });
+    expect(
+      await host.handle({ id: 2, type: "loadAll", sheet: 0 }),
+    ).toMatchObject({
+      ok: true,
+      sheet: { rowCount: 3, truncated: false, loadable: false },
+    });
+  });
+
   it("answers a request for a sheet that does not exist", async () => {
     const { host } = await opened();
     const missing = {

@@ -23,6 +23,7 @@ import {
   MAX_LOAD_ALL_ROWS,
   MAX_MERGES,
 } from "./limits";
+import { readsAsOds } from "./preflight";
 import type {
   BlockRequest,
   CellRange,
@@ -49,6 +50,17 @@ const READ_OPTIONS: ParsingOptions = {
   bookDeps: false,
   WTF: false,
 };
+
+/**
+ * An ods is read without cell styles. SheetJS reads none from it, but they
+ * turn on stub cells, and an ods with stubs builds a cell for every empty
+ * or covered cell its repeat attributes name.
+ */
+function readOptions(bytes: Uint8Array, sheetRows: number): ParsingOptions {
+  return readsAsOds(bytes)
+    ? { ...READ_OPTIONS, cellStyles: false, sheetStubs: false, sheetRows }
+    : { ...READ_OPTIONS, sheetRows };
+}
 
 export interface ParsedSheet {
   readonly meta: SheetMeta;
@@ -147,6 +159,24 @@ function emptyMeta(
   };
 }
 
+/** Columns up to and including the last one holding a cell, in `rows`. */
+function filledColumns(cells: ParsedSheet["cells"], rows: number): number {
+  let columns = 0;
+  for (let r = 0; r < rows; r += 1) {
+    const row = cells[r];
+    if (!row) {
+      continue;
+    }
+    for (let c = row.length - 1; c >= columns; c -= 1) {
+      if (row[c] !== undefined) {
+        columns = c + 1;
+        break;
+      }
+    }
+  }
+  return columns;
+}
+
 /** Rows up to and including the last one holding a cell. */
 function filledRows(cells: ParsedSheet["cells"]): number {
   for (let r = cells.length - 1; r >= 0; r -= 1) {
@@ -196,13 +226,14 @@ function toParsedSheet(
   if (sheet["!type"] === "chart") {
     return { meta: emptyMeta(name, "chart", hidden), cells: [] };
   }
-  // `!ref` is no guide to the rows a sheet holds: it is the file's own
-  // claim for an xls or ods, and for an xlsx read with a row limit it may
-  // span only part of the cells. So the grid is as tall as the cells SheetJS
-  // actually read, and never grows to a claim, which can be anything.
+  // `!ref` is no guide to the cells a sheet holds: it is the file's own
+  // claim, which can be anything, and SheetJS's ods reader leaves repeated
+  // cells out of it. So the grid is as large as the cells SheetJS read, and
+  // `!ref` is only the size the sheet claims.
   const shown = extent(sheet["!ref"]);
   const cells = sheet["!data"] ?? [];
-  const rows = Math.min(filledRows(cells), shown.rows);
+  const rows = Math.min(filledRows(cells), sheetRows, EXCEL_MAX_ROWS);
+  const columns = Math.min(filledColumns(cells, rows), EXCEL_MAX_COLUMNS);
   const claimed = Math.max(extent(sheet["!fullref"]).rows, shown.rows);
   const { truncated, totalRows, loadable } = cutShort(rows, claimed, sheetRows);
   return {
@@ -211,14 +242,14 @@ function toParsedSheet(
       kind: "grid",
       hidden,
       rowCount: rows,
-      columnCount: shown.columns,
+      columnCount: columns,
       totalRows,
       truncated,
       loadable,
-      merges: clippedMerges(sheet, rows, shown.columns),
+      merges: clippedMerges(sheet, rows, columns),
       columnWidths: sizes(
         sheet["!cols"],
-        shown.columns,
+        columns,
         (entry: { wpx?: number }) => entry.wpx,
         MAX_COLUMN_PX,
       ),
@@ -238,7 +269,7 @@ export function parseWorkbook(
   bytes: Uint8Array,
   sheetRows: number = DEFAULT_SHEET_ROWS,
 ): ParsedWorkbook {
-  const workbook = read(bytes, { ...READ_OPTIONS, sheetRows });
+  const workbook = read(bytes, readOptions(bytes, sheetRows));
   const states = workbook.Workbook?.Sheets ?? [];
   return {
     sheets: workbook.SheetNames.map((name, index) =>
@@ -262,7 +293,10 @@ export function parseSheets(
   index: number,
   sheetRows: number,
 ): ReadonlyMap<number, ParsedSheet> {
-  const workbook = read(bytes, { ...READ_OPTIONS, sheetRows, sheets: index });
+  const workbook = read(bytes, {
+    ...readOptions(bytes, sheetRows),
+    sheets: index,
+  });
   const states = workbook.Workbook?.Sheets ?? [];
   const parsed = new Map<number, ParsedSheet>();
   workbook.SheetNames.forEach((name, position) => {
