@@ -1,19 +1,30 @@
 /*
- * Counts the cells an ods's repeat attributes make SheetJS build, before
- * SheetJS reads it. SheetJS expands `number-rows-repeated` x
- * `number-columns-repeated` for each filled cell before its row limit
- * applies, so a few bytes can ask for billions of cells.
+ * Counts what an ods's markup makes SheetJS build beyond its own bytes,
+ * before SheetJS reads it. SheetJS expands `number-rows-repeated` x
+ * `number-columns-repeated` for each filled cell, copying its text into
+ * every one, before its row limit applies; it turns `text:s text:c="N"`
+ * into N spaces; and each closing paragraph reads the text again from where
+ * the last paragraph, or the cell, began. A few bytes can ask for billions
+ * of cells or gigabytes of text.
  *
  * The count reads content.xml the way SheetJS 0.20.3's ods reader
- * (`parse_content_xml`) does, or the two would see different files: the
- * same byte decoding (`cc2str`, `utf8reada`), comment and doctype stripping
- * (`str_remove_ng`, `remove_doctype`), tag pattern (`xlmlregex`), attribute
- * rules (`parsexmltag`) and cell state. Where SheetJS would skip a cell for
- * a reason the count does not follow (an annotation's text, a state error),
- * the count keeps it: it may count more than SheetJS builds, never fewer.
- * Update this file with SheetJS.
+ * (`parse_content_xml`, `parse_text_p`) does, or the two would see
+ * different files: the same byte decoding (`cc2str`, `utf8reada`), comment
+ * and doctype stripping (`str_remove_ng`, `remove_doctype`), tag pattern
+ * (`xlmlregex`), attribute rules (`parsexmltag`) and cell state. It assumes
+ * the ods is read without stub cells, as parseWorkbook reads it: SheetJS
+ * then builds no empty or covered cell. Where SheetJS would skip a cell or
+ * a paragraph for a reason the count does not follow (a state error, a
+ * paragraph in master styles), the count keeps it: it may count more than
+ * SheetJS builds, never less. Update this file with SheetJS.
  */
-import { MAX_LOAD_ALL_ROWS } from "./limits";
+import {
+  MAX_LOAD_ALL_ROWS,
+  MAX_ODS_SPACES,
+  MAX_ODS_TEXT,
+  MAX_REPEATED_CELLS,
+} from "./limits";
+import { attributes } from "./xmlTags";
 
 /** Code units decoded before they are joined into a string. */
 const CHUNK = 0x8000;
@@ -126,50 +137,41 @@ function withoutDoctype(text: string): string {
 /** SheetJS's `xlmlregex`: a tag whose attributes are all `name="value"`. */
 const XLML_TAG =
   /<([/]?)([^\s?><!/:"]*:|)([^\s?<>:/"]+)(?:\s+[^<>=?"'\s]+="[^"]*?")*\s*[/]?>/gm;
-/** SheetJS's `attregexg`. */
-const ATTRIBUTE =
-  /\s([^"\s?>/]+)\s*=\s*((?:")([^"]*)(?:")|(?:')([^']*)(?:')|([^'">\s]+))/g;
-
-/** A tag's attributes, keyed and sliced as SheetJS's `parsexmltag` does. */
-function attributes(tag: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (tag.search(/[ \n\r]/) === -1) {
-    return out;
-  }
-  for (const [found] of tag.matchAll(ATTRIBUTE)) {
-    const text = found.slice(1);
-    let equals = text.indexOf("=");
-    if (equals === -1) {
-      equals = text.length;
-    }
-    let name = text.slice(0, equals).trim();
-    while (text.charCodeAt(equals + 1) === 32) {
-      equals += 1;
-    }
-    const mark = text.charCodeAt(equals + 1);
-    const quoted = mark === 34 || mark === 39 ? 1 : 0;
-    const value = text.slice(equals + 1 + quoted, text.length - quoted);
-    const colon = name.indexOf(":");
-    if (colon === -1) {
-      if (name.indexOf("_") > 0) {
-        name = name.slice(0, name.indexOf("_"));
-      }
-    } else {
-      const prefix = name.slice(0, colon);
-      const key = (prefix === "xmlns" ? "xmlns" : "") + name.slice(colon + 1);
-      if (out[key] && prefix.endsWith("ext")) {
-        continue;
-      }
-      name = key;
-    }
-    out[name] = value;
-    out[name.toLowerCase()] = value;
-  }
-  return out;
-}
-
 /** The cell types SheetJS stores; any other value-type fails the read. */
 const STRING_TYPES = new Set(["string", "text"]);
+
+/** What SheetJS builds beyond the file's own bytes. */
+export interface OdsExpansion {
+  /** Cells repeats add beyond those written out. */
+  readonly cells: number;
+  /** Characters of text read again, or copied into repeated cells. */
+  readonly text: number;
+  /** Spaces `text:s` elements ask for, each time their paragraph is read. */
+  readonly spaces: number;
+}
+
+export interface OdsLimits {
+  readonly cells: number;
+  readonly text: number;
+  readonly spaces: number;
+}
+
+const ODS_LIMITS: OdsLimits = {
+  cells: MAX_REPEATED_CELLS,
+  text: MAX_ODS_TEXT,
+  spaces: MAX_ODS_SPACES,
+};
+
+/** `parse_text_p`'s spaces, looser than its pattern so none is missed. */
+const SPACES = /<text:s[\t\n\r ]+text:c="(\d+)"[\t\n\r ]*\/>/g;
+
+function spacesIn(text: string): number {
+  let spaces = 0;
+  for (const [, count] of text.matchAll(SPACES)) {
+    spaces += Number(count);
+  }
+  return spaces;
+}
 
 /**
  * Cells the repeat attributes in an ods's content.xml add beyond those
@@ -177,8 +179,42 @@ const STRING_TYPES = new Set(["string", "text"]);
  * read fills, are not counted. Stops once past `limit`.
  */
 export function repeatedCells(xml: string, limit: number): number {
+  return odsExpansion(xml, {
+    cells: limit,
+    text: Number.POSITIVE_INFINITY,
+    spaces: Number.POSITIVE_INFINITY,
+  }).cells;
+}
+
+/** Whether `expansion` is past any of `limits`. */
+export function exceeds(
+  expansion: OdsExpansion,
+  limits: OdsLimits = ODS_LIMITS,
+): boolean {
+  return !(
+    expansion.cells <= limits.cells &&
+    expansion.text <= limits.text &&
+    expansion.spaces <= limits.spaces
+  );
+}
+
+/**
+ * What an ods's content.xml makes SheetJS build beyond its bytes. Stops
+ * once past any of `limits`.
+ */
+export function odsExpansion(
+  xml: string,
+  limits: OdsLimits = ODS_LIMITS,
+): OdsExpansion {
   const text = withoutDoctype(withoutComments(xml));
   let extra = 0;
+  let reread = 0;
+  let spaces = 0;
+  const result = (): OdsExpansion => ({
+    cells: Number.isNaN(extra) ? Number.POSITIVE_INFINITY : extra,
+    text: reread,
+    spaces,
+  });
   let row = -1;
   let rowRepeat = 1;
   // The last cell tag's repeat across columns, which every closing tag
@@ -192,11 +228,39 @@ export function repeatedCells(xml: string, limit: number): number {
   let errorCell = false;
   // SheetJS's `textpidx`: a paragraph opened since the cell opened.
   let hasText = false;
+  // Where SheetJS's next paragraph read starts (`textpidx`); never past it.
+  let readFrom = 0;
+  // Whether a paragraph opened since the last read, so the next one is new.
+  let fresh = false;
+  // The length of SheetJS's `textp`, and of the cell's annotations.
+  let cellText = 0;
+  let noteText = 0;
+  // An annotation's saved state, as SheetJS's `oldtextp`.
+  let saved = { readFrom: 0, fresh: false, cellText: 0 };
+  let masterStyles = 0;
   for (const match of text.matchAll(XLML_TAG)) {
     const tag = match[0];
     const closing = match[1] === "/";
     const selfClosing = tag.charAt(tag.length - 2) === "/";
     switch (match[3].replace(/_[\s\S]*$/, "")) {
+      case "master-styles":
+        if (closing) {
+          masterStyles -= 1;
+        } else if (!selfClosing) {
+          masterStyles += 1;
+        }
+        break;
+      case "annotation":
+        if (closing) {
+          noteText += cellText;
+          ({ readFrom, fresh, cellText } = saved);
+        } else if (!selfClosing) {
+          saved = { readFrom, fresh, cellText };
+          readFrom = 0;
+          fresh = false;
+          cellText = 0;
+        }
+        break;
       case "table":
       case "工作表":
         if (!closing && !selfClosing) {
@@ -223,6 +287,7 @@ export function repeatedCells(xml: string, limit: number): number {
         if (!closing) {
           columnRepeat = attributes(tag)["number-columns-repeated"];
         }
+        cellText = 0;
         break;
       case "table-cell":
       case "数据": {
@@ -240,31 +305,68 @@ export function repeatedCells(xml: string, limit: number): number {
           stringCell = !type || STRING_TYPES.has(type);
           errorCell = /calcext:value-type/i.test(tag);
           hasText = false;
+          readFrom = 0;
+          fresh = false;
+          cellText = found["string-value"]?.length ?? 0;
+          noteText = 0;
           break;
         }
         const stub = stringCell && !errorCell && !hasText;
         if (!stub && !(MAX_LOAD_ALL_ROWS <= row)) {
           const rows = rowRepeat > 0 ? Math.ceil(rowRepeat) : 0;
           const columns = Number.parseInt(columnRepeat || "1", 10);
-          extra += Math.max(rows * (columns > 1 ? columns : 1) - 1, 0);
-          if (!(extra <= limit)) {
-            return Number.isNaN(extra) ? Number.POSITIVE_INFINITY : extra;
-          }
+          const copies = Math.max(rows * (columns > 1 ? columns : 1) - 1, 0);
+          extra += copies;
+          // Each copy holds the text as its value, its display text and its
+          // rich-text runs, and its annotations.
+          reread += copies * (3 * cellText + noteText);
         }
         stringCell = false;
+        cellText = 0;
+        noteText = 0;
         break;
       }
       case "p":
       case "文本串":
+        if (selfClosing) {
+          cellText += 1;
+          break;
+        }
         // SheetJS marks the cell filled on an opening paragraph, and on a
         // closing one when the cell has a string-value; either counts here.
-        if (!selfClosing) {
-          hasText = true;
+        hasText = true;
+        if (!closing) {
+          // A paragraph in master styles may not move SheetJS's start, so
+          // the count keeps the earlier one.
+          if (masterStyles === 0) {
+            readFrom = match.index + tag.length;
+            fresh = true;
+          }
+          break;
+        }
+        {
+          const read = text.slice(readFrom, match.index);
+          const readSpaces = spacesIn(read);
+          spaces += readSpaces;
+          if (!fresh) {
+            reread += read.length;
+          }
+          fresh = false;
+          cellText += (cellText > 0 ? 1 : 0) + read.length + readSpaces;
         }
         break;
       default:
         break;
     }
+    if (
+      !(
+        extra <= limits.cells &&
+        reread <= limits.text &&
+        spaces <= limits.spaces
+      )
+    ) {
+      return result();
+    }
   }
-  return extra;
+  return result();
 }
