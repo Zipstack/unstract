@@ -411,6 +411,19 @@ describe("parseWorkbook", () => {
     expect(parsed.meta.rowHeights).toEqual({ 0: 1000 });
   });
 
+  it("raises column widths and row heights a file claims below the floor", () => {
+    const sheet = utils.aoa_to_sheet([["a", "b"], ["c"], ["d"], ["e"]], {
+      dense: true,
+    });
+    sheet["!cols"] = [{ wpx: 1 }, { wpx: 3 }];
+    sheet["!rows"] = [{ hpx: 0.25 }, { hpx: 0.75 }, { hpx: 1 }, { hpx: 30 }];
+    const [parsed] = parseWorkbook(
+      workbookBytes(bookWith(sheet), "xlsx"),
+    ).sheets;
+    expect(parsed.meta.columnWidths).toEqual({ 0: 16, 1: 16 });
+    expect(parsed.meta.rowHeights).toEqual({ 0: 16, 1: 16, 2: 16, 3: 30 });
+  });
+
   it("marks hidden sheets", () => {
     const book = sampleWorkbook();
     book.Workbook = { Sheets: [{ Hidden: 0 }, { Hidden: 1 }] };
