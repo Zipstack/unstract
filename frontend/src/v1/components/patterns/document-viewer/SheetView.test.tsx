@@ -749,6 +749,19 @@ describe("SheetView Load all", () => {
     expect(screen.queryByRole("button", { name: "Load all rows" })).toBeNull();
   });
 
+  it("keeps a sheet's Load all busy across a sheet switch, and sends it once", async () => {
+    const { onLoadAll, finish } = heldLoads();
+    await renderSheets([cutShort("Data"), cutShort("Other")], { onLoadAll });
+    await userEvent.click(loadButton());
+    await userEvent.click(screen.getByRole("tab", { name: "Other" }));
+    await userEvent.click(screen.getByRole("tab", { name: "Data" }));
+    expect(loadButton().getAttribute("aria-busy")).toBe("true");
+    await userEvent.click(loadButton());
+    expect(onLoadAll).toHaveBeenCalledTimes(1);
+    await finish(0, { kind: "timeout" });
+    expect(screen.getByText("Loading all rows took too long.")).toBeTruthy();
+  });
+
   it("keeps Load all for a sheet whose load the viewer's restart cut off", async () => {
     await renderSheets([cutShort("Data")], {
       onLoadAll: vi.fn(async () => ({ kind: "stopped" }) as const),

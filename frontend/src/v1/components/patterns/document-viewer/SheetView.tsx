@@ -142,22 +142,23 @@ const NO_FAILURES: ReadonlyMap<number, SpreadsheetFailure["kind"]> = new Map();
 function TruncationNotice({
   sheet,
   failure,
+  loading,
   onLoadAll,
   ref,
 }: {
   sheet: SheetMeta;
   failure: SpreadsheetFailure["kind"] | undefined;
-  onLoadAll: (button: HTMLElement) => Promise<void>;
+  loading: boolean;
+  onLoadAll: (button: HTMLElement) => void;
   ref: Ref<HTMLDivElement>;
 }) {
-  const [loading, setLoading] = useState(false);
   const canLoadAll = sheet.loadable;
   // Nothing is wrong with a sheet whose load the viewer's restart cut off.
   const showButton = canLoadAll && (!failure || failure === "stopped");
   const loadAll = (event: MouseEvent<HTMLElement>) => {
-    setLoading(true);
-    const done = () => setLoading(false);
-    onLoadAll(event.currentTarget).then(done, done);
+    if (!loading) {
+      onLoadAll(event.currentTarget);
+    }
   };
   let detail = "Large sheets open cut short so the preview stays fast.";
   if (!canLoadAll) {
@@ -416,7 +417,6 @@ function SheetGrid({ sheet, index, readBlock, scrollRef }: SheetGridProps) {
             setVersion((version) => version + 1);
           }
         },
-        // A failed block stays out of the cache; the viewer shows the failure.
         () => blocks.delete(key),
       );
     }
@@ -626,6 +626,11 @@ export function SheetView({
   const [loadFailures, setLoadFailures] = useState<
     ReadonlyMap<number, SpreadsheetFailure["kind"]>
   >(() => new Map());
+  // Sheets whose "Load all" is still running, kept here so a sheet switch
+  // does not forget one and send it twice.
+  const [loadingSheets, setLoadingSheets] = useState<ReadonlySet<number>>(
+    () => new Set(),
+  );
   // Where focus goes once a "Load all" started from its button settles.
   const [focusAfterLoad, setFocusAfterLoad] = useState<{
     sheet: number;
@@ -645,7 +650,6 @@ export function SheetView({
           scrollRef.current.scrollTop = 0;
         }
       },
-      // A sheet has no highlights; the viewer drops these requests.
       scrollToHighlight: () => false,
     }),
     [],
@@ -664,8 +668,25 @@ export function SheetView({
     }
   });
 
+  const setLoading = (index: number, loading: boolean) =>
+    setLoadingSheets((previous) => {
+      const next = new Set(previous);
+      if (loading) {
+        next.add(index);
+      } else {
+        next.delete(index);
+      }
+      return next;
+    });
+
   const loadAll = async (index: number, button: HTMLElement) => {
-    const failure = await onLoadAll(index);
+    setLoading(index, true);
+    let failure: SpreadsheetFailure | null;
+    try {
+      failure = await onLoadAll(index);
+    } finally {
+      setLoading(index, false);
+    }
     // A focused button that React removed leaves focus on the body.
     const buttonHadFocus =
       document.activeElement === button ||
@@ -706,11 +727,11 @@ export function SheetView({
       >
         {cutShort && (
           <TruncationNotice
-            // A new notice per sheet, so a "Load all" in progress stays with its sheet.
             key={`notice:${active}`}
             sheet={sheet}
             ref={noticeRef}
             failure={loadFailures.get(active) ?? restartFailures.get(active)}
+            loading={loadingSheets.has(active)}
             onLoadAll={(button) => loadAll(active, button)}
           />
         )}
