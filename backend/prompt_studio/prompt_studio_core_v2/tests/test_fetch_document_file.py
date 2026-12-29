@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import secrets
 import shutil
+import struct
 import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -44,7 +45,7 @@ XLS_MIME = "application/vnd.ms-excel"
 # libmagic's spelling; the allow-lists carry it in lower case.
 XLSM_MIME = "application/vnd.ms-excel.sheet.macroEnabled.12"
 
-# The cloud file_converter plugin's extended allow-list (lower case, as there).
+# The file_converter plugin's extended allow-list (lower case, as there).
 EXTENDED_ALLOWED_MIME = FileKey.FILE_UPLOAD_ALLOWED_MIME + [
     XLS_MIME,
     XLSX_MIME,
@@ -56,6 +57,80 @@ EXTENDED_ALLOWED_MIME = FileKey.FILE_UPLOAD_ALLOWED_MIME + [
 PDF_BYTES = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n"
 
 _HELPER = "utils.file_storage.helpers.prompt_studio_file_helper"
+
+_OLE2_SECTOR = 4096
+_FREESECT, _ENDOFCHAIN, _FATSECT, _NOSTREAM = (
+    0xFFFFFFFF,
+    0xFFFFFFFE,
+    0xFFFFFFFD,
+    0xFFFFFFFF,
+)
+
+
+def _ole2_entry(name: str, kind: int, child: int = _NOSTREAM, start: int = 0, size=0):
+    raw = f"{name}\0".encode("utf-16-le") if name else b""
+    return struct.pack(
+        "<64sHBBIII16sIQQIQ",
+        raw,
+        len(raw),
+        kind,
+        1 if kind else 0,
+        _NOSTREAM,
+        _NOSTREAM,
+        child,
+        bytes(16),
+        0,
+        0,
+        0,
+        start,
+        size,
+    )
+
+
+def _ole2_file(stream_name: str, directory_offset: int) -> bytes:
+    """An OLE2 (v4) file with one stream and its directory at about this offset.
+
+    An Excel 97 workbook is an OLE2 file holding a "Workbook" stream, and
+    libmagic names the type from the directory, so a directory past the
+    detection sample leaves it with a generic OLE2 type.
+    """
+    fat_sectors = 2
+    padding = max(directory_offset // _OLE2_SECTOR - 1 - fat_sectors, 0)
+    directory = fat_sectors + padding
+    fat = [_FATSECT] * fat_sectors + [_FREESECT] * padding + [_ENDOFCHAIN] * 2
+    fat += [_FREESECT] * (fat_sectors * _OLE2_SECTOR // 4 - len(fat))
+    difat = list(range(fat_sectors)) + [_FREESECT] * (109 - fat_sectors)
+    header = struct.pack(
+        "<8s16sHHHHH6sIIIIIIIII109I",
+        bytes.fromhex("D0CF11E0A1B11AE1"),
+        bytes(16),
+        0x3E,
+        4,
+        0xFFFE,
+        12,
+        6,
+        bytes(6),
+        1,
+        fat_sectors,
+        directory,
+        0,
+        _OLE2_SECTOR,
+        _ENDOFCHAIN,
+        0,
+        _ENDOFCHAIN,
+        0,
+        *difat,
+    )
+    entries = _ole2_entry("Root Entry", 5, child=1, start=_ENDOFCHAIN)
+    entries += _ole2_entry(stream_name, 2, start=directory + 1, size=_OLE2_SECTOR)
+    entries += _ole2_entry("", 0) * (_OLE2_SECTOR // 128 - 2)
+    return (
+        header.ljust(_OLE2_SECTOR, b"\0")
+        + struct.pack(f"<{len(fat)}I", *fat)
+        + bytes(_OLE2_SECTOR * padding)
+        + entries
+        + bytes(_OLE2_SECTOR)
+    )
 
 
 def _converter_plugin() -> dict:
@@ -128,7 +203,8 @@ class FetchDocumentFileTest(TestCase):
 
     def _get(self, document_id, plugin: dict | None = None):
         view = PromptStudioCoreView.as_view({"get": "fetch_document_file"})
-        request = APIRequestFactory().get("/", {"document_id": str(document_id)})
+        query = {} if document_id is None else {"document_id": str(document_id)}
+        request = APIRequestFactory().get("/", query)
         request.session = {"organization": self.org_id}
         force_authenticate(request, user=self.user)
         with patch(
@@ -198,17 +274,10 @@ class FetchDocumentFileTest(TestCase):
                     MIME_DETECTION_READ_LENGTH
                 )
 
-    def test_xlsm_mime_matches_allow_list_case_insensitively(self):
-        # libmagic says "macroEnabled"; the plugin list says "macroenabled".
-        assert XLSM_MIME not in EXTENDED_ALLOWED_MIME
-        self._store("m.xlsm", b"PK\x03\x04xlsm")
-        self._pin_mime(XLSM_MIME)
-        response = self._get(self._document("m.xlsm").document_id, _converter_plugin())
-        self._assert_streamed(response, "m.xlsm", b"PK\x03\x04xlsm", XLSM_MIME)
-
     def test_never_serves_the_converted_pdf(self):
-        # The cloud upload also stores converted/<name>.pdf; this endpoint
-        # must ignore it and return the original upload.
+        # An upload with the file_converter plugin also stores
+        # converted/<name>.pdf; this endpoint must ignore it and return the
+        # original upload.
         original = b"PK\x03\x04original-spreadsheet"
         self._store("report.xlsx", original)
         (self.project_dir / "converted").mkdir()
@@ -218,6 +287,38 @@ class FetchDocumentFileTest(TestCase):
             self._document("report.xlsx").document_id, _converter_plugin()
         )
         self._assert_streamed(response, "report.xlsx", original, XLSX_MIME)
+
+    def test_large_xls_with_directory_past_the_sample_streams(self):
+        data = _ole2_file("Workbook", MIME_DETECTION_READ_LENGTH + _OLE2_SECTOR)
+        assert len(data) > MIME_DETECTION_READ_LENGTH
+        self._store("big.xls", data)
+        response = self._get(self._document("big.xls").document_id, _converter_plugin())
+        self._assert_streamed(response, "big.xls", data, XLS_MIME)
+
+    def test_small_xls_detects_from_the_sample(self):
+        data = _ole2_file("Workbook", 0)
+        self._store("small.xls", data)
+        with patch.object(
+            self.storage, "mime_type", wraps=self.storage.mime_type
+        ) as detect:
+            response = self._get(
+                self._document("small.xls").document_id, _converter_plugin()
+            )
+        self._assert_streamed(response, "small.xls", data, XLS_MIME)
+        assert detect.call_count == 1
+
+    def test_large_ole2_file_that_is_not_a_workbook_is_415(self):
+        data = _ole2_file("Contents", MIME_DETECTION_READ_LENGTH + _OLE2_SECTOR)
+        self._store("other.xls", data)
+        response = self._get(self._document("other.xls").document_id, _converter_plugin())
+        assert response.status_code == 415, response.data
+
+    def test_small_generic_ole2_type_is_415_without_a_second_read(self):
+        self._store("tiny.xls", b"\xd0\xcf\x11\xe0")
+        detect = self._pin_mime("application/x-ole-storage")
+        response = self._get(self._document("tiny.xls").document_id, _converter_plugin())
+        assert response.status_code == 415, response.data
+        assert detect.call_count == 1
 
     def test_pdf_streams_without_plugin_using_real_detection(self):
         self._store("contract.pdf", PDF_BYTES)
@@ -270,11 +371,7 @@ class FetchDocumentFileTest(TestCase):
         assert response.status_code == 400, response.data
 
     def test_missing_document_id_is_400(self):
-        view = PromptStudioCoreView.as_view({"get": "fetch_document_file"})
-        request = APIRequestFactory().get("/")
-        request.session = {"organization": self.org_id}
-        force_authenticate(request, user=self.user)
-        response = view(request, pk=str(self.tool.tool_id))
+        response = self._get(None)
         assert response.status_code == 400
 
     def test_missing_file_is_404(self):

@@ -154,6 +154,14 @@ def _scoped_document(document_id, custom_tool):
         raise Http404
 
 
+def _allowed_content_types(file_converter_plugin: dict | None) -> list[str]:
+    """MIME types a project document may have, widened by the converter plugin."""
+    if not file_converter_plugin:
+        return FileKey.FILE_UPLOAD_ALLOWED_MIME
+    file_converter_service = file_converter_plugin["service_class"]()
+    return file_converter_service.get_extented_file_information_key()
+
+
 class PromptStudioCoreView(
     OwnerManagementMixin, ResourceShareManagementMixin, viewsets.ModelViewSet
 ):
@@ -995,13 +1003,7 @@ class PromptStudioCoreView(
         file_name: str = document.document_name
         view_type: str = serializer.validated_data.get("view_type")
         file_converter_plugin = get_plugin("file_converter")
-
-        allowed_content_types = FileKey.FILE_UPLOAD_ALLOWED_MIME
-        if file_converter_plugin:
-            file_converter_service = file_converter_plugin["service_class"]()
-            allowed_content_types = (
-                file_converter_service.get_extented_file_information_key()
-            )
+        allowed_content_types = _allowed_content_types(file_converter_plugin)
         filename_without_extension = file_name.rsplit(".", 1)[0]
         if view_type == FileViewTypes.EXTRACT:
             file_name = (
@@ -1064,13 +1066,7 @@ class PromptStudioCoreView(
         document: DocumentManager = _scoped_document(document_id, custom_tool)
         file_name: str = document.document_name
 
-        allowed_content_types = FileKey.FILE_UPLOAD_ALLOWED_MIME
-        file_converter_plugin = get_plugin("file_converter")
-        if file_converter_plugin:
-            file_converter_service = file_converter_plugin["service_class"]()
-            allowed_content_types = (
-                file_converter_service.get_extented_file_information_key()
-            )
+        allowed_content_types = _allowed_content_types(get_plugin("file_converter"))
 
         try:
             stored_file = PromptStudioFileHelper.open_original_file(

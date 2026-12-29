@@ -20,10 +20,18 @@ from utils.file_storage.helpers.streaming_writer import write_streaming
 logger = logging.getLogger(__name__)
 
 
-# libmagic stops looking after this many bytes (MAGIC_PARAM_BYTES_MAX is 7 MiB
-# in file 5.45), so a longer sample cannot change the detected type, while a
-# short one can: a 2 KiB sample of an xlsx is reported as ``application/zip``.
+# libmagic's default byte limit (MAGIC_PARAM_BYTES_MAX, 7 MiB in file 5.45).
+# A shorter sample can misdetect a zip-based format: 2 KiB of an xlsx is
+# ``application/zip``. This many bytes is enough for every allowed type
+# except OLE2 (.xls), whose directory can sit past it; see
+# _OLE2_CONTAINER_TYPES.
 MIME_DETECTION_READ_LENGTH = 7 * 1024 * 1024
+
+# What libmagic reports for an OLE2 file whose directory it could not read.
+# A large .xls can keep its directory at the end, past the sample, so these
+# are detected again on the whole file. They are not allowed as they are,
+# since they would admit any OLE2 file.
+_OLE2_CONTAINER_TYPES = frozenset({"application/x-ole-storage", "application/cdfv2"})
 
 
 def is_mime_type_allowed(mime_type: str, allowed_content_types: list[str]) -> bool:
@@ -232,14 +240,14 @@ class PromptStudioFileHelper:
             read_length=MIME_DETECTION_READ_LENGTH,
             legacy_storage_path=legacy_file_path,
         )
+        size = fs_instance.size(file_path)
+        if size > MIME_DETECTION_READ_LENGTH and mime_type.lower() in (
+            _OLE2_CONTAINER_TYPES
+        ):
+            mime_type = fs_instance.mime_type(path=file_path)
         if not is_mime_type_allowed(mime_type, allowed_content_types):
             raise UnsupportedFileType(f"File type '{mime_type}' is not allowed.")
-        return StoredFile(
-            fs=fs_instance,
-            path=file_path,
-            mime_type=mime_type,
-            size=fs_instance.size(file_path),
-        )
+        return StoredFile(fs=fs_instance, path=file_path, mime_type=mime_type, size=size)
 
     @staticmethod
     def fetch_file_contents(
@@ -296,7 +304,7 @@ class PromptStudioFileHelper:
                 "Please index the document and view content in the Raw View tab."
             )
         # Check if the file type is in the allowed list
-        elif file_content_type not in allowed_content_types:
+        elif not is_mime_type_allowed(file_content_type, allowed_content_types):
             raise InvalidFileType(f"File type '{file_content_type}' is not allowed.")
 
         else:
