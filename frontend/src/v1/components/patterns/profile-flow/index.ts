@@ -7,12 +7,12 @@ export {
   type TestOutcome,
 } from "./api";
 export { GroupedProfiles, type GroupedProfilesProps } from "./GroupedProfiles";
-export { ProfileDrawer, type ProfileDrawerProps } from "./ProfileDrawer";
+export { type ProfileDrawerOptions, profileDrawer } from "./ProfileDrawer";
 export {
   ProfileFlowDialog,
   type ProfileFlowDialogProps,
 } from "./ProfileFlowDialog";
-export { ProfileListSeam, type ProfileListSeamProps } from "./ProfileListSeam";
+export { ProfileList, type ProfileListProps } from "./ProfileList";
 export { isNoOpProvider, normaliseProviderName } from "./providers";
 export { TestStatus } from "./TestStatus";
 export type {

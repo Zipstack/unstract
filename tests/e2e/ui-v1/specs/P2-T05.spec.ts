@@ -2,7 +2,8 @@
  * P2-T05 profile flows, on the real API: add, test, edit and delete one
  * adapter and one connector, and the OAuth sign-in round trip against a
  * stubbed provider. The flows are mounted on the development-only
- * `/<org>/v1-demo/profiles` page until the settings list pages register.
+ * `/<org>/v1-demo/profiles` page, one resource list per kind, until the
+ * settings list pages register.
  *
  * The adapter is an OCR profile: the backend makes a user's first LLM,
  * embedding, vector DB or text extractor their default, and refuses to
@@ -75,7 +76,11 @@ test.describe("P2-T05 profile flows", { tag: DIST.all }, () => {
     try {
       await app.goto(ROUTE);
       const section = list(page, "OCR");
-      await section.getByRole("button", { name: "New OCR profile" }).click();
+      // An empty list offers New in its empty state too; the bar's comes first.
+      await section
+        .getByRole("button", { name: "New OCR profile" })
+        .first()
+        .click();
 
       const dialog = page.getByRole("dialog");
       await expect(
@@ -144,7 +149,10 @@ test.describe("P2-T05 profile flows", { tag: DIST.all }, () => {
     try {
       await app.goto(ROUTE);
       const section = list(page, "Connectors");
-      await section.getByRole("button", { name: "New connector" }).click();
+      await section
+        .getByRole("button", { name: "New connector" })
+        .first()
+        .click();
 
       const dialog = page.getByRole("dialog");
       await dialog
@@ -229,7 +237,10 @@ test.describe("P2-T05 profile flows", { tag: DIST.all }, () => {
 
     await app.goto(ROUTE);
     const section = list(page, "Connectors");
-    await section.getByRole("button", { name: "New connector" }).click();
+    await section
+      .getByRole("button", { name: "New connector" })
+      .first()
+      .click();
     const dialog = page.getByRole("dialog");
     await dialog
       .getByRole("searchbox", { name: "Search providers" })

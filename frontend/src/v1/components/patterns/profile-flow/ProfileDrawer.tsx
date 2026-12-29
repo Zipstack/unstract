@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import type { ResourceDrawer } from "@v1/components/patterns/resource-list";
 import {
   type FieldSpec,
   type ResolvedForm,
@@ -11,7 +12,7 @@ import {
   Skeleton,
   SkeletonText,
 } from "@v1/components/ui/feedback";
-import { Drawer, DrawerSection } from "@v1/components/ui/overlay";
+import { DrawerSection } from "@v1/components/ui/overlay";
 import { ApiError } from "@v1/services/errors";
 import { type JSX, type ReactNode, useMemo } from "react";
 import type { ProfileApi } from "./api";
@@ -19,19 +20,6 @@ import { normaliseProviderName } from "./providers";
 import { TestStatus } from "./TestStatus";
 import type { Profile } from "./types";
 import type { ProfilePermissions } from "./usePermissions";
-
-export type ProfileDrawerProps = Readonly<{
-  api: ProfileApi;
-  /** The row that was opened; the drawer loads its settings when the user may edit it. */
-  profile: Profile;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  permissions: ProfilePermissions;
-  onEdit: (profile: Profile) => void;
-  onDelete: (profile: Profile) => void;
-  /** P2-T12's health and Used in sections go here. */
-  children?: ReactNode;
-}>;
 
 const formatDate = (iso: string) => {
   const date = new Date(iso);
@@ -188,60 +176,57 @@ const isSensitive = (field: Readonly<{ kind: string; name: string }>) =>
   SENSITIVE_WORD.test(field.name) ||
   SENSITIVE_SUFFIX.test(field.name);
 
-/** A profile's details, with Edit and Delete for those who may (L05, C05). */
-export function ProfileDrawer({
+export type ProfileDrawerOptions = Readonly<{
+  api: ProfileApi;
+  permissions: ProfilePermissions;
+  /** Opens the edit flow; the drawer closes first. */
+  onEdit: (profile: Profile) => void;
+  /** P2-T12's health and Used in sections go here. */
+  sections?: (profile: Profile) => ReactNode;
+}>;
+
+function useProviderName(api: ProfileApi, profile: Profile): string {
+  const providers = useQuery(api.providers());
+  return (
+    providers.data?.find((p) => p.id === profile.providerId)?.name ??
+    normaliseProviderName(profile.providerId, profile.providerId.split("|")[0])
+  );
+}
+
+function ProviderLabel({
   api,
   profile,
-  open,
-  onOpenChange,
-  permissions,
-  onEdit,
-  onDelete,
-  children,
-}: ProfileDrawerProps): JSX.Element {
-  const providers = useQuery(api.providers());
-  const providerName =
-    providers.data?.find((p) => p.id === profile.providerId)?.name ??
-    normaliseProviderName(profile.providerId, profile.providerId.split("|")[0]);
-  const mayEdit = permissions.canEdit(profile);
-  const mayDelete = permissions.canDelete(profile);
+}: Readonly<{ api: ProfileApi; profile: Profile }>): JSX.Element {
+  const name = useProviderName(api, profile);
   return (
-    <Drawer
-      open={open}
-      onOpenChange={onOpenChange}
-      title={profile.name}
-      description={providerName}
-      data-testid="profile-drawer"
-      leading={
-        <ProviderLogo
-          provider={profile.providerId}
-          name={providerName}
-          icon={profile.icon}
-          decorative
-        />
-      }
-      actions={
-        mayEdit || mayDelete ? (
-          <>
-            {mayEdit && (
-              <Button size="lg" onClick={() => onEdit(profile)}>
-                Edit {api.texts.noun}
-              </Button>
-            )}
-            {mayDelete && (
-              <Button
-                size="lg"
-                variant="outline"
-                className="ui:mr-auto ui:text-destructive"
-                onClick={() => onDelete(profile)}
-              >
-                Delete {api.texts.noun}
-              </Button>
-            )}
-          </>
-        ) : undefined
-      }
-    >
+    <span className="ui:inline-flex ui:items-center ui:gap-2">
+      <ProviderLogo
+        provider={profile.providerId}
+        name={name}
+        icon={profile.icon}
+        size="sm"
+        decorative
+      />
+      {name}
+    </span>
+  );
+}
+
+function ProfileDetails({
+  api,
+  profile,
+  permissions,
+  children,
+}: Readonly<{
+  api: ProfileApi;
+  profile: Profile;
+  permissions: ProfilePermissions;
+  children?: ReactNode;
+}>): JSX.Element {
+  const providerName = useProviderName(api, profile);
+  const mayEdit = permissions.canEdit(profile);
+  return (
+    <>
       <DrawerSection>
         <TestStatus status={profile.testStatus} />
       </DrawerSection>
@@ -267,6 +252,59 @@ export function ProfileDrawer({
           <Row label="Modified" value={formatDate(profile.modifiedAt)} />
         </dl>
       </DrawerSection>
-    </Drawer>
+    </>
   );
+}
+
+/**
+ * A profile's details as the resource list's drawer, with Edit and Delete
+ * for those who may (L05, C05). Delete is the list's own, so it is offered
+ * only when the list allows it.
+ */
+export function profileDrawer({
+  api,
+  permissions,
+  onEdit,
+  sections,
+}: ProfileDrawerOptions): ResourceDrawer<Profile> {
+  return {
+    title: (profile) => profile.name,
+    description: (profile) => <ProviderLabel api={api} profile={profile} />,
+    content: (profile) => (
+      <ProfileDetails api={api} profile={profile} permissions={permissions}>
+        {sections?.(profile)}
+      </ProfileDetails>
+    ),
+    actions: (profile, { remove, close }) => {
+      const mayEdit = permissions.canEdit(profile);
+      if (!(mayEdit || remove)) {
+        return undefined;
+      }
+      return (
+        <>
+          {mayEdit && (
+            <Button
+              size="lg"
+              onClick={() => {
+                close();
+                onEdit(profile);
+              }}
+            >
+              Edit {api.texts.noun}
+            </Button>
+          )}
+          {remove && (
+            <Button
+              size="lg"
+              variant="outline"
+              className="ui:mr-auto ui:text-destructive"
+              onClick={() => void remove()}
+            >
+              Delete {api.texts.noun}
+            </Button>
+          )}
+        </>
+      );
+    },
+  };
 }

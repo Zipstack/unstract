@@ -70,8 +70,8 @@ it.each([
     "OCR",
     "Connectors",
   ]);
-  expect(await screen.findAllByText("No profiles yet.")).toHaveLength(5);
-  expect(screen.getByText("No connectors yet.")).toBeInTheDocument();
+  expect(await screen.findAllByText("No profiles yet")).toHaveLength(5);
+  expect(screen.getByText("No connectors yet")).toBeInTheDocument();
 });
 
 const URL_NAME = DEFAULT_SESSION.organization.urlName;
