@@ -264,6 +264,16 @@ describe("antd-compatible overlay shims (P2)", () => {
     expect(screen.queryByTestId("panel")).not.toBeInTheDocument();
   });
 
+  it("opens a Popover whose content is the number zero", async () => {
+    render(
+      <Popover content={0} data-testid="panel">
+        <button type="button">Count</button>
+      </Popover>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Count" }));
+    expect(await screen.findByTestId("panel")).toHaveTextContent("0");
+  });
+
   // Regression: `centered` used to add a duplicate centring utility, which
   // tailwind-merge resolved by dropping the base translate — leaving the
   // dialog at transform:none, pinned to the top with its header clipped.
