@@ -45,6 +45,27 @@ export const MAX_BLOCK_CELLS = 50_000;
  */
 export const MAX_CELL_TEXT = 1_000;
 
+/**
+ * Characters one block read returns in all. A block of long cells has its
+ * cells cut evenly to fit, so the blocks the viewer keeps in view stay small.
+ */
+export const MAX_BLOCK_TEXT = 250_000;
+
+/** Sheets kept from a workbook; a small file can declare 100,000. */
+export const MAX_SHEETS = 1_000;
+
+/** Sizes in CSS px where the file sets none: about Excel's at 100%. */
+export const DEFAULT_COLUMN_PX = 96;
+export const DEFAULT_ROW_PX = 24;
+
+/**
+ * The tallest and widest a sheet's grid may be, in CSS px. Browsers stop
+ * laying out an element past a size of their own (Firefox at about
+ * 17,900,000 px, Chrome at about 33,500,000), and the rows and columns past
+ * it can't be scrolled to.
+ */
+export const MAX_GRID_PX = 15_000_000;
+
 /** Merged ranges kept per sheet; a file may declare millions. */
 export const MAX_MERGES = 10_000;
 
