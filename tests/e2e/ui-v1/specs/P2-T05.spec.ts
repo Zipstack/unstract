@@ -276,7 +276,15 @@ test.describe("P2-T05 profile flows", { tag: DIST.all }, () => {
     await expect(dialog.getByTestId("test-result")).toBeVisible({
       timeout: TEST_TIMEOUT,
     });
+    // The form was changed, so closing asks first.
     await page.keyboard.press("Escape");
-    await expect(dialog).toBeHidden();
+    const discard = page
+      .getByRole("alertdialog", { name: "Discard your changes?" })
+      .getByRole("button", { name: "Discard" });
+    // A click in the confirm's first 400 ms is ignored; retry until it lands.
+    await expect(async () => {
+      await discard.click();
+      await expect(dialog).toBeHidden({ timeout: 1000 });
+    }).toPass();
   });
 });

@@ -162,7 +162,7 @@ export type ConfigureStepProps = Readonly<{
   onBack?: () => void;
   onSaved: (profile: Profile) => void;
   onBusyChange: (busy: boolean) => void;
-  /** True once the form differs from where it started, or a sign-in happened. */
+  /** Tells the dialog the form has changes a close would drop. */
   onDirtyChange?: (dirty: boolean) => void;
 }>;
 
