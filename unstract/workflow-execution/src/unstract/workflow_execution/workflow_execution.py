@@ -4,8 +4,7 @@ from typing import Any
 
 from unstract.core.cache.redis_client import create_redis_client
 from unstract.core.pubsub_helper import LogPublisher
-from unstract.tool_sandbox import ToolSandbox
-from unstract.workflow_execution.constants import StepExecution, ToolExecution
+from unstract.workflow_execution.constants import StepExecution
 from unstract.workflow_execution.dto import ToolInstance, WorkflowDto
 from unstract.workflow_execution.enums import (
     ExecutionAction,
@@ -16,12 +15,10 @@ from unstract.workflow_execution.enums import (
     LogState,
 )
 from unstract.workflow_execution.exceptions import (
-    BadRequestException,
+    ContainerToolNotSupportedError,
     StopExecution,
-    ToolOutputNotFoundException,
 )
 from unstract.workflow_execution.execution_file_handler import ExecutionFileHandler
-from unstract.workflow_execution.tools_utils import ToolsUtils
 
 logger = logging.getLogger(__name__)
 
@@ -50,14 +47,6 @@ class WorkflowExecutionService:
         self.redis_con = self._get_redis_client()
 
         self.tool_instances = tool_instances
-        self.tool_utils = ToolsUtils(
-            organization_id=organization_id,
-            redis=self.redis_con,
-            workflow=workflow,
-            platform_service_api_key=platform_service_api_key,
-            ignore_processed_entities=False,
-        )
-        self.tool_sandboxes: list[ToolSandbox] = []
         self.ignore_processed_entities = ignore_processed_entities
         self.override_single_step = False
         self.execution_id: str = ""
@@ -68,7 +57,6 @@ class WorkflowExecutionService:
 
     def set_messaging_channel(self, messaging_channel: str) -> None:
         self.messaging_channel = messaging_channel
-        self.tool_utils.set_messaging_channel(messaging_channel)
 
     def compile_workflow(self, execution_id: str) -> dict[str, Any]:
         """Compiling workflow Validating all steps and tool instances.
@@ -113,127 +101,19 @@ class WorkflowExecutionService:
                 "success": False,
             }
 
-    def build_workflow(self) -> None:
-        """Build Workflow by builtin tool sandboxes."""
-        logger.info(f"Execution {self.execution_id}: Build started")
+    def reject_container_tools(self) -> None:
+        """Fail a workflow whose tools could only run through the tool runner.
+
+        Raises:
+            ContainerToolNotSupportedError: always.
+        """
         self.log_stage = LogStage.BUILD
-        log_message = (
-            f"Building workflow '{self.workflow_id}' of {len(self.tool_instances)} steps"
+        error = ContainerToolNotSupportedError(
+            [tool_instance.tool_id for tool_instance in self.tool_instances]
         )
-        self.publish_log(log_message)
-
-        try:
-            self.tool_sandboxes = self.tool_utils.check_to_build(
-                tools=self.tool_instances, execution_id=self.execution_id
-            )
-
-            log_message = (
-                f"Workflow built successfully. Built tools = {len(self.tool_instances)}"
-            )
-            self.publish_log(log_message)
-        except Exception as exception:
-            self.publish_log(str(exception), LogLevel.ERROR)
-            raise exception
-
-        logger.info(f"Execution {self.execution_id}: Build completed")
-
-    def execute_workflow(self, execution_type: ExecutionType) -> None:
-        """Executes the complete workflow by running each tools one by one.
-        Returns the result from final tool in a dictionary.
-
-        Args:
-            file_execution_id (str): UUID for a single run of a file
-            execution_type (ExecutionType): STEP or COMPLETE
-
-        Raises:
-            BadRequestException: In case someone tries to execute a workflow
-                                 with invalid execution id
-            error: If any error happens in any of the tool during execution
-
-        Returns:
-            dict: A dictionary containing result from final tool.
-                  Eg:- {"result": "RESULT_FROM_FINAL_TOOL"}
-        """
-        self.log_stage = LogStage.RUN
-
-        self._initialize_execution()
-        total_steps = len(self.tool_sandboxes)
-        self.total_steps = total_steps
-        # Currently each tool is run serially for files and workflows contain 1 tool
-        # only. While supporting more tools in a workflow, correct the tool container
-        # name to avoid conflicts.
-        for step, sandbox in enumerate(self.tool_sandboxes):
-            self._execute_step(
-                step=step,
-                sandbox=sandbox,
-            )
-        self._finalize_execution(execution_type)
-
-    def _execute_step(
-        self,
-        step: int,
-        sandbox: ToolSandbox,
-    ) -> None:
-        """Execution of workflow step.
-
-        Args:
-            step (int): workflow step
-            sandbox (ToolSandbox): instance of tool sandbox
-
-        Raises:
-            error: _description_
-        """
-        # Offset calculation for human readability:
-        # 0 (base step) + 1 (for human readability)
-        actual_step = step + ToolExecution.STEP_ADJUSTMENT_OFFSET
-        tool_uid = sandbox.get_tool_uid()
-        tool_instance_id = sandbox.get_tool_instance_id()
-        log_message = f"Executing step {actual_step} with tool {tool_uid}"
-        logger.info(
-            f"Execution {self.execution_id}, Run {self.file_execution_id}: {log_message}"
-        )
-        # TODO: Mention run_id in the FE logs / components
-        self.publish_log(
-            log_message,
-            step=actual_step,
-            iteration=actual_step,
-            iteration_total=self.total_steps,
-        )
-        try:
-            self.publish_update_log(
-                state=LogState.RUNNING,
-                message="Ready for execution",
-                component=tool_instance_id,
-            )
-            result = self.tool_utils.run_tool(
-                file_execution_id=self.file_execution_id, tool_sandbox=sandbox
-            )
-            if result and result.error:
-                raise ToolOutputNotFoundException(result.error)
-            if not self.validate_execution_result(step + 1):
-                raise ToolOutputNotFoundException(
-                    f"Error running tool '{tool_uid}' for run "
-                    f"'{self.file_execution_id}' of execution '{self.execution_id}'. "
-                    "Check logs for more information"
-                )
-            log_message = f"Step {actual_step} executed successfully"
-            self.publish_update_log(
-                state=LogState.SUCCESS,
-                message="executed successfully",
-                component=tool_instance_id,
-            )
-
-            logger.info(log_message)
-            self.publish_log(log_message, step=actual_step)
-
-        # TODO: Catch specific workflow execution error to avoid showing pythonic error
-        except Exception as error:
-            self.publish_update_log(
-                state=LogState.ERROR,
-                message="Failed to execute",
-                component=tool_instance_id,
-            )
-            raise error
+        logger.error(f"Execution {self.execution_id}: {error}")
+        self.publish_log(str(error), LogLevel.ERROR)
+        raise error
 
     def _handling_step_execution(self) -> None:
         """Handle step execution control during single-stepping mode. This
@@ -299,34 +179,6 @@ class WorkflowExecutionService:
                 logger.info(message)
                 raise RuntimeError(message)
 
-    def _initialize_execution(self) -> None:
-        """Initialize the execution process.
-
-        This function performs the initial setup for the execution process,
-        including logging the start of execution, updating the status bar,
-        and publishing logs for monitoring.
-
-        Raises:
-            BadRequestException: Raised if the execution ID is not found.
-        """
-        if not self.execution_id:
-            raise BadRequestException("Execution Id not found")
-        if not self.file_execution_id:
-            raise BadRequestException("File Execution Id not found")
-
-    def _finalize_execution(self, execution_type: ExecutionType) -> None:
-        """Finalize the execution process.
-
-        Args:
-            execution_type (ExecutionType): ExecutionType
-        """
-        if execution_type == ExecutionType.STEP:
-            with self.redis_con as r:
-                r.delete(self.execution_id)
-
-        log_message = f"Executed workflow {self.workflow_id} successfully."
-        self.publish_log(log_message)
-
     def _handle_execution_type(self, execution_type: ExecutionType) -> None:
         """Handling execution type Handling STEP and COMPLETE execution type.
 
@@ -335,17 +187,6 @@ class WorkflowExecutionService:
         """
         if execution_type == ExecutionType.STEP and not self.override_single_step:
             self._handling_step_execution()
-
-    def validate_execution_result(self, step: int) -> bool:
-        try:
-            workflow_metadata = self.file_handler.get_workflow_metadata()
-            metadata_list = self.file_handler.get_list_of_tool_metadata(workflow_metadata)
-            if len(metadata_list) == step:
-                return True
-            return False
-        except Exception:
-            logger.error("Error validating execution result ", exc_info=True)
-            return False
 
     def publish_log(
         self,

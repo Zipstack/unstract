@@ -87,18 +87,6 @@ services:
       - ./redis-tls/certs:/certs:ro
 ```
 
-**`runner/.env`** — one deliberate difference:
-
-```bash
-REDIS_URL=rediss://:devpassword@unstract-redis-managed:6380/0
-REDIS_SSL_CERT_REQS=none
-```
-
-The runner forwards these to each **tool sidecar** it spawns, and sidecars get no
-CA mount — the runner builds their environment as an allowlist and mounts only the
-shared log dir. `none` keeps the connection encrypted while skipping verification,
-which still exercises the forwarding fix and the TLS handshake.
-
 `REDIS_SSL_CERT_REQS` is honoured **alongside** a URL: the setting is resolved
 once, with the generic fallback, and applied to `rediss://` URLs that carry no
 `ssl_cert_reqs=` of their own. Putting it in the URL works too and wins if both
@@ -113,7 +101,7 @@ at all, on the first command. The dev certificate carries SANs for
 `unstract-redis-managed`, `localhost` and `127.0.0.1`, so `required` works from
 containers and from the host without further configuration. Against a real
 managed endpoint this does not arise: ElastiCache and Azure chain to public CAs, and
-for Memorystore you would mount its CA into the sidecar image. If an endpoint's
+for Memorystore you would mount its CA into each service's image. If an endpoint's
 certificate does not cover how you address it — an IP, or an internal CNAME —
 `REDIS_SSL_CHECK_HOSTNAME=false` keeps verification of the chain while skipping
 the name check. Sentinel MASTER connections skip it by default, because Sentinel
@@ -124,10 +112,7 @@ restart for the backend.
 
 ## What to check
 
-1. **An execution completes.** Include a workflow that uses a **container-based
-   tool** (classifier or text_extractor) — a Prompt Studio structure tool runs
-   in-process in the executor and never spawns a sidecar, so it leaves the whole
-   sidecar path untested.
+1. **An execution completes.**
 2. **Logs stream in the UI and land in `execution_log`.** That is the Redis-list
    transport end to end, the part with no unit-test coverage.
 3. **The keys are in the new server, and the old one is idle:**

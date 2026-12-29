@@ -105,7 +105,6 @@ class WorkerRegistry:
             worker_type=WorkerType.FILE_PROCESSING,
             routes=[
                 TaskRoute("process_file_batch", QueueName.FILE_PROCESSING),
-                TaskRoute("process_file_batch_api", QueueName.FILE_PROCESSING_API),
             ],
         ),
         WorkerType.CALLBACK: WorkerTaskRouting(

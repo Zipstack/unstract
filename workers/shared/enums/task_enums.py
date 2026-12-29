@@ -21,7 +21,6 @@ class TaskName(str, Enum):
 
     # File processing worker tasks
     PROCESS_FILE_BATCH = "process_file_batch"
-    PROCESS_FILE_BATCH_API = "process_file_batch_api"
     EXECUTE_SINGLE_FILE = "execute_single_file"
     UPDATE_FILE_EXECUTION_STATUS = "update_file_execution_status"
 

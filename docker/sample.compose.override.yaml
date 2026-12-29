@@ -78,34 +78,6 @@ services:
       - traefik.http.services.backend.loadbalancer.server.port=8000
 
   #########################################################################################################
-  # Runner (memory optimized: 1 worker, 2 threads)
-  runner:
-    image: unstract/runner:${VERSION}
-    build:
-      dockerfile: docker/dockerfiles/runner.Dockerfile
-      context: ..
-    entrypoint: ["bash", "-c"]
-    command: [
-      "uv run python -Xfrozen_modules=off .venv/bin/gunicorn
-        --bind 0.0.0.0:5002
-        --workers 1
-        --threads 2
-        --worker-class gthread
-        --log-level debug
-        --timeout 900
-        --access-logfile -
-        --graceful-timeout 5 unstract.runner:app"
-    ]
-    develop:
-      watch:
-        - action: sync+restart
-          path: ../runner/
-          target: /app
-          ignore: [.venv/, __pycache__/, "*.pyc", .pytest_cache/, .mypy_cache/]
-        - action: rebuild
-          path: ../runner/uv.lock
-
-  #########################################################################################################
   # Platform Service (memory optimized: 1 worker, 2 threads)
   platform-service:
     image: unstract/platform-service:${VERSION}
@@ -145,16 +117,6 @@ services:
       - optional
     build:
       dockerfile: docker/dockerfiles/x2text.Dockerfile
-      context: ..
-
-  #########################################################################################################
-  # Tool Sidecar
-  tool-sidecar:
-    image: unstract/tool-sidecar:${VERSION}
-    profiles:
-      - tools
-    build:
-      dockerfile: docker/dockerfiles/tool-sidecar.Dockerfile
       context: ..
 
   #########################################################################################################

@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = "==3.12.*"
 
 [[package]]
@@ -3953,37 +3953,18 @@ name = "unstract-tool-registry"
 version = "0.0.1"
 source = { editable = "unstract/tool-registry" }
 dependencies = [
-    { name = "docker" },
     { name = "jsonschema" },
     { name = "pyyaml" },
     { name = "unstract-flags" },
     { name = "unstract-sdk1" },
-    { name = "unstract-tool-sandbox" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "docker", specifier = "~=6.1.3" },
     { name = "jsonschema", specifier = ">=4.18.6,<5.0" },
     { name = "pyyaml", specifier = "~=6.0.1" },
     { name = "unstract-flags", editable = "unstract/flags" },
     { name = "unstract-sdk1", editable = "unstract/sdk1" },
-    { name = "unstract-tool-sandbox", editable = "unstract/tool-sandbox" },
-]
-
-[[package]]
-name = "unstract-tool-sandbox"
-version = "0.0.1"
-source = { editable = "unstract/tool-sandbox" }
-dependencies = [
-    { name = "requests" },
-    { name = "unstract-core" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "requests", specifier = "==2.33.0" },
-    { name = "unstract-core", editable = "unstract/core" },
 ]
 
 [[package]]
@@ -4009,7 +3990,6 @@ dependencies = [
     { name = "unstract-flags" },
     { name = "unstract-sdk1", extra = ["aws", "azure", "gcs"] },
     { name = "unstract-tool-registry" },
-    { name = "unstract-tool-sandbox" },
     { name = "unstract-workflow-execution" },
     { name = "urllib3" },
     { name = "zipstream-ng" },
@@ -4035,7 +4015,6 @@ requires-dist = [
     { name = "unstract-flags", editable = "unstract/flags" },
     { name = "unstract-sdk1", extras = ["aws", "gcs", "azure"], editable = "unstract/sdk1" },
     { name = "unstract-tool-registry", editable = "unstract/tool-registry" },
-    { name = "unstract-tool-sandbox", editable = "unstract/tool-sandbox" },
     { name = "unstract-workflow-execution", editable = "unstract/workflow-execution" },
     { name = "urllib3", specifier = ">=1.26.0" },
     { name = "zipstream-ng", specifier = ">=1.7.0" },
@@ -4074,7 +4053,6 @@ dependencies = [
     { name = "unstract-flags" },
     { name = "unstract-sdk1" },
     { name = "unstract-tool-registry" },
-    { name = "unstract-tool-sandbox" },
 ]
 
 [package.metadata]
@@ -4084,7 +4062,6 @@ requires-dist = [
     { name = "unstract-flags", editable = "unstract/flags" },
     { name = "unstract-sdk1", editable = "unstract/sdk1" },
     { name = "unstract-tool-registry", editable = "unstract/tool-registry" },
-    { name = "unstract-tool-sandbox", editable = "unstract/tool-sandbox" },
 ]
 
 [[package]]

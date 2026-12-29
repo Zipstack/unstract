@@ -3,14 +3,8 @@ from typing import Any
 
 from unstract.sdk1.file_storage import FileStorage, FileStorageProvider
 from unstract.tool_registry.constants import PropKey
-from unstract.tool_registry.dto import Tool, ToolMeta
-from unstract.tool_registry.exceptions import (
-    DuplicateURLException,
-    InvalidToolProperties,
-    RegistryNotFound,
-)
+from unstract.tool_registry.exceptions import RegistryNotFound
 from unstract.tool_registry.tool_utils import ToolUtils
-from unstract.tool_sandbox.tool_sandbox import ToolSandbox
 
 logger = logging.getLogger(__name__)
 
@@ -62,133 +56,8 @@ class ToolRegistryHelper:
         """
         return self.tools
 
-    # Next two methods Handling self.tools
     def remove_tool_from_tool_variable(self, registry_tool: str) -> None:
         self.tools.remove(registry_tool)
-
-    def add_tool_to_tool_variable(self, registry_tool: str) -> None:
-        self.tools.append(registry_tool)
-
-    # ---------------------------------
-    #  Following methods fetch data from source
-    # ---------------------------------
-    def get_tool_spec(self, tool_meta: ToolMeta) -> dict[str, Any]:
-        """get_tool_spec from docker.
-
-        Args:
-            tool_meta (ToolMeta): _description_
-
-        Returns:
-            dict[str, Any]: _description_
-        """
-        tool_sandbox = ToolSandbox(
-            workflow_id="",
-            tool_guid="",
-            image_name=tool_meta.image_name,
-            image_tag=tool_meta.tag,
-        )
-
-        tool_spec: dict[str, Any] | None = tool_sandbox.get_spec()
-        if not tool_spec:
-            return {}
-        return tool_spec
-
-    def get_tool_properties(self, tool_meta: ToolMeta) -> dict[str, Any]:
-        """get_tool_properties from docker.
-
-        Args:
-            tool_meta (ToolMeta): _description_
-
-        Returns:
-            dict[str, Any]: _description_
-        """
-        tool_sandbox = ToolSandbox(
-            workflow_id="",
-            tool_guid="",
-            image_name=tool_meta.image_name,
-            image_tag=tool_meta.tag,
-        )
-
-        tool_properties: dict[str, Any] | None = tool_sandbox.get_properties()
-        if not tool_properties:
-            return {}
-        return tool_properties
-
-    def get_tool_icon(self, tool_meta: ToolMeta) -> str:
-        """get_tool_icon from docker.
-
-        Args:
-            tool_meta (ToolMeta): _description_
-
-        Returns:
-            str: _description_
-        """
-        tool_sandbox = ToolSandbox(
-            workflow_id="",
-            tool_guid="",
-            image_name=tool_meta.image_name,
-            image_tag=tool_meta.tag,
-        )
-        icon: str = tool_sandbox.get_icon()
-        if not icon:
-            return ""
-
-        return icon
-
-    def get_tool_variables(self, tool_meta: ToolMeta) -> dict[str, Any]:
-        """Get variables from docker.
-
-        Args:
-            tool_meta (ToolMeta): _description_
-
-        Returns:
-            dict[str, Any]: _description_
-        """
-        tool_sandbox = ToolSandbox(
-            workflow_id="",
-            tool_guid="",
-            image_name=tool_meta.image_name,
-            image_tag=tool_meta.tag,
-        )
-
-        variables: dict[str, Any] | None = tool_sandbox.get_variables()
-        if not variables:
-            return {}
-        return variables
-
-    def get_tool_data_by_image_url(self, image_url: str) -> Tool:
-        """get_tool_data_by_image_url from docker.
-
-        Args:
-            image_url (str): _description_
-
-        Raises:
-            InvalidToolProperties: _description_
-
-        Returns:
-            ToolData: _description_
-        """
-        tool_metadata = ToolUtils.get_tool_meta_from_tool_url(registry_tool=image_url)
-        spec = self.get_tool_spec(tool_meta=tool_metadata)
-        properties = self.get_tool_properties(tool_meta=tool_metadata)
-        icon = self.get_tool_icon(tool_meta=tool_metadata)
-        variables = self.get_tool_variables(tool_meta=tool_metadata)
-        tool_unique_id = self.get_tool_unique_id(properties)
-        if not tool_unique_id:
-            raise InvalidToolProperties(
-                f"Tool unique id missed in properties: {image_url}"
-            )
-        tool = Tool(
-            tool_uid=tool_unique_id,
-            spec=spec,
-            properties=properties,
-            variables=variables,
-            icon=icon,
-            image_url=tool_metadata.tool,
-            image_name=tool_metadata.image_name,
-            image_tag=tool_metadata.tag,
-        )
-        return tool
 
     # ---------------------------------
     # YML Registry Methods
@@ -233,46 +102,9 @@ class ToolRegistryHelper:
         self.save_registry(registry)
         self.remove_tool_from_tool_variable(image_url)
 
-    def add_a_new_tool_to_registry(self, image_url: str) -> None:
-        """add_a_new_tool_to_registry.
-
-        Args:
-            image_url (_type_): _description_
-
-        Raises:
-            DuplicateURLException: _description_
-        """
-        registry = self.get_registry()
-        tools: list[str] = registry.get("tools", [])
-        if image_url in tools:
-            raise DuplicateURLException(f"Duplicate tool URL: {image_url}")
-        registry["tools"].append(image_url)
-        self.save_registry(registry)
-        self.add_tool_to_tool_variable(image_url)
-
     # ---------------------------------
     # Tool JSON Methods
     # ---------------------------------
-
-    def load_all_tools_to_disk(self) -> dict[str, Any]:
-        """Load all tools json to file.
-
-        Returns:
-            dict[str, Any]: _description_
-        """
-        tools_configs: dict[str, Any] = {}
-        for tool in self.tools:
-            try:
-                logger.info(f"loading tool {tool}")
-                tool_data = self.get_tool_data_by_image_url(image_url=tool)
-                tools_configs[tool_data.tool_uid] = tool_data.to_json()
-            except Exception as error:
-                logger.exception(f"loading tool {tool} error: {error}")
-                continue
-        ToolUtils.save_tools_in_to_disk(
-            file_path=self.private_tools_file, data=tools_configs
-        )
-        return tools_configs
 
     def save_tools(self, data: dict[str, Any]) -> None:
         """Save the updated json back to the file.
@@ -329,10 +161,6 @@ class ToolRegistryHelper:
         tools = self.get_all_tools_from_disk()
         tools[uuid] = data
         ToolUtils.save_tools_in_to_disk(file_path=self.private_tools_file, data=tools)
-
-    def add_new_tool_to_disk_by_image_url(self, image_url: str) -> None:
-        tool_data = self.get_tool_data_by_image_url(image_url=image_url)
-        self.add_new_tool_to_disk_by_uid(uuid=tool_data.uid, data=tool_data.data)
 
     def remove_tools_from_disk(
         self, tools: dict[str, Any], tool_ids: list[str]

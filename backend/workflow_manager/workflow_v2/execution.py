@@ -1,5 +1,4 @@
 import logging
-import time
 import uuid
 
 from account_v2.constants import Common
@@ -22,13 +21,10 @@ from unstract.workflow_execution.enums import (
     LogLevel,
     LogState,
 )
-from unstract.workflow_execution.exceptions import StopExecution
-from workflow_manager.file_execution.models import WorkflowFileExecution
 from workflow_manager.workflow_v2.constants import WorkflowKey
 from workflow_manager.workflow_v2.enums import ExecutionStatus
 from workflow_manager.workflow_v2.exceptions import WorkflowExecutionError
 from workflow_manager.workflow_v2.models import Workflow, WorkflowExecution
-from workflow_manager.workflow_v2.models.execution import EXECUTION_ERROR_LENGTH
 
 logger = logging.getLogger(__name__)
 
@@ -204,61 +200,6 @@ class WorkflowExecutionServiceHelper(WorkflowExecutionService):
         except WorkflowExecution.DoesNotExist:
             return None
 
-    def build(self) -> None:
-        if self.compilation_result["success"] is True:
-            self.build_workflow()
-            self.update_execution(status=ExecutionStatus.EXECUTING)
-        else:
-            logger.error(
-                f"Errors while compiling workflow {self.compilation_result['problems']}"
-            )
-            self.update_execution(
-                status=ExecutionStatus.ERROR,
-                error=self.compilation_result["problems"][0],
-            )
-            raise WorkflowExecutionError(self.compilation_result["problems"][0])
-
-    def execute(self, file_execution_id: str, single_step: bool = False) -> None:
-        execution_type = ExecutionType.COMPLETE
-        if single_step:
-            execution_type = ExecutionType.STEP
-
-        if self.compilation_result["success"] is False:
-            error_message = (
-                f"Errors while compiling workflow "
-                f"{self.compilation_result['problems'][0]}"
-            )
-            raise WorkflowExecutionError(error_message)
-
-        if self.execution_mode not in (
-            WorkflowExecution.Mode.INSTANT,
-            WorkflowExecution.Mode.QUEUE,
-        ):
-            error_message = f"Unknown Execution Method {self.execution_mode}"
-            raise WorkflowExecutionError(error_message)
-
-        start_time = time.time()
-        try:
-            self.execute_workflow(
-                execution_type=execution_type,
-            )
-            end_time = time.time()
-            execution_time = end_time - start_time
-        except StopExecution as exception:
-            end_time = time.time()
-            execution_time = end_time - start_time
-            logger.info(f"Execution {self.execution_id} stopped")
-            raise exception
-        except Exception as exception:
-            end_time = time.time()
-            execution_time = end_time - start_time
-            message = str(exception)[:EXECUTION_ERROR_LENGTH]
-            logger.error(
-                f"Execution {self.execution_id} ran for {execution_time:.4f}s, "
-                f" Error {exception}"
-            )
-            raise WorkflowExecutionError(message) from exception
-
     def log_total_cost_per_file(self, run_id: str, file_name: str):
         """Log cost details to user
 
@@ -297,44 +238,6 @@ class WorkflowExecutionServiceHelper(WorkflowExecutionService):
             message=msg,
         )
         self.publish_log(msg)
-
-    def execute_input_file(
-        self,
-        file_execution_id: str,
-        file_name: str,
-        single_step: bool,
-        workflow_file_execution: WorkflowFileExecution,
-    ) -> None:
-        """Executes the input file.
-
-        Args:
-            file_execution_id (str): UUID for a single run of a file
-            file_name (str): The name of the file to be executed.
-            single_step (bool): Flag indicating whether to execute in
-            single step mode.
-        """
-        execution_type = ExecutionType.COMPLETE
-        if single_step:
-            execution_type = ExecutionType.STEP
-        self.publish_log(
-            f"No entries found in cache, executing the tool for '{file_name}'"
-        )
-        self.publish_update_log(
-            state=LogState.SUCCESS,
-            message=f"{file_name} Sent for execution",
-            component=LogComponent.SOURCE,
-        )
-        workflow_file_execution.update_status(ExecutionStatus.EXECUTING)
-
-        logger.info(
-            f"Running execution: '{self.execution_id}',  "
-            f"file_execution_id: '{file_execution_id}', "
-            f"file '{file_name}'"
-        )
-
-        self.execute(file_execution_id, single_step)
-        self.publish_log(f"Tool executed successfully for '{file_name}'")
-        self._handle_execution_type(execution_type)
 
     def initiate_tool_execution(
         self,

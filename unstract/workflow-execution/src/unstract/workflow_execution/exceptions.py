@@ -75,3 +75,17 @@ class FileMetadataJsonNotFound(Exception):
         self, message: str = "Internal server error: File metadata JSON not found."
     ) -> None:
         self.message = message
+
+
+class ContainerToolNotSupportedError(Exception):
+    """A workflow step uses a tool that ran in its own container via the tool runner."""
+
+    def __init__(self, tool_ids: list[str]) -> None:
+        self.tool_ids = tool_ids
+        tools = ", ".join(f"'{tool_id}'" for tool_id in tool_ids)
+        super().__init__(
+            f"This workflow uses {tools}, which ran through the tool runner. "
+            "Running tools through the tool runner is no longer supported. "
+            "Replace the tool with one exported from Prompt Studio and run the "
+            "workflow again."
+        )

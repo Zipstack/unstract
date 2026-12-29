@@ -55,7 +55,6 @@ CONFIG_FILES=(
     "frontend/.env"
     "platform-service/.env"
     "prompt-service/.env"
-    "runner/.env"
     "workers/.env"
     "x2text-service/.env"
     # Docker config files

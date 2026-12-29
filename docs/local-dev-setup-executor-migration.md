@@ -59,10 +59,10 @@ This guide covers everything needed to run and test the executor migration local
 - Structure tool Docker container is **replaced** by `structure_tool_task` (Celery task in file_processing worker)
 - `PromptTool` SDK HTTP client is **replaced** by `ExecutionDispatcher` (Celery dispatch)
 - **No DB schema changes** — no Django migrations needed
+- Workflows that use a non-structure tool (Classifier, Text Extractor, etc.) fail with an explicit error; replace the tool with one exported from Prompt Studio
 
 **What stays the same:**
 - `platform-service` (port 3001) — still serves tool metadata
-- `runner` (port 5002) — still needed for Classifier, Text Extractor, Translate tools
 - `x2text-service` (port 3004) — still needed for text extraction
 - All adapter SDKs (LLM, Embedding, VectorDB, X2Text) — used by LegacyExecutor via ExecutorToolShim
 - Frontend — no changes (same REST API responses)
@@ -103,7 +103,6 @@ docker compose -f docker-compose.build.yaml build
 docker compose -f docker-compose.build.yaml build backend
 docker compose -f docker-compose.build.yaml build platform-service
 docker compose -f docker-compose.build.yaml build worker-unified   # V2 workers including executor
-docker compose -f docker-compose.build.yaml build runner
 docker compose -f docker-compose.build.yaml build frontend
 ```
 
@@ -130,7 +129,6 @@ docker compose -f docker-compose.build.yaml build frontend
 | Backend (Django) | `unstract-backend` | 8000 | API, auth, DB migrations |
 | Platform Service | `unstract-platform-service` | 3001 | Tool metadata, adapter configs |
 | X2Text Service | `unstract-x2text-service` | 3004 | Text extraction (used by executor) |
-| Runner | `unstract-runner` | 5002 | Non-structure tools (Classifier, etc.) |
 | Frontend | `unstract-frontend` | 3000 | Web UI |
 | Flipt | `unstract-flipt` | 8082 (REST), 9005 (gRPC) | Feature flags |
 
@@ -215,7 +213,7 @@ cp sample.env .env
 
 Then edit `workers/.env` — change all Docker hostnames to `localhost`:
 
-> The runner's port 5002 and the x2text service's port 3004 are not published on the host by default. Uncomment the loopback `ports` entries for `runner` and `x2text-service` in `docker/docker-compose.yaml` then recreate them from `docker/` with the same tag you started the stack with (`VERSION=<tag> docker compose up -d runner x2text-service`), or workers on the host cannot reach them.
+> The x2text service's port 3004 is not published on the host by default. Uncomment the loopback `ports` entry for `x2text-service` in `docker/docker-compose.yaml` then recreate it from `docker/` with the same tag you started the stack with (`VERSION=<tag> docker compose up -d x2text-service`), or workers on the host cannot reach it.
 
 ```ini
 # === CRITICAL CHANGES FOR LOCAL DEV ===
@@ -231,8 +229,6 @@ PROMPT_HOST=http://localhost
 PROMPT_PORT=3003
 X2TEXT_HOST=http://localhost
 X2TEXT_PORT=3004
-UNSTRACT_RUNNER_HOST=http://localhost
-UNSTRACT_RUNNER_PORT=5002
 WORKFLOW_EXECUTION_FILE_STORAGE_CREDENTIALS='{"provider": "minio", "credentials": {"endpoint_url": "http://localhost:9000", "key": "minio", "secret": "minio123"}}'
 API_FILE_STORAGE_CREDENTIALS='{"provider": "minio", "credentials": {"endpoint_url": "http://localhost:9000", "key": "minio", "secret": "minio123"}}'
 ```
@@ -381,7 +377,6 @@ cd workers && ./run-worker.sh all
 | Frontend | 3000 | http://frontend.unstract.localhost |
 | Platform Service | 3001 | http://localhost:3001 |
 | X2Text Service | 3004 | http://localhost:3004 (not published by default; uncomment the loopback `ports` entry for `x2text-service` in `docker/docker-compose.yaml`) |
-| Runner | 5002 | http://localhost:5002 (not published by default; uncomment the loopback `ports` entry for `runner` in `docker/docker-compose.yaml`) |
 | Celery Flower (optional) | 5555 | http://localhost:5555 |
 
 ### V2 Worker Health Ports
@@ -402,7 +397,6 @@ cd workers && ./run-worker.sh all
 | Service | Debug Port |
 |---|---|
 | Backend | 5678 |
-| Runner | 5679 |
 | Platform Service | 5680 |
 | Prompt Service | 5681 |
 | File Processing Worker | 5682 |
@@ -542,7 +536,7 @@ docker exec -it unstract-db psql -U unstract_dev -d unstract_db -c "SELECT task_
 
 - [ ] Run workflow with structure tool via new Celery path
 - [ ] Compare output with Docker-based structure tool output
-- [ ] Non-structure tools still work via Docker/Runner (regression check)
+- [ ] A workflow that uses a non-structure tool (Classifier, Text Extractor, etc.) fails with an explicit error
 
 ### Phase 4 Sanity (IDE Path)
 

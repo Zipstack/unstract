@@ -57,13 +57,11 @@ def test_platform_endpoints_from_env_uses_defaults(monkeypatch) -> None:
         "UNSTRACT_BACKEND_URL",
         "UNSTRACT_PROMPT_SERVICE_URL",
         "UNSTRACT_PLATFORM_SERVICE_URL",
-        "UNSTRACT_RUNNER_URL",
         "UNSTRACT_X2TEXT_URL",
     ):
         monkeypatch.delenv(key, raising=False)
     endpoints = PlatformEndpoints.from_env()
     assert endpoints.backend_url == "http://localhost:8000"
-    assert endpoints.runner_url == "http://localhost:5002"
     assert endpoints.admin_user == "unstract"
 
 

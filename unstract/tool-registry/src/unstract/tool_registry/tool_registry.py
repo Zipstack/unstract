@@ -6,10 +6,8 @@ from unstract.sdk1.exceptions import FileStorageError
 from unstract.sdk1.file_storage import EnvHelper, FileStorage, StorageType
 from unstract.tool_registry.constants import PropKey, ToolJsonField, ToolKey
 from unstract.tool_registry.dto import Tool
-from unstract.tool_registry.exceptions import InvalidToolURLException
 from unstract.tool_registry.helper import ToolRegistryHelper
 from unstract.tool_registry.schema_validator import JsonSchemaValidator
-from unstract.tool_registry.tool_utils import ToolUtils
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +31,6 @@ class ToolRegistry:
         for accessing and utilizing these tools within an application.
 
         Methods:
-            - add_new_tool_by_image_url(image_url): Add a new tool in registry.
             - remove_tool_by_uid(tool_id): Remove a Tool from registry.
             - list_tools_urls(): List all tools URLs available in the registry.
             - get_available_tools(): List all tools available in the registry.
@@ -74,24 +71,6 @@ class ToolRegistry:
                 exc_info=True,
             )
             raise e
-
-    def load_all_tools_to_disk(self) -> None:
-        self.helper.load_all_tools_to_disk()
-
-    def add_new_tool_by_image_url(self, image_url: str) -> None:
-        """add_new_tool_by_image_url.
-
-        Args:
-            image_url (str): _description_
-
-        Raises:
-            InvalidToolURLException: _description_
-        """
-        if not ToolUtils.is_valid_tool_url(image_url=image_url):
-            raise InvalidToolURLException(f"Invalid tool URL: {image_url}")
-
-        self.helper.add_a_new_tool_to_registry(image_url=image_url)
-        self.helper.add_new_tool_to_disk_by_image_url(image_url=image_url)
 
     def remove_tool_by_uid(self, tool_id: str) -> None:
         """remove_tool_by_uid.
@@ -159,126 +138,32 @@ class ToolRegistry:
         tool_data = Tool.from_dict(uid, data)
         return tool_data
 
-    def fetch_tools_descriptions(
-        self, load_from_source: bool = False
-    ) -> list[dict[str, Any]]:
+    def fetch_tools_descriptions(self) -> list[dict[str, Any]]:
         """Get all available tools with specific fields.
 
         Result will be in a format with the fields
         - name
         - description
         - function_name
-        - output_type
-        - input_type
         - icon
-
-        Args:
-            load_from_source (bool, optional): _description_. Defaults to False.
 
         Returns:
             list[dict[str, Any]]: _description_
         """
         tools_list = []
-        if load_from_source:
-            for tool in self.helper.get_all_registry_tools():
-                tool_meta = ToolUtils.get_tool_meta_from_tool_url(registry_tool=tool)
-                if not tool_meta:
-                    continue
-                properties = self.helper.get_tool_properties(tool_meta=tool_meta)
-                icon = self.helper.get_tool_icon(tool_meta=tool_meta)
-                if not properties:
-                    continue
-                tool_data = {
-                    ToolKey.NAME: properties.get(PropKey.DISPLAY_NAME),
-                    ToolKey.DESCRIPTION: properties.get(PropKey.DESCRIPTION),
-                    ToolKey.ICON: icon,
-                    ToolKey.FUNCTION_NAME: properties.get(PropKey.FUNCTION_NAME),
-                }
-                tools_list.append(tool_data)
-        else:
-            tools = self.helper.get_all_tools_from_disk()
-            for tool, configuration in tools.items():
-                data: dict[str, Any] | None = configuration.get("properties")
-                icon = configuration.get("icon", "")
-                if not data:
-                    continue
-                tool_data = {
-                    ToolKey.NAME: data.get(PropKey.DISPLAY_NAME),
-                    ToolKey.DESCRIPTION: data.get(PropKey.DESCRIPTION),
-                    ToolKey.ICON: icon,
-                    ToolKey.FUNCTION_NAME: data.get(PropKey.FUNCTION_NAME),
-                }
-                tools_list.append(tool_data)
-        return tools_list
-
-    def get_available_tools(
-        self, tool_uids: list[str] = [], load_from_source: bool = False
-    ) -> dict[str, dict[str, Any]]:
-        """Get all available tools from the tool registry.
-
-        Args:
-            load_from_source (bool, optional): load from container.
-                Defaults to False. If False, it will load from the JSON file
-            tool_uids: list of tool IDs to fetch
-
-        Returns:
-            dict[str, Any]: tools
-        """
-        tools_list = {}
-        if load_from_source:
-            for tool in self.helper.get_all_registry_tools():
-                tool_meta = ToolUtils.get_tool_meta_from_tool_url(registry_tool=tool)
-                if not tool_meta:
-                    continue
-                properties: dict[str, Any] | None = self.helper.get_tool_properties(
-                    tool_meta=tool_meta
-                )
-                spec: dict[str, Any] | None = self.helper.get_tool_spec(
-                    tool_meta=tool_meta
-                )
-                icon = self.helper.get_tool_icon(tool_meta=tool_meta)
-                if not properties or not spec:
-                    continue
-
-                tool_uid = self.helper.get_tool_unique_id(properties)
-                if not tool_uid:
-                    continue
-
-                if tool_uid in tool_uids:
-                    tools_list[tool_uid] = {
-                        "image_name": tool_meta.image_name,
-                        "image_tag": tool_meta.tag,
-                        "image_url": tool_meta.tool,
-                        "spec": spec,
-                        "properties": properties,
-                        "icon": icon,
-                    }
-        else:
-            tools: dict[str, dict[str, Any]] = self.helper.get_all_tools_from_disk()
-            for tool, configuration in tools.items():
-                properties = configuration.get("properties")
-                spec = configuration.get("spec")
-                icon = configuration.get("icon", "")
-                image_url = configuration.get("image_url", "")
-                image_name = configuration.get("image_name")
-                image_tag = configuration.get("image_tag", "")
-                if not (properties and spec and image_name):
-                    logger.warning(f"missing params in {tool}")
-                    continue
-
-                tool_uid = self.helper.get_tool_unique_id(properties)
-                if not tool_uid:
-                    continue
-
-                if tool_uid in tool_uids:
-                    tools_list[tool_uid] = {
-                        "image_name": image_name,
-                        "image_tag": image_tag,
-                        "image_url": image_url,
-                        "spec": spec,
-                        "properties": properties,
-                        "icon": icon,
-                    }
+        tools = self.helper.get_all_tools_from_disk()
+        for tool, configuration in tools.items():
+            data: dict[str, Any] | None = configuration.get("properties")
+            icon = configuration.get("icon", "")
+            if not data:
+                continue
+            tool_data = {
+                ToolKey.NAME: data.get(PropKey.DISPLAY_NAME),
+                ToolKey.DESCRIPTION: data.get(PropKey.DESCRIPTION),
+                ToolKey.ICON: icon,
+                ToolKey.FUNCTION_NAME: data.get(PropKey.FUNCTION_NAME),
+            }
+            tools_list.append(tool_data)
         return tools_list
 
     def get_tool_spec_by_tool_id(self, tool_id: str) -> dict[str, Any]:
@@ -319,34 +204,6 @@ class ToolRegistry:
         tools = self.helper.get_all_tools_from_disk()
         icon: dict[str, Any] = tools.get(tool_id, {}).get("icon", {})
         return icon
-
-    def is_image_available(self, tool_id: str) -> bool:
-        """Check the availability of container.
-
-        Args:
-            tool_id (str): Tool uid
-
-        Returns:
-            bool: status
-        """
-        tool = self.helper.get_tool_data_by_id(tool_uid=tool_id)
-        image_url = tool.get("image_url")
-        status = False
-        if image_url:
-            status = self.helper.is_image_ready(image_name=image_url)
-        return status
-
-    def is_image_ready(self, image_name: str) -> bool:
-        """Check the availability of container.
-
-        Args:
-            tool_id (str): Tool uid
-
-        Returns:
-            bool: status
-        """
-        is_ready: bool = self.helper.is_image_ready(image_name=image_name)
-        return is_ready
 
     def validate_schema_with_data(
         self, schema: dict[str, Any], data: dict[str, Any]

@@ -11,14 +11,12 @@ dependencies = [
     "unstract-core",
     "unstract-sdk1",
     "unstract-tool-registry",
-    "unstract-tool-sandbox",
     "unstract-flags",
     "unstract-filesystem",
 ]
 
 [tool.uv.sources]
 unstract-filesystem = { path = "../filesystem", editable = true }
-unstract-tool-sandbox = { path = "../tool-sandbox", editable = true }
 unstract-tool-registry = { path = "../tool-registry", editable = true }
 unstract-flags = { path = "../flags", editable = true }
 unstract-core = { path = "../core", editable = true }

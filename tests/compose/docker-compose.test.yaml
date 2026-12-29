@@ -39,9 +39,6 @@ services:
     ports:
       - "127.0.0.1:3004:3004"
 
-  runner:
-    image: unstract/runner:${UNSTRACT_TEST_VERSION:-latest}
-
   # Retargeted onto the PG consumers (UN-4046). The Celery worker services these
   # used to name — worker-executor-v2, worker-file-processing-v2,
   # worker-api-deployment-v2 — are gone from docker/docker-compose.yaml. An
@@ -104,7 +101,7 @@ services:
       - AGENT_KV_WEBHOOK_INSECURE_ALLOW_HTTP_PRIVATE=${AGENT_KV_WEBHOOK_INSECURE_ALLOW_HTTP_PRIVATE:-}
 
   # Codegen sandbox worker (Task 5/12) -- consumes sandbox_codegen. Pinned to
-  # the test image like backend/platform-service/runner above; SANDBOX_* are
+  # the test image like backend/platform-service above; SANDBOX_* are
   # deliberately NOT set here (see the environment block); the task's own
   # code-level defaults apply -- see workers/sandbox/tasks.py. SANDBOX_HEALTH_PORT stays fixed at 8092
   # (see docker/docker-compose.yaml's worker-sandbox and controller ruling R2)

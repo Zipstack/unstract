@@ -10,16 +10,6 @@ services:
     build:
       dockerfile: docker/dockerfiles/backend.Dockerfile
       context: ..
-  runner:
-    image: unstract/runner:${VERSION}
-    build:
-      dockerfile: docker/dockerfiles/runner.Dockerfile
-      context: ..
-  tool-sidecar:
-    image: unstract/tool-sidecar:${VERSION}
-    build:
-      dockerfile: docker/dockerfiles/tool-sidecar.Dockerfile
-      context: ..
   platform-service:
     image: unstract/platform-service:${VERSION}
     build:
@@ -29,16 +19,6 @@ services:
     image: unstract/x2text-service:${VERSION}
     build:
       dockerfile: docker/dockerfiles/x2text.Dockerfile
-      context: ..
-  tool-classifier:
-    image: unstract/tool-classifier:${VERSION}
-    build:
-      dockerfile: tools/classifier/Dockerfile
-      context: ..
-  tool-text_extractor:
-    image: unstract/tool-text-extractor:${VERSION}
-    build:
-      dockerfile: tools/text_extractor/Dockerfile
       context: ..
   # Unified worker image (replaces all individual worker images)
   worker-unified:

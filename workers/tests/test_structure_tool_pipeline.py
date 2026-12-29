@@ -799,7 +799,7 @@ class TestWorkflowServiceDetection:
         result = service._is_structure_tool_workflow(mock_exec_service)
         assert result is True
 
-    def test_non_structure_tool_uses_docker(self):
+    def test_non_structure_tool_is_not_detected(self):
         from shared.workflow.execution.service import (
             WorkerWorkflowExecutionService,
         )

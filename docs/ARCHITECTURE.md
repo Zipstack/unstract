@@ -42,24 +42,14 @@ Document processing often involves sensitive data, requiring a security model th
 graph TB
     subgraph "Security Best Practices"
         MT[Encryption at Rest<br/>In-memory Data Processing]
-        CT[Containerized Tools<br/>Least Privilege Sandbox]
-        DR[Dynamic Resources<br/>Ephemeral Containers]
     end
     
     MT --> |Persistence Level| DE[(Database)]
-    CT --> |Process Level| CR[Execution Environment Isolation]
-    DR --> |Lifecycle| LC[Create → Execute → Destroy]
     
     style MT fill:#fdf0f0,color:#333333
-    style CT fill:#faf0f5,color:#333333
-    style DR fill:#f0f0f8,color:#333333
 ```
 
 **In-memory Data Processing** ensures that sensitive data is not persisted permanently anywhere in the system, and is only accessible for a limited time after the processing is complete. Coupled with encryption at rest for connector credentials, your data is safely handled.
-
-**Containerized Tool Isolation** treats every processing tool as potentially untrusted. Each tool runs in its own container with restricted permissions, limited resources, and no access to other tenants' data.
-
-**Dynamic Resource Management** means containers are created only when needed and destroyed immediately after use. This "cattle, not pets" approach minimizes the attack surface and prevents resource accumulation over time.
 
 ### 3. Scalable Microservices: Growing Without Growing Pains
 
@@ -84,7 +74,7 @@ The platform is designed to scale from a single-user development environment to 
 
 ## System Architecture: From 30,000 Feet
 
-Document Studio's architecture can be understood as four distinct layers, each serving a specific purpose in the document processing pipeline:
+Document Studio's architecture can be understood as three distinct layers, each serving a specific purpose in the document processing pipeline:
 
 ```mermaid
 graph TB
@@ -93,7 +83,6 @@ graph TB
         BE[Django Backend<br/>Multi-tenant API]
         PS[Platform Service<br/>Connector Auth & Usage Tracking]
         WK[Workers<br/>PG Queue Consumers & Executor]
-        RN[Runner Service<br/>Container Orchestration]
         X2[X2Text Service<br/>Document Conversion]
     end
     
@@ -103,10 +92,6 @@ graph TB
         MN[(MinIO<br/>File Storage)]
     end
     
-    subgraph TOOL["Tool Execution Layer"]
-        TC[Tool Containers<br/>Text Extractor,<br/>Classifier Tool, etc.]
-    end
-
     subgraph EXT["External Integrations Layer"]
         LLM[LLM Providers<br/>OpenAI, Anthropic, Azure, Vertex AI]
         VDB[Vector DB Providers<br/>Qdrant, Weaviate, Pinecone, Milvus]
@@ -116,7 +101,6 @@ graph TB
 
     APP <--> PER
     APP --> EXT
-    RN --> TC
     
     style LLM fill:#f2f6fd,color:#333333
     style VDB fill:#f2f6fd,color:#333333
@@ -126,22 +110,19 @@ graph TB
     style BE fill:#f8f5f8,color:#333333
     style PS fill:#f8f5f8,color:#333333
     style WK fill:#f8f5f8,color:#333333
-    style RN fill:#f8f5f8,color:#333333
     style X2 fill:#f8f5f8,color:#333333
     style PG fill:#f5f8f5,color:#333333
     style RD fill:#f5f8f5,color:#333333
     style MN fill:#f5f8f5,color:#333333
 ```
 
-### Understanding the Four Layers
+### Understanding the Three Layers
 
 **The External Integrations Layer** represents the rich ecosystem of AI and data services that Document Studio integrates with. Rather than building its own LLMs or vector databases, Document Studio acts as an intelligent orchestrator, allowing users to leverage best-in-class services while abstracting away the complexity of direct integration.
 
 **The Application Layer** houses the core platform services. This is where business logic lives, where user interfaces run, and where the coordination of document processing workflows occurs. Each service in this layer has a specific responsibility and communicates with others through well-defined APIs.
 
 **The Persistence Layer** provides the foundational data services that every application needs: persistent storage, caching, task queuing (in PostgreSQL), and file management. These services are shared across all application services and provide the reliability and performance characteristics needed for production deployment.
-
-**The Tool Execution Layer** is where the actual document processing happens. This layer embodies security best practices—each tool runs in its own container, ensuring that failures are contained and security is maintained. The Structure Tool is the exception: the workers run it in-process and send its LLM work to the executor worker.
 
 ## Service Architecture: Each Component's Role
 
@@ -156,25 +137,20 @@ graph TB
         BES[Backend Service<br/>Django 4.2 + DRF<br/>Port: 8000]
         PLS[Platform Service<br/>Flask<br/>Port: 3001]
         WKS[Workers<br/>PG Queue Consumers<br/>Orchestration & Executor]
-        RNS[Runner Service<br/>Flask<br/>Port: 5002]
-        SCS[Tool Sidecar<br/>Python<br/>Container Runtime]
         X2S[X2Text Service<br/>Flask<br/>Document Conversion]
     end
     
     FES -->|REST API| BES
     BES -->|REST API| PLS
     BES -->|PG Queue| WKS
-    WKS -->|REST API| PLS & RNS & X2S
+    WKS -->|REST API| PLS & X2S
     WKS -->|Internal API| BES
-    RNS -->|Orchestrates| SCS
     BES -->|REST API| X2S
     
     style FES fill:#fdf8f0,color:#333333
     style BES fill:#f2f6fd,color:#333333
     style PLS fill:#f8f5f8,color:#333333
     style WKS fill:#faf2f5,color:#333333
-    style RNS fill:#f5f8f5,color:#333333
-    style SCS fill:#fdfaf2,color:#333333
     style X2S fill:#f0f8f2,color:#333333
 ```
 
@@ -212,24 +188,6 @@ Runs all asynchronous work. Most workers are `pg-queue-consumer` processes that 
 - **Executor**: Runs LLM extraction, indexing and prompt runs for the Structure Tool and Prompt Studio. It replaced the former Prompt Service
 - **Scheduler & Reaper**: A single elected reaper fires due schedules and recovers stranded work
 - **Log streaming**: Drains execution logs from Redis to the UI and persists them to the database
-
-### Runner Service
-**Built with Python + Docker API**  
-**Port**: 5002
-
-Manages tool container lifecycles with:
-- **Dynamic Container Management**: Creates, configures, and manages execution
-- **Security Enforcement**: Applies resource limits and privilege restrictions
-- **Resource Cleanup**: Ensures proper termination and resource release
-- **Kubernetes Compatibility**: Works with both Docker and Kubernetes
-
-### Tool Sidecar
-**Built with Python**
-
-Provides monitoring without compromising isolation:
-- **Streams Logs in Real-time** to Redis for debugging
-- **Monitors Execution Health** detecting hangs and resource issues
-- **Maintains Isolation** while providing platform integration
 
 ### X2Text Service
 **Built with Flask**
@@ -311,117 +269,6 @@ Redis serves multiple performance-critical roles:
 - **Storage Provider Flexibility** supporting various backends
 - **Performance Optimization** with pre-signed URLs
 - **Backup and Versioning** leveraging provider capabilities
-
-## Tool Framework Architecture: Extensibility Through Standardization
-
-The tool framework allows the platform to support tools written in any programming language while maintaining security:
-
-```mermaid
-sequenceDiagram
-    participant WF as Workflow
-    participant RN as Runner Service
-    participant DC as Docker Container
-    participant SC as Sidecar
-    participant PS as Platform Service
-    participant RD as Redis
-    
-    WF->>RN: Execute Tool Request
-    RN->>DC: Create Container
-    RN->>SC: Attach Sidecar
-    DC->>PS: Request Configuration
-    PS-->>DC: Return Config
-    DC->>DC: Process Document
-    SC->>RD: Stream Logs
-    DC->>PS: Track Usage
-    DC-->>RN: Execution Complete
-    RN->>DC: Destroy Container
-    RN-->>WF: Return Results
-    
-    Note over DC,SC: Isolated Execution Environment
-    Note over PS: Core Platform API Gateway
-    Note over RD: Real-time Logs
-```
-
-### The Tool Contract: Language-Agnostic Standards
-
-Every tool follows a standardized contract with a manifest describing capabilities:
-
-```json
-{
-  "name": "text-extractor",
-  "display_name": "PDF Text Extractor",
-  "description": "Extracts text from PDF documents using OCR",
-  "icon": "text-extractor-icon.svg",
-  "input_types": ["application/pdf", "image/png", "image/jpeg"],
-  "output_types": ["application/json"],
-  "variables": {
-    "ocr_language": {
-      "type": "string",
-      "default": "eng",
-      "description": "OCR language code"
-    }
-  }
-}
-```
-
-### Tool Execution Flow
-
-```mermaid
-graph LR
-    subgraph "Execution Pipeline"
-        REG[Registration<br/>Discovery]
-        SPN[Container<br/>Spawning]
-        IOP[Input/Output<br/>Protocol]
-        MON[Real-time<br/>Monitoring]
-        CLN[Automatic<br/>Cleanup]
-    end
-    
-    REG --> SPN --> IOP --> MON --> CLN
-    
-    style REG fill:#f2f6fd,color:#333333
-    style SPN fill:#f5f8f5,color:#333333
-    style IOP fill:#fdf8f0,color:#333333
-    style MON fill:#fdf5f5,color:#333333
-    style CLN fill:#f8f5f8,color:#333333
-```
-
-#### 1. Registration & Discovery
-When a tool is deployed to the platform, it announces its capabilities through a standardized manifest. The Runner Service discovers new tools by scanning container registries and validates their manifests. Each tool receives a unique identifier and its capabilities are indexed for quick lookup during workflow execution. This registration happens once per tool version, not per execution.
-
-#### 2. Container Spawning
-When a workflow needs to execute a tool, the Runner Service creates a fresh Docker container instance. This ephemeral container approach ensures:
-- **Complete Isolation**: Each execution runs in its own environment with no shared state
-- **Resource Limits**: CPU and memory constraints prevent runaway processes
-- **Network Segmentation**: Tools cannot access other containers or internal services
-- **Privilege Restrictions**: Containers run with minimal permissions, no root access
-
-The spawning process takes milliseconds and includes injecting environment variables for platform authentication while keeping sensitive credentials encrypted.
-
-#### 3. Input/Output Protocol
-Tools communicate through a standardized JSON-based protocol over stdin/stdout:
-- **Input Phase**: The platform sends document data and configuration as JSON
-- **Processing Phase**: Tools process documents using their specialized logic
-- **Output Phase**: Results are streamed back as structured JSON responses
-
-This simple protocol allows tools written in any language to integrate seamlessly. The platform handles serialization, validation, and error boundaries, so tool developers focus solely on their processing logic.
-
-#### 4. Real-time Monitoring
-The Sidecar service attaches to each tool container to provide observability without compromising isolation:
-- **Log Streaming**: Captures stdout/stderr and streams to Redis for real-time debugging
-- **Health Checks**: Monitors CPU, memory usage, and execution time
-- **Deadlock Detection**: Identifies and terminates hung processes
-- **Progress Tracking**: Tools can emit progress events for long-running operations
-
-This monitoring happens transparently—tools don't need special instrumentation. The platform automatically collects metrics and makes them available through the UI.
-
-#### 5. Automatic Cleanup
-After execution completes (successfully or with errors), the platform ensures thorough cleanup:
-- **Container Termination**: The ephemeral container is destroyed immediately
-- **Resource Release**: All allocated CPU, memory, and disk resources are freed
-- **Temporary File Cleanup**: Any files created during execution are removed
-- **Log Rotation**: Execution logs are compressed and archived per retention policies
-
-This cleanup is guaranteed even if the Runner Service crashes—Kubernetes or Docker ensures orphaned containers are terminated. The "cattle, not pets" philosophy means no state persists between executions, eliminating entire classes of security vulnerabilities and resource leaks.
 
 ## Integration Architecture: Connecting to the AI Ecosystem
 
