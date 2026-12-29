@@ -23,6 +23,10 @@ class Env:
     )
     DB_SCHEMA = EnvManager.get_required_setting("DB_SCHEMA")
     LOG_LEVEL = EnvManager.get_required_setting("LOG_LEVEL", LogLevel.INFO)
+    # Unstract-funded model configs (JSON: role -> adapter config) and the key a
+    # caller must present to read them. Secrets: never logged.
+    PLATFORM_MODELS = os.environ.get("PLATFORM_MODELS", "")
+    PLATFORM_MODELS_CALLER_KEY = os.environ.get("PLATFORM_MODELS_CALLER_KEY", "")
 
 
 EnvManager.raise_for_missing_envs()

@@ -187,6 +187,20 @@ class PublicAdapterKeys:
     PUBLIC_X2TEXT_CONFIG = "PUBLIC_X2TEXT_CONFIG"
 
 
+class PlatformModelIds:
+    """Adapter ids for Unstract-funded models, fetched from platform-service."""
+
+    PREFIX = "platform:"
+    LLM = "platform:llm"
+    LITE_LLM = "platform:lite_llm"
+    INK_LLM = "platform:ink_llm"
+    X2TEXT = "platform:x2text"
+    ROLES = ("llm", "lite_llm", "ink_llm", "x2text")
+    # Env var holding the key platform-service demands besides the org bearer.
+    CALLER_KEY_ENV = "PLATFORM_MODELS_CALLER_KEY"
+    CALLER_KEY_HEADER = "X-Platform-Models-Key"
+
+
 class MimeType:
     PDF = "application/pdf"
     TEXT = "text/plain"

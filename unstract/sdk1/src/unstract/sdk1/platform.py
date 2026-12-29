@@ -10,6 +10,7 @@ from unstract.sdk1.constants import (
     Common,
     LogLevel,
     MimeType,
+    PlatformModelIds,
     PromptStudioKeys,
     PublicAdapterKeys,
     RequestHeader,
@@ -96,6 +97,63 @@ class PlatformHelper:
                 f"is public or not: {str(e)}"
             )
             return False
+
+    @classmethod
+    def is_platform_model(cls: type[Self], adapter_instance_id: str) -> bool:
+        """True for a `platform:<role>` id (an Unstract-funded model)."""
+        return bool(adapter_instance_id) and adapter_instance_id.startswith(
+            PlatformModelIds.PREFIX
+        )
+
+    @classmethod
+    @retry_platform_service_call
+    def _get_platform_model_configuration(
+        cls: type[Self], tool: BaseTool | StreamMixin, role: str
+    ) -> dict[str, Any]:
+        """Fetch an Unstract-funded model config by role from platform service.
+
+        Same transport and retry behaviour as `_get_adapter_configuration`; the
+        shape of the returned dict is identical.
+        """
+        try:
+            caller_key = tool.get_env_or_die(PlatformModelIds.CALLER_KEY_ENV)
+        except SdkError as e:
+            raise SdkError(
+                "Unable to use platform models: platform models are not "
+                "configured for this deployment."
+            ) from e
+        platform_host = tool.get_env_or_die(ToolEnv.PLATFORM_HOST)
+        platform_port = tool.get_env_or_die(ToolEnv.PLATFORM_PORT)
+        bearer_token = tool.get_env_or_die(ToolEnv.PLATFORM_API_KEY)
+
+        url = f"{cls.get_platform_base_url(platform_host, platform_port)}/platform_model"
+        headers = {
+            "Authorization": f"Bearer {bearer_token}",
+            PlatformModelIds.CALLER_KEY_HEADER: caller_key,
+        }
+        try:
+            response = requests.get(url, headers=headers, params={"role": role})
+            response.raise_for_status()
+            adapter_data: dict[str, Any] = response.json()
+            adapter_name = adapter_data.pop("adapter_name", "")
+            adapter_data.pop("adapter_type", "")
+            adapter_data[Common.ADAPTER_NAME] = adapter_name
+            tool.stream_log(
+                f"Retrieved platform model config for role '{role}'",
+                level=LogLevel.DEBUG,
+            )
+        except HTTPError as e:
+            if hasattr(e, "response") and e.response is not None:
+                if e.response.status_code in (502, 503, 504):
+                    raise  # Re-raise to allow retry decorator to retry
+            default_err = (
+                "Error while calling the platform service, please contact the admin."
+            )
+            msg = Utils.get_msg_from_request_exc(
+                err=e, message_key="error", default_err=default_err
+            )
+            raise SdkError(f"Error retrieving platform model. {msg}") from e
+        return adapter_data
 
     @classmethod
     @retry_platform_service_call
@@ -186,6 +244,17 @@ class PlatformHelper:
         Returns:
             dict[str, Any]: Config stored for the adapter
         """
+        if cls.is_platform_model(adapter_instance_id):
+            role = adapter_instance_id[len(PlatformModelIds.PREFIX) :]
+            if role not in PlatformModelIds.ROLES:
+                raise SdkError(f"Unknown platform model: {adapter_instance_id}")
+            try:
+                return cls._get_platform_model_configuration(tool, role)
+            except ConnectionError as e:
+                raise SdkError(
+                    "Unable to connect to platform service, please contact the admin."
+                ) from e
+
         # Check if the adapter ID matches any public adapter keys
         if PlatformHelper.is_public_adapter(adapter_id=adapter_instance_id):
             adapter_metadata_config = tool.get_env_or_die(adapter_instance_id)

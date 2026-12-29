@@ -1,4 +1,5 @@
 import functools
+import hmac
 import json
 import uuid
 from datetime import datetime
@@ -19,6 +20,10 @@ from unstract.platform_service.helper.adapter_instance import (
 from unstract.platform_service.helper.prompt_studio import PromptStudioRequestHelper
 
 platform_bp = Blueprint("platform", __name__)
+
+PLATFORM_MODEL_ROLES = ("llm", "lite_llm", "ink_llm", "x2text")
+PLATFORM_MODELS_CALLER_HEADER = "X-Platform-Models-Key"
+PLATFORM_MODELS_NOT_CONFIGURED = "platform models are not configured"
 
 
 def get_token_from_auth_header(request: Request) -> Any:
@@ -427,6 +432,50 @@ def adapter_instance() -> Any:
     except Exception as e:
         msg = f"Error while getting db adapter settings for {adapter_instance_id}: {e}"
         raise APIError(message=msg)
+
+
+@platform_bp.route("/platform_model", methods=["GET"])
+@authentication_middleware
+def platform_model() -> Any:
+    """Serve one Unstract-funded model config by role.
+
+    Needs the org bearer (as for /adapter_instance) and the caller key header, so
+    an org platform key, which customers can see, never unlocks these configs.
+    """
+    bearer_token = get_token_from_auth_header(request)
+    _, organization_id = get_organization_from_bearer_token(bearer_token)
+    if not organization_id:
+        return Env.INVALID_ORGANIZATOIN, 403
+
+    not_configured = (jsonify({"error": PLATFORM_MODELS_NOT_CONFIGURED}), 404)
+    if not Env.PLATFORM_MODELS or not Env.PLATFORM_MODELS_CALLER_KEY:
+        return not_configured
+
+    supplied = request.headers.get(PLATFORM_MODELS_CALLER_HEADER, "")
+    if not hmac.compare_digest(
+        supplied.encode("utf-8"), Env.PLATFORM_MODELS_CALLER_KEY.encode("utf-8")
+    ):
+        return (
+            jsonify({"error": f"Missing or invalid {PLATFORM_MODELS_CALLER_HEADER}"}),
+            403,
+        )
+
+    role = request.args.get("role", "")
+    if role not in PLATFORM_MODEL_ROLES:
+        return jsonify({"error": "Unknown platform model role"}), 400
+
+    try:
+        config = json.loads(Env.PLATFORM_MODELS)
+    except ValueError:
+        app.logger.error("PLATFORM_MODELS is not valid JSON")
+        return not_configured
+    role_config = config.get(role) if isinstance(config, dict) else None
+    if not role_config:
+        app.logger.info(f"Platform model role '{role}' not configured")
+        return not_configured
+
+    app.logger.info(f"Serving platform model role '{role}' to org {organization_id}")
+    return jsonify(role_config)
 
 
 @platform_bp.route("/custom_tool_instance", methods=["GET"])
