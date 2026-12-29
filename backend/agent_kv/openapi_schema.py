@@ -88,11 +88,11 @@ class JobHandle(serializers.Serializer):
 class BatchJobHandle(serializers.Serializer):
     """One document's outcome inside a batch submit.
 
-    Every key is present on every item. A document that was rejected after
-    the batch had already begun carries its `error` and nulls the rest: by
-    then the earlier documents are staged, dispatched and being billed, so
-    there is nothing to roll back. A malformed *request* is still a 400 for
-    the whole batch, before anything is staged.
+    Every key is present on every item. A rejected document -- the wrong
+    type, unreadable, too large -- carries its `error` and nulls the rest, and
+    the other documents still run. A malformed *request* is a 400 for the
+    whole batch, before anything is staged, and so is a batch of uploads in
+    which every document was rejected.
     """
 
     job_id = serializers.UUIDField()
@@ -195,6 +195,9 @@ class StatusDocument(serializers.Serializer):
     hitl_queue_name = serializers.CharField(
         required=False, help_text="The review queue that governed this job."
     )
+    hitl_packet_id = serializers.CharField(
+        required=False, help_text="The review packet you named."
+    )
     hitl_queue_class = serializers.CharField(
         required=False,
         help_text="Present once a review push has landed; the read-back "
@@ -265,6 +268,7 @@ class ResultResponse(serializers.Serializer):
     )
     custom_data = serializers.JSONField(required=False)
     hitl_queue_name = serializers.CharField(required=False)
+    hitl_packet_id = serializers.CharField(required=False)
     hitl_queue_class = serializers.CharField(required=False)
     hitl_push_decision = serializers.CharField(required=False)
     hitl_pushed = serializers.BooleanField(required=False)
@@ -393,7 +397,7 @@ AGENT_KV_SUBMIT_RATE_ERROR = {
         "organisation is at its queue depth bound), and "
         "`org_concurrency_limit_exceeded` / "
         "`platform_concurrency_limit_exceeded` (a ceiling, with queueing "
-        "disabled or on a multi-extractor submit, which is not queueable). "
+        "disabled). "
         "`Retry-After` is sent on `key_rate_limit_exceeded` and "
         "`limiter_unavailable`, where the wait is known. The other three "
         "clear as jobs finish rather than after a fixed interval, so they "
@@ -473,7 +477,8 @@ SUBMIT_DESCRIPTION = (
     "own id, status, result, concurrency slot and billing. Jobs beyond the "
     "organisation's concurrency limit are queued server-side and promoted as "
     "slots free, so a batch larger than the limit is accepted rather than "
-    "refused."
+    "refused. A document the batch cannot use carries its own `error` and the "
+    "others still run."
 )
 
 RESULT_DESCRIPTION = (
