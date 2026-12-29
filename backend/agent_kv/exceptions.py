@@ -68,13 +68,8 @@ class QueueFull(RateLimited):
 class ConcurrencyLimited(RateLimited):
     """At an in-flight ceiling, with no queue to put the job in.
 
-    Two ways to reach it. `AGENT_KV_QUEUEING_ENABLED=false` is the rollback
-    lever, and is the behaviour every pre-queueing client was written against.
-    The other is a MULTI-EXTRACTOR submit, which cannot be queued whatever the
-    flag says: the child that would wait is the OCR leader, the promoter has no
-    `dispatch_payload` for it, and `multi.waiting_followers()` requires a
-    sibling that has already finished OCR. So this is not unreachable on a
-    default deployment -- `AGENT_KV_RATE_LIMITING.md` has the section.
+    Reached only with `AGENT_KV_QUEUEING_ENABLED=false`, the rollback lever: the
+    behaviour every pre-queueing client was written against.
 
     The two ceilings carry different codes so an operator can see WHICH
     ceiling an organisation is hitting; before this they were told apart only

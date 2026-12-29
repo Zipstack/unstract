@@ -464,8 +464,8 @@ class OpenAICompatibleLLMParameters(BaseChatCompletionParameters):
             adapter_metadata
         )
         api_key = adapter_metadata.get("api_key")
-        if isinstance(api_key, str) and not api_key.strip():
-            adapter_metadata["api_key"] = None
+        if not (isinstance(api_key, str) and api_key.strip()):
+            adapter_metadata["api_key"] = _NO_AUTH_API_KEY
 
         # Reasoning models (OpenAI gpt-5, o1, o3, ...) routed through an
         # OpenAI-compatible gateway reject `temperature != 1` and `max_tokens`

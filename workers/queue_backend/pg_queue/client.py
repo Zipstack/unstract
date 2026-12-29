@@ -61,6 +61,7 @@ logger = logging.getLogger(__name__)
 # the state machine. Interpolated as trusted constants, never user input.
 _READY = QueueMessageState.READY.value
 _CLAIMED = QueueMessageState.CLAIMED.value
+_SCHEDULED = QueueMessageState.SCHEDULED.value
 
 
 # ``_CONN_DEAD_ERRORS`` (the "is this a connection death?" test, shared by
@@ -219,6 +220,16 @@ def insert_message_sql() -> str:
     )
 
 
+def _insert_scheduled_message_sql() -> str:
+    """The enqueue for a delayed row, which the reaper promotes to ``ready``."""
+    return (
+        f"INSERT INTO {qualified('pg_queue_message')} "
+        "(queue_name, message, org_id, priority, enqueued_at, vt, read_ct, state, "
+        "available_at) VALUES (%s, %s::jsonb, %s, %s, now(), now(), 0, "
+        f"'{_SCHEDULED}', now() + make_interval(secs => %s))"
+    )
+
+
 # Pause duration before send()'s single reconnect-retry (see send()). This is
 # the length of the pause, NOT the retry count — the one-shot bound is enforced
 # structurally by send()'s single ``except`` + single retry call, not by this
@@ -308,10 +319,13 @@ class PgQueueClient:
         *,
         org_id: str | None = None,
         priority: int = DEFAULT_PRIORITY,
+        countdown: float | None = None,
     ) -> int:
         """Enqueue a message; returns its ``msg_id``.
 
-        Immediately visible — ``vt`` is set to ``now()`` (DB clock). The
+        Immediately visible — ``vt`` is set to ``now()`` (DB clock) — unless
+        ``countdown`` is positive: then no earlier than that many seconds from
+        now, once the reaper promotes the row (as the backend producer's). The
         timestamp/counter columns are supplied here rather than via DB
         defaults so the schema stays a plain Django migration.
 
@@ -362,7 +376,11 @@ class PgQueueClient:
         reused = self._conn is not None and self._owns_conn
         try:
             return self._insert_message(
-                queue_name, message, org_id=org_id, priority=priority
+                queue_name,
+                message,
+                org_id=org_id,
+                priority=priority,
+                countdown=countdown,
             )
         except _CONN_DEAD_ERRORS as exc:
             # A payload the server refused is not a stale connection — see
@@ -385,7 +403,11 @@ class PgQueueClient:
             time.sleep(_SEND_RETRY_BACKOFF_SECONDS)
             # _cursor already dropped the dead owned conn, so this reconnects.
             msg_id = self._insert_message(
-                queue_name, message, org_id=org_id, priority=priority
+                queue_name,
+                message,
+                org_id=org_id,
+                priority=priority,
+                countdown=countdown,
             )
             # Positive breadcrumb: the primary hazard is a silent duplicate
             # enqueue (at-least-once, see docstring) — record the reconnect with
@@ -404,6 +426,7 @@ class PgQueueClient:
         *,
         org_id: str | None,
         priority: int,
+        countdown: float | None,
     ) -> int:
         """One INSERT of a queue row, returning its ``msg_id`` (see :meth:`send`).
 
@@ -414,18 +437,20 @@ class PgQueueClient:
         payload that carried a NUL in UN-4126 — and ``_chain_continuation`` never
         raises, so an unencodable message here is a silently lost callback.
         """
+        # "" rather than NULL for "no org" — the column is non-null
+        # (string fields shouldn't have two empty values; Django S6553).
+        params: tuple[Any, ...] = (
+            queue_name,
+            dumps_for_jsonb(message),
+            org_id if org_id is not None else "",
+            priority,
+        )
+        sql = insert_message_sql()
+        if countdown is not None and countdown > 0:
+            sql = _insert_scheduled_message_sql()
+            params += (countdown,)
         with self._cursor() as cur:
-            cur.execute(
-                insert_message_sql() + " RETURNING msg_id",
-                # "" rather than NULL for "no org" — the column is non-null
-                # (string fields shouldn't have two empty values; Django S6553).
-                (
-                    queue_name,
-                    dumps_for_jsonb(message),
-                    org_id if org_id is not None else "",
-                    priority,
-                ),
-            )
+            cur.execute(sql + " RETURNING msg_id", params)
             msg_id = cur.fetchone()[0]
         return int(msg_id)
 

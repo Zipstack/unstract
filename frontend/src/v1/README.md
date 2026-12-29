@@ -47,6 +47,10 @@ and rules.
 - Render a read with `QueryView`; a screen's loading, empty and error states
   come from `components/patterns/screen-states/` (see its README). Map a
   failed save onto fields with `applyServerErrors()` or `mapFieldErrors()`.
+- Share a resource through `ShareAccessDialog` in
+  `components/patterns/share-access/` (see its README), with its
+  `ShareAdapter` from `services/sharing.ts`. Do not build another share or
+  co-owner dialog.
 
 ## Version switch and route registry
 
