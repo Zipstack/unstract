@@ -78,9 +78,9 @@ class TestContainerToolRejection:
 
     @patch("unstract.workflow_execution.workflow_execution.LogPublisher")
     @patch(f"{_SERVICE}._build_and_execute_workflow")
-    @patch(f"{_SERVICE}._prepare_workflow_input_file")
+    @patch(f"{_SERVICE}._prepare_workflow_input_file", return_value=None)
     @patch(f"{_SERVICE}._compile_workflow", return_value=True)
-    def test_file_fails_with_the_error_before_the_input_is_copied(
+    def test_file_fails_with_the_error_before_the_tool_runs(
         self, _compile, prepare, build, _log_publisher, execution_service
     ):
         from shared.workflow.execution.service import WorkerWorkflowExecutionService
@@ -91,7 +91,8 @@ class TestContainerToolRejection:
         assert worker_service._last_execution_error == str(
             ContainerToolNotSupportedError(["classify"])
         )
-        prepare.assert_not_called()
+        # METADATA.json is written, so destination processing can record the error.
+        prepare.assert_called_once()
         build.assert_not_called()
 
     @patch("unstract.workflow_execution.workflow_execution.LogPublisher")

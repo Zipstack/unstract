@@ -805,10 +805,6 @@ class WorkerWorkflowExecutionService:
             if not self._compile_workflow(execution_service, execution_id, file_name):
                 return False
 
-            # Only structure tool workflows can run; fail before copying the file.
-            if not self._is_structure_tool_workflow(execution_service):
-                execution_service.reject_container_tools()
-
             # Step 2: Prepare input file and metadata
             computed_hash = self._prepare_workflow_input_file(
                 execution_service=execution_service,
@@ -827,6 +823,12 @@ class WorkerWorkflowExecutionService:
                     f"for {file_name}"
                 )
                 file_processing_context.file_hash.file_hash = computed_hash
+
+            # Only structure tool workflows can run. Rejected after the input is
+            # prepared: destination processing reads METADATA.json even for a
+            # failed file, and would otherwise report its absence instead.
+            if not self._is_structure_tool_workflow(execution_service):
+                execution_service.reject_container_tools()
 
             # Step 2.5: Check if tool execution already completed (race condition handling)
             # This prevents Worker 2 from re-running the tool when Worker 1's container

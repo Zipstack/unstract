@@ -64,29 +64,39 @@ class TestToolList:
         registry.fetch_all_tools.assert_not_called()
 
 
-class TestSerializerToolId:
+class TestSerializerCreate:
+    """The check runs in ``create``, after the view's permission gate."""
+
+    def _create(self, tool_id: str):
+        workflow = MagicMock()
+        workflow.tool_instances.count.return_value = 0
+        with (
+            patch.object(_ser_mod.Workflow.objects, "get", return_value=workflow),
+            patch.object(
+                ToolProcessor,
+                "get_tool_by_uid",
+                side_effect=RuntimeError("tool looked up"),
+            ) as get_tool,
+        ):
+            try:
+                ToolInstanceSerializer().create(
+                    {"workflow_id": "wf-1", "tool_id": tool_id}
+                )
+            finally:
+                self.tool_looked_up = get_tool.called
+
     def test_adding_a_registry_tool_is_refused(self, registry):
         with pytest.raises(ValidationError) as exc_info:
-            ToolInstanceSerializer().validate_tool_id(REGISTRY_TOOL)
+            self._create(REGISTRY_TOOL)
+
         assert str(ContainerToolNotSupportedError([REGISTRY_TOOL])) in str(
             exc_info.value.detail
         )
+        assert self.tool_looked_up is False
 
-    def test_adding_a_prompt_studio_tool_is_allowed(self, registry):
-        assert (
-            ToolInstanceSerializer().validate_tool_id(PROMPT_STUDIO_TOOL)
-            == PROMPT_STUDIO_TOOL
-        )
-
-    def test_an_existing_registry_tool_instance_can_still_be_saved(self, registry):
-        instance = MagicMock(tool_id=REGISTRY_TOOL)
-        serializer = ToolInstanceSerializer(instance=instance)
-        assert serializer.validate_tool_id(REGISTRY_TOOL) == REGISTRY_TOOL
-
-    def test_switching_an_instance_to_a_registry_tool_is_refused(self, registry):
-        instance = MagicMock(tool_id=PROMPT_STUDIO_TOOL)
-        with pytest.raises(ValidationError):
-            ToolInstanceSerializer(instance=instance).validate_tool_id(REGISTRY_TOOL)
+    def test_adding_a_prompt_studio_tool_goes_ahead(self, registry):
+        with pytest.raises(RuntimeError, match="tool looked up"):
+            self._create(PROMPT_STUDIO_TOOL)
 
 
 class TestValidateToolInstancesInternal:
