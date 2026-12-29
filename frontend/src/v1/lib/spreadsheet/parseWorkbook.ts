@@ -177,6 +177,37 @@ function filledColumns(cells: ParsedSheet["cells"], rows: number): number {
   return columns;
 }
 
+/**
+ * Rows and columns reached by the merges whose first cell holds a value and
+ * that lie within Excel's size, the rows no further than `rowLimit`. A title
+ * merged across empty cells still takes its width.
+ */
+function mergedExtent(
+  sheet: WorkSheet,
+  cells: ParsedSheet["cells"],
+  rowLimit: number,
+): { rows: number; columns: number } {
+  let rows = 0;
+  let columns = 0;
+  for (const [index, merge] of (sheet["!merges"] ?? []).entries()) {
+    if (index >= MAX_MERGES) {
+      break;
+    }
+    const { s: start, e: end } = merge;
+    if (
+      !(start.r >= 0 && start.c >= 0 && start.r < rowLimit) ||
+      !(end.r >= start.r && end.c >= start.c) ||
+      !(end.r < EXCEL_MAX_ROWS && end.c < EXCEL_MAX_COLUMNS) ||
+      cells[start.r]?.[start.c] === undefined
+    ) {
+      continue;
+    }
+    rows = Math.max(rows, Math.min(end.r + 1, rowLimit));
+    columns = Math.max(columns, end.c + 1);
+  }
+  return { rows, columns };
+}
+
 /** Rows up to and including the last one holding a cell. */
 function filledRows(cells: ParsedSheet["cells"]): number {
   for (let r = cells.length - 1; r >= 0; r -= 1) {
@@ -232,8 +263,16 @@ function toParsedSheet(
   // `!ref` is only the size the sheet claims.
   const shown = extent(sheet["!ref"]);
   const cells = sheet["!data"] ?? [];
-  const rows = Math.min(filledRows(cells), sheetRows, EXCEL_MAX_ROWS);
-  const columns = Math.min(filledColumns(cells, rows), EXCEL_MAX_COLUMNS);
+  const merged = mergedExtent(sheet, cells, sheetRows);
+  const rows = Math.min(
+    Math.max(filledRows(cells), merged.rows),
+    sheetRows,
+    EXCEL_MAX_ROWS,
+  );
+  const columns = Math.min(
+    Math.max(filledColumns(cells, rows), merged.columns),
+    EXCEL_MAX_COLUMNS,
+  );
   const claimed = Math.max(extent(sheet["!fullref"]).rows, shown.rows);
   const { truncated, totalRows, loadable } = cutShort(rows, claimed, sheetRows);
   return {
