@@ -37,7 +37,13 @@ export function createSpreadsheetHost(): SpreadsheetHost {
             return { id, ok: false, failure: refusal };
           }
           if (request.format === "xls") {
-            await loadCodePages();
+            // The tables come in a chunk of their own; one that fails to
+            // download says nothing about the file.
+            try {
+              await loadCodePages();
+            } catch {
+              return { id, ok: false, failure: { kind: "stopped" } };
+            }
           }
           const workbook = parseWorkbook(opened);
           bytes = opened;

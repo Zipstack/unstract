@@ -228,6 +228,36 @@ describe("openSpreadsheet", () => {
     expect(worker.terminated).toBe(true);
   });
 
+  it("keeps the worker after a Load all fails, so rows can still be read", async () => {
+    const worker = new FakeWorker(false);
+    const handle = openSpreadsheet(source(), { createWorker: () => worker });
+    worker.reply({ id: 0, ok: true, type: "open", info: { sheets: [] } });
+    await handle.info;
+    const loaded = failureOf(handle.loadAll(0));
+    worker.reply({
+      id: 1,
+      ok: false,
+      failure: {
+        kind: "failed",
+        message: "The rest of this sheet could not be read.",
+      },
+    });
+    expect(await loaded).toEqual({
+      kind: "failed",
+      message: "The rest of this sheet could not be read.",
+    });
+    expect(worker.terminated).toBe(false);
+    const rows = handle.rows({
+      sheet: 0,
+      rowStart: 0,
+      rowEnd: 1,
+      columnStart: 0,
+      columnEnd: 1,
+    });
+    worker.reply({ id: 2, ok: true, type: "rows", rows: [["a"]] });
+    expect(await rows).toEqual([["a"]]);
+  });
+
   it("leaves a healthy worker running after every request is answered", async () => {
     vi.useFakeTimers();
     const worker = new FakeWorker(false);

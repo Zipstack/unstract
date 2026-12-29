@@ -5,14 +5,12 @@
  * format must start with its own signature, and a zip must not unpack to
  * more than MAX_UNPACKED_BYTES, counted by inflating it. SheetJS picks a
  * zip's reader by the files inside it, not by its name, so a zip must also
- * hold the files of its declared format.
+ * hold the files of its declared format. Markup that makes SheetJS build far
+ * more than the file's bytes is refused too (odsCells, ooxml).
  */
-import {
-  MAX_MANIFEST_BYTES,
-  MAX_REPEATED_CELLS,
-  MAX_UNPACKED_BYTES,
-} from "./limits";
-import { odsText, repeatedCells } from "./odsCells";
+import { MAX_MANIFEST_BYTES, MAX_UNPACKED_BYTES } from "./limits";
+import { exceeds, odsExpansion, odsText } from "./odsCells";
+import { ooxmlRefusal } from "./ooxml";
 import type { SpreadsheetFailure, SpreadsheetFormat } from "./types";
 import {
   measureUnpacked,
@@ -33,6 +31,21 @@ const ODS_MANIFEST = "META-INF/manifest.xml";
 const ODS_CONTENT = "content.xml";
 
 export type Container = "zip" | "cfb" | "biff";
+
+/** Whether SheetJS reads these bytes with its OpenDocument reader. */
+export function readsAsOds(bytes: Uint8Array): boolean {
+  if (containerOf(bytes) !== "zip") {
+    return false;
+  }
+  try {
+    return zipReader(readZipDirectory(bytes)) === "ods";
+  } catch (error) {
+    if (error instanceof ZipError) {
+      return false;
+    }
+    throw error;
+  }
+}
 
 function startsWith(bytes: Uint8Array, signature: readonly number[]): boolean {
   return (
@@ -76,7 +89,7 @@ const ALLOWED: Record<SpreadsheetFormat, ReadonlySet<Container>> = {
  * Numbers, then Office Open XML. Anything else it reads as a zip nested in
  * `Index.zip`, or refuses.
  */
-function zipReader(directory: ZipDirectory): "ods" | "ooxml" | "other" {
+export function zipReader(directory: ZipDirectory): "ods" | "ooxml" | "other" {
   const has = (file: string) =>
     directory.entries.some((entry) => sheetjsMayFind(entry.name, file));
   if (has(ODS_MANIFEST) || has("objectdata.xml")) {
@@ -116,7 +129,7 @@ async function odsRefusal(
   }
   for (const content of entriesFor(directory, ODS_CONTENT)) {
     const xml = odsText(await readZipEntry(bytes, content, MAX_UNPACKED_BYTES));
-    if (repeatedCells(xml, MAX_REPEATED_CELLS) > MAX_REPEATED_CELLS) {
+    if (exceeds(odsExpansion(xml))) {
       return { kind: "too-large", limit: "unpacked" };
     }
   }
@@ -150,6 +163,9 @@ export async function preflight(
     }
     if (reader === "ods") {
       return await odsRefusal(bytes, directory);
+    }
+    if (reader === "ooxml") {
+      return await ooxmlRefusal(bytes, directory, MAX_UNPACKED_BYTES);
     }
   } catch (error) {
     if (error instanceof ZipError) {

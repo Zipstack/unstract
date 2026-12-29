@@ -19,6 +19,7 @@ const ZIP64_EXTRA_ID = 0x0001;
 const LOCAL_HEADER_SIZE = 30;
 
 export interface ZipEntry {
+  /** As SheetJS names it: the local header's bytes, one character each. */
   readonly name: string;
   /** From the local header, which is the one SheetJS follows. */
   readonly method: number;
@@ -26,7 +27,7 @@ export interface ZipEntry {
   readonly dataStart: number;
   /** The central directory's size, which bounds a deflated entry's data. */
   readonly compressedSize: number;
-  /** The local header's size, which is what SheetJS copies when stored. */
+  /** The size SheetJS copies when the entry is stored. */
   readonly storedSize: number;
   /** The largest uncompressed size either header declares. */
   readonly uncompressedSize: number;
@@ -94,7 +95,10 @@ function sizesOf(own: Sizes, zip64: Sizes | null): Sizes {
 interface LocalHeader {
   readonly method: number;
   readonly dataStart: number;
+  readonly name: Uint8Array;
   readonly sizes: Sizes;
+  /** Whether the header has an extra field, which lets the central zip64 record override it. */
+  readonly hasExtra: boolean;
 }
 
 function readLocalHeader(view: DataView, at: number): LocalHeader {
@@ -111,9 +115,12 @@ function readLocalHeader(view: DataView, at: number): LocalHeader {
   if (dataStart > view.byteLength) {
     throw new ZipError("malformed");
   }
+  const start = view.byteOffset + at + LOCAL_HEADER_SIZE;
   return {
     method: view.getUint16(at + 8, true),
     dataStart,
+    name: new Uint8Array(view.buffer, start, nameLength),
+    hasExtra: extraLength > 0,
     sizes: sizesOf(
       {
         compressed: view.getUint32(at + 18, true),
@@ -143,11 +150,6 @@ function findEndRecord(view: DataView): number {
 }
 
 /**
- * Reads the central directory. Zip64 archives are refused rather than read:
- * no spreadsheet under the 30 MB file cap needs one, so one here is a file
- * built to confuse the check.
- */
-/**
  * Whether SheetJS, looking for `file` in a zip, may take the entry `name`
  * (`safegetzipfile`, over the paths `parse_zip` gives entries): the case is
  * ignored, a leading slash dropped, and either slash matches.
@@ -162,6 +164,15 @@ export function sheetjsMayFind(name: string, file: string): boolean {
   return found === backslashed || found === backslashed.replace(/\\/g, "/");
 }
 
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && a.every((byte, index) => byte === b[index]);
+}
+
+/**
+ * Reads the central directory. Zip64 archives are refused rather than read:
+ * no spreadsheet under the 30 MB file cap needs one, so one here is a file
+ * built to confuse the check.
+ */
 export function readZipDirectory(bytes: Uint8Array): ZipDirectory {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (view.byteLength < EOCD_SIZE) {
@@ -182,7 +193,6 @@ export function readZipDirectory(bytes: Uint8Array): ZipDirectory {
     throw new ZipError("malformed");
   }
 
-  const decoder = new TextDecoder();
   const entries: ZipEntry[] = [];
   let unpackedBytes = 0;
   let at = offset;
@@ -208,18 +218,32 @@ export function readZipDirectory(bytes: Uint8Array): ZipDirectory {
     if (next > end) {
       throw new ZipError("malformed");
     }
+    const centralZip64 = zip64ExtraSizes(
+      view,
+      nameStart + nameLength,
+      extraLength,
+    );
     const central = sizesOf(
       { compressed: ownCompressed, uncompressed: ownUncompressed },
-      zip64ExtraSizes(view, nameStart + nameLength, extraLength),
+      centralZip64,
     );
     const local = readLocalHeader(view, localOffset);
+    // SheetJS names the entry from its local header, so one whose central
+    // name differs would escape every check made by name.
+    const name = bytes.subarray(nameStart, nameStart + nameLength);
+    if (!sameBytes(name, local.name)) {
+      throw new ZipError("malformed");
+    }
     const declared = Math.max(central.uncompressed, local.sizes.uncompressed);
     entries.push({
-      name: decoder.decode(bytes.subarray(nameStart, nameStart + nameLength)),
+      name: String.fromCharCode(...name),
       method: local.method,
       dataStart: local.dataStart,
       compressedSize: central.compressed,
-      storedSize: local.sizes.compressed,
+      // parse_local_file: a central zip64 size replaces the local one only
+      // when the local header has an extra field of its own.
+      storedSize:
+        (local.hasExtra && centralZip64?.compressed) || local.sizes.compressed,
       uncompressedSize: declared,
     });
     unpackedBytes += declared;

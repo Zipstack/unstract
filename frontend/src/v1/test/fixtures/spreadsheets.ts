@@ -139,9 +139,14 @@ export interface CraftedZip {
   centralSize?: number;
   /** The central directory's compressed size; defaults to the real one. */
   centralCompressed?: number;
-  /** Sizes for a zip64 extra-field record in each header. */
+  /** Uncompressed sizes for a zip64 extra-field record in each header. */
   localZip64?: number;
   centralZip64?: number;
+  /** A compressed size for the central header's zip64 record. */
+  centralZip64Compressed?: number;
+  /** The entry's name in each header; the local one defaults to the central. */
+  name?: string;
+  localName?: string;
   /** Bytes of a zip64 record, if not the standard 16. */
   zip64Length?: number;
   /** Puts a timestamp record ahead of the zip64 one. */
@@ -164,17 +169,21 @@ export function craftedZip({
   centralCompressed,
   localZip64,
   centralZip64,
+  centralZip64Compressed,
+  name: centralName = "a.txt",
+  localName = centralName,
   zip64Length = 16,
   timestampFirst = false,
   diskEntries = 1,
   trailer = new Uint8Array(0),
 }: CraftedZip = {}): Uint8Array {
-  const name = new TextEncoder().encode("a.txt");
+  const name = new TextEncoder().encode(centralName);
+  const ownName = new TextEncoder().encode(localName);
   const data = deflate
     ? new Uint8Array(deflateRawSync(content))
     : content.slice();
-  const extra = (size: number | undefined) => {
-    if (size === undefined) {
+  const extra = (size: number | undefined, compressed?: number) => {
+    if (size === undefined && compressed === undefined) {
       return new Uint8Array(0);
     }
     const stamp = timestampFirst ? 9 : 0;
@@ -186,25 +195,31 @@ export function craftedZip({
     }
     view.setUint16(stamp, 0x0001, true);
     view.setUint16(stamp + 2, zip64Length, true);
-    if (zip64Length >= 8) {
-      view.setUint32(stamp + 4, size % 2 ** 32, true);
-      view.setUint32(stamp + 8, Math.floor(size / 2 ** 32), true);
+    const u64 = (at: number, value: number) => {
+      view.setUint32(at, value % 2 ** 32, true);
+      view.setUint32(at + 4, Math.floor(value / 2 ** 32), true);
+    };
+    if (zip64Length >= 8 && size !== undefined) {
+      u64(stamp + 4, size);
+    }
+    if (zip64Length >= 16 && compressed !== undefined) {
+      u64(stamp + 12, compressed);
     }
     return field;
   };
   const method = deflate ? 8 : 0;
   const localExtra = extra(localZip64);
-  const centralExtra = extra(centralZip64);
-  const local = new Uint8Array(30 + name.length + localExtra.length);
+  const centralExtra = extra(centralZip64, centralZip64Compressed);
+  const local = new Uint8Array(30 + ownName.length + localExtra.length);
   const lv = new DataView(local.buffer);
   lv.setUint32(0, 0x04034b50, true);
   lv.setUint16(8, method, true);
   lv.setUint32(18, data.length, true);
   lv.setUint32(22, localSize, true);
-  lv.setUint16(26, name.length, true);
+  lv.setUint16(26, ownName.length, true);
   lv.setUint16(28, localExtra.length, true);
-  local.set(name, 30);
-  local.set(localExtra, 30 + name.length);
+  local.set(ownName, 30);
+  local.set(localExtra, 30 + ownName.length);
   const central = new Uint8Array(46 + name.length + centralExtra.length);
   const cv = new DataView(central.buffer);
   cv.setUint32(0, 0x02014b50, true);
@@ -256,4 +271,119 @@ export function cyrillicBiff5(): Uint8Array {
     find([...new TextEncoder().encode("QWERTY")]),
   );
   return bytes;
+}
+
+const ODS_MIME = "application/vnd.oasis.opendocument.spreadsheet";
+
+/** An ods holding `content` as its content.xml. */
+export function odsWithContent(content: string | Uint8Array): Uint8Array {
+  const container = cfb.utils.cfb_new();
+  const encoder = new TextEncoder();
+  const bytes = (text: string | Uint8Array) =>
+    typeof text === "string" ? encoder.encode(text) : text;
+  cfb.utils.cfb_add(container, "mimetype", bytes(ODS_MIME));
+  cfb.utils.cfb_add(
+    container,
+    "META-INF/manifest.xml",
+    bytes("<manifest:manifest/>"),
+  );
+  cfb.utils.cfb_add(
+    container,
+    "styles.xml",
+    bytes("<office:document-styles/>"),
+  );
+  cfb.utils.cfb_add(container, "content.xml", bytes(content));
+  return new Uint8Array(
+    cfb.write(container, { type: "array", fileType: "zip" }),
+  );
+}
+
+/** content.xml around one sheet's table markup. */
+export function odsDocument(table: string): string {
+  return `<office:document-content><office:body><office:spreadsheet>${table}</office:spreadsheet></office:body></office:document-content>`;
+}
+
+/**
+ * The table LibreOffice 24.2 writes for the CSV rows `1,1,1` and `2,2,2`:
+ * each row is one cell repeated across three columns.
+ */
+export const LIBREOFFICE_REPEATED_TABLE =
+  '<table:table table:name="repeated" table:style-name="ta1"><table:table-column table:style-name="co1" table:number-columns-repeated="3" table:default-cell-style-name="Default"/><table:table-row table:style-name="ro1"><table:table-cell table:number-columns-repeated="3" office:value-type="float" office:value="1" calcext:value-type="float"><text:p>1</text:p></table:table-cell></table:table-row><table:table-row table:style-name="ro1"><table:table-cell table:number-columns-repeated="3" office:value-type="float" office:value="2" calcext:value-type="float"><text:p>2</text:p></table:table-cell></table:table-row></table:table>';
+
+export interface StoredEntry {
+  readonly name: string;
+  readonly data: Uint8Array;
+  /** The name in the local header, if not `name`. */
+  readonly localName?: string;
+  /** The local header's sizes, if not the data's. */
+  readonly localSize?: number;
+  /** A zip64 record in the central header giving this compressed size. */
+  readonly centralZip64Compressed?: number;
+}
+
+/**
+ * A zip of stored entries built by hand, so each entry's headers can
+ * disagree as a crafted file's would. An entry with a central zip64 record
+ * also gets an empty extra field in its local header.
+ */
+export function storedZip(entries: readonly StoredEntry[]): Uint8Array {
+  const encoder = new TextEncoder();
+  const locals: Uint8Array[] = [];
+  const centrals: Uint8Array[] = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const name = encoder.encode(entry.name);
+    const localName = encoder.encode(entry.localName ?? entry.name);
+    const size = entry.localSize ?? entry.data.length;
+    const zip64 = entry.centralZip64Compressed;
+    const localExtra = zip64 === undefined ? 0 : 4;
+    const local = new Uint8Array(30 + localName.length + localExtra);
+    const lv = new DataView(local.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint32(18, size, true);
+    lv.setUint32(22, size, true);
+    lv.setUint16(26, localName.length, true);
+    lv.setUint16(28, localExtra, true);
+    local.set(localName, 30);
+    if (localExtra) {
+      // An unknown record of no length: present, but declaring nothing.
+      lv.setUint16(30 + localName.length, 0x7a7a, true);
+    }
+    const centralExtra = zip64 === undefined ? 0 : 20;
+    const central = new Uint8Array(46 + name.length + centralExtra);
+    const cv = new DataView(central.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint32(20, size, true);
+    cv.setUint32(24, size, true);
+    cv.setUint16(28, name.length, true);
+    cv.setUint16(30, centralExtra, true);
+    cv.setUint32(42, offset, true);
+    central.set(name, 46);
+    if (zip64 !== undefined) {
+      const at = 46 + name.length;
+      cv.setUint16(at, 0x0001, true);
+      cv.setUint16(at + 2, 16, true);
+      cv.setUint32(at + 4, size, true);
+      cv.setUint32(at + 12, zip64 % 2 ** 32, true);
+      cv.setUint32(at + 16, Math.floor(zip64 / 2 ** 32), true);
+    }
+    locals.push(local, entry.data);
+    centrals.push(central);
+    offset += local.length + entry.data.length;
+  }
+  const centralSize = centrals.reduce((sum, part) => sum + part.length, 0);
+  const end = new Uint8Array(22);
+  const ev = new DataView(end.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(8, entries.length, true);
+  ev.setUint16(10, entries.length, true);
+  ev.setUint32(12, centralSize, true);
+  ev.setUint32(16, offset, true);
+  const zip = new Uint8Array(offset + centralSize + end.length);
+  let at = 0;
+  for (const part of [...locals, ...centrals, end]) {
+    zip.set(part, at);
+    at += part.length;
+  }
+  return zip;
 }
