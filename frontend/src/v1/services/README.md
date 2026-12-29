@@ -56,6 +56,31 @@ export const adapterQueries = {
 - Fixtures go in `test/fixtures/<resource>.ts`, typed against the module's types
   (see `test/fixtures/adapters.ts`).
 
+## Showing a document
+
+`promptStudioDocuments.ts` fetches a Prompt Studio document as uploaded
+(`fetchDocumentFile`, or `promptStudioDocumentQueries.file({ toolId,
+documentId })`): its bytes, the type the backend detected and the file name.
+Pass the file to `useDocumentSource()` (`hooks/`) and the result to
+`DocumentViewer`:
+
+```tsx
+const file = useQuery(promptStudioDocumentQueries.file({ toolId, documentId }));
+const source = useDocumentSource(file.data ?? null);
+
+// Decide in this order; `source` is null in each of the first three cases.
+// 1. file.isPending: loading.
+// 2. file.isError: show the error (QueryView does both).
+// 3. documentKindOf(file.data.contentType, file.data.name) === null: a Word
+//    or PowerPoint file; show its converted PDF instead.
+// 4. Otherwise a null source is an image whose URL is a render away.
+```
+
+`documentKindOf()` and `documentSourceFor()` (`lib/documents/`) hold the one
+mapping from type to viewer: PDF, spreadsheet (xlsx, xlsm, xls, ods), text
+(plain, CSV) and image (PNG, JPEG). A generic container type (`application/zip`,
+`application/CDFV2`) is placed by the file's extension, for spreadsheets only.
+
 ## Errors
 
 Every failure becomes an `ApiError` with `kind`, `message` (for people),
@@ -67,9 +92,10 @@ rejects with axios's `CanceledError` instead; check `isCancelled()` first
 `organizations.ts` turns a 412 on the list and a 403 on set into an
 `OrganizationError` for the switcher, with the `ApiError` as its `cause` and
 its `requestId`.
-A download (`responseType: "blob"`) gets its error body as a Blob, which is not
-read: its 401 is session expiry and its 402 `subscription`. The first v1
-download service makes `http.ts` parse JSON Blob errors, with a test.
+A download (`responseType: "arraybuffer"` or `"blob"`) gets its error body as
+bytes; `http.ts` reads a JSON one back into an object first, so its kind and
+message come from the body as for any other request. A body that isn't JSON
+keeps the kind's default message.
 
 | Kind | When |
 | --- | --- |
