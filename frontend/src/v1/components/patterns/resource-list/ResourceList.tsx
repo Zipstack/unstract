@@ -9,7 +9,15 @@ import {
   type DataTableRowAction,
 } from "@v1/components/ui/data-table";
 import { ACTION_ICONS } from "@v1/lib/icons";
-import { type JSX, useCallback, useEffect, useMemo, useState } from "react";
+import { ApiError } from "@v1/services/errors";
+import {
+  type JSX,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { clientRows } from "./clientRows";
 import { ResourceDrawerHost } from "./ResourceDrawerHost";
 import { deleteResource } from "./remove";
@@ -109,22 +117,45 @@ export function ResourceList<TRow>(
       setDeletingId(null);
     }
   }, [openId, deletingId]);
-  // A server page past the end is a 404 with no count, which would strand
-  // the list on an error; the step waits until the drawer's Back has
-  // restored the URL, or that restore would put the old page back.
-  const [stepBack, setStepBack] = useState<{
-    id: string;
-    page: number;
+  // The backend answers a server page past the end with a 404 and no count
+  // (the last row of the last page deleted, or a pasted `?page=99`), which
+  // would strand the list on an error, as Pagination needs a count to correct.
+  const pastEnd =
+    paging.mode === "server" &&
+    data.status === "error" &&
+    data.cause instanceof ApiError &&
+    data.cause.status === 404 &&
+    list.state.page > 1;
+  // The count this list last showed, so a step lands on its last page.
+  const shownTotal = useRef<{
+    key: string | undefined;
+    pageSize: number;
+    total: number;
   } | null>(null);
   useEffect(() => {
-    if (stepBack === null || openId === stepBack.id) {
+    if (data.status === "success" && data.total !== undefined) {
+      shownTotal.current = {
+        key: list.key,
+        pageSize: list.state.pageSize,
+        total: data.total,
+      };
+    }
+  }, [data.status, data.total, list.key, list.state.pageSize]);
+  // Waits while a deleted row's drawer is in the URL: its Back would put
+  // this page back. Page 1 never steps, so a 404 there shows the error.
+  useEffect(() => {
+    if (!pastEnd || deletingId !== null) {
       return;
     }
-    setStepBack(null);
-    if (list.state.page === stepBack.page) {
-      list.setPage(stepBack.page - 1);
-    }
-  }, [stepBack, openId, list]);
+    const known = shownTotal.current;
+    const lastPage =
+      known !== null &&
+      known.key === list.key &&
+      known.pageSize === list.state.pageSize
+        ? Math.ceil(known.total / known.pageSize)
+        : 1;
+    list.setPage(Math.max(1, Math.min(lastPage, list.state.page - 1)));
+  }, [pastEnd, deletingId, list]);
   const openDrawer = (row: TRow) => drawerUrl.open(getRowId(row));
 
   const canRemove = useCallback(
@@ -149,31 +180,12 @@ export function ResourceList<TRow>(
       }
       if (gone) {
         setSelected((ids) => ids.filter((held) => held !== id));
-        const page = list.state.page;
-        // Only when this row was the page's last: a drawer opened by link can
-        // delete a row the page does not hold.
-        const onlyRow =
-          data.rows?.length === 1 &&
-          data.rows[0] !== undefined &&
-          getRowId(data.rows[0]) === id;
-        if (paging.mode === "server" && page > 1 && onlyRow) {
-          setStepBack({ id, page });
-        }
         // As the URL stands now: Back during the delete may have closed it.
         closeIfOpen(id);
       }
       return gone;
     },
-    [
-      remove,
-      getRowLabel,
-      getRowId,
-      noun,
-      closeIfOpen,
-      list.state.page,
-      paging.mode,
-      data.rows,
-    ],
+    [remove, getRowLabel, getRowId, noun, closeIfOpen],
   );
 
   const actionsFor = useMemo(() => {
@@ -273,9 +285,10 @@ export function ResourceList<TRow>(
             onPageSizeChange: list.setPageSize,
             pageSizeOptions,
           }}
-          loading={data.status === "pending"}
+          // Stepping off a page past the end loads, never flashes the error.
+          loading={data.status === "pending" || pastEnd}
           error={
-            data.status === "error"
+            data.status === "error" && !pastEnd
               ? {
                   title: `Could not load ${title}`,
                   message: data.error,
@@ -325,7 +338,9 @@ export function ResourceList<TRow>(
           noun={noun}
           drawer={drawer}
           rows={data.rows}
-          listSettled={data.status !== "pending"}
+          listStatus={pastEnd ? "pending" : data.status}
+          listError={data.error}
+          onRetryList={data.refetch}
           getRowId={getRowId}
           onClose={drawerUrl.close}
           frozen={deletingId === openId}

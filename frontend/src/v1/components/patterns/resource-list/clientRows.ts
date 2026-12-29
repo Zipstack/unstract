@@ -1,8 +1,12 @@
 import type {
   DataTableColumn,
   DataTableSort,
-  DataTableSortValue,
 } from "@v1/components/ui/data-table";
+// The table's own sort, so a client-paged list orders rows as the table does.
+import {
+  compareSortValues,
+  sortValue,
+} from "@v1/components/ui/data-table/columns";
 import type { ResourceListPaging } from "./types";
 
 type ClientPaging<TRow> = Extract<ResourceListPaging<TRow>, { mode: "client" }>;
@@ -28,56 +32,6 @@ export type ClientRows<TRow> = Readonly<{
   truncated: boolean;
 }>;
 
-const collator = new Intl.Collator(undefined, {
-  numeric: true,
-  sensitivity: "base",
-});
-
-// As the data table sorts: NaN and an invalid date count as missing.
-function normalise(value: DataTableSortValue | undefined): DataTableSortValue {
-  if (value === undefined || value === null) {
-    return null;
-  }
-  if (value instanceof Date) {
-    return Number.isNaN(value.getTime()) ? null : value.getTime();
-  }
-  if (typeof value === "number" && Number.isNaN(value)) {
-    return null;
-  }
-  return value;
-}
-
-/**
- * Two present values, as the data table compares them: numbers (dates are
- * numbers by now) and booleans by value when both are that type; text, and
- * mixed types as text, case-blind and numeric-aware ("run 2" before "run 10").
- */
-function compareValues(
-  x: Exclude<DataTableSortValue, null>,
-  y: Exclude<DataTableSortValue, null>,
-): number {
-  if (typeof x === "number" && typeof y === "number") {
-    return x - y;
-  }
-  if (typeof x === "boolean" && typeof y === "boolean") {
-    return Number(x) - Number(y);
-  }
-  return collator.compare(String(x), String(y));
-}
-
-function sortValueOf<TRow>(
-  column: DataTableColumn<TRow>,
-  row: TRow,
-): DataTableSortValue | undefined {
-  const key = column.sortKey;
-  if (typeof key === "function") {
-    return key(row);
-  }
-  return key === undefined
-    ? undefined
-    : (row[key as keyof TRow] as DataTableSortValue | undefined);
-}
-
 function sortRows<TRow>(
   rows: readonly TRow[],
   columns: readonly DataTableColumn<TRow>[],
@@ -89,8 +43,8 @@ function sortRows<TRow>(
   }
   const sign = sort.direction === "asc" ? 1 : -1;
   return [...rows].sort((a, b) => {
-    const x = normalise(sortValueOf(column, a));
-    const y = normalise(sortValueOf(column, b));
+    const x = sortValue(column, a) ?? null;
+    const y = sortValue(column, b) ?? null;
     // Missing last whichever way the column sorts.
     if (x === null && y === null) {
       return 0;
@@ -98,7 +52,7 @@ function sortRows<TRow>(
     if (x === null || y === null) {
       return x === null ? 1 : -1;
     }
-    return sign * compareValues(x, y);
+    return sign * compareSortValues(x, y);
   });
 }
 

@@ -19,7 +19,8 @@ const query = useQuery(deploymentQueries.list({ ...list.state, … }));
   noun="API deployment"
   list={list}
   data={{ status: query.status, rows: query.data?.results, total: query.data?.count,
-          error: query.error?.message, refetch: () => void query.refetch() }}
+          error: query.error?.message, cause: query.error,
+          refetch: () => void query.refetch() }}
   paging={{ mode: "server" }}
   columns={columns}                // DataTableColumn<Deployment>[], with priority
   getRowId={(d) => d.id}
@@ -62,7 +63,7 @@ const query = useQuery(deploymentQueries.list({ ...list.state, … }));
 | `contextBar` | `ComponentType<{ title, actions? }>` | required: the shell's `ContextBar` from `@v1/shell` |
 | `noun` | `string` | lower case, one of them: "New {noun}", "Delete {noun}" |
 | `list` | `ResourceListState` | `useListState`'s handle; the pattern reads search, sort, page, page size, `isFiltered` and `config.pageSizes`, and calls `setSort`, `setPage`, `setPageSize` and `clear` |
-| `data` | `{ status, rows, total?, error?, refetch }` | `status` is the list query's; `total` is required with server paging |
+| `data` | `{ status, rows, total?, error?, cause?, refetch }` | `status` is the list query's; `total` is required with server paging; `cause` is the query's error, so a 404 past the end can step back |
 | `paging` | `{ mode: "server" }` or `{ mode: "client", limit, matchesSearch?, matchesFilters? }` | see Paging |
 | `columns`, `getRowId`, `getRowLabel`, `getRowTone`, `renderExpanded`, `canExpand` | | as `DataTable` |
 | `rowActions` | `(row) => ResourceRowAction[]` | a `MenuAction` plus `allowed` (false removes it) and `changes` (false keeps it when read-only) |
@@ -134,7 +135,9 @@ const query = useQuery(deploymentQueries.list({ ...list.state, … }));
   (`select`, `retry`…); without one, or while the list still loads, the
   drawer shows a skeleton,
   then "{Noun} not found". A `rowQuery` that fails with a 404 `ApiError` says
-  "not found" too, not an error with Retry. The drawer is one element throughout, so a row
+  "not found" too, not an error with Retry. If the list failed, the drawer
+  says it could not load, with Retry (`data.refetch`), as the row may well
+  exist. The drawer is one element throughout, so a row
   that loads late fills it. It opens in a handler of its own, as the list
   toolbar requires of other URL writers.
 - **Delete.** The destructive confirm, with `confirm(row)`'s description and
@@ -146,9 +149,14 @@ const query = useQuery(deploymentQueries.list({ ...list.state, … }));
   While a delete runs, its drawer keeps showing the row and stops fetching
   it, so the list refresh `run` triggers never asks for the deleted row. On
   success: a toast, the row leaves the selection, and its drawer closes. `run` refreshes the list
-  (invalidate the list query in the mutation). With server paging, deleting
-  the only row on a page past the first steps back a page, as the backend
-  answers a page past the end with a 404 and no count.
+  (invalidate the list query in the mutation).
+- **A page past the end.** With server paging the backend answers a page past
+  the end with a 404 and no count, e.g. after deleting the last page's only
+  row, or from a pasted `?page=99`. When `data.cause` is that 404 on a page
+  past the first, the list shows its skeleton, not the error, and moves to
+  the last page of the count it last showed (page 1 if it has none),
+  replacing the history entry. A 404 on page 1 shows the error. While a
+  deleted row's drawer is still in the URL, the step waits for it to close.
 - **Permissions** remove actions, never disable them: `allowed: false` on a
   row action, `remove.allowed(row)` false, `create.allowed` false.
 

@@ -1,4 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { ConfirmHost } from "@v1/components/ui/dialog";
 import { Toaster } from "@v1/components/ui/feedback";
@@ -320,6 +320,22 @@ describe("drawer", () => {
     expect(
       within(drawer).getByTestId(STATE_TEST_IDS.loading),
     ).toBeInTheDocument();
+  });
+
+  it("says the list failed, with Retry, not that a deep-linked row is gone", async () => {
+    const onRetry = vi.fn();
+    const { user } = render(
+      <MockResourceList status="error" onRetry={onRetry} />,
+      "/?id=dep-1",
+    );
+    const drawer = await screen.findByRole("dialog", {
+      name: "API deployment",
+    });
+    expect(within(drawer).queryByText("API deployment not found")).toBeNull();
+    const alert = within(drawer).getByRole("alert");
+    expect(alert).toHaveTextContent("Could not load API deployment");
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(onRetry).toHaveBeenCalledOnce();
   });
 
   it("loads a row that is not on the page through rowQuery", async () => {
@@ -787,17 +803,112 @@ describe("client paging", () => {
   });
 });
 
-describe("delete on the last server page", () => {
-  const removeOk = {
-    confirm: () => ({ description: "Gone for good." }),
-    run: async () => undefined,
+describe("a server page past the end", () => {
+  const notFound = () =>
+    new ApiError({ kind: "not_found", status: 404, message: "Not found." });
+
+  /** Records every "Could not load" alert that is ever rendered, however briefly. */
+  function watchForErrors() {
+    const seen: string[] = [];
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node instanceof Element) {
+            const alerts = [
+              ...(node.matches('[role="alert"]') ? [node] : []),
+              ...node.querySelectorAll('[role="alert"]'),
+            ];
+            seen.push(...alerts.map((a) => a.textContent ?? ""));
+          }
+        }
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    return {
+      errors: () => seen.filter((text) => text.includes("Could not load")),
+      stop: () => observer.disconnect(),
+    };
+  }
+
+  /**
+   * A page as the README asks for: the list query reads one server page from
+   * a store, a 404 past the end; `run` deletes and invalidates the list.
+   */
+  function ServerPage({
+    drawer,
+    rowQuery,
+  }: Readonly<{
+    drawer?: boolean;
+    rowQuery?: boolean;
+  }>): JSX.Element {
+    const queryClient = useQueryClient();
+    const list = useListState(MOCK_LIST);
+    const { page, pageSize } = list.state;
+    const query = useQuery({
+      queryKey: ["server-store", page, pageSize],
+      queryFn: () => {
+        const start = (page - 1) * pageSize;
+        if (page > 1 && start >= store.length) {
+          throw notFound();
+        }
+        return {
+          results: store.slice(start, start + pageSize),
+          count: store.length,
+        };
+      },
+      retry: false,
+    });
+    return (
+      <ResourceList
+        {...MOCK_RESOURCE}
+        list={list}
+        paging={{ mode: "server" }}
+        data={{
+          status: query.status,
+          rows: query.data?.results,
+          total: query.data?.count,
+          error: query.error?.message,
+          cause: query.error,
+          refetch: () => void query.refetch(),
+        }}
+        remove={{
+          confirm: () => ({ description: "Gone for good." }),
+          run: async (row) => {
+            store = store.filter((held) => held.id !== row.id);
+            await queryClient.invalidateQueries({ queryKey: ["server-store"] });
+          },
+        }}
+        drawer={
+          drawer
+            ? {
+                title: (row) => row.name,
+                content: (row) => row.workflow,
+                rowQuery: rowQuery
+                  ? (id) => ({
+                      queryKey: ["server-elsewhere", id],
+                      queryFn: async () => ({
+                        ...ROWS[1],
+                        id,
+                        name: "elsewhere API",
+                      }),
+                    })
+                  : undefined,
+                actions: (_row, { remove }) => (
+                  <button type="button" onClick={() => void remove?.()}>
+                    Delete
+                  </button>
+                ),
+              }
+            : undefined
+        }
+      />
+    );
+  }
+  let store: MockDeployment[] = [];
+  const fill = (count: number) => {
+    store = mockDeployments(count).slice();
   };
-  const onePage = (rows: readonly MockDeployment[], total: number) => ({
-    status: "success" as const,
-    rows,
-    total,
-    refetch: () => undefined,
-  });
+
   async function confirmDelete(user: ReturnType<typeof render>["user"]) {
     const confirm = await screen.findByRole("alertdialog");
     passGuard();
@@ -806,67 +917,46 @@ describe("delete on the last server page", () => {
     );
   }
 
-  it("steps back a page when its only row is deleted, as the server 404s a page past the end", async () => {
-    const { user } = render(
-      <BarePage data={onePage(ROWS.slice(0, 1), 21)} remove={removeOk} />,
-      "/?page=3&pageSize=10",
-    );
-    const menu = await openMenu(user, "dep-1");
+  it("steps back with no error when a delete that invalidates empties the last page", async () => {
+    fill(21);
+    const watch = watchForErrors();
+    const { user } = render(<ServerPage />, "/?page=3&pageSize=10");
+    const lastRow = store[20]?.id ?? "";
+    await screen.findByTestId(`mock-deployment-list-row-${lastRow}`);
+    const menu = await openMenu(user, lastRow);
     await user.click(
       within(menu).getByRole("menuitem", { name: "Delete API deployment" }),
     );
     await confirmDelete(user);
     await waitFor(() => expect(search()).toBe("?page=2&pageSize=10"));
+    expect(
+      await screen.findByTestId(`mock-deployment-list-row-${store[19]?.id}`),
+    ).toBeInTheDocument();
+    watch.stop();
+    expect(watch.errors()).toEqual([]);
   });
 
   it("steps back when the row is deleted from its drawer, and the drawer closes", async () => {
-    const { user } = render(
-      <BarePage
-        data={onePage(ROWS.slice(0, 1), 11)}
-        remove={removeOk}
-        drawer={{
-          title: (row) => row.name,
-          content: (row) => row.workflow,
-          actions: (_row, { remove }) => (
-            <button type="button" onClick={() => void remove?.()}>
-              Delete
-            </button>
-          ),
-        }}
-      />,
-      "/?page=2&pageSize=10",
-    );
-    await user.click(screen.getByText("health-monitoring API"));
-    const drawer = await screen.findByRole("dialog", {
-      name: "health-monitoring API",
-    });
+    fill(11);
+    const watch = watchForErrors();
+    const { user } = render(<ServerPage drawer />, "/?page=2&pageSize=10");
+    const name = store[10]?.name ?? "";
+    await user.click(await screen.findByText(name));
+    const drawer = await screen.findByRole("dialog", { name });
     await user.click(
       await within(drawer).findByRole("button", { name: "Delete" }),
     );
     await confirmDelete(user);
     await waitFor(() => expect(search()).toBe("?pageSize=10"));
-    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    watch.stop();
+    expect(watch.errors()).toEqual([]);
   });
 
   it("stays on the page when a drawer opened by link deletes a row the page does not hold", async () => {
+    fill(11);
     const { user } = render(
-      <BarePage
-        data={onePage(ROWS.slice(0, 1), 11)}
-        remove={removeOk}
-        drawer={{
-          title: (row) => row.name,
-          content: (row) => row.workflow,
-          rowQuery: (id) => ({
-            queryKey: ["mock-elsewhere", id],
-            queryFn: async () => ({ ...ROWS[1], id, name: "elsewhere API" }),
-          }),
-          actions: (_row, { remove }) => (
-            <button type="button" onClick={() => void remove?.()}>
-              Delete
-            </button>
-          ),
-        }}
-      />,
+      <ServerPage drawer rowQuery />,
       "/?page=2&pageSize=10&id=dep-900",
     );
     const drawer = await screen.findByRole("dialog", { name: "elsewhere API" });
@@ -881,19 +971,55 @@ describe("delete on the last server page", () => {
   });
 
   it("stays on the page when other rows remain on it", async () => {
-    const { user } = render(
-      <BarePage data={onePage(ROWS.slice(0, 2), 12)} remove={removeOk} />,
-      "/?page=2&pageSize=10",
-    );
-    const menu = await openMenu(user, "dep-1");
+    fill(12);
+    const { user } = render(<ServerPage />, "/?page=2&pageSize=10");
+    const kept = store[10]?.id ?? "";
+    await screen.findByTestId(`mock-deployment-list-row-${kept}`);
+    const menu = await openMenu(user, kept);
     await user.click(
       within(menu).getByRole("menuitem", { name: "Delete API deployment" }),
     );
     await confirmDelete(user);
-    expect(
-      await screen.findByText("Deleted “health-monitoring API”"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/^Deleted “/)).toBeInTheDocument();
     expect(search()).toBe("?page=2&pageSize=10");
+  });
+
+  it("brings a pasted page past the end back to the first page, with no error", async () => {
+    fill(5);
+    const watch = watchForErrors();
+    render(<ServerPage />, "/?page=99");
+    await waitFor(() => expect(search()).toBe(""));
+    expect(
+      await screen.findByTestId(`mock-deployment-list-row-${store[0]?.id}`),
+    ).toBeInTheDocument();
+    watch.stop();
+    expect(watch.errors()).toEqual([]);
+  });
+
+  it("shows the error for a 404 on page 1, and does not step", async () => {
+    const list404 = (): JSX.Element => {
+      const list = useListState(MOCK_LIST);
+      return (
+        <ResourceList
+          {...MOCK_RESOURCE}
+          list={list}
+          paging={{ mode: "server" }}
+          data={{
+            status: "error",
+            rows: undefined,
+            error: "Not found.",
+            cause: notFound(),
+            refetch: () => undefined,
+          }}
+        />
+      );
+    };
+    const Page = list404;
+    render(<Page />, "/?pageSize=10");
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Could not load API deployments",
+    );
+    expect(search()).toBe("?pageSize=10");
   });
 });
 

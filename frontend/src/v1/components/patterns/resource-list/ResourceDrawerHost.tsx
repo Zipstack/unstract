@@ -4,12 +4,15 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 import { QueryView } from "@v1/components/patterns/QueryView";
-import { LoadingDetail } from "@v1/components/patterns/screen-states";
+import {
+  ErrorState,
+  LoadingDetail,
+} from "@v1/components/patterns/screen-states";
 import { InlineAlert } from "@v1/components/ui/feedback";
 import { Drawer } from "@v1/components/ui/overlay";
 import { STATE_TEST_IDS } from "@v1/lib/testIds";
 import { ApiError } from "@v1/services/errors";
-import { type JSX, useRef } from "react";
+import { type JSX, type ReactNode, useRef } from "react";
 import type { ResourceDrawer } from "./types";
 
 export type ResourceDrawerHostProps<TRow> = Readonly<{
@@ -19,8 +22,11 @@ export type ResourceDrawerHostProps<TRow> = Readonly<{
   drawer: ResourceDrawer<TRow>;
   /** The rows the list holds; the row is looked up here first. */
   rows: readonly TRow[] | undefined;
-  /** The list has loaded (or failed): a row it lacks is not coming. */
-  listSettled: boolean;
+  /** Once the list has loaded, a row it lacks is not coming. */
+  listStatus: "pending" | "error" | "success";
+  /** Why the list failed, in plain language. */
+  listError?: ReactNode;
+  onRetryList: () => void;
   getRowId: (row: TRow) => string;
   onClose: () => void;
   /** Its delete is under way: keep the row shown and fetch nothing, as it is going. */
@@ -42,7 +48,9 @@ export function ResourceDrawerHost<TRow>({
   noun,
   drawer,
   rows,
-  listSettled,
+  listStatus,
+  listError,
+  onRetryList,
   getRowId,
   onClose,
   frozen,
@@ -91,7 +99,9 @@ export function ResourceDrawerHost<TRow>({
       {row === undefined ? (
         <Missing
           loading={fetchOwn ? query : null}
-          settled={listSettled}
+          listStatus={listStatus}
+          listError={listError}
+          onRetryList={onRetryList}
           noun={fallback}
         />
       ) : (
@@ -101,15 +111,19 @@ export function ResourceDrawerHost<TRow>({
   );
 }
 
-/** The drawer's body while it has no row: loading it, or not found. */
+/** The drawer's body while it has no row: loading it, failed, or not found. */
 function Missing({
   loading,
-  settled,
+  listStatus,
+  listError,
+  onRetryList,
   noun,
 }: Readonly<{
   /** The page's row query, while it is the one finding the row. */
   loading: UseQueryResult | null;
-  settled: boolean;
+  listStatus: "pending" | "error" | "success";
+  listError?: ReactNode;
+  onRetryList: () => void;
   noun: string;
 }>): JSX.Element {
   // A 404 is a stale link, not a failure Retry could fix.
@@ -118,8 +132,16 @@ function Missing({
   if (loading && !gone) {
     return <QueryView query={loading}>{() => null}</QueryView>;
   }
-  if (!(settled || gone)) {
+  if (!gone && listStatus === "pending") {
     return <LoadingDetail label={`Loading ${noun}`} />;
+  }
+  // A failed list says nothing about whether the row exists.
+  if (!gone && listStatus === "error") {
+    return (
+      <ErrorState title={`Could not load ${noun}`} onRetry={onRetryList}>
+        {listError}
+      </ErrorState>
+    );
   }
   return (
     <InlineAlert

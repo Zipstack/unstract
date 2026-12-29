@@ -49,6 +49,11 @@ export type ResourceListData<TRow> = Readonly<{
   total?: number;
   /** A plain-language cause, shown under the error title. */
   error?: ReactNode;
+  /**
+   * The list query's error itself. With server paging, a 404 `ApiError` on a
+   * page past the first is a page past the end: the list steps back to one.
+   */
+  cause?: unknown;
   refetch: () => void;
 }>;
 

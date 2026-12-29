@@ -2,6 +2,10 @@ import type {
   DataTableColumn,
   DataTableSort,
 } from "@v1/components/ui/data-table";
+import {
+  compareSortValues,
+  sortValue,
+} from "@v1/components/ui/data-table/columns";
 import { describe, expect, it } from "vitest";
 import { clientRows } from "./clientRows";
 
@@ -164,6 +168,37 @@ describe("clientRows", () => {
     );
     // 1, 3, then "Unknown": numbers before letters, compared as text.
     expect(ids(sorted.rows)).toEqual(["d", "a", "b"]);
+  });
+
+  it("orders a column of mixed dates and numbers as the table does", () => {
+    // By value the date (2026) comes first; as text "2000000000000" does.
+    const values: Record<string, Date | number> = {
+      a: new Date("2026-01-02"),
+      d: 2_000_000_000_000,
+    };
+    const mixed: DataTableColumn<Row> = {
+      id: "mixed",
+      header: "Mixed",
+      sortKey: (r) => values[r.id] ?? null,
+      cell: () => null,
+    };
+    const rows = ROWS.filter((r) => r.id in values);
+    const table = [...rows].sort((x, y) => {
+      const a = sortValue(mixed, x) ?? null;
+      const b = sortValue(mixed, y) ?? null;
+      return a === null || b === null ? 0 : compareSortValues(a, b);
+    });
+    const listed = clientRows(rows, {
+      paging: { mode: "client", limit: 100 },
+      columns: [mixed],
+      getRowLabel: (r) => r.name,
+      search: "",
+      sort: { columnId: "mixed", direction: "asc" },
+      page: 1,
+      pageSize: 25,
+    });
+    expect(ids(listed.rows)).toEqual(ids(table));
+    expect(ids(table)).toEqual(["d", "a"]);
   });
 
   it("searches past the limit, so a row it cut is found by searching", () => {
