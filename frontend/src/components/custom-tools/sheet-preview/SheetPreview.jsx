@@ -79,6 +79,12 @@ function failureText(failure) {
         "It may be too large or too complex to preview.",
         true,
       ];
+    case "stopped":
+      return [
+        "The spreadsheet didn't load",
+        "The spreadsheet viewer stopped.",
+        true,
+      ];
     default:
       return ["The spreadsheet didn't load", failure.message, true];
   }
@@ -139,18 +145,25 @@ function noticeTitle(sheet) {
 }
 
 function loadAllFailureText(kind) {
-  return kind === "timeout"
-    ? "Loading all rows took too long."
+  if (kind === "timeout") {
+    return "Loading all rows took too long.";
+  }
+  return kind === "stopped"
+    ? "The viewer restarted before all rows loaded."
     : "The rest of this sheet couldn't be read.";
 }
 
-function TruncationNotice({ sheet, failure, onLoadAll }) {
+const NO_FAILURES = new Map();
+
+function TruncationNotice({ sheet, failure, onLoadAll, ref }) {
   const [loading, setLoading] = useState(false);
   const canLoadAll = sheet.loadable;
-  const loadAll = () => {
+  // Nothing is wrong with a sheet whose load the viewer's restart cut off.
+  const showButton = canLoadAll && (!failure || failure === "stopped");
+  const loadAll = (event) => {
     setLoading(true);
     const done = () => setLoading(false);
-    onLoadAll().then(done, done);
+    onLoadAll(event.currentTarget).then(done, done);
   };
   let detail = "Large sheets open cut short so the preview stays fast.";
   if (!canLoadAll) {
@@ -165,14 +178,18 @@ function TruncationNotice({ sheet, failure, onLoadAll }) {
     detail = "The sheet may have more rows than were read.";
   }
   return (
-    <output className="m-2 flex items-start gap-2 rounded-md border border-border bg-muted px-3 py-2 text-sm">
+    <output
+      ref={ref}
+      tabIndex={-1}
+      className="m-2 flex items-start gap-2 rounded-md border border-border bg-muted px-3 py-2 text-sm"
+    >
       <Info className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="font-medium text-foreground">
           {noticeTitle(sheet)}
         </span>
         <span className="text-muted-foreground">{detail}</span>
-        {canLoadAll && !failure && (
+        {showButton && (
           <Button
             size="xs"
             variant="outline"
@@ -191,6 +208,7 @@ TruncationNotice.propTypes = {
   sheet: PropTypes.object.isRequired,
   failure: PropTypes.string,
   onLoadAll: PropTypes.func.isRequired,
+  ref: PropTypes.oneOfType([PropTypes.func, PropTypes.object]),
 };
 
 const headerCell =
@@ -569,22 +587,57 @@ SheetGrid.propTypes = {
  * below them, as in Excel. Read-only. While the cells have focus, the arrow
  * keys and PageUp/PageDown scroll.
  */
-function SheetTabs({ sheets, readBlock, onLoadAll }) {
+function SheetTabs({
+  sheets,
+  readBlock,
+  onLoadAll,
+  restartFailures = NO_FAILURES,
+}) {
   const [active, setActive] = useState(() => firstShown(sheets));
   // Why "Load all" failed, by sheet; that sheet keeps the rows it has.
   const [loadFailures, setLoadFailures] = useState(() => new Map());
+  // Where focus goes once a "Load all" started from its button settles.
+  const [focusAfterLoad, setFocusAfterLoad] = useState(null);
   const sheet = sheets[active] ?? sheets[0];
   const panelRef = useRef(null);
+  const noticeRef = useRef(null);
   const activeRef = useRef(active);
   activeRef.current = active;
 
-  const loadAll = async (index) => {
+  useEffect(() => {
+    if (focusAfterLoad?.sheet !== active) {
+      return;
+    }
+    const target =
+      focusAfterLoad.target === "grid"
+        ? panelRef.current?.querySelector("section")
+        : noticeRef.current;
+    // A sheet with no rows before has no grid until its new rows are drawn.
+    if (target) {
+      target.focus();
+      setFocusAfterLoad(null);
+    }
+  });
+
+  const loadAll = async (index, button) => {
     const failure = await onLoadAll(index);
-    if (failure) {
-      setLoadFailures((previous) => new Map(previous).set(index, failure.kind));
-    } else if (activeRef.current === index) {
-      // The button that had focus is gone; the rows it loaded are next.
-      panelRef.current?.querySelector("section")?.focus();
+    // A focused button that is removed or disabled leaves focus on the body.
+    const buttonHadFocus =
+      document.activeElement === button ||
+      (document.activeElement === document.body &&
+        (!button.isConnected || button.disabled));
+    setLoadFailures((previous) => {
+      const next = new Map(previous);
+      if (failure) {
+        next.set(index, failure.kind);
+      } else {
+        next.delete(index);
+      }
+      return next;
+    });
+    const buttonStays = failure?.kind === "stopped";
+    if (buttonHadFocus && !buttonStays && activeRef.current === index) {
+      setFocusAfterLoad({ sheet: index, target: failure ? "notice" : "grid" });
     }
   };
 
@@ -608,8 +661,9 @@ function SheetTabs({ sheets, readBlock, onLoadAll }) {
             // A new notice per sheet, so a "Load all" in progress stays with its sheet.
             key={`notice:${active}`}
             sheet={sheet}
-            failure={loadFailures.get(active)}
-            onLoadAll={() => loadAll(active)}
+            ref={noticeRef}
+            failure={loadFailures.get(active) ?? restartFailures.get(active)}
+            onLoadAll={(button) => loadAll(active, button)}
           />
         )}
         {showGrid ? (
@@ -664,6 +718,7 @@ SheetTabs.propTypes = {
   sheets: PropTypes.array.isRequired,
   readBlock: PropTypes.func.isRequired,
   onLoadAll: PropTypes.func.isRequired,
+  restartFailures: PropTypes.instanceOf(Map),
 };
 
 /**
@@ -671,7 +726,10 @@ SheetTabs.propTypes = {
  * the parser v1 uses, so both versions enforce the same limits.
  */
 function SheetPreview({ source, open }) {
-  const { state, retry, rows, loadAll } = useSpreadsheet(source, open);
+  const { state, retry, rows, loadAll, loadFailures } = useSpreadsheet(
+    source,
+    open,
+  );
 
   if (state.status === "failed") {
     return <FailurePanel failure={state.failure} onRetry={retry} />;
@@ -680,7 +738,12 @@ function SheetPreview({ source, open }) {
     return <SpinnerLoader text="Opening the spreadsheet…" />;
   }
   return (
-    <SheetTabs sheets={state.sheets} readBlock={rows} onLoadAll={loadAll} />
+    <SheetTabs
+      sheets={state.sheets}
+      readBlock={rows}
+      onLoadAll={loadAll}
+      restartFailures={loadFailures}
+    />
   );
 }
 

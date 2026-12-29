@@ -33,8 +33,11 @@ async function cellsOf({ rowStart, rowEnd, columnStart, columnEnd }) {
   );
 }
 
-/** A fake opener: each call returns a handle whose workbook is `info`. */
-function opener(info) {
+/**
+ * A fake opener: each call returns a handle whose workbook is `info`, which
+ * `configure` may change by the order it was opened in.
+ */
+function opener(info, configure = () => undefined) {
   const handles = [];
   const open = vi.fn(() => {
     const handle = {
@@ -43,6 +46,7 @@ function opener(info) {
       loadAll: vi.fn(),
       destroy: vi.fn(),
     };
+    configure(handle, handles.length);
     handles.push(handle);
     return handle;
   });
@@ -740,5 +744,208 @@ describe("SheetPreview", () => {
     const { open } = opener(Promise.resolve({ sheets: [sheet()] }));
     render(<SheetPreview source={null} open={open} />);
     expect(open).not.toHaveBeenCalled();
+  });
+});
+
+describe("SheetPreview Load all", () => {
+  const cutShort = (name) =>
+    sheet({ name, rowCount: 10_000, totalRows: 25_001, truncated: true });
+  const full = (name) =>
+    sheet({ name, rowCount: 25_001, totalRows: 25_001, loadable: false });
+  const ended = (kind) => new SpreadsheetError({ kind });
+  const workbook = () =>
+    Promise.resolve({ sheets: [cutShort("Data"), cutShort("Other")] });
+  const loadButton = () =>
+    screen.getByRole("button", { name: "Load all rows" });
+  const settle = async () => {
+    for (let i = 0; i < 6; i += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+  };
+  const click = async (element) => {
+    await act(async () => {
+      fireEvent.click(element);
+    });
+    await settle();
+  };
+  const showSheet = (name) => click(screen.getByRole("tab", { name }));
+  const rowCount = () =>
+    screen.getByRole("table").getAttribute("aria-rowcount");
+
+  /** A promise and the functions that settle it. */
+  function held() {
+    let resolve;
+    let reject;
+    const promise = new Promise((yes, no) => {
+      resolve = yes;
+      reject = no;
+    });
+    return { promise, resolve, reject };
+  }
+
+  it("loads again a sheet loaded in full when Load all on another times out", async () => {
+    const { open, handles } = opener(workbook, (handle, n) => {
+      if (n === 0) {
+        handle.loadAll.mockImplementation(async (index) => {
+          if (index === 0) {
+            return full("Data");
+          }
+          throw ended("timeout");
+        });
+      } else {
+        handle.loadAll.mockResolvedValue(full("Data"));
+      }
+    });
+    await renderPreview(open);
+    await click(loadButton());
+    expect(rowCount()).toBe("25001");
+    await showSheet("Other");
+    await click(loadButton());
+    expect(screen.getByText("Loading all rows took too long.")).toBeTruthy();
+    await showSheet("Data");
+    expect(handles[1].loadAll).toHaveBeenCalledWith(0);
+    expect(rowCount()).toBe("25001");
+  });
+
+  it("says which sheet could not be loaded again after the viewer restarted", async () => {
+    const { open } = opener(workbook, (handle, n) => {
+      handle.loadAll.mockImplementation(async (index) => {
+        if (n === 0 && index === 0) {
+          return full("Data");
+        }
+        throw n === 0
+          ? ended("timeout")
+          : new SpreadsheetError({ kind: "failed", message: "x" });
+      });
+    });
+    await renderPreview(open);
+    await click(loadButton());
+    await showSheet("Other");
+    await click(loadButton());
+    await showSheet("Data");
+    expect(
+      screen.getByText("The rest of this sheet couldn't be read."),
+    ).toBeTruthy();
+    expect(rowCount()).toBe("10000");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("keeps each sheet's Load all, and sends one that was waiting to the new worker", async () => {
+    const data = held();
+    const other = held();
+    const { open, handles } = opener(workbook, (handle, n) => {
+      if (n === 0) {
+        handle.loadAll.mockImplementation((index) =>
+          index === 0 ? data.promise : other.promise,
+        );
+      } else {
+        handle.loadAll.mockResolvedValue(full("Other"));
+      }
+    });
+    await renderPreview(open);
+    await click(loadButton());
+    await showSheet("Other");
+    expect(loadButton()).not.toBeDisabled();
+    await click(loadButton());
+    expect(handles[0].loadAll).toHaveBeenCalledWith(1);
+    await act(async () => {
+      data.reject(ended("timeout"));
+      other.reject(ended("stopped"));
+    });
+    await settle();
+    expect(handles[1].loadAll).toHaveBeenCalledWith(1);
+    expect(rowCount()).toBe("25001");
+    await showSheet("Data");
+    expect(screen.getByText("Loading all rows took too long.")).toBeTruthy();
+  });
+
+  it("opens the file again when the worker crashes during Load all", async () => {
+    const { open, handles } = opener(workbook, (handle, n) => {
+      if (n === 0) {
+        handle.loadAll.mockRejectedValue(ended("stopped"));
+      } else {
+        handle.loadAll.mockResolvedValue(full("Data"));
+      }
+    });
+    await renderPreview(open);
+    await click(loadButton());
+    expect(handles[1].loadAll).toHaveBeenCalledWith(0);
+    expect(rowCount()).toBe("25001");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("fails the preview when the file can't be opened again", async () => {
+    let attempt = 0;
+    const { open, handles } = opener(() => {
+      attempt += 1;
+      return attempt === 1 ? workbook() : Promise.reject(ended("timeout"));
+    });
+    await renderPreview(open);
+    handles[0].loadAll.mockRejectedValue(ended("timeout"));
+    await click(loadButton());
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "The spreadsheet took too long to open",
+    );
+  });
+
+  it("reads each block once after Load all, however often the grid scrolls", async () => {
+    const { open, handles } = opener(workbook, (handle) =>
+      handle.loadAll.mockResolvedValue(full("Data")),
+    );
+    const { container } = await renderPreview(open);
+    await click(loadButton());
+    handles[0].rows.mockClear();
+    await scrollGrid(container, { top: 24 });
+    await scrollGrid(container, { top: 48 });
+    expect(handles[0].rows).not.toHaveBeenCalled();
+  });
+
+  it("leaves focus where it is if it moved away during Load all", async () => {
+    const data = held();
+    const { open } = opener(workbook, (handle) =>
+      handle.loadAll.mockReturnValue(data.promise),
+    );
+    render(
+      <>
+        <input aria-label="Notes" />
+        <SheetPreview source={source} open={open} />
+      </>,
+    );
+    await settle();
+    await click(loadButton());
+    const field = screen.getByRole("textbox", { name: "Notes" });
+    field.focus();
+    await act(async () => data.resolve(full("Data")));
+    await settle();
+    expect(document.activeElement).toBe(field);
+  });
+
+  it("moves focus to the notice when Load all fails", async () => {
+    const { open } = opener(workbook, (handle) =>
+      handle.loadAll.mockRejectedValue(
+        new SpreadsheetError({ kind: "failed", message: "x" }),
+      ),
+    );
+    await renderPreview(open);
+    loadButton().focus();
+    await click(loadButton());
+    expect(document.activeElement).toBe(
+      screen
+        .getByText("The rest of this sheet couldn't be read.")
+        .closest("output"),
+    );
+  });
+
+  it("moves focus to the rows of a sheet that had none before Load all", async () => {
+    const empty = sheet({ rowCount: 0, totalRows: null, truncated: true });
+    const { open } = opener(Promise.resolve({ sheets: [empty] }), (handle) =>
+      handle.loadAll.mockResolvedValue(sheet({ rowCount: 300 })),
+    );
+    const { container } = await renderPreview(open);
+    loadButton().focus();
+    await click(loadButton());
+    expect(document.activeElement).toBe(container.querySelector("section"));
   });
 });
