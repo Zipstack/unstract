@@ -40,6 +40,8 @@ export interface SpreadsheetDocument {
    * restarted, and why; they show their first rows again.
    */
   loadFailures: ReadonlyMap<number, SpreadsheetFailure["kind"]>;
+  /** Sheets the workbook has past those it keeps. */
+  omittedSheets: number;
 }
 
 type LoadFailures = ReadonlyMap<number, SpreadsheetFailure["kind"]>;
@@ -111,6 +113,7 @@ export function useSpreadsheet(
     state: SpreadsheetState;
     handle: SpreadsheetHandle | null;
     loadFailures: LoadFailures;
+    omittedSheets: number;
   } | null>(null);
 
   // The latest opener, so a caller passing a new function each render does
@@ -143,6 +146,7 @@ export function useSpreadsheet(
             state: { status: "ready", sheets: info.sheets },
             handle,
             loadFailures: NO_FAILURES,
+            omittedSheets: info.omittedSheets ?? 0,
           });
         }
       },
@@ -153,6 +157,7 @@ export function useSpreadsheet(
             state: { status: "failed", failure: failureOf(error) },
             handle: null,
             loadFailures: NO_FAILURES,
+            omittedSheets: 0,
           });
         }
       },
@@ -177,6 +182,7 @@ export function useSpreadsheet(
   const handle = result?.request === current ? result.handle : null;
   const loadFailures =
     result?.request === current ? result.loadFailures : NO_FAILURES;
+  const omittedSheets = result?.request === current ? result.omittedSheets : 0;
 
   // The sheets each worker holds in full.
   const loadedRef = useRef(new WeakMap<SpreadsheetHandle, Set<number>>());
@@ -390,5 +396,5 @@ export function useSpreadsheet(
     setRequest((previous) => ({ ...previous }));
   }, []);
 
-  return { state, retry, rows, loadAll, loadFailures };
+  return { state, retry, rows, loadAll, loadFailures, omittedSheets };
 }

@@ -668,6 +668,47 @@ describe("SheetView", () => {
     expect(screen.queryByRole("button", { name: "Load all rows" })).toBeNull();
   });
 
+  it("says when the rest of a sheet is too large to preview", async () => {
+    await renderSheets([
+      sheet({
+        rowCount: 600,
+        totalRows: 900,
+        truncated: true,
+        loadable: false,
+        sizeLimited: true,
+      }),
+    ]);
+    expect(screen.getByText(`Showing the first 600 of 900 rows`)).toBeTruthy();
+    expect(
+      screen.getByText("The rest of this sheet is too large to preview."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Load all rows" })).toBeNull();
+  });
+
+  it("says when columns past the preview's width are left out", async () => {
+    await renderSheets([sheet({ sizeLimited: true })]);
+    expect(screen.getByText("Showing the first 8 columns")).toBeTruthy();
+    expect(
+      screen.getByText("The rest of this sheet is too large to preview."),
+    ).toBeTruthy();
+  });
+
+  it("says how many sheets the workbook has past those shown", async () => {
+    const { rerender } = await renderSheets([sheet()], { omittedSheets: 1 });
+    expect(screen.getByText("1 more sheet not shown")).toBeTruthy();
+    rerender(
+      <SheetView
+        sheets={[sheet()]}
+        readBlock={readBlock}
+        onLoadAll={vi.fn()}
+        omittedSheets={1_200}
+      />,
+    );
+    expect(
+      screen.getByText(`${(1_200).toLocaleString()} more sheets not shown`),
+    ).toBeTruthy();
+  });
+
   it("switches sheets by tab, and leaves Ctrl+PageUp/PageDown to the browser", async () => {
     const { onKeyDown } = await renderSheets([
       sheet(),
