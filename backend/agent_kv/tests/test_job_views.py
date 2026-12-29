@@ -11,6 +11,7 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "backend.settings.test")
 if not apps.ready:
     django.setup()
 
+from django.test import override_settings  # noqa: E402
 from django.utils import timezone  # noqa: E402
 from rest_framework.test import APIRequestFactory  # noqa: E402
 
@@ -1123,3 +1124,79 @@ def test_a_cancel_that_releases_nothing_promotes_nothing(
 
     assert not m_release.called
     assert not m_promote.called
+
+
+# ---------------------------------------------------------------------------
+# A platform model is shown by its display name, never its internal id.
+# ---------------------------------------------------------------------------
+_PLATFORM_ROLE_MAP = {
+    "llm": "platform:llm",
+    "lite_llm": "platform:lite_llm",
+    "ink_llm": "platform:ink_llm",
+    "x2text": "33333333-3333-3333-3333-333333333333",
+}
+
+
+def _kv_job_with_platform_models():
+    job = AgentKVJob(
+        extractor=V1_EXTRACTOR_NAME,
+        status=JobStatus.RUNNING,
+        adapters=dict(_PLATFORM_ROLE_MAP),
+    )
+    job.created_at = timezone.now()
+    return job
+
+
+@override_settings(AGENT_KV_PLATFORM_MODEL_LABELS={"llm": "Model A"})
+@mock.patch.object(AgentKVJob, "objects")
+@mock.patch.object(AgentKVKey, "objects")
+def test_status_echoes_platform_labels(m_keys, m_jobs):
+    m_keys.get.return_value = kv_key()
+    m_jobs.get.return_value = _kv_job_with_platform_models()
+
+    resp = ev.JobStatusView.as_view()(_authed(), job_id=uuid.uuid4())
+
+    assert resp.status_code == 200
+    assert resp.data["adapters"] == {
+        "llm": "Model A",
+        "lite_llm": "platform",
+        "ink_llm": "platform",
+        "x2text": "33333333-3333-3333-3333-333333333333",
+    }
+
+
+@override_settings(AGENT_KV_PLATFORM_MODEL_LABELS={"llm": "Model A"})
+@mock.patch.object(AgentKVJob, "objects")
+@mock.patch.object(AgentKVKey, "objects")
+def test_batch_status_echoes_platform_labels(m_keys, m_jobs):
+    m_keys.get.return_value = kv_key()
+    batch_id = uuid.uuid4()
+    m_jobs.filter.return_value.order_by.return_value = [_kv_job_with_platform_models()]
+
+    resp = ev.BatchStatusView.as_view()(_authed(), batch_id=batch_id)
+
+    assert resp.status_code == 200
+    adapters = resp.data["jobs"][0]["adapters"]
+    assert adapters["llm"] == "Model A"
+    assert adapters["ink_llm"] == "platform"
+
+
+@override_settings(AGENT_KV_PLATFORM_MODEL_LABELS={"llm": "Model A"})
+def test_a_two_extractor_status_echoes_platform_labels_per_extractor():
+    from agent_kv import multi  # noqa: PLC0415
+
+    table_adapters = {
+        "llm": "11111111-1111-1111-1111-111111111111",
+        "lite_llm": "22222222-2222-2222-2222-222222222222",
+        "x2text": _PLATFORM_ROLE_MAP["x2text"],
+    }
+    kv_child = _kv_job_with_platform_models()
+    table_child = AgentKVJob(
+        extractor="table", status=JobStatus.RUNNING, adapters=table_adapters
+    )
+
+    block = multi.status_extractors([kv_child, table_child])
+
+    assert block["kv"]["adapters"]["llm"] == "Model A"
+    assert block["kv"]["adapters"]["ink_llm"] == "platform"
+    assert block["table"]["adapters"] == table_adapters

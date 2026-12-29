@@ -21,6 +21,7 @@ from agent_kv.constants import (
 )
 from agent_kv.hitl_rules import RuleError
 from agent_kv.hitl_rules import validate_rules as validate_hitl_rules
+from agent_kv.platform_models import resolve_kv_adapters
 from unstract.agent_kv_schema import SchemaError, compile_schema
 from unstract.core.mime_gate import (
     INCONCLUSIVE_MIME_TYPES,
@@ -748,7 +749,7 @@ _OPTIONS_SERIALIZERS = {
 
 
 class _ThreeRoleAdaptersSerializer(serializers.Serializer):
-    """Shared base: the three platform adapter roles both extractors run on.
+    """Shared base: the three adapter roles a caller names for an extractor.
 
     `extractor_name` is only used to name the extractor in the unknown-field
     error, so a knob aimed at the wrong extractor says which one it was aimed
@@ -802,24 +803,29 @@ class TableAdaptersSerializer(_ThreeRoleAdaptersSerializer):
 
 
 class KVAdaptersSerializer(_ThreeRoleAdaptersSerializer):
-    """The platform adapters the `kv` extractor runs on.
+    """The adapters a caller may name for the `kv` extractor.
 
-    Identical to the table extractor's three roles, and for the same reason:
-    the KV engine needs an advanced LLM, a cheaper one for per-page work, and
-    an OCR source. The rationale in `TableAdaptersSerializer` applies verbatim.
+    The same three roles as the table extractor, for the same reason: the KV
+    engine needs an advanced LLM, a cheaper one for per-page work, and an OCR
+    source. The rationale in `TableAdaptersSerializer` applies verbatim.
 
-    **The KV path was env-credentialed until the adapter migration**, on one
-    operator LLM key and one operator LLMWhisperer key shared by every org.
-    It now resolves the caller's own adapters exactly as the table path does,
-    which is what lets both extractors live behind one API with one selector
-    rather than two credential models. The executor enforces the same three
-    roles on its side (`agentic_kv.constants.ParamKeys.REQUIRED_ADAPTERS`) and
-    fails the job naming whichever is missing; this serializer is what turns
-    that into a 400 at submit instead, before a concurrency slot is taken and
-    before staging is billed.
+    **Required or optional depends on the deployment.** Where platform models
+    are off (`AGENT_KV_PLATFORM_MODELS_ENABLED` false: on-prem, regions
+    without them) all three are required and a missing one is refused here, so
+    the 400 comes before a concurrency slot is taken and before staging is
+    billed. Where they are on, every role is optional: whatever the caller does
+    not name runs on Unstract's models (`platform_models.resolve_kv_adapters`
+    works out which). Either way a role the caller does not own, or one this
+    serializer does not know (`ink_llm` is internal), is refused.
     """
 
     extractor_name = V1_EXTRACTOR_NAME
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if settings.AGENT_KV_PLATFORM_MODELS_ENABLED:
+            for field in self.fields.values():
+                field.required = False
 
 
 #: Each extractor's own `adapters` validator, and which `AdapterTypes` each
@@ -835,9 +841,10 @@ class KVAdaptersSerializer(_ThreeRoleAdaptersSerializer):
 #: `_validated_adapter_shape` ever ran. The engine ran on operator credentials
 #: for callers who had it enabled by other means.
 #:
-#: The roles here must stay a superset of what each executor requires, or a
-#: submit passes and the job fails mid-run: `agentic_kv` enforces
-#: `ParamKeys.REQUIRED_ADAPTERS` and `agentic_table` its `API_REQUIRED_ADAPTERS`.
+#: The roles here are the ones a CALLER may name. They must cover what each
+#: executor requires of a caller, or a submit passes and the job fails mid-run:
+#: `agentic_table` enforces its `API_REQUIRED_ADAPTERS`; `kv` additionally gets
+#: its internal `ink_llm` role from `platform_models.resolve_kv_adapters`.
 _ADAPTERS_SERIALIZERS = {
     V1_EXTRACTOR_NAME: (
         KVAdaptersSerializer,
@@ -869,7 +876,10 @@ _KEYS_SERIALIZERS = {
 def _validated_adapter_shape(name: str, supplied) -> dict:
     """Validate an extractor's `adapters` block SHAPE only. No database.
 
-    Returns `{role: "<uuid>"}`, or `{}` for an extractor that takes none.
+    Returns `{role: "<uuid>"}` -- only the roles the caller named -- or `{}` for
+    an extractor that takes none. For `kv` the full role map (the caller's own
+    ids plus platform models for the rest) is worked out in the view, after the
+    ownership check; this only refuses what no deployment setting could fix.
 
     Deliberately split from the tenancy check. This runs in the serializer, so
     it must stay free of the ORM -- `test_submit_serializer.py` is a unit suite
@@ -893,7 +903,12 @@ def _validated_adapter_shape(name: str, supplied) -> dict:
     adapters_cls, _expected_types = entry
     ser = adapters_cls(data=supplied if isinstance(supplied, dict) else {})
     ser.is_valid(raise_exception=True)
-    return {role: str(value) for role, value in ser.validated_data.items()}
+    shape = {role: str(value) for role, value in ser.validated_data.items()}
+    if name == V1_EXTRACTOR_NAME:
+        resolve_kv_adapters(
+            shape, platform_enabled=settings.AGENT_KV_PLATFORM_MODELS_ENABLED
+        )
+    return shape
 
 
 class ExtractorSerializer(serializers.Serializer):

@@ -9,6 +9,7 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/4.2/ref/settings/
 """
 
+import json
 import logging
 import os
 import re
@@ -640,6 +641,40 @@ AGENT_KV_EXTRACTION_ENABLED = (
 #: rather than accepted into a queue nothing serves.
 AGENT_KV_KV_EXTRACTOR_ENABLED = (
     os.environ.get("AGENT_KV_KV_EXTRACTOR_ENABLED", "false").lower() == "true"
+)
+
+#: Whether a `kv` submit may run on Unstract's own models. When true, a caller
+#: who names no `adapters` (or only some roles) gets platform models for the
+#: rest; when false (on-prem, regions without them) the caller names `llm`,
+#: `lite_llm` and `x2text` as before.
+AGENT_KV_PLATFORM_MODELS_ENABLED = (
+    os.environ.get("AGENT_KV_PLATFORM_MODELS_ENABLED", "false").lower() == "true"
+)
+
+
+def _parse_platform_model_labels(raw: str) -> dict[str, str]:
+    """Role -> display name, echoed in place of a platform model's id.
+
+    Anything that is not a JSON object of strings reads as no labels; the value
+    is deliberately kept out of the log line.
+    """
+    try:
+        labels = json.loads(raw)
+    except ValueError:
+        labels = None
+    if not isinstance(labels, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in labels.items()
+    ):
+        logging.getLogger(__name__).warning(
+            "AGENT_KV_PLATFORM_MODEL_LABELS is not a JSON object of strings; "
+            "ignoring it"
+        )
+        return {}
+    return labels
+
+
+AGENT_KV_PLATFORM_MODEL_LABELS = _parse_platform_model_labels(
+    os.environ.get("AGENT_KV_PLATFORM_MODEL_LABELS") or "{}"
 )
 
 

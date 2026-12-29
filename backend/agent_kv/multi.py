@@ -71,6 +71,7 @@ from agent_kv.constants import (
 from agent_kv.dispatch import dispatch_job, dispatch_terminal_webhook
 from agent_kv.hitl import push_completed_job
 from agent_kv.models import AgentKVJob, JobStatus
+from agent_kv.platform_models import echo_adapters
 from agent_kv.rate_limiter import AgentKVConcurrencyLimiter
 from agent_kv.storage import (
     delete_input,
@@ -716,7 +717,9 @@ def status_extractors(children) -> dict:
                 for name in names
                 if name in stages_json
             ],
-            "adapters": child.adapters or {},
+            "adapters": echo_adapters(
+                child.adapters or {}, settings.AGENT_KV_PLATFORM_MODEL_LABELS
+            ),
         }
         if child.status == JobStatus.FAILED and child.error:
             entry["error"] = child.error

@@ -51,6 +51,7 @@ from agent_kv.openapi_schema import (
     STATUS_SCHEMA,
     SUBMIT_SCHEMA,
 )
+from agent_kv.platform_models import echo_adapters, resolve_kv_adapters
 from agent_kv.queueing import (
     promote_after_release,
     queue_has_room,
@@ -144,9 +145,11 @@ def _status_document(job) -> dict:
     # chose them and is paying for them: a run naming the wrong `llm` id
     # produces a correct-looking result at a different price, and without
     # this the only record is in `usage_v2`, which the caller cannot read.
-    # `{}` only for a job predating the field. Both shipped extractors
-    # now require all three roles, so a new job always carries them.
-    doc["adapters"] = job.adapters or {}
+    # `{}` only for a job predating the field. A platform model is shown by
+    # its configured display name rather than its internal id.
+    doc["adapters"] = echo_adapters(
+        job.adapters or {}, settings.AGENT_KV_PLATFORM_MODEL_LABELS
+    )
     return doc
 
 
@@ -1151,8 +1154,18 @@ class SubmitView(APIView):
         # only by the accident of being the same dict object.
         #
         # Per extractor: each run spends its own adapter set.
+        #
+        # `kv` is then completed to its full four-role map: whatever the caller
+        # did not name runs on platform models (or, with those off, the internal
+        # `ink_llm` follows their `llm`). Every path below builds its jobs from
+        # `entry["adapters"]`, so they all see the complete map.
         for entry in v["extractors"]:
             entry["adapters"] = _resolved_adapters(entry, agent_kv_key)
+            if entry["name"] == V1_EXTRACTOR_NAME:
+                entry["adapters"] = resolve_kv_adapters(
+                    entry["adapters"],
+                    platform_enabled=settings.AGENT_KV_PLATFORM_MODELS_ENABLED,
+                )
 
         # The request is only the narrowest of three sources; the key's own
         # review configuration and the organisation default stand behind it.

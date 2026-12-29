@@ -12,6 +12,7 @@ if not apps.ready:
 
 from django.conf import settings  # noqa: E402
 from django.core.files.uploadedfile import SimpleUploadedFile  # noqa: E402
+from django.test import override_settings  # noqa: E402
 from django.utils import timezone  # noqa: E402
 from rest_framework.parsers import MultiPartParser  # noqa: E402
 from rest_framework.request import Request  # noqa: E402
@@ -22,6 +23,7 @@ from agent_kv.hitl_config import ResolvedHitl  # noqa: E402
 from agent_kv.models import AgentKVJob, AgentKVKey, JobStatus  # noqa: E402
 from agent_kv.rate_limiter import RateDecision, SlotDecision  # noqa: E402
 from agent_kv.tests._factories import kv_key  # noqa: E402
+from unstract.sdk1.constants import PlatformModelIds  # noqa: E402
 
 
 def _post(data=None):
@@ -1775,3 +1777,227 @@ def test_CONFIG_conditions_on_a_table_job_are_refused_here_too(
     assert "hitl_rules" in str(resp.data)
     m_limiter.acquire_slot.assert_not_called()
     m_save.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# `kv` resolves to a full four-role map before dispatch
+# ---------------------------------------------------------------------------
+_KV_ENTRY_KEYS = {"keys": {"total": {"description": "Grand total"}}}
+_PLATFORM_MAP = {role: f"platform:{role}" for role in PlatformModelIds.ROLES}
+
+
+def _kv_view_submit(
+    m_keys, m_limiter, m_save, m_dispatch, adapters, *, options=None, owned=True
+):
+    m_keys.get.return_value = kv_key()
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
+    m_save.side_effect = _stamp_created_at
+    entry = {"name": "kv", "keys": _KV_ENTRY_KEYS["keys"], "options": options or {}}
+    if adapters is not None:
+        entry["adapters"] = adapters
+    with _adapters_owned_by(kv_key().organization_id):
+        return ev.SubmitView.as_view()(_real_multipart_post([entry]))
+
+
+# Innermost first, so the stand-ins arrive as the test's positional arguments in
+# this order: keys, plugin, rate, limiter, stage, save, dispatch.
+_KV_VIEW_PATCHES = [
+    mock.patch.object(AgentKVKey, "objects"),
+    mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate()),
+    mock.patch.object(ev, "check_key_rate", return_value=True),
+    mock.patch.object(ev, "AgentKVConcurrencyLimiter"),
+    mock.patch.object(ev, "stage_input"),
+    mock.patch.object(AgentKVJob, "save", autospec=True),
+    mock.patch.object(ev, "dispatch_job"),
+]
+
+
+def _kv_view_test(fn):
+    for patch in _KV_VIEW_PATCHES:
+        fn = patch(fn)
+    return override_settings(AGENT_KV_KV_EXTRACTOR_ENABLED=True)(fn)
+
+
+@_kv_view_test
+@override_settings(AGENT_KV_PLATFORM_MODELS_ENABLED=True)
+def test_kv_without_adapters_runs_on_platform_models(
+    m_keys, m_plugin, m_rate, m_limiter, m_stage, m_save, m_dispatch
+):
+    resp = _kv_view_submit(m_keys, m_limiter, m_save, m_dispatch, None)
+
+    assert resp.status_code == 202, resp.data
+    assert m_dispatch.call_args.kwargs["adapters"] == _PLATFORM_MAP
+    assert m_dispatch.call_args.args[0].adapters == _PLATFORM_MAP
+
+
+@_kv_view_test
+@override_settings(AGENT_KV_PLATFORM_MODELS_ENABLED=True)
+def test_kv_with_empty_adapters_runs_on_platform_models(
+    m_keys, m_plugin, m_rate, m_limiter, m_stage, m_save, m_dispatch
+):
+    resp = _kv_view_submit(m_keys, m_limiter, m_save, m_dispatch, {})
+
+    assert resp.status_code == 202, resp.data
+    assert m_dispatch.call_args.kwargs["adapters"] == _PLATFORM_MAP
+
+
+@_kv_view_test
+@override_settings(AGENT_KV_PLATFORM_MODELS_ENABLED=False)
+def test_kv_without_adapters_is_refused_when_platform_models_are_off(
+    m_keys, m_plugin, m_rate, m_limiter, m_stage, m_save, m_dispatch
+):
+    resp = _kv_view_submit(m_keys, m_limiter, m_save, m_dispatch, None)
+
+    assert resp.status_code == 400
+    assert "This field is required." in str(resp.data)
+    assert not m_dispatch.called
+
+
+@_kv_view_test
+@override_settings(AGENT_KV_PLATFORM_MODELS_ENABLED=False)
+def test_platform_models_off_keeps_todays_three_roles(
+    m_keys, m_plugin, m_rate, m_limiter, m_stage, m_save, m_dispatch
+):
+    partial = {k: v for k, v in _TABLE_ADAPTERS.items() if k != "lite_llm"}
+    resp = _kv_view_submit(m_keys, m_limiter, m_save, m_dispatch, partial)
+    assert resp.status_code == 400
+    assert "lite_llm" in str(resp.data)
+
+    resp = _kv_view_submit(m_keys, m_limiter, m_save, m_dispatch, _TABLE_ADAPTERS)
+    assert resp.status_code == 202, resp.data
+    job = m_dispatch.call_args.args[0]
+    assert job.adapters == {**_TABLE_ADAPTERS, "ink_llm": _TABLE_ADAPTERS["llm"]}
+    assert m_dispatch.call_args.kwargs["adapters"] == job.adapters
+
+
+@_kv_view_test
+@override_settings(AGENT_KV_PLATFORM_MODELS_ENABLED=True)
+def test_own_llm_keeps_every_llm_role_off_platform_keys(
+    m_keys, m_plugin, m_rate, m_limiter, m_stage, m_save, m_dispatch
+):
+    resp = _kv_view_submit(
+        m_keys, m_limiter, m_save, m_dispatch, {"llm": _TABLE_ADAPTERS["llm"]}
+    )
+
+    assert resp.status_code == 202, resp.data
+    llm = _TABLE_ADAPTERS["llm"]
+    assert m_dispatch.call_args.kwargs["adapters"] == {
+        "llm": llm,
+        "lite_llm": llm,
+        "ink_llm": llm,
+        "x2text": "platform:x2text",
+    }
+
+
+@_kv_view_test
+@override_settings(AGENT_KV_PLATFORM_MODELS_ENABLED=True)
+def test_only_x2text_keeps_platform_llms_and_checks_ownership(
+    m_keys, m_plugin, m_rate, m_limiter, m_stage, m_save, m_dispatch
+):
+    m_keys.get.return_value = kv_key()
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
+    m_save.side_effect = _stamp_created_at
+    entry = {
+        "name": "kv",
+        "keys": _KV_ENTRY_KEYS["keys"],
+        "adapters": {"x2text": _TABLE_ADAPTERS["x2text"]},
+    }
+    other_org = uuid.uuid4()
+    with _adapters_owned_by(other_org):
+        resp = ev.SubmitView.as_view()(_real_multipart_post([entry]))
+    assert resp.status_code == 400
+    assert "no such adapter in this organization" in str(resp.data)
+    assert not m_dispatch.called
+
+    with _adapters_owned_by(kv_key().organization_id):
+        resp = ev.SubmitView.as_view()(_real_multipart_post([entry]))
+    assert resp.status_code == 202, resp.data
+    assert m_dispatch.call_args.kwargs["adapters"] == {
+        **{r: f"platform:{r}" for r in ("llm", "lite_llm", "ink_llm")},
+        "x2text": _TABLE_ADAPTERS["x2text"],
+    }
+
+
+@_kv_view_test
+@override_settings(AGENT_KV_PLATFORM_MODELS_ENABLED=True, AGENT_KV_HIGHLIGHT_ENABLED=True)
+def test_enable_highlight_is_allowed_on_platform_ocr(
+    m_keys, m_plugin, m_rate, m_limiter, m_stage, m_save, m_dispatch
+):
+    resp = _kv_view_submit(
+        m_keys, m_limiter, m_save, m_dispatch, None, options={"enable_highlight": True}
+    )
+
+    assert resp.status_code == 202, resp.data
+    assert m_dispatch.call_args.kwargs["adapters"]["x2text"] == "platform:x2text"
+
+
+@mock.patch.object(ev, "dispatch_job")
+@mock.patch.object(AgentKVJob, "save", autospec=True)
+@mock.patch.object(ev, "stage_input")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@mock.patch.object(ev, "check_key_rate", return_value=True)
+@mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
+@mock.patch.object(AgentKVKey, "objects")
+@override_settings(AGENT_KV_PLATFORM_MODELS_ENABLED=True)
+def test_table_still_requires_its_three_adapters(
+    m_keys, m_plugin, m_rate, m_limiter, m_stage, m_save, m_dispatch
+):
+    m_keys.get.return_value = kv_key()
+    entry = {"name": "table", "keys": {"target_table": "Rent roll"}}
+    resp = ev.SubmitView.as_view()(_real_multipart_post([entry]))
+
+    assert resp.status_code == 400
+    assert "This field is required." in str(resp.data)
+    assert not m_dispatch.called
+
+
+@mock.patch.object(AgentKVJob, "refresh_from_db")
+@mock.patch.object(ev.multi, "dispatch_child", return_value=True)
+@mock.patch.object(ev, "transaction")
+@mock.patch.object(ev, "dispatch_job")
+@mock.patch.object(AgentKVJob, "save", autospec=True)
+@mock.patch.object(ev, "stage_input")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@mock.patch.object(ev, "check_key_rate", return_value=True)
+@mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
+@mock.patch.object(AgentKVKey, "objects")
+@override_settings(
+    AGENT_KV_KV_EXTRACTOR_ENABLED=True, AGENT_KV_PLATFORM_MODELS_ENABLED=True
+)
+def test_a_two_extractor_job_gives_kv_four_roles_and_table_its_own_three(
+    m_keys,
+    m_plugin,
+    m_rate,
+    m_limiter,
+    m_stage,
+    m_save,
+    m_dispatch,
+    m_txn,
+    m_child,
+    m_refresh,
+):
+    m_keys.get.return_value = kv_key()
+    m_limiter.acquire_slot.return_value = SlotDecision(acquired=True)
+    m_save.side_effect = _stamp_created_at
+    kv_own = {"llm": _TABLE_ADAPTERS["llm"], "x2text": _TABLE_ADAPTERS["x2text"]}
+    entries = [
+        {"name": "kv", "keys": _KV_ENTRY_KEYS["keys"], "adapters": kv_own},
+        {
+            "name": "table",
+            "keys": {"target_table": "Rent roll"},
+            "adapters": _TABLE_ADAPTERS,
+        },
+    ]
+    with _adapters_owned_by(kv_key().organization_id):
+        resp = ev.SubmitView.as_view()(_real_multipart_post(entries))
+
+    assert resp.status_code == 202, resp.data
+    saved = {j.extractor: j for (j,), _ in (c for c in m_save.call_args_list)}
+    llm = _TABLE_ADAPTERS["llm"]
+    assert saved["kv"].adapters == {
+        "llm": llm,
+        "lite_llm": llm,
+        "ink_llm": llm,
+        "x2text": _TABLE_ADAPTERS["x2text"],
+    }
+    assert saved["table"].adapters == _TABLE_ADAPTERS

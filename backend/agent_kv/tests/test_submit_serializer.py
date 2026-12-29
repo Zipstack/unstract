@@ -1768,3 +1768,110 @@ def test_a_document_too_deep_to_re_encode_is_a_400_not_a_500():
             reject_unstorable_json({"a": 1}, "extractors")
 
     assert "nested too deeply" in str(caught.value)
+
+
+# ---------------------------------------------------------------------------
+# Platform models off: a kv submit keeps today's exact refusals
+# ---------------------------------------------------------------------------
+def _kv_submit(adapters):
+    entry = {"name": "kv", "keys": {"total": {"description": "Grand total"}}}
+    if adapters is not None:
+        entry["adapters"] = adapters
+    return SubmitSerializer(data=_data(extractors=json.dumps([entry])))
+
+
+@override_settings(AGENT_KV_KV_EXTRACTOR_ENABLED=True)
+def test_a_kv_submit_missing_lite_llm_gets_the_per_field_required_body():
+    adapters = {k: v for k, v in TABLE_ADAPTERS.items() if k != "lite_llm"}
+    s = _kv_submit(adapters)
+    assert not s.is_valid()
+    assert json.loads(json.dumps(s.errors)) == {
+        "extractors": {
+            "extractors[0]": {"lite_llm": ["This field is required."]},
+        }
+    }
+
+
+@override_settings(AGENT_KV_KV_EXTRACTOR_ENABLED=True)
+def test_a_kv_submit_missing_every_role_gets_the_per_field_required_body():
+    s = _kv_submit(None)
+    assert not s.is_valid()
+    required = ["This field is required."]
+    assert json.loads(json.dumps(s.errors)) == {
+        "extractors": {
+            "extractors[0]": {
+                "llm": required,
+                "lite_llm": required,
+                "x2text": required,
+            },
+        }
+    }
+
+
+# ---------------------------------------------------------------------------
+# Platform models on: a kv submit may name fewer roles
+# ---------------------------------------------------------------------------
+_OWN_LLM = "11111111-1111-1111-1111-111111111111"
+
+
+@pytest.mark.parametrize("adapters", [None, {}])
+@override_settings(
+    AGENT_KV_KV_EXTRACTOR_ENABLED=True, AGENT_KV_PLATFORM_MODELS_ENABLED=True
+)
+def test_no_adapters_is_valid_when_platform_models_are_on(adapters):
+    s = _kv_submit(adapters)
+    assert s.is_valid(), _errs(s)
+    assert s.validated_data["extractors"][0]["adapters"] == {}
+
+
+@override_settings(
+    AGENT_KV_KV_EXTRACTOR_ENABLED=True, AGENT_KV_PLATFORM_MODELS_ENABLED=True
+)
+def test_a_single_role_is_valid_when_platform_models_are_on():
+    s = _kv_submit({"llm": _OWN_LLM})
+    assert s.is_valid(), _errs(s)
+    assert s.validated_data["extractors"][0]["adapters"] == {"llm": _OWN_LLM}
+
+
+@override_settings(
+    AGENT_KV_KV_EXTRACTOR_ENABLED=True, AGENT_KV_PLATFORM_MODELS_ENABLED=True
+)
+def test_lite_llm_without_llm_is_refused():
+    s = _kv_submit({"lite_llm": TABLE_ADAPTERS["lite_llm"]})
+    assert not s.is_valid()
+    assert "lite_llm needs llm" in _errs(s)
+
+
+@pytest.mark.parametrize("platform_enabled", [False, True])
+@override_settings(AGENT_KV_KV_EXTRACTOR_ENABLED=True)
+def test_a_caller_cannot_name_a_platform_id(platform_enabled):
+    with override_settings(AGENT_KV_PLATFORM_MODELS_ENABLED=platform_enabled):
+        s = _kv_submit({"llm": "platform:llm"})
+        assert not s.is_valid()
+        assert "llm" in _errs(s)
+
+
+@pytest.mark.parametrize("platform_enabled", [False, True])
+@override_settings(AGENT_KV_KV_EXTRACTOR_ENABLED=True)
+def test_a_caller_cannot_send_ink_llm(platform_enabled):
+    with override_settings(AGENT_KV_PLATFORM_MODELS_ENABLED=platform_enabled):
+        s = _kv_submit({**TABLE_ADAPTERS, "ink_llm": _OWN_LLM})
+        assert not s.is_valid()
+        assert "unknown adapters for extractor 'kv'" in _errs(s)
+        assert "ink_llm" in _errs(s)
+
+
+@override_settings(
+    AGENT_KV_KV_EXTRACTOR_ENABLED=True, AGENT_KV_PLATFORM_MODELS_ENABLED=True
+)
+def test_table_still_requires_its_three_adapters_when_platform_models_are_on():
+    s = SubmitSerializer(
+        data=_data(
+            extractors=json.dumps(
+                [{"name": "table", "keys": TABLE_KEYS, "adapters": {"llm": _OWN_LLM}}]
+            )
+        )
+    )
+    assert not s.is_valid()
+    assert "lite_llm" in _errs(s) and "x2text" in _errs(s)
+    assert "This field is required." in _errs(s)
