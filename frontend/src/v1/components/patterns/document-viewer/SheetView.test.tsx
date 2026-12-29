@@ -1,11 +1,13 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { parseWorkbook } from "@v1/lib/spreadsheet/parseWorkbook";
 import type { SheetMeta, SpreadsheetFailure } from "@v1/lib/spreadsheet/types";
 import {
   expectNoA11yViolations,
   installResizeObserver,
   stubLayout,
 } from "@v1/test";
+import { sampleWorkbook, workbookBytes } from "@v1/test/fixtures/spreadsheets";
 import { createRef } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PdfPageListHandle } from "./PdfPageList";
@@ -14,6 +16,8 @@ import {
   BLOCK_ROWS,
   columnName,
   MAX_CACHED_CHARS,
+  MAX_MERGE_BLOCKS,
+  MAX_MERGES_SHOWN,
   SheetView,
 } from "./SheetView";
 
@@ -85,7 +89,6 @@ async function renderSheets(
       {...props}
     />,
   );
-  // Let the fetched blocks arrive.
   await act(async () => {
     await Promise.resolve();
   });
@@ -409,6 +412,42 @@ describe("SheetView", () => {
     expect(firstBlockReads()).toBe(2);
   });
 
+  it("bounds the blocks and boxes of merges that reach the sheet's far corner", async () => {
+    const rowCount = 100 * BLOCK_ROWS;
+    const columnCount = 100 * BLOCK_COLUMNS;
+    const merges = Array.from({ length: 10_000 }, (_, i) => ({
+      top: Math.floor(i / 100) * BLOCK_ROWS,
+      left: (i % 100) * BLOCK_COLUMNS,
+      bottom: rowCount - 1,
+      right: columnCount - 1,
+    }));
+    const empty = vi.fn(
+      async (_request: Parameters<typeof readBlock>[0]) => [] as string[][],
+    );
+    const { container } = await renderSheets(
+      [sheet({ rowCount, columnCount, merges })],
+      { readBlock: empty },
+    );
+    const body = scrollBody(container);
+    await act(async () => {
+      body.scrollTop = 24 * (rowCount - 10);
+      body.scrollLeft = 96 * (columnCount - 3);
+      fireEvent.scroll(body);
+      await Promise.resolve();
+    });
+    const blocks = new Set(
+      empty.mock.calls.map(([r]) => `${r.rowStart}:${r.columnStart}`),
+    );
+    // The rows and the columns move in two passes, each with its own nearest.
+    expect(blocks.size).toBeLessThanOrEqual(2 * MAX_MERGE_BLOCKS + 4);
+    expect(
+      container.querySelectorAll("[data-merge]").length,
+    ).toBeLessThanOrEqual(MAX_MERGES_SHOWN);
+    expect(
+      blocks.has(`${rowCount - BLOCK_ROWS}:${columnCount - BLOCK_COLUMNS}`),
+    ).toBe(true);
+  });
+
   it("draws a merged range as one box with its first cell's text", async () => {
     const { container } = await renderSheets([
       sheet({
@@ -439,6 +478,18 @@ describe("SheetView", () => {
     ) as HTMLElement;
     expect(cell.style.getPropertyValue("--w")).toBe("150px");
     expect(cell.style.getPropertyValue("--h")).toBe("40px");
+  });
+
+  it("renders a viewport's worth of rows for a file of 1 px rows", async () => {
+    const book = sampleWorkbook(400);
+    book.Sheets.Data["!rows"] = Array.from({ length: 402 }, () => ({ hpx: 1 }));
+    const [parsed] = parseWorkbook(workbookBytes(book, "xlsx")).sheets;
+    await renderSheets([parsed.meta]);
+    const rows = screen.getByRole("table", { name: "Data" });
+    // 320 px of view and ten rows of overscan each way.
+    expect(within(rows).getAllByRole("row").length).toBeLessThanOrEqual(
+      320 / 16 + 2 * 10 + 1,
+    );
   });
 
   it("offers Load all for a cut-short sheet", async () => {
@@ -523,7 +574,6 @@ describe("SheetView", () => {
     expect(scrollBody(container)).toBe(body);
     expect(body.scrollTop).toBe(24 * 5000);
     expect(document.activeElement).toBe(body);
-    // The rows in view are read again, from the reloaded sheet.
     expect(readBlock).toHaveBeenCalledWith(
       expect.objectContaining({ rowStart: 50 * BLOCK_ROWS }),
     );
