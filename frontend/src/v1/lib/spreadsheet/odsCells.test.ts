@@ -153,6 +153,14 @@ describe("repeatedCells against SheetJS", () => {
       ),
     ],
     [
+      "an error cell with no paragraph",
+      utf8(
+        document(
+          '<table:table-row table:number-rows-repeated="30"><table:table-cell office:value-type="string" calcext:value-type="error" office:string-value="#N/A" table:number-columns-repeated="40"></table:table-cell></table:table-row>',
+        ),
+      ),
+    ],
+    [
       "stray closing tags, each repeating the last cell",
       utf8(
         document(

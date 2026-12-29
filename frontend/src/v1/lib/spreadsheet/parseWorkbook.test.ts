@@ -1,4 +1,7 @@
 import {
+  LIBREOFFICE_REPEATED_TABLE,
+  odsDocument,
+  odsWithContent,
   sampleWorkbook,
   withEntryText,
   workbookBytes,
@@ -206,6 +209,69 @@ describe("parseWorkbook", () => {
     expect(parseWorkbook(bytes, 10_000).sheets[0].meta.loadable).toBe(true);
     const all = sheetAt(parseSheets(bytes, 0, 500_000), 0).meta;
     expect(all).toMatchObject({ rowCount: 20_000, loadable: false });
+  });
+
+  it("shows every column LibreOffice wrote as one repeated cell", () => {
+    const ods = odsWithContent(odsDocument(LIBREOFFICE_REPEATED_TABLE));
+    const [sheet] = parseWorkbook(ods).sheets;
+    expect(sheet.meta).toMatchObject({
+      rowCount: 2,
+      columnCount: 3,
+      truncated: false,
+    });
+    expect(
+      readBlock(sheet, {
+        rowStart: 0,
+        rowEnd: 2,
+        columnStart: 0,
+        columnEnd: 3,
+      }),
+    ).toEqual([
+      ["1", "1", "1"],
+      ["2", "2", "2"],
+    ]);
+  });
+
+  it("shows the cells an xlsx holds past its stated dimension", () => {
+    const rows = Array.from({ length: 100 }, (_, r) =>
+      Array.from({ length: 5 }, (_, c) => r * 5 + c),
+    );
+    const xlsx = withEntryText(
+      workbookBytes(bookWith(utils.aoa_to_sheet(rows)), "xlsx"),
+      "xl/worksheets/sheet1.xml",
+      (xml) =>
+        xml.replace(/<dimension ref="[^"]*"\/>/, '<dimension ref="A1:B2"/>'),
+    );
+    const [sheet] = parseWorkbook(xlsx).sheets;
+    expect(sheet.meta).toMatchObject({
+      rowCount: 100,
+      columnCount: 5,
+      totalRows: 100,
+      truncated: false,
+    });
+    expect(
+      readBlock(sheet, {
+        rowStart: 99,
+        rowEnd: 100,
+        columnStart: 4,
+        columnEnd: 5,
+      }),
+    ).toEqual([["499"]]);
+  });
+
+  it("builds no cell for an ods's empty or covered repeats", () => {
+    const ods = odsWithContent(
+      odsDocument(
+        '<table:table table:name="S"><table:table-row><table:table-cell><text:p>a</text:p></table:table-cell><table:covered-table-cell table:number-columns-repeated="1000000"/><table:table-cell table:number-columns-repeated="1000000"></table:table-cell></table:table-row></table:table>',
+      ),
+    );
+    const [sheet] = parseWorkbook(ods).sheets;
+    const built = sheet.cells.reduce(
+      (count, row) =>
+        count + (row ?? []).filter((cell) => cell !== undefined).length,
+      0,
+    );
+    expect(built).toBe(1);
   });
 
   it("sizes a sheet by its cells, not by a claim within the limit", () => {

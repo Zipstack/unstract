@@ -1,8 +1,12 @@
 import {
   craftedZip,
   encryptedXlsxBytes,
+  odsDocument,
+  odsWithContent,
   sampleWorkbook,
+  storedZip,
   withDeclaredSize,
+  withEntryText,
   workbookBytes,
   zipBytes,
 } from "@v1/test/fixtures/spreadsheets";
@@ -184,5 +188,132 @@ describe("preflight", () => {
   it("refuses an ods whose manifest cannot be read", async () => {
     const ods = zipBytes({ [MANIFEST]: "x".repeat(2 * 1024 * 1024) });
     expect(await preflight(ods, "ods")).toEqual({ kind: "unsupported" });
+  });
+});
+
+describe("preflight on markup SheetJS expands", () => {
+  const TOO_LARGE = { kind: "too-large", limit: "unpacked" };
+  const SHEET = "xl/worksheets/sheet1.xml";
+  const utf8 = (text: string) => new TextEncoder().encode(text);
+  const xlsx = () => workbookBytes(sampleWorkbook(), "xlsx");
+  const table = (rows: string) =>
+    odsDocument(`<table:table table:name="S">${rows}</table:table>`);
+
+  it("refuses a hyperlink over more cells than the limit", async () => {
+    const link = (ref: string) =>
+      withEntryText(xlsx(), SHEET, (xml) =>
+        xml.replace(
+          "</sheetData>",
+          `</sheetData><hyperlinks><hyperlink ref="${ref}" display="x"/></hyperlinks>`,
+        ),
+      );
+    expect(await preflight(link("A1:XFD1048576"), "xlsx")).toEqual(TOO_LARGE);
+    expect(await preflight(link("A1:B20"), "xlsx")).toBeNull();
+  });
+
+  it("refuses a column range past Excel's last column", async () => {
+    const columns = (max: string) =>
+      withEntryText(xlsx(), SHEET, (xml) =>
+        xml.replace(
+          "<sheetData",
+          `<cols><col min="1" max="${max}" width="9" customWidth="1"/></cols><sheetData`,
+        ),
+      );
+    expect(await preflight(columns("20000000"), "xlsx")).toEqual(TOO_LARGE);
+    expect(await preflight(columns("16384"), "xlsx")).toBeNull();
+  });
+
+  it("refuses an ods that repeats a long text across many cells", async () => {
+    const long = `<text:p>${"x".repeat(100_000)}</text:p>`;
+    const repeated = (columns: number) =>
+      odsWithContent(
+        table(
+          `<table:table-row><table:table-cell table:number-columns-repeated="${columns}">${long}</table:table-cell></table:table-row>`,
+        ),
+      );
+    expect(await preflight(repeated(1000), "ods")).toEqual(TOO_LARGE);
+    expect(await preflight(repeated(10), "ods")).toBeNull();
+  });
+
+  it("refuses an ods whose text:s asks for too many spaces", async () => {
+    const spaces = (count: number) =>
+      odsWithContent(
+        table(
+          `<table:table-row><table:table-cell><text:p>a<text:s text:c="${count}"/>b</text:p></table:table-cell></table:table-row>`,
+        ),
+      );
+    expect(await preflight(spaces(100_000_000), "ods")).toEqual(TOO_LARGE);
+    expect(await preflight(spaces(20), "ods")).toBeNull();
+  });
+
+  it("refuses an ods whose paragraph is closed again and again", async () => {
+    const closes = (count: number) =>
+      odsWithContent(
+        table(
+          `<table:table-row><table:table-cell><text:p>${"x".repeat(1000)}${"</text:p>".repeat(count)}</table:table-cell></table:table-row>`,
+        ),
+      );
+    expect(await preflight(closes(100_000), "ods")).toEqual(TOO_LARGE);
+    expect(await preflight(closes(1), "ods")).toBeNull();
+  });
+
+  const hostile = table(
+    '<table:table-row table:number-rows-repeated="4000000"><table:table-cell><text:p>x</text:p></table:table-cell></table:table-row>',
+  );
+  const odsEntries = [
+    {
+      name: "mimetype",
+      data: utf8("application/vnd.oasis.opendocument.spreadsheet"),
+    },
+    { name: "META-INF/manifest.xml", data: utf8("<manifest:manifest/>") },
+  ];
+
+  it("refuses an entry whose local header gives another name", async () => {
+    const renamed = storedZip([
+      ...odsEntries,
+      { name: "content.xmm", localName: "content.xml", data: utf8(hostile) },
+    ]);
+    expect(await preflight(renamed, "ods")).toEqual({ kind: "unsupported" });
+  });
+
+  it("reads a stored entry as far as SheetJS does when the central zip64 size is larger", async () => {
+    const benign = hostile.indexOf("<table:table-row");
+    const zip = storedZip([
+      ...odsEntries,
+      {
+        name: "content.xml",
+        data: utf8(hostile),
+        localSize: benign,
+        centralZip64Compressed: utf8(hostile).length,
+      },
+    ]);
+    expect(await preflight(zip, "ods")).toEqual(TOO_LARGE);
+  });
+
+  it("refuses a workbook SheetJS would read as xlsb", async () => {
+    const binary = withEntryText(xlsx(), "[Content_Types].xml", (xml) =>
+      xml.replace('PartName="/xl/workbook.xml"', 'PartName="/xl/workbook.bin"'),
+    );
+    expect(await preflight(binary, "xlsx")).toEqual({ kind: "unsupported" });
+  });
+
+  it("refuses a sheet SheetJS would read with its binary reader", async () => {
+    const binary = withEntryText(xlsx(), "xl/_rels/workbook.xml.rels", (xml) =>
+      xml.replace("worksheets/sheet1.xml", "worksheets/sheet1.bin"),
+    );
+    expect(await preflight(binary, "xlsx")).toEqual({ kind: "unsupported" });
+  });
+
+  it("passes an xlsm whose macros sit in a .bin part", async () => {
+    const macros = withEntryText(
+      workbookBytes(sampleWorkbook(), "xlsm"),
+      "xl/_rels/workbook.xml.rels",
+      (xml) =>
+        xml.replace(
+          "</Relationships>",
+          '<Relationship Id="rId99" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="vbaProject.bin"/></Relationships>',
+        ),
+    );
+    expect(await preflight(macros, "xlsm")).toBeNull();
   });
 });

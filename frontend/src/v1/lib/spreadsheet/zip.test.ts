@@ -106,6 +106,29 @@ describe("readZipDirectory", () => {
     expect(readZipDirectory(zip).entries[0].method).toBe(8);
   });
 
+  it("refuses an entry whose local header names it differently", () => {
+    expect(
+      problemOf(() =>
+        readZipDirectory(
+          craftedZip({ name: "a.txt", localName: "content.xml" }),
+        ),
+      ),
+    ).toBe("malformed");
+  });
+
+  it("names an entry by its bytes, one character each, as SheetJS does", () => {
+    const zip = craftedZip({ name: "é.xml" });
+    expect(readZipDirectory(zip).entries[0].name).toBe("\u00c3\u00a9.xml");
+  });
+
+  it("takes a stored entry's size from the central zip64 record when the local header has extras", () => {
+    const zip = craftedZip({ localZip64: 5, centralZip64Compressed: 40 });
+    expect(readZipDirectory(zip).entries[0].storedSize).toBe(40);
+    // Without a local extra field SheetJS keeps the local size.
+    const plain = craftedZip({ centralZip64Compressed: 40 });
+    expect(readZipDirectory(plain).entries[0].storedSize).toBe(5);
+  });
+
   it("refuses an entry whose local header is missing", () => {
     const zip = craftedZip({});
     zip[0] = 0;
@@ -238,6 +261,21 @@ describe("measureUnpacked", () => {
     await expect(
       measureUnpacked(short, readZipDirectory(short), MAX_UNPACKED_BYTES),
     ).rejects.toBeInstanceOf(ZipError);
+  });
+
+  it("counts every entry toward one total", async () => {
+    const zip = zipBytes({
+      "a.xml": "a".repeat(600),
+      "b.xml": "b".repeat(600),
+    });
+    expect(await measureUnpacked(zip, readZipDirectory(zip), 1000)).toBe(1200);
+  });
+
+  it("counts a stored entry by the size SheetJS copies", async () => {
+    const zip = craftedZip({ localZip64: 5, centralZip64Compressed: 40 });
+    expect(
+      await measureUnpacked(zip, readZipDirectory(zip), MAX_UNPACKED_BYTES),
+    ).toBe(40);
   });
 
   it("counts a stored entry by the size its local header gives", async () => {

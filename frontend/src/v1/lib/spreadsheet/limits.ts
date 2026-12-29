@@ -17,6 +17,19 @@ export const MAX_UNPACKED_BYTES = 100 * 1024 * 1024;
  */
 export const MAX_REPEATED_CELLS = 1_000_000;
 
+/**
+ * Characters of text an ods may make SheetJS build beyond its own: the text
+ * of repeated cells is copied into each, and a paragraph closed twice is
+ * read twice. A crafted file asks for gigabytes.
+ */
+export const MAX_ODS_TEXT = 50_000_000;
+
+/**
+ * Spaces an ods's `text:s` elements may ask for in all. SheetJS builds each
+ * run with an array as long as the run.
+ */
+export const MAX_ODS_SPACES = 5_000_000;
+
 /** Rows read from each sheet on open; a longer sheet says it was cut short. */
 export const DEFAULT_SHEET_ROWS = 10_000;
 
