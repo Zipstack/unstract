@@ -179,7 +179,6 @@ describe("openSpreadsheet", () => {
     const waiting = failureOf(rows);
     vi.advanceTimersByTime(100);
     expect(await info).toEqual({ kind: "timeout" });
-    // Only the request that ran out of time timed out; the rest were waiting.
     expect(await waiting).toEqual({ kind: "stopped" });
     expect(worker.terminated).toBe(true);
     expect(await failureOf(handle.loadAll(0))).toEqual({ kind: "stopped" });
