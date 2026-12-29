@@ -40,6 +40,9 @@ let items = [
   },
 ];
 
+// HTTP's type for bytes of unknown kind.
+const UNKNOWN_TYPE = "application/octet-stream";
+
 const viewTypes = {
   original: "ORIGINAL",
   extract: "EXTRACT",
@@ -371,6 +374,21 @@ function DocumentManager({ generateIndex, handleUpdateTool, handleDocChange }) {
 
   const handleGetDocsError = (err, viewType) => {
     if (viewType === viewTypes.original) {
+      // The text preview can't read some spreadsheets (an ods, an xls
+      // libmagic only calls a container); the original-file endpoint can,
+      // so the name decides.
+      const format = canFetchOriginal
+        ? spreadsheetFormatOf(UNKNOWN_TYPE, selectedDoc?.document_name)
+        : null;
+      if (format) {
+        setFileData({ blob: null, mimeType: UNKNOWN_TYPE });
+        fetchSpreadsheet(
+          selectedDoc?.document_id,
+          selectedDoc?.document_name,
+          format,
+        );
+        return;
+      }
       setFileData({});
     }
     if (err?.response?.status === 404) {

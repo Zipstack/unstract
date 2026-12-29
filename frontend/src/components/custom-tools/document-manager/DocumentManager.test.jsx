@@ -60,6 +60,9 @@ function backend({
     if (url.includes("/document/")) {
       return original;
     }
+    if (url.includes("view_type=ORIGINAL") && originalType === null) {
+      return Promise.reject({ response: { status: 500 } });
+    }
     if (url.includes("view_type=ORIGINAL")) {
       return Promise.resolve({
         data: { data: "Preview not available", mime_type: originalType },
@@ -173,14 +176,34 @@ describe("DocumentManager with an Excel document", () => {
     expect(documentRequests()).toHaveLength(2);
   });
 
-  it("places a file libmagic only calls a container by its name", async () => {
-    store.selectedDoc = { document_id: "doc-1", document_name: "old.xls" };
-    backend({ originalType: "application/CDFV2" });
+  it.each([
+    ["sheet.ods", "ods"],
+    ["old.xls", "xls"],
+  ])("previews %s by its name when the text preview can't read it", async (name, format) => {
+    store.selectedDoc = { document_id: "doc-1", document_name: name };
+    backend({ originalType: null });
     renderManager();
 
     expect(await screen.findByTestId("sheet-preview")).toHaveTextContent(
-      "xls old.xls 5",
+      `${format} ${name} 5`,
     );
+    expect(screen.getByText("Spreadsheet View")).toBeInTheDocument();
+  });
+
+  it("downloads nothing when the text preview fails for a file that isn't a spreadsheet", async () => {
+    store.selectedDoc = { document_id: "doc-1", document_name: "notes.docx" };
+    backend({ originalType: null });
+    renderManager();
+
+    await waitFor(() =>
+      expect(
+        axiosPrivate.mock.calls.some(([{ url }]) =>
+          url.includes("view_type=ORIGINAL"),
+        ),
+      ).toBe(true),
+    );
+    expect(documentRequests()).toEqual([]);
+    expect(screen.queryByTestId("sheet-preview")).not.toBeInTheDocument();
   });
 
   it("says so when the download fails", async () => {
