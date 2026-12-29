@@ -502,6 +502,42 @@ def test_page_cap_rejected():
         assert "pages" in str(s.errors).lower()
 
 
+def _blank_pdf_upload(pages: int, name="long.pdf"):
+    """A real PDF of `pages` empty pages, built by hand (no PDF library needed)."""
+    objs = ["<< /Type /Catalog /Pages 2 0 R >>"]
+    kids = " ".join(f"{3 + i} 0 R" for i in range(pages))
+    objs.append(f"<< /Type /Pages /Kids [{kids}] /Count {pages} >>")
+    objs += ["<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] >>"] * pages
+    out = b"%PDF-1.4\n"
+    offsets = []
+    for n, body in enumerate(objs, start=1):
+        offsets.append(len(out))
+        out += f"{n} 0 obj\n{body}\nendobj\n".encode()
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode()
+    out += b"".join(f"{o:010d} 00000 n \n".encode() for o in offsets)
+    out += (
+        f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\n"
+        f"startxref\n{xref}\n%%EOF\n"
+    ).encode()
+    return SimpleUploadedFile(name, out, content_type="application/pdf")
+
+
+def test_page_cap_default_is_500():
+    """Reads the real settings module: no fixture sets the cap here."""
+    assert settings.AGENT_KV_MAX_PAGES == 500
+
+
+def test_a_500_page_pdf_is_accepted_and_501_refused():
+    """With the default cap, not a fixture's: 500 pages pass, 501 do not."""
+    ok = SubmitSerializer(data=_data(file=_blank_pdf_upload(500)))
+    assert ok.is_valid(), ok.errors
+    assert ok.file_specs[0]["pages_total"] == 500
+    over = SubmitSerializer(data=_data(file=_blank_pdf_upload(501)))
+    assert not over.is_valid()
+    assert "Document has 501 pages; max is 500" in str(over.errors)
+
+
 def test_the_cap_counts_the_WHOLE_document_even_for_a_one_page_range():
     """A page range does not reduce what is OCR'd, so it must not reduce the cap.
 

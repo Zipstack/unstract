@@ -43,7 +43,7 @@ OPERATION_TABLE_EXTRACT_API = "table_extract_api"
 #: entry here plus its options serializer, stage list and -- where the executor
 #: requires adapters -- its adapters serializer, AND its entry in the
 #: acceptance gate (`_EXTRACTOR_ENABLE_FLAGS` in `execution_serializers.py` --
-#: a setting name to gate it, or `_UNGATED` to accept it everywhere, with
+#: the setting name that gates it, with
 #: `test_every_routed_extractor_has_a_gate_entry` deriving the requirement from
 #: this table so the step cannot be skipped). An earlier revision named this
 #: step while the gate was a single `if` on one hard-coded name, so there was

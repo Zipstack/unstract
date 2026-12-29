@@ -417,15 +417,15 @@ Not exposed (D6): model choice, challenger model, `parallel_pages`, thinking bud
   has no pre-OCR page concept — it is capped by file size only at submit time (the
   engine enforces a post-OCR virtual-page cap).
   - **The cap is on the DOCUMENT, and a page range does not reduce it.** It is
-    checked against `pages_total`, so pages 1–50 of a 400-page PDF is refused
-    under a 100-page cap exactly as the whole document would be.
+    checked against `pages_total`, so pages 1–50 of a 600-page PDF is refused
+    under a 500-page cap exactly as the whole document would be.
 
     This reads as unfriendly until you look at what a range actually costs. The
     engine renders every page and OCRs the whole file — `X2Text.process` is
     given the input path and no range — and `page_start`/`page_end` then choose
     which of the rendered pages the extraction agents read. So pages 1–5 of a
-    400-page document costs 400 pages of OCR and is billed for 400. Capping the
-    range would let a caller buy 400 pages of OCR under a 100-page limit.
+    600-page document costs 600 pages of OCR and is billed for 600. Capping the
+    range would let a caller buy 600 pages of OCR under a 500-page limit.
 
     The worker refuses on the same quantity (cloud `api_binding.py`), which is
     the other half of the reason: a submit cap on anything else accepts
@@ -2636,18 +2636,21 @@ beyond `docker compose up`:
    `terminationGracePeriodSeconds` in `charts/unstract-platform/values.yaml`, which
    already documents this ("Its ceiling is task_time_limit=3600s... note the chart's
    bare TASK_TIME_LIMIT is NOT read; only EXECUTOR_TASK_TIME_LIMIT / CELERY_*").
-   At the 100-page cap (`AGENT_KV_MAX_PAGES`) with `extraction_mode="per-page"`,
+   At the 500-page cap (`AGENT_KV_MAX_PAGES`, default `500`) with `extraction_mode="per-page"`,
    `parallel_pages=4`, and both QA and challenge enabled (the worst-case option
    combination), the arithmetic worked out in Task 9's report is: each of
-   `key_extractor` → `kv_qa` → `kv_challenger` fans 100 pages across 4 workers (25
+   `key_extractor` → `kv_qa` → `kv_challenger` fans 500 pages across 4 workers (125
    sequential rounds), each round up to ~99s if its slowest call needs a *full* retry
-   backoff (`SDKLLMClient`'s `_DEFAULT_MAX_RETRIES=8`) — 25 × 99s = 2,475s per stage,
-   3 stages sequential = **7,425s**, a gap of **3,825s (over 2x)** against the real
-   3,600s baseline, not the 225s a 7,200s baseline would suggest. That 7,425s figure
-   assumes every single call across all 300 (100 pages × 3 stages) hits the full
+   backoff (`SDKLLMClient`'s `_DEFAULT_MAX_RETRIES=8`) — 125 × 99s = 12,375s per stage,
+   3 stages sequential = **37,125s**, a gap of **33,525s (over 10x)** against the real
+   3,600s baseline (at the earlier 100-page cap the same method gave 7,425s, about
+   2x). That 37,125s figure
+   assumes every single call across all 1,500 (500 pages × 3 stages) hits the full
    8-retry backoff, which is not realistic — a real call is ~10-30s, so a full run at
-   the page cap is closer to **~2,000-2,500s** in practice; the 7,425s number is a
-   theoretical ceiling for capacity planning, not an expected duration.
+   the page cap is closer to **~10,000-12,500s** in practice (the same method scaled
+   five times from the earlier ~2,000-2,500s); both numbers are the cap's worst case,
+   a theoretical ceiling for capacity planning, not an expected duration, and either
+   way a near-cap per-page document does not fit the 3,600s baseline.
    **Recommendation: do not raise the fleet-wide time limit preemptively.**
    `EXECUTOR_TASK_TIME_LIMIT` is fleet-wide — every executor task (every plugin, not
    just Agent-KV) inherits it, and it's coupled to `workerPgExecutor`'s PG-visibility
@@ -2885,6 +2888,18 @@ beyond `docker compose up`:
     > `docker/scripts/release-notes/README.md` explains why a mis-keyed note
     > fails asymmetrically.
 
+13. **Extractor and model settings — set them in `backend/.env`.**
+    - `AGENT_KV_TABLE_EXTRACTOR_ENABLED` (default `true`): accept `table` submits.
+      Leave it on for OSS and on-prem; set it `false` only where `table` is not to be
+      served. It is independent of `AGENT_KV_KV_EXTRACTOR_ENABLED` (item 11).
+    - `AGENT_KV_PLATFORM_MODELS_ENABLED` (default `false`): let a `kv` submit that
+      names no `llm` run on Unstract-run models. Leave it `false` wherever those models
+      are not provided.
+    - `AGENT_KV_PLATFORM_MODEL_LABELS` (default `{}`): display name per role, echoed in
+      status instead of the internal id.
+    - `AGENT_KV_MAX_PAGES` now defaults to `500` (it was `100`); the sizing in item 9
+      is the worst case at that cap.
+
 ## 12. Environment reference
 
 All `AGENT_KV_*` settings (`backend/backend/settings/base.py`), each `os.environ.get`
@@ -2895,7 +2910,7 @@ with the default shown:
 | `AGENT_KV_PATH_PREFIX` | `api/v1/agentic-extract` | Public URL prefix, under the platform API prefix (whitelisted past tenant middleware). Pinned in an existing `.env`, it wins over this default — see §11. |
 | `AGENT_KV_MAX_FILE_SIZE_MB` | `50` | Submit-time file size cap. |
 | `AGENT_KV_ABANDONED_SLOT_GRACE_SECONDS` | `3600` | How long after CANCELLATION a cancelled job's executor is presumed dead, so the sweep's phase 3 may release the concurrency slot it still holds. Must stay **below** `rate_limiter.SLOT_TTL_SECONDS` (6 h) or the window is empty and the phase silently releases nothing. |
-| `AGENT_KV_MAX_PAGES` | `100` | Pre-OCR cap on the pages of the DOCUMENT for PDFs — checked against `pages_total`, **not** against the `page_start`/`page_end` range (§6.1), because the whole file is OCR'd and billed whatever the range. The cloud worker refuses on the same quantity. Excel has no pre-OCR page concept, so it takes the engine's post-OCR virtual-page cap instead; images are not accepted. |
+| `AGENT_KV_MAX_PAGES` | `500` | Pre-OCR cap on the pages of the DOCUMENT for PDFs — checked against `pages_total`, **not** against the `page_start`/`page_end` range (§6.1), because the whole file is OCR'd and billed whatever the range. The cloud worker refuses on the same quantity. Excel has no pre-OCR page concept, so it takes the engine's post-OCR virtual-page cap instead; images are not accepted. |
 | `AGENT_KV_MAX_CALCULATIONS_BYTES` | `20000` | Byte cap on the optional `calculations` field. |
 | `AGENT_KV_MAX_CUSTOM_DATA_BYTES` | `20000` | Byte cap on the submit `custom_data` object. It is stored on the job row, echoed in every status and result response for a job that sent it, and substituted into billed prompt text, so it is capped for three separate reasons. The cap is re-checked on the RESOLVED text, because substitution can expand a within-cap template by the whole allowance per placeholder. |
 | `AGENT_KV_HIGHLIGHT_ENABLED` | `false` | Gates `enable_highlight` on both extractors and `enable_word_confidence` on `kv`, which is the only extractor that accepts it (`table` refuses the field outright — see §3); a submit asking for a gated option while off is a 400. Off ships the previous behaviour exactly: no highlight block in the result. Neither extractor pays an OCR or LLM call for these options in either state — both already request the OCR line metadata — so the gate exists to hold the result shape stable, not to hold spend down. |
@@ -2916,8 +2931,11 @@ with the default shown:
 | `AGENT_KV_STUCK_JOB_GRACE_SECONDS` | `21600` | Age (from `dispatched_at`) before a `DISPATCHED`/`RUNNING` job is eligible for the sweep's stuck-job phase — force-failed as `"Job timed out"` (6 hours). |
 | `AGENT_KV_CALCULATIONS_ENABLED` | `false` | Gates the submit `calculations` field; the engine cannot execute it yet, so submit 400s while this is off. |
 | `AGENT_KV_STRUCTURED_OUTPUT_ENABLED` | `false` | Gates the submit `structured_output` field; the engine cannot execute it yet, so submit 400s while this is off. |
-| `AGENT_KV_EXTRACTION_ENABLED` | `true` | The STOP for ALL agentic extraction, whatever each extractor's own flag says. `false` refuses every new submit AND stops the queued backlog being promoted, so nothing further is dispatched or billed; queued rows keep their payloads and resume when it is set back to `true` — but only inside `AGENT_KV_RESULT_TTL_DAYS`, since the TTL arm of the queue-expiry sweep deliberately does *not* stand down with this flag (see `docs/AGENT_KV_RATE_LIMITING.md`). This is the lever to reach for in an incident: `AGENT_KV_KV_EXTRACTOR_ENABLED` below gates only `kv`, and `table` has no flag of its own. |
+| `AGENT_KV_EXTRACTION_ENABLED` | `true` | The STOP for ALL agentic extraction, whatever each extractor's own flag says. `false` refuses every new submit AND stops the queued backlog being promoted, so nothing further is dispatched or billed; queued rows keep their payloads and resume when it is set back to `true` — but only inside `AGENT_KV_RESULT_TTL_DAYS`, since the TTL arm of the queue-expiry sweep deliberately does *not* stand down with this flag (see `docs/AGENT_KV_RATE_LIMITING.md`). This is the lever to reach for in an incident: `AGENT_KV_KV_EXTRACTOR_ENABLED` and `AGENT_KV_TABLE_EXTRACTOR_ENABLED` below each gate one extractor. |
 | `AGENT_KV_KV_EXTRACTOR_ENABLED` | `false` | Whether this deployment accepts `kv` submits at all. Set `true` only where the executor fleet drains `celery_executor_agentic_kv`; otherwise a `kv` submit 400s with `extractor 'kv' is not enabled on this deployment`. See §11 item 11. |
+| `AGENT_KV_TABLE_EXTRACTOR_ENABLED` | `true` | Whether this deployment accepts `table` submits at all. Defaults `true`, so OSS and on-prem behave as before; set `false` where only `kv` is served, after which a `table` submit 400s with `extractor 'table' is not enabled on this deployment`. Independent of `AGENT_KV_KV_EXTRACTOR_ENABLED`; `AGENT_KV_EXTRACTION_ENABLED=false` still refuses both. See §11 item 13. |
+| `AGENT_KV_PLATFORM_MODELS_ENABLED` | `false` | Whether a `kv` submit that names no `llm` may run on Unstract-run (platform) models. Leave `false` on deployments without them: the caller then names `llm`, `lite_llm` and `x2text` as before. See §11 item 13. |
+| `AGENT_KV_PLATFORM_MODEL_LABELS` | `{}` | JSON object, role -> display name, echoed in the status document in place of a platform model's internal id. Not secret. A value that is not a JSON object of strings reads as no labels. See §11 item 13. |
 | `AGENT_KV_STORAGE_DIR_PREFIX` | `unstract/agent_kv` | Bucket-rooted object-store root for staged inputs/results (`{prefix}/{org_id}/{job_id}/…`), mirroring `WORKFLOW_EXECUTION_DIR_PREFIX`/`API_EXECUTION_DIR_PREFIX`. The **first segment is the bucket** and must already exist. The cloud executor reads the same variable and keys its OCR cache under `{prefix}/{org_id}/cache/…`, so both fleets must agree. Trailing `/` is stripped. |
 | `AGENT_KV_FILE_STORAGE_CREDENTIALS` | *(none — must be set)* | JSON credentials for the `AGENT_KV` `FileStorageType` (`unstract/filesystem`), same shape as `WORKFLOW_EXECUTION_FILE_STORAGE_CREDENTIALS`: `{"provider": "minio", "credentials": {"endpoint_url": "...", "key": "...", "secret": "..."}}`. |
 

@@ -97,12 +97,8 @@ def _refuse_job_level_option(unknown: set) -> None:
 SUPPORTED_EXTRACTORS = tuple(EXTRACTOR_ROUTES)
 
 
-#: Sentinel for an extractor that needs no deployment flag.
-_UNGATED = object()
-
-#: Distinct from `_UNGATED`: "nobody decided", which refuses. Keeping them
-#: separate is the whole point -- one sentinel for both made a forgotten entry
-#: indistinguishable from a deliberate no-gate decision.
+#: "Nobody decided", which refuses. A sentinel rather than `None`/absence so a
+#: forgotten entry is a distinct, loggable state and not a quiet default.
 _NO_DECISION = object()
 
 #: Which setting, if any, gates each ROUTED extractor's acceptance at submit.
@@ -115,14 +111,15 @@ _NO_DECISION = object()
 #: which is verbatim the 202-into-an-undrained-queue shape
 #: `settings/base.py` calls the worst available.
 #:
-#: `_UNGATED` is explicit, not an omission: `table` ships accepted everywhere
-#: and says so here. `test_every_routed_extractor_has_a_gate_entry` derives
-#: the requirement from `EXTRACTOR_ROUTES`, the way the queue wiring and the
+#: Every routed extractor names its setting: `kv` and `table` each have their
+#: own flag, and `table`'s defaults to true so OSS and on-prem accept it as
+#: before. `test_every_routed_extractor_has_a_gate_entry` derives the
+#: requirement from `EXTRACTOR_ROUTES`, the way the queue wiring and the
 #: billing backstop already do, so adding a route without deciding its gate
 #: fails a test rather than silently defaulting to open.
-_EXTRACTOR_ENABLE_FLAGS: dict[str, object] = {
+_EXTRACTOR_ENABLE_FLAGS: dict[str, str] = {
     V1_EXTRACTOR_NAME: "AGENT_KV_KV_EXTRACTOR_ENABLED",
-    TABLE_EXTRACTOR_NAME: _UNGATED,
+    TABLE_EXTRACTOR_NAME: "AGENT_KV_TABLE_EXTRACTOR_ENABLED",
 }
 
 
@@ -157,17 +154,17 @@ def enabled_extractors() -> tuple[str, ...]:
     test's `override_settings` -- is the thing that decides, not the order the
     module happened to be imported in.
     """
-    # The master stop, checked BEFORE the per-extractor table, because the table
-    # cannot express it: `table` is `_UNGATED` by decision, so no combination of
-    # per-extractor flags refuses everything. `settings/base.py`'s clamp warning
-    # names this setting as the way to stop agentic extraction, and that promise
-    # is only true if it is honoured here, ahead of `_UNGATED`.
+    # The master stop, checked BEFORE the per-extractor table: it stops every
+    # extractor whatever its own flag says, including a flag a later extractor
+    # adds. `settings/base.py`'s clamp warning names this setting as the way to
+    # stop agentic extraction, and that promise is only true if it is honoured
+    # here, ahead of the per-extractor flags.
     if not settings.AGENT_KV_EXTRACTION_ENABLED:
         return ()
     enabled = []
     for name in SUPPORTED_EXTRACTORS:
         # One lookup, and a MISSING entry refuses. An earlier version used
-        # `.get(name, _UNGATED)`, which made the no-decision case accept
+        # a default of "accept", which made the no-decision case accept
         # everywhere -- and because `or` short-circuits, the `[name]` lookup
         # that would have raised was unreachable. That is the
         # 202-into-an-undrained-queue shape this table exists to prevent, so
@@ -179,12 +176,9 @@ def enabled_extractors() -> tuple[str, ...]:
                 name,
                 "agent_kv: extractor %r is routed but has no entry in "
                 "_EXTRACTOR_ENABLE_FLAGS; refusing it at submit. Add a setting "
-                "name to gate it, or _UNGATED to accept it everywhere.",
+                "name to gate it.",
                 name,
             )
-            continue
-        if gate is _UNGATED:
-            enabled.append(name)
             continue
         # `getattr(settings, gate, False)` conflated two different things, one
         # level below the conflation `_NO_DECISION` was introduced to end: a

@@ -409,6 +409,54 @@ def test_table_is_unaffected_when_kv_is_disabled():
     assert s.is_valid(), str(s.errors)
 
 
+@override_settings(AGENT_KV_TABLE_EXTRACTOR_ENABLED=False)
+def test_table_is_refused_when_its_setting_is_off():
+    from agent_kv.execution_serializers import ExtractorSerializer
+
+    s = ExtractorSerializer(
+        data={"name": "table", "keys": {"target_table": "Line items"}}
+    )
+    assert not s.is_valid()
+    msg = str(s.errors)
+    assert "extractor 'table' is not enabled on this deployment" in msg, msg
+    assert "unknown extractor" not in msg, msg
+
+
+def test_table_setting_defaults_on_in_the_real_settings_module():
+    """Read without an override, so OSS and on-prem keep accepting `table`."""
+    import backend.settings.base as base
+
+    assert base.AGENT_KV_TABLE_EXTRACTOR_ENABLED is True
+
+
+def test_table_and_kv_settings_are_independent():
+    from agent_kv.execution_serializers import enabled_extractors
+
+    cases = {
+        (True, True): {V1_EXTRACTOR_NAME, TABLE_EXTRACTOR_NAME},
+        (True, False): {V1_EXTRACTOR_NAME},
+        (False, True): {TABLE_EXTRACTOR_NAME},
+        (False, False): set(),
+    }
+    for (kv_on, table_on), expected in cases.items():
+        with override_settings(
+            AGENT_KV_KV_EXTRACTOR_ENABLED=kv_on,
+            AGENT_KV_TABLE_EXTRACTOR_ENABLED=table_on,
+        ):
+            assert set(enabled_extractors()) == expected, (kv_on, table_on)
+
+
+def test_the_master_stop_still_refuses_both():
+    from agent_kv.execution_serializers import enabled_extractors
+
+    with override_settings(
+        AGENT_KV_EXTRACTION_ENABLED=False,
+        AGENT_KV_KV_EXTRACTOR_ENABLED=True,
+        AGENT_KV_TABLE_EXTRACTOR_ENABLED=True,
+    ):
+        assert enabled_extractors() == ()
+
+
 def test_enabled_extractors_tracks_the_flag_in_both_directions():
     """Pins the derivation itself, not just one branch of it."""
     from django.test import override_settings as _os
@@ -438,7 +486,7 @@ def test_every_routed_extractor_has_a_gate_entry():
     ACCEPTED by default the moment it was routed: a 202, a staged file, a
     concurrency slot, and a row in DISPATCHED until the sweep force-fails it.
 
-    `_UNGATED` is a valid answer and `table` gives it. Silence is not.
+    Every route names the setting that gates it. Silence is not an answer.
     """
     from agent_kv.constants import EXTRACTOR_ROUTES
     from agent_kv.execution_serializers import _EXTRACTOR_ENABLE_FLAGS
@@ -446,8 +494,7 @@ def test_every_routed_extractor_has_a_gate_entry():
     missing = set(EXTRACTOR_ROUTES) - set(_EXTRACTOR_ENABLE_FLAGS)
     assert not missing, (
         f"routed with no acceptance-gate entry: {sorted(missing)}. Add each to "
-        "`_EXTRACTOR_ENABLE_FLAGS` -- a setting name to gate it, or `_UNGATED` "
-        "to accept it everywhere."
+        "`_EXTRACTOR_ENABLE_FLAGS` with the setting name that gates it."
     )
 
 
@@ -468,20 +515,17 @@ def test_every_gate_setting_name_exists_in_the_real_settings_module():
     """
     from django.conf import settings
 
-    from agent_kv.execution_serializers import (
-        _EXTRACTOR_ENABLE_FLAGS,
-        _UNGATED,
-    )
+    from agent_kv.execution_serializers import _EXTRACTOR_ENABLE_FLAGS
 
     undefined = [
         (name, gate)
         for name, gate in _EXTRACTOR_ENABLE_FLAGS.items()
-        if gate is not _UNGATED and not hasattr(settings, gate)
+        if not hasattr(settings, gate)
     ]
     assert not undefined, (
         "these extractors are gated on settings this deployment does not "
         f"define, so they refuse unconditionally: {undefined}. Declare each in "
-        "backend/backend/settings/base.py or use _UNGATED."
+        "backend/backend/settings/base.py."
     )
 
 
@@ -556,8 +600,8 @@ def test_the_master_stop_refuses_every_routed_extractor():
 
     Derived from `EXTRACTOR_ROUTES` rather than naming `kv` and `table`,
     because the defect this guards against is precisely an extractor that
-    nothing stops: `table` is `_UNGATED` by decision, so no combination of
-    per-extractor flags refuses everything, and the clamp warning in
+    nothing stops: the per-extractor flags are independent switches, so no
+    combination of them is a stop for everything, and the clamp warning in
     `settings/base.py` points operators at this setting as the way to stop
     agentic extraction. Before queueing, `AGENT_KV_CONCURRENT_LIMIT=0` really
     did refuse every submit; this is the lever that replaces it.
@@ -569,7 +613,6 @@ def test_the_master_stop_refuses_every_routed_extractor():
     from agent_kv.constants import EXTRACTOR_ROUTES
     from agent_kv.execution_serializers import (
         _EXTRACTOR_ENABLE_FLAGS,
-        _UNGATED,
         enabled_extractors,
     )
 

@@ -322,7 +322,7 @@ AGENT_KV_MAX_FILE_SIZE_MB = int(os.environ.get("AGENT_KV_MAX_FILE_SIZE_MB", 50))
 AGENT_KV_WEBHOOK_INSECURE_ALLOW_HTTP_PRIVATE = os.environ.get(
     "AGENT_KV_WEBHOOK_INSECURE_ALLOW_HTTP_PRIVATE", ""
 ).lower() in ("1", "true", "yes")
-AGENT_KV_MAX_PAGES = int(os.environ.get("AGENT_KV_MAX_PAGES", 100))
+AGENT_KV_MAX_PAGES = int(os.environ.get("AGENT_KV_MAX_PAGES", 500))
 AGENT_KV_MAX_CALCULATIONS_BYTES = int(
     os.environ.get("AGENT_KV_MAX_CALCULATIONS_BYTES", 20_000)
 )
@@ -595,9 +595,9 @@ AGENT_KV_STRUCTURED_OUTPUT_ENABLED = (
 )
 
 # The one lever that stops ALL agentic extraction, whatever each extractor's own
-# gate says. It exists because the per-extractor flags do not add up to a stop:
-# `table` is deliberately `_UNGATED` in `_EXTRACTOR_ENABLE_FLAGS` and has no flag
-# of its own, so `AGENT_KV_KV_EXTRACTOR_ENABLED=false` leaves it extracting. The
+# gate says. It exists because the per-extractor flags are separate switches and
+# do not add up to a stop: `AGENT_KV_KV_EXTRACTOR_ENABLED=false` leaves `table`
+# extracting, and the reverse. The
 # clamp warning above points operators here, and before queueing the thing it
 # pointed at was `AGENT_KV_CONCURRENT_LIMIT=0`, which really did refuse every
 # submit -- so removing that stop without providing this one would take a lever
@@ -641,6 +641,14 @@ AGENT_KV_EXTRACTION_ENABLED = (
 #: rather than accepted into a queue nothing serves.
 AGENT_KV_KV_EXTRACTOR_ENABLED = (
     os.environ.get("AGENT_KV_KV_EXTRACTOR_ENABLED", "false").lower() == "true"
+)
+
+#: Whether this deployment ACCEPTS `table` submits. True by default so OSS and
+#: on-prem behave as they always have; a deployment that serves `kv` only sets
+#: it false. Independent of `AGENT_KV_KV_EXTRACTOR_ENABLED`, and both sit below
+#: the `AGENT_KV_EXTRACTION_ENABLED` master stop.
+AGENT_KV_TABLE_EXTRACTOR_ENABLED = (
+    os.environ.get("AGENT_KV_TABLE_EXTRACTOR_ENABLED", "true").lower() == "true"
 )
 
 #: Whether a `kv` submit may run on Unstract's own models. When true, a caller
