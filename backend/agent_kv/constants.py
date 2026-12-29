@@ -12,7 +12,20 @@
 #: carry which one it ran" -- `AgentKVJob.extractor` has carried the name since
 #: migration 0002. The second said `kv` was "the one extractor this deployment
 #: does NOT accept", which was true only while the engine was unshipped.
+from unstract.agent_kv_schema.compile import SchemaCaps
+
 V1_EXTRACTOR_NAME = "kv"
+
+#: The caps every backend compile of a `kv` keys schema uses: submit validation,
+#: the `correct_from_custom_data` pass and the validate endpoint. They bound how
+#: large a schema the API accepts: 1,500 scalar fields (`max_leaves`) and 40
+#: top-level lists (`max_arrays`); a list's columns, depth and the other limits
+#: keep the compiler's defaults. `nested_rows` is on because the engine compiles
+#: `kv` schemas with it on, so a list of records (or a list of values) inside a
+#: list row is accepted here exactly when the engine can run it. A different
+#: number here would make the API refuse schemas the engine handles, or accept
+#: ones a later compile rejects.
+KV_SCHEMA_CAPS = SchemaCaps(nested_rows=True, max_leaves=1500, max_arrays=40)
 
 STAGE_NAMES = [
     "document_processing",

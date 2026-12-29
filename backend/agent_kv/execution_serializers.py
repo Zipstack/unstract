@@ -16,6 +16,7 @@ from agent_kv import custom_data, presigned
 from agent_kv.constants import (
     EXTRACTOR_ROUTES,
     HITL_QUEUE_NAME_RE,
+    KV_SCHEMA_CAPS,
     TABLE_EXTRACTOR_NAME,
     V1_EXTRACTOR_NAME,
 )
@@ -977,7 +978,7 @@ class ExtractorSerializer(serializers.Serializer):
         # recompiles. So the dead attribute is gone rather than left to read as
         # plumbing that exists. What this call is for is the 400 below.
         try:
-            compile_schema(spec)
+            compile_schema(spec, KV_SCHEMA_CAPS)
         except SchemaError as e:
             raise serializers.ValidationError({"keys": str(e)})
         return spec
@@ -1663,7 +1664,7 @@ class SubmitSerializer(serializers.Serializer):
         for entry in data.get("extractors") or []:
             if entry.get("name") != V1_EXTRACTOR_NAME:
                 continue
-            for spec in compile_schema(entry["keys"]).key_specs:
+            for spec in compile_schema(entry["keys"], KV_SCHEMA_CAPS).key_specs:
                 if not spec.correct_from_custom_data:
                     continue
                 if not custom_data.has_correction_source(

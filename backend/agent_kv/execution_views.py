@@ -14,6 +14,7 @@ from rest_framework.views import APIView
 
 from agent_kv import job_log, multi, presigned, queueing, result_shape
 from agent_kv.constants import (
+    KV_SCHEMA_CAPS,
     LLM_WHISPERER_ADAPTER_ID,
     MULTI_EXTRACTOR_NAME,
     STAGE_NAMES_BY_EXTRACTOR,
@@ -1637,7 +1638,7 @@ class ValidateView(APIView):
         if spec is None:
             return Response({"detail": "body must include 'keys'"}, status=400)
         try:
-            compiled = compile_schema(spec)
+            compiled = compile_schema(spec, KV_SCHEMA_CAPS)
         except SchemaError as e:
             return Response({"valid": False, "error": str(e)}, status=200)
         return Response(
