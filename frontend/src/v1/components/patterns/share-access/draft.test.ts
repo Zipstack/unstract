@@ -2,6 +2,7 @@ import type { OrgGroup, OrgMember, ShareAccess } from "@v1/services/sharing";
 import { shareAccess } from "@v1/test/fixtures/sharing";
 import { describe, expect, it } from "vitest";
 import {
+  ADMIN_VIEWER_HINT,
   accessRows,
   addPrincipals,
   canDropOwner,
@@ -128,6 +129,22 @@ describe("planChanges", () => {
     ).toEqual([]);
   });
 
+  it("leaves out an admin added at Can use, but keeps one already shared with", () => {
+    const admins = new Set(["4"]);
+    const withAdmin = addPrincipals(before, [userValue("4")]);
+    expect(planChanges(shareAccess, withAdmin, SELF, admins)).toEqual([]);
+    expect(
+      planChanges(shareAccess, promoteToOwner(withAdmin, "4"), SELF, admins),
+    ).toEqual([{ kind: "addOwner", userId: "4" }]);
+    const shared: ShareAccess = {
+      ...shareAccess,
+      sharedUsers: [{ id: "4", email: "root@example.com" }],
+    };
+    expect(
+      planChanges(shared, removeViewer(draftFrom(shared), "4"), SELF, admins),
+    ).toEqual([{ kind: "share", update: { sharedUsers: [] } }]);
+  });
+
   it("sends only the axes that changed", () => {
     expect(planChanges(shareAccess, setOrgShare(before, true), SELF)).toEqual([
       { kind: "share", update: { sharedToOrg: true } },
@@ -198,9 +215,18 @@ describe("accessRows", () => {
   it("lists an admin added to the people, so they can be made co-owner", () => {
     const draft = addPrincipals(draftFrom(shareAccess), [userValue("4")]);
     expect(draft.viewers).toContain("4");
-    expect(accessRows(draft, sources).find((r) => r.id === "4")?.role).toBe(
-      "viewer",
-    );
+    const row = accessRows(draft, sources).find((r) => r.id === "4");
+    expect(row?.role).toBe("viewer");
+    expect(row?.detail).toBe(ADMIN_VIEWER_HINT);
+  });
+
+  it("shows an admin already shared with by e-mail, not the hint", () => {
+    const access: ShareAccess = {
+      ...shareAccess,
+      sharedUsers: [{ id: "4", email: "root@example.com" }],
+    };
+    const rows = accessRows(draftFrom(access), { ...sources, access });
+    expect(rows.find((r) => r.id === "4")?.detail).toBe("root@example.com");
   });
 
   it("names people and groups the directory no longer holds", () => {

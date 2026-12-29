@@ -99,9 +99,13 @@ export function ShareAccessForm({
   }
 
   const memberIds = useMemo(() => new Set(members.map((m) => m.id)), [members]);
+  const adminIds = useMemo(
+    () => new Set(members.filter((m) => m.isAdmin).map((m) => m.id)),
+    [members],
+  );
   const rows = accessRows(draft, { access, members, groups, selfId });
   const withPicked = stagedDraft(draft, picked);
-  const steps = planChanges(access, withPicked, selfId);
+  const steps = planChanges(access, withPicked, selfId, adminIds);
   const listId = useId();
   const frozen = applying || locked;
 

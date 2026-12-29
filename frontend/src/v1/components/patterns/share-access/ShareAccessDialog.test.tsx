@@ -333,7 +333,9 @@ it("keeps the last-owner guard when an admin only gets Can use", async () => {
   await user.type(picker, "root");
   await user.click(await screen.findByRole("option", { name: /root/ }));
   await user.click(within(dialog).getByRole("button", { name: "Add" }));
-  expect(rowNames(dialog)).toContain("rootroot@example.comCan use");
+  expect(rowNames(dialog)).toContain(
+    "rootAdmins already have access. Make them a co-owner to give ownership.Can use",
+  );
   expect(
     within(dialog).queryByRole("button", {
       name: "Access for ada@example.com",
@@ -342,6 +344,32 @@ it("keeps the last-owner guard when an admin only gets Can use", async () => {
   expect(
     within(dialog).getByText(/You are the only owner/),
   ).toBeInTheDocument();
+  // Nothing to save: the admin's Can use row is never written.
+  expect(within(dialog).getByRole("button", { name: "Apply" })).toBeDisabled();
+});
+
+it("leaves an admin at Can use out of the share, so no viewer row or e-mail", async () => {
+  const calls: Call[] = [];
+  mockApi(...adapterHandlers(calls));
+  const { user } = renderV1(<Harness />);
+  const dialog = await openDialog();
+  const picker = within(dialog).getByRole("combobox", {
+    name: "Add people or groups",
+  });
+  await user.click(picker);
+  await user.type(picker, "root");
+  await user.click(await screen.findByRole("option", { name: /root/ }));
+  await user.clear(picker);
+  await user.type(picker, "margaret@");
+  await user.click(await screen.findByRole("option", { name: /margaret/ }));
+  await user.click(within(dialog).getByRole("button", { name: "Add" }));
+  await user.click(within(dialog).getByRole("button", { name: "Apply" }));
+  await waitFor(() => expect(calls).toHaveLength(1));
+  expect(calls[0]).toEqual({
+    method: "POST",
+    path: path("/adapter/r-1/share/"),
+    body: { shared_users: [3, 6] },
+  });
 });
 
 it("never offers back an owner removed in this draft", async () => {
@@ -487,7 +515,10 @@ it("stops at a failed step, says what was saved and shows the access as it is no
     ),
   );
   const onClosed = vi.fn();
-  const { user } = renderV1(<Harness onClosed={onClosed} />);
+  const onApplied = vi.fn();
+  const { user } = renderV1(
+    <Harness onClosed={onClosed} onApplied={onApplied} />,
+  );
   const dialog = await openDialog();
   await user.click(
     within(dialog).getByRole("button", {
@@ -503,6 +534,8 @@ it("stops at a failed step, says what was saved and shows the access as it is no
   expect(alert).toHaveTextContent("req-7");
   expect(calls.map((c) => c.method)).toEqual(["POST"]);
   expect(onClosed).not.toHaveBeenCalled();
+  // The saved step changed ownership, so the caller's list must refresh too.
+  expect(onApplied).toHaveBeenCalledTimes(1);
   // Read again: Linus is a co-owner now, and the draft starts from that.
   await waitFor(() =>
     expect(rowNames(dialog)).toContain("linuslinus@example.comCo-owner"),
@@ -829,7 +862,8 @@ it("says nothing was saved when the first step fails", async () => {
     ),
     ...adapterHandlers([]),
   );
-  const { user } = renderV1(<Harness />);
+  const onApplied = vi.fn();
+  const { user } = renderV1(<Harness onApplied={onApplied} />);
   const dialog = await openDialog();
   await user.click(
     within(dialog).getByRole("switch", {
@@ -840,6 +874,7 @@ it("says nothing was saved when the first step fails", async () => {
   expect(await within(dialog).findByRole("alert")).toHaveTextContent(
     "No changes were saved; your changes are still here to try again.",
   );
+  expect(onApplied).not.toHaveBeenCalled();
   expect(
     within(dialog).getByRole("switch", {
       name: "Share with everyone in Example Org",

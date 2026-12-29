@@ -48,7 +48,7 @@ shareable resource adds one there: backend URLs live only in `services/`.
 | `orgShareDescription` | `string` | the switch's second line |
 | `allowOrgShare` | `boolean`, default `true` | false hides the organisation-wide switch |
 | `canEdit` | `boolean` | the resource decides (owner or admin); false shows the list with Close only |
-| `onApplied` | `() => void` | after a successful Apply, e.g. to refresh the list |
+| `onApplied` | `() => void` | after an Apply that saved anything, also one that stopped partway, e.g. to refresh the list |
 
 ## Behaviour
 
@@ -63,7 +63,9 @@ shareable resource adds one there: backend URLs live only in `services/`.
   (`PrincipalPicker`). Never offered: yourself, service accounts, anyone or
   any group already listed, and an owner removed in this draft (adding them
   back would drop their ownership first; Cancel brings them back). Admins are
-  offered, so a resource whose only owner left can get an owner again.
+  offered, so a resource whose only owner left can get an owner again. An
+  admin left at Can use is not saved (they already have access, and the share
+  would e-mail them); their row says so.
 - **Organisation-wide.** With the switch on, the list shows owners and
   co-owners only and the picker is hidden. People and groups stay shared
   underneath, so switching it off again brings them back.

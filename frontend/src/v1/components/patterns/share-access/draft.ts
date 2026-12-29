@@ -126,14 +126,19 @@ const sameSet = <T>(a: readonly T[], b: readonly T[]): boolean =>
  * The calls Apply makes, in order: new owners first (the backend refuses to
  * remove the last owner, and promotes a viewer in place), then other owners
  * removed, then the share, then the caller's own removal, after which they
- * may no longer be able to retry.
+ * may no longer be able to retry. An admin added at Can use is left out:
+ * admins already see everything, and the share would e-mail them.
  */
 export function planChanges(
   access: ShareAccess,
   draft: ShareDraft,
   selfId: string,
+  adminIds: ReadonlySet<string> = new Set(),
 ): readonly ApplyStep[] {
   const before = draftFrom(access);
+  const viewers = draft.viewers.filter(
+    (id) => before.viewers.includes(id) || !adminIds.has(id),
+  );
   const added = draft.owners.filter((id) => !before.owners.includes(id));
   const dropped = before.owners.filter((id) => !draft.owners.includes(id));
   const update: {
@@ -141,8 +146,8 @@ export function planChanges(
     sharedGroups?: readonly number[];
     sharedToOrg?: boolean;
   } = {};
-  if (!sameSet(before.viewers, draft.viewers)) {
-    update.sharedUsers = draft.viewers;
+  if (!sameSet(before.viewers, viewers)) {
+    update.sharedUsers = viewers;
   }
   if (!sameSet(before.groups, draft.groups)) {
     update.sharedGroups = draft.groups;
@@ -178,6 +183,9 @@ export type AccessRow = Readonly<{
   isSelf: boolean;
 }>;
 
+export const ADMIN_VIEWER_HINT =
+  "Admins already have access. Make them a co-owner to give ownership.";
+
 export const ROLE_LABELS: Readonly<Record<AccessRole, string>> = {
   owner: "Owner",
   "co-owner": "Co-owner",
@@ -211,17 +219,28 @@ export function accessRows(
   const known = new Map(
     [...access.owners, ...access.sharedUsers].map((u) => [u.id, u.email]),
   );
+  const savedViewers = new Set(access.sharedUsers.map((u) => u.id));
   const person = (id: string, role: AccessRole): AccessRow => {
     const email = memberById.get(id)?.email ?? known.get(id) ?? null;
+    // The row planChanges leaves out.
+    const unsavedAdmin =
+      role === "viewer" &&
+      !savedViewers.has(id) &&
+      memberById.get(id)?.isAdmin === true;
+    let detail = email ?? "";
+    if (unsavedAdmin) {
+      detail = ADMIN_VIEWER_HINT;
+    } else if (!email || !memberById.has(id)) {
+      // A departed owner keeps an e-mail on the owner row, so membership decides.
+      detail = "No longer in the organisation";
+    }
     return {
       key: `user:${id}`,
       role,
       id,
       name: email ? nameFromEmail(email) : `User ${id}`,
       email,
-      // A departed owner keeps an e-mail on the owner row, so membership decides.
-      detail:
-        email && memberById.has(id) ? email : "No longer in the organisation",
+      detail,
       isSelf: id === selfId,
     };
   };

@@ -194,6 +194,10 @@ export function ShareAccessDialog({
                   handleOpenChange(false);
                 },
                 onError: (failure) => {
+                  if (failure.applied > 0) {
+                    // Saved steps can change the caller's rows (is_owner).
+                    onApplied?.();
+                  }
                   if (failure.applied === 0 || targetRef.current !== started) {
                     return;
                   }
