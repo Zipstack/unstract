@@ -1780,8 +1780,9 @@ under `extractors.table`:
 Lines of a page that say exactly the same are normally returned as separate rows.
 Some can still come back as one:
 
-* lines with other text between them, such as a note, a subtotal or a heading. The
-  second one may be a payment slip or a summary that prints the row again;
+* lines with other text between them, such as a note, a subtotal or a heading, when
+  all or most of the rows on one side of that text are repeats of rows on the other.
+  They may be a payment slip or a summary that prints the rows again;
 * lines that follow each other in a table with subtables;
 * lines on either side of a page break;
 * lines that say part of what another line of the page says. Lines with the same row
