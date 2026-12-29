@@ -532,8 +532,7 @@ class PromptStudioRegistryHelper:
             # Stringified so the value does not depend on DRF's renderer to
             # leave this dict, and so it compares like-for-like against
             # `function_name`, which DRF's UUIDField already renders as a str.
-            # `fetch_tools_descriptions` emits no such key at all, so consumers
-            # must treat a missing key and `None` alike.
+            # Consumers must treat a missing key and `None` alike.
             custom_tool_id = prompts.get(JsonSchemaKey.CUSTOM_TOOL)
             tool_metadata[JsonSchemaKey.PROMPT_STUDIO_TOOL_ID] = (
                 str(custom_tool_id) if custom_tool_id is not None else None

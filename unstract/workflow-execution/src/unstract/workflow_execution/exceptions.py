@@ -78,7 +78,7 @@ class FileMetadataJsonNotFound(Exception):
 
 
 class ContainerToolNotSupportedError(Exception):
-    """A workflow step uses a tool that ran in its own container via the tool runner."""
+    """A workflow uses a tool other than a Prompt Studio exported tool."""
 
     def __init__(self, tool_ids: list[str]) -> None:
         self.tool_ids = tool_ids

@@ -14,6 +14,7 @@ from unstract.sdk1.constants import AdapterTypes
 from unstract.tool_registry.dto import Spec, Tool
 from unstract.tool_registry.tool_registry import ToolRegistry
 from unstract.tool_registry.tool_utils import ToolUtils
+from unstract.workflow_execution.exceptions import ContainerToolNotSupportedError
 
 # Import agentic registry if available (cloud-only feature)
 try:
@@ -57,6 +58,25 @@ class ToolProcessor:
                 f"{ToolProcessor.TOOL_NOT_IN_REGISTRY_MESSAGE}: {tool_uid}"
             )
         return tool
+
+    @staticmethod
+    def is_registry_tool(tool_uid: str) -> bool:
+        """Whether the tool is defined in the tool registry JSONs.
+
+        Registry tools are keyed by function name; Prompt Studio and agentic
+        tools are keyed by their registry UUIDs, so they never match.
+        """
+        return ToolRegistry().get_tool_by_uid(tool_uid) is not None
+
+    @staticmethod
+    def ensure_tool_can_run(tool_uid: str) -> None:
+        """Refuse a registry tool: only Prompt Studio exported tools can run.
+
+        Raises:
+            ContainerToolNotSupportedError: if the tool is a registry tool.
+        """
+        if ToolProcessor.is_registry_tool(tool_uid):
+            raise ContainerToolNotSupportedError([tool_uid])
 
     @staticmethod
     def get_default_settings(tool: Tool) -> dict[str, str]:
@@ -132,12 +152,9 @@ class ToolProcessor:
     @staticmethod
     def get_tool_list(user: User) -> list[dict[str, Any]]:
         """Function to get a list of tools."""
-        tool_registry = ToolRegistry()
-        prompt_studio_tools: list[dict[str, Any]] = (
+        tool_list: list[dict[str, Any]] = (
             PromptStudioRegistryHelper.fetch_json_for_registry(user)
         )
-        tool_list: list[dict[str, Any]] = tool_registry.fetch_tools_descriptions()
-        tool_list = tool_list + prompt_studio_tools
 
         # Add agentic studio tools if available (cloud-only feature)
         if IS_AGENTIC_REGISTRY_AVAILABLE:

@@ -102,7 +102,7 @@ class WorkflowExecutionService:
             }
 
     def reject_container_tools(self) -> None:
-        """Fail a workflow whose tools could only run through the tool runner.
+        """Fail a workflow whose tool is not a Prompt Studio exported tool.
 
         Raises:
             ContainerToolNotSupportedError: always.

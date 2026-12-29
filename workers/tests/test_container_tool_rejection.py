@@ -1,4 +1,4 @@
-"""A workflow whose tool only ran through the tool runner fails with an explicit error."""
+"""A workflow whose tool is not a Prompt Studio exported tool fails with an explicit error."""
 
 from unittest.mock import MagicMock, patch
 
@@ -42,82 +42,73 @@ def execution_service():
     return service
 
 
-class TestContainerToolRejection:
-    def test_error_names_the_tool_and_says_it_is_unsupported(self):
-        message = str(ContainerToolNotSupportedError(["classify", "text_extractor"]))
+def _run_file(worker_service, execution_service) -> bool:
+    context = MagicMock()
+    context.file_data.manual_review_config = {}
+    context.file_hash.file_hash = "hash"
+    return worker_service._execute_workflow_with_service(
+        execution_service=execution_service,
+        file_processing_context=context,
+        file_name="invoice.pdf",
+        workflow_file_execution_id="",
+        execution_id="exec-1",
+        workflow_id="wf-1",
+    )
 
-        assert "'classify', 'text_extractor'" in message
-        assert "no longer supported" in message
-        assert "Prompt Studio" in message
+
+class TestContainerToolRejection:
+    def test_error_names_the_tools(self):
+        error = ContainerToolNotSupportedError(["classify", "text_extractor"])
+
+        assert error.tool_ids == ["classify", "text_extractor"]
+        assert "'classify', 'text_extractor'" in str(error)
 
     @patch("unstract.workflow_execution.workflow_execution.LogPublisher")
     def test_reject_publishes_the_error_to_the_execution_logs(
         self, log_publisher, execution_service
     ):
-        with pytest.raises(ContainerToolNotSupportedError):
+        with pytest.raises(ContainerToolNotSupportedError) as exc_info:
             execution_service.reject_container_tools()
 
+        assert exc_info.value.tool_ids == ["classify"]
         log_publisher.log_workflow.assert_called_once()
         args = log_publisher.log_workflow.call_args.args
-        assert "'classify'" in args[1]
+        assert args[1] == str(exc_info.value)
         assert args[2] == LogLevel.ERROR.value
 
     @patch("unstract.workflow_execution.workflow_execution.LogPublisher")
-    @patch(f"{_SERVICE}._execute_structure_tool_workflow")
-    def test_non_structure_workflow_is_rejected_before_any_tool_runs(
-        self, execute_structure, _log_publisher, execution_service
+    @patch(f"{_SERVICE}._build_and_execute_workflow")
+    @patch(f"{_SERVICE}._prepare_workflow_input_file")
+    @patch(f"{_SERVICE}._compile_workflow", return_value=True)
+    def test_file_fails_with_the_error_before_the_input_is_copied(
+        self, _compile, prepare, build, _log_publisher, execution_service
     ):
         from shared.workflow.execution.service import WorkerWorkflowExecutionService
 
-        with pytest.raises(ContainerToolNotSupportedError) as exc_info:
-            WorkerWorkflowExecutionService()._build_and_execute_workflow(
-                execution_service, "invoice.pdf"
-            )
+        worker_service = WorkerWorkflowExecutionService()
 
-        assert exc_info.value.tool_ids == ["classify"]
-        execute_structure.assert_not_called()
+        assert _run_file(worker_service, execution_service) is False
+        assert worker_service._last_execution_error == str(
+            ContainerToolNotSupportedError(["classify"])
+        )
+        prepare.assert_not_called()
+        build.assert_not_called()
 
     @patch("unstract.workflow_execution.workflow_execution.LogPublisher")
-    @patch(f"{_SERVICE}._execute_structure_tool_workflow")
+    @patch(f"{_SERVICE}._build_and_execute_workflow")
+    @patch(f"{_SERVICE}._prepare_workflow_input_file", return_value=None)
+    @patch(f"{_SERVICE}._compile_workflow", return_value=True)
     def test_structure_workflow_still_runs(
-        self, execute_structure, _log_publisher, execution_service
+        self, _compile, prepare, build, log_publisher, execution_service
     ):
         from shared.workflow.execution.service import WorkerWorkflowExecutionService
 
         execution_service.tool_instances = [
             _tool_instance("tool-uuid", "unstract/tool-structure")
         ]
-
-        WorkerWorkflowExecutionService()._build_and_execute_workflow(
-            execution_service, "invoice.pdf"
-        )
-
-        execute_structure.assert_called_once_with(
-            execution_service, "invoice.pdf", False
-        )
-
-    @patch("unstract.workflow_execution.workflow_execution.LogPublisher")
-    @patch(f"{_SERVICE}._prepare_workflow_input_file", return_value=None)
-    @patch(f"{_SERVICE}._compile_workflow", return_value=True)
-    def test_file_execution_fails_with_the_error_as_its_message(
-        self, _compile, _prepare, _log_publisher, execution_service
-    ):
-        from shared.workflow.execution.service import WorkerWorkflowExecutionService
-
         worker_service = WorkerWorkflowExecutionService()
-        context = MagicMock()
-        context.file_data.manual_review_config = {}
 
-        succeeded = worker_service._execute_workflow_with_service(
-            execution_service=execution_service,
-            file_processing_context=context,
-            file_name="invoice.pdf",
-            workflow_file_execution_id="",
-            execution_id="exec-1",
-            workflow_id="wf-1",
-        )
-
-        assert succeeded is False
-        assert worker_service._last_execution_error == str(
-            ContainerToolNotSupportedError(["classify"])
-        )
+        assert _run_file(worker_service, execution_service) is True
+        prepare.assert_called_once()
+        build.assert_called_once()
+        log_publisher.log_workflow.assert_not_called()

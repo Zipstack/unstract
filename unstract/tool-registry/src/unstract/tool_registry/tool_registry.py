@@ -4,7 +4,7 @@ from typing import Any
 
 from unstract.sdk1.exceptions import FileStorageError
 from unstract.sdk1.file_storage import EnvHelper, FileStorage, StorageType
-from unstract.tool_registry.constants import PropKey, ToolJsonField, ToolKey
+from unstract.tool_registry.constants import ToolJsonField
 from unstract.tool_registry.dto import Tool
 from unstract.tool_registry.helper import ToolRegistryHelper
 from unstract.tool_registry.schema_validator import JsonSchemaValidator
@@ -33,7 +33,6 @@ class ToolRegistry:
         Methods:
             - remove_tool_by_uid(tool_id): Remove a Tool from registry.
             - list_tools_urls(): List all tools URLs available in the registry.
-            - get_available_tools(): List all tools available in the registry.
             - get_tool_spec_by_tool_id(): Get json schema/ Spec of a tool.
             - get_tool_properties_by_tool_id(): Get properties of a tool.
             - get_tool_icon__by_tool_id(): Get icon of a tool.
@@ -137,34 +136,6 @@ class ToolRegistry:
             return None
         tool_data = Tool.from_dict(uid, data)
         return tool_data
-
-    def fetch_tools_descriptions(self) -> list[dict[str, Any]]:
-        """Get all available tools with specific fields.
-
-        Result will be in a format with the fields
-        - name
-        - description
-        - function_name
-        - icon
-
-        Returns:
-            list[dict[str, Any]]: _description_
-        """
-        tools_list = []
-        tools = self.helper.get_all_tools_from_disk()
-        for tool, configuration in tools.items():
-            data: dict[str, Any] | None = configuration.get("properties")
-            icon = configuration.get("icon", "")
-            if not data:
-                continue
-            tool_data = {
-                ToolKey.NAME: data.get(PropKey.DISPLAY_NAME),
-                ToolKey.DESCRIPTION: data.get(PropKey.DESCRIPTION),
-                ToolKey.ICON: icon,
-                ToolKey.FUNCTION_NAME: data.get(PropKey.FUNCTION_NAME),
-            }
-            tools_list.append(tool_data)
-        return tools_list
 
     def get_tool_spec_by_tool_id(self, tool_id: str) -> dict[str, Any]:
         """Get Tool Spec.

@@ -44,6 +44,7 @@ from unstract.core.worker_models import (
     WorkflowExecutionResult,
 )
 from unstract.workflow_execution.dto import ToolInstance, WorkflowDto
+from unstract.workflow_execution.exceptions import ContainerToolNotSupportedError
 from unstract.workflow_execution.execution_file_handler import ExecutionFileHandler
 
 # Direct imports now that dependencies are properly configured
@@ -804,6 +805,10 @@ class WorkerWorkflowExecutionService:
             if not self._compile_workflow(execution_service, execution_id, file_name):
                 return False
 
+            # Only structure tool workflows can run; fail before copying the file.
+            if not self._is_structure_tool_workflow(execution_service):
+                execution_service.reject_container_tools()
+
             # Step 2: Prepare input file and metadata
             computed_hash = self._prepare_workflow_input_file(
                 execution_service=execution_service,
@@ -878,6 +883,10 @@ class WorkerWorkflowExecutionService:
 
             return True
 
+        except ContainerToolNotSupportedError as e:
+            logger.error(f"Tool execution failed for file {file_name}: {e}")
+            self._last_execution_error = str(e)
+            return False
         except Exception as e:
             logger.error(
                 f"Tool execution failed for file {file_name}: {str(e)}", exc_info=True
@@ -1001,14 +1010,7 @@ class WorkerWorkflowExecutionService:
         file_name: str,
         auto_enable_highlight: bool = False,
     ) -> None:
-        """Build and execute the workflow.
-
-        Only structure tool workflows can run. Any other tool ran in its own
-        container through the tool runner, so the workflow fails with
-        ContainerToolNotSupportedError.
-        """
-        if not self._is_structure_tool_workflow(execution_service):
-            execution_service.reject_container_tools()
+        """Build and execute the workflow."""
         self._execute_structure_tool_workflow(
             execution_service, file_name, auto_enable_highlight
         )

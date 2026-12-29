@@ -350,6 +350,8 @@ def validate_tool_instances_internal(request):
         # Validate each tool instance
         for tool in tool_instances:
             try:
+                ToolProcessor.ensure_tool_can_run(tool.tool_id)
+
                 # Get the user who created the workflow
                 user = tool.workflow.created_by
 

@@ -27,6 +27,7 @@ from tool_instance_v2.tool_processor import ToolProcessor
 from unstract.sdk1.adapters.enums import AdapterTypes
 from unstract.tool_registry.dto import Tool
 from unstract.tool_registry.tool_utils import ToolUtils
+from unstract.workflow_execution.exceptions import ContainerToolNotSupportedError
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +65,14 @@ class ToolInstanceSerializer(AuditSerializer):
         """
         if self.instance and str(value) != str(self.instance.workflow_id):
             raise ValidationError("A tool cannot be moved to another workflow.")
+        return value
+
+    def validate_tool_id(self, value: str) -> str:
+        """Refuse a registry tool, unless the instance already has it."""
+        if self.instance and self.instance.tool_id == value:
+            return value
+        if ToolProcessor.is_registry_tool(value):
+            raise ValidationError(str(ContainerToolNotSupportedError([value])))
         return value
 
     def to_representation(self, instance: ToolInstance) -> dict[str, str]:
