@@ -259,6 +259,19 @@ describe("parseWorkbook", () => {
     ).toEqual([["499"]]);
   });
 
+  it.each([
+    ["across columns", [["Title"]], "A1:D1", 1, 4, { bottom: 0, right: 3 }],
+    ["down rows", [["Label"]], "A1:A3", 3, 1, { bottom: 2, right: 0 }],
+  ] as const)("keeps a merge %s whose covered cells are empty", (_, rows, ref, rowCount, columnCount, corner) => {
+    const sheet = utils.aoa_to_sheet(rows.map((row) => [...row]));
+    sheet["!merges"] = [utils.decode_range(ref)];
+    const [parsed] = parseWorkbook(
+      workbookBytes(bookWith(sheet), "xlsx"),
+    ).sheets;
+    expect(parsed.meta).toMatchObject({ rowCount, columnCount });
+    expect(parsed.meta.merges).toEqual([{ top: 0, left: 0, ...corner }]);
+  });
+
   it("builds no cell for an ods's empty or covered repeats", () => {
     const ods = odsWithContent(
       odsDocument(
