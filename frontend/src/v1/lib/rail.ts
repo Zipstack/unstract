@@ -28,6 +28,9 @@ export const RAIL_DESTINATIONS = [
   "lw-api-keys",
   "lw-playground",
   "lw-account",
+  "hub-home",
+  "hub-subscriptions",
+  "hub-administration",
 ] as const;
 
 export type RailDestination = (typeof RAIL_DESTINATIONS)[number];

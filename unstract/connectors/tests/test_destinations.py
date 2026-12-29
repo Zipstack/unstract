@@ -248,6 +248,22 @@ def test_off_mode_changes_nothing(monkeypatch):
     assert _Dialler.opened == ["10.0.0.5"]
 
 
+@pytest.mark.parametrize("mode", [None, "off", "report"])
+@pytest.mark.parametrize(
+    "host",
+    ["169.254.169.254", "100.100.100.200", "fe80::1", "metadata.google.internal"],
+)
+def test_link_local_and_metadata_hosts_are_refused_in_every_mode(monkeypatch, mode, host):
+    monkeypatch.delenv(MODE_ENV, raising=False)
+    if mode is not None:
+        monkeypatch.setenv(MODE_ENV, mode)
+    _Dialler.opened.clear()
+    with pytest.raises(DestinationNotAllowedError) as exc:
+        _Dialler({"host": host})
+    assert _Dialler.opened == []
+    assert exc.value.status_code == 400
+
+
 def test_report_mode_logs_and_constructs(monkeypatch, caplog):
     monkeypatch.setenv(MODE_ENV, "report")
     _Dialler.opened.clear()

@@ -6,7 +6,7 @@ import axios, {
 import { currentOrganizationId, expireSession } from "./context";
 import { REQUEST_ID_HEADER, toApiError } from "./errors";
 
-// The one HTTP client for v1 and its backend paths; who may import it: src/v1/README.md (Data layer).
+// The one HTTP client for v1 and its backend paths; lint:v1 limits who may import it (scripts/check-v1.mjs).
 
 const CSRF_COOKIE = "csrftoken";
 const CSRF_HEADER = "X-CSRFToken";

@@ -12,7 +12,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from queue_backend import dispatch
@@ -184,6 +184,14 @@ class TestDispatchBackendOverride:
             )
         assert captured["priority"] == 8
         assert captured["org_id"] == "o"
+
+
+def test_dispatch_passes_its_countdown_to_the_queue(monkeypatch):
+    client = MagicMock()
+    client.send.return_value = 1
+    monkeypatch.setattr(dispatch_mod, "_get_pg_client", lambda: client)
+    dispatch("t", queue="q", countdown=45)
+    assert client.send.call_args.kwargs["countdown"] == 45
 
 
 class TestDispatchPriorityWiring:
