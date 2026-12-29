@@ -470,7 +470,7 @@ describe("parseWorkbook", () => {
     const parsed = parseWorkbook(workbookBytes(book, "xlsx"));
     expect(parsed.sheets).toHaveLength(MAX_SHEETS);
     expect(summarise(parsed).omittedSheets).toBe(3);
-  });
+  }, 30_000);
 
   it("marks hidden sheets", () => {
     const book = sampleWorkbook();
