@@ -454,7 +454,9 @@ function DocumentManager({ generateIndex, handleUpdateTool, handleDocChange }) {
   };
 
   const sheetSource =
-    sheetFile?.docId === selectedDoc?.document_id ? sheetFile.source : null;
+    sheetFile && sheetFile.docId === selectedDoc?.document_id
+      ? sheetFile.source
+      : null;
 
   // The first tab's label names what it shows.
   const isSpreadsheetDoc =

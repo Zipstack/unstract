@@ -92,6 +92,17 @@ beforeEach(() => {
   store.isSimplePromptStudio = false;
 });
 
+describe("DocumentManager with no document selected", () => {
+  it("renders an empty project without a spreadsheet", () => {
+    store.selectedDoc = null;
+    backend({ originalType: XLSX });
+    renderManager();
+
+    expect(screen.queryByTestId("sheet-preview")).not.toBeInTheDocument();
+    expect(documentRequests()).toEqual([]);
+  });
+});
+
 describe("DocumentManager with an Excel document", () => {
   it("previews the original file and stays on the document tab", async () => {
     backend({ originalType: XLSX });
