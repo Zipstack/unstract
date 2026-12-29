@@ -1,12 +1,7 @@
 import { ProviderLogo } from "@v1/components/ui/BrandMark";
-import type {
-  DataTableColumn,
-  DataTableRowAction,
-} from "@v1/components/ui/data-table";
-import { ACTION_ICONS } from "@v1/lib/icons";
+import type { DataTableColumn } from "@v1/components/ui/data-table";
 import { TestStatus } from "./TestStatus";
 import type { Profile } from "./types";
-import type { ProfilePermissions } from "./usePermissions";
 
 const formatDate = (iso: string) => {
   const date = new Date(iso);
@@ -70,33 +65,4 @@ export function profileColumns(
     },
   );
   return columns;
-}
-
-/** Edit and Delete, removed when the user may not take them. */
-export function profileRowActions(
-  permissions: ProfilePermissions,
-  onEdit: (p: Profile) => void,
-  onDelete: (p: Profile) => void,
-): (p: Profile) => DataTableRowAction[] {
-  return (p) => {
-    const actions: DataTableRowAction[] = [];
-    if (permissions.canEdit(p)) {
-      actions.push({
-        id: "edit",
-        label: "Edit",
-        icon: ACTION_ICONS.edit,
-        onSelect: () => onEdit(p),
-      });
-    }
-    if (permissions.canDelete(p)) {
-      actions.push({
-        id: "delete",
-        label: "Delete",
-        icon: ACTION_ICONS.delete,
-        destructive: true,
-        onSelect: () => onDelete(p),
-      });
-    }
-    return actions;
-  };
 }

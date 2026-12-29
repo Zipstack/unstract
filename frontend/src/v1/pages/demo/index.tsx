@@ -9,10 +9,11 @@
 
 import { useQuery } from "@tanstack/react-query";
 import {
-  ProfileListSeam,
+  ProfileList,
   type ProfileTarget,
 } from "@v1/components/patterns/profile-flow";
 import { QueryView } from "@v1/components/patterns/QueryView";
+import type { ResourceContextBarProps } from "@v1/components/patterns/resource-list";
 import { adapterQueries } from "@v1/services/adapters";
 import { ContextBar, TabBar } from "@v1/shell";
 import { useOldVersionStore } from "@v1/stores/oldVersion";
@@ -38,26 +39,52 @@ function LlmAdapters(): JSX.Element {
   );
 }
 
-// Every settings list's target, so the flow can be tried on each.
+// Every settings list's target, so the flow can be tried on each. Each list
+// keeps its own URL parameters, as they share the page.
 const PROFILE_LISTS: readonly Readonly<{
   title: string;
   target: ProfileTarget;
+  prefix: string;
 }>[] = [
-  { title: "LLMs", target: { kind: "adapter", adapterType: "LLM" } },
-  { title: "Embedding", target: { kind: "adapter", adapterType: "EMBEDDING" } },
+  {
+    title: "LLMs",
+    target: { kind: "adapter", adapterType: "LLM" },
+    prefix: "llm.",
+  },
+  {
+    title: "Embedding",
+    target: { kind: "adapter", adapterType: "EMBEDDING" },
+    prefix: "embedding.",
+  },
   {
     title: "Vector DBs",
     target: { kind: "adapter", adapterType: "VECTOR_DB" },
+    prefix: "vectordb.",
   },
   {
     title: "Text extractors",
     target: { kind: "adapter", adapterType: "X2TEXT" },
+    prefix: "x2text.",
   },
-  { title: "OCR", target: { kind: "adapter", adapterType: "OCR" } },
-  { title: "Connectors", target: { kind: "connector" } },
+  {
+    title: "OCR",
+    target: { kind: "adapter", adapterType: "OCR" },
+    prefix: "ocr.",
+  },
+  { title: "Connectors", target: { kind: "connector" }, prefix: "connector." },
 ];
 
-/** Plain lists stand in until the list pages exist. */
+/** Several lists share the page, so each takes a section heading, not the page's h1. */
+function SectionBar({ title, actions }: ResourceContextBarProps): JSX.Element {
+  return (
+    <div className="ui:flex ui:items-center ui:justify-between ui:gap-4 ui:px-8">
+      <h2 className="ui:text-section-title">{title}</h2>
+      {actions}
+    </div>
+  );
+}
+
+/** Every kind's list on one page, until the settings list pages register. */
 function DemoProfilesPage(): JSX.Element {
   return (
     <div
@@ -65,8 +92,14 @@ function DemoProfilesPage(): JSX.Element {
       data-testid="v1-demo-profiles"
     >
       <ContextBar title="Profile flows" />
-      {PROFILE_LISTS.map(({ title, target }) => (
-        <ProfileListSeam key={title} title={title} target={target} />
+      {PROFILE_LISTS.map(({ title, target, prefix }) => (
+        <ProfileList
+          key={title}
+          title={title}
+          target={target}
+          prefix={prefix}
+          contextBar={SectionBar}
+        />
       ))}
     </div>
   );

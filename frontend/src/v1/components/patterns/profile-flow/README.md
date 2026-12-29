@@ -56,24 +56,34 @@ Every export takes a `ProfileTarget`, the one switch between kinds:
 - The dialog closes after a save, refreshes every query of the kind and calls
   `onSaved` with the saved `Profile`.
 
-## Details, delete and the grouped view
+## The list, details and delete
 
 ```tsx
-const api = useMemo(() => profileApi(target), [target]);
-const permissions = useProfilePermissions(api);
-const remove = useDeleteProfile(api, { usedIn: (p) => openUsedIn(p.id) });
-
-<ProfileDrawer api={api} profile={row} open={open} onOpenChange={setOpen}
-  permissions={permissions} onEdit={edit} onDelete={remove}>
-  {/* P2-T12's health and Used in sections */}
-</ProfileDrawer>
-<GroupedProfiles profiles={rows} providerName={name} onOpen={open} plural="profiles" />
+<ProfileList
+  target={{ kind: "adapter", adapterType: "LLM" }}
+  title="LLMs"
+  contextBar={ContextBar}               // from @v1/shell
+  drawerSections={(p) => <Health profile={p} />} // P2-T12's health and Used in
+  usedIn={(p) => openUsedIn(p.id)}
+/>
 ```
 
-- `useDeleteProfile` asks the destructive confirm, deletes, and resolves true.
-  When the server refuses because the profile is in use (409), the blocked
-  confirm shows the server's reason, with a link to Used in when `usedIn` is
-  given. Any other failure stays in the confirm with its message.
+- `ProfileList` is one kind's list page on the resource list pattern
+  (`@v1/components/patterns/resource-list`): the context bar with New, the
+  search toolbar, the table (sorted and paged in the browser, held in the
+  URL), Edit and Delete per row, the details drawer (deep-linked by `?id=`),
+  and the empty, loading and error states. `prefix` keeps the URL parameters
+  of several lists on one page apart (`llm.q`, `llm.id`).
+- `profileDrawer({ api, permissions, onEdit, sections })` is the drawer it
+  passes the pattern, for a page that builds its own `ResourceList`: the test
+  status, the configuration and About, with Edit, and the list's own Delete.
+- `useDeleteProfile(api, { usedIn })` is the pattern's `remove`: the
+  confirm's text, the delete, and the server's reason when it refuses because
+  the profile is in use (409), with a link to Used in when `usedIn` is given.
+  It refreshes the kind's queries but not the deleted profile's own settings.
+- `GroupedProfiles` groups rows by provider, A–Z with counts (L15, C15). The
+  list does not show it yet: in the designs grouping is the table sorted by
+  provider, which the settings list pages (P3-T01…T05) add.
 - `useProfilePermissions`: `canAdd` from the capability settings (PB-T04),
   `canEdit` / `canDelete` from ownership (P0-T06). As the backend and v0
   allow: an Unstract-provisioned adapter can be deleted by any member and
@@ -82,8 +92,6 @@ const remove = useDeleteProfile(api, { usedIn: (p) => openUsedIn(p.id) });
   settings only to owners and admins, as the backend allows: an object's own
   settings under its label (`Proxy · Host`), secrets as "Stored encrypted",
   and hidden fields never.
-- `ProfileListSeam` wires all of it to a plain list. It is a seam for P2-T04's
-  resource list page and goes when that lands.
 
 ## Data
 
@@ -105,7 +113,6 @@ expired sign-in on a connector test or update now returns 408):
 
 ## Seams
 
-- `ProfileListSeam` stands in for P2-T04's list page (UN-4319), until that
-  merges.
-- `/:orgName/v1-demo/profiles` (dev routes only) mounts every list for the
-  E2E run and dev testing.
+- `/:orgName/v1-demo/profiles` (dev routes only) mounts every kind's
+  `ProfileList`, each with its own URL prefix, for the E2E run and dev
+  testing, until the settings list pages register.

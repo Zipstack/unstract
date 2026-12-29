@@ -644,40 +644,90 @@ class TestWebhookFiring:
         mock_send_webhook.assert_not_called()
 
 
-class TestWebhookDeliveryResult:
-    """A webhook that does not land must not pass silently.
+def _run_like_the_consumer(task_name, callback_kwargs):
+    """Run a webhook task as the PG consumer does, following its own retries.
 
-    `send_webhook` returns False for a non-2xx response or a connection
-    failure, and both call sites used to discard it. BOTH terminal
-    notifications are now queued tasks, so both raise and both get a retry
-    budget -- the finalize one used to only be able to log, because it ran
-    inline after the job was already terminalized and re-running finalize is
-    not free. Moving it onto the queue is what gave it somewhere to fail to.
-    Reported as 2.10 in the branch review and by Greptile on #2317.
+    Returns the countdown of each retry it enqueued.
+    """
+    from ide_callback import agent_kv_tasks as akt
+
+    waits = []
+    pending = [{"callback_kwargs": callback_kwargs}]
+
+    def _dispatch(name, *, kwargs, queue, fairness, countdown):
+        assert (name, queue) == (task_name, "agent_kv_callback")
+        waits.append(countdown)
+        pending.append(kwargs)
+
+    with patch.object(akt, "dispatch", side_effect=_dispatch):
+        while pending:
+            getattr(akt, task_name).apply(kwargs=pending.pop(0), throw=True)
+    return waits
+
+
+class TestWebhookDeliveryResult:
+    """A webhook that does not land is retried: 4 calls at most, further and
+    further apart, as the docs promise.
     """
 
+    _CB = {
+        "job_id": "job-1",
+        "webhook_url": "https://hook.example/x",
+        "status": "failed",
+    }
+
+    @pytest.mark.parametrize("task_name", ["agent_kv_finalized", "agent_kv_cancelled"])
+    @pytest.mark.parametrize(
+        "outcome", [{"return_value": False}, {"side_effect": OSError("reset")}]
+    )
+    def test_a_failing_webhook_is_called_four_times_with_growing_gaps(
+        self, task_name, outcome
+    ):
+        with patch(_PATCH_SEND_WEBHOOK, **outcome) as mock_send:
+            waits = _run_like_the_consumer(task_name, self._CB)
+
+        assert mock_send.call_count == 4
+        # The status survives the retries.
+        assert mock_send.call_args.args[1] == {"job_id": "job-1", "status": "failed"}
+        assert len(waits) == 3
+        assert waits[0] >= 30
+        assert waits[0] < waits[1] < waits[2]
+
+    def test_a_webhook_that_recovers_is_not_called_again(self):
+        with patch(_PATCH_SEND_WEBHOOK, side_effect=[False, True]) as mock_send:
+            waits = _run_like_the_consumer("agent_kv_finalized", self._CB)
+
+        assert mock_send.call_count == 2
+        assert len(waits) == 1
+
     @patch(_PATCH_SEND_WEBHOOK, return_value=False)
-    def test_an_undelivered_finalize_webhook_retries(self, mock_send):
-        """The finalize notification is now a queued task, so an undelivered
-        one RAISES and the retry budget applies -- it no longer just logs.
+    def test_a_retry_that_cannot_be_enqueued_raises(self, mock_send):
+        """Raising leaves the message to the queue's own redelivery."""
+        from ide_callback import agent_kv_tasks as akt
 
-        That was the whole point of moving it off the inline path: logging was
-        the best it could do there, because it ran after the job was already
-        terminal and re-running finalize is not free. A task has somewhere to
-        fail to.
-        """
-        from ide_callback.agent_kv_tasks import agent_kv_finalized
+        with (
+            patch.object(akt, "dispatch", side_effect=RuntimeError("queue down")),
+            patch.object(akt.time, "sleep"),
+            pytest.raises(RuntimeError, match="queue down"),
+        ):
+            akt.agent_kv_finalized.apply(kwargs={"callback_kwargs": self._CB}, throw=True)
 
-        with pytest.raises(RuntimeError, match="webhook not delivered for job job-1"):
-            agent_kv_finalized.apply(
-                kwargs={
-                    "callback_kwargs": {
-                        "job_id": "job-1",
-                        "webhook_url": "https://hook.example/x",
-                        "status": "completed",
-                    }
-                }
-            ).get()
+    @patch(_PATCH_SEND_WEBHOOK, return_value=False)
+    def test_a_failed_enqueue_is_retried_without_calling_the_webhook_again(
+        self, mock_send
+    ):
+        from ide_callback import agent_kv_tasks as akt
+
+        down = RuntimeError("queue down")
+        with (
+            patch.object(akt, "dispatch", side_effect=[down, down, None]) as dispatch,
+            patch.object(akt.time, "sleep"),
+        ):
+            akt.agent_kv_finalized.apply(kwargs={"callback_kwargs": self._CB}, throw=True)
+
+        mock_send.assert_called_once()
+        assert dispatch.call_count == 3
+        assert dispatch.call_args.kwargs["kwargs"]["callback_kwargs"]["attempt"] == 2
 
     @patch(_PATCH_SEND_WEBHOOK, return_value=True)
     def test_a_delivered_finalize_webhook_announces_the_backend_s_status(self, mock_send):
@@ -705,21 +755,6 @@ class TestWebhookDeliveryResult:
             allow_insecure=False,
         )
         assert out == {"job_id": "job-1", "status": "failed"}
-
-    @patch(_PATCH_SEND_WEBHOOK, return_value=False)
-    def test_a_failed_cancellation_webhook_raises_so_it_retries(self, mock_send):
-        from ide_callback.agent_kv_tasks import agent_kv_cancelled
-
-        with pytest.raises(Exception, match="not delivered"):
-            agent_kv_cancelled.apply(
-                kwargs={
-                    "callback_kwargs": {
-                        "job_id": "job-1",
-                        "webhook_url": "https://hook.example/x",
-                    }
-                },
-                throw=True,
-            )
 
 
 class TestTheResultAvailableFollowUp:

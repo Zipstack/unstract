@@ -806,18 +806,51 @@ def enable_blockers(state, branch, target):
 
 LEGEND = [
     "States:",
-    "- stabilizing: RCs only, no GA yet; still supported.",
-    "- stabilized: has a GA and is inside its support rule (cloud: newest cloud GA; on-prem: newest "
-    f"{WINDOW_LINES} on-prem GA lines, up to {WINDOW.days} days from the line's first stable chart; oss: while the branch exists).",
+    "- stabilizing: no GA yet; still supported.",
+    "- stabilized: has a GA, and at least one product is inside its support rule or has no GA yet (cloud: newest "
+    f"cloud GA; on-prem: newest {WINDOW_LINES} on-prem GA lines, up to {WINDOW.days} days from the line's first stable chart; "
+    "oss: while the branch exists).",
     "- past-eos: past end of support (for a line: for every product on it); the next after-Cut Retire run "
     "deletes the branch (tags and artifacts kept).",
     "- An on-prem target with RCs but no GA stays stabilizing and keeps its line from being retired automatically; "
-    "use Retire one shipped line now.",
+    "use Retire one shipped line now (force when the target is late; not while its cloud is production), or Abandon a "
+    "line that never shipped when no target has a GA.",
 ]
 
 
-def summary(state):
-    """Markdown table of derive()'s output for $GITHUB_STEP_SUMMARY; the JSON stays the machine input."""
+RETIRED_SHOWN = 5  # the summary's list stays short; the tags keep the full history
+
+
+def retired_lines(repo):
+    """Bullets for the newest retired/X.Y-<sha> tags: line, retire date, reason, tag link."""
+    out = []
+    refs = rm.git(
+        repo,
+        "for-each-ref",
+        "--sort=-taggerdate",
+        f"--count={RETIRED_SHOWN}",
+        "--format=%(refname:short)%00%(taggerdate:short)%00%(contents:subject)",
+        "refs/tags/retired/",
+    )
+    for ref in refs.splitlines():
+        tag, date, subject = ref.split("\0")
+        line = tag.split("/", 1)[1].rsplit("-", 1)[0]
+        reason = re.sub(r"^retired release/[\d.]+: ", "", subject)
+        out.append(f"- {line}, {date or 'no date'}: {reason or '-'} ({rm.tag_link(tag)})")
+    if not out:
+        return []
+    return [
+        "",
+        f"**Retired lines** (up to {RETIRED_SHOWN} newest; all: `git tag -n1 -l 'retired/*'`):",
+        *out,
+    ]
+
+
+def summary(state, repo=None):
+    """Markdown table of derive()'s output for $GITHUB_STEP_SUMMARY; the JSON stays the machine input.
+
+    With repo, it also lists the newest retired lines, which leave the table once Retire deletes their branch.
+    """
 
     def cell(tt):
         if not tt:
@@ -854,6 +887,7 @@ def summary(state):
                 f"- anomalies: {len(state['anomalies'])}",
                 "",
                 *LEGEND,
+                *(retired_lines(repo) if repo else []),
             ]
         )
         + "\n"

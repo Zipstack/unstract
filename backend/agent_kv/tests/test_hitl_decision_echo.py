@@ -100,6 +100,17 @@ class TestTheTerminalResult:
         assert "hitl_push_decision" not in payload
 
 
+class TestThePacketIsEchoed:
+    def test_in_the_status_and_the_result(self, _stored_result):
+        job = _job(hitl_packet_id="pkt_4f2a")
+        assert _status_document(job)["hitl_packet_id"] == "pkt_4f2a"
+        assert result_payload(job)["hitl_packet_id"] == "pkt_4f2a"
+
+    def test_a_job_that_named_none_sees_no_new_key(self, _stored_result):
+        assert "hitl_packet_id" not in _status_document(_job())
+        assert "hitl_packet_id" not in result_payload(_job())
+
+
 class TestWhetherTheJobWasPushed:
     """Reported from staging: a declined job still carried its queue name."""
 

@@ -74,7 +74,6 @@ function FlowContent({
     onSaved?.(profile);
   };
 
-  // The provider to configure: the one picked, else the edited profile's or the caller's.
   const fixedId = editId ? settings.data?.profile.providerId : providerId;
   const fixed: Provider | null = fixedId
     ? (providers.data?.find((p) => p.id === fixedId) ?? {

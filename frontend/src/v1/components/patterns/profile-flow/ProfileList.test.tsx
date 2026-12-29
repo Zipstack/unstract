@@ -1,4 +1,5 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
+import type { ResourceContextBarProps } from "@v1/components/patterns/resource-list";
 import { ConfirmHost } from "@v1/components/ui/dialog";
 import type { CapabilityKey } from "@v1/lib/permissions";
 import {
@@ -22,8 +23,11 @@ import {
   openaiDetail,
   openaiSchema,
 } from "@v1/test/fixtures/profiles";
+import type { JSX } from "react";
+import { useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ProfileListSeam } from "./ProfileListSeam";
+import { GroupedProfiles } from "./GroupedProfiles";
+import { ProfileList } from "./ProfileList";
 import type { ProfileTarget } from "./types";
 
 const LLM: ProfileTarget = { kind: "adapter", adapterType: "LLM" };
@@ -91,20 +95,36 @@ function api(
 function renderList(
   target: ProfileTarget = LLM,
   session: TestSession = DEFAULT_SESSION,
+  route = "/",
 ) {
   return renderV1(
     <>
-      <ProfileListSeam
+      <ProfileList
         target={target}
         title={target.kind === "adapter" ? "LLMs" : "Connectors"}
+        contextBar={Bar}
       />
       <ConfirmHost />
+      <Location />
     </>,
-    { session, userEventOptions: { advanceTimers: () => undefined } },
+    { session, route, userEventOptions: { advanceTimers: () => undefined } },
   );
 }
 
-describe("ProfileListSeam", () => {
+function Bar({ title, actions }: ResourceContextBarProps): JSX.Element {
+  return (
+    <div>
+      <h1>{title}</h1>
+      {actions}
+    </div>
+  );
+}
+
+function Location(): JSX.Element {
+  return <output data-testid="location">{useLocation().search}</output>;
+}
+
+describe("ProfileList", () => {
   it("lists profiles with their test status, and offers Add with the capability", async () => {
     api(DEFAULT_SESSION);
     renderList();
@@ -150,7 +170,7 @@ describe("ProfileListSeam", () => {
     api(DEFAULT_SESSION);
     const { user } = renderList();
     await user.click(await screen.findByText("gpt prod"));
-    const drawer = await screen.findByTestId("profile-drawer");
+    const drawer = await screen.findByTestId("resource-drawer");
     expect(within(drawer).getByText("Connected")).toBeInTheDocument();
     expect(
       await within(drawer).findByText("Stored encrypted"),
@@ -170,7 +190,7 @@ describe("ProfileListSeam", () => {
     api(member);
     const { user } = renderList(LLM, member);
     await user.click(await screen.findByText("claude shared"));
-    const drawer = await screen.findByTestId("profile-drawer");
+    const drawer = await screen.findByTestId("resource-drawer");
     expect(within(drawer).getAllByText("Anthropic").length).toBeGreaterThan(0);
     expect(
       within(drawer).queryByRole("button", { name: /Edit|Delete/ }),
@@ -183,7 +203,9 @@ describe("ProfileListSeam", () => {
     await user.click(
       await screen.findByRole("button", { name: "Actions for gpt prod" }),
     );
-    await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Delete LLM profile" }),
+    );
     const confirmDialog = await screen.findByRole("alertdialog", {
       name: "Delete “gpt prod”?",
     });
@@ -208,7 +230,7 @@ describe("ProfileListSeam", () => {
     );
     const { user } = renderList();
     await user.click(await screen.findByText("gpt prod"));
-    const drawer = await screen.findByTestId("profile-drawer");
+    const drawer = await screen.findByTestId("resource-drawer");
     await within(drawer).findByText("Stored encrypted");
     const readsBefore = detailReads;
     await user.click(
@@ -223,7 +245,7 @@ describe("ProfileListSeam", () => {
     );
     await waitFor(() => expect(deletes).toEqual(["a1"]));
     await waitFor(() =>
-      expect(screen.queryByTestId("profile-drawer")).not.toBeInTheDocument(),
+      expect(screen.queryByTestId("resource-drawer")).not.toBeInTheDocument(),
     );
     expect(detailReads).toBe(readsBefore);
   });
@@ -251,7 +273,7 @@ describe("ProfileListSeam", () => {
     );
     const { user } = renderList();
     await user.click(await screen.findByText("gpt prod"));
-    const drawer = await screen.findByTestId("profile-drawer");
+    const drawer = await screen.findByTestId("resource-drawer");
     await user.click(
       within(drawer).getByRole("button", { name: "Delete LLM profile" }),
     );
@@ -262,7 +284,7 @@ describe("ProfileListSeam", () => {
       ).getByRole("button", { name: "Delete LLM profile" }),
     );
     const blocked = await screen.findByRole("alertdialog", {
-      name: "“gpt prod” is in use",
+      name: "“gpt prod” can't be deleted",
     });
     expect(blocked).toHaveTextContent(
       "Cannot delete 'gpt prod'. It is used in a workflow or a prompt studio project",
@@ -296,7 +318,9 @@ describe("ProfileListSeam", () => {
     await user.click(
       await screen.findByRole("button", { name: "Actions for gpt prod" }),
     );
-    await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Delete LLM profile" }),
+    );
     const confirmDialog = await screen.findByRole("alertdialog");
     passGuard();
     await user.click(
@@ -306,11 +330,57 @@ describe("ProfileListSeam", () => {
     expect(confirmDialog).toBeInTheDocument();
   });
 
-  it("groups by provider, A–Z with counts", async () => {
+  it("searches through the URL, keeping the list's own parameters", async () => {
     api(DEFAULT_SESSION);
     const { user } = renderList();
     await screen.findByText("gpt prod");
-    await user.click(screen.getByRole("radio", { name: "By provider" }));
+    await user.type(
+      screen.getByRole("searchbox", { name: /Search/ }),
+      "claude{Enter}",
+    );
+    await waitFor(() =>
+      expect(screen.queryByText("gpt prod")).not.toBeInTheDocument(),
+    );
+    expect(screen.getByText("claude shared")).toBeInTheDocument();
+    expect(screen.getByTestId("location")).toHaveTextContent("q=claude");
+  });
+
+  it("opens a profile's drawer from a link", async () => {
+    api(DEFAULT_SESSION);
+    renderList(LLM, DEFAULT_SESSION, "/?id=a1");
+    const drawer = await screen.findByTestId("resource-drawer");
+    expect(
+      await within(drawer).findByText("Stored encrypted"),
+    ).toBeInTheDocument();
+    expect(within(drawer).getByText("gpt-4o")).toBeInTheDocument();
+  });
+
+  it("groups by provider, A–Z with counts", async () => {
+    const profile = (id: string, name: string, providerId: string) => ({
+      id,
+      name,
+      providerId,
+      icon: "",
+      testStatus: "connected" as const,
+      testedAt: null,
+      createdByEmail: null,
+      createdAt: "2026-11-01T10:00:00Z",
+      modifiedAt: "2026-11-01T10:00:00Z",
+    });
+    const profiles = [
+      profile("a1", "gpt prod", "openai|1"),
+      profile("a2", "claude shared", "anthropic|2"),
+    ];
+    renderV1(
+      <GroupedProfiles
+        profiles={profiles}
+        providerName={(id) =>
+          id.startsWith("openai") ? "OpenAI" : "Anthropic"
+        }
+        onOpen={() => undefined}
+        plural="profiles"
+      />,
+    );
     const grouped = await screen.findByTestId("grouped-profiles");
     const headings = within(grouped)
       .getAllByRole("heading")
@@ -362,7 +432,7 @@ describe("ProfileListSeam", () => {
       await screen.findByRole("button", { name: "Actions for unstract llm" }),
     );
     expect(
-      await screen.findByRole("menuitem", { name: "Delete" }),
+      await screen.findByRole("menuitem", { name: "Delete LLM profile" }),
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("menuitem", { name: "Edit" }),
@@ -372,7 +442,7 @@ describe("ProfileListSeam", () => {
       screen.getByRole("button", { name: "Actions for retired" }),
     );
     expect(
-      await screen.findByRole("menuitem", { name: "Delete" }),
+      await screen.findByRole("menuitem", { name: "Delete LLM profile" }),
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("menuitem", { name: "Edit" }),
@@ -407,7 +477,7 @@ describe("ProfileListSeam", () => {
     );
     const { user } = renderList();
     await user.click(await screen.findByText("gpt prod"));
-    const drawer = await screen.findByTestId("profile-drawer");
+    const drawer = await screen.findByTestId("resource-drawer");
     expect(await within(drawer).findAllByText("Stored encrypted")).toHaveLength(
       2,
     );
@@ -466,7 +536,7 @@ describe("ProfileListSeam", () => {
     );
     const { user } = renderList();
     await user.click(await screen.findByText("gpt prod"));
-    const drawer = await screen.findByTestId("profile-drawer");
+    const drawer = await screen.findByTestId("resource-drawer");
     expect(await within(drawer).findByText("Proxy · Host")).toBeInTheDocument();
     expect(within(drawer).getByText("proxy.internal")).toBeInTheDocument();
     expect(
@@ -506,7 +576,7 @@ describe("ProfileListSeam", () => {
     );
     const { user } = renderList();
     await user.click(await screen.findByText("gpt prod"));
-    const drawer = await screen.findByTestId("profile-drawer");
+    const drawer = await screen.findByTestId("resource-drawer");
     expect(
       await within(drawer).findByText("postgresql://admin:••••@db:5432/app"),
     ).toBeInTheDocument();

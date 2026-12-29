@@ -13,9 +13,12 @@ before firing the completion webhook (Task 13).
 
 import logging
 import os
+import random
+import time
 from typing import Any
 
-from queue_backend import worker_task
+from queue_backend import dispatch, worker_task
+from shared.enums import QueueName
 from shared.utils.webhook_notify import send_webhook
 
 from unstract.core.network.ssrf import (
@@ -260,13 +263,45 @@ def agent_kv_error(
         raise
 
 
-def _deliver_terminal_webhook(task, callback_kwargs, default_status: str) -> dict | None:
+#: Four calls in total, with increasing delays.
+_WEBHOOK_MAX_ATTEMPTS = 4
+_WEBHOOK_RETRY_BASE_SECONDS = 30
+_WEBHOOK_ENQUEUE_PAUSES_SECONDS = (1, 5)
+
+
+def _enqueue_webhook_retry(
+    task_name: str, callback_kwargs: dict[str, Any], *, countdown: float
+) -> None:
+    """Queue the next webhook call, retrying the enqueue rather than the call.
+
+    Raises once the pauses run out. Redelivery then repeats the webhook call
+    uncounted, because one extra call beats a lost notification.
+    """
+    for pause in (*_WEBHOOK_ENQUEUE_PAUSES_SECONDS, None):
+        try:
+            dispatch(
+                task_name,
+                kwargs={"callback_kwargs": callback_kwargs},
+                queue=QueueName.AGENT_KV_CALLBACK.value,
+                fairness=None,
+                countdown=countdown,
+            )
+            return
+        except Exception:
+            if pause is None:
+                raise
+            time.sleep(pause)
+
+
+def _deliver_terminal_webhook(
+    task_name: str, callback_kwargs, default_status: str
+) -> dict | None:
     """Deliver one terminal webhook, with the retry policy both tasks share.
 
-    Extracted so `agent_kv_cancelled` and `agent_kv_finalized` cannot drift:
-    they differ only in which terminal state they announce, and the hard part
-    -- telling a retryable failure from a permanently undeliverable URL -- is
-    identical and worth having in one place.
+    A failed call is retried by enqueuing the task again with a delay. Celery's
+    `autoretry_for` cannot do it: the PG consumer runs tasks eagerly, where a
+    retry just raises, and raising leaves the pace and the count to the queue's
+    redelivery.
     """
     cb = callback_kwargs or {}
     job_id = cb.get("job_id", "")
@@ -284,53 +319,46 @@ def _deliver_terminal_webhook(task, callback_kwargs, default_status: str) -> dic
         logger.exception(
             "agent_kv terminal webhook failed: job_id=%s status=%s", job_id, status
         )
-        raise
-    if not delivered:
-        # `send_webhook` returns False for THREE different things: a non-2xx
-        # response, a connection failure, and a URL its SSRF guard refuses.
-        # Only the first two are worth retrying.
-        #
-        # Retrying a refused URL cannot ever succeed -- the reason is a
-        # property of the URL, not of the network -- so it burned the full
-        # retry budget (~20 attempts) and ended in a poison drop, for a
-        # caller who simply gave an `http://` or private-host webhook. Submit
-        # now refuses those up front, but a key created before that, or a
-        # resolver that starts answering differently, can still reach here.
-        reason = webhook_url_refusal(url, allowed_schemes=("https",))
-        if reason is not None and not is_retryable_refusal(reason):
-            # Logged at ERROR, not swallowed quietly: the caller still did not
-            # get their notification, and that is worth seeing. But the queue
-            # message is acknowledged, because nothing about repeating this
-            # will change the outcome.
-            logger.error(
-                "agent-kv: webhook_url for job %s is permanently undeliverable "
-                "(%s); not retrying",
-                job_id,
-                reason,
-            )
-            return {"job_id": job_id, "status": status, "webhook_skipped": reason}
+        delivered = False
+    if delivered:
+        return {"job_id": job_id, "status": status}
+
+    # `send_webhook` returns False for THREE different things: a non-2xx
+    # response, a connection failure, and a URL its SSRF guard refuses. The
+    # last is a property of the URL, so repeating it cannot succeed. Submit
+    # refuses those up front, but a key created before that, or a resolver that
+    # starts answering differently, can still reach here.
+    reason = webhook_url_refusal(url, allowed_schemes=("https",))
+    if reason is not None and not is_retryable_refusal(reason):
+        # ERROR: the caller still did not get their notification.
         logger.error(
-            "agent-kv: %s webhook not delivered for job %s (retry %s of %s)",
-            status,
+            "agent-kv: webhook_url for job %s is permanently undeliverable "
+            "(%s); not retrying",
             job_id,
-            task.request.retries,
-            task.max_retries,
+            reason,
         )
-        raise RuntimeError(f"{status} webhook not delivered for job {job_id}")
-    return {"job_id": job_id, "status": status}
+        return {"job_id": job_id, "status": status, "webhook_skipped": reason}
+
+    attempt = cb.get("attempt", 1)
+    logger.error(
+        "agent-kv: %s webhook not delivered for job %s (attempt %s of %s)",
+        status,
+        job_id,
+        attempt,
+        _WEBHOOK_MAX_ATTEMPTS,
+    )
+    if attempt < _WEBHOOK_MAX_ATTEMPTS:
+        wait = _WEBHOOK_RETRY_BASE_SECONDS * 2 ** (attempt - 1)
+        _enqueue_webhook_retry(
+            task_name,
+            {**cb, "attempt": attempt + 1},
+            countdown=wait * random.uniform(1, 1.5),
+        )
+    return {"job_id": job_id, "status": status, "delivered": False}
 
 
-@worker_task(
-    bind=True,
-    name="agent_kv_cancelled",
-    autoretry_for=(Exception,),
-    max_retries=3,
-    retry_backoff=True,
-    retry_backoff_max=300,
-    retry_jitter=True,
-)
+@worker_task(name="agent_kv_cancelled")
 def agent_kv_cancelled(
-    self,
     callback_kwargs: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Fire the terminal webhook for a job cancelled by the API.
@@ -349,20 +377,11 @@ def agent_kv_cancelled(
     queued instead. Exactly one of the two paths owns the notification for any
     given job.
     """
-    return _deliver_terminal_webhook(self, callback_kwargs, "cancelled")
+    return _deliver_terminal_webhook("agent_kv_cancelled", callback_kwargs, "cancelled")
 
 
-@worker_task(
-    bind=True,
-    name="agent_kv_finalized",
-    autoretry_for=(Exception,),
-    max_retries=3,
-    retry_backoff=True,
-    retry_backoff_max=300,
-    retry_jitter=True,
-)
+@worker_task(name="agent_kv_finalized")
 def agent_kv_finalized(
-    self,
     callback_kwargs: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Fire the terminal webhook for a job that finalize just terminalized.
@@ -381,7 +400,7 @@ def agent_kv_finalized(
     Queuing it from the backend instead ties the notification to the guard
     rather than to the survival of an HTTP response.
     """
-    return _deliver_terminal_webhook(self, callback_kwargs, "completed")
+    return _deliver_terminal_webhook("agent_kv_finalized", callback_kwargs, "completed")
 
 
 def _send_webhook(

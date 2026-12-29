@@ -40,14 +40,13 @@ settings and the runtime both read it.
 `org_concurrency_limit_exceeded` and `platform_concurrency_limit_exceeded`.
 `Retry-After` is sent on the first and third, where the wait is known.
 
-**The first two rows say "Queues", and there are three states where they do
+**The first two rows say "Queues", and there are two states where they do
 not.** A concurrency ceiling answers `429` rather than queueing when
-`AGENT_KV_QUEUEING_ENABLED=false` (see *Turning queueing off*); when the
+`AGENT_KV_QUEUEING_ENABLED=false` (see *Turning queueing off*), and when the
 limiter itself is unreachable — both limiters **fail closed**, so a Redis
 outage refuses with `limiter_unavailable` no matter how much room the ceiling
-has; and on a **multi-extractor submit**, which is not queueable at all (see
-*Multi-extractor submits are not queued* below). Treat the table as the steady
-state, not as a guarantee that a ceiling never refuses.
+has. Treat the table as the steady state, not as a guarantee that a ceiling
+never refuses.
 
 "Concurrent" means *extracting*, not *submitted*. A caller may submit a 32-file
 batch against a ceiling of 5; five extract and twenty-seven wait.
@@ -168,26 +167,14 @@ that wrong hands the organization a free slot on every cancel of a queued job.
 A cancel that *does* free a slot — a job that acquired one but never reached an
 executor — promotes the next queued job, as finalize does.
 
-### Multi-extractor submits are not queued
+### Multi-extractor submits queue as one job
 
-A submit naming **several** extractors is refused with
-`org_concurrency_limit_exceeded` or `platform_concurrency_limit_exceeded` when
-its ceiling is full, whatever `AGENT_KV_QUEUEING_ENABLED` is set to. Only the
-single-extractor path queues.
-
-The reason is the queue's own shape, not an oversight. A queued job is
-dispatched from the `dispatch_payload` its row carries; a multi-extractor job
-is a parent with one child per extractor, and the child that would have to
-wait is the **OCR leader** — the one every other child's dispatch is gated on.
-The promoter has no payload for it, and `waiting_followers()` deliberately
-requires a sibling that has already finished OCR, so a leader that never
-dispatched is not a follower it can reach either. Queueing one needs a
-promotion path of its own.
-
-**What a caller should do:** retry the submit with backoff, or submit the
-extractors as separate single-extractor jobs, which do queue. A multi-extractor
-submit is one document through several extractors — not a batch — so the
-32-file cap and the queue depth bound are not what is refusing it.
+A submit naming **several** extractors is a parent with one child per extractor.
+When a ceiling is full the **parent** waits: it takes one place in the queue and
+counts once toward the depth bound. When a slot frees, the promoter takes it for
+the **OCR leader** and dispatches that child; the others follow when its OCR is
+done, exactly as for a job that never queued. A parent that outlives the wait
+budget is failed with all its children.
 
 ### Turning queueing off
 
@@ -278,7 +265,7 @@ because a caller does nothing different between them.
 | `key_rate_limit_exceeded` | The API key is over its 60/minute | Wait out `Retry-After`, then retry. Nothing was accepted or billed |
 | `limiter_unavailable` | A limiter's backend is unreachable; the request was refused rather than run unmetered | Wait out `Retry-After` (a fixed 30s — the only one here that is a guess, since nothing knows when Redis returns), then retry. **This is a deployment problem, not the caller's** |
 | `queue_full` | The organization is at its **derived** depth bound — `AGENT_KV_MAX_QUEUED_PER_ORG` is the installation default, and an `AgentKVOrganizationRateLimit` row moves it (ceiling 1 refuses at 32, ceiling 10 at 40). The refusal message carries the number that applied | Stop submitting and drain. **No `Retry-After`** — capacity frees as jobs finish, not after a fixed interval, so poll a job you already hold rather than retrying blind |
-| `org_concurrency_limit_exceeded` / `platform_concurrency_limit_exceeded` | A ceiling is full, and either queueing is disabled (`AGENT_KV_QUEUEING_ENABLED=false`) or the submit named **several extractors**, which cannot be queued | Retry with backoff. **No `Retry-After`**, for the same reason as `queue_full` |
+| `org_concurrency_limit_exceeded` / `platform_concurrency_limit_exceeded` | A ceiling is full and queueing is disabled (`AGENT_KV_QUEUEING_ENABLED=false`) | Retry with backoff. **No `Retry-After`**, for the same reason as `queue_full` |
 
 ```http
 HTTP/1.1 429 Too Many Requests
@@ -305,8 +292,7 @@ here: nothing knows how long a Redis failover takes. The other three --
 a fixed interval, so inventing a number for them would send every refused caller
 back at the same moment.
 
-**A full ceiling normally produces no 429 at all** on a single-extractor
-submit -- it produces a `202` with the job queued. So an operator reading a 429
+**A full ceiling normally produces no 429 at all** -- it produces a `202` with the job queued. So an operator reading a 429
 rate as a capacity signal will see nothing when the platform is saturated:
 watch the `PENDING` count and the queue wait instead.
 
@@ -314,11 +300,8 @@ Two cases still refuse, and both are worth alerting on rather than ignoring:
 
 - `queue_full`, once an organization is at its depth bound. This is the real
   "saturated and shedding" signal.
-- `org_` / `platform_concurrency_limit_exceeded`, from a multi-extractor
-  submit at any time, and from any submit where
-  `AGENT_KV_QUEUEING_ENABLED=false`. Split them by whether the request named
-  several extractors before reading a rate of these as the rollback lever
-  being set somewhere.
+- `org_` / `platform_concurrency_limit_exceeded`, which means
+  `AGENT_KV_QUEUEING_ENABLED=false` is set somewhere.
 
 ## Where the behaviour lives
 
