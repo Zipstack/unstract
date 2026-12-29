@@ -302,3 +302,210 @@ describe("useSpreadsheet", () => {
     expect(result.current.state.status).toBe("ready");
   });
 });
+
+describe("useSpreadsheet after the viewer restarts", () => {
+  const OTHER: SheetMeta = { ...META, name: "Other" };
+  const full = (meta: SheetMeta): SheetMeta => ({
+    ...meta,
+    rowCount: 50,
+    truncated: false,
+    loadable: false,
+  });
+  const ended = (kind: "timeout" | "stopped") => new SpreadsheetError({ kind });
+
+  /** Opens two cut-short sheets on `first`, then `next` in turn. */
+  async function openWith(
+    first: ReturnType<typeof fakeHandle>,
+    ...next: ReturnType<typeof fakeHandle>[]
+  ) {
+    const open = vi.fn().mockReturnValueOnce(first);
+    for (const handle of next) {
+      open.mockReturnValueOnce(handle);
+    }
+    const hook = renderHook(({ s }) => useSpreadsheet(s, open), {
+      initialProps: { s: source() },
+    });
+    await waitFor(() => expect(hook.result.current.state.status).toBe("ready"));
+    return { ...hook, open };
+  }
+  const workbook = () => fakeHandle(Promise.resolve({ sheets: [META, OTHER] }));
+  const sheetsOf = (state: { status: string; sheets?: unknown }) =>
+    state.status === "ready" ? state.sheets : state;
+
+  it("loads again the sheets loaded in full when Load all on another times out", async () => {
+    const first = workbook();
+    const second = workbook();
+    first.loadAll.mockResolvedValueOnce(full(META));
+    first.loadAll.mockRejectedValueOnce(ended("timeout"));
+    second.loadAll.mockResolvedValueOnce(full(META));
+    const { result } = await openWith(first, second);
+    await act(() => result.current.loadAll(0));
+    let reply: unknown;
+    await act(async () => {
+      reply = await result.current.loadAll(1);
+    });
+    expect(reply).toEqual({ kind: "timeout" });
+    expect(second.loadAll).toHaveBeenCalledWith(0);
+    expect(second.loadAll).not.toHaveBeenCalledWith(1);
+    await waitFor(() =>
+      expect(sheetsOf(result.current.state)).toEqual([full(META), OTHER]),
+    );
+    await result.current.rows({
+      sheet: 0,
+      rowStart: 40,
+      rowEnd: 50,
+      columnStart: 0,
+      columnEnd: 1,
+    });
+    expect(second.rows).toHaveBeenCalled();
+  });
+
+  it("says which sheet could not be loaded again, and keeps the preview", async () => {
+    const first = workbook();
+    const second = workbook();
+    first.loadAll.mockResolvedValueOnce(full(META));
+    first.loadAll.mockRejectedValueOnce(ended("timeout"));
+    second.loadAll.mockRejectedValueOnce(
+      new SpreadsheetError({ kind: "failed", message: "x" }),
+    );
+    const { result } = await openWith(first, second);
+    await act(() => result.current.loadAll(0));
+    await act(() => result.current.loadAll(1));
+    await waitFor(() =>
+      expect(result.current.loadFailures).toEqual(new Map([[0, "failed"]])),
+    );
+    expect(sheetsOf(result.current.state)).toEqual([META, OTHER]);
+  });
+
+  it("opens once more, loading nothing, when loading again times out too", async () => {
+    const first = workbook();
+    const second = workbook();
+    const third = workbook();
+    first.loadAll.mockResolvedValueOnce(full(META));
+    first.loadAll.mockRejectedValueOnce(ended("timeout"));
+    second.loadAll.mockRejectedValueOnce(ended("timeout"));
+    const { result, open } = await openWith(first, second, third);
+    await act(() => result.current.loadAll(0));
+    await act(() => result.current.loadAll(1));
+    await waitFor(() =>
+      expect(result.current.loadFailures).toEqual(new Map([[0, "timeout"]])),
+    );
+    expect(open).toHaveBeenCalledTimes(3);
+    expect(third.loadAll).not.toHaveBeenCalled();
+    expect(sheetsOf(result.current.state)).toEqual([META, OTHER]);
+    await result.current.rows({
+      sheet: 0,
+      rowStart: 0,
+      rowEnd: 1,
+      columnStart: 0,
+      columnEnd: 1,
+    });
+    expect(third.rows).toHaveBeenCalled();
+  });
+
+  it("sends a Load all that was only waiting to the new worker", async () => {
+    const first = workbook();
+    const second = workbook();
+    first.loadAll.mockRejectedValueOnce(ended("timeout"));
+    first.loadAll.mockRejectedValueOnce(ended("stopped"));
+    second.loadAll.mockResolvedValueOnce(full(OTHER));
+    const { result } = await openWith(first, second);
+    let replies: unknown[] = [];
+    await act(async () => {
+      replies = await Promise.all([
+        result.current.loadAll(0),
+        result.current.loadAll(1),
+      ]);
+    });
+    expect(replies).toEqual([{ kind: "timeout" }, null]);
+    expect(second.loadAll).toHaveBeenCalledWith(1);
+    expect(sheetsOf(result.current.state)).toEqual([META, full(OTHER)]);
+  });
+
+  it("opens the file again when the worker crashes during Load all", async () => {
+    const first = workbook();
+    const second = workbook();
+    first.loadAll.mockRejectedValueOnce(ended("stopped"));
+    second.loadAll.mockResolvedValueOnce(full(META));
+    // A read in flight when the worker crashed.
+    first.rows.mockRejectedValueOnce(ended("stopped"));
+    const { result } = await openWith(first, second);
+    const block = {
+      sheet: 0,
+      rowStart: 0,
+      rowEnd: 1,
+      columnStart: 0,
+      columnEnd: 1,
+    };
+    let reply: unknown;
+    await act(async () => {
+      const loading = result.current.loadAll(0);
+      await expect(result.current.rows(block)).rejects.toBeTruthy();
+      reply = await loading;
+    });
+    expect(reply).toBeNull();
+    expect(sheetsOf(result.current.state)).toEqual([full(META), OTHER]);
+    await result.current.rows(block);
+    expect(second.rows).toHaveBeenCalled();
+  });
+
+  it("gives up on a Load all the restarted worker stops again", async () => {
+    const first = workbook();
+    const second = workbook();
+    const third = workbook();
+    first.loadAll.mockRejectedValueOnce(ended("stopped"));
+    second.loadAll.mockRejectedValueOnce(ended("stopped"));
+    const { result, open } = await openWith(first, second, third);
+    let reply: unknown;
+    await act(async () => {
+      reply = await result.current.loadAll(0);
+    });
+    expect(reply).toEqual({ kind: "stopped" });
+    expect(result.current.state.status).toBe("ready");
+    await waitFor(() => expect(open).toHaveBeenCalledTimes(3));
+  });
+
+  it("fails the document when the file can't be opened again", async () => {
+    const first = workbook();
+    const second = fakeHandle(Promise.reject(ended("timeout")));
+    first.loadAll.mockRejectedValueOnce(ended("timeout"));
+    const { result } = await openWith(first, second);
+    await act(() => result.current.loadAll(0));
+    await waitFor(() =>
+      expect(result.current.state).toEqual({
+        status: "failed",
+        failure: { kind: "timeout" },
+      }),
+    );
+    await expect(
+      result.current.rows({
+        sheet: 0,
+        rowStart: 0,
+        rowEnd: 1,
+        columnStart: 0,
+        columnEnd: 1,
+      }),
+    ).rejects.toBeInstanceOf(SpreadsheetError);
+  });
+
+  it("fails the document when a read finds the worker stopped", async () => {
+    const first = workbook();
+    first.rows.mockRejectedValueOnce(ended("stopped"));
+    const { result } = await openWith(first);
+    await act(async () => {
+      await expect(
+        result.current.rows({
+          sheet: 0,
+          rowStart: 0,
+          rowEnd: 1,
+          columnStart: 0,
+          columnEnd: 1,
+        }),
+      ).rejects.toBeTruthy();
+    });
+    expect(result.current.state).toEqual({
+      status: "failed",
+      failure: { kind: "stopped" },
+    });
+  });
+});

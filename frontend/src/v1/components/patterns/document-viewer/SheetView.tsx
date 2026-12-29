@@ -18,6 +18,7 @@ import type {
 } from "@v1/lib/spreadsheet/types";
 import {
   type KeyboardEvent,
+  type MouseEvent,
   type Ref,
   useCallback,
   useEffect,
@@ -37,6 +38,11 @@ export interface SheetViewProps {
    * why it failed, or null.
    */
   onLoadAll: (sheet: number) => Promise<SpreadsheetFailure | null>;
+  /**
+   * Sheets the viewer could not load in full again after it restarted, and
+   * why; a "Load all" from this view takes precedence.
+   */
+  loadFailures?: ReadonlyMap<number, SpreadsheetFailure["kind"]>;
   onKeyDown?: (event: KeyboardEvent<HTMLElement>) => void;
   ref?: Ref<PdfPageListHandle>;
 }
@@ -123,26 +129,35 @@ function noticeTitle(sheet: SheetMeta): string {
 
 /** Why "Load all" did not finish, said in place of the button. */
 function loadAllFailureText(kind: SpreadsheetFailure["kind"]): string {
-  return kind === "timeout"
-    ? "Loading all rows took too long."
+  if (kind === "timeout") {
+    return "Loading all rows took too long.";
+  }
+  return kind === "stopped"
+    ? "The viewer restarted before all rows loaded."
     : "The rest of this sheet couldn't be read.";
 }
+
+const NO_FAILURES: ReadonlyMap<number, SpreadsheetFailure["kind"]> = new Map();
 
 function TruncationNotice({
   sheet,
   failure,
   onLoadAll,
+  ref,
 }: {
   sheet: SheetMeta;
   failure: SpreadsheetFailure["kind"] | undefined;
-  onLoadAll: () => Promise<void>;
+  onLoadAll: (button: HTMLElement) => Promise<void>;
+  ref: Ref<HTMLDivElement>;
 }) {
   const [loading, setLoading] = useState(false);
   const canLoadAll = sheet.loadable;
-  const loadAll = () => {
+  // Nothing is wrong with a sheet whose load the viewer's restart cut off.
+  const showButton = canLoadAll && (!failure || failure === "stopped");
+  const loadAll = (event: MouseEvent<HTMLElement>) => {
     setLoading(true);
     const done = () => setLoading(false);
-    onLoadAll().then(done, done);
+    onLoadAll(event.currentTarget).then(done, done);
   };
   let detail = "Large sheets open cut short so the preview stays fast.";
   if (!canLoadAll) {
@@ -157,10 +172,16 @@ function TruncationNotice({
     detail = "The sheet may have more rows than were read.";
   }
   return (
-    <InlineAlert kind="info" className="ui:m-2" title={noticeTitle(sheet)}>
+    <InlineAlert
+      ref={ref}
+      tabIndex={-1}
+      kind="info"
+      className="ui:m-2"
+      title={noticeTitle(sheet)}
+    >
       <div className="ui:flex ui:flex-wrap ui:items-center ui:gap-2">
         <span>{detail}</span>
-        {canLoadAll && !failure && (
+        {showButton && (
           <Button
             size="xs"
             variant="outline"
@@ -596,6 +617,7 @@ export function SheetView({
   sheets,
   readBlock,
   onLoadAll,
+  loadFailures: restartFailures = NO_FAILURES,
   onKeyDown,
   ref,
 }: SheetViewProps) {
@@ -604,7 +626,13 @@ export function SheetView({
   const [loadFailures, setLoadFailures] = useState<
     ReadonlyMap<number, SpreadsheetFailure["kind"]>
   >(() => new Map());
+  // Where focus goes once a "Load all" started from its button settles.
+  const [focusAfterLoad, setFocusAfterLoad] = useState<{
+    sheet: number;
+    target: "grid" | "notice";
+  } | null>(null);
   const scrollRef = useRef<HTMLElement | null>(null);
+  const noticeRef = useRef<HTMLDivElement | null>(null);
   const activeRef = useRef(active);
   activeRef.current = active;
   const sheet = sheets[active] ?? sheets[0];
@@ -623,13 +651,37 @@ export function SheetView({
     [],
   );
 
-  const loadAll = async (index: number) => {
+  useEffect(() => {
+    if (focusAfterLoad?.sheet !== active) {
+      return;
+    }
+    const target =
+      focusAfterLoad.target === "grid" ? scrollRef.current : noticeRef.current;
+    // A sheet with no rows before has no grid until its new rows are drawn.
+    if (target) {
+      target.focus();
+      setFocusAfterLoad(null);
+    }
+  });
+
+  const loadAll = async (index: number, button: HTMLElement) => {
     const failure = await onLoadAll(index);
-    if (failure) {
-      setLoadFailures((previous) => new Map(previous).set(index, failure.kind));
-    } else if (activeRef.current === index) {
-      // The button that had focus is gone; the rows it loaded are next.
-      scrollRef.current?.focus();
+    // A focused button that React removed leaves focus on the body.
+    const buttonHadFocus =
+      document.activeElement === button ||
+      (!button.isConnected && document.activeElement === document.body);
+    setLoadFailures((previous) => {
+      const next = new Map(previous);
+      if (failure) {
+        next.set(index, failure.kind);
+      } else {
+        next.delete(index);
+      }
+      return next;
+    });
+    const buttonStays = failure?.kind === "stopped";
+    if (buttonHadFocus && !buttonStays && activeRef.current === index) {
+      setFocusAfterLoad({ sheet: index, target: failure ? "notice" : "grid" });
     }
   };
 
@@ -657,8 +709,9 @@ export function SheetView({
             // A new notice per sheet, so a "Load all" in progress stays with its sheet.
             key={`notice:${active}`}
             sheet={sheet}
-            failure={loadFailures.get(active)}
-            onLoadAll={() => loadAll(active)}
+            ref={noticeRef}
+            failure={loadFailures.get(active) ?? restartFailures.get(active)}
+            onLoadAll={(button) => loadAll(active, button)}
           />
         )}
         {showGrid ? (
