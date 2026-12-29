@@ -105,20 +105,45 @@ _STUCK_STATUSES = Q(status__in=[JobStatus.DISPATCHED, JobStatus.RUNNING]) | Q(
 _NEVER_DISPATCHED_ERROR = "Job was never dispatched"
 #: Excludes the parent row of a multi-extractor job from phases 1 and 2.
 _NOT_A_PARENT = ~Q(extractor=MULTI_EXTRACTOR_NAME)
-#: Excludes a multi-extractor follower that is legitimately waiting for its
-#: OCR leader: unclaimed, with a parent that is still live, in a job whose
-#: dispatch has begun (some child is claimed). When no child was ever claimed
-#: the submit died before dispatching its leader; nothing will release those
-#: children, so every one of them is abandoned.
-_WAITING_FOLLOWER_EXCLUDED = ~(
-    Q(parent__isnull=False)
-    & Q(task_id__isnull=True)
-    & ~Q(parent__status__in=[JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED])
-    & Exists(
-        AgentKVJob.objects.filter(parent_id=OuterRef("parent_id"), task_id__isnull=False)
+_SOME_CHILD_CLAIMED = Exists(
+    AgentKVJob.objects.filter(parent_id=OuterRef("parent_id"), task_id__isnull=False)
+)
+_SOME_CHILD_DISPATCHED = Exists(
+    AgentKVJob.objects.filter(
+        parent_id=OuterRef("parent_id"), dispatched_at__isnull=False
     )
 )
 _STUCK_JOB_ERROR = "Job timed out"
+
+
+def _waiting_child_excluded(cutoff) -> Q:
+    """Excludes a multi-extractor child that is legitimately waiting.
+
+    Its parent is live, and one of:
+
+    - the parent is queued for a slot;
+    - the parent left the queue after `cutoff` and no child is dispatched yet:
+      a promoter is dispatching its leader now;
+    - the child is unclaimed in a job whose dispatch has begun (some child is
+      claimed), so it is waiting for its OCR leader. When no child was ever
+      claimed the submit died before dispatching its leader; nothing will
+      release those children, so every one of them is abandoned.
+    """
+    return ~(
+        Q(parent__isnull=False)
+        & ~Q(
+            parent__status__in=[
+                JobStatus.COMPLETED,
+                JobStatus.FAILED,
+                JobStatus.CANCELLED,
+            ]
+        )
+        & (
+            Q(parent__dispatch_payload__isnull=False)
+            | (Q(parent__dispatched_at__gte=cutoff) & ~_SOME_CHILD_DISPATCHED)
+            | (Q(task_id__isnull=True) & _SOME_CHILD_CLAIMED)
+        )
+    )
 
 
 def _fail_unclaimed_siblings(child) -> int:
@@ -216,7 +241,7 @@ def run_sweep() -> dict:
         # dispatch never landed is exactly what this phase exists for: its
         # claim keeps phase 0 from retrying it, so nothing else would ever
         # terminalize it, and its parent would wait forever.
-        _WAITING_FOLLOWER_EXCLUDED,
+        _waiting_child_excluded(never_dispatched_cutoff),
         created_at__lt=never_dispatched_cutoff,
         **_NEVER_DISPATCHED,
     ).order_by("created_at")[:_MAINTENANCE_BATCH_LIMIT]

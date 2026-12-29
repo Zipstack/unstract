@@ -256,16 +256,32 @@ def _content_mime_type(f) -> str:
     return resolve_inconclusive_mime_type(mime_type, sample)
 
 
+def named_by_content(f):
+    """Give a fetched document the extension its bytes call for, if it has none.
+
+    An object key need not end in a file extension. The type comes from the
+    bytes, so this accepts nothing ``validated_upload`` would refuse, and a
+    supported extension that contradicts the content is left to be refused.
+    """
+    if _extension(f) in ALLOWED_EXTENSIONS:
+        return f
+    mime_type = _content_mime_type(f)
+    for ext, mime_types in CONTENT_TYPES_BY_EXTENSION.items():
+        if mime_type in mime_types:
+            f.name = f"{f.name or 'document'}{ext}"
+            break
+    return f
+
+
 class UploadRefused(Exception):
     """One document failed a §6.1 gate, carrying the caller-facing message.
 
     Not a ``serializers.ValidationError``, because the SAME gates now run in
-    two places that owe the caller different things. A multipart upload is
-    present at validation time, so its refusal is a 400 keyed by field and
-    index. A document fetched from a presigned URL does not exist until the
-    view has taken a concurrency slot and downloaded it, by which point
-    earlier documents in the batch may already be dispatched and billed -- so
-    its refusal is that file's `error` in the 202 body.
+    two places that owe the caller different things. A `file` upload is
+    present at validation time, so its refusal is a 400; one of several
+    `files` is that file's `error` in the 202 body. So is that of a document
+    fetched from a presigned URL, which does not exist until the view has taken
+    a concurrency slot and downloaded it.
 
     Each side translates; neither owns a second copy of the rules.
 
@@ -279,6 +295,11 @@ class UploadRefused(Exception):
         super().__init__(message)
         self.message = message
         self.field = field
+
+
+def _extension(f) -> str:
+    name = (f.name or "").lower()
+    return "." + name.rsplit(".", 1)[-1] if "." in name else ""
 
 
 def validated_upload(f):
@@ -297,8 +318,7 @@ def validated_upload(f):
     Raises:
         UploadRefused: the document fails one of the three gates.
     """
-    name = (f.name or "").lower()
-    ext = "." + name.rsplit(".", 1)[-1] if "." in name else ""
+    ext = _extension(f)
     if ext not in ALLOWED_EXTENSIONS:
         raise UploadRefused(
             f"Unsupported file type '{ext}'; allowed: {sorted(ALLOWED_EXTENSIONS)}"
@@ -383,12 +403,6 @@ def page_counts(f, start: int, end: int | None) -> tuple[int | None, int | None]
 class UploadField(serializers.FileField):
     """A multipart upload, gated by ``validated_upload`` as it is read in.
 
-    The gate lives in the FIELD rather than in a ``validate_<name>`` method
-    because `files` is a ``ListField``: a list field's child runs per element,
-    so DRF keys each refusal by its index (``{"files": {"2": [...]}}``) with no
-    index bookkeeping here. A ``validate_files`` method would see the whole
-    list at once and have to construct that mapping by hand.
-
     Named for the same reason ``api_v2.serializers.UploadField`` is: a bare
     ``FileField`` renders as ``format: uri`` in the OpenAPI schema, which is
     right for a response and wrong for a multipart request body, and the
@@ -400,6 +414,17 @@ class UploadField(serializers.FileField):
             return validated_upload(super().to_internal_value(data))
         except UploadRefused as refusal:
             raise serializers.ValidationError(refusal.message) from None
+
+
+@extend_schema_field(OpenApiTypes.BINARY)
+class BatchUploadField(serializers.FileField):
+    """One of several `files`, gated later by ``SubmitSerializer._file_spec``.
+
+    Not here, because one bad document must not refuse the others.
+    """
+
+    def __init__(self, **kwargs):
+        super().__init__(allow_empty_file=True, **kwargs)
 
 
 def _never_selects_on_table(rules: dict) -> bool:
@@ -1033,7 +1058,7 @@ class SubmitSerializer(serializers.Serializer):
     # `presigned_urls` below, which no per-field constraint can express, so
     # `validate` still owns that and still produces the message naming both.
     files = serializers.ListField(
-        child=UploadField(),
+        child=BatchUploadField(),
         required=False,
         max_length=MAX_FILES_ALLOWED,
         # The custom message is load-bearing, not cosmetic. A field-level
@@ -1362,19 +1387,6 @@ class SubmitSerializer(serializers.Serializer):
             )
         return validated
 
-    def _upload_error(self, index: int, detail):
-        """``detail`` keyed by whichever field the caller actually used.
-
-        A legacy `file` request gets ``{"file": detail}`` -- the shape it has
-        always had, and the shape its callers' error handling is written
-        against. A `files` request gets ``{"files": {<index>: detail}}``, so
-        the one bad document out of thirty-two is identified rather than
-        leaving the caller to guess which upload the message is about.
-        """
-        if self.uploads_field == "file":
-            return {"file": detail}
-        return {"files": {index: detail}}
-
     def _normalized_uploads(self, data) -> tuple[list, list]:
         """``(uploads, urls)``, after deciding which document fields were used.
 
@@ -1465,29 +1477,26 @@ class SubmitSerializer(serializers.Serializer):
         data["files"] = uploads
         return uploads, urls
 
-    def _file_spec(self, f, start: int, end: int | None, *, index: int) -> dict:
-        """One upload's entry in `file_specs`, with the §6.1 page cap applied.
+    def _file_spec(self, f, start: int, end: int | None) -> dict:
+        """One upload's entry in `file_specs`, with the §6.1 gates applied.
 
-        The rules live in `page_counts`; this only decides whose 400 a refusal
-        becomes. A range complaint keys itself, a document complaint keys the
-        upload it is about.
+        A refused `file` is a 400. One of several `files` carries the refusal
+        as its ``error`` instead, so the others are still accepted.
         """
+        spec = {"upload": f, "url": None, "pages_total": None, "pages_selected": None}
         try:
-            pages_total, pages_selected = page_counts(f, start, end)
+            if self.uploads_field == "files":
+                if not f.size:
+                    raise UploadRefused("The submitted file is empty.")
+                validated_upload(f)
+            spec["pages_total"], spec["pages_selected"] = page_counts(f, start, end)
         except UploadRefused as refusal:
-            if refusal.field:
+            if self.uploads_field == "file":
                 raise serializers.ValidationError(
-                    {refusal.field: refusal.message}
+                    {refusal.field or "file": refusal.message}
                 ) from None
-            raise serializers.ValidationError(
-                self._upload_error(index, refusal.message)
-            ) from None
-        return {
-            "upload": f,
-            "url": None,
-            "pages_total": pages_total,
-            "pages_selected": pages_selected,
-        }
+            spec["error"] = f"{f.name}: {refusal.message}"
+        return spec
 
     def validate(self, data):
         # Both rule checks below stay MERGED into this method rather than
@@ -1543,9 +1552,12 @@ class SubmitSerializer(serializers.Serializer):
         # Uploads first, then URLs, which is also the order the view accepts
         # them in. The page counts for a URL stay None here: its document does
         # not exist until the view has taken a slot and fetched it.
-        self.file_specs = [
-            self._file_spec(f, start, end, index=i) for i, f in enumerate(uploads)
-        ] + [
+        upload_specs = [self._file_spec(f, start, end) for f in uploads]
+        if not urls and all(spec.get("error") for spec in upload_specs):
+            raise serializers.ValidationError(
+                {"files": {i: spec["error"] for i, spec in enumerate(upload_specs)}}
+            )
+        self.file_specs = upload_specs + [
             {"upload": None, "url": u, "pages_total": None, "pages_selected": None}
             for u in urls
         ]

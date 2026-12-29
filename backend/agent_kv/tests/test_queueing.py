@@ -82,6 +82,7 @@ def _queued_job(**kw):
     j.id = kw.get("id", uuid.uuid4())
     j.organization_id = kw.get("organization_id", 12)
     j.extractor = "kv"
+    j.is_multi = False
     j.adapters = {"llm": "x"}
     j.custom_data = None
     j.dispatch_payload = kw.get(
@@ -462,7 +463,7 @@ def test_a_follower_refused_a_slot_gives_its_claim_back(m_objects, m_limiter, m_
     `_release_followers` and `sweep_waiting_followers` both select on
     `task_id IS NULL`. The claim writes a `task_id`; if a refused slot leaves
     it written, the row stops matching the only two things that would ever
-    retry it, and `_WAITING_FOLLOWER_EXCLUDED` keeps the abandoned sweep off it
+    retry it, and `_waiting_child_excluded` keeps the abandoned sweep off it
     while its parent is live.
 
     Fails if the claim is not rolled back.

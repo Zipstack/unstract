@@ -773,6 +773,7 @@ def test_a_document_refused_after_being_fetched_is_still_dropped(
     )
     fetched = mock.Mock(name="fetched", size=1024)
     fetched.name = "doc.exe"
+    fetched.read.return_value = b"MZ\x00\x00"
     m_fetch.return_value = fetched
 
     resp = ev.SubmitView.as_view()(_authed_post())
@@ -1101,38 +1102,45 @@ def test_a_multi_extractor_submit_takes_its_slot_before_the_download(
     m_promote.assert_called_once()
 
 
-@mock.patch.object(ev, "_entry_options", return_value={})
-@mock.patch.object(ev, "_document_for")
-@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
-@override_settings(AGENT_KV_QUEUEING_ENABLED=True)
-def test_a_multi_extractor_submit_is_refused_rather_than_queued(
-    m_limiter, m_document_for, m_options
-):
-    """Pins the exception the docs now describe, with queueing ON.
+# ---------------------------------------------------------------------------
+# A signed link whose path does not end in a file extension
+# ---------------------------------------------------------------------------
+def _fetched_document(url, name, content):
+    """`_document_for` on a fetched document called `name`."""
+    v = {"page_start": 1, "page_end": None}
+    with mock.patch.object(
+        presigned, "fetch", return_value=SimpleUploadedFile(name, content)
+    ):
+        return ev._document_for(_url_spec(url), v)
 
-    Nine operator texts said these two codes cannot be sent while queueing is
-    enabled, and an on-call rule read a rate of them as the rollback lever
-    being set somewhere. A multi-extractor job cannot be queued -- the child
-    that would wait is the OCR leader, the promoter has no payload for it, and
-    `waiting_followers()` requires a sibling that has already finished OCR --
-    so the refusal is real and the texts were wrong.
 
-    Fails if the multi path ever learns to queue, which is the point: the
-    section in `docs/AGENT_KV_RATE_LIMITING.md` has to go at the same time.
-    """
-    m_limiter.acquire_slot.return_value = SlotDecision(
-        acquired=False, limit_type="org", limit=5
-    )
-    with pytest.raises(ev.ConcurrencyLimited) as caught:
-        ev._accept_multi(
-            agent_kv_key=kv_key(),
-            org_id="o",
-            v=_multi_v(),
-            hitl=ResolvedHitl(queue_name="", rules=None, ttl_hours=None),
-            spec={"upload": None, "url": URL, "pages_total": None},
-        )
-    # `get_codes()` rather than an attribute: the code lives on the rendered
-    # `ErrorDetail`, which is what the handler puts in `errors[0].code`.
-    assert caught.value.get_codes() == "org_concurrency_limit_exceeded"
-    # Refused BEFORE the fetch, so nothing was pulled through this worker.
-    m_document_for.assert_not_called()
+@pytest.mark.parametrize("name", ["3f2a9c", "invoice.v2"])
+def test_a_link_without_an_extension_is_accepted_by_its_content(name):
+    upload, error = _fetched_document(URL, name, _pdf_bytes())
+    assert error is None
+    # Staging and the page count both read the extension off the name.
+    assert upload.name == f"{name}.pdf"
+
+
+def test_an_excel_link_without_an_extension_is_accepted_too():
+    with open(os.path.join(FIXTURES, "table.xlsx"), "rb") as f:
+        upload, error = _fetched_document(URL, "3f2a9c", f.read())
+    assert error is None
+    assert upload.name == "3f2a9c.xlsx"
+
+
+def test_a_link_without_an_extension_is_refused_when_its_content_is():
+    _, error = _fetched_document(URL, "3f2a9c", b"MZ\x00\x00" * 64)
+    assert "Unsupported file type" in error
+
+
+def test_a_supported_extension_still_has_to_match_the_content():
+    _, error = _fetched_document(URL, "sheet.xlsx", _pdf_bytes())
+    assert "does not match its '.xlsx' extension" in error
+
+
+def test_a_link_to_a_key_ending_in_a_slash_can_be_fetched():
+    fake = _FakeResponse(headers={}, chunks=[_pdf_bytes()])
+    with mock.patch.object(presigned.requests, "get", return_value=fake):
+        upload = presigned.fetch("https://b.s3.amazonaws.com/folder/")
+    assert upload.name == "presigned-document"

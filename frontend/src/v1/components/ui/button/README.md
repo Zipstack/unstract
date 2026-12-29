@@ -3,13 +3,13 @@
 The one button scale in v1 (P1-T02, UN-4272). Import everything from
 `@v1/components/ui/button`.
 
-| Component | Use it for |
-| --- | --- |
-| `Button` | An action with a text label |
-| `IconButton` | An icon-only action: toolbars, row kebabs, on/off toggles |
-| `Link` | Navigation inside text |
-| `Kbd` | One key of a shortcut hint |
-| `ButtonGroup` | Buttons joined into one control |
+| Component     | Use it for                                                |
+| ------------- | --------------------------------------------------------- |
+| `Button`      | An action with a text label                               |
+| `IconButton`  | An icon-only action: toolbars, row kebabs, on/off toggles |
+| `Link`        | Navigation inside text                                    |
+| `Kbd`         | One key of a shortcut hint                                |
+| `ButtonGroup` | Buttons joined into one control                           |
 
 ## Button
 
@@ -26,7 +26,8 @@ The one button scale in v1 (P1-T02, UN-4272). Import everything from
   trigger's do not run (a loading `MenuButton` keeps its menu closed), a click
   does not reach a parent, and it cannot submit its form. Other keys, such as
   Tab, still reach its handlers. A trigger that opens on another event (a Tabs
-  trigger on mouse-down) is not covered.
+  trigger on mouse-down) is not covered. Do not swap a loading button for a
+  disabled one while work runs.
 - `disabled` is the native attribute: opacity .5 and the not-allowed cursor.
   A click on it does nothing and does not reach its container.
 - `type` defaults to `"button"`; pass `type="submit"` in a form.
@@ -60,7 +61,8 @@ The one button scale in v1 (P1-T02, UN-4272). Import everything from
 ## Kbd and ButtonGroup
 
 - `<Kbd>⌘</Kbd><Kbd>K</Kbd>`: one key per chip. The command palette's footer
-  uses it.
+  uses it. A menu row's `shortcut` ("⌘D") stays the row's plain text, not a
+  `Kbd`.
 - `ButtonGroup` is a `role="group"`; name it with `aria-label` when the
   buttons need context. Only the outer corners stay round, neighbouring
   borders overlap, and a focused button sits on top so its ring shows.

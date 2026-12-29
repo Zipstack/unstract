@@ -197,6 +197,8 @@ def result_payload(job, shape=None) -> dict:
         payload["custom_data"] = job.custom_data
     if job.hitl_queue_name:
         payload["hitl_queue_name"] = job.hitl_queue_name
+    if job.hitl_packet_id:
+        payload["hitl_packet_id"] = job.hitl_packet_id
     if job.hitl_queue_class:
         payload["hitl_queue_class"] = job.hitl_queue_class
     if job.hitl_push_decision:
