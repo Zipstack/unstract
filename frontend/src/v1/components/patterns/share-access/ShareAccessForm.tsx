@@ -86,11 +86,16 @@ export function ShareAccessForm({
   };
   // Re-seeded while rendering, not in an effect, so no frame shows a draft
   // from the previous access list.
+  const adminIds = useMemo(
+    () => new Set(members.filter((m) => m.isAdmin).map((m) => m.id)),
+    [members],
+  );
   const [seededFrom, setSeededFrom] = useState(access);
   if (seededFrom !== access) {
     setSeededFrom(access);
     const unsaved =
-      planChanges(seededFrom, stagedDraft(draft, picked), selfId).length > 0;
+      planChanges(seededFrom, stagedDraft(draft, picked), selfId, adminIds)
+        .length > 0;
     if (unsaved) {
       setChangedElsewhere(true);
     } else {
@@ -99,10 +104,6 @@ export function ShareAccessForm({
   }
 
   const memberIds = useMemo(() => new Set(members.map((m) => m.id)), [members]);
-  const adminIds = useMemo(
-    () => new Set(members.filter((m) => m.isAdmin).map((m) => m.id)),
-    [members],
-  );
   const rows = accessRows(draft, { access, members, groups, selfId });
   const withPicked = stagedDraft(draft, picked);
   const steps = planChanges(access, withPicked, selfId, adminIds);

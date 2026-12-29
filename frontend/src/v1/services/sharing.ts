@@ -264,7 +264,6 @@ export const shareAdapters = {
   }),
 } as const satisfies Record<string, ShareAdapter>;
 
-/** Query keys: `[org, "sharing", "members" | "groups" | "access", …]`. */
 export const sharingKeys = {
   all: () => [currentOrganizationId(), "sharing"] as const,
   members: () => [...sharingKeys.all(), "members"] as const,

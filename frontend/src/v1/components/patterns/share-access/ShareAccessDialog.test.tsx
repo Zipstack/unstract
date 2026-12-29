@@ -1082,6 +1082,32 @@ it("shows a changed access list at once when nothing is unsaved", async () => {
   ).not.toBeInTheDocument();
 });
 
+it("shows a changed access list at once when only an admin was added at Can use", async () => {
+  const { state, read } = changingAccess();
+  mockApi(
+    ...resourceHandlers("/adapter/r-1/", "/adapter/users/r-1/", read, []),
+  );
+  const { user, queryClient } = renderV1(<Harness />);
+  const dialog = await openDialog();
+  const picker = within(dialog).getByRole("combobox", {
+    name: "Add people or groups",
+  });
+  await user.click(picker);
+  await user.type(picker, "root");
+  await user.click(await screen.findByRole("option", { name: /root/ }));
+  await user.click(within(dialog).getByRole("button", { name: "Add" }));
+
+  state.changed = true;
+  await queryClient.invalidateQueries();
+  await waitFor(() =>
+    expect(rowNames(dialog)).toContain("margaretmargaret@example.comCan use"),
+  );
+  expect(
+    within(dialog).queryByText("Someone else changed this access"),
+  ).not.toBeInTheDocument();
+  expect(within(dialog).getByRole("button", { name: "Apply" })).toBeDisabled();
+});
+
 it("clears a refused Apply's error on Start over", async () => {
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
   const { state, read } = changingAccess();
