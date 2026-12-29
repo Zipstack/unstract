@@ -205,6 +205,11 @@ A schema node is one of three shapes, decided structurally:
   Must be a JSON boolean: `"false"` as a string is rejected rather than silently
   read as true.
 
+  When rows were merged, the array's entry in the result's `keys[]` carries
+  `rows_merged`: how many rows were left out, whether by full match or by `_key`. It is
+  absent when none were. It does not say whether the document really repeated the row,
+  and it does not mark the result degraded or send it to review.
+
 ### Constraints (`_constraints`)
 
 An optional top-level `_constraints` key: a list of string expressions checked against
