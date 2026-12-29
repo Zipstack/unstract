@@ -176,6 +176,37 @@ describe("SheetPreview", () => {
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
   });
 
+  it("moves between sheet tabs with the arrow keys, Home and End", async () => {
+    const { open } = opener(
+      Promise.resolve({
+        sheets: [
+          sheet({ name: "One" }),
+          sheet({ name: "Two" }),
+          sheet({ name: "Three" }),
+        ],
+      }),
+    );
+    await renderPreview(open);
+    const tab = (name) => screen.getByRole("tab", { name });
+    const press = (key) => fireEvent.keyDown(document.activeElement, { key });
+    expect(screen.getAllByRole("tab").map((entry) => entry.tabIndex)).toEqual([
+      0, -1, -1,
+    ]);
+    tab("One").focus();
+    for (const [key, name] of [
+      ["ArrowRight", "Two"],
+      ["End", "Three"],
+      ["ArrowRight", "One"],
+      ["ArrowLeft", "Three"],
+      ["Home", "One"],
+    ]) {
+      press(key);
+      expect(tab(name)).toHaveFocus();
+      expect(tab(name)).toHaveAttribute("aria-selected", "true");
+      expect(tab(name).tabIndex).toBe(0);
+    }
+  });
+
   it("leaves Ctrl+PageUp/PageDown to the browser", async () => {
     const { open } = opener(
       Promise.resolve({
@@ -774,7 +805,6 @@ describe("SheetPreview Load all", () => {
   const rowCount = () =>
     screen.getByRole("table").getAttribute("aria-rowcount");
 
-  /** A promise and the functions that settle it. */
   function held() {
     let resolve;
     let reject;
@@ -830,6 +860,24 @@ describe("SheetPreview Load all", () => {
     ).toBeTruthy();
     expect(rowCount()).toBe("10000");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("keeps a sheet's Load all busy across a sheet switch, and sends it once", async () => {
+    const data = held();
+    const { open, handles } = opener(workbook, (handle) => {
+      handle.loadAll.mockReturnValue(data.promise);
+    });
+    await renderPreview(open);
+    await click(loadButton());
+    await showSheet("Other");
+    await showSheet("Data");
+    const busy = screen.getByRole("button", { name: "Loading all rows…" });
+    expect(busy).toBeDisabled();
+    await click(busy);
+    expect(handles[0].loadAll).toHaveBeenCalledTimes(1);
+    await act(async () => data.resolve(full("Data")));
+    await settle();
+    expect(rowCount()).toBe("25001");
   });
 
   it("keeps each sheet's Load all, and sends one that was waiting to the new worker", async () => {

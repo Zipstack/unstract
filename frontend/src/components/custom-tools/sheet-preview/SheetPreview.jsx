@@ -155,15 +155,14 @@ function loadAllFailureText(kind) {
 
 const NO_FAILURES = new Map();
 
-function TruncationNotice({ sheet, failure, onLoadAll, ref }) {
-  const [loading, setLoading] = useState(false);
+function TruncationNotice({ sheet, failure, loading, onLoadAll, ref }) {
   const canLoadAll = sheet.loadable;
   // Nothing is wrong with a sheet whose load the viewer's restart cut off.
   const showButton = canLoadAll && (!failure || failure === "stopped");
   const loadAll = (event) => {
-    setLoading(true);
-    const done = () => setLoading(false);
-    onLoadAll(event.currentTarget).then(done, done);
+    if (!loading) {
+      onLoadAll(event.currentTarget);
+    }
   };
   let detail = "Large sheets open cut short so the preview stays fast.";
   if (!canLoadAll) {
@@ -207,6 +206,7 @@ function TruncationNotice({ sheet, failure, onLoadAll, ref }) {
 TruncationNotice.propTypes = {
   sheet: PropTypes.object.isRequired,
   failure: PropTypes.string,
+  loading: PropTypes.bool.isRequired,
   onLoadAll: PropTypes.func.isRequired,
   ref: PropTypes.oneOfType([PropTypes.func, PropTypes.object]),
 };
@@ -596,6 +596,9 @@ function SheetTabs({
   const [active, setActive] = useState(() => firstShown(sheets));
   // Why "Load all" failed, by sheet; that sheet keeps the rows it has.
   const [loadFailures, setLoadFailures] = useState(() => new Map());
+  // Sheets whose "Load all" is still running, kept here so a sheet switch
+  // does not forget one and send it twice.
+  const [loadingSheets, setLoadingSheets] = useState(() => new Set());
   // Where focus goes once a "Load all" started from its button settles.
   const [focusAfterLoad, setFocusAfterLoad] = useState(null);
   const sheet = sheets[active] ?? sheets[0];
@@ -619,8 +622,25 @@ function SheetTabs({
     }
   });
 
+  const setLoading = (index, loading) =>
+    setLoadingSheets((previous) => {
+      const next = new Set(previous);
+      if (loading) {
+        next.add(index);
+      } else {
+        next.delete(index);
+      }
+      return next;
+    });
+
   const loadAll = async (index, button) => {
-    const failure = await onLoadAll(index);
+    setLoading(index, true);
+    let failure;
+    try {
+      failure = await onLoadAll(index);
+    } finally {
+      setLoading(index, false);
+    }
     // A focused button that is removed or disabled leaves focus on the body.
     const buttonHadFocus =
       document.activeElement === button ||
@@ -641,6 +661,23 @@ function SheetTabs({
     }
   };
 
+  const tabKeys = {
+    ArrowRight: (position) => (position + 1) % sheets.length,
+    ArrowLeft: (position) => (position - 1 + sheets.length) % sheets.length,
+    Home: () => 0,
+    End: () => sheets.length - 1,
+  };
+  const onTabKeyDown = (event) => {
+    const move = tabKeys[event.key];
+    if (!move) {
+      return;
+    }
+    event.preventDefault();
+    const next = move(active);
+    setActive(next);
+    event.currentTarget.querySelectorAll('[role="tab"]')[next]?.focus();
+  };
+
   if (!sheet) {
     return null;
   }
@@ -658,11 +695,11 @@ function SheetTabs({
       >
         {cutShort && (
           <TruncationNotice
-            // A new notice per sheet, so a "Load all" in progress stays with its sheet.
             key={`notice:${active}`}
             sheet={sheet}
             ref={noticeRef}
             failure={loadFailures.get(active) ?? restartFailures.get(active)}
+            loading={loadingSheets.has(active)}
             onLoadAll={(button) => loadAll(active, button)}
           />
         )}
@@ -685,6 +722,7 @@ function SheetTabs({
       <div
         role="tablist"
         aria-label="Sheets"
+        onKeyDown={onTabKeyDown}
         className="flex shrink-0 gap-1 overflow-x-auto border-t border-border bg-muted px-2 py-1"
       >
         {sheets.map((entry, position) => (
@@ -695,6 +733,7 @@ function SheetTabs({
             type="button"
             role="tab"
             aria-selected={position === active}
+            tabIndex={position === active ? 0 : -1}
             title={
               entry.hidden ? `${entry.name} (hidden in Excel)` : entry.name
             }
