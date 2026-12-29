@@ -57,6 +57,13 @@ export const BLOCK_COLUMNS = 50;
 const MAX_CACHED_BLOCKS = 200;
 /** Characters of cell text kept per sheet, whatever the number of blocks. */
 export const MAX_CACHED_CHARS = 20_000_000;
+/**
+ * Most merges drawn at once, and most blocks read for their text. A merge
+ * reaching a sheet's far corner is in view from anywhere below and right of
+ * it, so a file can put every merge in view together.
+ */
+export const MAX_MERGES_SHOWN = 500;
+export const MAX_MERGE_BLOCKS = 32;
 
 /** Excel's name for a 0-based column: A, …, Z, AA, … */
 export function columnName(index: number): string {
@@ -232,6 +239,46 @@ function lineAt(starts: ArrayLike<number>, index: number): Line {
   };
 }
 
+/** The block holding a cell's text. */
+function blockOf(row: number, column: number): string {
+  return `${Math.floor(row / BLOCK_ROWS)}:${Math.floor(column / BLOCK_COLUMNS)}`;
+}
+
+/**
+ * The merges in view to draw: those whose first cell is nearest the view,
+ * within MAX_MERGES_SHOWN and MAX_MERGE_BLOCKS.
+ */
+function nearestMerges(
+  inView: readonly CellRange[],
+  firstRow: number,
+  firstColumn: number,
+): readonly CellRange[] {
+  if (inView.length <= MAX_MERGES_SHOWN) {
+    const blocks = new Set(inView.map((m) => blockOf(m.top, m.left)));
+    if (blocks.size <= MAX_MERGE_BLOCKS) {
+      return inView;
+    }
+  }
+  const distance = (merge: CellRange) =>
+    Math.max(0, firstRow - merge.top) + Math.max(0, firstColumn - merge.left);
+  const shown: CellRange[] = [];
+  const blocks = new Set<string>();
+  for (const merge of [...inView].sort((a, b) => distance(a) - distance(b))) {
+    const block = blockOf(merge.top, merge.left);
+    if (!blocks.has(block)) {
+      if (blocks.size === MAX_MERGE_BLOCKS) {
+        continue;
+      }
+      blocks.add(block);
+    }
+    shown.push(merge);
+    if (shown.length === MAX_MERGES_SHOWN) {
+      break;
+    }
+  }
+  return shown;
+}
+
 function SheetGrid({ sheet, index, readBlock, scrollRef }: SheetGridProps) {
   const bodyRef = useRef<HTMLElement | null>(null);
   const columnHeaderRef = useRef<HTMLDivElement | null>(null);
@@ -287,12 +334,16 @@ function SheetGrid({ sheet, index, readBlock, scrollRef }: SheetGridProps) {
 
   const visibleMerges = useMemo(
     () =>
-      merges.filter(
-        (merge: CellRange) =>
-          merge.bottom >= firstRow &&
-          merge.top <= lastRow &&
-          merge.right >= firstColumn &&
-          merge.left <= lastColumn,
+      nearestMerges(
+        merges.filter(
+          (merge: CellRange) =>
+            merge.bottom >= firstRow &&
+            merge.top <= lastRow &&
+            merge.right >= firstColumn &&
+            merge.left <= lastColumn,
+        ),
+        firstRow,
+        firstColumn,
       ),
     [merges, firstRow, lastRow, firstColumn, lastColumn],
   );
@@ -353,9 +404,7 @@ function SheetGrid({ sheet, index, readBlock, scrollRef }: SheetGridProps) {
       }
     }
     for (const merge of visibleMerges) {
-      wanted.add(
-        `${Math.floor(merge.top / BLOCK_ROWS)}:${Math.floor(merge.left / BLOCK_COLUMNS)}`,
-      );
+      wanted.add(blockOf(merge.top, merge.left));
     }
     wantedRef.current = wanted;
     const blocks = blocksRef.current;
@@ -432,9 +481,7 @@ function SheetGrid({ sheet, index, readBlock, scrollRef }: SheetGridProps) {
   ]);
 
   const textAt = (row: number, column: number): string => {
-    const block = blocksRef.current.get(
-      `${Math.floor(row / BLOCK_ROWS)}:${Math.floor(column / BLOCK_COLUMNS)}`,
-    );
+    const block = blocksRef.current.get(blockOf(row, column));
     return block === undefined || block === "pending"
       ? ""
       : (block[row % BLOCK_ROWS]?.[column % BLOCK_COLUMNS] ?? "");
