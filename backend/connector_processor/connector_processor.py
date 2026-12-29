@@ -139,17 +139,10 @@ class ConnectorProcessor:
         if connector.get(ConnectorKeys.OAUTH):
             oauth_key = credentials.get(ConnectorAuthKey.OAUTH_KEY)
             if oauth_key:  # Only fetch from cache if oauth_key is provided
-                try:
-                    oauth_tokens = ConnectorAuthHelper.get_oauth_creds_from_cache(
-                        cache_key=oauth_key, delete_key=False
-                    )
-                except Exception as exc:
-                    logger.error(
-                        "Error while testing file based OAuth supported "
-                        "connectors: %s",
-                        exc,
-                    )
-                    raise OAuthTimeOut()
+                # Only a missing entry is an expired sign-in.
+                oauth_tokens = ConnectorAuthHelper.get_oauth_creds_from_cache(
+                    cache_key=oauth_key, delete_key=False
+                )
                 if not oauth_tokens:
                     raise OAuthTimeOut()
                 # Cached tokens win over any form values, as a save stores them.

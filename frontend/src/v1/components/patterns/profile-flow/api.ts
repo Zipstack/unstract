@@ -185,11 +185,6 @@ export function testFailure(error: unknown): TestOutcome {
   };
 }
 
-/** A delete the server refused because the profile is in use (409). */
-export function isInUse(error: unknown): error is ApiError {
-  return error instanceof ApiError && error.status === 409;
-}
-
 export type FlowQuery<T> = UseQueryOptions<T, Error, T, readonly unknown[]>;
 
 function flowQuery<T>(

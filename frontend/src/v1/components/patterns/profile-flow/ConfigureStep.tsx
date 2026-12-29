@@ -21,7 +21,7 @@ import {
 } from "@v1/components/ui/feedback";
 import { toast } from "@v1/lib/notify";
 import { ApiError, mapFieldErrors } from "@v1/services/errors";
-import { type JSX, useMemo, useState } from "react";
+import { type JSX, useEffect, useMemo, useState } from "react";
 import { isSignInExpired, type ProfileApi, type TestOutcome } from "./api";
 import type { Profile, Provider } from "./types";
 import { type OAuthState, useOAuthSignIn } from "./useOAuthSignIn";
@@ -32,9 +32,10 @@ const PROVIDER_LABELS: Readonly<Record<string, string>> = {
 };
 
 /**
- * A sign-in's stored state: the account (provider, uid), its tokens
- * (`connector_auth_v2` `OAUTH_TOKEN_KEYS`) and what social-auth stores beside
- * them for Azure AD (`id_token`, the name, `resource`, the token times).
+ * A sign-in's stored state: the account (provider, uid), its tokens and what
+ * social-auth stores beside them for Azure AD (`id_token`, the name,
+ * `resource`, the token times). The tokens copy `OAUTH_TOKEN_KEYS` in
+ * `backend/connector_auth_v2/constants.py`: change both together.
  */
 const OAUTH_KEYS: ReadonlySet<string> = new Set([
   "provider",
@@ -161,6 +162,8 @@ export type ConfigureStepProps = Readonly<{
   onBack?: () => void;
   onSaved: (profile: Profile) => void;
   onBusyChange: (busy: boolean) => void;
+  /** Tells the dialog the form has changes a close would drop. */
+  onDirtyChange?: (dirty: boolean) => void;
 }>;
 
 export function ConfigureStep({
@@ -170,6 +173,7 @@ export function ConfigureStep({
   onBack,
   onSaved,
   onBusyChange,
+  onDirtyChange,
 }: ConfigureStepProps): JSX.Element {
   const form = useQuery(api.form(provider.id));
   const schema = form.data?.schema ?? null;
@@ -227,6 +231,7 @@ export function ConfigureStep({
       onBack={onBack}
       onSaved={onSaved}
       onBusyChange={onBusyChange}
+      onDirtyChange={onDirtyChange}
     />
   );
 }
@@ -240,6 +245,7 @@ function ConfigureForm({
   onBack,
   onSaved,
   onBusyChange,
+  onDirtyChange,
 }: ConfigureStepProps &
   Readonly<{ schema: JsonSchema; oauthBackend: string | null }>): JSX.Element {
   const queryClient = useQueryClient();
@@ -258,6 +264,14 @@ function ConfigureForm({
     needsOAuth && oauth.state.status === "signed-in"
       ? oauth.state.cacheKey
       : undefined;
+  const [initial] = useState(() => JSON.stringify(values));
+  const dirty =
+    JSON.stringify(values) !== initial || oauth.state.status === "signed-in";
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+  // Leaving the form (Back, a save, a close) leaves nothing to lose.
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
   // Test and save wait for a sign-in when there are no stored tokens, or one is open.
   const storedTokens = Boolean(
     editing?.values.access_token || editing?.values.refresh_token,

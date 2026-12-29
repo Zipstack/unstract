@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { ProviderLogo } from "@v1/components/ui/BrandMark";
 import {
+  confirm,
   Dialog,
   DialogBody,
   DialogCancel,
@@ -42,11 +43,34 @@ const capitalise = (text: string) =>
  * drive `open`; it starts over each time it opens.
  */
 export function ProfileFlowDialog(props: ProfileFlowDialogProps): JSX.Element {
-  const { open, onOpenChange } = props;
+  const { open, onOpenChange, target } = props;
   const [busy, setBusy] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const noun = useMemo(() => profileApi(target).texts.noun, [target]);
+  // Escape, an outside click, × and Cancel would drop typed credentials.
+  const beforeClose = dirty
+    ? () =>
+        confirm({
+          title: "Discard your changes?",
+          description: `The settings you entered for this ${noun} are not saved.`,
+          confirmLabel: "Discard",
+          cancelLabel: "Keep editing",
+        })
+    : undefined;
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} busy={busy}>
-      {open && <FlowContent {...props} onBusyChange={setBusy} />}
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      busy={busy}
+      beforeClose={beforeClose}
+    >
+      {open && (
+        <FlowContent
+          {...props}
+          onBusyChange={setBusy}
+          onDirtyChange={setDirty}
+        />
+      )}
     </Dialog>
   );
 }
@@ -58,8 +82,12 @@ function FlowContent({
   providerId,
   onSaved,
   onBusyChange,
+  onDirtyChange,
 }: ProfileFlowDialogProps &
-  Readonly<{ onBusyChange: (busy: boolean) => void }>): JSX.Element {
+  Readonly<{
+    onBusyChange: (busy: boolean) => void;
+    onDirtyChange: (dirty: boolean) => void;
+  }>): JSX.Element {
   const api = useMemo(() => profileApi(target), [target]);
   const providers = useQuery(api.providers());
   const settings = useQuery({
@@ -177,6 +205,7 @@ function FlowContent({
         onBack={editId || providerId ? undefined : () => setChosen(null)}
         onSaved={finish}
         onBusyChange={onBusyChange}
+        onDirtyChange={onDirtyChange}
       />
     </DialogContent>
   );

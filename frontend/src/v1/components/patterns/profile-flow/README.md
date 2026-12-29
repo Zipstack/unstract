@@ -53,6 +53,9 @@ Every export takes a `ProfileTarget`, the one switch between kinds:
   of a branch that is no longer chosen are dropped. A field a change reveals
   starts at its default.
 - A sign-in window closed before it reports frees the button again.
+- Escape, an outside click, × and Cancel ask "Discard your changes?" once
+  the form differs from where it started or a sign-in happened; an untouched
+  form closes at once, and a save closes without asking.
 - The dialog closes after a save, refreshes every query of the kind and calls
   `onSaved` with the saved `Profile`.
 
