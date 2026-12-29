@@ -1,7 +1,12 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { SpreadsheetError } from "@v1";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { columnName, SheetPreview } from "./SheetPreview";
+import {
+  columnName,
+  MAX_MERGE_BLOCKS,
+  MAX_MERGES_SHOWN,
+  SheetPreview,
+} from "./SheetPreview";
 
 function sheet(overrides = {}) {
   const rowCount = overrides.rowCount ?? 300;
@@ -282,6 +287,37 @@ describe("SheetPreview", () => {
       expect.objectContaining({ rowStart: 100, columnStart: 0 }),
     );
     expect(container.querySelector("[data-merge]")).toHaveTextContent("A151");
+  });
+
+  it("bounds the blocks and boxes of merges that reach the sheet's far corner", async () => {
+    const rowCount = 10_000;
+    const columnCount = 5_000;
+    const merges = Array.from({ length: 10_000 }, (_, i) => ({
+      top: Math.floor(i / 100) * 100,
+      left: (i % 100) * 50,
+      bottom: rowCount - 1,
+      right: columnCount - 1,
+    }));
+    const { open, handles } = opener(
+      Promise.resolve({ sheets: [sheet({ rowCount, columnCount, merges })] }),
+      (handle) => {
+        handle.rows = vi.fn(async () => []);
+      },
+    );
+    const { container } = await renderPreview(open);
+    await scrollGrid(container, {
+      top: 24 * (rowCount - 10),
+      left: 96 * (columnCount - 3),
+    });
+    const blocks = new Set(
+      handles[0].rows.mock.calls.map(([r]) => `${r.rowStart}:${r.columnStart}`),
+    );
+    // The rows and the columns move in two passes, each with its own nearest.
+    expect(blocks.size).toBeLessThanOrEqual(2 * MAX_MERGE_BLOCKS + 4);
+    expect(
+      container.querySelectorAll("[data-merge]").length,
+    ).toBeLessThanOrEqual(MAX_MERGES_SHOWN);
+    expect(blocks.has(`${rowCount - 100}:${columnCount - 50}`)).toBe(true);
   });
 
   it("drops the oldest blocks once their text passes the budget", async () => {
