@@ -261,6 +261,29 @@ export function odsExpansion(
           cellText = 0;
         }
         break;
+      // SheetJS's "ignore state" tags, opening, closing or self-closing,
+      // empty `textp` and send the next paragraph read back to the start.
+      case "meta":
+      case "元数据":
+      case "settings":
+      case "config-item-set":
+      case "config-item-map-indexed":
+      case "config-item-map-entry":
+      case "config-item-map-named":
+      case "shapes":
+      case "frame":
+      case "text-box":
+      case "image":
+      case "data-pilot-tables":
+      case "list-style":
+      case "form":
+      case "dde-links":
+      case "event-listeners":
+      case "chart":
+        readFrom = 0;
+        fresh = false;
+        cellText = 0;
+        break;
       case "table":
       case "工作表":
         if (!closing && !selfClosing) {

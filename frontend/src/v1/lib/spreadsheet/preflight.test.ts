@@ -11,7 +11,8 @@ import {
   zipBytes,
 } from "@v1/test/fixtures/spreadsheets";
 import { describe, expect, it } from "vitest";
-import { CFB } from "xlsx";
+import { CFB, read } from "xlsx";
+import { odsExpansion } from "./odsCells";
 import { containerOf, preflight } from "./preflight";
 
 const MANIFEST = "META-INF/manifest.xml";
@@ -255,6 +256,43 @@ describe("preflight on markup SheetJS expands", () => {
       );
     expect(await preflight(closes(100_000), "ods")).toEqual(TOO_LARGE);
     expect(await preflight(closes(1), "ods")).toBeNull();
+  });
+
+  it.each([
+    ["a self-closing frame", "<draw:frame/>"],
+    ["shapes opened and closed", "<table:shapes></table:shapes>"],
+    ["a self-closing settings tag", "<office:settings/>"],
+  ])("refuses an ods that rereads all it holds after %s", async (_, reset) => {
+    const rereads = (closes: number) =>
+      odsWithContent(
+        table(
+          `<table:table-row><table:table-cell><text:p>${"x".repeat(100_000)}</text:p></table:table-cell><table:table-cell><text:p>y</text:p>${reset}${"</text:p>".repeat(closes)}</table:table-cell></table:table-row>`,
+        ),
+      );
+    expect(await preflight(rereads(1000), "ods")).toEqual(TOO_LARGE);
+    expect(await preflight(rereads(1), "ods")).toBeNull();
+  });
+
+  it("refuses an ods that rereads its earlier spaces after a frame", async () => {
+    const rereads = (closes: number) =>
+      odsWithContent(
+        table(
+          `<table:table-row><table:table-cell><text:p>a<text:s text:c="1000000"/></text:p></table:table-cell><table:table-cell><text:p>y</text:p><draw:frame/>${"</text:p>".repeat(closes)}</table:table-cell></table:table-row>`,
+        ),
+      );
+    expect(await preflight(rereads(10), "ods")).toEqual(TOO_LARGE);
+    expect(await preflight(rereads(1), "ods")).toBeNull();
+  });
+
+  it("counts at least the text SheetJS rereads after a frame", () => {
+    const content = table(
+      `<table:table-row><table:table-cell><text:p>${"x".repeat(1000)}</text:p></table:table-cell><table:table-cell><text:p>y</text:p><draw:frame/>${"</text:p>".repeat(20)}<text:p>z</text:p></table:table-cell></table:table-row>`,
+    );
+    const sheet = read(odsWithContent(content), { type: "array", dense: true })
+      .Sheets.S;
+    const built = String(sheet?.["!data"]?.[0]?.[1]?.v ?? "");
+    expect(built.length).toBeGreaterThan(20 * 1000);
+    expect(odsExpansion(content).text).toBeGreaterThanOrEqual(built.length);
   });
 
   const hostile = table(
