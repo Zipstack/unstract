@@ -84,8 +84,8 @@ text still gets its own option (a blank one reads "None"). Text a number
 box cannot read (`12-3`) is kept as an invalid number, not dropped as blank,
 so `validate` reports it. Descriptions
 render as Markdown and describe their control. A required field's control
-carries `aria-required`; a select, multi-select, checkbox group, file or
-switch, which cannot, says "(required)" in its label to assistive tech.
+carries `aria-required`; a select, multi-select, checkbox group, date,
+file or switch, which cannot, says "(required)" in its label to assistive tech.
 
 ## Parity with v0
 
@@ -105,8 +105,8 @@ plus 2 stylesheets. Every one has a v1 counterpart; none is left out.
 | `checkboxes-widget/CheckboxesWidget.jsx` | registered, but never reached: v0's `ArrayField` took every array | `CheckboxGroup` (a `fieldset` of `Checkbox`), reached with `ui:widget: checkboxes` on an array of `enum` |
 | `array-field/ArrayField.jsx` | every array: enum items as a restricted tag select, others as free tags | `MultiSelect` for enum items; `TagsInput` (`Chip`s, Enter or blur adds, Backspace removes) for free text |
 | `array-field/ArrayField.css` | its layout | tokens, no stylesheet |
-| `date-widget/DateWidget.jsx` | `format: date`; sent `toISOString()`, a full date-time | `Input type="date"`, sending the JSON Schema `date` shape (`2026-12-09`) |
-| `alt-date-widget/AltDateWidget.jsx` | `format: alt-date`; the same picker and value as DateWidget | `Input type="date"`, as above |
+| `date-widget/DateWidget.jsx` | `format: date`; sent `toISOString()`, a full date-time | `DatePicker`, sending the JSON Schema `date` shape (`2026-12-09`) |
+| `alt-date-widget/AltDateWidget.jsx` | `format: alt-date`; the same picker and value as DateWidget | `DatePicker`, as above |
 | `time-widget/TimeWidget.jsx` | `format: time`; sent `toISOString()`, a full date-time | `Input type="time"`, sending `HH:mm` |
 | `date-time-widget/DateTimeWidget.jsx` | `format: date-time` | `DateTimeInput` (local `datetime-local`, kept as ISO as v0 sent it) |
 | `alt-date-time-widget/AltDateTimeWidget.jsx` | `format: alt-datetime` | `DateTimeInput` (v0's was the same picker) |

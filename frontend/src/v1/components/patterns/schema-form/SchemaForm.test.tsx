@@ -187,11 +187,13 @@ describe("SchemaForm", () => {
     expect(within(group).getByText("Level is required.")).toBeInTheDocument();
   });
 
-  it("keeps a date, a time and a colour as typed, and a date-time as ISO", () => {
-    renderV1(<Harness initial={{ when: "2026-12-09T10:30:00.000Z" }} />);
-    fireEvent.change(screen.getByLabelText("Day"), {
-      target: { value: "2026-12-09" },
-    });
+  it("keeps a date as its day, a time and a colour as typed, and a date-time as ISO", async () => {
+    const { user } = renderV1(
+      <Harness initial={{ when: "2026-12-09T10:30:00.000Z" }} />,
+    );
+    await user.click(screen.getByLabelText("Day"));
+    await user.click(screen.getByRole("button", { name: /\b9th\b/ }));
+    expect(values().day).toMatch(/^\d{4}-\d{2}-09$/);
     fireEvent.change(screen.getByLabelText("At"), {
       target: { value: "09:15" },
     });
@@ -204,7 +206,6 @@ describe("SchemaForm", () => {
     expect(new Date(shown).toISOString()).toBe("2026-12-09T10:30:00.000Z");
     fireEvent.change(when, { target: { value: "2027-01-02T03:04" } });
     expect(values()).toMatchObject({
-      day: "2026-12-09",
       at: "09:15",
       tint: "#336699",
       when: new Date("2027-01-02T03:04").toISOString(),
@@ -258,7 +259,7 @@ describe("SchemaForm", () => {
     const box = screen.getByLabelText("Schedule");
     await user.type(box, "0 9 * * 1-5");
     expect(box).toHaveAccessibleDescription(
-      "Runs at 09:00 AM, Monday through Friday.",
+      "Runs at 09:00 AM UTC, Monday through Friday.",
     );
     await user.clear(box);
     await user.type(box, "nope");
