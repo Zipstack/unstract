@@ -269,15 +269,11 @@ class FetchDocumentFileTest(TestCase):
                 with patch.object(self.storage, "mime_type", return_value=mime) as detect:
                     response = self._get(document.document_id, _converter_plugin())
                 self._assert_streamed(response, name, data, mime)
-                # Detection reads a bounded sample, never the whole file.
                 assert detect.call_args.kwargs["read_length"] == (
                     MIME_DETECTION_READ_LENGTH
                 )
 
     def test_never_serves_the_converted_pdf(self):
-        # An upload with the file_converter plugin also stores
-        # converted/<name>.pdf; this endpoint must ignore it and return the
-        # original upload.
         original = b"PK\x03\x04original-spreadsheet"
         self._store("report.xlsx", original)
         (self.project_dir / "converted").mkdir()
