@@ -67,6 +67,17 @@ class ToolInstanceSerializer(AuditSerializer):
             raise ValidationError("A tool cannot be moved to another workflow.")
         return value
 
+    def validate_tool_id(self, value: str) -> str:
+        """An update may keep a registry tool but not switch to one."""
+        if self.instance and self.instance.tool_id != value:
+            self._refuse_registry_tool(value)
+        return value
+
+    @staticmethod
+    def _refuse_registry_tool(tool_uid: str) -> None:
+        if ToolProcessor.is_registry_tool(tool_uid):
+            raise ValidationError(ContainerToolNotSupportedError.message_for([tool_uid]))
+
     def to_representation(self, instance: ToolInstance) -> dict[str, str]:
         rep: dict[str, Any] = super().to_representation(instance)
         tool_function = rep.get(TIKey.TOOL_ID)
@@ -286,10 +297,9 @@ class ToolInstanceSerializer(AuditSerializer):
         if not tool_uid:
             raise ToolDoesNotExist()
 
-        try:
-            ToolProcessor.ensure_tool_can_run(tool_uid)
-        except ContainerToolNotSupportedError as e:
-            raise ValidationError(str(e))
+        # Checked here, not in validate_tool_id: the view's permission gate
+        # runs after validation for a create.
+        self._refuse_registry_tool(tool_uid)
         tool: Tool = ToolProcessor.get_tool_by_uid(tool_uid=tool_uid)
         # TODO: Handle other fields once tools SDK is out
         validated_data[TIKey.PK] = uuid.uuid4()

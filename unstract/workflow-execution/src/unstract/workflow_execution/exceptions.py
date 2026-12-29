@@ -82,8 +82,12 @@ class ContainerToolNotSupportedError(Exception):
 
     def __init__(self, tool_ids: list[str]) -> None:
         self.tool_ids = tool_ids
+        super().__init__(self.message_for(tool_ids))
+
+    @staticmethod
+    def message_for(tool_ids: list[str]) -> str:
         tools = ", ".join(f"'{tool_id}'" for tool_id in tool_ids)
-        super().__init__(
+        return (
             f"This workflow uses {tools}, which ran through the tool runner. "
             "Running tools through the tool runner is no longer supported. "
             "Replace the tool with one exported from Prompt Studio and run the "

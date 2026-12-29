@@ -99,6 +99,25 @@ class TestSerializerCreate:
             self._create(PROMPT_STUDIO_TOOL)
 
 
+class TestSerializerUpdate:
+    def test_keeping_a_registry_tool_is_allowed(self, registry):
+        serializer = ToolInstanceSerializer(instance=MagicMock(tool_id=REGISTRY_TOOL))
+        assert serializer.validate_tool_id(REGISTRY_TOOL) == REGISTRY_TOOL
+
+    def test_switching_to_a_registry_tool_is_refused(self, registry):
+        serializer = ToolInstanceSerializer(
+            instance=MagicMock(tool_id=PROMPT_STUDIO_TOOL)
+        )
+        with pytest.raises(ValidationError) as exc_info:
+            serializer.validate_tool_id(REGISTRY_TOOL)
+        assert str(ContainerToolNotSupportedError([REGISTRY_TOOL])) in str(
+            exc_info.value.detail
+        )
+
+    def test_a_create_is_not_checked_during_field_validation(self, registry):
+        assert ToolInstanceSerializer().validate_tool_id(REGISTRY_TOOL) == REGISTRY_TOOL
+
+
 class TestValidateToolInstancesInternal:
     def _post(self, tool_id: str):
         tool = MagicMock(tool_id=tool_id, id="ti-1", step=1)

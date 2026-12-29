@@ -485,8 +485,9 @@ run_services() {
   check_override_ports
 
   echo -e "$blue_text""Starting docker containers in detached mode""$default_text"
-  # --remove-orphans stops containers of services no longer in the compose files.
-  VERSION=$opt_version $docker_compose_cmd up -d --remove-orphans
+  # The runner service is no longer defined, so `up` would leave its old container running.
+  docker rm -f unstract-runner >/dev/null 2>&1 || true
+  VERSION=$opt_version $docker_compose_cmd up -d
   services_started=true
 
   if [ "$opt_update" = true ]; then
