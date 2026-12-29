@@ -1551,7 +1551,6 @@ class SubmitSerializer(serializers.Serializer):
         # not exist until the view has taken a slot and fetched it.
         upload_specs = [self._file_spec(f, start, end) for f in uploads]
         if not urls and all(spec.get("error") for spec in upload_specs):
-            # Nothing left to start, so this is a refused request.
             raise serializers.ValidationError(
                 {"files": {i: spec["error"] for i, spec in enumerate(upload_specs)}}
             )

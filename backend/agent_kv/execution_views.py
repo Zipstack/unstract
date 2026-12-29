@@ -898,7 +898,6 @@ def _accept_one_file(
     )
 
     if spec.get("error"):
-        # Refused at validation, so it needs no slot and gets no row.
         return {"job": job, "queued": False, "error": spec["error"]}
 
     decision = AgentKVConcurrencyLimiter.acquire_slot(org_id, str(job.id))
@@ -1450,7 +1449,7 @@ def _accept_multi(
             hitl_rules=hitl.rules,
             hitl_ttl_hours=hitl.ttl_hours,
             webhook_url=v["webhook_url"],
-            # Marks the job queued. The children carry the real specs.
+            # The children carry the real specs.
             dispatch_payload=queueing.payload_for(None, {}) if queued else None,
             **common,
         )

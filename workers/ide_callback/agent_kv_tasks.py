@@ -325,7 +325,8 @@ def _deliver_terminal_webhook(
     )
     if attempt < _WEBHOOK_MAX_ATTEMPTS:
         wait = _WEBHOOK_RETRY_BASE_SECONDS * 2 ** (attempt - 1)
-        # Raises if it cannot enqueue, which leaves the retry to redelivery.
+        # If this raises, redelivery repeats the call with the count unchanged:
+        # one extra call beats a lost notification.
         dispatch(
             task_name,
             kwargs={"callback_kwargs": {**cb, "attempt": attempt + 1}},

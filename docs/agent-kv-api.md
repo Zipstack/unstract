@@ -2149,7 +2149,9 @@ own module docstring says so:
   and `agent_kv_cancelled` are queued tasks: on a connection failure or a
   non-2xx, `_deliver_terminal_webhook` queues the task again with a delay. The
   URL is called **at most 4 times**, about 30, 60 and 120 seconds apart, each
-  wait up to half as long again. A URL the
+  wait up to half as long again. A fifth call can happen only if a retry
+  cannot be queued: the queue then redelivers the task and repeats that call,
+  because an extra call is better than a lost notification. A URL the
   SSRF guard refuses permanently is the exception — retrying cannot change a
   property of the URL, so it is logged at ERROR and the message acknowledged.
 
