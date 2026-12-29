@@ -269,7 +269,8 @@ def test_kv_is_wired_in_every_table_a_routable_extractor_needs():
         _OPTIONS_SERIALIZERS,
     )
 
-    assert EXECUTOR_NAME and OPERATION_KV_EXTRACT
+    assert EXECUTOR_NAME
+    assert OPERATION_KV_EXTRACT
     assert V1_EXTRACTOR_NAME in EXTRACTOR_ROUTES
     assert V1_EXTRACTOR_NAME in STAGE_NAMES_BY_EXTRACTOR
     assert V1_EXTRACTOR_NAME in _OPTIONS_SERIALIZERS
