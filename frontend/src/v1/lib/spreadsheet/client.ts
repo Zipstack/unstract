@@ -135,9 +135,7 @@ export function openSpreadsheet(
       if (entry.timer !== null) {
         clearTimeout(entry.timer);
       }
-      entry.reject(
-        new SpreadsheetError(entry === culprit ? reason : failure),
-      );
+      entry.reject(new SpreadsheetError(entry === culprit ? reason : failure));
     }
     pending.clear();
   };
