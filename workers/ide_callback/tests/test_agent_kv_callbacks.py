@@ -654,7 +654,7 @@ def _run_like_the_consumer(task_name, callback_kwargs):
     waits = []
     pending = [{"callback_kwargs": callback_kwargs}]
 
-    def _dispatch(name, *, kwargs, queue, countdown):
+    def _dispatch(name, *, kwargs, queue, fairness, countdown):
         assert (name, queue) == (task_name, "agent_kv_callback")
         waits.append(countdown)
         pending.append(kwargs)

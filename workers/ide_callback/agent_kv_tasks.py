@@ -263,12 +263,9 @@ def agent_kv_error(
         raise
 
 
-#: Calls one terminal notification gets, the first included, and the wait before
-#: the second. Each later wait doubles, plus up to half again of jitter -- less
-#: than a doubling, so every wait is longer than the one before.
+#: Four calls in total, with increasing delays.
 _WEBHOOK_MAX_ATTEMPTS = 4
 _WEBHOOK_RETRY_BASE_SECONDS = 30
-#: Pauses between tries at queueing that next call.
 _WEBHOOK_ENQUEUE_PAUSES_SECONDS = (1, 5)
 
 
@@ -286,6 +283,7 @@ def _enqueue_webhook_retry(
                 task_name,
                 kwargs={"callback_kwargs": callback_kwargs},
                 queue=QueueName.AGENT_KV_CALLBACK.value,
+                fairness=None,
                 countdown=countdown,
             )
             return

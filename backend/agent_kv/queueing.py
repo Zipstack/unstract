@@ -122,7 +122,6 @@ def payload_for(schema, options: dict) -> dict:
 
 
 def fail_undispatched_children(parent, error: str) -> None:
-    """Fail the children of a multi-extractor job that was failed in the queue."""
     for child in AgentKVJob.objects.filter(parent_id=parent.id).exclude(
         status__in=list(AgentKVJob.TERMINAL)
     ):
