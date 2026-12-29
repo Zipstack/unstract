@@ -1182,6 +1182,16 @@ describe("ProfileFlowDialog: closing with unsaved settings", () => {
     expect(screen.getByLabelText("Name *")).toHaveValue("draft");
   });
 
+  it("closes after a save without asking", async () => {
+    adapterApi();
+    const { user, onOpenChange } = renderWithConfirm();
+    await user.type(await screen.findByLabelText("Name *"), "n");
+    await user.type(screen.getByLabelText("API Key *"), "k");
+    await user.click(screen.getByRole("button", { name: "Save LLM profile" }));
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+
   it("closes once the user chooses Discard", async () => {
     adapterApi();
     const { user, onOpenChange } = renderWithConfirm();
