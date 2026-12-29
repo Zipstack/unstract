@@ -131,8 +131,10 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
     stage = models.CharField(max_length=32, blank=True, default="")
     stages = models.JSONField(default=dict, blank=True)
     pages_total = models.IntegerField(null=True, blank=True)
-    #: Which platform adapters this run was dispatched with, by role --
-    #: ``{"llm": "<uuid>", "lite_llm": "<uuid>", "x2text": "<uuid>"}``.
+    #: Which adapters this run was dispatched with, by role -- four roles,
+    #: ``{"llm": ..., "lite_llm": ..., "ink_llm": ..., "x2text": ...}``. Each
+    #: value is either an org-validated adapter UUID or an exact
+    #: ``platform:<role>`` id (an Unstract-run model).
     #:
     #: Recorded because adapter choice is now a per-request, caller-controlled,
     #: COST-BEARING decision (the `table` extractor runs on the submitter's own
@@ -143,13 +145,13 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
     #: joining `usage_v2` on `run_id`, which the API cannot do and a customer
     #: cannot see at all.
     #:
-    #: A dict with a `{}` default rather than three nullable columns. The
-    #: original reason -- `kv` was env-credentialed and stored nothing here --
-    #: is gone: both extractors now require all three roles, so `{}` means a
+    #: A dict with a `{}` default rather than nullable columns. `{}` means a
     #: row predating the field, not an extractor that needs no adapters.
     #:
     #: Ids only. Deliberately never `adapter_metadata` -- that is where the
-    #: provider credentials live, and this column is returned to the caller.
+    #: provider credentials live. The status document does not return this
+    #: column raw: it echoes it through `echo_adapters`, which shows a
+    #: configured label in place of a `platform:` id.
     adapters = models.JSONField(default=dict, blank=True)
     input_ref = models.CharField(max_length=512, blank=True, default="")
     # `input_ref` does not carry it.

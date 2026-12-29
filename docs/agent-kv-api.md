@@ -221,12 +221,14 @@ of `sum`, `count`, `min`, `max`, `avg` (an array path). Example:
 ### Structural caps (spec §6.1)
 
 Enforced by `compile_schema` regardless of the byte-size cap below (`SchemaCaps` in
-`compile.py`, except the alias length, which is `kv_schema.MAX_ALIAS_LEN`):
+`compile.py`, except the alias length, which is `kv_schema.MAX_ALIAS_LEN`). The API
+sets two of them above the compiler's own defaults (`KV_SCHEMA_CAPS` in
+`backend/agent_kv/constants.py`); the column shows what the API enforces:
 
-| Cap | Default |
+| Cap | Enforced by the API |
 |---|---|
-| Max leaves | 1,500 |
-| Max arrays | 40 (top-level lists; a list inside a row does not count) |
+| Max leaves | 1,500 (API cap; compiler default 200) |
+| Max arrays | 40 (API cap; compiler default 20) (top-level lists; a list inside a row does not count) |
 | Max columns per array | 40 |
 | Max nesting depth | 6 |
 | Max regex pattern length | 200 |
@@ -259,7 +261,8 @@ submit validator accepts them, with the same rules the extractor reads them by:
 - The result nests each sub-list inside its row, and groups of columns inside a
   nested row nest as they do at the top level.
 
-These caps are hardcoded in the compiler (not env-configurable); what **is**
+The leaf and array limits are the API's own (`KV_SCHEMA_CAPS`); the other rows are the
+compiler's defaults. None of them is env-configurable; what **is**
 env-configurable is the raw byte size of the whole `keys` document
 (`AGENT_KV_MAX_SCHEMA_BYTES`) and of `calculations`
 (`AGENT_KV_MAX_CALCULATIONS_BYTES`) — see [§13 env reference](#12-environment-reference).
@@ -3081,11 +3084,30 @@ beyond `docker compose up`:
       served. It is independent of `AGENT_KV_KV_EXTRACTOR_ENABLED` (item 11).
     - `AGENT_KV_PLATFORM_MODELS_ENABLED` (default `false`): let a `kv` submit that
       names no `llm` run on Unstract-run models. Leave it `false` wherever those models
-      are not provided.
+      are not provided. Turning it off only stops new submits: a job already queued that
+      carries `platform:` ids still runs; only `AGENT_KV_EXTRACTION_ENABLED=false` stops
+      those (§12).
+    - Platform-model secrets (needed only when the setting above is `true`). On
+      **platform-service**: `PLATFORM_MODELS`, a JSON object mapping each role to
+      `{"adapter_id": ..., "adapter_metadata": {...}, "adapter_name": ...}` for ALL FOUR
+      roles `llm`, `lite_llm`, `ink_llm` and `x2text` (a missing role fails every
+      platform job when that role's model is built); `x2text` should be an LLMWhisperer
+      adapter, or highlights are skipped; set thinking in `adapter_metadata` on the LLM
+      roles where the model supports it. And `PLATFORM_MODELS_CALLER_KEY`, the key a
+      caller must present. On the **workers that run `kv` extraction**: the same
+      `PLATFORM_MODELS_CALLER_KEY` value. See `platform-service/sample.env` and
+      `workers/sample.env`. Never put these values in `backend/.env`.
+    - **Where `PLATFORM_MODELS_CALLER_KEY` goes is a security boundary.** That key plus
+      any organization's platform key makes platform-service return Unstract's model
+      credentials. Set it ONLY on platform-service and on the workers that run `kv`
+      extraction; never on a worker that runs model-written code (the `table` extractor
+      runs generated code in a child process that can read its parent's environment) or
+      on a sandbox. Keep `kv` on its own worker.
     - `AGENT_KV_PLATFORM_MODEL_LABELS` (default `{}`): display name per role, echoed in
       status instead of the internal id.
     - `AGENT_KV_MAX_PAGES` now defaults to `500` (it was `100`); the sizing in item 9
-      is the worst case at that cap.
+      is the worst case at that cap. The setting is shared: `table` jobs accept 500
+      pages too, although only `kv` was sized for it.
 
 ## 12. Environment reference
 
@@ -3097,7 +3119,7 @@ with the default shown:
 | `AGENT_KV_PATH_PREFIX` | `api/v1/agentic-extract` | Public URL prefix, under the platform API prefix (whitelisted past tenant middleware). Pinned in an existing `.env`, it wins over this default — see §11. |
 | `AGENT_KV_MAX_FILE_SIZE_MB` | `50` | Submit-time file size cap. |
 | `AGENT_KV_ABANDONED_SLOT_GRACE_SECONDS` | `3600` | How long after CANCELLATION a cancelled job's executor is presumed dead, so the sweep's phase 3 may release the concurrency slot it still holds. Must stay **below** `rate_limiter.SLOT_TTL_SECONDS` (6 h) or the window is empty and the phase silently releases nothing. |
-| `AGENT_KV_MAX_PAGES` | `500` | Pre-OCR cap on the pages of the DOCUMENT for PDFs — checked against `pages_total`, **not** against the `page_start`/`page_end` range (§6.1), because the whole file is OCR'd and billed whatever the range. The cloud worker refuses on the same quantity. Excel has no pre-OCR page concept, so it takes the engine's post-OCR virtual-page cap instead; images are not accepted. |
+| `AGENT_KV_MAX_PAGES` | `500` | Pre-OCR cap on the pages of the DOCUMENT for PDFs — checked against `pages_total`, **not** against the `page_start`/`page_end` range (§6.1), because the whole file is OCR'd and billed whatever the range. The cloud worker refuses on the same quantity. Shared by both extractors: `table` jobs accept 500 pages too, though only `kv` was sized for it. Excel has no pre-OCR page concept, so it takes the engine's post-OCR virtual-page cap instead; images are not accepted. |
 | `AGENT_KV_MAX_CALCULATIONS_BYTES` | `20000` | Byte cap on the optional `calculations` field. |
 | `AGENT_KV_MAX_CUSTOM_DATA_BYTES` | `20000` | Byte cap on the submit `custom_data` object. It is stored on the job row, echoed in every status and result response for a job that sent it, and substituted into billed prompt text, so it is capped for three separate reasons. The cap is re-checked on the RESOLVED text, because substitution can expand a within-cap template by the whole allowance per placeholder. |
 | `AGENT_KV_HIGHLIGHT_ENABLED` | `false` | Gates `enable_highlight` on both extractors and `enable_word_confidence` on `kv`, which is the only extractor that accepts it (`table` refuses the field outright — see §3); a submit asking for a gated option while off is a 400. Off ships the previous behaviour exactly: no highlight block in the result. Neither extractor pays an OCR or LLM call for these options in either state — both already request the OCR line metadata — so the gate exists to hold the result shape stable, not to hold spend down. |
@@ -3121,8 +3143,10 @@ with the default shown:
 | `AGENT_KV_EXTRACTION_ENABLED` | `true` | The STOP for ALL agentic extraction, whatever each extractor's own flag says. `false` refuses every new submit AND stops the queued backlog being promoted, so nothing further is dispatched or billed; queued rows keep their payloads and resume when it is set back to `true` — but only inside `AGENT_KV_RESULT_TTL_DAYS`, since the TTL arm of the queue-expiry sweep deliberately does *not* stand down with this flag (see `docs/AGENT_KV_RATE_LIMITING.md`). This is the lever to reach for in an incident: `AGENT_KV_KV_EXTRACTOR_ENABLED` and `AGENT_KV_TABLE_EXTRACTOR_ENABLED` below each gate one extractor. |
 | `AGENT_KV_KV_EXTRACTOR_ENABLED` | `false` | Whether this deployment accepts `kv` submits at all. Set `true` only where the executor fleet drains `celery_executor_agentic_kv`; otherwise a `kv` submit 400s with `extractor 'kv' is not enabled on this deployment`. See §11 item 11. |
 | `AGENT_KV_TABLE_EXTRACTOR_ENABLED` | `true` | Whether this deployment accepts `table` submits at all. Defaults `true`, so OSS and on-prem behave as before; set `false` where only `kv` is served, after which a `table` submit 400s with `extractor 'table' is not enabled on this deployment`. Independent of `AGENT_KV_KV_EXTRACTOR_ENABLED`; `AGENT_KV_EXTRACTION_ENABLED=false` still refuses both. See §11 item 13. |
-| `AGENT_KV_PLATFORM_MODELS_ENABLED` | `false` | Whether a `kv` submit that names no `llm` may run on Unstract-run (platform) models. Leave `false` on deployments without them: the caller then names `llm`, `lite_llm` and `x2text` as before. See §11 item 13. |
+| `AGENT_KV_PLATFORM_MODELS_ENABLED` | `false` | Whether a `kv` submit that names no `llm` may run on Unstract-run (platform) models. Leave `false` on deployments without them: the caller then names `llm`, `lite_llm` and `x2text` as before. Turning it off does not stop already-queued jobs that carry `platform:` ids; only `AGENT_KV_EXTRACTION_ENABLED=false` stops them. See §11 item 13. |
 | `AGENT_KV_PLATFORM_MODEL_LABELS` | `{}` | JSON object, role -> display name, echoed in the status document in place of a platform model's internal id. Not secret. A value that is not a JSON object of strings reads as no labels. See §11 item 13. |
+| `PLATFORM_MODELS` *(platform-service, not backend)* | *(unset)* | JSON secret: role -> `{adapter_id, adapter_metadata, adapter_name}` for all four roles `llm`, `lite_llm`, `ink_llm`, `x2text`. Unset (or a role missing) makes a platform job fail at that role's model build with "platform models are not configured". `x2text` should be an LLMWhisperer adapter (highlights are skipped otherwise); enable thinking in `adapter_metadata` on LLM roles where the model supports it. Secret: never log it, never put it on workers. See §11 item 13. |
+| `PLATFORM_MODELS_CALLER_KEY` *(platform-service and `kv` workers, not backend)* | *(unset)* | Secret key a worker presents (header `X-Platform-Models-Key`) to read a platform model from platform-service; the value on the worker must equal platform-service's. Set ONLY on platform-service and on workers that run `kv` extraction, never on a worker that runs model-written code (the `table` extractor) or a sandbox; keep `kv` on its own worker. See §11 item 13. |
 | `AGENT_KV_STORAGE_DIR_PREFIX` | `unstract/agent_kv` | Bucket-rooted object-store root for staged inputs/results (`{prefix}/{org_id}/{job_id}/…`), mirroring `WORKFLOW_EXECUTION_DIR_PREFIX`/`API_EXECUTION_DIR_PREFIX`. The **first segment is the bucket** and must already exist. The cloud executor reads the same variable and keys its OCR cache under `{prefix}/{org_id}/cache/…`, so both fleets must agree. Trailing `/` is stripped. |
 | `AGENT_KV_FILE_STORAGE_CREDENTIALS` | *(none — must be set)* | JSON credentials for the `AGENT_KV` `FileStorageType` (`unstract/filesystem`), same shape as `WORKFLOW_EXECUTION_FILE_STORAGE_CREDENTIALS`: `{"provider": "minio", "credentials": {"endpoint_url": "...", "key": "...", "secret": "..."}}`. |
 

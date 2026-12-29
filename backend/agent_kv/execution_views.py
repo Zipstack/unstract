@@ -886,10 +886,11 @@ def _accept_one_file(
         organization_id=agent_kv_key.organization_id,
         batch_id=batch_id,
         extractor=entry["name"],
-        # The gate in `post` validated these against this org, their expected
-        # types, and usability -- so what lands here is exactly what the run
-        # will spend. Ids only, never `adapter_metadata`: this column is
-        # returned to the caller.
+        # The gate in `post` validated these (four roles: llm, lite_llm,
+        # ink_llm, x2text): each value is an org-validated adapter UUID or an
+        # exact `platform:<role>` id, so what lands here is exactly what the
+        # run will spend. Ids only, never `adapter_metadata`. Status echoes
+        # this map through `echo_adapters` (labels for platform ids), not raw.
         adapters=entry.get("adapters") or {},
         tags=v["tags"],
         custom_data=v["custom_data"],
