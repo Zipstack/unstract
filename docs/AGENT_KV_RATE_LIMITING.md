@@ -212,12 +212,13 @@ Three settings that look like levers and are not:
   backlog and fail it hours later, so it is clamped to 1 and warns. Raising it
   removes the *ceiling* rather than the queue.
 - `AGENT_KV_KV_EXTRACTOR_ENABLED=false` stops only the `kv` extractor, and it
-  is already `false` by default. `table` is accepted everywhere and has no flag
-  of its own.
+  is already `false` by default. `AGENT_KV_TABLE_EXTRACTOR_ENABLED=false`
+  stops only the `table` extractor, and defaults `true`. Each gates one
+  extractor and leaves the other running; neither stops the queued backlog.
 
 **To stop agentic extraction**, set `AGENT_KV_EXTRACTION_ENABLED=false`. It is
-checked ahead of every per-extractor gate, so it covers each routed extractor
-including the ungated ones, and it is the lever the clamp warning names.
+checked ahead of every per-extractor gate, so it covers both extractors whatever
+their own flags say, and it is the lever the clamp warning names.
 
 It stops **both** halves, which is what makes it a stop rather than a refusal:
 new submits are refused at validation, and the promoter stops moving the queued

@@ -70,6 +70,49 @@ def test_every_sample_submit_is_accepted_once_its_adapters_are_filled_in():
         assert ser.validated_data["extraction_priority"] == "text"
 
 
+@override_settings(
+    AGENT_KV_KV_EXTRACTOR_ENABLED=True, AGENT_KV_PLATFORM_MODELS_ENABLED=True
+)
+def test_platform_models_add_a_kv_sample_that_names_no_adapters():
+    """Where platform models are on, a caller can submit `kv` with no adapter at
+    all, and the collection shows how.
+    """
+    collection = build_postman_collection(_key()).to_dict()
+    sample = next(
+        i
+        for i in _submits(collection)
+        if i["name"].startswith("Submit document (key-value,")
+    )
+    (entry,) = json.loads(_extractors_field(sample))
+    assert entry["name"] == "kv"
+    assert "adapters" not in entry
+
+    data = {
+        f["key"]: f["value"]
+        for f in sample["request"]["body"]["formdata"]
+        if f["type"] == "text"
+    }
+    with open(os.path.join(FIXTURES, "two_page.pdf"), "rb") as f:
+        data["file"] = SimpleUploadedFile("doc.pdf", f.read(), "application/pdf")
+    ser = SubmitSerializer(data=data)
+    assert ser.is_valid(), json.dumps(ser.errors)
+    # The three-id samples are still there beside it.
+    assert any(
+        "adapters" in json.loads(_extractors_field(i))[0]
+        for i in _submits(collection)
+        if i is not sample
+    )
+
+
+@override_settings(
+    AGENT_KV_KV_EXTRACTOR_ENABLED=True, AGENT_KV_PLATFORM_MODELS_ENABLED=False
+)
+def test_no_adapters_sample_is_left_out_where_platform_models_are_off():
+    """It would be a 400 there, so the collection does not offer it."""
+    for item in _submits(build_postman_collection(_key()).to_dict()):
+        assert all("adapters" in e for e in json.loads(_extractors_field(item)))
+
+
 def test_every_routed_extractor_has_a_sample():
     assert set(_SAMPLES) == set(EXTRACTOR_ROUTES)
 

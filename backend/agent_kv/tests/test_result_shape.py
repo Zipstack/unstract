@@ -218,6 +218,100 @@ def test_the_smallest_shape_keeps_the_record_and_the_job_verdict():
 
 
 # ---------------------------------------------------------------------------
+# Word boxes and section routing ride through. `keys[].word_boxes` is part of
+# the per-key audit trail (so `include_metadata=False` drops it with `keys`);
+# the extractor-level `word_boxes` counts and `section_routing` are answers
+# about the run, not per-key diagnostics, so no flag strips them.
+# ---------------------------------------------------------------------------
+_EVERY_SHAPE = (
+    result_shape.ResultShape(),
+    result_shape.ResultShape(include_metrics=False),
+    result_shape.ResultShape(include_extracted_text=True),
+    result_shape.ResultShape(include_metadata=False),
+    result_shape.ResultShape(include_metadata=False, include_metrics=False),
+)
+
+
+def test_word_boxes_pass_through_every_shape():
+    documented = _payload()["extractors"][V1_EXTRACTOR_NAME]
+    entry = documented["keys"][0]
+    # The fixture is the doc's own example, so a doc that stops showing the
+    # fields fails here rather than passing a test that strips nothing.
+    assert entry["word_boxes"], "§5's kv example must show a boxed key"
+    assert documented["word_boxes"], "§5's kv example must show the counts"
+
+    default = result_shape.apply(_payload(), result_shape.ResultShape())
+    block = default["extractors"][V1_EXTRACTOR_NAME]
+    assert block["keys"][0]["word_boxes"] == entry["word_boxes"]
+    assert block["word_boxes"] == documented["word_boxes"]
+
+    for shape in _EVERY_SHAPE:
+        block = result_shape.apply(_payload(), shape)["extractors"][V1_EXTRACTOR_NAME]
+        assert block["word_boxes"] == documented["word_boxes"], shape
+        if shape.include_metadata:
+            assert block["keys"][0]["word_boxes"] == entry["word_boxes"], shape
+        else:
+            # The per-key boxes go with the audit trail; the counts stay.
+            assert "keys" not in block, shape
+
+
+def test_section_routing_passes_through_every_shape():
+    routing = {
+        "mode": "sections",
+        "fields": 310,
+        "lists": 4,
+        "map": "ok",
+        "absence_check": "agreed",
+        "units": [
+            {
+                "section": "vendor",
+                "part": 0,
+                "fields": 40,
+                "lists": 1,
+                "present": True,
+                "pages": [1, 2],
+                "calls": 1,
+                "failed": False,
+            }
+        ],
+    }
+    for shape in _EVERY_SHAPE:
+        payload = _payload()
+        payload["extractors"][V1_EXTRACTOR_NAME]["section_routing"] = dict(routing)
+        block = result_shape.apply(payload, shape)["extractors"][V1_EXTRACTOR_NAME]
+        assert block["section_routing"] == routing, shape
+
+
+def test_a_result_without_word_boxes_is_served_unchanged():
+    """No OCR words (a spreadsheet, a non-LLMWhisperer OCR, an older engine): the
+    fields are absent, and serving the result neither raises nor adds them.
+    """
+
+    def without_boxes() -> dict:
+        payload = _payload()
+        block = payload["extractors"][V1_EXTRACTOR_NAME]
+        block.pop("word_boxes")
+        for entry in block["keys"]:
+            entry.pop("word_boxes", None)
+        return payload
+
+    for shape in _EVERY_SHAPE:
+        expected = without_boxes()
+        block = expected["extractors"][V1_EXTRACTOR_NAME]
+        if not shape.include_metrics:
+            expected.pop("usage_summary")
+        if not shape.include_metadata:
+            block.pop("keys")
+        if not shape.include_extracted_text:
+            block.pop("extracted_text")
+        shaped = result_shape.apply(without_boxes(), shape)
+        assert shaped == expected, shape
+        block = shaped["extractors"][V1_EXTRACTOR_NAME]
+        assert "word_boxes" not in block
+        assert all("word_boxes" not in e for e in block.get("keys", []))
+
+
+# ---------------------------------------------------------------------------
 # What no flag may strip.
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize("marker", _ADVISORY_MARKERS)

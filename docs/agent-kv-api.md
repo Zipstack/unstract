@@ -236,6 +236,12 @@ Enforced by `compile_schema` regardless of the byte-size cap below (`SchemaCaps`
 | Max description length | 500 |
 | Max constraints | 30 |
 
+The schema language also has lists of records and value lists inside list rows
+(`nested_rows`). **The submit validator does not enable them**: a list inside a list
+row, directly or under a group of the row's columns, is a `400` naming the path,
+and `"multivalued": "list"` keeps its comma-separated meaning. `key_notes` (§3, `kv`
+options) takes up to 200,000 characters.
+
 These caps are hardcoded in the compiler (not env-configurable); what **is**
 env-configurable is the raw byte size of the whole `keys` document
 (`AGENT_KV_MAX_SCHEMA_BYTES`) and of `calculations`
@@ -286,14 +292,15 @@ are two ways of handing over a document. Anything else is a 400 on `file`.
 |---|---|---|
 | `name` | yes | **Which engine runs: `table` or `kv`.** This is the whole selector — one endpoint, one parameter, two extractors. `table` is agentic table extraction; `kv` is agentic key-value extraction. Anything else ⇒ 400 naming the value. **Name both to run both on one document** — one entry each, a repeated name ⇒ 400; see [§3f](#3f-running-kv-and-table-in-one-job). |
 | `keys` | yes | This extractor's own request, in that extractor's own grammar. For `table`, `{"target_table": "<the table to extract>"}` — the engine's one required extraction parameter. For `kv`, the key schema in **§4** — a nested object, not a fixed field set. |
-| `adapters` | yes | The platform adapter instances this extraction runs on: `{"llm": "<uuid>", "lite_llm": "<uuid>", "x2text": "<uuid>"}`. All three required, for **both** extractors — `kv` was env-credentialed until the adapter migration and is not any more. See **§3a** below. |
+| `adapters` | `table`: yes. `kv`: depends on the deployment | The adapter instances this extraction runs on: `{"llm": "<uuid>", "lite_llm": "<uuid>", "x2text": "<uuid>"}`. **`table` requires all three.** **`kv` requires none** where the deployment runs Unstract-run platform models, and all three where it does not: leave `adapters` out and every role runs on those models, or name just the roles you want to bring yourself. See **§3a** below. |
 | `options` | no | This extractor's own knobs (below). An unrecognised option ⇒ 400, so a knob aimed at the wrong extractor fails loudly instead of being silently dropped. |
 
-### 3a. `adapters` — you supply the models and the OCR credentials
+### 3a. `adapters` — which models and which OCR the extraction runs on
 
-Both extractors run on **your own platform adapters**, named by id. Create
-them once in Document Studio (Settings → Adapters, or the adapter API) and pass their ids
-on every submit:
+An extraction runs on four roles. You name the ones you want to bring; where the
+deployment runs Unstract-run platform models, the rest run on those. Your own
+adapters are created once in Document Studio (Settings → Adapters, or the adapter
+API) and named by id:
 
 | Role | Adapter type | What it does |
 |---|---|---|
@@ -301,18 +308,58 @@ on every submit:
 | `lite_llm` | `LLM` | The cheap, high-volume checks, so a fast low-cost model belongs here. For `table`, finding the pages that hold the table, about one call per page, and with `image` priority the cell check and highlight matching in §3g. For `kv`, QA's check that a reformatted value (a date, a number, an amount) is really on the page; with `image` priority, the vision check in §3g instead. `kv` has no presence step. |
 | `x2text` | `X2TEXT` | OCR. An LLMWhisperer adapter, which also carries the endpoint — there is no separate base-URL field. |
 
-Each id is validated at submit, against **your organization** and against the
-expected adapter type. A ⇒ 400, before anything is staged or billed:
+`kv` has a fourth role, `ink_llm`, which reads handwritten marks. **It is
+internal**: you cannot send it (a request that names it is a 400 for an unknown
+adapter), and you never need to. It always follows your `llm` when you bring one,
+and is a platform model otherwise.
+
+**What a `kv` submit may leave out depends on the deployment.** Where Unstract-run
+platform models are enabled (`AGENT_KV_PLATFORM_MODELS_ENABLED`, §12):
+
+| You send in the `kv` entry | Language models | OCR |
+|---|---|---|
+| no `adapters`, or `{}` | all platform models | Unstract's LLMWhisperer |
+| `llm` (with or without `lite_llm`) | **yours**, for every language-model role: `lite_llm` defaults to your `llm`, and the ink role is always your `llm` | your `x2text` if named, otherwise Unstract's LLMWhisperer |
+| `x2text` only | platform models | yours |
+| `lite_llm` without `llm` | refused with a `400` (`lite_llm needs llm`) | |
+
+A model you name never mixes with a platform model inside the language-model
+roles: naming your own `llm` means none of the job's language-model calls run on
+Unstract's models. Where platform models are **not** enabled (on-prem, and
+deployments without them), `llm`, `lite_llm` and `x2text` are **all required** for
+`kv`, exactly as for `table`, and a missing one is a `400` naming it. `table` is
+the same everywhere: it always requires its three adapters, and has no platform
+models.
+
+Each extractor entry is resolved on its own: in a job running both (§3f), what
+`kv` leaves out does not follow what `table` names.
+
+`enable_highlight` and the word boxes in §5a read the OCR's line and word
+positions, which Unstract's LLMWhisperer provides, so the platform OCR needs no
+adapter for them; an `x2text` you name must be an LLMWhisperer adapter to carry
+highlight data.
+
+Each id you name is validated at submit, against **your organization** and against
+the expected adapter type. A ⇒ 400, before anything is staged or billed:
 
 - an id that is not your organization's — reported identically to one that does not
   exist, deliberately, so the endpoint cannot be used to discover which adapter ids
-  are real elsewhere
+  are real elsewhere. This includes any id that is not a UUID: the platform models
+  cannot be named, only left out
 - an id of the wrong type, e.g. an `X2TEXT` adapter in the `llm` slot
-- a missing role, or an unknown one
+- a missing role where roles are required, or an unknown one (`ink_llm` is unknown
+  to a caller)
 
-Page usage and token usage are metered against the adapters you named, so **model
-choice and LLM spend sit on your account**, per job.
+Page usage and token usage are metered against the models that ran. Roles you
+named run on **your account**, per job. Roles you left out run on Unstract's
+platform models; their usage is metered the same way and charged at Unstract's
+price instead of your provider's.
 
+> **Platform models partly walk this back for `kv`.** The note below records why
+> `adapters` were made the caller's, and it still holds for `table` and for every
+> deployment without platform models. Where they are enabled, a `kv` caller who has
+> no adapters yet can submit without any, and one who has can still bring them.
+>
 > **This is a deliberate reversal of the original design (spec D6).** D6 specified
 > that this API would have "no platform adapters by design", with models and OCR
 > credentials configured by the operator in environment variables and "no end-user
@@ -730,10 +777,8 @@ them and the submit is a 400.
 
 The same endpoint and the same request as the `table` example above. Three
 things differ and nothing else: `name`, the `keys` grammar (§4's schema rather
-than `{"target_table": ...}`), and the options. `adapters` is required here
-exactly as it is there — an earlier version of this example omitted it and said
-the `kv` extractor was env-configured on the operator side, which was true
-before the adapter migration and is not now.
+than `{"target_table": ...}`), and the options. This one names all three
+adapters, which every deployment accepts; the next example leaves them out.
 
 ```bash
 curl -X POST https://api.unstract.example/api/v1/agentic-extract/ \
@@ -767,6 +812,30 @@ curl -X POST https://api.unstract.example/api/v1/agentic-extract/ \
 To run the same document through the other engine, change `name` to `table` and
 replace `keys` with `{"target_table": "<name>"}`. Everything else — the file
 part, `adapters`, `page_start`/`page_end`, `webhook_url` — is unchanged.
+
+### Example — `kv` with no `adapters` (Unstract-run models)
+
+Where the deployment runs platform models (§3a), a `kv` submit needs no adapter
+at all: the models and the OCR are Unstract's. Nothing else about the request
+changes. Where it does not, this same request is a `400` naming the missing
+adapters.
+
+```bash
+curl -X POST https://api.unstract.example/api/v1/agentic-extract/ \
+  -H "Authorization: Bearer 5c9e2c9e-1234-4a5b-9c6d-abcdef012345" \
+  -F "file=@invoice.pdf" \
+  -F 'extractors=[{
+        "name": "kv",
+        "keys": {
+          "quotation_number": {"description": "The quote number", "required": true},
+          "customer": {"name": {"description": "Bill-to name"}}
+        }
+      }]'
+```
+
+To bring your own models for some roles, add an `adapters` object with just
+those (§3a): `{"llm": "<uuid>"}` runs every language-model role on yours and
+leaves the OCR on Unstract's.
 
 
 ### 3e. Standing review configuration
@@ -1020,6 +1089,15 @@ one status document, one result, one webhook, one review record.
 - **Both entries must name the same `x2text` adapter**, or the submit is a 400.
   The document is OCR'd once and the OCR result is shared between the two
   extractors. The `llm` and `lite_llm` adapters may differ.
+
+  **This includes the platform OCR.** A `kv` entry that names no `x2text` runs on
+  Unstract's LLMWhisperer (§3a), and `table` has no platform OCR to match it, so
+  a `table` entry that names its own `x2text` beside it is refused: the two
+  entries differ. The fix is to name that same `x2text` in the `kv` entry too
+  (`kv` may still leave `llm` and `lite_llm` out, and run them on platform
+  models). The refusal says so: *every extractor in one job must name the same
+  x2text adapter … An extractor that names none runs on the platform OCR, so name
+  the same x2text in each entry.*
 - **The extractors run independently** and are not combined: `kv` does not see the
   tables and `table` does not see the key values. Each extractor's output sits in its
   own block of the result.
@@ -1136,7 +1214,8 @@ list for the extractor that actually ran
   "adapters": {
     "llm": "3f2b1c90-...",
     "lite_llm": "a71e4d55-...",
-    "x2text": "c90aa812-..."
+    "ink_llm": "3f2b1c90-...",
+    "x2text": "platform"
   },
   "created_at": "2026-08-28T10:15:00.123456+00:00",
   "started_at": "2026-08-28T10:15:01.500000+00:00",
@@ -1151,15 +1230,17 @@ Each stage entry always carries `status` (`running`|`done`) and, if reported,
 counters, and any counter using the reserved keys `status`/`seconds`, are dropped by the
 internal stage-report endpoint rather than persisted (`backend/agent_kv/internal_views.py::_sanitize_counters`).
 
-`adapters` echoes the platform adapter ids this job was dispatched with, by role
-— the ones the submit named and the gate validated (§3a). It is reported because
-the caller chose them and is paying for them: naming the wrong `llm` id yields a
-correct-looking result at a different price, and the only other record of what
-was spent is in `usage_v2`, which the caller cannot read. **Ids only, never
-adapter metadata** — that is where provider credentials live. `{}` for any
-job predating the field. (It was also `{}` for `kv` while that extractor
-was env-credentialed; it no longer is -- all three roles are required for both
-extractors, so a new job of either kind always carries them.)
+`adapters` echoes what each role of this job runs on, by role (§3a). A role you
+named shows **your adapter id**, validated at submit; a role that runs on
+Unstract's platform models shows a **display name** (the model's label where the
+deployment configures one, otherwise `"platform"`), never an id you could send
+back. It is reported because the caller chose them and is paying for them: naming
+the wrong `llm` id yields a correct-looking result at a different price, and the
+only other record of what was spent is in `usage_v2`, which the caller cannot
+read. **Ids and labels only, never adapter metadata** — that is where provider
+credentials live. A `kv` job always lists `llm`, `lite_llm`, `ink_llm` and
+`x2text` (the internal ink role included); a `table` job its three. `{}` for any
+job predating the field.
 
 `custom_data` is echoed on every status and every terminal result for a job
 that sent it, and **omitted entirely for one that did not** — so a caller who
@@ -1453,8 +1534,14 @@ alongside the authoritative total:
       "record": {"quotation_number": "Q-10234", "customer": {"name": "Acme Corp"}},
       "normalized_record": {"quotation_number": "Q-10234", "customer": {"name": "Acme Corp"}},
       "keys": [
-        {"key_path": "quotation_number", "qa_status": "passed", "challenge_status": "passed"}
+        {
+          "key_path": "quotation_number",
+          "qa_status": "passed",
+          "challenge_status": "passed",
+          "word_boxes": [{"page": 1, "box": [0.6123, 0.0821, 0.0942, 0.0116]}]
+        }
       ],
+      "word_boxes": {"boxed": 1},
       "qa_passed": true,
       "challenge_passed": true,
       "consistency_violations": [],
@@ -1650,7 +1737,7 @@ rather than always present.
 | `budget_skipped_stages` | `string[]` | the ceiling skipped at least one whole stage | Names the stages that never started, e.g. `["kv_qa", "code_generator"]`. **Never present as `[]`** — see the first edge case below. |
 | `qa_partial` | `true` | QA ran and the ceiling bit mid-loop | QA started but abandoned part of its work, so `qa_passed` reflects an incomplete pass. Distinct from `qa_unchecked`, which means the stage never started; the two are mutually exclusive. |
 | `extraction_degraded` | `true` | the engine isolated at least one failure | The record may be short through no fault of the document. Paired with `extraction_dropped`; `success: true` with missing keys is otherwise indistinguishable from "the document does not contain them". |
-| `extraction_dropped` | `string[]` | alongside `extraction_degraded` | Sorted reason codes for what was isolated. **Closed vocabulary of exactly seventeen values.** Key extraction: `empty_response`, `unparseable_response`, `results_not_a_list`, `results_wrong_shape`, `key_path_unmatched`, `key_value_without_found`, `key_tool_args_not_a_dict`, `whole_doc:error`, `page:error`. Array extraction: `array:error` (the fan-out isolated a whole array), plus `array_empty_response`, `array_unparseable_response`, `array_rows_not_a_list`, `array_rows_wrong_shape`, `array_rows_no_declared_column`, `array_columns_unmatched`, `array_tool_args_not_a_dict`. The two `*_wrong_shape` codes mean the response's top-level shape was right and its per-row shape was not — a positional table instead of an array of objects, or a row missing its `key` field — so **some or all** rows were discarded; `array_rows_no_declared_column` means a row matched none of the declared columns, and `array_columns_unmatched` means a declared column appears as a key in **no** row while the model supplied keys nobody asked for — the per-column signal for a renamed or re-cased column, which the row-level one cannot see when only some columns were renamed. Both are judged on key PRESENCE in the model's raw row, never on whether a cell had a value: a declared column that is correctly named and simply empty is a legitimately blank cell and is reported as nothing at all. `key_path_unmatched` is the key-path twin of `array_columns_unmatched`: a result named a path outside the spec, which a model produces by re-casing, prefixing or abbreviating a key name, and which was previously discarded silently by reconciliation. `key_value_without_found` means a result carried a value while `found` was false or absent; the value is replaced with the empty string at the point of coercion, because leaving it let the value skip format validation and grounding and still finalize as `passed`. Classes only, never document content, and counts go to the log rather than onto the wire. An earlier revision suffixed the exception class name (`page:OSError`), which exported a third-party implementation detail as contract; a guard test asserts EQUALITY between this set and what the code emits, across every emitting module, so a new code arrives as a deliberate change to this table. |
+| `extraction_dropped` | `string[]` | alongside `extraction_degraded` | Sorted reason codes for what was isolated. **Closed vocabulary of exactly twenty-seven values.** Key extraction: `empty_response`, `unparseable_response`, `results_not_a_list`, `results_wrong_shape`, `key_path_unmatched`, `key_value_without_found`, `key_tool_args_not_a_dict`, `whole_doc:error`, `page:error`. Array extraction: `array:error` (the fan-out isolated a whole array), plus `array_empty_response`, `array_unparseable_response`, `array_rows_not_a_list`, `array_rows_wrong_shape`, `array_rows_no_declared_column`, `array_columns_unmatched`, `array_tool_args_not_a_dict`. Ten more cover lists and the steps around them, described after the next paragraph. The two `*_wrong_shape` codes mean the response's top-level shape was right and its per-row shape was not — a positional table instead of an array of objects, or a row missing its `key` field — so **some or all** rows were discarded; `array_rows_no_declared_column` means a row matched none of the declared columns, and `array_columns_unmatched` means a declared column appears as a key in **no** row while the model supplied keys nobody asked for — the per-column signal for a renamed or re-cased column, which the row-level one cannot see when only some columns were renamed. Both are judged on key PRESENCE in the model's raw row, never on whether a cell had a value: a declared column that is correctly named and simply empty is a legitimately blank cell and is reported as nothing at all. `key_path_unmatched` is the key-path twin of `array_columns_unmatched`: a result named a path outside the spec, which a model produces by re-casing, prefixing or abbreviating a key name, and which was previously discarded silently by reconciliation. `key_value_without_found` means a result carried a value while `found` was false or absent; the value is replaced with the empty string at the point of coercion, because leaving it let the value skip format validation and grounding and still finalize as `passed`. **The other ten:** `array_citation_unreadable` (a list's rows were read, but the line citations that locate them could not be parsed, so those rows carry no line numbers or highlights); `array_window_failed` (a long list is read in page windows, and one window still failed after being split and retried: the other windows' rows are kept, this window's are missing); `value_list_object` and `value_list_element_not_scalar` (a value-list cell inside a row came back as an object, or held an element that was an object or list: the cell, or that element, was discarded); `group_not_an_object` (a group of columns inside a row came back as a string, number or list, so its values were lost); `record_list_not_a_list` (a list of records inside a row came back as a string or number, so it is empty), `record_row_not_an_object` (an element of one was not an object and was discarded) and `record_columns_unmatched` (the model renamed or re-cased the declared columns of such a list, so they matched nothing); `section_call_failed` (on a schema big enough to be read by section (§5c), one section's extraction call failed after its retry: that section's keys come back empty and the other sections are kept); and `ink_step_failed` (reading handwritten marks failed: the fields that depend on them are left not found and the rest of the record is kept). Classes only, never document content, and counts go to the log rather than onto the wire. An earlier revision suffixed the exception class name (`page:OSError`), which exported a third-party implementation detail as contract; a guard test asserts EQUALITY between this set and what the code emits, across every emitting module, so a new code arrives as a deliberate change to this table. |
 | `codegen_validation_skipped` | `true` | the flake8 lint could not run | `codegen_validation_passed: false` means "not linted", not "lint failed". See the calculation result shape above. |
 
 Edge cases that a reader checking only the happy path gets wrong (count them from
@@ -1885,6 +1972,10 @@ carry.
 history for each one. On a `table` job it is a no-op — only `kv` produces that
 list.
 
+`include_metadata=false` also drops each key's `word_boxes` (§5c), which sits on
+the entry. The extractor-level `word_boxes` counts and `section_routing` are
+answers about the run, not per-key diagnostics, so no flag strips them.
+
 **No flag strips the advisory markers** (`qa_passed`, `qa_unchecked`,
 `qa_partial`, `extraction_degraded`, `extraction_dropped`, `budget_exhausted`,
 `budget_skipped_stages`, `challenge_passed`). They are tiny, and they are
@@ -1900,6 +1991,84 @@ trail. `true`/`false`, `1`/`0` and `yes`/`no` are all accepted.
 `timeout` request gets back (§7.1) — so the caller who waits instead of polling
 can ask for the same shape.
 
+
+### 5c. `kv` — word boxes, and how a large schema was read
+
+Two additions to the `kv` block of a result, both **additive**: a result that
+carries neither reads exactly as it did before.
+
+#### Word boxes
+
+Where the OCR returns word positions (a PDF read by LLMWhisperer, on Unstract's OCR
+or an adapter of yours), every found scalar and every value in a value list, the
+cells of lists and of lists of records inside rows included, gets
+`word_boxes`: the box of the words the value was read from. There is no option to
+turn on, and the placement itself makes no model call.
+
+```json
+{
+  "key_path": "invoice_total",
+  "value": "1,240.00",
+  "line_start": 12,
+  "line_end": 12,
+  "source_page": 1,
+  "word_boxes": [{"page": 1, "box": [0.6123, 0.0821, 0.0942, 0.0116]}]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `page` | **1-based**. (`highlight` in §5a counts pages from 0.) |
+| `box` | `[left, top, width, height]`, each a fraction of the page's width or height, rounded to 5 decimals. `left` and `top` are the box's top-left corner. One box per line when the value spans several. |
+
+**Absent, `[]` and a box mean three different things.**
+
+- **`word_boxes` absent**: there is no word data. The OCR returned no words (a
+  spreadsheet, an OCR without word positions, an older run), so no key carries the
+  field and there is no top-level `word_boxes` either.
+- **`word_boxes: []`**: the words exist but no box is certain. The key keeps its
+  `line_start`, `line_end` and `source_page`. An empty list is the engine declining
+  to guess, for example because the text is printed more than once on the cited
+  lines or a yes/no mark is ambiguous, or because the key was not found and has
+  nothing to box. It never means the value is wrong.
+- **A box** sits on the words that spell the value. A box is never put on words that
+  merely look similar.
+
+The extractor block also carries a top-level `word_boxes` object counting how each
+value came out, present only when word data existed:
+
+| Count | Meaning |
+|---|---|
+| `boxed` | Got a box. |
+| `blank` | The value is empty, so there is nothing to box. |
+| `no_lines` | The value cites no lines. |
+| `no_match` | The value was not found among the words of its cited lines. |
+| `repeated` | Its text is printed more than once there and nothing singled out one copy. |
+| `marks_unclear` | A yes/no answer whose tick marks leave doubt. |
+| `via:<rule>` | **Also** counted for a value boxed by a rule beyond an exact text match, one of `number`, `date`, `wrapped`, `label_mark`, `row_anchor`, `sibling_column`, `column_heading`, `carried` and `page`. Present only when non-zero. |
+
+Each value is counted once under its final outcome, so the outcome counts add up
+to the values considered; the `via:` counts are a breakdown of `boxed`.
+
+#### `section_routing`
+
+A schema larger than the engine reads in one pass (more than 200 fields or 20
+lists) is read **by section**: one call per top-level group, steered by a map of
+which pages hold which group. Then the `kv` block carries `section_routing`; a
+schema within that size has no such key. The submit caps in §2 are those same
+numbers, so a submit that passes them is read in one pass and this appears only
+on a deployment that has raised them.
+
+| Field | Meaning |
+|---|---|
+| `mode` | `"sections"`. |
+| `fields`, `lists` | Totals in the schema. |
+| `map` | How the page map went: `ok`, `failed` (every section then reads the whole document), `not_needed` or `not_run`. |
+| `absence_check` | A second look at groups the map called absent: `agreed`, `disagreed`, `failed`, `not_needed` or `not_run`. |
+| `flipped` | The groups the map called absent and the check found present, which were then extracted. Present only when there are some. |
+| `units` | One entry per extraction call: `section` (the group; `null` for keys outside any group), `part` (0-based, when a big group is split), `fields`, `lists`, `present` (the map found the group), `pages` (its mapped pages; `[]` = no pointer, every page is read), `calls`, `failed`. |
+
+A unit with `failed: true` also shows as `section_call_failed` in `extraction_dropped`.
 
 ## 6. Cancel — `POST /api/v1/agentic-extract/{job_id}/cancel`
 
@@ -2949,7 +3118,34 @@ for `stage_input`/`write_result`/`read_result`/`delete_job_files`/`delete_input`
 
 ## 13. Behaviour changes in this release
 
-Everything here is a change in what an **unchanged** request or an **unchanged**
+### Changes in this release
+
+In short, with the section that documents each:
+
+- **`adapters` is optional for `kv`** where the deployment runs Unstract-run
+  platform models. Leave it out and every role runs on them; name your own `llm` and
+  every language-model role runs on yours. `table` still requires its three, and
+  deployments without platform models still require all three for `kv` (§3a). The
+  status document shows a display name for a role on a platform model instead of an
+  id (§4).
+- **A job running `kv` on the platform OCR beside a `table` that names its own
+  `x2text` is refused**; name the same `x2text` in the `kv` entry (§3f).
+- **The page cap is now 500** (`AGENT_KV_MAX_PAGES`, it was 100; §3).
+- **`table` has its own setting**, `AGENT_KV_TABLE_EXTRACTOR_ENABLED`, default `true`
+  (§12).
+- **`_key` on a list now changes extraction output**: it names the column that
+  identifies a row, and rows agreeing on it collapse (below).
+- **A list under a group inside a list row is refused with a `400`** at submit, as a
+  list directly in a row always was: lists inside list rows are not enabled on the
+  submit validator (§2).
+- **Word boxes, section routing and new drop codes**: `keys[].word_boxes` and a
+  top-level `word_boxes` count on a `kv` result (§5c), `section_routing` on a large
+  schema (§5c), and ten more `extraction_dropped` codes, 27 in all (§5a).
+- **Cached formatter and ink results regenerate once** after the upgrade: their cache
+  keys now carry the model name, so an entry written before is a miss. Expect one
+  extra pass per schema, not a changed result.
+
+Everything below is a change in what an **unchanged** request or an **unchanged**
 stored schema does. Additive fields and new settings are not listed; they are
 documented in place above.
 

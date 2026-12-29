@@ -77,11 +77,12 @@ def _documented_entries() -> list[dict]:
         "`_DOC` rather than making this test skip."
     )
     blocks = _EXTRACTORS_ARG.findall(_DOC.read_text())
-    # Deliberately exact: one example per shipped extractor. A new example that
+    # Deliberately exact: one example per shipped extractor, plus the `kv`
+    # example that names no adapters (platform models, §3a). A new example that
     # does not parse, or a lost one, both show up here rather than as a silently
     # smaller loop.
-    assert len(blocks) == 2, (
-        f"expected one curl example per extractor, found {len(blocks)}. If an "
+    assert len(blocks) == 3, (
+        f"expected the three curl examples, found {len(blocks)}. If an "
         "example was added, extend this and the coverage assertion below; if "
         "one stopped matching, its `-F 'extractors=...'` argument changed shape"
     )
@@ -112,18 +113,46 @@ def test_every_documented_example_validates():
     fixture upload and checks the thing that matters.
     """
     for entry in _documented_entries():
-        ser = SubmitSerializer(
-            data={"file": _pdf_upload(), "extractors": json.dumps([entry])}
-        )
-        assert ser.is_valid(), (
-            f"the documented `{entry.get('name')}` example is rejected at "
-            f"submit: {json.dumps(ser.errors)}"
-        )
+        # An example that names no adapters is the platform-models one: it is
+        # valid only where they are enabled, and the doc says exactly that.
+        with override_settings(AGENT_KV_PLATFORM_MODELS_ENABLED="adapters" not in entry):
+            ser = SubmitSerializer(
+                data={"file": _pdf_upload(), "extractors": json.dumps([entry])}
+            )
+            assert ser.is_valid(), (
+                f"the documented `{entry.get('name')}` example is rejected at "
+                f"submit: {json.dumps(ser.errors)}"
+            )
 
 
 def test_the_examples_cover_both_extractors():
     """Guards the loop above from passing on two copies of one extractor."""
     assert {e["name"] for e in _documented_entries()} == {"kv", "table"}
+
+
+def _no_adapters_kv_examples() -> list[dict]:
+    return [e for e in _documented_entries() if e["name"] == "kv" and "adapters" not in e]
+
+
+def test_the_doc_carries_a_kv_example_with_no_adapters():
+    """§3a promises `adapters` is optional for `kv` where platform models are
+    on; the doc must show that request, not only describe it.
+    """
+    assert len(_no_adapters_kv_examples()) == 1
+
+
+@override_settings(AGENT_KV_KV_EXTRACTOR_ENABLED=True)
+def test_the_no_adapters_kv_example_is_refused_where_platform_models_are_off():
+    """The doc says the example needs platform models; off, it is a 400."""
+    (entry,) = _no_adapters_kv_examples()
+    with override_settings(AGENT_KV_PLATFORM_MODELS_ENABLED=False):
+        ser = SubmitSerializer(
+            data={"file": _pdf_upload(), "extractors": json.dumps([entry])}
+        )
+        assert not ser.is_valid()
+        errors = json.dumps(ser.errors)
+        for role in ("llm", "lite_llm", "x2text"):
+            assert role in errors
 
 
 def test_every_documented_path_is_the_mounted_one():

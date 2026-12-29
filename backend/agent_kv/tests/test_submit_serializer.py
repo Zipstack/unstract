@@ -759,6 +759,25 @@ def test_extractors_of_one_job_must_share_the_ocr_adapter():
     assert "same x2text adapter" in _errs(s)
 
 
+@override_settings(
+    AGENT_KV_KV_EXTRACTOR_ENABLED=True, AGENT_KV_PLATFORM_MODELS_ENABLED=True
+)
+def test_kv_on_platform_ocr_beside_table_with_its_own_ocr_says_how_to_fix_it():
+    """`kv` names no x2text (platform OCR) while `table` names one: refused, and the
+    message tells the caller to name that same x2text in the `kv` entry.
+    """
+    both = [
+        {"name": "kv", "keys": _KV_SCHEMA["keys"]},
+        {"name": "table", "keys": TABLE_KEYS, "adapters": TABLE_ADAPTERS},
+    ]
+    s = SubmitSerializer(data=_data(extractors=json.dumps(both)))
+    assert not s.is_valid()
+    errs = _errs(s)
+    assert "same x2text adapter" in errs
+    assert "names none" in errs
+    assert "platform OCR" in errs
+
+
 @override_settings(AGENT_KV_KV_EXTRACTOR_ENABLED=True)
 def test_the_language_models_may_differ_between_extractors():
     other = {**TABLE_ADAPTERS, "llm": "99999999-9999-4999-8999-999999999999"}

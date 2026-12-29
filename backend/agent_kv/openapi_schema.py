@@ -63,7 +63,14 @@ class SubmitRequest(SubmitSerializer):
     schema and is refused with a 400. Size against the total, not the fields.
 
     `extractors` is a JSON array, sent either inline as a string or as its
-    own file part.
+    own file part. Each entry carries `name` (`kv` or `table`), `keys`, an
+    optional `options` object and `adapters`, which names the models and the
+    OCR the extraction runs on. For `table`, `adapters` is required and names
+    `llm`, `lite_llm` and `x2text`. For `kv` it is optional where the
+    deployment runs Unstract's platform models: name none and every role runs
+    on them; name your own `llm` and every language-model role runs on yours;
+    name only `x2text` to bring your own OCR. Where the deployment has no
+    platform models, `kv` requires all three, as `table` does.
     """
 
 

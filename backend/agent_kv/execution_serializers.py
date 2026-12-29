@@ -1646,7 +1646,9 @@ class SubmitSerializer(serializers.Serializer):
                     "extractors": (
                         "every extractor in one job must name the same x2text "
                         "adapter: the document is OCR'd once and the result is "
-                        "shared between them"
+                        "shared between them. An extractor that names none runs "
+                        "on the platform OCR, so name the same x2text in each "
+                        "entry"
                     )
                 }
             )

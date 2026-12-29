@@ -100,9 +100,15 @@ def _capture_job_id() -> EventItem:
     )
 
 
-def _submit_item(names: list[str]) -> PostmanItem:
-    """One submit request: a single extractor, or all of ``names`` in one job."""
-    if len(names) == 1:
+def _submit_item(names: list[str], platform_models: bool = False) -> PostmanItem:
+    """One submit request: a single extractor, or all of ``names`` in one job.
+
+    ``platform_models`` makes it the `kv` sample that names no `adapters`, so
+    every role runs on Unstract's models.
+    """
+    if platform_models:
+        name = "Submit document (key-value, Unstract models)"
+    elif len(names) == 1:
         name = _SAMPLES[names[0]][0]
     else:
         name = f"Submit document ({' and '.join(names)} in one job)"
@@ -112,9 +118,16 @@ def _submit_item(names: list[str]) -> PostmanItem:
         {
             "name": extractor,
             "keys": _SAMPLES[extractor][1],
-            "adapters": {
-                role: _ref(variable) for role, variable in ADAPTER_VARIABLES.items()
-            },
+            **(
+                {}
+                if platform_models
+                else {
+                    "adapters": {
+                        role: _ref(variable)
+                        for role, variable in ADAPTER_VARIABLES.items()
+                    }
+                }
+            ),
             "options": {},
         }
         for extractor in names
@@ -127,8 +140,14 @@ def _submit_item(names: list[str]) -> PostmanItem:
                 type="text",
                 value=json.dumps(extractors, indent=2),
                 description=(
-                    "Edit `keys` to describe what to extract. Set the adapter ids "
-                    "in the collection's variables; copy them from Settings."
+                    "Edit `keys` to describe what to extract. "
+                    + (
+                        "There is no `adapters` object, so the models and the OCR "
+                        "are Unstract's; add one to use your own."
+                        if platform_models
+                        else "Set the adapter ids in the collection's variables; "
+                        "copy them from Settings."
+                    )
                 ),
             ),
             FormDataItem(
@@ -162,9 +181,14 @@ def _submit_item(names: list[str]) -> PostmanItem:
 
 
 def _submit_items() -> list[PostmanItem]:
-    """A submit per enabled extractor, then one running them all, if there are several."""
+    """A submit per enabled extractor, then one running them all, if there are several.
+
+    Where platform models are on, `kv` also gets a sample that names no adapter.
+    """
     names = list(enabled_extractors())
     items = [_submit_item([name]) for name in names]
+    if V1_EXTRACTOR_NAME in names and settings.AGENT_KV_PLATFORM_MODELS_ENABLED:
+        items.append(_submit_item([V1_EXTRACTOR_NAME], platform_models=True))
     if len(names) > 1:
         items.append(_submit_item(names))
     return items
@@ -177,8 +201,8 @@ def build_postman_collection(key: AgentKVKey) -> PostmanCollection:
             name=f"SuperExtract API - {key.name}",
             description=(
                 "Extract data from documents with the SuperExtract API. Before the "
-                "first request, set the three adapter ids in the collection's "
-                "variables. Submitting a document fills in the job id that the "
+                "first request that names adapters, set their ids in the "
+                "collection's variables. Submitting a document fills in the job id that the "
                 "other requests use. To be told when a job finishes, set up "
                 "notifications for this key on the SuperExtract API Keys screen, "
                 "which can send an authorization header, or add a `webhook_url` "
