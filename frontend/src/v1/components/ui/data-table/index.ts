@@ -3,6 +3,12 @@
  * else here (helpers, hooks, constants, the gallery) is private, so it can
  * change without touching the contract.
  */
+export {
+  type ComparisonColumn,
+  type ComparisonRow,
+  ComparisonTable,
+  type ComparisonTableProps,
+} from "./ComparisonTable";
 export { DataTable } from "./DataTable";
 export type {
   DataTableAlign,

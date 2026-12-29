@@ -1,5 +1,6 @@
-import { DOCUMENT_STUDIO, LLM_WHISPERER } from "@v1/shell";
+import { API_HUB, DOCUMENT_STUDIO, LLM_WHISPERER } from "@v1/shell";
 import {
+  activeItemId,
   type Destination,
   type DestinationPage,
   isActive,
@@ -33,11 +34,18 @@ function linkedPages(products: readonly ShellProduct[]) {
     item: MenuRow | Destination;
     page: DestinationPage;
     railItem: Destination;
+    product: ShellProduct;
   }[] = [];
-  for (const group of products.flatMap((p) => p.groups)) {
-    for (const item of group.items) {
+  for (const product of products) {
+    for (const item of product.groups.flatMap((g) => g.items)) {
       if (item.page) {
-        linked.push({ name: item.id, item, page: item.page, railItem: item });
+        linked.push({
+          name: item.id,
+          item,
+          page: item.page,
+          railItem: item,
+          product,
+        });
       }
       for (const row of item.menu ?? []) {
         if (row.page) {
@@ -46,6 +54,7 @@ function linkedPages(products: readonly ShellProduct[]) {
             item: row,
             page: row.page,
             railItem: item,
+            product,
           });
         }
       }
@@ -56,7 +65,8 @@ function linkedPages(products: readonly ShellProduct[]) {
 
 /**
  * What is wrong with the products' page links: each page must be declared,
- * its pattern one of the page's routes, and the item and its rail item active
+ * its pattern one of the page's routes, the rail item the rail's one active
+ * item there (Rail's `activeItemId`), and the item and its rail item active
  * on that route.
  */
 function railPageProblems(
@@ -64,7 +74,7 @@ function railPageProblems(
   declared: readonly RegistryEntry[],
 ): string[] {
   const problems: string[] = [];
-  for (const { name, item, page, railItem } of linkedPages(products)) {
+  for (const { name, item, page, railItem, product } of linkedPages(products)) {
     const entry = declared.find((e) => e.page === page.key);
     if (!entry) {
       problems.push(`${name}: page ${page.key} is not in PAGES`);
@@ -77,6 +87,8 @@ function railPageProblems(
     const path = example(page.pattern);
     if (!isActive(item, ORG, path)) {
       problems.push(`${name} is not active on ${path}`);
+    } else if (activeItemId(product.groups, ORG, path) !== railItem.id) {
+      problems.push(`${railItem.id} is not the rail's active item on ${path}`);
     }
     if (railItem !== item && !isActive(railItem, ORG, path)) {
       problems.push(`${railItem.id} is not active on ${path}`);
@@ -88,7 +100,9 @@ function railPageProblems(
 // Checks only destinations that declare a page; the tests below prove the
 // checker itself.
 it("links every rail destination's page to a declared page, on one of its routes, active there", () => {
-  expect(railPageProblems([DOCUMENT_STUDIO, LLM_WHISPERER], PAGES)).toEqual([]);
+  expect(
+    railPageProblems([DOCUMENT_STUDIO, LLM_WHISPERER, API_HUB], PAGES),
+  ).toEqual([]);
 });
 
 describe("railPageProblems", () => {
@@ -136,6 +150,18 @@ describe("railPageProblems", () => {
       "off-route: /:orgName/elsewhere is not a route of DEMO-PAGE",
       "inactive is not active on /acme/v1-demo",
     ]);
+  });
+
+  it("reports an item that a more specific item outranks on its page", () => {
+    const outranked = item({
+      id: "outranked",
+      v0Path: "/:orgName",
+      page: { key: "DEMO-PAGE", pattern: "/:orgName/v1-demo" },
+    });
+    const specific = item({ id: "specific", v0Path: "/:orgName/v1-demo" });
+    expect(
+      railPageProblems([product([outranked, specific])], DEMO_PAGES),
+    ).toEqual(["outranked is not the rail's active item on /acme/v1-demo"]);
   });
 
   it("checks a flyout row's page and that its rail item is active there", () => {

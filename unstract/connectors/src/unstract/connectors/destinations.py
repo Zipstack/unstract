@@ -39,8 +39,9 @@ def check_connector_destinations(
     """Apply the destination guard to a connector's settings.
 
     Raises:
-        DestinationNotAllowedError: in enforce mode, when a declared setting
-            names a destination tenants may not point at.
+        DestinationNotAllowedError: when a declared setting names a link-local
+            or metadata destination or, in enforce mode, any other destination
+            tenants may not point at.
     """
     try:
         guard_destinations(

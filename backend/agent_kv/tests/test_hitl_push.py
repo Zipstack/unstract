@@ -411,7 +411,10 @@ class TestTheReadBackCoordinateIsRecorded:
             assert hitl.push_completed_job(_job(), {}) is False
 
         _rows.objects.filter.return_value.update.assert_called_once_with(
-            hitl_pushed=False
+            hitl_pushed=False,
+            hitl_push_decision=(
+                "no review record: the push to review queue 'high-value-invoices' failed"
+            ),
         )
 
     def test_a_failing_class_write_does_not_escape_and_still_reports_success(
@@ -1247,6 +1250,52 @@ class TestANamedPacketIsAnUnconditionalPush:
             assert hitl.push_completed_job(_job(hitl_packet_id="pkt_4f2a"), {}) is True
 
         assert "returned no queue class" not in caplog.text
+
+
+@pytest.mark.usefixtures("hitl_on")
+class TestAFailedPushSaysWhy:
+    """`hitl_pushed: false` alone gives the caller nothing to act on."""
+
+    def test_a_packet_that_did_not_take_the_document(self, _rows):
+        plugin = _plugin()
+        plugin.enqueue_api_record.side_effect = RuntimeError("internal detail")
+        with (
+            mock.patch.object(hitl, "_review_plugin", return_value=plugin),
+            mock.patch.object(hitl.transaction, "atomic"),
+            mock.patch.object(hitl, "AgentKVJobLog") as log,
+        ):
+            job = _job(hitl_packet_id="pkt_missing")
+            assert hitl.push_completed_job(job, {}) is False
+
+        written = _rows.objects.filter.return_value.update.call_args.kwargs
+        assert written["hitl_pushed"] is False
+        assert "packet 'pkt_missing' did not take" in written["hitl_push_decision"]
+        assert "internal detail" not in written["hitl_push_decision"]
+        line = log.objects.create.call_args.kwargs
+        assert line["message"] == written["hitl_push_decision"]
+        assert line["level"] == "WARN"
+
+    def test_review_turned_off_since_the_submit(self, _rows, settings):
+        settings.AGENT_KV_HITL_ENABLED = False
+        assert hitl.push_completed_job(_job(), {}) is False
+        written = _rows.objects.filter.return_value.update.call_args.kwargs
+        assert "turned off" in written["hitl_push_decision"]
+
+    def test_no_review_app(self, _rows):
+        with mock.patch.object(hitl, "_review_plugin", return_value=None):
+            assert hitl.push_completed_job(_job(), {}) is False
+        written = _rows.objects.filter.return_value.update.call_args.kwargs
+        assert "not installed" in written["hitl_push_decision"]
+
+    def test_a_log_that_cannot_be_written_does_not_escape(self, _rows):
+        plugin = _plugin()
+        plugin.enqueue_api_record.side_effect = RuntimeError("queue is down")
+        with (
+            mock.patch.object(hitl, "_review_plugin", return_value=plugin),
+            mock.patch.object(hitl.transaction, "atomic", side_effect=RuntimeError),
+        ):
+            assert hitl.push_completed_job(_job(), {}) is False
+
 
 @pytest.mark.usefixtures("hitl_on")
 class TestAReviewAppThatCannotRouteAPacket:
