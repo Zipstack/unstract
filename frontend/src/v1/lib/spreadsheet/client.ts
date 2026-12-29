@@ -119,11 +119,7 @@ export function openSpreadsheet(
   let failure: SpreadsheetFailure | null = null;
   let worker: WorkerLike | null = null;
 
-  /**
-   * Ends the worker for good and fails everything still waiting. With a
-   * `culprit`, only that request fails for `reason`; the rest, and every
-   * later request, fail as `stopped`.
-   */
+  /** Ends the worker for good and fails everything still waiting. */
   const shutDown = (reason: SpreadsheetFailure, culprit?: Pending) => {
     if (failure) {
       return;
