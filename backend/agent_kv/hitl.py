@@ -53,9 +53,11 @@ import logging
 import os
 
 from django.conf import settings
+from django.db import transaction
+from django.utils import timezone
 
 from agent_kv.constants import HITL_QUEUE_TYPE_API, REVIEW_TEXT_KEY
-from agent_kv.models import AgentKVJob
+from agent_kv.models import AgentKVJob, AgentKVJobLog, JobLogLevel
 from agent_kv.storage import read_input
 
 logger = logging.getLogger(__name__)
@@ -92,6 +94,9 @@ _NO_CLASS_LOGGED: set[str] = set()
 #: `matched: `"). Named here so the fallbacks below and the cross-repo test
 #: share one definition rather than three literals.
 DECISION_PREFIXES = {"matched: ", "no match: "}
+
+#: Opens the reason recorded when a push was due and no review copy was made.
+NOT_PUSHED_PREFIX = "no review record: "
 
 #: What is recorded when the evaluator decides but says nothing. An empty
 #: decision would be dropped by `_record`'s falsy filter and read as "no
@@ -362,6 +367,33 @@ def _record(job, **fields) -> None:
         )
 
 
+def _not_pushed(job, reason: str) -> bool:
+    """Record why a due review copy does not exist, on the row and in the log.
+
+    Always False, the caller's own answer.
+    """
+    decision = f"{NOT_PUSHED_PREFIX}{reason}"[:_DECISION_MAX]
+    _record(job, hitl_pushed=False, hitl_push_decision=decision)
+    try:
+        with transaction.atomic():
+            # The lock `mark_files_purged` takes, so a purge cannot leave this
+            # line behind.
+            if (
+                AgentKVJob.objects.select_for_update()
+                .filter(id=job.id, files_purged=False)
+                .exists()
+            ):
+                AgentKVJobLog.objects.create(
+                    job_id=job.id,
+                    event_time=timezone.now(),
+                    level=JobLogLevel.WARN.value,
+                    message=decision,
+                )
+    except Exception:
+        logger.exception("agentic-extract: job %s could not log its push", job.id)
+    return False
+
+
 def _rules_decision(plugin, job, result: dict | None) -> tuple[bool, str]:
     """Whether `job`'s rules select it for review, and why.
 
@@ -462,8 +494,7 @@ def push_completed_job(
             queue,
             packet,
         )
-        _record(job, hitl_pushed=False)
-        return False
+        return _not_pushed(job, "human review is turned off on this deployment")
 
     plugin = _review_plugin()
     if plugin is None:
@@ -478,8 +509,7 @@ def push_completed_job(
                 queue,
                 packet,
             )
-        _record(job, hitl_pushed=False)
-        return False
+        return _not_pushed(job, "human review is not installed on this deployment")
 
     if rules_result is _SAME_AS_RESULT:
         rules_result = result
@@ -510,16 +540,11 @@ def push_completed_job(
             # and `hitl_pushed=False` alone is indistinguishable from rules
             # having declined the job. The text is the only thing that tells
             # them which happened, and it is what `GET /{job_id}` surfaces.
-            _record(
+            return _not_pushed(
                 job,
-                hitl_pushed=False,
-                hitl_push_decision=(
-                    f"no review record: packet {packet!r} could not be routed "
-                    "by this deployment's review app, and no queue was named "
-                    "to fall back on"
-                ),
+                f"packet {packet!r} could not be routed by this deployment's "
+                "review app, and no queue was named to fall back on",
             )
-            return False
         logger.warning(
             "agentic-extract: job %s named review packet %r; pushing it to "
             "queue %r instead, which this deployment can route",
@@ -622,13 +647,20 @@ def push_completed_job(
         # Never fails the job -- see the module docstring. The queue name is in
         # the message because it is what a requeue needs.
         logger.exception(
-            "agentic-extract: failed to push job %s to review queue %r; the "
-            "extraction itself is stored and served normally",
+            "agentic-extract: failed to push job %s to review queue %r / packet "
+            "%r; the extraction itself is stored and served normally",
             job.id,
             queue,
+            packet,
         )
-        _record(job, hitl_pushed=False)
-        return False
+        # Not the exception's text, which is not written for the caller.
+        if packet_kwarg:
+            return _not_pushed(
+                job,
+                f"packet {packet!r} did not take the document. Check that the "
+                "packet exists and still accepts documents",
+            )
+        return _not_pushed(job, f"the push to review queue {queue!r} failed")
 
     # One UPDATE for both: the queue class is the coordinate a caller reads the
     # review back by, and the decision is why this job has one at all. Written

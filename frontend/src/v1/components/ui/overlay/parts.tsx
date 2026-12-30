@@ -30,6 +30,8 @@ export type OverlayHeaderProps = Omit<
     badge?: ReactNode;
     /** Turns the close button off while the overlay's work runs. */
     busy?: boolean;
+    /** Default true; false drops the close button, for an overlay that only a choice inside it may end. */
+    closable?: boolean;
   }>;
 
 /** Title, description and a "Close" button inside a Radix Dialog; it does not work inside an AlertDialog, so a confirm is a Dialog with role="alertdialog". */
@@ -40,6 +42,7 @@ export function OverlayHeader({
   leading,
   badge,
   busy,
+  closable = true,
   className,
   ...props
 }: OverlayHeaderProps): JSX.Element {
@@ -54,7 +57,7 @@ export function OverlayHeader({
     >
       {leading ? <div className="ui:flex ui:shrink-0">{leading}</div> : null}
       <HeaderText {...{ title, titleSize, description, badge }} />
-      <HeaderClose busy={busy} />
+      {closable ? <HeaderClose busy={busy} /> : null}
     </div>
   );
 }

@@ -81,6 +81,15 @@ describe("organizationInitials", () => {
 });
 
 describe("landingPath", () => {
+  test.each([
+    ["/verticals", "/verticals"],
+    ["/verticals/subscriptions", "/verticals/subscriptions"],
+    ["/verticals/invoice-api/endpoints", "/verticals/invoice-api"],
+    ["/Verticals/subscriptions", "/verticals/subscriptions"],
+  ])("stays in API Hub, whose URLs have no organisation: %s -> %s", (from, to) => {
+    expect(landingPath(from, "zipstack", "tanushree")).toBe(to);
+  });
+
   test("keeps the section in the new organisation", () => {
     expect(landingPath("/zipstack/workflows", "zipstack", "tanushree")).toBe(
       "/tanushree/workflows",
