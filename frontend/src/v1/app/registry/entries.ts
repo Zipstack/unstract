@@ -30,6 +30,31 @@ function apiHubPage(
 /** Every declared v1 page, live or not. */
 export const PAGES: readonly RegistryEntry[] = [
   {
+    // Log in and Sign up; one URL, as other apps and the backend link to it.
+    page: "PORT-SIGN-IN",
+    v1Routes: ["/landing"],
+    replaces: ["/landing"],
+    access: "guest",
+    toV0: { "/landing": "/landing" },
+    toV1: { "/landing": "/landing" },
+    toggle: false,
+    distributions: ["oss", "cloud", "onprem"],
+    registeredBy: "P2-T08",
+  },
+  {
+    // `guest`: a session with a current organisation has nothing to choose, so
+    // it goes into the app. The page sends a signed-out visitor to sign in.
+    page: "PORT-SET-ORG",
+    v1Routes: ["/setOrg"],
+    replaces: ["/setOrg"],
+    access: "guest",
+    toV0: { "/setOrg": "/setOrg" },
+    toV1: { "/setOrg": "/setOrg" },
+    toggle: false,
+    distributions: ["oss", "cloud", "onprem"],
+    registeredBy: "P2-T08",
+  },
+  {
     // LLMWhisperer's My Account: its host page renders the page.lw-account
     // slot, which the cloud llmw plugin fills.
     page: "LW05",

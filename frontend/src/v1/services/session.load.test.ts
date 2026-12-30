@@ -103,6 +103,8 @@ describe("loadSession", () => {
     );
     expect(await loadSession()).toEqual({
       kind: "choose-organization",
+      email: DEFAULT_SESSION.user.email,
+      switchViaLogin: false,
       organizations,
     });
   });

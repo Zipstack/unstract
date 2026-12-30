@@ -31,6 +31,8 @@ export type SessionOrganization = Readonly<{
 export type Session = Readonly<{
   user: SessionUser;
   organization: SessionOrganization;
+  /** The last-used product the backend keeps for the user; absent when none is stored. */
+  lastProduct?: string;
 }>;
 
 const SessionContext = createContext<Session | null>(null);

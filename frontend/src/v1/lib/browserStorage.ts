@@ -64,6 +64,17 @@ function isKept(key: string): boolean {
   return KEPT_KEYS.has(key) || KEPT_PREFIXES.some((p) => key.startsWith(p));
 }
 
+let signingOut = false;
+
+/**
+ * Whether this document is leaving for a sign-out. Another navigation would
+ * cancel it and leave the user signed in, so a page that redirects by itself
+ * asks first. It stays set: a sign-out always leaves the page.
+ */
+export function isSigningOut(): boolean {
+  return signingOut;
+}
+
 /** Removes every localStorage key except the preferences above. */
 export function clearUserLocalStorage(): void {
   try {
@@ -91,6 +102,7 @@ export function clearUserLocalStorage(): void {
  * Tells the other open tabs, which then clear theirs and sign out too.
  */
 export function clearBrowserStorage(): void {
+  signingOut = true;
   try {
     window.sessionStorage.clear();
   } catch {

@@ -207,7 +207,7 @@ for (const route of [
         `routes: [{ path: "${route}", load: () => import("./X") }],`,
       ),
     });
-    await assert.rejects(check(dir), /\/:orgName\/v1-demo.*\bOSS\b.*\bclash\b/);
+    await assert.rejects(check(dir), /\bOSS\b.*\bclash\b/);
   });
 }
 

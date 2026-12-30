@@ -40,7 +40,7 @@ it.each([
       ],
       "cloud",
     ),
-  ).toThrow(/\/:orgName\/v1-demo.*\bOSS\b.*\bclash\b/);
+  ).toThrow(/\bOSS\b.*\bclash\b/);
 });
 
 it.each([

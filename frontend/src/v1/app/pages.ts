@@ -22,6 +22,12 @@ export const PAGE_COMPONENTS: Readonly<
       default: m.LlmWhispererMarketplacePage,
     })),
   ),
+  "PORT-SIGN-IN": lazy(() =>
+    import("@v1/pages/landing").then((m) => ({ default: m.LandingPage })),
+  ),
+  "PORT-SET-ORG": lazy(() =>
+    import("@v1/pages/set-org").then((m) => ({ default: m.SetOrgPage })),
+  ),
   "PORT-LW-CHECKOUT": lazy(() =>
     import("@v1/pages/lw-checkout").then((m) => ({
       default: m.LlmWhispererCheckoutPage,

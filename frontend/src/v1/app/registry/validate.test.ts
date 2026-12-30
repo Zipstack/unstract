@@ -72,15 +72,17 @@ describe("the app's registry", () => {
     expect(live("onprem")).not.toContain(page);
   });
 
-  // The guard sends users to these v0 pages; a v1 page there would redirect to itself.
-  it("leaves the sign-in and organisation picker pages to v0", () => {
-    const targets = [SIGN_IN_PATH, CHOOSE_ORGANIZATION_PATH];
-    const taken = declared.flatMap(({ page, v1Routes, replaces }) =>
-      [...v1Routes, ...replaces]
-        .filter((route) => targets.some((t) => patternsOverlap(route, t)))
-        .map((route) => `${page} ${route}`),
+  // The guard sends users to these URLs and knows only these two pages: any
+  // other page there, or another access, would redirect to itself.
+  it.each([
+    [SIGN_IN_PATH, "PORT-SIGN-IN"],
+    [CHOOSE_ORGANIZATION_PATH, "PORT-SET-ORG"],
+  ])("gives %s only to its own guest page, not live yet", (path, page) => {
+    const taken = declared.filter(({ v1Routes, replaces }) =>
+      [...v1Routes, ...replaces].some((route) => patternsOverlap(route, path)),
     );
-    expect(taken).toEqual([]);
+    expect(taken.map((e) => [e.page, e.access])).toEqual([[page, "guest"]]);
+    expect(REGISTERED_PAGES).not.toContain(page);
   });
 });
 

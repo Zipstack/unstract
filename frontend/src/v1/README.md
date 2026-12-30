@@ -152,6 +152,11 @@ Every folder may import from itself. Test files may also import `test/`.
   that renders only the slot (`page.lw-account`, `page.lw-marketplace` and
   `page.lw-checkout` in `pages/lw-*/`; `page.hub-home` and
   `page.hub-subscriptions` in `pages/hub/`).
+- The sign-in page (`pages/landing/`) offers Document Studio and Log in only.
+  `landing.offer` changes the products, the URLs and whether there is a
+  sign-up, `landing.sign-up` adds to the sign-up screen, and `landing.home`
+  takes a signed-in visitor to their product. Their props are in
+  `lib/landing.ts`.
 - No plugin route is mounted yet; the first one teaches `VersionSwitch` to
   match it.
 

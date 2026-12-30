@@ -1,3 +1,8 @@
+import type {
+  LandingHomeProps,
+  LandingOfferProps,
+  LandingSignUpProps,
+} from "@v1/lib/landing";
 import type { RailDestination } from "@v1/lib/rail";
 import type { ComponentType, ReactNode } from "react";
 
@@ -30,6 +35,9 @@ export const SLOT_IDS = [
   "page.lw-checkout",
   "page.hub-home",
   "page.hub-subscriptions",
+  "landing.offer",
+  "landing.sign-up",
+  "landing.home",
 ] as const;
 export type SlotId = (typeof SLOT_IDS)[number];
 
@@ -52,10 +60,20 @@ export type GateProps = Readonly<{ children: ReactNode }>;
  * The props a filler receives; the host passes them. Page slots (`page.*`)
  * take no props: the filler is the whole page and its host page passes none.
  * Other non-gate slots are empty until the host that renders them adds the
- * fields it passes.
+ * fields it passes, in HostProps.
  */
+type HostProps = {
+  "landing.offer": LandingOfferProps;
+  "landing.sign-up": LandingSignUpProps;
+  "landing.home": LandingHomeProps;
+};
+
 export type SlotProps = {
-  [K in SlotId]: K extends GateSlotId ? GateProps : Record<string, never>;
+  [K in SlotId]: K extends GateSlotId
+    ? GateProps
+    : K extends keyof HostProps
+      ? HostProps[K]
+      : Record<string, never>;
 };
 
 export type ComponentLoader<P> = () => Promise<{ default: ComponentType<P> }>;

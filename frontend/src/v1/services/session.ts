@@ -1,4 +1,5 @@
 import { clearBrowserStorage } from "@v1/lib/browserStorage";
+import { landingUrl, SELECTED_PRODUCT } from "@v1/lib/landing";
 import { SIGN_IN_PATH } from "@v1/lib/organizations";
 import type { Session } from "@v1/lib/session";
 import posthog from "posthog-js";
@@ -23,6 +24,7 @@ type SessionReply = Readonly<{
   role: string | null;
   is_staff: boolean;
   org_switch_via_login?: boolean;
+  last_product?: string | null;
 }>;
 
 /** The fields of `GET users/profile/` v1 reads. */
@@ -50,6 +52,9 @@ export type SessionLoad =
   | Readonly<{ kind: "guest" }>
   | Readonly<{
       kind: "choose-organization";
+      email: string;
+      /** Choose by signing in again, as `SessionOrganization.switchViaLogin`. */
+      switchViaLogin: boolean;
       organizations: readonly Organization[];
     }>
   | Readonly<{ kind: "ended"; body: unknown }>
@@ -87,6 +92,49 @@ async function getSessionReply(signal?: AbortSignal) {
       return null;
     }
     throw error;
+  }
+}
+
+/**
+ * The backend's login or sign-up URL; it hands over to whoever owns the
+ * credentials. The backend does not return `product` after login, so by
+ * default the login comes back to the sign-in page's URL that names it, where
+ * the session gate stores it.
+ */
+export function authUrl(
+  route: "login" | "signup",
+  product: string | null,
+  params: Readonly<Record<string, string>> = {},
+): string {
+  const query = new URLSearchParams({
+    ...(product && {
+      [SELECTED_PRODUCT]: product,
+      redirect_url: landingUrl(product),
+    }),
+    ...params,
+  }).toString();
+  return `/api/v1/${route}${query && `?${query}`}`;
+}
+
+/**
+ * Stores the product a login started from as the user's last-used one. Never
+ * throws: a failed write must not keep the user out of the app. A guest's 401
+ * is expected, since the sign-in page's own URL names the product too.
+ */
+export async function storeSelectedProduct(
+  product: string,
+  { signal }: SignalOnly = {},
+): Promise<void> {
+  try {
+    await sessionProbe.put(
+      "/api/v1/users/me/product-preference/",
+      { product },
+      { signal },
+    );
+  } catch (error) {
+    if (!(error instanceof ApiError && error.kind === "unauthenticated")) {
+      reportApiError(error, { notify: false });
+    }
   }
 }
 
@@ -128,6 +176,7 @@ function toSession(
       displayName: org.display_name,
       switchViaLogin: reply.org_switch_via_login === true,
     },
+    ...(reply.last_product ? { lastProduct: reply.last_product } : {}),
   };
 }
 
@@ -150,7 +199,12 @@ function withoutOrganization(
   }
   return reply.organization_id
     ? ACCESS_REMOVED
-    : { kind: "choose-organization", organizations };
+    : {
+        kind: "choose-organization",
+        email: reply.email,
+        switchViaLogin: reply.org_switch_via_login === true,
+        organizations,
+      };
 }
 
 async function enterOrganization(

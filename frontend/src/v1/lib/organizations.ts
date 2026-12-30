@@ -106,9 +106,9 @@ export function landingPath(
     : `${prefix}/${toOrg}/dashboard`;
 }
 
-/** v0's sign-in page; for a signed-in user it opens their home instead. */
+/** The sign-in page; for a signed-in user it opens their home instead. */
 export const SIGN_IN_PATH = "/landing";
-/** v0's organisation picker, for a user with several and none current; it reads them from the navigation state. */
+/** The organisation picker, for a user with several and none current; v0's reads them from the navigation state. */
 export const CHOOSE_ORGANIZATION_PATH = "/setOrg";
 
 /**

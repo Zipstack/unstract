@@ -1,7 +1,8 @@
 /*
  * Loads the session once per page load and guards every v1 page with it.
  * v1 shares v0's cookies, so a user signed in on v0 is signed in here too.
- * Sign-in, organisation selection and the error page are still v0's.
+ * Sign-in and organisation selection are reached by URL, so either version can
+ * serve them; the error page is still v0's.
  */
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { resolveUrl } from "@v1/app/api";
@@ -21,6 +22,8 @@ import {
   DialogHeader,
 } from "@v1/components/ui/dialog";
 import { identifyUser } from "@v1/lib/analytics";
+import { isSigningOut } from "@v1/lib/browserStorage";
+import { documentStudioHome, selectedProduct } from "@v1/lib/landing";
 import {
   CHOOSE_ORGANIZATION_PATH,
   SIGN_IN_PATH,
@@ -36,6 +39,7 @@ import {
   type SessionLoad,
   sessionKeys,
   signOutAndLeave,
+  storeSelectedProduct,
 } from "@v1/services/session";
 import {
   AppShell,
@@ -46,7 +50,7 @@ import {
 import { GlobalSearch } from "@v1/shell/search";
 import { useOldVersionStore } from "@v1/stores/oldVersion";
 import { type JSX, type ReactNode, Suspense, useEffect, useState } from "react";
-import { Navigate, useLocation, useParams } from "react-router-dom";
+import { matchPath, Navigate, useLocation, useParams } from "react-router-dom";
 import { type GuardDecision, guardRoute } from "./guard";
 
 const LOADING = (
@@ -76,6 +80,11 @@ function applySession(session: Session): void {
 async function loadAndApply({
   signal,
 }: Readonly<{ signal: AbortSignal }>): Promise<SessionLoad> {
+  // Before the session is read, so its last-used product is the one this login asked for.
+  const product = selectedProduct(window.location.search);
+  if (product) {
+    await storeSelectedProduct(product, { signal });
+  }
   const load = await loadSession({ signal });
   if (load.kind === "signed-in") {
     applySession(load.session);
@@ -224,10 +233,15 @@ function Decided({ decision, load, shell, children }: Outcome): ReactNode {
   switch (decision) {
     case "sign-in":
       return <Navigate to={SIGN_IN_PATH} state={{ from: location }} replace />;
-    // v0's sign-in page sends a signed-in user to their current organisation's home.
+    // The sign-in page sends a signed-in user to their current organisation's home.
     case "enter-app":
     case "other-organization":
-      return <Navigate to={SIGN_IN_PATH} replace />;
+      return load.kind === "signed-in" &&
+        matchPath(SIGN_IN_PATH, location.pathname) ? (
+        <EnterApp session={load.session} />
+      ) : (
+        <Navigate to={SIGN_IN_PATH} replace />
+      );
     case "no-permission":
       return <NoPermission />;
     case "allow":
@@ -253,6 +267,27 @@ function Leave({ to }: Readonly<{ to: string }>): JSX.Element {
     window.location.replace(to);
   }, [to]);
   return LOADING;
+}
+
+/** A signed-in visitor on the sign-in page: to their product's home, by default Document Studio's. */
+function EnterApp({ session }: Readonly<{ session: Session }>): JSX.Element {
+  const { search } = useLocation();
+  // The cached session outlives a sign-out that is still leaving the page.
+  if (isSigningOut()) {
+    return LOADING;
+  }
+  return (
+    <Slot
+      id="landing.home"
+      props={{
+        session,
+        // The query's own, in case storing it failed.
+        product: selectedProduct(search) ?? session.lastProduct ?? null,
+      }}
+      fallback={<Leave to={documentStudioHome(session.organization.name)} />}
+      loading={LOADING}
+    />
+  );
 }
 
 const NO_ACCESS = {
@@ -407,6 +442,18 @@ function Guarded({
   children: ReactNode;
 }>) {
   const urlOrganization = useParams().orgName;
+  const { pathname } = useLocation();
+  // The picker itself: redirecting there again would loop.
+  if (
+    load.kind === "choose-organization" &&
+    matchPath(CHOOSE_ORGANIZATION_PATH, pathname)
+  ) {
+    return (
+      <Allowed load={load} platformAdmin={false} shell={null}>
+        {children}
+      </Allowed>
+    );
+  }
   if (load.kind !== "signed-in" && load.kind !== "guest") {
     return <Stopped load={load} />;
   }
