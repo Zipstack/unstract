@@ -14,6 +14,7 @@ from agent_kv.page_ledger import (  # noqa: E402
     billable_pages,
     funding_of,
     is_platform_funded,
+    reservation_pages,
 )
 
 _OWN_LLMS = {
@@ -87,3 +88,13 @@ def test_is_platform_funded():
     assert is_platform_funded("own", "own") is False
     assert is_platform_funded("own", "platform") is True
     assert is_platform_funded("free_trial", "own") is True
+
+
+def test_reservation_is_the_whole_document():
+    assert reservation_pages(7) == 7
+
+
+def test_reservation_of_an_unknown_or_zero_page_count_is_one():
+    # Never 0, so every platform-funded job is checked and counted.
+    assert reservation_pages(None) == 1
+    assert reservation_pages(0) == 1

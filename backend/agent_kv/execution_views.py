@@ -58,6 +58,7 @@ from agent_kv.page_ledger import (
     free_trial_adapter_ids,
     funding_of,
     is_platform_funded,
+    reservation_pages,
 )
 from agent_kv.platform_models import echo_adapters, resolve_kv_adapters
 from agent_kv.queueing import (
@@ -867,16 +868,6 @@ def _job_funding(adapters: dict, organization_id) -> tuple[str, str]:
     return funding_of(adapters, free_trial_adapter_ids(adapters, organization_id))
 
 
-def _page_reservation(pages_total: int | None) -> int:
-    """What a platform-funded job reserves under the page cap.
-
-    The whole document, because every page is OCR'd whatever the page range
-    says; 1 for a document with no page count (not a PDF). Never 0, so every
-    platform-funded job is checked.
-    """
-    return pages_total or 1
-
-
 def _admit_under_page_cap(agent_kv_key, platform_pages: int, plugin) -> None:
     """Take the organisation's page-cap lock and admit ``platform_pages``.
 
@@ -1041,7 +1032,7 @@ def _accept_one_file(
         # it reserves under the organisation's page cap.
         job.llm_funding, job.ocr_funding = _job_funding(job.adapters, job.organization_id)
         platform_pages = (
-            _page_reservation(job.pages_total)
+            reservation_pages(job.pages_total)
             if is_platform_funded(job.llm_funding, job.ocr_funding)
             else 0
         )
@@ -1604,7 +1595,7 @@ def _accept_multi(
                     **common,
                 )
             )
-        platform_pages = _page_reservation(spec["pages_total"]) * sum(
+        platform_pages = reservation_pages(spec["pages_total"]) * sum(
             1 for c in children if is_platform_funded(c.llm_funding, c.ocr_funding)
         )
         # ONLY the OCR leader is slotted. Every other child waits for that

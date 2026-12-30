@@ -1119,14 +1119,24 @@ the document's pages **once for each extractor** that runs on Unstract-paid mode
 OCR, so the shared OCR is counted once per such extractor: the reservation can
 over-count towards the cap and never under-counts.
 
-**What counts against the cap**, per organisation since the policy's start:
+**What counts against the cap**, per organisation since the policy's start. The cap
+counts Unstract's spend, not the bill: every platform-funded job that was dispatched,
+or is still waiting or running, counts its reservation (`pages_total`, or 1 when
+unknown), whatever its outcome. A job that failed or was cancelled after it was
+dispatched had its OCR and model calls paid for already, so its pages are not handed
+back.
 
 | Job | Counts |
 |---|---|
-| Completed | the pages it was billed for (`pages_billable`: the pages the executor reports it processed, else `pages_total`, else 1) |
-| Cancelled, with a result kept | its `pages_billable` |
-| Pending, dispatched or running | its reservation (`pages_total`, or 1 when unknown) |
-| Failed, or cancelled without a result | 0 |
+| Pending, dispatched or running | its reservation |
+| Dispatched, then completed, failed, or cancelled (with or without a result) | its reservation |
+| Failed or cancelled before it was dispatched | 0 |
+
+Each extractor of a multi-extractor job counts its own reservation, as reserved above.
+
+**Billing is separate.** A job is billed for its `pages_billable`: the pages the
+executor reports it processed, else `pages_total`, else 1. It is written for completed
+jobs and for cancelled jobs that kept a result, and is not what the cap counts.
 
 A submit is admitted when the pages already counted plus the pages it reserves fit
 within the limit. The check and the save happen under one per-organisation lock, so

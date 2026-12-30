@@ -60,60 +60,80 @@ class _Rows(TestCase):
 
 
 class TestPlatformPagesUsed(_Rows):
+    """The cap counts Unstract's SPEND, not the bill.
+
+    Every platform-funded job that was dispatched (whatever its outcome) or is
+    still waiting or running counts its reservation. Billing
+    (`pages_billable`) is a separate ledger.
+    """
+
+    def _ran(self, **kwargs):
+        """A job that reached an executor: OCR and model calls were paid for."""
+        kwargs.setdefault("dispatched_at", timezone.now())
+        return self._job(**kwargs)
+
     def test_pages_used_counts_completed_and_in_flight(self):
-        self._job(status=JobStatus.COMPLETED, pages_billable=5, pages_total=50)
+        self._ran(status=JobStatus.COMPLETED, pages_billable=5, pages_total=50)
         self._job(status=JobStatus.RUNNING, pages_total=3)
         self._job(status=JobStatus.PENDING, pages_total=None)
 
-        assert self._used() == 5 + 3 + 1
+        assert self._used() == 50 + 3 + 1
 
     def test_dispatched_counts_its_reservation(self):
         self._job(status=JobStatus.DISPATCHED, pages_total=4)
 
         assert self._used() == 4
 
-    def test_completed_without_pages_billable_falls_back(self):
-        self._job(status=JobStatus.COMPLETED, pages_billable=None, pages_total=8)
+    def test_completed_counts_its_reservation_not_pages_billable(self):
+        self._ran(status=JobStatus.COMPLETED, pages_billable=2, pages_total=8)
+        self._ran(status=JobStatus.COMPLETED, pages_billable=None, pages_total=None)
 
-        assert self._used() == 8
+        assert self._used() == 8 + 1
 
-    def test_pages_used_ignores_failed_and_bare_cancel(self):
-        self._job(status=JobStatus.FAILED, pages_total=50)
-        self._job(status=JobStatus.CANCELLED, pages_total=50, result_ref="")
+    def test_dispatched_failed_counts_its_reservation(self):
+        self._ran(status=JobStatus.FAILED, pages_total=50)
 
-        assert self._used() == 0
+        assert self._used() == 50
 
-    def test_pages_used_counts_cancelled_with_result(self):
-        self._job(
+    def test_dispatched_cancel_without_result_counts_its_reservation(self):
+        self._ran(status=JobStatus.CANCELLED, pages_total=50, result_ref="")
+
+        assert self._used() == 50
+
+    def test_dispatched_cancel_with_result_counts_its_reservation(self):
+        self._ran(
             status=JobStatus.CANCELLED,
             result_ref=_RESULT,
             pages_billable=4,
             pages_total=50,
         )
 
-        assert self._used() == 4
+        assert self._used() == 50
 
-    def test_pages_used_counts_cancelled_with_result_and_no_billable(self):
-        self._job(
-            status=JobStatus.CANCELLED,
-            result_ref=_RESULT,
-            pages_billable=None,
-            pages_total=4,
-        )
+    def test_never_dispatched_failed_or_cancelled_count_0(self):
+        self._job(status=JobStatus.FAILED, pages_total=50)
+        self._job(status=JobStatus.CANCELLED, pages_total=50, result_ref="")
 
-        assert self._used() == 4
+        assert self._used() == 0
+
+    def test_a_zero_page_count_reserves_one(self):
+        # The same rule as the submit's reservation, so the two cannot drift.
+        self._job(status=JobStatus.RUNNING, pages_total=0)
+        self._ran(status=JobStatus.FAILED, pages_total=0)
+
+        assert self._used() == 2
 
     def test_pages_used_ignores_own_funded_and_other_orgs(self):
-        self._job(
+        self._ran(
             status=JobStatus.COMPLETED,
-            pages_billable=9,
+            pages_total=9,
             llm_funding=Funding.OWN,
             ocr_funding=Funding.OWN,
         )
-        self._job(org=self.other, status=JobStatus.COMPLETED, pages_billable=7)
-        self._job(
+        self._ran(org=self.other, status=JobStatus.COMPLETED, pages_total=7)
+        self._ran(
             status=JobStatus.COMPLETED,
-            pages_billable=2,
+            pages_total=2,
             llm_funding=Funding.OWN,
             ocr_funding=Funding.PLATFORM,
         )
@@ -122,11 +142,11 @@ class TestPlatformPagesUsed(_Rows):
         assert self._used(self.other) == 7
 
     def test_pages_used_respects_since(self):
-        old = self._job(status=JobStatus.COMPLETED, pages_billable=6)
+        old = self._ran(status=JobStatus.COMPLETED, pages_total=6)
         AgentKVJob.objects.filter(id=old.id).update(
             created_at=timezone.now() - timedelta(days=40)
         )
-        self._job(status=JobStatus.COMPLETED, pages_billable=1)
+        self._ran(status=JobStatus.COMPLETED, pages_total=1)
 
         assert self._used(since=timezone.now() - timedelta(days=30)) == 1
         assert self._used() == 7
@@ -138,6 +158,39 @@ class TestPlatformPagesUsed(_Rows):
         self._job(status=JobStatus.RUNNING, pages_total=10, parent_id=parent.id)
 
         assert self._used() == 10
+
+    def test_a_completed_multi_parent_is_not_counted(self):
+        parent = self._ran(
+            status=JobStatus.COMPLETED,
+            extractor=MULTI_EXTRACTOR_NAME,
+            pages_total=10,
+            pages_billable=10,
+        )
+        self._ran(status=JobStatus.COMPLETED, pages_total=10, parent_id=parent.id)
+
+        assert self._used() == 10
+
+    def test_follower_child_with_zero_billable_counts_its_reservation(self):
+        # A follower reads the leader's OCR from the cache and reports 0 pages,
+        # but its own model calls still ran on Unstract's keys.
+        parent = self._ran(
+            status=JobStatus.COMPLETED, extractor=MULTI_EXTRACTOR_NAME, pages_total=6
+        )
+        self._ran(
+            status=JobStatus.COMPLETED,
+            extractor=JobExtractor.KV,
+            pages_total=6,
+            pages_billable=6,
+            parent_id=parent.id,
+        )
+        self._ran(
+            status=JobStatus.COMPLETED,
+            pages_total=6,
+            pages_billable=0,
+            parent_id=parent.id,
+        )
+
+        assert self._used() == 6 + 6
 
     def test_nothing_is_zero(self):
         assert self._used() == 0

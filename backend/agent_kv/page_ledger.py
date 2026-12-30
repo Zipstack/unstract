@@ -2,20 +2,27 @@
 
 A job is platform-funded when any part of it runs on Unstract's keys: a
 ``platform:<role>`` adapter id, or a free-signup adapter. The funding is fixed
-at submit and recorded on the job row, and the pages a completed job is
-billable for are written in the same UPDATE that completes it, so the sum an
-admission check reads is always the sum of what the rows say.
+at submit and recorded on the job row.
+
+Two counts are kept apart. The page cap counts Unstract's SPEND: each
+platform-funded job that was dispatched, whatever its outcome, or that is still
+waiting or running counts its reservation (`reservation_pages`), so a cancel or
+a failure after OCR and model calls were paid for does not hand the pages back.
+Billing reads ``pages_billable``, written in the same UPDATE that completes a
+job (or that keeps a cancelled job's result), and never on a multi-extractor
+parent, whose children carry it.
 """
 
 from collections.abc import Mapping
 from datetime import datetime
 from uuid import UUID
 
-from django.db.models import Case, F, IntegerField, Q, Sum, Value, When
-from django.db.models.functions import Coalesce
+from django.db.models import F, IntegerField, Q, Sum, Value
+from django.db.models.functions import Coalesce, NullIf
 
 from agent_kv import platform_models
-from agent_kv.models import AgentKVJob, Funding, JobExtractor, JobStatus
+from agent_kv.constants import MULTI_EXTRACTOR_NAME
+from agent_kv.models import AgentKVJob, Funding, JobStatus
 
 _LLM_ROLES = ("llm", "lite_llm", "ink_llm")
 _OCR_ROLES = ("x2text",)
@@ -102,30 +109,51 @@ def billable_pages_expr(usage_summary: dict | None):
     return Coalesce(F("pages_total"), Value(1), output_field=IntegerField())
 
 
+def reservation_pages(pages_total: int | None) -> int:
+    """What a platform-funded job reserves under the page cap, and counts there.
+
+    The whole document, because every page is OCR'd whatever the page range
+    says; 1 for a document with no page count (not a PDF) or a count of 0.
+    Never 0, so every platform-funded job is checked and counted.
+    `reservation_pages_expr` is the same rule in SQL: the submit reserves with
+    this and `platform_pages_used` counts with that, so the two cannot drift.
+    """
+    return pages_total or 1
+
+
+def reservation_pages_expr():
+    """``reservation_pages`` as a SQL expression over the row's ``pages_total``."""
+    return Coalesce(
+        NullIf(F("pages_total"), Value(0)), Value(1), output_field=IntegerField()
+    )
+
+
+#: The rows whose reservation the cap counts: still waiting or running, or
+#: dispatched at some point (OCR and model calls were paid for) whatever the
+#: outcome. A row that reached a terminal status without ever being dispatched
+#: spent nothing and counts 0.
+_SPENT_OR_IN_FLIGHT = Q(
+    status__in=(JobStatus.PENDING, JobStatus.DISPATCHED, JobStatus.RUNNING)
+) | Q(dispatched_at__isnull=False)
+
+
 def platform_pages_used(organization_id, since: datetime) -> int:
     """Platform-funded pages an organisation has used since ``since``.
 
-    COMPLETED jobs and CANCELLED jobs that kept a result count their
-    ``pages_billable``; PENDING / DISPATCHED / RUNNING jobs count their
-    reservation (``pages_total``, or 1 when unknown). FAILED jobs and CANCELLED
-    jobs without a result count 0. A multi-extractor parent never counts: its
-    children do.
+    Counts Unstract's spend, not the bill: every platform-funded job created
+    since ``since`` that is PENDING / DISPATCHED / RUNNING, or was dispatched
+    (whatever its terminal status: COMPLETED, FAILED, or CANCELLED with or
+    without a result), counts its reservation (`reservation_pages`). A job that
+    reached a terminal status without being dispatched counts 0. A
+    multi-extractor parent never counts: its children do, each at its own
+    reservation, including a follower that reports 0 billable pages.
+    ``pages_billable`` is not read here.
     """
-    in_flight = (JobStatus.PENDING, JobStatus.DISPATCHED, JobStatus.RUNNING)
-    pages = Case(
-        When(
-            Q(status=JobStatus.COMPLETED)
-            | (Q(status=JobStatus.CANCELLED) & ~Q(result_ref="")),
-            then=Coalesce("pages_billable", "pages_total", Value(1)),
-        ),
-        When(status__in=in_flight, then=Coalesce("pages_total", Value(1))),
-        default=Value(0),
-        output_field=IntegerField(),
-    )
     total = (
         AgentKVJob.objects.filter(organization_id=organization_id, created_at__gte=since)
         .filter(~Q(llm_funding=Funding.OWN) | ~Q(ocr_funding=Funding.OWN))
-        .exclude(extractor=JobExtractor.MULTI)
-        .aggregate(total=Sum(pages))["total"]
+        .exclude(extractor=MULTI_EXTRACTOR_NAME)
+        .filter(_SPENT_OR_IN_FLIGHT)
+        .aggregate(total=Sum(reservation_pages_expr()))["total"]
     )
     return int(total or 0)

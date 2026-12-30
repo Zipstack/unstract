@@ -24,6 +24,7 @@ from account_v2.models import Organization  # noqa: E402
 from django.db import connection, transaction  # noqa: E402
 from django.db.transaction import TransactionManagementError  # noqa: E402
 from django.test import TransactionTestCase  # noqa: E402
+from django.utils import timezone  # noqa: E402
 from utils.user_context import UserContext  # noqa: E402
 
 from agent_kv import page_ledger  # noqa: E402
@@ -163,7 +164,10 @@ class TestAdmitAgainstRows(TransactionTestCase):
 
     def test_the_override_row_is_read_on_the_submit_route(self):
         # The organisation thread-local is unset here, as on the submit route.
-        self._row(status=JobStatus.COMPLETED, pages_billable=90)
+        # 95 used + 10 is over the policy's 100, so only the row admits it.
+        self._row(
+            status=JobStatus.COMPLETED, pages_total=95, dispatched_at=timezone.now()
+        )
         AgentKVOrganizationPageLimit.objects.create(
             organization=self.org, platform_page_limit=200
         )
@@ -173,8 +177,9 @@ class TestAdmitAgainstRows(TransactionTestCase):
             admit(self.org, 10, _plugin(limit=100))
 
     def test_completed_and_in_flight_rows_count_towards_the_cap(self):
-        self._row(status=JobStatus.COMPLETED, pages_billable=4)
+        self._row(status=JobStatus.COMPLETED, pages_total=4, dispatched_at=timezone.now())
         self._row(status=JobStatus.PENDING, pages_total=None)
+        # Never dispatched: nothing was spent on it.
         self._row(status=JobStatus.FAILED, pages_total=50)
 
         with self.assertRaises(PlatformPagesExhausted), transaction.atomic():
