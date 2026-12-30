@@ -269,8 +269,10 @@ class ResultResponse(serializers.Serializer):
         required=False,
         help_text="`total` is the authoritative billing figure; `by_extractor` "
         "attributes it. `total_cost` is the model cost on a job run on your own "
-        "model keys; on a job run on the deployment's platform models or OCR it "
-        "is the deployment's price for the job, or null where none is set. "
+        "model keys, even when the OCR is the deployment's; on a job whose "
+        "language models are the deployment's platform models or a free-signup "
+        "adapter it is the deployment's price for the job, or null where none "
+        "is set. "
         "Omitted when `include_metrics=false`.",
     )
     extraction_salvaged = serializers.BooleanField(

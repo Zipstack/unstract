@@ -1711,12 +1711,13 @@ completed, failed and cancelled — so a client branches on one key. They descri
 the job; each extractor keeps its own `success` inside its own block.
 `usage_summary.total` is the billing figure; `by_extractor` exists so a
 multi-extractor job can be attributed. With one extractor they are the same numbers.
-**What `total_cost` means depends on who paid for the models.** On a job run on your own
-model keys it is the model cost the engine reports. On a **platform-funded** job (§3j:
-any part of it on Unstract-run models or OCR, or a free-signup adapter) it is the
-deployment's price for the job, set by the deployment (its `usage_pricer` hook), and
-it is `null` when the deployment sets no price or pricing failed. The engine's own
-spend on a platform-funded job is never shown. Every other `usage_summary` key,
+**What `total_cost` means depends on who paid for the models.** It follows the funding of the
+**language models**. On a job whose language models are the deployment's platform models
+or a free-signup adapter, it is the deployment's price for the job, set by the
+deployment (its `usage_pricer` hook), and it is `null` when the deployment sets no
+price or pricing failed; the engine's own spend is never shown. On a job run on your
+own model keys it is the model cost the engine reports, even when the OCR is the
+deployment's. Every other `usage_summary` key,
 `pages` included, is the executor's figure whatever the funding.
 A spreadsheet (`.xlsx`, `.xls`) counts as **one page** per extractor, whatever its
 length.
@@ -3332,9 +3333,9 @@ In short, with the section that documents each:
 - **A deployment can refuse caller-named OCR.** With platform models on and
   `AGENT_KV_CALLER_OCR_ALLOWED=false`, a `kv` submit naming an `x2text` is a `400`
   (§3a). The default is `true`: nothing changes unless it is set.
-- **`usage_summary.total_cost` on a platform-funded job is the deployment's price**
-  for the job, or `null` when none is set; on your own model keys it is the model
-  cost, as before (§5). A deployment may also report each finished billable job's
+- **`usage_summary.total_cost` on a job whose language models are the deployment's is
+  the deployment's price** for the job, or `null` when none is set; on your own model
+  keys it is the model cost, as before, even when the OCR is the deployment's (§5). A deployment may also report each finished billable job's
   usage once through a usage reporter, with two sweep settings (§11 item 13, §12).
 - **`table` has its own setting**, `AGENT_KV_TABLE_EXTRACTOR_ENABLED`, default `true`
   (§12).
