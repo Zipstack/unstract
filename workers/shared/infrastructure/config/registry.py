@@ -175,6 +175,9 @@ class WorkerRegistry:
                 # `finalized: False`, and the worker declined to send.
                 TaskRoute("agent_kv_cancelled", QueueName.AGENT_KV_CALLBACK),
                 TaskRoute("agent_kv_finalized", QueueName.AGENT_KV_CALLBACK),
+                # Queued by the backend when a billable job finishes, and
+                # re-queued by its maintenance sweep.
+                TaskRoute("agent_kv_report_usage", QueueName.AGENT_KV_CALLBACK),
             ],
         ),
         WorkerType.SANDBOX: WorkerTaskRouting(

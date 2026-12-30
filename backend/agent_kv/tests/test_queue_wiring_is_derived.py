@@ -324,3 +324,26 @@ def test_the_backstop_derivation_is_not_vacuous():
         "shape changed and the derivation above is now asserting against an "
         "empty set"
     )
+
+
+def test_the_usage_report_task_is_routed_to_the_callback_queue():
+    """The report task is queued by the backend on `CALLBACK_QUEUE`; the worker
+    registry must route that task name to the same queue, or the report sits
+    unconsumed (and the sweep re-queues it every ten minutes, forever).
+    """
+    from agent_kv.dispatch import CALLBACK_QUEUE
+    from agent_kv.usage_reporting import REPORT_TASK
+
+    registry = (
+        REPO_ROOT / "workers" / "shared" / "infrastructure" / "config" / "registry.py"
+    )
+    match = re.search(
+        rf'TaskRoute\(\s*"{REPORT_TASK}",\s*QueueName\.(\w+)\s*\)', _require(registry)
+    )
+    assert match, f"{REPORT_TASK} has no TaskRoute in the workers registry"
+    enum_file = REPO_ROOT / "workers" / "shared" / "enums" / "worker_enums_base.py"
+    if not enum_file.is_file():
+        pytest.skip(f"{enum_file} is not present in this tree")
+    assert re.search(
+        rf'{match.group(1)}\s*=\s*"{CALLBACK_QUEUE}"', enum_file.read_text()
+    ), f"QueueName.{match.group(1)} is not the {CALLBACK_QUEUE} queue"

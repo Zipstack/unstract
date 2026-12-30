@@ -16,11 +16,11 @@ from django.db.models.expressions import CombinedExpression
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from agent_kv import job_log, multi, queueing
+from agent_kv import job_log, multi, queueing, usage_reporting
 from agent_kv.dispatch import dispatch_terminal_webhook
 from agent_kv.hitl import pop_review_text, push_completed_job
 from agent_kv.maintenance import run_sweep, run_ttl_cleanup
-from agent_kv.models import AgentKVJob, JobStatus
+from agent_kv.models import AgentKVJob, JobStatus, UsageReportOutcome
 from agent_kv.rate_limiter import AgentKVConcurrencyLimiter
 from agent_kv.storage import delete_input, delete_result_file, write_result
 from agent_kv.usage_pricing import priced_usage
@@ -746,6 +746,58 @@ class SweepView(APIView):
 
     def post(self, request, *args, **kwargs):
         return Response(run_sweep())
+
+
+class UsageReportView(APIView):
+    """Report one finished job's usage through the deployment's reporter.
+
+    Called by the ``agent_kv_report_usage`` worker task, which the terminal step
+    queues (and the maintenance sweep re-queues). Answers, in order: 404 for a
+    job that is not this org's; 200 ``already`` when an outcome is recorded;
+    200 ``skipped`` for a row that is not billable; 503 when the deployment has
+    no usable reporter, or its reporter fails (the worker retries those).
+
+    No lock and no transaction is held across the reporter call, which makes a
+    network request. The reporter is safe to call twice for one job and the
+    provider dedups per job, so two racing calls at worst both send once; the
+    guarded ``record`` lets only one write the outcome, and the loser answers
+    with what is stored.
+    """
+
+    authentication_classes: list = []
+    permission_classes: list = []
+
+    def post(self, request, *args, job_id=None, **kwargs):
+        org_id = request.data.get("org_id")
+        if not org_id:
+            return Response({"detail": "org_id is required"}, status=400)
+        job = AgentKVJob.objects.filter(id=job_id, organization_id=org_id).first()
+        if job is None:
+            return Response({"detail": "unknown job"}, status=404)
+        if job.usage_reported_at is not None:
+            return Response({"outcome": job.usage_report, "already": True})
+        if not AgentKVJob.objects.filter(
+            usage_reporting.UNREPORTED, id=job_id, organization_id=org_id
+        ).exists():
+            return Response({"outcome": "", "skipped": "not_billable"})
+        report = usage_reporting.reporter()
+        if report is None:
+            return Response({"error": "usage reporting is off"}, status=503)
+        try:
+            outcome = report(job)
+            if outcome not in UsageReportOutcome.values:
+                raise ValueError(f"unknown usage report outcome {outcome!r}")
+        except Exception:
+            logger.exception("agent-kv: usage report failed for job %s", job_id)
+            return Response({"error": "usage report failed"}, status=503)
+        if usage_reporting.record(job_id, org_id, outcome):
+            return Response({"outcome": outcome, "already": False})
+        stored = (
+            AgentKVJob.objects.filter(id=job_id, organization_id=org_id)
+            .values_list("usage_report", flat=True)
+            .first()
+        )
+        return Response({"outcome": stored or outcome, "already": True})
 
 
 class TTLCleanupView(APIView):

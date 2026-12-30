@@ -932,3 +932,99 @@ class TestTheResultAvailableFollowUp:
             "status": "cancelled",
             "result_available": True,
         }
+
+
+class TestReportUsageTask:
+    """`agent_kv_report_usage`: ask the backend to report a finished job's usage.
+
+    A failed call re-queues itself with a doubling delay, five calls at most;
+    a task the maintenance sweep queued is not re-queued (the next sweep is
+    its retry).
+    """
+
+    _CB = {"job_id": "job-1", "org_id": "org-1"}
+
+    def _run(self, callback_kwargs, *, client):
+        from ide_callback import agent_kv_tasks as akt
+
+        with (
+            patch(_PATCH_GET_CLIENT, return_value=client),
+            patch.object(akt, "dispatch") as dispatch,
+        ):
+            out = akt.agent_kv_report_usage(callback_kwargs)
+        return out, dispatch
+
+    def test_report_task_calls_endpoint(self):
+        api = MagicMock()
+        api.agent_kv_report_usage.return_value = {"outcome": "sent", "already": False}
+        out, dispatch = self._run(dict(self._CB), client=api)
+
+        api.agent_kv_report_usage.assert_called_once_with("job-1", "org-1")
+        dispatch.assert_not_called()
+        assert out == {"job_id": "job-1", "outcome": "sent"}
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            {"outcome": "", "skipped": "not_billable"},
+            {"outcome": "sent", "already": True},
+        ],
+    )
+    def test_skipped_and_already_are_success(self, response):
+        api = MagicMock()
+        api.agent_kv_report_usage.return_value = response
+        _out, dispatch = self._run(dict(self._CB), client=api)
+        dispatch.assert_not_called()
+
+    def test_report_task_requeues_with_backoff_on_error(self):
+        api = MagicMock()
+        api.agent_kv_report_usage.side_effect = RuntimeError("503")
+        _out, dispatch = self._run(dict(self._CB), client=api)
+
+        dispatch.assert_called_once()
+        args, kwargs = dispatch.call_args
+        assert args == ("agent_kv_report_usage",)
+        assert kwargs["queue"] == "agent_kv_callback"
+        assert kwargs["countdown"] == 60
+        assert kwargs["kwargs"] == {
+            "callback_kwargs": {"job_id": "job-1", "org_id": "org-1", "attempt": 2}
+        }
+
+    def test_the_backoff_doubles(self):
+        api = MagicMock()
+        api.agent_kv_report_usage.side_effect = RuntimeError("503")
+        _out, dispatch = self._run({**self._CB, "attempt": 3}, client=api)
+        assert dispatch.call_args.kwargs["countdown"] == 240
+        cb = dispatch.call_args.kwargs["kwargs"]["callback_kwargs"]
+        assert cb["attempt"] == 4
+        assert "from_sweep" not in cb
+
+    def test_report_task_stops_after_five_attempts(self, caplog):
+        api = MagicMock()
+        api.agent_kv_report_usage.side_effect = RuntimeError("503")
+        with caplog.at_level(logging.ERROR):
+            _out, dispatch = self._run({**self._CB, "attempt": 5}, client=api)
+
+        dispatch.assert_not_called()
+        assert any(
+            r.levelno == logging.ERROR and "job-1" in r.getMessage()
+            for r in caplog.records
+        )
+
+    def test_sweep_queued_report_task_is_not_requeued(self, caplog):
+        api = MagicMock()
+        api.agent_kv_report_usage.side_effect = RuntimeError("503")
+        with caplog.at_level(logging.WARNING):
+            _out, dispatch = self._run({**self._CB, "from_sweep": True}, client=api)
+
+        dispatch.assert_not_called()
+        assert any(
+            r.levelno == logging.WARNING and "job-1" in r.getMessage()
+            for r in caplog.records
+        )
+
+    def test_none_callback_kwargs_does_nothing(self):
+        api = MagicMock()
+        out, dispatch = self._run(None, client=api)
+        api.agent_kv_report_usage.assert_not_called()
+        dispatch.assert_not_called()

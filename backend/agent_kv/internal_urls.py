@@ -7,6 +7,7 @@ from agent_kv.internal_views import (
     StageReportView,
     SweepView,
     TTLCleanupView,
+    UsageReportView,
 )
 
 # `non_atomic_requests` on finalize, sweep and stage, the three that DISPATCH:
@@ -39,6 +40,13 @@ urlpatterns = [
         "jobs/<uuid:job_id>/finalize/",
         transaction.non_atomic_requests(FinalizeView.as_view()),
         name="agent_kv_internal_finalize",
+    ),
+    # Calls the deployment's reporter (a network call): no ambient transaction
+    # around it.
+    path(
+        "jobs/<uuid:job_id>/report-usage/",
+        transaction.non_atomic_requests(UsageReportView.as_view()),
+        name="agent_kv_internal_report_usage",
     ),
     path(
         "sweep/",

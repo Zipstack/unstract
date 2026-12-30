@@ -1677,6 +1677,19 @@ class InternalAPIClient(CachedAPIClientMixin):
             organization_id=org_id,
         )
 
+    def agent_kv_report_usage(self, job_id: str, org_id: str) -> dict[str, Any]:
+        """Ask the backend to report a finished job's usage (idempotent).
+
+        Returns ``{"outcome": str, "already": bool}``, or ``{"outcome": "",
+        "skipped": "not_billable"}`` for a job that is not billable. Raises on a
+        non-2xx answer (503 when reporting is off or the report failed).
+        """
+        return self.post(
+            f"v1/agent-kv/jobs/{job_id}/report-usage/",
+            data={"org_id": org_id},
+            organization_id=org_id,
+        )
+
     def agent_kv_stage_report(
         self,
         job_id: str,

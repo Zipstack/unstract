@@ -403,6 +403,70 @@ def agent_kv_finalized(
     return _deliver_terminal_webhook("agent_kv_finalized", callback_kwargs, "completed")
 
 
+#: Five calls in total; the delay doubles from a minute. The maintenance sweep
+#: (every ten minutes) owns a report this gives up on.
+_REPORT_MAX_ATTEMPTS = 5
+_REPORT_RETRY_BASE_SECONDS = 60
+
+
+@worker_task(name="agent_kv_report_usage")
+def agent_kv_report_usage(
+    callback_kwargs: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Ask the backend to report one finished job's usage.
+
+    Queued by the backend in the transaction that finished the job, and
+    re-queued by its maintenance sweep for any report that never landed. The
+    backend endpoint is idempotent, so a duplicate delivery is harmless; a 200
+    carrying ``skipped`` or ``already`` is a success.
+
+    On an error a task re-queues itself (see ``_enqueue_webhook_retry``) with a
+    doubling delay, five calls at most, because ``autoretry_for`` cannot do it
+    under the PG consumer. A task the sweep queued (``from_sweep``) does not: the
+    next sweep run is its retry.
+    """
+    cb = callback_kwargs or {}
+    job_id = cb.get("job_id", "")
+    org_id = cb.get("org_id", "")
+    if not job_id or not org_id:
+        return None
+    try:
+        out = _get_api_client().agent_kv_report_usage(job_id, org_id)
+        return {"job_id": job_id, "outcome": (out or {}).get("outcome", "")}
+    except Exception:
+        attempt = cb.get("attempt", 1)
+        if cb.get("from_sweep"):
+            logger.warning(
+                "agent-kv: usage report failed for job %s (queued by the sweep; "
+                "the next sweep run retries it)",
+                job_id,
+                exc_info=True,
+            )
+            return {"job_id": job_id, "reported": False}
+        if attempt >= _REPORT_MAX_ATTEMPTS:
+            logger.error(
+                "agent-kv: usage report for job %s failed %s times; giving up "
+                "until the sweep re-queues it",
+                job_id,
+                attempt,
+                exc_info=True,
+            )
+            return {"job_id": job_id, "reported": False}
+        logger.warning(
+            "agent-kv: usage report failed for job %s (attempt %s of %s)",
+            job_id,
+            attempt,
+            _REPORT_MAX_ATTEMPTS,
+            exc_info=True,
+        )
+        _enqueue_webhook_retry(
+            "agent_kv_report_usage",
+            {**cb, "attempt": attempt + 1},
+            countdown=_REPORT_RETRY_BASE_SECONDS * 2 ** (attempt - 1),
+        )
+        return {"job_id": job_id, "reported": False}
+
+
 def _send_webhook(
     url: str, job_id: str, status: str, *, result_available: bool = False
 ) -> bool:
