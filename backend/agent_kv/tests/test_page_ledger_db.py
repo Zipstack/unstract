@@ -8,6 +8,7 @@ transition, which a mock would only ever agree with.
 import os
 import uuid
 from datetime import timedelta
+from unittest import mock
 
 import django
 from django.apps import apps
@@ -22,6 +23,7 @@ from django.test import TestCase  # noqa: E402
 from django.utils import timezone  # noqa: E402
 from utils.user_context import UserContext  # noqa: E402
 
+from agent_kv import multi  # noqa: E402
 from agent_kv.constants import MULTI_EXTRACTOR_NAME  # noqa: E402
 from agent_kv.models import (  # noqa: E402
     AgentKVJob,
@@ -244,6 +246,78 @@ class TestPagesBillableWrites(_Rows):
         job.refresh_from_db()
 
         assert job.pages_billable == 9
+
+
+class TestMultiParentIsNeverBilled(_Rows):
+    """A multi-extractor parent runs nothing: billing reads its children.
+
+    Its roll-up sums the children's usage into the parent's own, so a
+    ``pages_billable`` written there would count the document twice for any
+    biller reading COMPLETED rows.
+    """
+
+    def _family(self):
+        parent = self._job(
+            status=JobStatus.RUNNING, extractor=MULTI_EXTRACTOR_NAME, pages_total=6
+        )
+        leader = self._job(
+            status=JobStatus.RUNNING,
+            extractor=JobExtractor.KV,
+            pages_total=6,
+            parent_id=parent.id,
+        )
+        follower = self._job(
+            status=JobStatus.RUNNING,
+            extractor=JobExtractor.TABLE,
+            pages_total=6,
+            parent_id=parent.id,
+        )
+        return parent, leader, follower
+
+    @mock.patch.object(multi, "delete_input", return_value=False)
+    @mock.patch.object(multi, "dispatch_terminal_webhook", return_value=False)
+    def test_a_completed_multi_parent_has_no_pages_billable(self, _hook, _delete):
+        parent, leader, follower = self._family()
+        AgentKVJob.mark_terminal(
+            leader.id, self.org.id, JobStatus.COMPLETED, usage_summary={"pages": 6}
+        )
+        # A follower reads the leader's OCR from the cache and reports 0.
+        AgentKVJob.mark_terminal(
+            follower.id, self.org.id, JobStatus.COMPLETED, usage_summary={"pages": 0}
+        )
+
+        assert multi.roll_up(parent.id, self.org.id) is True
+        for job in (parent, leader, follower):
+            job.refresh_from_db()
+
+        assert parent.status == JobStatus.COMPLETED
+        assert parent.usage_summary["pages"] == 6
+        assert parent.pages_billable is None
+        assert (leader.pages_billable, follower.pages_billable) == (6, 0)
+
+    def test_mark_terminal_leaves_a_multi_parent_unbilled(self):
+        parent, _, _ = self._family()
+
+        AgentKVJob.mark_terminal(
+            parent.id, self.org.id, JobStatus.COMPLETED, usage_summary={"pages": 6}
+        )
+        parent.refresh_from_db()
+
+        assert parent.status == JobStatus.COMPLETED
+        assert parent.pages_billable is None
+
+    def test_attach_to_a_cancelled_multi_parent_leaves_it_unbilled(self):
+        parent = self._job(
+            status=JobStatus.CANCELLED, extractor=MULTI_EXTRACTOR_NAME, pages_total=6
+        )
+
+        attached = AgentKVJob.attach_result_to_cancelled(
+            parent.id, self.org.id, result_ref=_RESULT, usage_summary={"pages": 6}
+        )
+        parent.refresh_from_db()
+
+        assert attached is True
+        assert parent.pages_billable is None
 
 
 class TestFreeTrialAdapterIds(_Rows):

@@ -156,6 +156,7 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
     #: The pages this job is billable for, written in the same guarded UPDATE
     #: that completes it (or that attaches a kept result to a cancelled row).
     #: NULL until then, and for FAILED rows, which are recorded and not billed.
+    #: Always NULL on a multi-extractor parent: billing reads its children.
     pages_billable = models.IntegerField(null=True, blank=True)
     #: Which adapters this run was dispatched with, by role -- four roles,
     #: ``{"llm": ..., "lite_llm": ..., "ink_llm": ..., "x2text": ...}``. Each

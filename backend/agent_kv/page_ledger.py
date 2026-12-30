@@ -17,7 +17,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from uuid import UUID
 
-from django.db.models import F, IntegerField, Q, Sum, Value
+from django.db.models import Case, F, IntegerField, Q, Sum, Value, When
 from django.db.models.functions import Coalesce, NullIf
 
 from agent_kv import platform_models
@@ -102,11 +102,24 @@ def billable_pages(usage_summary: dict | None, pages_total: int | None) -> int:
 
 
 def billable_pages_expr(usage_summary: dict | None):
-    """``billable_pages`` as a SQL expression, for use inside a guarded UPDATE."""
+    """``billable_pages`` as a SQL expression, for use inside a guarded UPDATE.
+
+    NULL on a multi-extractor parent row, in every path that writes it
+    (`AgentKVJob.mark_terminal`, `attach_result_to_cancelled`, and so the
+    roll-up): the parent runs nothing, and its usage is its children's summed,
+    so a value there would bill the document twice. Billing reads the child
+    rows, each one extractor run.
+    """
     reported = _reported_pages(usage_summary)
     if reported is not None:
-        return Value(reported, output_field=IntegerField())
-    return Coalesce(F("pages_total"), Value(1), output_field=IntegerField())
+        pages = Value(reported, output_field=IntegerField())
+    else:
+        pages = Coalesce(F("pages_total"), Value(1), output_field=IntegerField())
+    return Case(
+        When(extractor=MULTI_EXTRACTOR_NAME, then=Value(None)),
+        default=pages,
+        output_field=IntegerField(),
+    )
 
 
 def reservation_pages(pages_total: int | None) -> int:

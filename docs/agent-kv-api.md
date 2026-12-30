@@ -1136,7 +1136,11 @@ Each extractor of a multi-extractor job counts its own reservation, as reserved 
 
 **Billing is separate.** A job is billed for its `pages_billable`: the pages the
 executor reports it processed, else `pages_total`, else 1. It is written for completed
-jobs and for cancelled jobs that kept a result, and is not what the cap counts.
+jobs and for cancelled jobs that kept a result, and is not what the cap counts. For a
+multi-extractor job, billing reads the child rows (each child is one extractor run, and
+the parent row never carries `pages_billable`); a child that reuses another child's OCR
+pass (`table` after `kv`) reports 0 pages, because the document's OCR is billed
+once, on the child that ran it.
 
 A submit is admitted when the pages already counted plus the pages it reserves fit
 within the limit. The check and the save happen under one per-organisation lock, so
