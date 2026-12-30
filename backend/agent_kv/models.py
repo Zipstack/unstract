@@ -487,6 +487,18 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
                 name="agent_kv_job_org_created_idx",
                 condition=models.Q(parent__isnull=True),
             ),
+            # The page cap's count (`page_ledger.platform_pages_used`): one
+            # organisation's jobs since a date, multi-extractor CHILDREN
+            # INCLUDED, read under the organisation's advisory lock on every
+            # platform-funded submit. The index above is partial on
+            # `parent IS NULL`, so it cannot serve a count that includes the
+            # children. Full, not partial: the count's other filters (funding,
+            # status, dispatched_at) narrow rows the index has already found.
+            # Named within Django's 30-character limit for index names.
+            models.Index(
+                fields=["organization", "created_at"],
+                name="agent_kv_job_org_created_all",
+            ),
         ]
 
     @property

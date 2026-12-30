@@ -9,7 +9,7 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "backend.settings.test")
 if not apps.ready:
     django.setup()
 
-from agent_kv.models import Funding  # noqa: E402
+from agent_kv.models import AgentKVJob, Funding  # noqa: E402
 from agent_kv.page_ledger import (  # noqa: E402
     billable_pages,
     funding_of,
@@ -98,3 +98,19 @@ def test_reservation_of_an_unknown_or_zero_page_count_is_one():
     # Never 0, so every platform-funded job is checked and counted.
     assert reservation_pages(None) == 1
     assert reservation_pages(0) == 1
+
+
+def test_the_page_count_has_a_full_organisation_created_index():
+    """`platform_pages_used` reads one organisation's jobs since a date,
+    multi-extractor children included, under the organisation's lock on every
+    platform-funded submit. The dashboard's (organization, created_at) index is
+    partial on ``parent IS NULL``, so it cannot serve that count.
+    """
+    index = next(
+        (i for i in AgentKVJob._meta.indexes if i.name == "agent_kv_job_org_created_all"),
+        None,
+    )
+
+    assert index is not None
+    assert index.fields == ["organization", "created_at"]
+    assert index.condition is None
