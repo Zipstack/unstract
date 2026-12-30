@@ -961,6 +961,43 @@ class AgentKVOrganizationRateLimit(DefaultOrganizationMixin, BaseModel):
         _clear_org_limit_cache(self.organization_id)
 
 
+class AgentKVOrganizationPageLimit(DefaultOrganizationMixin, BaseModel):
+    """Per-organisation cap on platform-funded pages, raisable by support.
+
+    **No row means the policy's own limit.** Like `AgentKVOrganizationRateLimit`
+    this is sparse: a row exists only where support chose a different number for
+    one customer, so raising a cap is an edit rather than a deploy and the
+    common case stays on the policy.
+
+    There is deliberately no cache and no cache-clearing receiver. The limit is
+    read once per submit that uses platform-funded models, as one indexed
+    lookup, so an edit takes effect on the next submit.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    platform_page_limit = models.PositiveIntegerField(
+        validators=[MinValueValidator(1)],
+        db_comment=(
+            "Maximum platform-funded pages this organization may run, replacing "
+            "the policy's limit. Absent row means the policy's limit."
+        ),
+    )
+
+    class Meta:
+        verbose_name = "Agent-KV Organization Page Limit"
+        verbose_name_plural = "Agent-KV Organization Page Limits"
+        db_table = "agent_kv_organization_page_limit"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organization"],
+                name="unique_agent_kv_org_page_limit",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Agent-KV page limit for {self.organization}: {self.platform_page_limit}"
+
+
 def _clear_org_limit_cache(organization_id) -> None:
     """Drop the cached ceiling for one organisation.
 
