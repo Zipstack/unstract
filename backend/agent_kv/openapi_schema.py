@@ -108,6 +108,15 @@ class BatchJobHandle(serializers.Serializer):
     created_at = serializers.DateTimeField(allow_null=True)
     queued = serializers.BooleanField()
     error = serializers.CharField(allow_null=True)
+    code = serializers.CharField(
+        allow_null=True,
+        help_text="The typed code of a page-cap refusal: "
+        "`platform_page_allowance_exhausted`, `platform_page_limit_reached` or "
+        "`platform_models_unavailable`. Null when the item was accepted, and for "
+        "a refusal that is not a page-cap refusal. A page-cap refusal of the "
+        "FIRST document is not an item: it is a typed 402/503 for the whole "
+        "request.",
+    )
 
 
 class BatchSubmitResponse(serializers.Serializer):
@@ -542,7 +551,39 @@ SUBMIT_SCHEMA = extend_schema_view(
             ),
             402: OpenApiResponse(
                 ErrorResponse,
-                description="The organisation's subscription does not admit this " "job.",
+                description="The organisation's subscription does not admit this "
+                "job, or the job runs on Unstract's models or OCR and does not fit "
+                "under the organisation's page cap. `errors[0].code` is "
+                "`platform_page_allowance_exhausted` (a one-off allowance is used "
+                "up) or `platform_page_limit_reached` (the limit for the period is "
+                "reached). The pages counted are the whole document's "
+                "(`page_start` / `page_end` do not reduce them), once per extractor "
+                "that runs on Unstract-paid models or OCR. In a batch, a refused "
+                "FIRST document is this 402 for the whole request and the later "
+                "documents are not tried; a later one that does not fit is a "
+                "per-item `error` and `code` on a 202, and earlier documents stay "
+                "accepted. Callers on their own LLM keys and their own OCR are "
+                "never capped.",
+                examples=[
+                    OpenApiExample(
+                        "Platform page limit reached",
+                        value={
+                            "errors": [
+                                {
+                                    "attr": None,
+                                    "code": "platform_page_limit_reached",
+                                    "detail": "This organisation has used 900 of its "
+                                    "1000 platform-funded pages and this submit "
+                                    "needs 200 more. Jobs on your own model and "
+                                    "OCR adapters are not counted.",
+                                }
+                            ],
+                            "type": "client_error",
+                        },
+                        response_only=True,
+                        status_codes=["402"],
+                    ),
+                ],
             ),
             500: OpenApiResponse(
                 # Three shapes. A single-document submit answers `SubmitFailed`;
@@ -587,9 +628,34 @@ SUBMIT_SCHEMA = extend_schema_view(
             ),
             503: OpenApiResponse(
                 ErrorResponse,
-                description="The subscription could not be checked, so the "
-                "request was not admitted. Distinct from 501: the engine may be "
-                "present and the entitlement lookup is what failed.",
+                description="The subscription could not be checked, or the page "
+                "cap could not be (`errors[0].code` `platform_models_unavailable`: "
+                "this deployment has no page policy, none is configured, or the "
+                "check failed), so the request was not admitted. The cap check "
+                "fails closed for platform-funded jobs only; a caller on its own "
+                "LLM keys and its own OCR is never refused this way. Distinct "
+                "from 501: the engine may be present and the lookup is what "
+                "failed.",
+                examples=[
+                    OpenApiExample(
+                        "Platform models unavailable",
+                        value={
+                            "errors": [
+                                {
+                                    "attr": None,
+                                    "code": "platform_models_unavailable",
+                                    "detail": "Platform models and OCR are not "
+                                    "available for this request on this "
+                                    "deployment; submit with your own model and "
+                                    "OCR adapters",
+                                }
+                            ],
+                            "type": "client_error",
+                        },
+                        response_only=True,
+                        status_codes=["503"],
+                    ),
+                ],
             ),
             **AGENT_KV_KEY_ERRORS,
             **AGENT_KV_SUBMIT_RATE_ERROR,

@@ -766,6 +766,11 @@ API deployment execute gets from the cloud subscription middleware; Agent-KV
 applies it in the submit view instead, because its URL carries no org segment for
 that middleware to resolve an organization from. Cloud-only: an OSS-only
 deployment returns `501` before ever reaching it.
+`402`: a job on Unstract's models or OCR does not fit under the organization's page cap
+(`platform_page_allowance_exhausted` or `platform_page_limit_reached`; §3j). Nothing is
+dispatched and nothing is billed.
+`503`: a job on Unstract's models or OCR could not be checked against the cap
+(`platform_models_unavailable`; §3j). Callers on their own models and OCR never get it.
 `400`: serializer/schema validation failure — nothing billed.
 
 ### Example — `table` (agentic table extraction)
@@ -972,6 +977,11 @@ fail, after earlier documents are already staged, dispatched and costing money.
 There is nothing to roll back, so refusing the request wholesale would leave the
 caller with no handle for work that is already running.
 
+Every item also carries `code`: `null` when the item was accepted, and for a refusal
+that is not a page-cap refusal; otherwise the page-cap code (§3j). A document that does
+not fit the page cap is refused this way only when an earlier document was accepted;
+when the first does not fit, the whole request is the typed `402` (§3j).
+
 For such an entry the `error` carries the reason, `status_url` is `null`, and
 **there is no job row to poll** — its `job_id` resolves to a 404, so do not
 write a reconciliation loop that reads each errored entry's job. The one
@@ -1092,6 +1102,85 @@ usual. There is no `hitl_queue_class`
 for a packet push: the packet id *is* the read-back coordinate, and you
 already have it.
 
+
+### 3j. Page caps — jobs that run on Unstract's models or OCR
+
+A job is **platform-funded** when any part of it is paid for with Unstract's keys: a
+`platform:<role>` adapter id, a free-signup adapter, or Unstract's OCR (the three
+adapter roles, §3a). Only platform-funded jobs are capped. **A caller on its own LLM
+keys and its own OCR is never capped and never needs a page policy.** A job is capped
+if *any* part of it is platform-funded, so a caller on its own LLM keys that uses
+Unstract's OCR is still capped.
+
+**Which page count is used.** The whole document (`pages_total`), because every page
+is OCR'd whatever `page_start` / `page_end` say. A non-PDF (a workbook) reserves 1
+page. A multi-extractor submit (§3f, "Running `kv` and `table` in one job") reserves
+the document's pages **once for each extractor** that runs on Unstract-paid models or
+OCR, so the shared OCR is counted once per such extractor: the reservation can
+over-count towards the cap and never under-counts.
+
+**What counts against the cap**, per organisation since the policy's start:
+
+| Job | Counts |
+|---|---|
+| Completed | the pages it was billed for (`pages_billable`: the pages the executor reports it processed, else `pages_total`, else 1) |
+| Cancelled, with a result kept | its `pages_billable` |
+| Pending, dispatched or running | its reservation (`pages_total`, or 1 when unknown) |
+| Failed, or cancelled without a result | 0 |
+
+A submit is admitted when the pages already counted plus the pages it reserves fit
+within the limit. The check and the save happen under one per-organisation lock, so
+two submits at the edge cannot both pass.
+
+**The refusals:**
+
+| Status | `errors[0].code` | Meaning |
+|---|---|---|
+| `402` | `platform_page_allowance_exhausted` | A one-off allowance is used up. It does not reset. |
+| `402` | `platform_page_limit_reached` | The limit for the current period is reached. It resets with the period. |
+| `503` | `platform_models_unavailable` | The cap could not be checked (below). Nothing was admitted. |
+
+Which of the two `402` codes applies is the deployment's page policy's choice.
+
+**The check fails closed.** A deployment with no page policy, a policy with no limit
+configured for the organisation, or a check that itself failed, refuses every
+platform-funded submit with `503` `platform_models_unavailable` rather than running
+work on Unstract's keys that nothing counts. Callers on their own LLM keys *and*
+their own OCR are unaffected. The message says to submit with your own model and OCR
+adapters.
+
+**In a batch (§3f).** Documents are admitted in order, each against the pages already
+admitted before it:
+
+- When the **first** document does not fit, the whole request is the typed `402` (or
+  `503`) and the later documents are not tried.
+- When a **later** document does not fit, the response is still a `202`: that item
+  carries a per-item `error` and a `code` (the same code as the single-document
+  refusal), and the documents before it stay accepted and run.
+
+Every batch item carries `code`: `null` when the item was accepted, and `null` for a
+refusal that is not a page-cap refusal (a bad MIME type, a failed presigned fetch).
+A caller near its allowance should submit the documents it most needs first, or one
+request per document, and treat a per-item `code` of either `402` code as "stop and
+resubmit after the limit changes", not as a transient failure.
+
+**Operators.** Support can set a limit for one organisation that replaces the policy's
+limit, from `backend/`:
+
+```bash
+uv run python manage.py agent_kv_set_org_page_limit <organization> <limit>
+uv run python manage.py agent_kv_get_org_page_limit <organization>
+uv run python manage.py agent_kv_delete_org_page_limit <organization>
+```
+
+The row is also in the Django admin (`AgentKVOrganizationPageLimit`). Deleting it
+returns the organisation to the policy's limit.
+
+**The plugin contract.** A deployment supplies the policy as
+`get_plugin("agent_kv")["page_policy"]`: a callable `(organization) -> PagePolicy`
+(`backend/agent_kv/page_cap.py`), where `PagePolicy` carries `limit` (an int, or
+`None` for not configured), `since` (when the count starts) and `code` (one of the two
+`402` codes). Absent, platform-funded submits are refused with `503`.
 
 ### 3f. Running `kv` and `table` in one job
 
@@ -3109,6 +3198,12 @@ beyond `docker compose up`:
       is the worst case at that cap. The setting is shared: `table` jobs accept 500
       pages too, although only `kv` was sized for it.
 
+14. **Page policy — required to run anything on Unstract's models or OCR.** The cap is
+    supplied by the `agent_kv` plugin's `page_policy` (§3j). Without one, every
+    platform-funded submit is refused `503` `platform_models_unavailable`; submits
+    on the caller's own LLM keys and OCR run regardless. Support can override one
+    organisation's limit with `agent_kv_set_org_page_limit`.
+
 ## 12. Environment reference
 
 All `AGENT_KV_*` settings (`backend/backend/settings/base.py`), each `os.environ.get`
@@ -3173,6 +3268,12 @@ In short, with the section that documents each:
 - **A job running `kv` on the platform OCR beside a `table` that names its own
   `x2text` is refused**; name the same `x2text` in the `kv` entry (§3f).
 - **The page cap is now 500** (`AGENT_KV_MAX_PAGES`, it was 100; §3).
+- **Jobs on Unstract's models or OCR are capped by pages.** A platform-funded submit
+  that does not fit is a `402` (`platform_page_allowance_exhausted` /
+  `platform_page_limit_reached`); one that cannot be checked is a `503`
+  (`platform_models_unavailable`), including on a deployment with no page policy. Batch
+  items gain a `code`. Callers on their own LLM keys and their own OCR are never
+  capped (§3j).
 - **`table` has its own setting**, `AGENT_KV_TABLE_EXTRACTOR_ENABLED`, default `true`
   (§12).
 - **`_key` on a list now changes extraction output**: it names the column that
@@ -3220,6 +3321,15 @@ full concurrency ceiling:
 | Queue at the organisation's derived depth bound | `queue_full` |
 | At the org ceiling, queueing disabled | `org_concurrency_limit_exceeded` |
 | At the platform ceiling, queueing disabled | `platform_concurrency_limit_exceeded` |
+
+Page-cap refusals (§3j) have their own codes, and a batch item's `code` carries the same
+values:
+
+| Condition | Status | `code` |
+|---|---|---|
+| One-off platform page allowance used up | `402` | `platform_page_allowance_exhausted` |
+| Platform page limit for the period reached | `402` | `platform_page_limit_reached` |
+| Page cap could not be checked (no policy, none configured, check failed) | `503` | `platform_models_unavailable` |
 
 The body **shape** is unchanged. A client matching the literal string
 `"error"`, or matching on `detail` text, needs updating; one branching on the

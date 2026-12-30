@@ -304,6 +304,14 @@ Two cases still refuse, and both are worth alerting on rather than ignoring:
 - `org_` / `platform_concurrency_limit_exceeded`, which means
   `AGENT_KV_QUEUEING_ENABLED=false` is set somewhere.
 
+## Page caps are separate
+
+Concurrency, queueing and the key rate limit what runs at once. A different, per-organisation
+cap bounds the pages a job may use on Unstract's own models or OCR, and refuses with
+`402` / `503` codes of its own (`platform_page_allowance_exhausted`,
+`platform_page_limit_reached`, `platform_models_unavailable`); see §3j of
+[`agent-kv-api.md`](agent-kv-api.md).
+
 ## Where the behaviour lives
 
 | Concern | File |
