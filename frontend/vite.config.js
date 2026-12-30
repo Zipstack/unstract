@@ -2,7 +2,7 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import fs from "fs";
 import path from "path";
-import { defineConfig, loadEnv, transformWithEsbuild } from "vite";
+import { defineConfig, loadEnv, parseAst, transformWithEsbuild } from "vite";
 import svgr from "vite-plugin-svgr";
 
 const EMPTY_MODULE_ID = "\0optional-plugin-empty";
@@ -162,6 +162,101 @@ export function v1PluginMatrix({ dir, distribution = "oss" } = {}) {
   };
 }
 
+/*
+ * Preloads every chunk the app needs before its first render.
+ *
+ * v0 loads optional plugins with a top-level `await import()`. Rollup puts
+ * many of those modules in one chunk, where the awaits run one after another,
+ * so the browser finds each plugin only after the previous one has run: one
+ * network round trip per plugin before anything renders. With a
+ * `modulepreload` tag for each, the downloads run together. Nothing runs
+ * earlier or in a different order.
+ *
+ * The list comes from the built chunks, so a new optional plugin needs no
+ * entry here. It follows static imports and top-level awaited imports only:
+ * route pages behind `lazy()` stay out.
+ */
+export function preloadStartupChunks() {
+  let base;
+  return {
+    name: "preload-startup-chunks",
+    apply: "build",
+    configResolved(config) {
+      base = config.base;
+    },
+    transformIndexHtml: {
+      order: "post",
+      handler(html, { bundle, chunk: entry }) {
+        if (!entry) {
+          return;
+        }
+        // The entry renders App through a lazy import as soon as it runs.
+        const queue = [entry.fileName, ...entry.dynamicImports].filter(
+          (file) => bundle[file]?.type === "chunk",
+        );
+        const startup = new Set(queue);
+        for (const fileName of queue) {
+          const chunk = bundle[fileName];
+          const next = [
+            ...chunk.imports,
+            ...awaitedImports(chunk.code).map((source) =>
+              path.posix.join(path.posix.dirname(fileName), source),
+            ),
+          ];
+          for (const file of next) {
+            if (bundle[file]?.type === "chunk" && !startup.has(file)) {
+              startup.add(file);
+              queue.push(file);
+            }
+          }
+        }
+        return [...startup]
+          .filter((file) => !html.includes(`/${file}"`))
+          .map((file) => ({
+            tag: "link",
+            attrs: {
+              rel: "modulepreload",
+              crossorigin: true,
+              href: `${base}${file}`,
+            },
+            // Not the head: an HTTP/2 connection takes about 100 requests at once;
+            // these must not hold back the scripts and styles listed there.
+            injectTo: "body",
+          }));
+      },
+    },
+  };
+}
+
+// Relative sources of the `import()` calls that a top-level `await` waits for,
+// including those inside the preload wrapper Vite puts around each one.
+function awaitedImports(code) {
+  const sources = [];
+  const visit = (node, awaited) => {
+    if (!node || typeof node !== "object") {
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (const child of node) {
+        visit(child, awaited);
+      }
+      return;
+    }
+    if (!awaited && /Function|^MethodDefinition$/.test(node.type)) {
+      return;
+    }
+    if (awaited && node.type === "ImportExpression") {
+      sources.push(node.source.value);
+    }
+    const inAwait = awaited || node.type === "AwaitExpression";
+    for (const child of Object.values(node)) {
+      visit(child, inAwait);
+    }
+  };
+  visit(parseAst(code).body, false);
+  return sources.filter((source) => source?.startsWith("."));
+}
+
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => {
   // Load env file based on `mode` in the current working directory.
@@ -194,6 +289,7 @@ export default defineConfig(({ mode }) => {
       // SVG as React component support (for `import Logo from './logo.svg?react'`)
       svgr(),
       v1PluginMatrix({ distribution: distribution || "oss" }),
+      preloadStartupChunks(),
     ],
 
     /*
