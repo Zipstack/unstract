@@ -374,11 +374,14 @@ test("the Vite build preloads startup imports, not lazy ones", async () => {
   assert.ok(names.includes("preload-startup-chunks"), names.join(", "));
   const root = tempDir("startup-preload-");
   const files = {
-    "index.html": '<script type="module" src="/entry.js"></script>',
+    "index.html":
+      '<head></head><body><script type="module" src="/entry.js"></script></body>',
     "entry.js": 'import("./app.js"); import("https://example.com/x.js");',
     "app.js": `
+      import "https://example.com/y.js";
       import { shared } from "./shared.js";
       const { plugin } = await import("./plugin.js");
+      if (location.hash) await import(location.hash);
       const page = () => import("./page.js");
       const nested = async () => await import("./nested.js");
       document.title = plugin + shared;
@@ -388,7 +391,9 @@ test("the Vite build preloads startup imports, not lazy ones", async () => {
       export const plugin = deep;`,
     "deep.js": 'export const deep = "deep";',
     "shared.js": 'export const shared = "shared";',
-    "page.js": 'export { shared as page } from "./shared.js";',
+    "page.js": `
+      import { shared } from "./shared.js";
+      export const page = () => document.write(shared);`,
     "nested.js": 'export const nested = "nested";',
   };
   for (const [name, body] of Object.entries(files)) {
@@ -407,9 +412,13 @@ test("the Vite build preloads startup imports, not lazy ones", async () => {
     ...html.matchAll(/rel="modulepreload"[^>]*href="([^"]+)"/g),
   ]
     .map(([, href]) => href.replace(/^\/sub\/assets\/(.+)-.{8}\.js$/, "$1"))
-    .filter((name) => files[`${name}.js`])
-    .sort();
-  assert.deepEqual(preloaded, ["app", "deep", "plugin", "shared"]);
+    .filter((name) => files[`${name}.js`]);
+  assert.deepEqual(
+    new Set(preloaded),
+    new Set(["app", "deep", "plugin", "shared"]),
+  );
+  const [head] = html.split("</head>");
+  assert.ok(!head.includes("/app-"), "the tags must stay out of the head");
   assert.equal(
     new Set(html.match(/href="[^"]+"/g)).size,
     html.match(/href="/g).length,

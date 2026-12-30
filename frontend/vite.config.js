@@ -187,27 +187,21 @@ export function preloadStartupChunks() {
     transformIndexHtml: {
       order: "post",
       handler(html, { bundle, chunk: entry }) {
-        if (!entry) {
-          return;
-        }
         // The entry renders App through a lazy import as soon as it runs.
-        const queue = [entry.fileName, ...entry.dynamicImports].filter(
-          (file) => bundle[file]?.type === "chunk",
-        );
-        const startup = new Set(queue);
-        for (const fileName of queue) {
+        const startup = new Set([entry.fileName, ...entry.dynamicImports]);
+        // The loop also visits the files it adds.
+        for (const fileName of startup) {
           const chunk = bundle[fileName];
-          const next = [
-            ...chunk.imports,
-            ...awaitedImports(chunk.code).map((source) =>
-              path.posix.join(path.posix.dirname(fileName), source),
-            ),
-          ];
-          for (const file of next) {
-            if (bundle[file]?.type === "chunk" && !startup.has(file)) {
-              startup.add(file);
-              queue.push(file);
-            }
+          if (chunk?.type !== "chunk") {
+            // An external import: nothing of ours to preload.
+            startup.delete(fileName);
+            continue;
+          }
+          for (const file of chunk.imports) {
+            startup.add(file);
+          }
+          for (const source of awaitedImports(chunk.code)) {
+            startup.add(path.posix.join(path.posix.dirname(fileName), source));
           }
         }
         return [...startup]
@@ -228,8 +222,9 @@ export function preloadStartupChunks() {
   };
 }
 
-// Relative sources of the `import()` calls that a top-level `await` waits for,
-// including those inside the preload wrapper Vite puts around each one.
+// Sources of the `import()` calls that run at the top level. Vite wraps each call
+// in an arrow function, so functions are searched only inside an `await`. A
+// source computed at runtime has no value here and is skipped.
 function awaitedImports(code) {
   const sources = [];
   const visit = (node, awaited) => {
@@ -245,7 +240,7 @@ function awaitedImports(code) {
     if (!awaited && /Function|^MethodDefinition$/.test(node.type)) {
       return;
     }
-    if (awaited && node.type === "ImportExpression") {
+    if (node.type === "ImportExpression" && node.source.value) {
       sources.push(node.source.value);
     }
     const inAwait = awaited || node.type === "AwaitExpression";
@@ -254,7 +249,7 @@ function awaitedImports(code) {
     }
   };
   visit(parseAst(code).body, false);
-  return sources.filter((source) => source?.startsWith("."));
+  return sources;
 }
 
 // https://vite.dev/config/
