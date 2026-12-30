@@ -73,6 +73,14 @@ class Funding(models.TextChoices):
     OWN = "own"
 
 
+class UsageReportOutcome(models.TextChoices):
+    """What the deployment's usage reporter did with a finished job."""
+
+    SENT = "sent"
+    NOT_BILLED = "not_billed"
+    DEFERRED = "deferred"
+
+
 class JobExtractor(models.TextChoices):
     """The extractor names a job row may record.
 
@@ -158,6 +166,13 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
     #: NULL until then, and for FAILED rows, which are recorded and not billed.
     #: Always NULL on a multi-extractor parent: billing reads its children.
     pages_billable = models.IntegerField(null=True, blank=True)
+    #: What the deployment's usage reporter did with this job (see
+    #: `usage_reporting`); "" until it has. `usage_reported_at` is written with
+    #: it, once: NULL is what `usage_reporting.UNREPORTED` selects on.
+    usage_report = models.CharField(
+        max_length=16, choices=UsageReportOutcome.choices, blank=True, default=""
+    )
+    usage_reported_at = models.DateTimeField(null=True, blank=True)
     #: Which adapters this run was dispatched with, by role -- four roles,
     #: ``{"llm": ..., "lite_llm": ..., "ink_llm": ..., "x2text": ...}``. Each
     #: value is either an org-validated adapter UUID or an exact
@@ -500,6 +515,20 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
                 fields=["organization", "created_at"],
                 name="agent_kv_job_org_created_all",
             ),
+            # The usage-report sweep's lookup (`usage_reporting.UNREPORTED`):
+            # billable jobs not yet reported, oldest first. Partial, so it holds
+            # only the few rows awaiting a report on the table that grows
+            # without bound. The condition must match the billable and
+            # unreported clauses of that predicate (it leaves out the multi
+            # parent test, which the query adds: those rows have NULL
+            # `pages_billable` anyway).
+            models.Index(
+                fields=["completed_at"],
+                name="agent_kv_job_usage_unrep_idx",
+                condition=models.Q(
+                    pages_billable__isnull=False, usage_reported_at__isnull=True
+                ),
+            ),
         ]
 
     @property
@@ -679,6 +708,7 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
         if not result_ref:
             return False
         from agent_kv.page_ledger import billable_pages_expr
+        from agent_kv.usage_reporting import queue_report
 
         fields = {"result_ref": result_ref}
         if usage_summary is not None:
@@ -693,15 +723,17 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
             )
             if locked is None:
                 return False
-            return bool(
-                cls.objects.filter(
-                    id=job_id, organization_id=organization_id, **cls.ATTACH_GUARD
-                ).update(
-                    **fields,
-                    # Same statement as the attach: a kept result is billable.
-                    pages_billable=billable_pages_expr(usage_summary),
-                )
+            attached = cls.objects.filter(
+                id=job_id, organization_id=organization_id, **cls.ATTACH_GUARD
+            ).update(
+                **fields,
+                # Same statement as the attach: a kept result is billable.
+                pages_billable=billable_pages_expr(usage_summary),
             )
+            if attached:
+                # In this transaction, so the report is queued with the attach.
+                queue_report(job_id, organization_id)
+            return bool(attached)
 
     @classmethod
     def mark_terminal(
@@ -765,6 +797,7 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
             fields["usage_summary"] = usage_summary
         from agent_kv.notifications import notify_terminal
         from agent_kv.page_ledger import billable_pages_expr
+        from agent_kv.usage_reporting import queue_report
 
         if new_status == JobStatus.COMPLETED:
             # Same statement as the status change; FAILED / CANCELLED are not billed.
@@ -778,6 +811,8 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
             if updated != 1:
                 return False
             notify_terminal(job_id)
+            if new_status == JobStatus.COMPLETED:
+                queue_report(job_id, organization_id)
             if transaction.get_rollback():
                 # `atomic` would undo the status without raising.
                 raise DatabaseError(f"could not finish job {job_id}")
