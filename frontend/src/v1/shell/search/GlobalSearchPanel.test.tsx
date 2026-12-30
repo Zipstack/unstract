@@ -5,6 +5,14 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import {
+  buildRegistry,
+  makeSlot,
+  type PluginManifest,
+  PluginProvider,
+  type ProductLink,
+  type SearchProductsProps,
+} from "@v1/lib/plugins";
 import type { SearchResponse } from "@v1/services/globalSearch";
 import {
   apiPath,
@@ -16,7 +24,7 @@ import {
   mockApi,
   renderV1,
 } from "@v1/test";
-import { type JSX, useState } from "react";
+import { type JSX, useEffect, useState } from "react";
 import {
   type NavigateFunction,
   useLocation,
@@ -32,7 +40,7 @@ import {
 } from "./GlobalSearchPanel";
 import { addRecent, recentKey } from "./recent";
 import type { SearchUrlResolver } from "./routes";
-import { type ProductLink, UNSTRACT_SEARCH_SOURCE } from "./sources";
+import { UNSTRACT_SEARCH_SOURCE } from "./sources";
 
 const SEARCH = `*${apiPath(DEFAULT_SESSION, "/search/")}`;
 const ORG_NAME = DEFAULT_SESSION.organization.urlName;
@@ -650,6 +658,135 @@ describe("products (cloud)", () => {
     const products = vi.fn(() => PRODUCTS);
     renderV1(<Harness products={products} />);
     expect(products).not.toHaveBeenCalled();
+  });
+
+  it("shows a disabled product without marking it current, and does not open it", async () => {
+    mockSearch();
+    const busy = vi.fn();
+    const { user } = await searchFor("flow", {
+      products: () => [
+        { id: "flow", name: "Unstract Flow", disabled: true, open: busy },
+      ],
+    });
+    const row = await screen.findByRole("option", { name: /Unstract Flow/ });
+    expect(row).toHaveAttribute("aria-disabled", "true");
+    expect(row).not.toHaveTextContent("Current");
+    await user.click(row);
+    expect(busy).not.toHaveBeenCalled();
+  });
+});
+
+describe("products from the shell.search-products plugin", () => {
+  const open = vi.fn();
+  function Products({ onSource }: SearchProductsProps): null {
+    useEffect(() => {
+      onSource((query) =>
+        "unstract flow".includes(query)
+          ? [{ id: "flow", name: "Unstract Flow", open }]
+          : [],
+      );
+      return () => onSource(undefined);
+    }, [onSource]);
+    return null;
+  }
+  const plugin: PluginManifest = {
+    id: "switcher",
+    distributions: ["cloud"],
+    slots: { "shell.search-products": async () => ({ default: Products }) },
+  };
+
+  /** Global search with this build's plugins, the query typed into it. */
+  async function searchWith(
+    distribution: "oss" | "cloud" | "onprem",
+    query: string,
+  ) {
+    mockSearch();
+    const slot = makeSlot(buildRegistry([plugin], distribution), vi.fn());
+    const { user } = renderV1(
+      <PluginProvider slot={slot}>
+        <GlobalSearch resolveUrl={resolveUrl} />
+      </PluginProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: "Search" }));
+    await user.keyboard(query);
+    return user;
+  }
+
+  it("offers the plugin's products and opens the chosen one, closing the panel", async () => {
+    const user = await searchWith("cloud", "flow");
+    const row = await screen.findByRole("option", { name: /Unstract Flow/ });
+    expect(groupNames()[0]).toBe("Products");
+    await user.click(row);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog", { name: "Search" })).toBeNull();
+  });
+
+  it.each([
+    "oss",
+    "onprem",
+  ] as const)("shows no Products group in an %s build without the plugin", async (distribution) => {
+    await searchWith(distribution, "flow");
+    await screen.findByRole("option", { name: /Invoice parser/ });
+    expect(groupNames()).not.toContain("Products");
+  });
+
+  it("tells the plugin when search opens and closes", async () => {
+    const seen: boolean[] = [];
+    const Watching = (props: SearchProductsProps) => {
+      seen.push(props.open);
+      return null;
+    };
+    const registry = buildRegistry(
+      [
+        {
+          ...plugin,
+          slots: {
+            "shell.search-products": async () => ({ default: Watching }),
+          },
+        },
+      ],
+      "cloud",
+    );
+    const { user } = renderV1(
+      <PluginProvider slot={makeSlot(registry, vi.fn())}>
+        <GlobalSearch resolveUrl={resolveUrl} />
+      </PluginProvider>,
+    );
+    await waitFor(() => expect(seen.at(-1)).toBe(false));
+    await user.click(screen.getByRole("button", { name: "Search" }));
+    expect(seen.at(-1)).toBe(true);
+    await user.keyboard("{Escape}");
+    expect(seen.at(-1)).toBe(false);
+  });
+
+  it("drops the group when the plugin withdraws its source", async () => {
+    let withdraw: SearchProductsProps["onSource"] = () => undefined;
+    const Withdrawing = (props: SearchProductsProps) => {
+      withdraw = props.onSource;
+      return <Products {...props} />;
+    };
+    mockSearch();
+    const registry = buildRegistry(
+      [
+        {
+          ...plugin,
+          slots: {
+            "shell.search-products": async () => ({ default: Withdrawing }),
+          },
+        },
+      ],
+      "cloud",
+    );
+    const { user } = renderV1(
+      <PluginProvider slot={makeSlot(registry, vi.fn())}>
+        <GlobalSearch resolveUrl={resolveUrl} />
+      </PluginProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: "Search" }));
+    await user.keyboard("flow");
+    await screen.findByRole("option", { name: /Unstract Flow/ });
+    act(() => withdraw(undefined));
+    expect(screen.queryByRole("option", { name: /Unstract Flow/ })).toBeNull();
   });
 });
 

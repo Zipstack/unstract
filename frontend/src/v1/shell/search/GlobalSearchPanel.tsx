@@ -13,6 +13,7 @@ import {
   CommandPalette,
 } from "@v1/components/ui/menu";
 import { ACTION_ICONS, RAIL_ICONS, SHELL_ICONS } from "@v1/lib/icons";
+import type { ProductSource } from "@v1/lib/plugins";
 import { useSession } from "@v1/lib/session";
 import { ApiError, type ApiErrorKind } from "@v1/services/errors";
 import {
@@ -28,11 +29,7 @@ import { type JSX, type ReactNode, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { addRecent, type RecentItem, readRecent, recentKey } from "./recent";
 import { moreUrl, resultUrl, type SearchUrlResolver } from "./routes";
-import {
-  type ProductSource,
-  type SearchSource,
-  UNSTRACT_SEARCH_SOURCE,
-} from "./sources";
+import { type SearchSource, UNSTRACT_SEARCH_SOURCE } from "./sources";
 
 /*
  * The global search panel, on the command palette. It is controlled
@@ -93,7 +90,7 @@ export type GlobalSearchPanelProps = Readonly<{
   onOpenChange: (open: boolean) => void;
   /** The route registry's resolver (app/api.ts `resolveUrl`), passed in by the app. */
   resolveUrl: SearchUrlResolver;
-  /** Cloud's products source; without one there is no Products group. */
+  /** The products source; without one there is no Products group. */
   products?: ProductSource;
   /** Default: Unstract's search API. */
   source?: SearchSource;
@@ -189,7 +186,7 @@ export function GlobalSearchPanel({
           icon: product.icon ?? SHELL_ICONS.productSwitcher,
           description: product.description,
           // Opening the product you are in does nothing.
-          disabled: product.current,
+          disabled: product.current || product.disabled,
           shortcut: product.current ? "Current" : undefined,
           onSelect: product.open,
         }))

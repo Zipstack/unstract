@@ -18,8 +18,6 @@ export {
 } from "./routes";
 export { useGlobalSearchShortcut } from "./shortcut";
 export {
-  type ProductLink,
-  type ProductSource,
   type SearchSource,
   UNSTRACT_SEARCH_SOURCE,
 } from "./sources";

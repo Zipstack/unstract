@@ -1,4 +1,5 @@
-import { type JSX, useState } from "react";
+import { type ProductSource, Slot } from "@v1/lib/plugins";
+import { type JSX, useCallback, useState } from "react";
 import { useLocation } from "react-router-dom";
 import {
   GlobalSearchPanel,
@@ -9,7 +10,7 @@ import { useGlobalSearchShortcut } from "./shortcut";
 
 export type GlobalSearchProps = Omit<
   GlobalSearchPanelProps,
-  "open" | "onOpenChange"
+  "open" | "onOpenChange" | "products"
 > &
   Readonly<{
     /** Classes for the trigger, e.g. the top bar's icon-button classes. */
@@ -22,6 +23,9 @@ export type GlobalSearchProps = Omit<
  * passing the registry's `resolveUrl` from app/api.ts, as RouteGate does:
  *
  *   <AppShell search={<GlobalSearch resolveUrl={resolveUrl} />} … />
+ *
+ * The plugin filling `shell.search-products` supplies the Products group;
+ * without one there is none.
  */
 export function GlobalSearch({
   triggerClassName,
@@ -35,6 +39,12 @@ export function GlobalSearch({
     setOpenedOn(pathname);
     setOpen(false);
   }
+  const [products, setProducts] = useState<ProductSource>();
+  // A source is a function, which a state setter would call as an updater.
+  const onSource = useCallback(
+    (source: ProductSource | undefined) => setProducts(() => source),
+    [],
+  );
   useGlobalSearchShortcut(() => setOpen(true));
   return (
     <>
@@ -42,7 +52,17 @@ export function GlobalSearch({
         onOpen={() => setOpen(true)}
         className={triggerClassName}
       />
-      <GlobalSearchPanel {...panel} open={open} onOpenChange={setOpen} />
+      <Slot
+        id="shell.search-products"
+        props={{ open, onSource }}
+        fallback={null}
+      />
+      <GlobalSearchPanel
+        {...panel}
+        products={products}
+        open={open}
+        onOpenChange={setOpen}
+      />
     </>
   );
 }
