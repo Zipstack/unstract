@@ -16,6 +16,15 @@ function DeploymentScopeFields({ form, deployments }) {
   // `=== false` to mean "explicitly unchecked", so an undefined first render
   // would disable the picker and drop its required-rule for that frame.
   const allowAll = Form.useWatch("allow_all_deployments", form, false);
+
+  // Ticking "Allow all" drops the picker's rule, but an error already shown by
+  // an earlier submit would stay under the now-disabled picker.
+  useEffect(() => {
+    if (allowAll) {
+      form.setFields([{ name: "api_deployments", errors: [] }]);
+    }
+  }, [allowAll, form]);
+
   return (
     <>
       <Form.Item
