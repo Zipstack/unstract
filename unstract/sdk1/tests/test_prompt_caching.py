@@ -10,6 +10,7 @@ Covers the two halves of the feature:
    untouched otherwise.
 """
 
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -549,3 +550,65 @@ def test_env_var_truthy_lookalike_stays_off_and_warns(
     with caplog.at_level(logging.WARNING):
         assert is_prompt_caching_enabled() is False
     assert any("not recognized as enabled" in r.message for r in caplog.records)
+
+
+# ── cost accounting: OpenAI-style automatic cache hits ───────────────────────
+
+
+def _openai_cached_usage_object() -> object:
+    from litellm.types.utils import Usage
+
+    return Usage(
+        prompt_tokens=10000,
+        completion_tokens=100,
+        total_tokens=10100,
+        prompt_tokens_details={"cached_tokens": 8000},
+    )
+
+
+def _openai_cached_usage_dict() -> object:
+    return {
+        "prompt_tokens": 10000,
+        "completion_tokens": 100,
+        "total_tokens": 10100,
+        "prompt_tokens_details": {"cached_tokens": 8000},
+    }
+
+
+@pytest.mark.parametrize(
+    "make_usage",
+    [_openai_cached_usage_object, _openai_cached_usage_dict],
+    ids=["litellm_usage", "dict"],
+)
+def test_record_usage_prices_openai_cached_tokens_via_completion_cost(
+    monkeypatch: pytest.MonkeyPatch, make_usage: Callable[[], object]
+) -> None:
+    """OpenAI / Azure / Gemini report cache hits only in prompt_tokens_details.
+
+    Such calls must go through ``completion_cost`` (which discounts cached
+    tokens) instead of ``cost_per_token`` (which bills them at the full rate).
+    """
+    from unittest.mock import MagicMock
+
+    import unstract.sdk1.llm as llm_mod
+    from unstract.sdk1.llm import LLM
+
+    monkeypatch.setattr(llm_mod.litellm, "completion_cost", lambda **k: 0.016)
+    monkeypatch.setattr(llm_mod.litellm, "cost_per_token", lambda **k: (0.025, 0.001))
+
+    llm = LLM.__new__(LLM)
+    llm.platform_kwargs = {}
+    llm._usage_kwargs = {}
+    llm._pending_usage = []
+    llm.adapter = MagicMock()
+    llm.adapter.get_provider.return_value = "openai"
+
+    llm._record_usage(
+        model="gpt-4o",
+        messages=[{"role": "user", "content": "hi"}],
+        usage=make_usage(),
+        llm_api="complete",
+        response={"id": "chatcmpl-1"},
+    )
+
+    assert llm._pending_usage[0]["cost_in_dollars"] == pytest.approx(0.016)
