@@ -86,10 +86,14 @@ class ContainerToolNotSupportedError(Exception):
 
     @staticmethod
     def message_for(tool_ids: list[str]) -> str:
+        # Stored execution errors are cut at 256 characters: the action comes first.
         tools = ", ".join(f"'{tool_id}'" for tool_id in tool_ids)
+        if len(tool_ids) == 1:
+            return (
+                f"Replace {tools} with a tool exported from Prompt Studio. It is "
+                "deprecated, so it can no longer be run, added or edited."
+            )
         return (
-            f"This workflow uses {tools}, a deprecated tool that ran through the "
-            "tool runner. Running tools through the tool runner is no longer "
-            "supported, so the tool can't be run, added or edited. Remove it and "
-            "add a tool exported from Prompt Studio instead."
+            f"Replace {tools} with tools exported from Prompt Studio. They are "
+            "deprecated, so they can no longer be run, added or edited."
         )

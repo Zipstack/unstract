@@ -16,7 +16,7 @@ import "./ToolSettings.css";
 import { useExceptionHandler } from "../../../hooks/useExceptionHandler.jsx";
 
 const DEPRECATED_TOOL_NOTICE =
-  "This tool is deprecated and no longer supported, so its settings can't be changed. Remove it and add a tool exported from Prompt Studio instead.";
+  "Replace this tool with a tool exported from Prompt Studio. It is deprecated, so its settings can no longer be changed.";
 
 function ToolSettings({ spec, isSpecLoading }) {
   const formRef = createRef(null);
