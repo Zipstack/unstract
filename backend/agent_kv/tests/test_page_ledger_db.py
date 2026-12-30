@@ -6,6 +6,7 @@ transition, which a mock would only ever agree with.
 """
 
 import os
+import uuid
 from datetime import timedelta
 
 import django
@@ -16,6 +17,7 @@ if not apps.ready:
     django.setup()
 
 from account_v2.models import Organization  # noqa: E402
+from adapter_processor_v2.models import AdapterInstance  # noqa: E402
 from django.test import TestCase  # noqa: E402
 from django.utils import timezone  # noqa: E402
 from utils.user_context import UserContext  # noqa: E402
@@ -27,7 +29,10 @@ from agent_kv.models import (  # noqa: E402
     JobExtractor,
     JobStatus,
 )
-from agent_kv.page_ledger import platform_pages_used  # noqa: E402
+from agent_kv.page_ledger import (  # noqa: E402
+    free_trial_adapter_ids,
+    platform_pages_used,
+)
 
 _RESULT = "unstract/agent_kv/org/job/result-abc.json"
 _LONG_AGO = timezone.now() - timedelta(days=365)
@@ -84,6 +89,16 @@ class TestPlatformPagesUsed(_Rows):
             result_ref=_RESULT,
             pages_billable=4,
             pages_total=50,
+        )
+
+        assert self._used() == 4
+
+    def test_pages_used_counts_cancelled_with_result_and_no_billable(self):
+        self._job(
+            status=JobStatus.CANCELLED,
+            result_ref=_RESULT,
+            pages_billable=None,
+            pages_total=4,
         )
 
         assert self._used() == 4
@@ -176,3 +191,36 @@ class TestPagesBillableWrites(_Rows):
         job.refresh_from_db()
 
         assert job.pages_billable == 9
+
+
+class TestFreeTrialAdapterIds(_Rows):
+    """Run with no organisation thread-local, as on the Agent-KV submit route."""
+
+    def _adapter(self, org, *, friction_less):
+        return AdapterInstance.objects.create(
+            adapter_name=f"a-{uuid.uuid4().hex[:8]}",
+            adapter_id="anthropic|abc",
+            adapter_type="LLM",
+            adapter_metadata={},
+            organization=org,
+            is_friction_less=friction_less,
+        )
+
+    def test_free_trial_ids_finds_friction_less_adapters(self):
+        free = self._adapter(self.org, friction_less=True)
+        normal = self._adapter(self.org, friction_less=False)
+        assert UserContext.get_organization() is None
+
+        found = free_trial_adapter_ids(
+            {"llm": str(free.id), "lite_llm": str(normal.id), "ink_llm": "platform:llm"},
+            self.org.id,
+        )
+
+        assert found == {str(free.id)}
+
+    def test_free_trial_ids_ignores_other_orgs(self):
+        theirs = self._adapter(self.other, friction_less=True)
+
+        found = free_trial_adapter_ids({"llm": str(theirs.id)}, self.org.id)
+
+        assert found == set()

@@ -44,8 +44,16 @@ def funding_of(adapters: Mapping[str, str], free_trial_ids: set[str]) -> tuple[s
     )
 
 
-def free_trial_adapter_ids(adapters: Mapping[str, str]) -> set[str]:
-    """The ids among the map's adapter UUIDs that are free-signup adapters (one query)."""
+def free_trial_adapter_ids(adapters: Mapping[str, str], organization_id) -> set[str]:
+    """The ids among the map's adapter UUIDs that are free-signup adapters (one query).
+
+    ``organization_id`` is the Organization FK value. **`_base_manager`, not
+    `.objects`:** `AdapterInstance.objects` filters by the request-local
+    `UserContext` organisation, which is unset on the Agent-KV submit route, so
+    it would match nothing and every free-signup adapter would read as the
+    caller's own. The explicit ``organization_id`` is the only org filter; see
+    `execution_views._lookup_adapter` for the full account.
+    """
     from adapter_processor_v2.models import AdapterInstance
 
     uuids = set()
@@ -56,7 +64,9 @@ def free_trial_adapter_ids(adapters: Mapping[str, str]) -> set[str]:
             continue  # a ``platform:`` id, or not an id at all
     if not uuids:
         return set()
-    found = AdapterInstance.objects.filter(id__in=uuids, is_friction_less=True)
+    found = AdapterInstance._base_manager.filter(
+        id__in=uuids, is_friction_less=True, organization_id=organization_id
+    )
     return {str(pk) for pk in found.values_list("id", flat=True)}
 
 
