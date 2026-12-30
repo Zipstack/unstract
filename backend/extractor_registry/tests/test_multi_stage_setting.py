@@ -6,7 +6,7 @@
 from django.test import SimpleTestCase, override_settings
 
 from extractor_registry import ExtractorAgentKey, ExtractorAgentSpec, get_agent
-from extractor_registry.catalogue import multi_stage_enabled
+from extractor_registry.catalogue import build_catalogue, multi_stage_enabled
 
 
 class MultiStageSettingTest(SimpleTestCase):
@@ -25,12 +25,23 @@ class MultiStageSettingTest(SimpleTestCase):
             del settings.APS_MULTI_STAGE_ENABLED
             self.assertIs(multi_stage_enabled(), False)
 
-    def test_the_shipped_row_follows_the_setting(self) -> None:
-        """The row is built from the setting at import, under test settings."""
-        self.assertEqual(
-            get_agent(ExtractorAgentKey.MULTI_STAGE).available, multi_stage_enabled()
-        )
-        self.assertFalse(multi_stage_enabled(), "the setting must default off")
+    def test_the_row_follows_the_setting(self) -> None:
+        """The catalogue offers Multi-Stage exactly when the setting is on."""
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled):
+                with override_settings(APS_MULTI_STAGE_ENABLED=enabled):
+                    catalogue = build_catalogue()
+                self.assertIs(catalogue[ExtractorAgentKey.MULTI_STAGE].available, enabled)
+                self.assertTrue(catalogue[ExtractorAgentKey.SIMPLE].available)
+
+    def test_the_setting_defaults_off(self) -> None:
+        """An environment that never sets it does not offer Multi-Stage."""
+        with self.settings():
+            from django.conf import settings
+
+            del settings.APS_MULTI_STAGE_ENABLED
+            catalogue = build_catalogue()
+        self.assertFalse(catalogue[ExtractorAgentKey.MULTI_STAGE].available)
 
     def test_the_row_is_valid_when_switched_on(self) -> None:
         """Switching it on must not trip `__post_init__`, or the catalogue would

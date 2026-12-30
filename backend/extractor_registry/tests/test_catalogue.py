@@ -7,7 +7,7 @@ DB access, so these belong in the `unit-backend` tier (see
 
 from unittest.mock import patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
 from extractor_registry import (
     EXTRACTOR_AGENTS,
@@ -21,6 +21,26 @@ from extractor_registry import (
     primary_agents,
     specialized_agents,
 )
+from extractor_registry.catalogue import build_catalogue
+
+_pinned = None
+
+
+def setUpModule() -> None:
+    """Pin the catalogue to `APS_MULTI_STAGE_ENABLED=False`.
+
+    These tests describe the default catalogue, so they must not depend on the
+    environment the suite runs in.
+    """
+    global _pinned
+    with override_settings(APS_MULTI_STAGE_ENABLED=False):
+        default = build_catalogue()
+    _pinned = patch.dict(EXTRACTOR_AGENTS, default, clear=True)
+    _pinned.start()
+
+
+def tearDownModule() -> None:
+    _pinned.stop()
 
 
 class ApiRoutesIgnoresAvailabilityTest(SimpleTestCase):
@@ -43,9 +63,8 @@ class ApiRoutesIgnoresAvailabilityTest(SimpleTestCase):
         kv = get_agent(ExtractorAgentKey.MULTI_STAGE)
         self.assertFalse(
             kv.available,
-            "multi_stage is available to the Studio under the test settings. "
-            "It is gated per environment by APS_MULTI_STAGE_ENABLED, which "
-            "defaults false; check nothing set it for the test run.",
+            "multi_stage is available in the catalogue built with "
+            "APS_MULTI_STAGE_ENABLED=False.",
         )
 
     def test_availability_does_not_gate_the_api_door(self) -> None:
@@ -59,9 +78,11 @@ class ApiRoutesIgnoresAvailabilityTest(SimpleTestCase):
         self.assertTrue(table.available, "fixture assumes table is available")
         with patch.dict(
             EXTRACTOR_AGENTS,
-            {ExtractorAgentKey.TABLE: ExtractorAgentSpec(
-                **{**table.__dict__, "available": False}
-            )},
+            {
+                ExtractorAgentKey.TABLE: ExtractorAgentSpec(
+                    **{**table.__dict__, "available": False}
+                )
+            },
         ):
             routes = api_routes()
         self.assertEqual(routes["table"], ("agentic_table", "table_extract_api"))
@@ -139,8 +160,11 @@ class PerDoorColumnsTest(SimpleTestCase):
     def test_a_half_declared_api_door_is_refused(self) -> None:
         """Both halves or neither -- one alone fails invisibly until a submit."""
         base = dict(
-            key="x", name="X", kind=ExtractorAgentKind.PRIMARY,
-            executor="e", ide_operation="o",
+            key="x",
+            name="X",
+            kind=ExtractorAgentKind.PRIMARY,
+            executor="e",
+            ide_operation="o",
         )
         with self.assertRaises(ValueError):
             ExtractorAgentSpec(**base, api_operation="op")
@@ -156,8 +180,11 @@ class PerDoorColumnsTest(SimpleTestCase):
         an agent that can neither be run nor configured.
         """
         base = dict(
-            key="x", name="X", kind=ExtractorAgentKind.PRIMARY,
-            executor="e", ide_operation="o",
+            key="x",
+            name="X",
+            kind=ExtractorAgentKind.PRIMARY,
+            executor="e",
+            ide_operation="o",
         )
         with self.assertRaises(ValueError):
             ExtractorAgentSpec(
@@ -294,9 +321,7 @@ class CatalogueShapeTest(SimpleTestCase):
         """
         table = get_agent(ExtractorAgentKey.TABLE)
         self.assertEqual(table.output_key, "tables")
-        self.assertEqual(
-            table.schema_placeholder, "{{TABLE_EXTRACTOR_AGENT_OUTPUT}}"
-        )
+        self.assertEqual(table.schema_placeholder, "{{TABLE_EXTRACTOR_AGENT_OUTPUT}}")
         self.assertTrue(table.requires_target_table)
 
     def test_primary_agents_carry_no_placeholder(self) -> None:

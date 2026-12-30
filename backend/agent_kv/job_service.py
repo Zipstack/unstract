@@ -200,6 +200,14 @@ def abandon_job(job: AgentKVJob, error: str) -> None:
     """Fail a job that was never dispatched and give its slot back.
 
     The staged copy is left to the expiry sweep, as for any failed submit.
+    Never raises: a failed status write is logged and left to the sweep, and
+    the slot goes back either way.
     """
-    AgentKVJob.mark_terminal(job.id, job.organization_id, JobStatus.FAILED, error=error)
-    _give_back(str(job.organization_id), str(job.id))
+    try:
+        AgentKVJob.mark_terminal(
+            job.id, job.organization_id, JobStatus.FAILED, error=error
+        )
+    except Exception:
+        logger.exception("agent-kv: could not fail undispatched job %s", job.id)
+    finally:
+        _give_back(str(job.organization_id), str(job.id))

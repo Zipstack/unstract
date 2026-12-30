@@ -208,3 +208,15 @@ def test_abandon_fails_the_job_and_gives_the_slot_back(env):
     )
     env.release.assert_called_once_with("7", str(job.id))
     env.promote.assert_called_once_with("7")
+
+
+def test_abandon_gives_the_slot_back_when_the_status_write_fails(env):
+    """A held slot would block the org's other jobs for the slot TTL."""
+    job, _ = _open(env)
+    with mock.patch.object(
+        AgentKVJob, "mark_terminal", side_effect=RuntimeError("db")
+    ):
+        job_service.abandon_job(job, "could not dispatch")
+
+    env.release.assert_called_once_with("7", str(job.id))
+    env.promote.assert_called_once_with("7")

@@ -73,64 +73,70 @@ def multi_stage_enabled() -> bool:
     return bool(getattr(settings, "APS_MULTI_STAGE_ENABLED", False))
 
 
-EXTRACTOR_AGENTS: dict[str, ExtractorAgentSpec] = {
-    ExtractorAgentKey.SIMPLE: ExtractorAgentSpec(
-        key=ExtractorAgentKey.SIMPLE,
-        name="Simple Extractor",
-        kind=ExtractorAgentKind.PRIMARY,
-        executor=EXECUTOR_AGENTIC,
-        ide_operation="agentic_extract",
-        # No blind-API door at all. The API's namespace is `kv` and `table`.
-        # Declared as None rather than omitted from the catalogue, because the
-        # Studio does offer this agent and `api_routes()` is what decides API
-        # exposure.
-        api_operation=None,
-        api_extractor=None,
-        supports_multimodal=True,
-        is_default=True,
-    ),
-    ExtractorAgentKey.MULTI_STAGE: ExtractorAgentSpec(
-        key=ExtractorAgentKey.MULTI_STAGE,
-        name="Multi-Stage Extractor",
-        kind=ExtractorAgentKind.PRIMARY,
-        executor=EXECUTOR_AGENTIC_KV,
-        # The KV engine is the one agent whose two doors agree on the
-        # operation; both dispatch `kv_extract`. Still modelled as two columns,
-        # because agreeing today is not the same as being one field.
-        ide_operation="kv_extract",
-        api_operation="kv_extract",
-        api_extractor="kv",
-        # Multi-modality is a checkbox on both Primary agents.
-        supports_multimodal=True,
-        # Offered in the Studio only where `APS_MULTI_STAGE_ENABLED` says so,
-        # per environment. The engine is proven on staging (UN-4213, 0.188),
-        # and the blind API routes `kv` behind its own setting,
-        # `AGENT_KV_KV_EXTRACTOR_ENABLED`, not this one. See `available` in
-        # `spec.py`.
-        available=multi_stage_enabled(),
-    ),
-    ExtractorAgentKey.TABLE: ExtractorAgentSpec(
-        key=ExtractorAgentKey.TABLE,
-        name="Table Extractor",
-        kind=ExtractorAgentKind.SPECIALIZED,
-        executor=EXECUTOR_AGENTIC_TABLE,
-        # THE DIVERGENCE THIS MODULE EXISTS FOR. One executor, two operations
-        # with different required parameters: the IDE operation resolves its
-        # LLM and OCR adapters from stored configuration, the API operation
-        # takes them in the request and refuses without specific roles.
-        ide_operation="table_extract",
-        api_operation="table_extract_api",
-        api_extractor="table",
-        supports_multimodal=True,
-        multimodal_required=True,
-        requires_target_table=True,
-        schema_placeholder="{{TABLE_EXTRACTOR_AGENT_OUTPUT}}",
-        # ExtractionOutput.to_dict() wraps the rows in run metadata, so the
-        # rows are unwrapped by this key rather than substituted whole. The
-        # key is locked against the producer in tests/test_cross_repo_*.py.
-        output_key="tables",
-    ),
-}
+def build_catalogue() -> dict[str, ExtractorAgentSpec]:
+    """Build the catalogue from the current settings.
+
+    Called once at import for `EXTRACTOR_AGENTS`; tests call it under
+    controlled settings.
+    """
+    return {
+        ExtractorAgentKey.SIMPLE: ExtractorAgentSpec(
+            key=ExtractorAgentKey.SIMPLE,
+            name="Simple Extractor",
+            kind=ExtractorAgentKind.PRIMARY,
+            executor=EXECUTOR_AGENTIC,
+            ide_operation="agentic_extract",
+            # No blind-API door at all. The API's namespace is `kv` and `table`.
+            # Declared as None rather than omitted from the catalogue, because the
+            # Studio does offer this agent and `api_routes()` is what decides API
+            # exposure.
+            api_operation=None,
+            api_extractor=None,
+            supports_multimodal=True,
+            is_default=True,
+        ),
+        ExtractorAgentKey.MULTI_STAGE: ExtractorAgentSpec(
+            key=ExtractorAgentKey.MULTI_STAGE,
+            name="Multi-Stage Extractor",
+            kind=ExtractorAgentKind.PRIMARY,
+            executor=EXECUTOR_AGENTIC_KV,
+            # The KV engine is the one agent whose two doors agree on the
+            # operation; both dispatch `kv_extract`. Still modelled as two columns,
+            # because agreeing today is not the same as being one field.
+            ide_operation="kv_extract",
+            api_operation="kv_extract",
+            api_extractor="kv",
+            # Multi-modality is a checkbox on both Primary agents.
+            supports_multimodal=True,
+            # Studio availability follows `APS_MULTI_STAGE_ENABLED`; API
+            # acceptance uses `AGENT_KV_KV_EXTRACTOR_ENABLED`.
+            available=multi_stage_enabled(),
+        ),
+        ExtractorAgentKey.TABLE: ExtractorAgentSpec(
+            key=ExtractorAgentKey.TABLE,
+            name="Table Extractor",
+            kind=ExtractorAgentKind.SPECIALIZED,
+            executor=EXECUTOR_AGENTIC_TABLE,
+            # THE DIVERGENCE THIS MODULE EXISTS FOR. One executor, two operations
+            # with different required parameters: the IDE operation resolves its
+            # LLM and OCR adapters from stored configuration, the API operation
+            # takes them in the request and refuses without specific roles.
+            ide_operation="table_extract",
+            api_operation="table_extract_api",
+            api_extractor="table",
+            supports_multimodal=True,
+            multimodal_required=True,
+            requires_target_table=True,
+            schema_placeholder="{{TABLE_EXTRACTOR_AGENT_OUTPUT}}",
+            # ExtractionOutput.to_dict() wraps the rows in run metadata, so the
+            # rows are unwrapped by this key rather than substituted whole. The
+            # key is locked against the producer in tests/test_cross_repo_*.py.
+            output_key="tables",
+        ),
+    }
+
+
+EXTRACTOR_AGENTS: dict[str, ExtractorAgentSpec] = build_catalogue()
 
 
 def get_agent(key: str) -> ExtractorAgentSpec | None:
