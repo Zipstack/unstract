@@ -68,13 +68,23 @@ class ToolInstanceSerializer(AuditSerializer):
         return value
 
     def validate_tool_id(self, value: str) -> str:
-        """An update may keep a registry tool but not switch to one."""
+        """An update may not switch an instance to a registry tool."""
         if self.instance and self.instance.tool_id != value:
-            self._refuse_registry_tool(value)
+            self.refuse_registry_tool(value)
         return value
 
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        """An instance of a registry tool can only be deleted, not edited.
+
+        Updates fetch the instance through the view's permission gate before
+        validating, so this never answers a caller without access.
+        """
+        if self.instance is not None:
+            self.refuse_registry_tool(self.instance.tool_id)
+        return super().validate(attrs)
+
     @staticmethod
-    def _refuse_registry_tool(tool_uid: str) -> None:
+    def refuse_registry_tool(tool_uid: str) -> None:
         if ToolProcessor.is_registry_tool(tool_uid):
             raise ValidationError(ContainerToolNotSupportedError.message_for([tool_uid]))
 
@@ -90,6 +100,7 @@ class ToolInstanceSerializer(AuditSerializer):
             return rep
         rep[ToolKey.ICON] = tool.icon
         rep[ToolKey.NAME] = tool.properties.display_name
+        rep[TIKey.DEPRECATED] = ToolProcessor.is_registry_tool(tool_function)
 
         # Transform adapter IDs back to names for UI display
         metadata = rep.get(TIKey.METADATA, {})
@@ -299,7 +310,7 @@ class ToolInstanceSerializer(AuditSerializer):
 
         # Checked here, not in validate_tool_id: the view's permission gate
         # runs after validation for a create.
-        self._refuse_registry_tool(tool_uid)
+        self.refuse_registry_tool(tool_uid)
         tool: Tool = ToolProcessor.get_tool_by_uid(tool_uid=tool_uid)
         # TODO: Handle other fields once tools SDK is out
         validated_data[TIKey.PK] = uuid.uuid4()

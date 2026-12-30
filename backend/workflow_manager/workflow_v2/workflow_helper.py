@@ -22,6 +22,7 @@ from rest_framework import serializers
 from tool_instance_v2.constants import ToolInstanceKey
 from tool_instance_v2.models import ToolInstance
 from tool_instance_v2.tool_instance_helper import ToolInstanceHelper
+from tool_instance_v2.tool_processor import ToolProcessor
 from utils.cache_service import CACHE_UNAVAILABLE_ERRORS, CacheService
 from utils.constants import Account, CeleryQueue, FileProcessingQueue
 from utils.local_context import StateStore
@@ -303,6 +304,7 @@ class WorkflowHelper:
         tool_instances: list[ToolInstance],
     ) -> None:
         for tool in tool_instances:
+            ToolProcessor.ensure_tool_can_run(tool.tool_id)
             # Ensure adapter IDs are resolved before validation
             user = tool.workflow.created_by
             migrated_metadata = ToolInstanceHelper.ensure_adapter_ids_in_metadata(

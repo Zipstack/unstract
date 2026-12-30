@@ -88,8 +88,8 @@ class ContainerToolNotSupportedError(Exception):
     def message_for(tool_ids: list[str]) -> str:
         tools = ", ".join(f"'{tool_id}'" for tool_id in tool_ids)
         return (
-            f"This workflow uses {tools}, which ran through the tool runner. "
-            "Running tools through the tool runner is no longer supported. "
-            "Replace the tool with one exported from Prompt Studio and run the "
-            "workflow again."
+            f"This workflow uses {tools}, a deprecated tool that ran through the "
+            "tool runner. Running tools through the tool runner is no longer "
+            "supported, so the tool can't be run, added or edited. Remove it and "
+            "add a tool exported from Prompt Studio instead."
         )

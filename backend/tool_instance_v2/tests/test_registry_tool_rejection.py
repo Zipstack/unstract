@@ -16,6 +16,7 @@ from rest_framework.test import APIRequestFactory
 from tool_instance_v2 import internal_views as _iv_mod
 from tool_instance_v2 import serializers as _ser_mod
 from tool_instance_v2 import tool_processor as _tp_mod
+from tool_instance_v2 import views as _views_mod
 from unstract.workflow_execution.exceptions import ContainerToolNotSupportedError
 
 ToolProcessor = _tp_mod.ToolProcessor
@@ -100,22 +101,111 @@ class TestSerializerCreate:
 
 
 class TestSerializerUpdate:
-    def test_keeping_a_registry_tool_is_allowed(self, registry):
+    """Updates validate after the view's permission gate has fetched the instance."""
+
+    def test_editing_a_registry_tool_instance_is_refused(self, registry):
         serializer = ToolInstanceSerializer(instance=MagicMock(tool_id=REGISTRY_TOOL))
-        assert serializer.validate_tool_id(REGISTRY_TOOL) == REGISTRY_TOOL
+        with pytest.raises(ValidationError) as exc_info:
+            serializer.validate({"metadata": {"key": "value"}})
+        assert str(ContainerToolNotSupportedError([REGISTRY_TOOL])) in str(
+            exc_info.value.detail
+        )
+
+    def test_editing_a_prompt_studio_tool_instance_is_allowed(self, registry):
+        serializer = ToolInstanceSerializer(
+            instance=MagicMock(tool_id=PROMPT_STUDIO_TOOL)
+        )
+        attrs = {"metadata": {"key": "value"}}
+        assert serializer.validate(attrs) == attrs
 
     def test_switching_to_a_registry_tool_is_refused(self, registry):
         serializer = ToolInstanceSerializer(
             instance=MagicMock(tool_id=PROMPT_STUDIO_TOOL)
         )
-        with pytest.raises(ValidationError) as exc_info:
+        with pytest.raises(ValidationError):
             serializer.validate_tool_id(REGISTRY_TOOL)
-        assert str(ContainerToolNotSupportedError([REGISTRY_TOOL])) in str(
-            exc_info.value.detail
-        )
 
-    def test_a_create_is_not_checked_during_field_validation(self, registry):
-        assert ToolInstanceSerializer().validate_tool_id(REGISTRY_TOOL) == REGISTRY_TOOL
+    def test_a_create_is_not_checked_during_validation(self, registry):
+        serializer = ToolInstanceSerializer()
+        assert serializer.validate_tool_id(REGISTRY_TOOL) == REGISTRY_TOOL
+        assert serializer.validate({"tool_id": REGISTRY_TOOL}) == {
+            "tool_id": REGISTRY_TOOL
+        }
+
+
+class TestReorder:
+    def _reorder(self, tool_id: str):
+        reorder_serializer = MagicMock()
+        reorder_serializer.validated_data = {
+            "workflow_id": "wf-1",
+            "tool_instances": ["ti-1"],
+        }
+        request = MagicMock(data={})
+        with (
+            patch.object(_views_mod.Workflow, "objects", MagicMock()),
+            patch.object(
+                _views_mod.ToolInstanceViewSet,
+                "get_serializer",
+                return_value=reorder_serializer,
+            ),
+            patch.object(_views_mod, "get_object_or_404", return_value=MagicMock()),
+            patch.object(_views_mod, "is_workflow_mutator", return_value=True),
+            patch.object(
+                _views_mod.ToolInstance.objects,
+                "filter",
+                return_value=[MagicMock(tool_id=tool_id)],
+            ),
+            patch.object(
+                _views_mod.ToolInstanceHelper, "reorder_tool_instances"
+            ) as reorder,
+            patch.object(
+                _views_mod.ToolInstance.objects,
+                "get_instances_for_workflow",
+                return_value=[],
+            ),
+        ):
+            view = _views_mod.ToolInstanceViewSet()
+            view.request = request
+            view.format_kwarg = None
+            try:
+                return view.reorder(request)
+            finally:
+                self.reordered = reorder.called
+
+    def test_reordering_a_registry_tool_instance_is_refused(self, registry):
+        with pytest.raises(ValidationError):
+            self._reorder(REGISTRY_TOOL)
+        assert self.reordered is False
+
+    def test_reordering_a_prompt_studio_tool_instance_goes_ahead(self, registry):
+        assert self._reorder(PROMPT_STUDIO_TOOL).status_code == 200
+        assert self.reordered is True
+
+
+class TestRepresentation:
+    def test_marks_a_registry_tool_instance_as_deprecated(self, registry):
+        tool = MagicMock()
+        with (
+            patch.object(ToolProcessor, "get_tool_by_uid", return_value=tool),
+            patch.object(
+                ToolInstanceSerializer,
+                "_transform_adapter_ids_to_names_for_display",
+                return_value={},
+            ),
+            patch.object(
+                _ser_mod.AuditSerializer,
+                "to_representation",
+                side_effect=lambda instance: {"tool_id": instance.tool_id},
+            ),
+        ):
+            deprecated = ToolInstanceSerializer().to_representation(
+                MagicMock(tool_id=REGISTRY_TOOL)
+            )
+            current = ToolInstanceSerializer().to_representation(
+                MagicMock(tool_id=PROMPT_STUDIO_TOOL)
+            )
+        assert deprecated["deprecated"] is True
+        assert current["deprecated"] is False
 
 
 class TestValidateToolInstancesInternal:
@@ -157,3 +247,20 @@ class TestValidateToolInstancesInternal:
 
         assert response.status_code == 200
         assert response.data["success"] is True
+
+
+class TestBackendRunValidation:
+    def test_a_registry_tool_fails_before_the_run(self, registry):
+        from workflow_manager.workflow_v2.workflow_helper import (
+            ToolInstanceHelper,
+            WorkflowHelper,
+        )
+
+        with (
+            patch.object(ToolInstanceHelper, "ensure_adapter_ids_in_metadata") as migrate,
+            pytest.raises(ContainerToolNotSupportedError),
+        ):
+            WorkflowHelper.validate_tool_instances_meta(
+                tool_instances=[MagicMock(tool_id=REGISTRY_TOOL)]
+            )
+        migrate.assert_not_called()

@@ -15,16 +15,25 @@ import { ReadOnlyNotice } from "../../widgets/read-only-notice/ReadOnlyNotice";
 import "./ToolSettings.css";
 import { useExceptionHandler } from "../../../hooks/useExceptionHandler.jsx";
 
+const DEPRECATED_TOOL_NOTICE =
+  "This tool is deprecated and no longer supported, so its settings can't be changed. Remove it and add a tool exported from Prompt Studio instead.";
+
 function ToolSettings({ spec, isSpecLoading }) {
   const formRef = createRef(null);
   const [formData, setFormData] = useState({});
   const { sessionDetails } = useSessionStore();
   const { setAlertDetails } = useAlertStore();
   const { toolSettings } = useToolSettingsStore();
-  const { updateMetadata, getMetadata, isLoading } = useWorkflowStore();
+  const { updateMetadata, getMetadata, isLoading, details } =
+    useWorkflowStore();
   const axiosPrivate = useAxiosPrivate();
   const handleException = useExceptionHandler();
-  const canEdit = useWorkflowCanEdit();
+  // The backend refuses edits to a deprecated tool's instance; it can only be removed.
+  const isDeprecated = Boolean(
+    details?.tool_instances?.find((tool) => tool?.id === toolSettings?.id)
+      ?.deprecated,
+  );
+  const canEdit = useWorkflowCanEdit() && !isDeprecated;
 
   // Transform adapter names to IDs for validation compatibility
   const transformAdapterNamesToIds = (metadata, schema) => {
@@ -133,7 +142,8 @@ function ToolSettings({ spec, isSpecLoading }) {
 
   return (
     <div className="tool-settings-layout">
-      {!canEdit && <ReadOnlyNotice />}
+      {isDeprecated && <ReadOnlyNotice message={DEPRECATED_TOOL_NOTICE} />}
+      {!canEdit && !isDeprecated && <ReadOnlyNotice />}
       <div className={canEdit ? undefined : "uneditable"}>
         <RjsfFormLayout
           schema={spec}
