@@ -69,8 +69,9 @@ class SubmitRequest(SubmitSerializer):
     `llm`, `lite_llm` and `x2text`. For `kv` it is optional where the
     deployment runs Unstract's platform models: name none and every role runs
     on them; name your own `llm` and every language-model role runs on yours;
-    name only `x2text` to bring your own OCR. Where the deployment has no
-    platform models, `kv` requires all three, as `table` does.
+    name only `x2text` to bring your own OCR, unless the deployment
+    refuses caller-named OCR, in which case naming any `x2text` is a 400. Where
+    the deployment has no platform models, `kv` requires all three, as `table` does.
     """
 
 
@@ -267,7 +268,10 @@ class ResultResponse(serializers.Serializer):
     usage_summary = serializers.JSONField(
         required=False,
         help_text="`total` is the authoritative billing figure; `by_extractor` "
-        "attributes it. Omitted when `include_metrics=false`.",
+        "attributes it. `total_cost` is the model cost on a job run on your own "
+        "model keys; on a job run on the deployment's platform models or OCR it "
+        "is the deployment's price for the job, or null where none is set. "
+        "Omitted when `include_metrics=false`.",
     )
     extraction_salvaged = serializers.BooleanField(
         required=False,

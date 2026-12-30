@@ -343,6 +343,15 @@ platform models are enabled (`AGENT_KV_PLATFORM_MODELS_ENABLED`, §12):
 | `x2text` only | platform models | yours |
 | `lite_llm` without `llm` | refused with a `400` (`lite_llm needs llm`) | |
 
+**A deployment can refuse your own OCR.** Where platform models are enabled and
+`AGENT_KV_CALLER_OCR_ALLOWED` is `false` (§12), the OCR is always the service's
+own: a `kv` submit that names any `x2text` is refused with a `400` on `adapters`
+(`x2text: OCR is provided by this service; do not send an x2text adapter`).
+Leave `x2text` out and resubmit; naming your own `llm` and `lite_llm` still works.
+The setting defaults to `true`, so a caller who names all three adapters keeps
+working, and it has no effect where platform models are not enabled (there `x2text`
+is required, as above).
+
 A model you name never mixes with a platform model inside the language-model
 roles: naming your own `llm` means none of the job's language-model calls run on
 Unstract's models. Where platform models are **not** enabled (on-prem, and
@@ -1157,6 +1166,10 @@ two submits at the edge cannot both pass.
 
 Which of the two `402` codes applies is the deployment's page policy's choice.
 
+A submit that names an `x2text` on a deployment that does not accept caller-named OCR
+(`AGENT_KV_CALLER_OCR_ALLOWED=false`, §3a) is a plain `400` on `adapters`, not one of
+these codes.
+
 **The check fails closed.** A deployment with no page policy, a policy with no limit
 configured for the organisation, or a check that itself failed, refuses every
 platform-funded submit with `503` `platform_models_unavailable` rather than running
@@ -1698,6 +1711,13 @@ completed, failed and cancelled — so a client branches on one key. They descri
 the job; each extractor keeps its own `success` inside its own block.
 `usage_summary.total` is the billing figure; `by_extractor` exists so a
 multi-extractor job can be attributed. With one extractor they are the same numbers.
+**What `total_cost` means depends on who paid for the models.** On a job run on your own
+model keys it is the model cost the engine reports. On a **platform-funded** job (§3j:
+any part of it on Unstract-run models or OCR, or a free-signup adapter) it is the
+deployment's price for the job, set by the deployment (its `usage_pricer` hook), and
+it is `null` when the deployment sets no price or pricing failed. The engine's own
+spend on a platform-funded job is never shown. Every other `usage_summary` key,
+`pages` included, is the executor's figure whatever the funding.
 A spreadsheet (`.xlsx`, `.xls`) counts as **one page** per extractor, whatever its
 length.
 In `cost_summary.agents`, keys that QA or the challenger re-extract are counted
@@ -3193,6 +3213,21 @@ beyond `docker compose up`:
       are not provided. Turning it off only stops new submits: a job already queued that
       carries `platform:` ids still runs; only `AGENT_KV_EXTRACTION_ENABLED=false` stops
       those (§12).
+    - `AGENT_KV_CALLER_OCR_ALLOWED` (default `true`): whether a caller may name its own
+      `x2text` where platform models are enabled. Set `false` on a deployment that
+      always runs its own OCR: a submit naming any `x2text` is then a `400` (§3a). No
+      effect while `AGENT_KV_PLATFORM_MODELS_ENABLED` is `false`.
+    - Usage reporting (optional, for a deployment that bills by usage). A deployment may
+      install a usage reporter. Each finished billable job (`completed`, or `cancelled`
+      with its result kept; never `failed`, and never the parent of a two-extractor
+      job, whose children are billed) is reported once through it, from the job's
+      terminal step, with worker retries and a maintenance-sweep backstop.
+      The outcome is stored on the job row as `sent`, `not_billed` or `deferred`; it is
+      internal and never appears in the API. `AGENT_KV_USAGE_REPORT_GRACE_SECONDS`
+      (default `3600`) is how long a finished job may sit unreported before the sweep
+      re-queues its report; `AGENT_KV_USAGE_REPORT_MAX_AGE_DAYS` (default `30`) is how
+      old a job may be before the sweep stops trying. A deployment with no reporter
+      queues nothing and is unchanged.
     - Platform-model secrets (needed only when the setting above is `true`). On
       **platform-service**: `PLATFORM_MODELS`, a JSON object mapping each role to
       `{"adapter_id": ..., "adapter_metadata": {...}, "adapter_name": ...}` for ALL FOUR
@@ -3256,6 +3291,9 @@ with the default shown:
 | `AGENT_KV_KV_EXTRACTOR_ENABLED` | `false` | Whether this deployment accepts `kv` submits at all. Set `true` only where the executor fleet drains `celery_executor_agentic_kv`; otherwise a `kv` submit 400s with `extractor 'kv' is not enabled on this deployment`. See §11 item 11. |
 | `AGENT_KV_TABLE_EXTRACTOR_ENABLED` | `true` | Whether this deployment accepts `table` submits at all. Defaults `true`, so OSS and on-prem behave as before; set `false` where only `kv` is served, after which a `table` submit 400s with `extractor 'table' is not enabled on this deployment`. Independent of `AGENT_KV_KV_EXTRACTOR_ENABLED`; `AGENT_KV_EXTRACTION_ENABLED=false` still refuses both. See §11 item 13. |
 | `AGENT_KV_PLATFORM_MODELS_ENABLED` | `false` | Whether a `kv` submit that names no `llm` may run on Unstract-run (platform) models. Leave `false` on deployments without them: the caller then names `llm`, `lite_llm` and `x2text` as before. Turning it off does not stop already-queued jobs that carry `platform:` ids; only `AGENT_KV_EXTRACTION_ENABLED=false` stops them. See §11 item 13. |
+| `AGENT_KV_CALLER_OCR_ALLOWED` | `true` | Whether a caller may name its own `x2text` where `AGENT_KV_PLATFORM_MODELS_ENABLED` is `true`. `false` refuses any submit that names one with a `400` (the service's OCR is used). No effect while platform models are off. Defaults `true`, so callers who name all three adapters keep working. See §3a. |
+| `AGENT_KV_USAGE_REPORT_GRACE_SECONDS` | `3600` | How long a finished billable job may stay unreported to the deployment's usage reporter before the maintenance sweep re-queues its report. Only meaningful where a deployment installs a reporter. See §11 item 13. |
+| `AGENT_KV_USAGE_REPORT_MAX_AGE_DAYS` | `30` | The sweep stops re-queueing a job's usage report once the job is older than this. See §11 item 13. |
 | `AGENT_KV_PLATFORM_MODEL_LABELS` | `{}` | JSON object, role -> display name, echoed in the status document in place of a platform model's internal id. Not secret. A value that is not a JSON object of strings reads as no labels. See §11 item 13. |
 | `PLATFORM_MODELS` *(platform-service, not backend)* | *(unset)* | JSON secret: role -> `{adapter_id, adapter_metadata, adapter_name}` for all four roles `llm`, `lite_llm`, `ink_llm`, `x2text`. Unset (or a role missing) makes a platform job fail at that role's model build with "platform models are not configured". `x2text` should be an LLMWhisperer adapter (highlights are skipped otherwise); enable thinking in `adapter_metadata` on LLM roles where the model supports it. Secret: never log it, never put it on workers. See §11 item 13. |
 | `PLATFORM_MODELS_CALLER_KEY` *(platform-service and `kv` workers, not backend)* | *(unset)* | Secret key a worker presents (header `X-Platform-Models-Key`) to read a platform model from platform-service; the value on the worker must equal platform-service's. Set ONLY on platform-service and on workers that run `kv` extraction, never on a worker that runs model-written code (the `table` extractor) or a sandbox; keep `kv` on its own worker. See §11 item 13. |
@@ -3291,6 +3329,13 @@ In short, with the section that documents each:
   (`platform_models_unavailable`), including on a deployment with no page policy. Batch
   items gain a `code`. Callers on their own LLM keys and their own OCR are never
   capped (§3j).
+- **A deployment can refuse caller-named OCR.** With platform models on and
+  `AGENT_KV_CALLER_OCR_ALLOWED=false`, a `kv` submit naming an `x2text` is a `400`
+  (§3a). The default is `true`: nothing changes unless it is set.
+- **`usage_summary.total_cost` on a platform-funded job is the deployment's price**
+  for the job, or `null` when none is set; on your own model keys it is the model
+  cost, as before (§5). A deployment may also report each finished billable job's
+  usage once through a usage reporter, with two sweep settings (§11 item 13, §12).
 - **`table` has its own setting**, `AGENT_KV_TABLE_EXTRACTOR_ENABLED`, default `true`
   (§12).
 - **`_key` on a list now changes extraction output**: it names the column that

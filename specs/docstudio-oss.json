@@ -133,7 +133,7 @@
         ]
       },
       "AgenticExtractSubmit": {
-        "description": "The documents to extract from, and the extractor to run over them.\n\nSupply the documents as `file` (one), `files`, or `presigned_urls` (fetched\nfrom your own S3 bucket) -- `files` and `presigned_urls` combine, and `file`\ncombines with neither.\n\n**At most 32 documents per request in total, counting `files` and\n`presigned_urls` together.** The per-field `maxItems` below bounds each list\non its own; it cannot express the combined budget, which OpenAPI has no\nkeyword for, so 32 uploads plus 32 presigned URLs validates against this\nschema and is refused with a 400. Size against the total, not the fields.\n\n`extractors` is a JSON array, sent either inline as a string or as its\nown file part. Each entry carries `name` (`kv` or `table`), `keys`, an\noptional `options` object and `adapters`, which names the models and the\nOCR the extraction runs on. For `table`, `adapters` is required and names\n`llm`, `lite_llm` and `x2text`. For `kv` it is optional where the\ndeployment runs Unstract's platform models: name none and every role runs\non them; name your own `llm` and every language-model role runs on yours;\nname only `x2text` to bring your own OCR. Where the deployment has no\nplatform models, `kv` requires all three, as `table` does.",
+        "description": "The documents to extract from, and the extractor to run over them.\n\nSupply the documents as `file` (one), `files`, or `presigned_urls` (fetched\nfrom your own S3 bucket) -- `files` and `presigned_urls` combine, and `file`\ncombines with neither.\n\n**At most 32 documents per request in total, counting `files` and\n`presigned_urls` together.** The per-field `maxItems` below bounds each list\non its own; it cannot express the combined budget, which OpenAPI has no\nkeyword for, so 32 uploads plus 32 presigned URLs validates against this\nschema and is refused with a 400. Size against the total, not the fields.\n\n`extractors` is a JSON array, sent either inline as a string or as its\nown file part. Each entry carries `name` (`kv` or `table`), `keys`, an\noptional `options` object and `adapters`, which names the models and the\nOCR the extraction runs on. For `table`, `adapters` is required and names\n`llm`, `lite_llm` and `x2text`. For `kv` it is optional where the\ndeployment runs Unstract's platform models: name none and every role runs\non them; name your own `llm` and every language-model role runs on yours;\nname only `x2text` to bring your own OCR, unless the deployment\nrefuses caller-named OCR, in which case naming any `x2text` is a 400. Where\nthe deployment has no platform models, `kv` requires all three, as `table` does.",
         "properties": {
           "custom_data": {
             "nullable": true
@@ -828,7 +828,7 @@
             "type": "boolean"
           },
           "usage_summary": {
-            "description": "`total` is the authoritative billing figure; `by_extractor` attributes it. Omitted when `include_metrics=false`."
+            "description": "`total` is the authoritative billing figure; `by_extractor` attributes it. `total_cost` is the model cost on a job run on your own model keys; on a job run on the deployment's platform models or OCR it is the deployment's price for the job, or null where none is set. Omitted when `include_metrics=false`."
           }
         },
         "required": [
