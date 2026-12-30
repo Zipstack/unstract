@@ -2,7 +2,7 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import fs from "fs";
 import path from "path";
-import { defineConfig, loadEnv, transformWithEsbuild } from "vite";
+import { defineConfig, loadEnv, parseAst, transformWithEsbuild } from "vite";
 import svgr from "vite-plugin-svgr";
 
 const EMPTY_MODULE_ID = "\0optional-plugin-empty";
@@ -162,6 +162,84 @@ export function v1PluginMatrix({ dir, distribution = "oss" } = {}) {
   };
 }
 
+/*
+ * Preloads every chunk the app needs before its first render. v0 loads
+ * optional plugins with a top-level `await import()`, and awaits in one chunk
+ * run in turn, so without this the browser finds the plugins one round trip
+ * at a time.
+ */
+export function preloadStartupChunks() {
+  let base;
+  return {
+    name: "preload-startup-chunks",
+    apply: "build",
+    configResolved(config) {
+      base = config.base;
+    },
+    transformIndexHtml: {
+      order: "post",
+      handler(html, { bundle, chunk: entry }) {
+        // The entry renders App through a lazy import as soon as it runs.
+        const startup = new Set([entry.fileName, ...entry.dynamicImports]);
+        for (const fileName of startup) {
+          const chunk = bundle[fileName];
+          if (chunk?.type !== "chunk") {
+            startup.delete(fileName);
+            continue;
+          }
+          for (const file of chunk.imports) {
+            startup.add(file);
+          }
+          for (const source of awaitedImports(chunk.code)) {
+            startup.add(path.posix.join(path.posix.dirname(fileName), source));
+          }
+        }
+        return [...startup]
+          .filter((file) => !html.includes(`/${file}"`))
+          .map((file) => ({
+            tag: "link",
+            attrs: {
+              rel: "modulepreload",
+              crossorigin: true,
+              href: `${base}${file}`,
+            },
+            // In the head, these would compete with the entry script and styles.
+            injectTo: "body",
+          }));
+      },
+    },
+  };
+}
+
+// Vite wraps each `import()` in an arrow function, so a function is searched only
+// inside a top-level `await`; any other function may never run at startup.
+function awaitedImports(code) {
+  const sources = [];
+  const visit = (node, awaited) => {
+    if (!node || typeof node !== "object") {
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (const child of node) {
+        visit(child, awaited);
+      }
+      return;
+    }
+    if (!awaited && /Function|^MethodDefinition$/.test(node.type)) {
+      return;
+    }
+    if (node.type === "ImportExpression" && node.source.value) {
+      sources.push(node.source.value);
+    }
+    const inAwait = awaited || node.type === "AwaitExpression";
+    for (const child of Object.values(node)) {
+      visit(child, inAwait);
+    }
+  };
+  visit(parseAst(code).body, false);
+  return sources;
+}
+
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => {
   // Load env file based on `mode` in the current working directory.
@@ -194,6 +272,7 @@ export default defineConfig(({ mode }) => {
       // SVG as React component support (for `import Logo from './logo.svg?react'`)
       svgr(),
       v1PluginMatrix({ distribution: distribution || "oss" }),
+      preloadStartupChunks(),
     ],
 
     /*
