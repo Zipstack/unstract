@@ -1,4 +1,4 @@
-"""The per-environment switch for offering Multi-Stage in the Studio (UN-3917).
+"""The per-environment switch for offering Multi-Stage in the Studio.
 
 `SimpleTestCase`: no DB, `unit-backend` tier.
 """

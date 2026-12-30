@@ -1,4 +1,4 @@
-"""Opening a job for the Studio's Multi-Stage agent (UN-3917).
+"""Opening a job for the Studio's Multi-Stage agent.
 
 Limiter, storage and adapter lookup are patched: what is pinned is the ORDER
 (refusals, then slot, then copy, then row) and that every failure after the

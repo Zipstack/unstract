@@ -8,15 +8,8 @@ this is the part of a submit that is about the JOB rather than the request:
 the deployment gate, the adapter gate, the caps, the concurrency slot, the
 staged copy of the document, and the row.
 
-Every refusal happens before the slot is taken, and the slot before the copy,
-so a refused run costs nothing.
-
-**No server-side queueing.** A full ceiling refuses here
-(``ConcurrencyLimitReached``) where an API submit would be QUEUED
-(``agent_kv.queueing``). The queue's promoter dispatches with the Agent-KV
-API's callbacks and a stored payload, and the Studio's run needs its own
-callbacks and dispatcher, so it waits in the Studio's run-queue instead. Every
-slot this module gives back is offered to the API queue, as a finalize's is.
+A full ceiling refuses here (``ConcurrencyLimitReached``) rather than queueing:
+the Studio's run needs its own callbacks, so it waits in the Studio's run-queue.
 
 ``SubmitView`` is deliberately not routed through here: it builds a response on
 each failure and resolves review configuration from its key, neither of which
