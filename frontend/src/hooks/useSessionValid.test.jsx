@@ -1,7 +1,8 @@
-import { renderHook } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
 import axios from "axios";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { useAlertStore } from "../store/alert-store";
 import { useSessionStore } from "../store/session-store";
 
 vi.mock("axios");
@@ -104,6 +105,45 @@ describe("useSessionValid", () => {
 
     expect(setOrgUrls()).toEqual(["/api/v1/organization/org-a/set"]);
     expect(details.orgSwitchViaLogin).toBe(false);
+  });
+
+  describe("a rejected organization request (403)", () => {
+    const original = window.location;
+
+    afterEach(() => {
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: original,
+      });
+    });
+
+    it("shows the error without restarting login on HTTPS", async () => {
+      const reload = vi.fn();
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: { href: "https://app.example/", reload },
+      });
+      sessionData.mockResolvedValue({ organization_id: "org-a" });
+      axios
+        .mockResolvedValueOnce({ data: { organizations: ORGS } })
+        .mockRejectedValueOnce({
+          response: {
+            status: 403,
+            data: { detail: "CSRF verification failed" },
+          },
+        });
+
+      const { result } = renderHook(() => useSessionValid());
+      await act(async () => {
+        await result.current();
+      });
+
+      expect(reload).not.toHaveBeenCalled();
+      expect(navigate).not.toHaveBeenCalled();
+      expect(useAlertStore.getState().alertDetails.content).toBe(
+        "CSRF verification failed",
+      );
+    });
   });
 
   describe("a refused sign-in (412)", () => {

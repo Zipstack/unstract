@@ -109,12 +109,8 @@ function useSessionValid() {
       requestOptions["headers"] = {
         "X-CSRFToken": csrfToken,
       };
-      const setOrgRes = await axios(requestOptions).catch((error) => {
-        if (error?.response && error?.response?.status === 403) {
-          navigate("/", { state: null });
-          window.location.reload();
-        }
-      });
+      // Reloading here would repeat a rejected organization request on login.
+      const setOrgRes = await axios(requestOptions);
 
       userAndOrgDetails = setOrgRes?.data?.user;
       userAndOrgDetails["orgName"] = setOrgRes?.data?.organization?.name;
