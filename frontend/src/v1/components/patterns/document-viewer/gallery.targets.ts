@@ -46,4 +46,9 @@ export const GALLERY_IDS = {
   long: "pdf-long",
   targets: "pdf-targets",
   unsupported: "pdf-unsupported",
+  spreadsheet: "spreadsheet-workbook",
 } as const;
+
+/** The generated workbook's shape, for the spreadsheet browser test. */
+export const SPREADSHEET_ROWS = 25_000;
+export const SPREADSHEET_SHEETS = ["Invoices", "Summary"] as const;
