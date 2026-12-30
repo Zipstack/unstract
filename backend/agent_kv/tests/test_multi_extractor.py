@@ -772,7 +772,11 @@ class TestFollowerRelease(MultiExtractorTestCase):
         assert doc["status"] == "running"
         assert doc["extractors"]["kv"]["status"] == "running"
         assert doc["extractors"]["table"]["status"] == "pending"
-        assert doc["extractors"]["kv"]["adapters"] == ADAPTERS
+        # kv's internal fourth role, ink_llm, is filled in with the llm adapter
+        assert doc["extractors"]["kv"]["adapters"] == {
+            **ADAPTERS,
+            "ink_llm": ADAPTERS["llm"],
+        }
         assert "adapters" not in doc
 
     def test_a_leader_that_ends_without_reporting_ocr_still_releases(self):
