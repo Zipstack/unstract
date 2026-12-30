@@ -69,9 +69,7 @@ IMAGES = (
     "backend",
     "frontend",
     "platform-service",
-    "runner",
     "x2text-service",
-    "tool-sidecar",
     "worker-unified",
 )
 

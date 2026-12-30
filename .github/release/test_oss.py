@@ -1708,6 +1708,8 @@ class SyncArgocdParameters(unittest.TestCase):
         self.assertEqual(
             len(params), len({p["name"] for p in params}), params
         )  # each name once
+        # the runner and its tool sidecar are retired: none of their parameters is ever written
+        self.assertEqual([p for p in params if p["name"].startswith("runner.")], [])
         return {p["name"]: p["value"] for p in params}
 
     def test_rc_sync_adds_the_registries(self):
@@ -1719,10 +1721,6 @@ class SyncArgocdParameters(unittest.TestCase):
         self.assertEqual(got["postgresql.enabled"], "false")
         self.assertEqual(got["global.unstract.image.tag"], "v2.0.0-rc.1")
         self.assertEqual(got["backend.image.registry"], self.REG)
-        self.assertEqual(
-            got["runner.configMap.TOOL_SIDECAR_IMAGE_NAME"], f"{self.REG}/tool-sidecar"
-        )
-        self.assertEqual(got["runner.configMap.TOOL_SIDECAR_IMAGE_TAG"], "v2.0.0-rc.1")
 
     def test_non_rc_sync_drops_the_registries(self):
         rc = [
@@ -1752,14 +1750,12 @@ class SyncArgocdParameters(unittest.TestCase):
         self.assertEqual(got["global.unstract.image.tag"], "v2.0.0-rc.1")
         self.assertEqual(got["backend.image.registry"], self.REG)
         self.assertEqual(got["frontend.image.registry"], self.REG)
-        self.assertEqual(got["runner.configMap.TOOL_SIDECAR_IMAGE_TAG"], "v2.0.0-rc.1")
 
     def test_an_rc_revision_pulls_from_cloud_rc(self):
         # no tag anywhere: the chart's own tag at an RC revision is that RC
         got = self.merged([self.OTHER], cloud_rc=self.REG, revision="v1.1.0-rc.2")
         self.assertEqual(got["backend.image.registry"], self.REG)
         self.assertNotIn("global.unstract.image.tag", got)
-        self.assertNotIn("runner.configMap.TOOL_SIDECAR_IMAGE_TAG", got)
 
     def test_an_rc_revision_drops_a_pinned_tag(self):
         # an app pinned to a dev tag; an RC deploys the images its chart names
@@ -1767,7 +1763,6 @@ class SyncArgocdParameters(unittest.TestCase):
         got = self.merged([self.OTHER, pinned], cloud_rc=self.REG, revision="v1.1.0-rc.2")
         self.assertNotIn("global.unstract.image.tag", got)
         self.assertEqual(got["backend.image.registry"], self.REG)
-        self.assertNotIn("runner.configMap.TOOL_SIDECAR_IMAGE_TAG", got)
         # a branch revision keeps it
         got = self.merged([self.OTHER, pinned], cloud_rc=self.REG, revision="main")
         self.assertEqual(got["global.unstract.image.tag"], "snapshot.1018")
@@ -1784,21 +1779,20 @@ class SyncArgocdParameters(unittest.TestCase):
             self.assertIn("RELSTATE_AR_CLOUD_RC, which is unset", r.stderr, kwargs)
             self.assertEqual(r.stdout, "", kwargs)
 
-    def test_the_sidecar_tag_follows_a_tag_parameter(self):
-        # no tag parameter: the chart's tag and sidecar tag are the same anchor
-        got = self.merged(
-            [
-                self.OTHER,
-                {"name": "runner.configMap.TOOL_SIDECAR_IMAGE_TAG", "value": "x"},
-            ],
-            cloud_rc=self.REG,
-            revision="v1.1.0-rc.2",
-        )
-        self.assertNotIn("runner.configMap.TOOL_SIDECAR_IMAGE_TAG", got)
-        self.assertEqual(
-            self.merged([self.OTHER], "v2.0.0"),
-            {"postgresql.enabled": "false", "global.unstract.image.tag": "v2.0.0"},
-        )
+    def test_retired_runner_parameters_are_dropped(self):
+        retired = [
+            {"name": "runner.image.registry", "value": self.REG},
+            {"name": "runner.configMap.TOOL_SIDECAR_IMAGE_NAME", "value": "x"},
+            {"name": "runner.configMap.TOOL_SIDECAR_IMAGE_TAG", "value": "x"},
+        ]
+        for kwargs in (
+            {"cloud_rc": self.REG, "revision": "v1.1.0-rc.2"},
+            {"tag": "v2.0.0"},
+            {"tag": "snapshot.7"},
+            {},
+        ):
+            got = self.merged([self.OTHER, *retired], **kwargs)
+            self.assertEqual(got["postgresql.enabled"], "false", kwargs)
 
     def test_cloud_rc_is_not_taken_without_an_rc_tag(self):
         for tag in ("v2.0.0", "rc.3"):
@@ -1818,19 +1812,11 @@ class SyncArgocdParameters(unittest.TestCase):
                 for s in (
                     "frontend",
                     "backend",
-                    "runner",
                     "platform",
                     "x2text",
                     "worker",
                 ):
                     self.assertEqual(got[f"{s}.image.registry"], self.DEV, s)
-                self.assertEqual(
-                    got["runner.configMap.TOOL_SIDECAR_IMAGE_NAME"],
-                    f"{self.DEV}/tool-sidecar",
-                )
-                self.assertEqual(
-                    got["runner.configMap.TOOL_SIDECAR_IMAGE_TAG"], "snapshot.7"
-                )
         for tag in ("my-branch-fix", "v1.2.0-rc.1-snapshot", "rc.3a", "v2.0"):
             self.assertEqual(
                 self.merged([self.OTHER], tag)["backend.image.registry"], self.DEV, tag
@@ -1858,14 +1844,12 @@ class SyncArgocdParameters(unittest.TestCase):
         ):
             got = self.merged(current, cloud_rc=reg, values=values, **kwargs)
             self.assertEqual(got, {"postgresql.enabled": "false"}, kwargs)
-        # an image tag still moves the sidecar tag with it
         got = self.merged([self.OTHER], "v2.0.0-rc.1", reg, values=values)
         self.assertEqual(
             got,
             {
                 "postgresql.enabled": "false",
                 "global.unstract.image.tag": "v2.0.0-rc.1",
-                "runner.configMap.TOOL_SIDECAR_IMAGE_TAG": "v2.0.0-rc.1",
             },
         )
 
@@ -1878,10 +1862,6 @@ class SyncArgocdParameters(unittest.TestCase):
                 [self.OTHER], cloud_rc=self.REG, revision="v1.1.0-rc.2", values=v
             )
             self.assertEqual(got["backend.image.registry"], self.REG)
-            self.assertEqual(
-                got["runner.configMap.TOOL_SIDECAR_IMAGE_NAME"],
-                f"{self.REG}/tool-sidecar",
-            )
 
     def test_only_global_image_registry_naming_cloud_rc_counts(self):
         values, reg = self.staging_values()
@@ -1905,11 +1885,6 @@ class SyncArgocdParameters(unittest.TestCase):
                 [self.OTHER], tag, reg, revision, values=values, env_file="staging"
             )
             self.assertEqual(got["backend.image.registry"], self.STABLE, tag)
-            self.assertEqual(
-                got["runner.configMap.TOOL_SIDECAR_IMAGE_NAME"],
-                f"{self.STABLE}/tool-sidecar",
-            )
-            self.assertNotIn("runner.configMap.TOOL_SIDECAR_IMAGE_TAG", got)
         # a dev app keeps the chart's registry
         got = self.merged([self.OTHER], "v0.189.0", reg)
         self.assertNotIn("backend.image.registry", got)
@@ -2264,11 +2239,6 @@ cat {d}/values
             r, params = self.sync(self.APP, APP_NAME=app, IMAGE_TAG=tag, CLOUD_RC=RC)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertEqual(params["backend.image.registry"], cloud_registry(), tag)
-            self.assertEqual(
-                params["runner.configMap.TOOL_SIDECAR_IMAGE_NAME"],
-                f"{cloud_registry()}/tool-sidecar",
-            )
-            self.assertNotIn("runner.configMap.TOOL_SIDECAR_IMAGE_TAG", params)
             self.assertFalse(os.path.exists(os.path.join(self.d, "gh.log")), tag)
         # a release-line RC tag kept on the app is still read for
         kept = {
@@ -2342,11 +2312,9 @@ cat {d}/values
         stable = "us-central1-docker.pkg.dev/p/unstract"
         regs = {
             f"{s}.image.registry": stable
-            for s in ("frontend", "backend", "runner", "platform", "x2text", "worker")
+            for s in ("frontend", "backend", "platform", "x2text", "worker")
         }
-        regs["runner.configMap.TOOL_SIDECAR_IMAGE_NAME"] = f"{stable}/tool-sidecar"
-        rc_regs = {k: RC_HOST for k in regs if k.endswith("registry")}
-        rc_regs["runner.configMap.TOOL_SIDECAR_IMAGE_NAME"] = f"{RC_HOST}/tool-sidecar"
+        rc_regs = {k: RC_HOST for k in regs}
         app = self.app("main", **{"global.unstract.image.tag": "v1.1.0-rc.2", **regs})
         for revision in ("main", "feature/x"):
             r, params = self.sync(app, TARGET_REVISION=revision, CLOUD_RC=RC)
@@ -2355,7 +2323,6 @@ cat {d}/values
                 params,
                 {
                     "global.unstract.image.tag": "v1.1.0-rc.2",
-                    "runner.configMap.TOOL_SIDECAR_IMAGE_TAG": "v1.1.0-rc.2",
                     **rc_regs,
                 },
             )
@@ -2570,7 +2537,7 @@ cat {d}/values
             if f.endswith("-docker-build-push.yaml")
             and f != "cloud-multi-doc-service-docker-build-push.yaml"
         ) + ["dev-live-update-image.yaml"]
-        self.assertEqual(len(files), 12)
+        self.assertEqual(len(files), 10)
 
         def block(text):
             a = text.index("      - name: Image kind\n")
@@ -2727,9 +2694,9 @@ cat {d}/values
         if drift:
             open(os.path.join(self.d, "drift"), "w").close()
         r = self.bash(
-            step("cloud-runner-docker-build-push.yaml", "Skip if already pushed"),
+            step("cloud-x2text-service-docker-build-push.yaml", "Skip if already pushed"),
             TAG=tag,
-            IMAGES="c/runner o/runner",
+            IMAGES="c/x2text-service o/x2text-service",
             PATH=f"{git}:{self.d}:{os.environ['PATH']}",
         )
         out = {}
@@ -2741,7 +2708,10 @@ cat {d}/values
 
     def test_skip_when_every_root_has_the_rc(self):
         r, out, copies = self.skip(
-            {"c/runner:v1.2.0-rc.1": "sha256:a", "o/runner:v1.2.0-rc.1": "sha256:a"}
+            {
+                "c/x2text-service:v1.2.0-rc.1": "sha256:a",
+                "o/x2text-service:v1.2.0-rc.1": "sha256:a",
+            }
         )
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual((out, copies), ("revision=r1\nskip=true\n", ""))
@@ -2753,15 +2723,17 @@ cat {d}/values
         self.assertIn("not pushed yet", r.stdout)
 
     def test_copy_the_rc_to_a_root_that_lacks_it(self):
-        r, out, copies = self.skip({"o/runner:v1.2.0-rc.1": "sha256:a"})
+        r, out, copies = self.skip({"o/x2text-service:v1.2.0-rc.1": "sha256:a"})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(out, "revision=r1\nskip=true\n")
-        self.assertEqual(copies, "o/runner:v1.2.0-rc.1@sha256:a c/runner:v1.2.0-rc.1\n")
-        with open(os.path.join(self.d, "img", "c_runner_v1.2.0-rc.1")) as fh:
+        self.assertEqual(
+            copies, "o/x2text-service:v1.2.0-rc.1@sha256:a c/x2text-service:v1.2.0-rc.1\n"
+        )
+        with open(os.path.join(self.d, "img", "c_x2text-service_v1.2.0-rc.1")) as fh:
             self.assertEqual(fh.read().strip(), "sha256:a")
 
     def test_copy_refuses_another_digest(self):
-        r, out, _ = self.skip({"c/runner:v1.2.0-rc.1": "sha256:a"}, drift=True)
+        r, out, _ = self.skip({"c/x2text-service:v1.2.0-rc.1": "sha256:a"}, drift=True)
         self.assertEqual(r.returncode, 1)
         self.assertEqual(out, "revision=r1\n")
         self.assertIn("landed at sha256:other, not sha256:a", r.stdout)
@@ -2771,33 +2743,37 @@ cat {d}/values
         self.assertEqual(r.returncode, 1)
         self.assertEqual(out, "revision=r1\n")
         self.assertIn(
-            "cannot inspect c/runner:v1.2.0-rc.1: ERROR: unauthorized", r.stdout
+            "cannot inspect c/x2text-service:v1.2.0-rc.1: ERROR: unauthorized", r.stdout
         )
 
     def test_skip_fails_when_an_image_config_cannot_be_read(self):
         r, out, copies = self.skip(
-            {"c/runner:v1.2.0-rc.1": "sha256:a"}, config_err="ERROR: unauthorized"
+            {"c/x2text-service:v1.2.0-rc.1": "sha256:a"}, config_err="ERROR: unauthorized"
         )
         self.assertEqual(r.returncode, 1)
         self.assertEqual((out, copies), ("revision=r1\n", ""))
-        self.assertIn("cannot inspect c/runner:v1.2.0-rc.1@sha256:a", r.stdout)
+        self.assertIn("cannot inspect c/x2text-service:v1.2.0-rc.1@sha256:a", r.stdout)
         self.assertNotIn("was built from", r.stdout)
 
     def test_skip_leaves_other_tags_alone(self):
         for tag in ("rc.12", "v1.2.0", "v1.2.0-rc.1-snapshot", "dev-abc"):
             self.setUp()
             r, out, _ = self.skip(
-                {f"c/runner:{tag}": "sha256:a", f"o/runner:{tag}": "sha256:a"}, tag=tag
+                {
+                    f"c/x2text-service:{tag}": "sha256:a",
+                    f"o/x2text-service:{tag}": "sha256:a",
+                },
+                tag=tag,
             )
             self.assertEqual((r.returncode, out), (0, "revision=r1\n"), tag)
 
     def test_skip_refuses_an_image_of_another_commit(self):
         other = self.LABELLED.replace("r1", "r0")
         for images in (
-            {"c/runner:v1.2.0-rc.1": ("sha256:a", other)},
+            {"c/x2text-service:v1.2.0-rc.1": ("sha256:a", other)},
             {
-                "c/runner:v1.2.0-rc.1": "sha256:a",
-                "o/runner:v1.2.0-rc.1": ("sha256:a", other),
+                "c/x2text-service:v1.2.0-rc.1": "sha256:a",
+                "o/x2text-service:v1.2.0-rc.1": ("sha256:a", other),
             },
         ):
             with self.subTest(images=images):
@@ -2811,7 +2787,8 @@ cat {d}/values
 
     def test_skip_refuses_an_unlabelled_image(self):
         r, out, copies = self.skip(
-            {"c/runner:v1.2.0-rc.1": "sha256:a"}, config='{"config": {}, "rootfs": {}}'
+            {"c/x2text-service:v1.2.0-rc.1": "sha256:a"},
+            config='{"config": {}, "rootfs": {}}',
         )
         self.assertEqual(r.returncode, 1)
         self.assertEqual((out, copies), ("revision=r1\n", ""))
@@ -2829,14 +2806,14 @@ cat {d}/values
             )
 
         r, out, _ = self.skip(
-            {"c/runner:v1.2.0-rc.1": "sha256:a"}, config=per_platform("r1", "r1")
+            {"c/x2text-service:v1.2.0-rc.1": "sha256:a"}, config=per_platform("r1", "r1")
         )
         self.assertEqual(
             (r.returncode, out), (0, "revision=r1\nskip=true\n"), r.stdout + r.stderr
         )
         self.setUp()
         r, out, _ = self.skip(
-            {"c/runner:v1.2.0-rc.1": "sha256:a"}, config=per_platform("r1", "r0")
+            {"c/x2text-service:v1.2.0-rc.1": "sha256:a"}, config=per_platform("r1", "r0")
         )
         self.assertEqual(r.returncode, 1)
         self.assertIn("was built from r0 r1, not r1", r.stdout)
@@ -2848,7 +2825,7 @@ cat {d}/values
             if f.endswith("-docker-build-push.yaml")
             and f != "cloud-multi-doc-service-docker-build-push.yaml"
         )
-        self.assertEqual(len(files), 11)
+        self.assertEqual(len(files), 9)
         want = step("cloud-backend-docker-build-push.yaml", "Skip if already pushed")
         for f in files:
             self.assertEqual(step(f, "Skip if already pushed"), want, f)
@@ -2915,7 +2892,7 @@ cat {d}/values
             ]
             return [line.strip() for line in block.split("\n") if "_RC:" in line]
 
-        self.assertEqual(len(files), 11)
+        self.assertEqual(len(files), 9)
         self.assertEqual(len(env("cloud-backend-docker-build-push.yaml")), 2)
         for f in files:
             self.assertEqual(roots(f), roots("cloud-backend-docker-build-push.yaml"), f)
@@ -2970,7 +2947,7 @@ cat {d}/values
             self.assertEqual(tuple(re.findall(r"[\w-]+", m)), rs.IMAGES)
 
     def test_missing_images_reads_the_target_kind(self):
-        built = {"on-prem/backend", "on-prem/frontend", "cloud/runner"}
+        built = {"on-prem/backend", "on-prem/frontend", "cloud/x2text-service"}
         with (
             mock.patch.object(rs, "TARGETS", rs.REPOS["unstract-cloud"][0]),
             mock.patch.object(
@@ -5020,7 +4997,7 @@ class PublishWorkflow(Workflow):
     def test_publish_needs_the_version_on_every_image(self):
         self.release("ee-v1.6.0", "v1.6.0")
         self.release("ee-v1.7.0-rc.1", "v1.7.0-rc.1", "v1.7.0")
-        self.write("reg-cloud_runner.jsonl", "")  # its retag failed
+        self.write("reg-cloud_x2text-service.jsonl", "")  # its retag failed
         r = self.run_step(
             inline("publish.yaml", "Plan"),
             VERSION="v1.7.0",
@@ -5029,7 +5006,8 @@ class PublishWorkflow(Workflow):
         )
         self.assertEqual(r.returncode, 1)
         self.assertIn(
-            "::error::cloud/runner lack v1.7.0: cloud has not promoted v1.7.0", r.stdout
+            "::error::cloud/x2text-service lack v1.7.0: cloud has not promoted v1.7.0",
+            r.stdout,
         )
 
     def test_a_side_with_no_pin_skips_oss(self):
