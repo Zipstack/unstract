@@ -1976,6 +1976,46 @@
         "note": "litellm has 0 nvidia_nim vision models; the adapter routes through custom_openai anyway"
       }
     },
+    "atlascloud": {
+      "adapter": "atlascloud",
+      "display_name": "Atlas Cloud",
+      "litellm_model_prefix": "custom_openai/ (api_base https://api.atlascloud.ai/v1)",
+      "kind": "pass_through",
+      "published_limit": "none",
+      "governed_by": "Atlas Cloud's OpenAI-compatible endpoint serves vendor/model ids (deepseek-ai/*, qwen/*, moonshotai/*, ...) from each model's own serving stack. Atlas Cloud does not publish per-request image count or byte limits; the limits are those of the model behind the id. Probe before relying on them.",
+      "defaults": {
+        "max_images_per_request": {
+          "value": null,
+          "confidence": "unverified",
+          "source": null,
+          "note": "no published limit; real limit set by the server/upstream (see governed_by)"
+        },
+        "max_request_bytes": {
+          "value": null,
+          "confidence": "unverified",
+          "source": null,
+          "note": "no published limit; real limit set by the server/upstream (see governed_by)"
+        },
+        "max_image_bytes": {
+          "value": null,
+          "confidence": "unverified",
+          "source": null,
+          "note": "no published limit; real limit set by the server/upstream (see governed_by)"
+        },
+        "max_image_px": {
+          "value": null,
+          "confidence": "unverified",
+          "source": null,
+          "note": "no published limit; real limit set by the server/upstream (see governed_by)"
+        }
+      },
+      "model_overrides": [],
+      "vision_models": {
+        "litellm_supports_vision_count": 0,
+        "families": {},
+        "note": "litellm has no atlascloud provider; the adapter routes through custom_openai"
+      }
+    },
     "anyscale": {
       "adapter": "anyscale",
       "display_name": "Anyscale",
