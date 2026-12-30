@@ -3023,11 +3023,7 @@ beyond `docker compose up`:
 ## 12. Environment reference
 
 Every `AGENT_KV_*` setting in `backend/backend/settings/base.py`, with the
-default shown. Two of them were missing from this table until now
-(`AGENT_KV_CACHE_TTL_DAYS`, `AGENT_KV_WEBHOOK_INSECURE_ALLOW_HTTP_PRIVATE`), so
-if you are adding a setting, add its row here in the same change — the table is
-only as complete as the last person made it, and it claimed to be exhaustive
-while it was not.
+default shown. If you add a setting, add its row here in the same change.
 
 Most are a bare `os.environ.get`; `AGENT_KV_PATH_PREFIX` and
 `AGENT_KV_STORAGE_DIR_PREFIX` are normalised or validated on the way in, and
@@ -3047,6 +3043,8 @@ having a constant default.
 | `AGENT_KV_MAX_HITL_RULES_BYTES` | `20000` | Byte cap on the submit `hitl_rules` object. Stored on the job row for the life of the job, and the decision text derived from it is stored and echoed too. |
 | `AGENT_KV_MAX_SCHEMA_BYTES` | `262144` | Byte cap on the raw `keys` JSON document (256 KiB). |
 | `AGENT_KV_RESULT_TTL_DAYS` | `7` | Result retention window (and a cancelled job's input, which rides the same TTL — a completed/failed job's input is deleted immediately at finalize instead), stamped at submit time (see [§6](#9-retention-and-ttl)). |
+| `AGENT_KV_CACHE_TTL_DAYS` | `AGENT_KV_RESULT_TTL_DAYS` (`7`) | Age at which OCR document-cache entries (`{prefix}/{org}/cache/…`) are swept. Defaults to the result TTL so cached document text never outlives the job data it came from. The entries are content-addressed with no job row, so they have a sweep of their own. |
+| `AGENT_KV_WEBHOOK_INSECURE_ALLOW_HTTP_PRIVATE` | `false` | Test/dev only. Waives the https-and-public-host rule on `webhook_url` at submit and at delivery (one switch, honoured on both sides), and when a key's notification is saved. Leave unset in production. |
 | `AGENT_KV_MAX_TIMEOUT_SECONDS` | `300` | Upper bound on the submit `timeout` (synchronous-wait) field. |
 | `AGENT_KV_CONCURRENT_LIMIT` | `5` | **Default** ceiling on an organization's concurrently-extracting jobs (own Redis namespace); an `AgentKVOrganizationRateLimit` row overrides it per organization. Counted per extractor RUN, not per request, so a job naming both extractors (§3f) takes two — but not at the same moment: only the OCR leader is slotted at submit, and a follower takes its slot when its leader's OCR finishes and it is dispatched, so it holds none while it waits. A follower that still cannot get one when its turn comes is retried on the next release or sweep tick, and is failed on the same `AGENT_KV_MAX_QUEUE_WAIT_SECONDS` budget as a queued job. Exceeding it **queues** rather than refusing — see [`AGENT_KV_RATE_LIMITING.md`](AGENT_KV_RATE_LIMITING.md) for the operator commands. Fails **closed** (429 `limiter_unavailable`) when Redis is unreachable, since a job accepted then could not be promoted either — see `AGENT_KV_LIMITER_FAIL_OPEN`. |
 | `AGENT_KV_GLOBAL_CONCURRENT_LIMIT` | `0` *(disabled)* | Platform-wide ceiling across every organization, enforced in the same atomic script as the per-org one. `0` disables it, and is the default because no deployment has ever set the per-org sibling — the chart derives the real figure from the worker pool that serves the jobs. A guard against oversubscribing that pool, not a measured capacity. Exceeding it queues, and an unreachable Redis fails **closed**, exactly as above. |
