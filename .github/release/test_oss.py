@@ -1829,7 +1829,6 @@ class SyncArgocdParameters(unittest.TestCase):
             got["runner.configMap.TOOL_SIDECAR_IMAGE_NAME"], f"{self.DEV}/tool-sidecar"
         )
         self.assertEqual(got["runner.configMap.TOOL_SIDECAR_IMAGE_TAG"], "snapshot.7")
-        # no registry parameters at all: none for the runner either
         got = self.merged([self.OTHER], "v2.0.0", runner=True)
         self.assertEqual(
             got, {"postgresql.enabled": "false", "global.unstract.image.tag": "v2.0.0"}

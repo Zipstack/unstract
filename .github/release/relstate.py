@@ -72,13 +72,13 @@ IMAGES = (
     "x2text-service",
     "worker-unified",
 )
-# Also built and retagged for a commit whose chart still has the runner templates, as older release lines do.
+# Also built and retagged for a commit whose chart still has the runner templates.
 RUNNER_IMAGES = ("runner", "tool-sidecar")
 RUNNER_TEMPLATES = "charts/unstract-platform/templates/runner"
 
 
 def ships_runner(repo, ref):
-    """Whether the chart at ref still deploys the runner, so its images include RUNNER_IMAGES."""
+    """True when the chart at ref has RUNNER_TEMPLATES, so its images include RUNNER_IMAGES."""
     sha = rm.resolve(repo, ref)
     if not sha:
         raise RuntimeError(f"no commit {ref}")
@@ -86,7 +86,7 @@ def ships_runner(repo, ref):
 
 
 def images(runner):
-    """The images a commit ships; runner is ships_runner of that commit."""
+    """runner: ships_runner of the commit."""
     return IMAGES + RUNNER_IMAGES if runner else IMAGES
 
 
