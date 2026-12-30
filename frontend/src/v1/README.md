@@ -30,6 +30,7 @@ and rules.
 - `components/ui/display`: cards, badges, status chips, run history, avatars,
   stat tiles, key-value lists, separators, scroll areas.
 - `components/ui/feedback`: toasts (`notify()`), alerts, skeletons, progress.
+- `components/ui/file-input`: drop zones, file rows, upload queues.
 - `components/ui/form`: text inputs and `Field`.
 - `components/ui/list-toolbar`: search, filters and sort above a list.
 - `components/ui/menu`: dropdown and context menus, command palette.
