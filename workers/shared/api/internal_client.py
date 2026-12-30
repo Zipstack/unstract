@@ -703,6 +703,15 @@ class InternalAPIClient(CachedAPIClientMixin):
             )
             return response
         except Exception as e:
+            # A 422 is the backend's answer that some tools failed validation: its body
+            # has the per-tool errors, in the same format as a 200.
+            if (
+                isinstance(e, APIRequestError)
+                and e.status_code == 422
+                and isinstance(e.payload, dict)
+                and e.payload.get("errors")
+            ):
+                return e.payload
             logger.exception(f"Tool validation API call failed: {e}")
             # Return error response in expected format
             return {

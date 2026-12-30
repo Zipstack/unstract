@@ -1667,17 +1667,34 @@ class SyncArgocdParameters(unittest.TestCase):
 
     STABLE = "s-docker.pkg.dev/p/stable"
 
+    PROBE = {
+        True: "exit 0",
+        False: 'echo "gh: Not Found (HTTP 404)" >&2; exit 1',
+        "fail": 'echo "gh: Server Error (HTTP 502)" >&2; exit 1',
+    }
+
     def merge(
-        self, current, tag="", cloud_rc="", revision="main", values="", env_file=""
+        self,
+        current,
+        tag="",
+        cloud_rc="",
+        revision="main",
+        values="",
+        env_file="",
+        runner=False,
     ):
-        """Run the step; a test that passes the values file gh returns runs as staging."""
+        """Run the step; a test that passes the values file gh returns runs as staging. runner is how gh answers the
+        read of the chart's runner templates at the revision: there (True), absent (False) or failing ("fail").
+        """
         env_file = env_file or ("staging" if values else "")
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
         with open(os.path.join(d, "values"), "w") as fh:
             fh.write(values)
         with open(os.path.join(d, "gh"), "w") as fh:
-            fh.write(f"#!/bin/sh\ncat {d}/values\n")
+            fh.write(
+                f'#!/bin/sh\ncase "$*" in *templates/runner*) {self.PROBE[runner]};; esac\ncat {d}/values\n'
+            )
         os.chmod(os.path.join(d, "gh"), 0o755)
         return subprocess.run(
             [
@@ -1708,6 +1725,8 @@ class SyncArgocdParameters(unittest.TestCase):
         self.assertEqual(
             len(params), len({p["name"] for p in params}), params
         )  # each name once
+        if not kwargs.get("runner"):
+            self.assertEqual([p for p in params if p["name"].startswith("runner.")], [])
         return {p["name"]: p["value"] for p in params}
 
     def test_rc_sync_adds_the_registries(self):
@@ -1719,10 +1738,6 @@ class SyncArgocdParameters(unittest.TestCase):
         self.assertEqual(got["postgresql.enabled"], "false")
         self.assertEqual(got["global.unstract.image.tag"], "v2.0.0-rc.1")
         self.assertEqual(got["backend.image.registry"], self.REG)
-        self.assertEqual(
-            got["runner.configMap.TOOL_SIDECAR_IMAGE_NAME"], f"{self.REG}/tool-sidecar"
-        )
-        self.assertEqual(got["runner.configMap.TOOL_SIDECAR_IMAGE_TAG"], "v2.0.0-rc.1")
 
     def test_non_rc_sync_drops_the_registries(self):
         rc = [
@@ -1752,14 +1767,12 @@ class SyncArgocdParameters(unittest.TestCase):
         self.assertEqual(got["global.unstract.image.tag"], "v2.0.0-rc.1")
         self.assertEqual(got["backend.image.registry"], self.REG)
         self.assertEqual(got["frontend.image.registry"], self.REG)
-        self.assertEqual(got["runner.configMap.TOOL_SIDECAR_IMAGE_TAG"], "v2.0.0-rc.1")
 
     def test_an_rc_revision_pulls_from_cloud_rc(self):
         # no tag anywhere: the chart's own tag at an RC revision is that RC
         got = self.merged([self.OTHER], cloud_rc=self.REG, revision="v1.1.0-rc.2")
         self.assertEqual(got["backend.image.registry"], self.REG)
         self.assertNotIn("global.unstract.image.tag", got)
-        self.assertNotIn("runner.configMap.TOOL_SIDECAR_IMAGE_TAG", got)
 
     def test_an_rc_revision_drops_a_pinned_tag(self):
         # an app pinned to a dev tag; an RC deploys the images its chart names
@@ -1767,7 +1780,6 @@ class SyncArgocdParameters(unittest.TestCase):
         got = self.merged([self.OTHER, pinned], cloud_rc=self.REG, revision="v1.1.0-rc.2")
         self.assertNotIn("global.unstract.image.tag", got)
         self.assertEqual(got["backend.image.registry"], self.REG)
-        self.assertNotIn("runner.configMap.TOOL_SIDECAR_IMAGE_TAG", got)
         # a branch revision keeps it
         got = self.merged([self.OTHER, pinned], cloud_rc=self.REG, revision="main")
         self.assertEqual(got["global.unstract.image.tag"], "snapshot.1018")
@@ -1784,20 +1796,42 @@ class SyncArgocdParameters(unittest.TestCase):
             self.assertIn("RELSTATE_AR_CLOUD_RC, which is unset", r.stderr, kwargs)
             self.assertEqual(r.stdout, "", kwargs)
 
-    def test_the_sidecar_tag_follows_a_tag_parameter(self):
-        # no tag parameter: the chart's tag and sidecar tag are the same anchor
-        got = self.merged(
-            [
-                self.OTHER,
-                {"name": "runner.configMap.TOOL_SIDECAR_IMAGE_TAG", "value": "x"},
-            ],
-            cloud_rc=self.REG,
-            revision="v1.1.0-rc.2",
-        )
-        self.assertNotIn("runner.configMap.TOOL_SIDECAR_IMAGE_TAG", got)
+    def test_retired_runner_parameters_are_dropped(self):
+        retired = [
+            {"name": "runner.image.registry", "value": self.REG},
+            {"name": "runner.configMap.TOOL_SIDECAR_IMAGE_NAME", "value": "x"},
+            {"name": "runner.configMap.TOOL_SIDECAR_IMAGE_TAG", "value": "x"},
+        ]
+        for kwargs in (
+            {"cloud_rc": self.REG, "revision": "v1.1.0-rc.2"},
+            {"tag": "v2.0.0"},
+            {"tag": "snapshot.7"},
+            {},
+        ):
+            got = self.merged([self.OTHER, *retired], **kwargs)
+            self.assertEqual(got["postgresql.enabled"], "false", kwargs)
+
+    def test_a_chart_with_the_runner_keeps_its_parameters(self):
+        for runner in (True, "fail"):  # an unreadable chart is taken to have it
+            got = self.merged([self.OTHER], "v2.0.0-rc.1", self.REG, runner=runner)
+            self.assertEqual(got["runner.image.registry"], self.REG, runner)
+            self.assertEqual(
+                got["runner.configMap.TOOL_SIDECAR_IMAGE_NAME"],
+                f"{self.REG}/tool-sidecar",
+                runner,
+            )
+            self.assertEqual(
+                got["runner.configMap.TOOL_SIDECAR_IMAGE_TAG"], "v2.0.0-rc.1", runner
+            )
+        got = self.merged([self.OTHER], "snapshot.7", runner=True)
+        self.assertEqual(got["runner.image.registry"], self.DEV)
         self.assertEqual(
-            self.merged([self.OTHER], "v2.0.0"),
-            {"postgresql.enabled": "false", "global.unstract.image.tag": "v2.0.0"},
+            got["runner.configMap.TOOL_SIDECAR_IMAGE_NAME"], f"{self.DEV}/tool-sidecar"
+        )
+        self.assertEqual(got["runner.configMap.TOOL_SIDECAR_IMAGE_TAG"], "snapshot.7")
+        got = self.merged([self.OTHER], "v2.0.0", runner=True)
+        self.assertEqual(
+            got, {"postgresql.enabled": "false", "global.unstract.image.tag": "v2.0.0"}
         )
 
     def test_cloud_rc_is_not_taken_without_an_rc_tag(self):
@@ -1818,19 +1852,11 @@ class SyncArgocdParameters(unittest.TestCase):
                 for s in (
                     "frontend",
                     "backend",
-                    "runner",
                     "platform",
                     "x2text",
                     "worker",
                 ):
                     self.assertEqual(got[f"{s}.image.registry"], self.DEV, s)
-                self.assertEqual(
-                    got["runner.configMap.TOOL_SIDECAR_IMAGE_NAME"],
-                    f"{self.DEV}/tool-sidecar",
-                )
-                self.assertEqual(
-                    got["runner.configMap.TOOL_SIDECAR_IMAGE_TAG"], "snapshot.7"
-                )
         for tag in ("my-branch-fix", "v1.2.0-rc.1-snapshot", "rc.3a", "v2.0"):
             self.assertEqual(
                 self.merged([self.OTHER], tag)["backend.image.registry"], self.DEV, tag
@@ -1858,14 +1884,12 @@ class SyncArgocdParameters(unittest.TestCase):
         ):
             got = self.merged(current, cloud_rc=reg, values=values, **kwargs)
             self.assertEqual(got, {"postgresql.enabled": "false"}, kwargs)
-        # an image tag still moves the sidecar tag with it
         got = self.merged([self.OTHER], "v2.0.0-rc.1", reg, values=values)
         self.assertEqual(
             got,
             {
                 "postgresql.enabled": "false",
                 "global.unstract.image.tag": "v2.0.0-rc.1",
-                "runner.configMap.TOOL_SIDECAR_IMAGE_TAG": "v2.0.0-rc.1",
             },
         )
 
@@ -1878,10 +1902,6 @@ class SyncArgocdParameters(unittest.TestCase):
                 [self.OTHER], cloud_rc=self.REG, revision="v1.1.0-rc.2", values=v
             )
             self.assertEqual(got["backend.image.registry"], self.REG)
-            self.assertEqual(
-                got["runner.configMap.TOOL_SIDECAR_IMAGE_NAME"],
-                f"{self.REG}/tool-sidecar",
-            )
 
     def test_only_global_image_registry_naming_cloud_rc_counts(self):
         values, reg = self.staging_values()
@@ -1905,11 +1925,6 @@ class SyncArgocdParameters(unittest.TestCase):
                 [self.OTHER], tag, reg, revision, values=values, env_file="staging"
             )
             self.assertEqual(got["backend.image.registry"], self.STABLE, tag)
-            self.assertEqual(
-                got["runner.configMap.TOOL_SIDECAR_IMAGE_NAME"],
-                f"{self.STABLE}/tool-sidecar",
-            )
-            self.assertNotIn("runner.configMap.TOOL_SIDECAR_IMAGE_TAG", got)
         # a dev app keeps the chart's registry
         got = self.merged([self.OTHER], "v0.189.0", reg)
         self.assertNotIn("backend.image.registry", got)
@@ -2035,6 +2050,7 @@ esac
 """)
         with open(os.path.join(d, "gh"), "w") as fh:
             fh.write(f"""#!/bin/sh
+case "$*" in *templates/runner*) echo "gh: Not Found (HTTP 404)" >&2; exit 1;; esac
 echo "$*" >> {d}/gh.log
 [ -e {d}/values ] || {{ echo "HTTP 404: Not Found" >&2; exit 1; }}
 cat {d}/values
@@ -2264,11 +2280,6 @@ cat {d}/values
             r, params = self.sync(self.APP, APP_NAME=app, IMAGE_TAG=tag, CLOUD_RC=RC)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertEqual(params["backend.image.registry"], cloud_registry(), tag)
-            self.assertEqual(
-                params["runner.configMap.TOOL_SIDECAR_IMAGE_NAME"],
-                f"{cloud_registry()}/tool-sidecar",
-            )
-            self.assertNotIn("runner.configMap.TOOL_SIDECAR_IMAGE_TAG", params)
             self.assertFalse(os.path.exists(os.path.join(self.d, "gh.log")), tag)
         # a release-line RC tag kept on the app is still read for
         kept = {
@@ -2342,11 +2353,9 @@ cat {d}/values
         stable = "us-central1-docker.pkg.dev/p/unstract"
         regs = {
             f"{s}.image.registry": stable
-            for s in ("frontend", "backend", "runner", "platform", "x2text", "worker")
+            for s in ("frontend", "backend", "platform", "x2text", "worker")
         }
-        regs["runner.configMap.TOOL_SIDECAR_IMAGE_NAME"] = f"{stable}/tool-sidecar"
-        rc_regs = {k: RC_HOST for k in regs if k.endswith("registry")}
-        rc_regs["runner.configMap.TOOL_SIDECAR_IMAGE_NAME"] = f"{RC_HOST}/tool-sidecar"
+        rc_regs = {k: RC_HOST for k in regs}
         app = self.app("main", **{"global.unstract.image.tag": "v1.1.0-rc.2", **regs})
         for revision in ("main", "feature/x"):
             r, params = self.sync(app, TARGET_REVISION=revision, CLOUD_RC=RC)
@@ -2355,7 +2364,6 @@ cat {d}/values
                 params,
                 {
                     "global.unstract.image.tag": "v1.1.0-rc.2",
-                    "runner.configMap.TOOL_SIDECAR_IMAGE_TAG": "v1.1.0-rc.2",
                     **rc_regs,
                 },
             )
@@ -2681,7 +2689,7 @@ cat {d}/values
         self.assertEqual(
             {f: len(j) for f, j in found.items()},
             {
-                "build-push.yaml": 11,
+                "build-push.yaml": 13,
                 "cut.yaml": 1,
                 "dev-deploy.yaml": 2,
                 "take-rc-build.yaml": 1,
@@ -2727,9 +2735,9 @@ cat {d}/values
         if drift:
             open(os.path.join(self.d, "drift"), "w").close()
         r = self.bash(
-            step("cloud-runner-docker-build-push.yaml", "Skip if already pushed"),
+            step("cloud-x2text-service-docker-build-push.yaml", "Skip if already pushed"),
             TAG=tag,
-            IMAGES="c/runner o/runner",
+            IMAGES="c/x2text-service o/x2text-service",
             PATH=f"{git}:{self.d}:{os.environ['PATH']}",
         )
         out = {}
@@ -2741,7 +2749,10 @@ cat {d}/values
 
     def test_skip_when_every_root_has_the_rc(self):
         r, out, copies = self.skip(
-            {"c/runner:v1.2.0-rc.1": "sha256:a", "o/runner:v1.2.0-rc.1": "sha256:a"}
+            {
+                "c/x2text-service:v1.2.0-rc.1": "sha256:a",
+                "o/x2text-service:v1.2.0-rc.1": "sha256:a",
+            }
         )
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual((out, copies), ("revision=r1\nskip=true\n", ""))
@@ -2753,15 +2764,17 @@ cat {d}/values
         self.assertIn("not pushed yet", r.stdout)
 
     def test_copy_the_rc_to_a_root_that_lacks_it(self):
-        r, out, copies = self.skip({"o/runner:v1.2.0-rc.1": "sha256:a"})
+        r, out, copies = self.skip({"o/x2text-service:v1.2.0-rc.1": "sha256:a"})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(out, "revision=r1\nskip=true\n")
-        self.assertEqual(copies, "o/runner:v1.2.0-rc.1@sha256:a c/runner:v1.2.0-rc.1\n")
-        with open(os.path.join(self.d, "img", "c_runner_v1.2.0-rc.1")) as fh:
+        self.assertEqual(
+            copies, "o/x2text-service:v1.2.0-rc.1@sha256:a c/x2text-service:v1.2.0-rc.1\n"
+        )
+        with open(os.path.join(self.d, "img", "c_x2text-service_v1.2.0-rc.1")) as fh:
             self.assertEqual(fh.read().strip(), "sha256:a")
 
     def test_copy_refuses_another_digest(self):
-        r, out, _ = self.skip({"c/runner:v1.2.0-rc.1": "sha256:a"}, drift=True)
+        r, out, _ = self.skip({"c/x2text-service:v1.2.0-rc.1": "sha256:a"}, drift=True)
         self.assertEqual(r.returncode, 1)
         self.assertEqual(out, "revision=r1\n")
         self.assertIn("landed at sha256:other, not sha256:a", r.stdout)
@@ -2771,33 +2784,37 @@ cat {d}/values
         self.assertEqual(r.returncode, 1)
         self.assertEqual(out, "revision=r1\n")
         self.assertIn(
-            "cannot inspect c/runner:v1.2.0-rc.1: ERROR: unauthorized", r.stdout
+            "cannot inspect c/x2text-service:v1.2.0-rc.1: ERROR: unauthorized", r.stdout
         )
 
     def test_skip_fails_when_an_image_config_cannot_be_read(self):
         r, out, copies = self.skip(
-            {"c/runner:v1.2.0-rc.1": "sha256:a"}, config_err="ERROR: unauthorized"
+            {"c/x2text-service:v1.2.0-rc.1": "sha256:a"}, config_err="ERROR: unauthorized"
         )
         self.assertEqual(r.returncode, 1)
         self.assertEqual((out, copies), ("revision=r1\n", ""))
-        self.assertIn("cannot inspect c/runner:v1.2.0-rc.1@sha256:a", r.stdout)
+        self.assertIn("cannot inspect c/x2text-service:v1.2.0-rc.1@sha256:a", r.stdout)
         self.assertNotIn("was built from", r.stdout)
 
     def test_skip_leaves_other_tags_alone(self):
         for tag in ("rc.12", "v1.2.0", "v1.2.0-rc.1-snapshot", "dev-abc"):
             self.setUp()
             r, out, _ = self.skip(
-                {f"c/runner:{tag}": "sha256:a", f"o/runner:{tag}": "sha256:a"}, tag=tag
+                {
+                    f"c/x2text-service:{tag}": "sha256:a",
+                    f"o/x2text-service:{tag}": "sha256:a",
+                },
+                tag=tag,
             )
             self.assertEqual((r.returncode, out), (0, "revision=r1\n"), tag)
 
     def test_skip_refuses_an_image_of_another_commit(self):
         other = self.LABELLED.replace("r1", "r0")
         for images in (
-            {"c/runner:v1.2.0-rc.1": ("sha256:a", other)},
+            {"c/x2text-service:v1.2.0-rc.1": ("sha256:a", other)},
             {
-                "c/runner:v1.2.0-rc.1": "sha256:a",
-                "o/runner:v1.2.0-rc.1": ("sha256:a", other),
+                "c/x2text-service:v1.2.0-rc.1": "sha256:a",
+                "o/x2text-service:v1.2.0-rc.1": ("sha256:a", other),
             },
         ):
             with self.subTest(images=images):
@@ -2811,7 +2828,8 @@ cat {d}/values
 
     def test_skip_refuses_an_unlabelled_image(self):
         r, out, copies = self.skip(
-            {"c/runner:v1.2.0-rc.1": "sha256:a"}, config='{"config": {}, "rootfs": {}}'
+            {"c/x2text-service:v1.2.0-rc.1": "sha256:a"},
+            config='{"config": {}, "rootfs": {}}',
         )
         self.assertEqual(r.returncode, 1)
         self.assertEqual((out, copies), ("revision=r1\n", ""))
@@ -2829,14 +2847,14 @@ cat {d}/values
             )
 
         r, out, _ = self.skip(
-            {"c/runner:v1.2.0-rc.1": "sha256:a"}, config=per_platform("r1", "r1")
+            {"c/x2text-service:v1.2.0-rc.1": "sha256:a"}, config=per_platform("r1", "r1")
         )
         self.assertEqual(
             (r.returncode, out), (0, "revision=r1\nskip=true\n"), r.stdout + r.stderr
         )
         self.setUp()
         r, out, _ = self.skip(
-            {"c/runner:v1.2.0-rc.1": "sha256:a"}, config=per_platform("r1", "r0")
+            {"c/x2text-service:v1.2.0-rc.1": "sha256:a"}, config=per_platform("r1", "r0")
         )
         self.assertEqual(r.returncode, 1)
         self.assertIn("was built from r0 r1, not r1", r.stdout)
@@ -2964,13 +2982,52 @@ cat {d}/values
         with open(
             os.path.join(HERE, "..", "workflows", "retag-docker-images.yaml")
         ) as fh:
-            matrices = re.findall(r"\n        service:\n +\[([^\]]*)\]", fh.read())
+            matrices = re.findall(
+                r"\n        service: \$\{\{ fromJSON\(inputs\.ships-runner && '(.*)' \|\| '(.*)'\) \}\}\n",
+                fh.read(),
+            )
         self.assertEqual(len(matrices), 2)
-        for m in matrices:
-            self.assertEqual(tuple(re.findall(r"[\w-]+", m)), rs.IMAGES)
+        for with_runner, without in matrices:
+            self.assertEqual(tuple(json.loads(with_runner)), rs.images(True))
+            self.assertEqual(tuple(json.loads(without)), rs.images(False))
+
+    def test_promote_retags_the_runner_images_with_a_chart_that_has_it(self):
+        with open(os.path.join(HERE, "..", "workflows", "promote.yaml")) as fh:
+            text = fh.read()
+        self.assertIn(
+            "      ships-runner: ${{ needs.promote.outputs.cloud-runner == 'true' || "
+            "needs.promote.outputs.on-prem-runner == 'true' }}\n",
+            text,
+        )
+        for t in ("cloud", "on-prem"):
+            self.assertIn(
+                f"      {t}-runner: ${{{{ steps.plan.outputs.{t}-runner }}}}\n", text
+            )
+
+    def test_images_add_the_runner_only_for_a_chart_with_it(self):
+        self.assertEqual(rs.images(False), rs.IMAGES)
+        self.assertEqual(rs.images(True), rs.IMAGES + ("runner", "tool-sidecar"))
+        self.assertFalse(set(rs.RUNNER_IMAGES) & set(rs.IMAGES))
+
+    def test_ships_runner_reads_the_chart_at_the_ref(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        rm.git(d, "init", "-q", "-b", "main")
+        dev_git(d, "commit", "-q", "--allow-empty", "-m", "base")
+        dev_git(d, "tag", "without")
+        os.makedirs(os.path.join(d, rs.RUNNER_TEMPLATES))
+        with open(os.path.join(d, rs.RUNNER_TEMPLATES, "deployment.yaml"), "w") as fh:
+            fh.write("kind: Deployment\n")
+        dev_git(d, "add", ".")
+        dev_git(d, "commit", "-q", "-m", "runner")
+        dev_git(d, "tag", "with")
+        self.assertTrue(rs.ships_runner(d, "with"))
+        self.assertFalse(rs.ships_runner(d, "without"))
+        with self.assertRaisesRegex(RuntimeError, "no commit nope"):
+            rs.ships_runner(d, "nope")
 
     def test_missing_images_reads_the_target_kind(self):
-        built = {"on-prem/backend", "on-prem/frontend", "cloud/runner"}
+        built = {"on-prem/backend", "on-prem/frontend", "cloud/x2text-service"}
         with (
             mock.patch.object(rs, "TARGETS", rs.REPOS["unstract-cloud"][0]),
             mock.patch.object(
@@ -2978,8 +3035,12 @@ cat {d}/values
             ),
         ):
             self.assertEqual(
-                rs.missing_images("on-prem", "v1.2.0"),
+                rs.missing_images("on-prem", "v1.2.0", False),
                 [f"on-prem/{i}" for i in rs.IMAGES if i not in ("backend", "frontend")],
+            )
+            self.assertEqual(
+                rs.missing_images("on-prem", "v1.2.0", True)[-2:],
+                ["on-prem/runner", "on-prem/tool-sidecar"],
             )
 
     def test_a_failed_product_leaves_the_other_its_retag_and_publish(self):
@@ -3034,6 +3095,82 @@ cat {d}/values
         )
         self.assertIn("RELSTATE_AR_ON_PREM_RC", body(1))
         self.assertIn("crane copy", body(0))
+
+
+@unittest.skipUnless(
+    os.path.exists(os.path.join(HERE, "..", "workflows", "build-push.yaml")),
+    "the cloud repo's workflows",
+)
+class BuildShipsRunner(unittest.TestCase):
+    """build-push builds the runner and tool-sidecar images only from a chart that still deploys the runner."""
+
+    def ships(self, with_runner):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        os.makedirs(os.path.join(d, ".built", "charts", "unstract-platform", "templates"))
+        if with_runner:
+            os.makedirs(os.path.join(d, ".built", rs.RUNNER_TEMPLATES))
+        out = os.path.join(d, "out")
+        r = subprocess.run(
+            [
+                "bash",
+                "-eo",
+                "pipefail",
+                "-c",
+                step("build-push.yaml", "Find whether the chart ships the runner"),
+            ],
+            cwd=d,
+            env={**os.environ, "GITHUB_OUTPUT": out},
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with open(out) as fh:
+            return fh.read()
+
+    def test_the_step_reads_the_chart_the_services_build_from(self):
+        self.assertEqual(self.ships(True), "ships_runner=true\n")
+        self.assertEqual(self.ships(False), "ships_runner=false\n")
+        with open(os.path.join(HERE, "..", "workflows", "build-push.yaml")) as fh:
+            text = fh.read()
+        self.assertIn(f"[ -d .built/{rs.RUNNER_TEMPLATES} ]", text)
+        self.assertIn(
+            "          ref: ${{ inputs.build-from-tag && (github.event.inputs.tag || inputs.tag) || github.sha }}\n"
+            "          sparse-checkout: charts/unstract-platform/templates\n"
+            "          path: .built\n",
+            text,
+        )
+        self.assertIn(
+            "      ships-runner: ${{ steps.runner.outputs.ships_runner }}\n", text
+        )
+
+    def test_only_a_chart_with_the_runner_builds_its_images(self):
+        with open(os.path.join(HERE, "..", "workflows", "build-push.yaml")) as fh:
+            text = fh.read()
+        jobs = {
+            j.split(":")[0].strip(): j
+            for j in re.split(r"\n(?=  [\w-]+:\n)", text.split("\njobs:\n", 1)[1])
+        }
+        gate = "needs.assert_tags.outputs.ships-runner == 'true'"
+        for name, job in jobs.items():
+            built = re.search(r"uses: \./\.github/workflows/(\S+)", job)
+            if not built or not built[1].startswith("cloud-"):
+                continue
+            want = built[1] in (
+                "cloud-runner-docker-build-push.yaml",
+                "cloud-tool-sidecar-docker-build-push.yaml",
+            )
+            self.assertEqual(gate in job, want, name)
+        summary = jobs["cloud_builds_summary"]
+        for status, service in (
+            ("CLOUD_RUNNER_STATUS", "runner"),
+            ("CLOUD_TOOL_SIDECAR_STATUS", "tool-sidecar"),
+        ):
+            self.assertIn(
+                f'          if [[ "$SHIPS_RUNNER" == "true" && "${status}" != "success" ]]; then\n'
+                f'            FAILED_SERVICES="{service},$FAILED_SERVICES"\n',
+                summary,
+            )
 
 
 class PendingPicksWorkflow(Workflow):
@@ -3124,6 +3261,42 @@ class PendingPicksWorkflow(Workflow):
             self.promote(),
             "::error::cloud has no complete RC build of v1.7.0-rc.1: cloud/frontend lack it",
         )
+
+    def runner_chart(self):
+        path = os.path.join(self.cloud, rs.RUNNER_TEMPLATES)
+        os.makedirs(path)
+        with open(os.path.join(path, "deployment.yaml"), "w") as fh:
+            fh.write("kind: Deployment\n")
+        dev_git(self.cloud, "add", ".")
+        dev_git(self.cloud, "commit", "-q", "-m", "runner chart")
+        dev_git(self.cloud, "push", "-q", "origin", "main")
+
+    def test_promote_needs_the_runner_images_while_the_chart_has_the_runner(self):
+        self.write("reg-cloud_runner.jsonl", "")  # no runner RC build
+        self.line("1.7", "v1.7.0-rc.1")
+        self.assertEqual(self.forced(self.promote()), "")
+        self.assertIn("cloud-runner=false\n", self.read("output"))
+        self.runner_chart()
+        dev_git(self.cloud, "tag", "v1.7.0-rc.2")
+        dev_git(
+            self.cloud,
+            "push",
+            "-q",
+            "origin",
+            "main:refs/heads/release/1.7",
+            "v1.7.0-rc.2",
+        )
+        with open(os.path.join(self.d, "reg.jsonl"), "a") as fh:
+            fh.write(
+                '{"id": 99, "digest": "sha256:rc2", "pushed_at": "2026-09-02T00:00:00Z", "tags": ["v1.7.0-rc.2"]}\n'
+            )
+        self.blocked(
+            self.promote("v1.7.0-rc.2"),
+            "::error::cloud has no complete RC build of v1.7.0-rc.2: cloud/runner lack it",
+        )
+        os.remove(os.path.join(self.d, "reg-cloud_runner.jsonl"))
+        self.assertEqual(self.forced(self.promote("v1.7.0-rc.2")), "")
+        self.assertIn("cloud-runner=true\n", self.read("output"))
 
     def test_promote_fails_a_product_with_no_rc_build(self):
         self.line("1.7", "v1.7.0-rc.1")
@@ -5020,7 +5193,7 @@ class PublishWorkflow(Workflow):
     def test_publish_needs_the_version_on_every_image(self):
         self.release("ee-v1.6.0", "v1.6.0")
         self.release("ee-v1.7.0-rc.1", "v1.7.0-rc.1", "v1.7.0")
-        self.write("reg-cloud_runner.jsonl", "")  # its retag failed
+        self.write("reg-cloud_x2text-service.jsonl", "")  # its retag failed
         r = self.run_step(
             inline("publish.yaml", "Plan"),
             VERSION="v1.7.0",
@@ -5029,7 +5202,30 @@ class PublishWorkflow(Workflow):
         )
         self.assertEqual(r.returncode, 1)
         self.assertIn(
-            "::error::cloud/runner lack v1.7.0: cloud has not promoted v1.7.0", r.stdout
+            "::error::cloud/x2text-service lack v1.7.0: cloud has not promoted v1.7.0",
+            r.stdout,
+        )
+
+    def test_publish_needs_the_runner_images_while_the_chart_has_the_runner(self):
+        self.release("ee-v1.6.0", "v1.6.0")
+        self.write("reg-cloud_runner.jsonl", "")  # never built
+        self.release("ee-v1.7.0-rc.1", "v1.7.0-rc.1", "v1.7.0")
+        self.plan()  # this chart has no runner
+        path = os.path.join(self.cloud, rs.RUNNER_TEMPLATES)
+        os.makedirs(path)
+        with open(os.path.join(path, "deployment.yaml"), "w") as fh:
+            fh.write("kind: Deployment\n")
+        dev_git(self.cloud, "add", ".")
+        self.release("ee-v1.8.0-rc.1", "v1.8.0-rc.1", "v1.8.0")
+        r = self.run_step(
+            inline("publish.yaml", "Plan"),
+            VERSION="v1.8.0",
+            TARGET="cloud",
+            OWNER_REPO="Zipstack/unstract-cloud",
+        )
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(
+            "::error::cloud/runner lack v1.8.0: cloud has not promoted v1.8.0", r.stdout
         )
 
     def test_a_side_with_no_pin_skips_oss(self):

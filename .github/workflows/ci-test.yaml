@@ -374,18 +374,10 @@ jobs:
             frontend.cache-to=type=gha,mode=max,scope=frontend
             backend.cache-from=type=gha,scope=backend
             backend.cache-to=type=gha,mode=max,scope=backend
-            runner.cache-from=type=gha,scope=runner
-            runner.cache-to=type=gha,mode=max,scope=runner
-            tool-sidecar.cache-from=type=gha,scope=tool-sidecar
-            tool-sidecar.cache-to=type=gha,mode=max,scope=tool-sidecar
             platform-service.cache-from=type=gha,scope=platform-service
             platform-service.cache-to=type=gha,mode=max,scope=platform-service
             x2text-service.cache-from=type=gha,scope=x2text-service
             x2text-service.cache-to=type=gha,mode=max,scope=x2text-service
-            tool-classifier.cache-from=type=gha,scope=tool-classifier
-            tool-classifier.cache-to=type=gha,mode=max,scope=tool-classifier
-            tool-text_extractor.cache-from=type=gha,scope=tool-text_extractor
-            tool-text_extractor.cache-to=type=gha,mode=max,scope=tool-text_extractor
             worker-unified.cache-from=type=gha,scope=worker-unified
             worker-unified.cache-to=type=gha,mode=max,scope=worker-unified
 

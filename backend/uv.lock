@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = "==3.12.*"
 
 [manifest]
@@ -872,22 +872,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/ca/d7/c016e69fac19ff8afdc89db9d31d9ae43ae031e4d1993b20aca179b8301a/djangorestframework-3.17.1.tar.gz", hash = "sha256:a6def5f447fe78ff853bff1d47a3c59bf38f5434b031780b351b0c73a62db1a5", size = 905742, upload-time = "2026-03-24T16:58:33.705Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/5a/e1/2c516bdc83652b1a60c6119366ac2c0607b479ed05cd6093f916ca8928f8/djangorestframework-3.17.1-py3-none-any.whl", hash = "sha256:c3c74dd3e83a5a3efc37b3c18d92bd6f86a6791c7b7d4dff62bb068500e76457", size = 898844, upload-time = "2026-03-24T16:58:31.845Z" },
-]
-
-[[package]]
-name = "docker"
-version = "6.1.3"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "packaging" },
-    { name = "pywin32", marker = "sys_platform == 'win32'" },
-    { name = "requests" },
-    { name = "urllib3" },
-    { name = "websocket-client" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/f0/73/f7c9a14e88e769f38cb7fb45aa88dfd795faa8e18aea11bababf6e068d5e/docker-6.1.3.tar.gz", hash = "sha256:aa6d17830045ba5ef0168d5eaa34d37beeb113948c413affe1d5991fc11f9a20", size = 259301, upload-time = "2023-06-01T14:24:49.268Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/db/be/3032490fa33b36ddc8c4b1da3252c6f974e7133f1a50de00c6b85cca203a/docker-6.1.3-py3-none-any.whl", hash = "sha256:aecd2277b8bf8e506e484f6ab7aec39abe0038e29fa4a6d3ba86c3fe01844ed9", size = 148096, upload-time = "2023-06-01T14:24:47.769Z" },
 ]
 
 [[package]]
@@ -3838,7 +3822,6 @@ dependencies = [
     { name = "unstract-flags" },
     { name = "unstract-sdk1", extra = ["aws", "azure", "gcs"] },
     { name = "unstract-tool-registry" },
-    { name = "unstract-tool-sandbox" },
     { name = "unstract-workflow-execution" },
 ]
 
@@ -3860,7 +3843,6 @@ dev = [
     { name = "unstract-filesystem" },
     { name = "unstract-flags" },
     { name = "unstract-tool-registry" },
-    { name = "unstract-tool-sandbox" },
     { name = "unstract-workflow-execution" },
 ]
 test = [
@@ -3909,7 +3891,6 @@ requires-dist = [
     { name = "unstract-flags", editable = "../unstract/flags" },
     { name = "unstract-sdk1", extras = ["aws", "gcs", "azure"], editable = "../unstract/sdk1" },
     { name = "unstract-tool-registry", editable = "../unstract/tool-registry" },
-    { name = "unstract-tool-sandbox", editable = "../unstract/tool-sandbox" },
     { name = "unstract-workflow-execution", editable = "../unstract/workflow-execution" },
 ]
 
@@ -3931,7 +3912,6 @@ dev = [
     { name = "unstract-filesystem", editable = "../unstract/filesystem" },
     { name = "unstract-flags", editable = "../unstract/flags" },
     { name = "unstract-tool-registry", editable = "../unstract/tool-registry" },
-    { name = "unstract-tool-sandbox", editable = "../unstract/tool-sandbox" },
     { name = "unstract-workflow-execution", editable = "../unstract/workflow-execution" },
 ]
 test = [
@@ -4146,37 +4126,18 @@ name = "unstract-tool-registry"
 version = "0.0.1"
 source = { editable = "../unstract/tool-registry" }
 dependencies = [
-    { name = "docker" },
     { name = "jsonschema" },
     { name = "pyyaml" },
     { name = "unstract-flags" },
     { name = "unstract-sdk1" },
-    { name = "unstract-tool-sandbox" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "docker", specifier = "~=6.1.3" },
     { name = "jsonschema", specifier = ">=4.18.6,<5.0" },
     { name = "pyyaml", specifier = "~=6.0.1" },
     { name = "unstract-flags", editable = "../unstract/flags" },
     { name = "unstract-sdk1", editable = "../unstract/sdk1" },
-    { name = "unstract-tool-sandbox", editable = "../unstract/tool-sandbox" },
-]
-
-[[package]]
-name = "unstract-tool-sandbox"
-version = "0.0.1"
-source = { editable = "../unstract/tool-sandbox" }
-dependencies = [
-    { name = "requests" },
-    { name = "unstract-core" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "requests", specifier = "==2.33.0" },
-    { name = "unstract-core", editable = "../unstract/core" },
 ]
 
 [[package]]
@@ -4189,7 +4150,6 @@ dependencies = [
     { name = "unstract-flags" },
     { name = "unstract-sdk1" },
     { name = "unstract-tool-registry" },
-    { name = "unstract-tool-sandbox" },
 ]
 
 [package.metadata]
@@ -4199,7 +4159,6 @@ requires-dist = [
     { name = "unstract-flags", editable = "../unstract/flags" },
     { name = "unstract-sdk1", editable = "../unstract/sdk1" },
     { name = "unstract-tool-registry", editable = "../unstract/tool-registry" },
-    { name = "unstract-tool-sandbox", editable = "../unstract/tool-sandbox" },
 ]
 
 [[package]]
@@ -4264,15 +4223,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/44/b9/28e9b64201235eb986bfa6cc7ac03da2c794b976b849b6e68c82363cb323/weaviate_client-4.25.1.tar.gz", hash = "sha256:cd279dca5b29d94103d4dd3454402e3364b4bcd2fe15ebcea20d9e6906e48cab", size = 998098, upload-time = "2026-11-30T15:16:46.032Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/c4/d2/445bc8945463d220349523dc4a36bf1fc0c5d54e00e67d1673d3a93d96d0/weaviate_client-4.25.1-py3-none-any.whl", hash = "sha256:4ecab7f741659d4f2433b1df849330c6bfb75d4be9ad89dab2d7e922fce291aa", size = 723721, upload-time = "2026-11-30T15:16:43.242Z" },
-]
-
-[[package]]
-name = "websocket-client"
-version = "1.9.0"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/2c/41/aa4bf9664e4cda14c3b39865b12251e8e7d239f4cd0e3cc1b6c2ccde25c1/websocket_client-1.9.0.tar.gz", hash = "sha256:9e813624b6eb619999a97dc7958469217c3176312b3a16a4bd1bc7e08a46ec98", size = 70576, upload-time = "2025-10-07T21:16:36.495Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/34/db/b10e48aa8fff7407e67470363eac595018441cf32d5e1001567a7aeba5d2/websocket_client-1.9.0-py3-none-any.whl", hash = "sha256:af248a825037ef591efbf6ed20cc5faa03d3b47b9e5a2230a529eeee1c1fc3ef", size = 82616, upload-time = "2025-10-07T21:16:34.951Z" },
 ]
 
 [[package]]

@@ -219,6 +219,13 @@ class ToolInstanceViewSet(viewsets.ModelViewSet):
                 "reorder its tool instances."
             )
 
+        # Reordering rewrites each instance's step, which a registry tool's
+        # instance may not have.
+        for tool_instance in ToolInstance.objects.filter(
+            workflow_id=wf_id, id__in=instances_to_reorder
+        ):
+            ToolInstanceSerializer.refuse_registry_tool(tool_instance.tool_id)
+
         ToolInstanceHelper.reorder_tool_instances(instances_to_reorder, workflow_id=wf_id)
         tool_instances = ToolInstance.objects.get_instances_for_workflow(workflow=wf_id)
         ti_serializer = ToolInstanceSerializer(instance=tool_instances, many=True)

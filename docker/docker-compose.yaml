@@ -50,8 +50,8 @@ services:
       - ${TOOL_REGISTRY_CONFIG_SRC_PATH}:/data/tool_registry_config
     environment:
       - APPLICATION_NAME=unstract-backend
-      # Redis log transport (UN-4046) — set on EVERY publisher: backend, runner
-      # and all twelve workers. worker-log-consumer-v2 is gone from this stack, so
+      # Redis log transport (UN-4046) — set on EVERY publisher: backend and all
+      # twelve workers. worker-log-consumer-v2 is gone from this stack, so
       # the "celery" default publishes execution logs to a RabbitMQ queue nothing
       # drains; LogPublisher swallows its errors, so the only symptom is execution
       # logs that stay empty while the queue grows.
@@ -280,33 +280,6 @@ services:
       - ../x2text-service/.env
     depends_on:
       - db
-    labels:
-      - traefik.enable=false
-
-  runner:
-    <<: *host_gateway
-    image: unstract/runner:${VERSION}
-    container_name: unstract-runner
-    restart: unless-stopped
-    # Internal service: not published on the host. Other services reach it on the
-    # compose network as http://unstract-runner:5002.
-    # For local development only, uncomment to expose it on loopback:
-    # ports:
-    #   - 127.0.0.1:5002:5002
-    env_file:
-      - ../runner/.env
-    environment:
-      # Publisher side of the Redis log transport (UN-4046) — see the note on the
-      # backend service. runner matters most of the three: it forwards this to every
-      # tool sidecar it spawns, so a stale value here strands the tool logs too.
-      - LOG_TRANSPORT=redis
-    volumes:
-      - ./workflow_data:/data
-      # Docker socket bind mount to spawn tool containers
-      - /var/run/docker.sock:/var/run/docker.sock
-    depends_on:
-      - redis
-      - rabbitmq
     labels:
       - traefik.enable=false
 
@@ -583,9 +556,8 @@ services:
   #
   # LOG_TRANSPORT must be set to "redis" on every PUBLISHER too or this drains an
   # empty list while logs keep going to RabbitMQ — where, since UN-4046 removed
-  # worker-log-consumer-v2 from this stack, nothing reads them. Set on backend and
-  # runner in their own environment blocks, and in each worker's own environment
-  # block too — deliberately NOT essentials.env (that file is git-ignored and
+  # worker-log-consumer-v2 from this stack, nothing reads them. Set on backend in
+  # its own environment block, and in each worker's own environment block too — deliberately NOT essentials.env (that file is git-ignored and
   # generated, so an existing checkout only picks up new keys on --update).
   worker-log-stream-consumer:
     image: unstract/worker-unified:${VERSION}

@@ -159,7 +159,6 @@ Debug ports per service:
 | Service | Port |
 |---------|------|
 | backend | 5678 |
-| runner | 5679 |
 | platform-service | 5680 |
 | prompt-service | 5681 |
 | **V2 Workers** | |

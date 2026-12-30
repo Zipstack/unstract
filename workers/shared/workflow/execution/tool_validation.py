@@ -15,6 +15,10 @@ from unstract.core.data_models import ExecutionStatus
 logger = logging.getLogger(__name__)
 
 
+class ToolValidationError(Exception):
+    """Tool instances failed validation; already logged and stored on the execution."""
+
+
 def validate_workflow_tool_instances(
     api_client: InternalAPIClient,
     workflow_id: str,
@@ -116,7 +120,7 @@ def validate_workflow_tool_instances(
                 error_message=error_msg,
             )
 
-            raise Exception(error_msg)
+            raise ToolValidationError(error_msg)
 
         else:
             # Validation succeeded
@@ -132,6 +136,8 @@ def validate_workflow_tool_instances(
                     f"✅ Validated {len(tool_instance_ids)} tool instances successfully",
                 )
 
+    except ToolValidationError:
+        raise
     except Exception as validation_error:
         # Handle API call failures or other exceptions
         logger.error(

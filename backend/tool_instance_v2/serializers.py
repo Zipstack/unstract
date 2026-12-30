@@ -27,6 +27,7 @@ from tool_instance_v2.tool_processor import ToolProcessor
 from unstract.sdk1.adapters.enums import AdapterTypes
 from unstract.tool_registry.dto import Tool
 from unstract.tool_registry.tool_utils import ToolUtils
+from unstract.workflow_execution.exceptions import ContainerToolNotSupportedError
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +67,26 @@ class ToolInstanceSerializer(AuditSerializer):
             raise ValidationError("A tool cannot be moved to another workflow.")
         return value
 
+    def validate_tool_id(self, value: str) -> str:
+        if self.instance and self.instance.tool_id != value:
+            self.refuse_registry_tool(value)
+        return value
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        """An instance of a registry tool can only be deleted, not edited.
+
+        Updates fetch the instance through the view's permission gate before
+        validating, so this never answers a caller without access.
+        """
+        if self.instance is not None:
+            self.refuse_registry_tool(self.instance.tool_id)
+        return super().validate(attrs)
+
+    @staticmethod
+    def refuse_registry_tool(tool_uid: str) -> None:
+        if ToolProcessor.is_registry_tool(tool_uid):
+            raise ValidationError(ContainerToolNotSupportedError.message_for([tool_uid]))
+
     def to_representation(self, instance: ToolInstance) -> dict[str, str]:
         rep: dict[str, Any] = super().to_representation(instance)
         tool_function = rep.get(TIKey.TOOL_ID)
@@ -78,6 +99,7 @@ class ToolInstanceSerializer(AuditSerializer):
             return rep
         rep[ToolKey.ICON] = tool.icon
         rep[ToolKey.NAME] = tool.properties.display_name
+        rep[TIKey.DEPRECATED] = ToolProcessor.is_registry_tool(tool_function)
 
         # Transform adapter IDs back to names for UI display
         metadata = rep.get(TIKey.METADATA, {})
@@ -285,6 +307,8 @@ class ToolInstanceSerializer(AuditSerializer):
         if not tool_uid:
             raise ToolDoesNotExist()
 
+        # Runs after the view's permission gate.
+        self.refuse_registry_tool(tool_uid)
         tool: Tool = ToolProcessor.get_tool_by_uid(tool_uid=tool_uid)
         # TODO: Handle other fields once tools SDK is out
         validated_data[TIKey.PK] = uuid.uuid4()

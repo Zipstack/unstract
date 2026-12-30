@@ -585,7 +585,7 @@ load_env "$ENV_FILE"
 discover_pluggable_workers
 
 # Add PYTHONPATH for imports - include both /app and /unstract for packages
-export PYTHONPATH="/app:/unstract/core/src:/unstract/connectors/src:/unstract/filesystem/src:/unstract/flags/src:/unstract/tool-registry/src:/unstract/tool-sandbox/src:/unstract/workflow-execution/src:${PYTHONPATH:-}"
+export PYTHONPATH="/app:/unstract/core/src:/unstract/connectors/src:/unstract/filesystem/src:/unstract/flags/src:/unstract/tool-registry/src:/unstract/workflow-execution/src:${PYTHONPATH:-}"
 
 # PG-queue components run a dedicated module, not a Celery worker — dispatch
 # them before the Celery command-building logic below. PYTHONPATH (exported

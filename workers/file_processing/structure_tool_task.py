@@ -1,14 +1,8 @@
-"""Structure tool task — Phase 3 of executor migration.
+"""Structure tool task.
 
-Replaces the Docker-container-based StructureTool.run() with a task that runs in
-the file_processing worker. Instead of PromptTool HTTP calls to prompt-service,
-it dispatches operations to the executor worker through the executor RPC.
+Runs the structure tool in the file_processing worker and dispatches its
+operations to the executor worker through the executor RPC:
 
-Before (Docker-based):
-    File Processing Worker → WorkflowExecutionService → ToolSandbox
-    → Docker container → StructureTool.run() → PromptTool (HTTP) → prompt-service
-
-After:
     File Processing Worker → WorkerWorkflowExecutionService
     → execute_structure_tool task → executor RPC (PG queue)
     → executor worker → LegacyExecutor

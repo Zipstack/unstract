@@ -50,7 +50,6 @@ dependencies = [
     "unstract-flags",
     "unstract-sdk1[aws,gcs,azure]",
     "unstract-tool-registry",
-    "unstract-tool-sandbox",
     "unstract-workflow-execution",
     "unstract-filesystem",
     "google-cloud-recaptcha-enterprise>=1.28.2",
@@ -64,7 +63,6 @@ dev = [
     "unstract-core",
     "unstract-flags",
     "unstract-tool-registry",
-    "unstract-tool-sandbox",
     "unstract-workflow-execution",
     "unstract-filesystem",
     # For file watching
@@ -105,7 +103,6 @@ unstract-filesystem = { path = "../unstract/filesystem", editable = true }
 unstract-flags = { path = "../unstract/flags", editable = true }
 unstract-sdk1 = { path = "../unstract/sdk1", editable = true }
 unstract-tool-registry = { path = "../unstract/tool-registry", editable = true }
-unstract-tool-sandbox = { path = "../unstract/tool-sandbox", editable = true }
 unstract-workflow-execution = { path = "../unstract/workflow-execution", editable = true }
 
 [tool.uv]

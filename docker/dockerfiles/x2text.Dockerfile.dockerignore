@@ -56,8 +56,6 @@ backend
 frontend
 platform-service
 prompt-service
-tools
 unstract
 !unstract/core
-runner
 !x2text-service

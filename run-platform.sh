@@ -485,6 +485,8 @@ run_services() {
   check_override_ports
 
   echo -e "$blue_text""Starting docker containers in detached mode""$default_text"
+  # The runner service is no longer defined, so `up` would leave its old container running.
+  docker rm -f unstract-runner >/dev/null 2>&1 || true
   VERSION=$opt_version $docker_compose_cmd up -d
   services_started=true
 
@@ -539,7 +541,7 @@ trap 'repeat_internal_service_api_key_warning $?' EXIT
 services=($(VERSION=$opt_version $docker_compose_cmd -f "$script_dir/docker/docker-compose.build.yaml" config --services))
 # Add workers manually for env setup
 services+=("workers")
-ignore_services=("tool-sidecar" "tool-classifier" "tool-text_extractor" "worker-unified")
+ignore_services=("worker-unified")
 current_version=""
 target_branch=""
 

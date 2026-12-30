@@ -1,8 +1,7 @@
 """WorkflowExecutionService Integration for Workers
 
 This module provides direct integration with the WorkflowExecutionService
-from unstract/workflow-execution, enabling workers to execute workflows
-directly using the ToolSandbox and runner services.
+from unstract/workflow-execution, enabling workers to execute workflows.
 """
 
 import os
@@ -45,6 +44,7 @@ from unstract.core.worker_models import (
     WorkflowExecutionResult,
 )
 from unstract.workflow_execution.dto import ToolInstance, WorkflowDto
+from unstract.workflow_execution.exceptions import ContainerToolNotSupportedError
 from unstract.workflow_execution.execution_file_handler import ExecutionFileHandler
 
 # Direct imports now that dependencies are properly configured
@@ -824,6 +824,12 @@ class WorkerWorkflowExecutionService:
                 )
                 file_processing_context.file_hash.file_hash = computed_hash
 
+            # Only structure tool workflows can run. Rejected after the input is
+            # prepared: destination processing reads METADATA.json even for a
+            # failed file, and would otherwise report its absence instead.
+            if not self._is_structure_tool_workflow(execution_service):
+                execution_service.reject_container_tools()
+
             # Step 2.5: Check if tool execution already completed (race condition handling)
             # This prevents Worker 2 from re-running the tool when Worker 1's container
             # already completed, which would cause output file conflicts and MIME type errors
@@ -879,6 +885,10 @@ class WorkerWorkflowExecutionService:
 
             return True
 
+        except ContainerToolNotSupportedError as e:
+            logger.error(f"Tool execution failed for file {file_name}: {e}")
+            self._last_execution_error = str(e)
+            return False
         except Exception as e:
             logger.error(
                 f"Tool execution failed for file {file_name}: {str(e)}", exc_info=True
@@ -1002,23 +1012,10 @@ class WorkerWorkflowExecutionService:
         file_name: str,
         auto_enable_highlight: bool = False,
     ) -> None:
-        """Build and execute the workflow.
-
-        Detects structure tool workflows and routes them to the Celery-based
-        execute_structure_tool task instead of the Docker container flow.
-        """
-        if self._is_structure_tool_workflow(execution_service):
-            self._execute_structure_tool_workflow(
-                execution_service, file_name, auto_enable_highlight
-            )
-        else:
-            # Original Docker-based flow (unchanged)
-            execution_service.build_workflow()
-            logger.info(f"Workflow built successfully for file {file_name}")
-
-            from unstract.workflow_execution.enums import ExecutionType
-
-            execution_service.execute_workflow(ExecutionType.COMPLETE)
+        """Build and execute the workflow."""
+        self._execute_structure_tool_workflow(
+            execution_service, file_name, auto_enable_highlight
+        )
         logger.info(f"Workflow executed successfully for file {file_name}")
 
     def _is_structure_tool_workflow(
@@ -1053,7 +1050,7 @@ class WorkerWorkflowExecutionService:
         file_name: str,
         auto_enable_highlight: bool = False,
     ) -> None:
-        """Execute structure tool as a task instead of a Docker container.
+        """Execute the structure tool in this worker.
 
         Calls execute_structure_tool directly (same process, in-band).
         Only the inner executor-RPC dispatches leave this process, and they go

@@ -6,13 +6,11 @@ It also detects **transitive dependency changes** — if a local path dependency
 
 - project root
 - `backend`
-- `runner`
 - `unstract/core`
 - `unstract/flags`
 - `platform-service`
 - `x2text-service`
 - `unstract/connectors`
-- `unstract/tool-sandbox`
 
 Can be run without any arguments to check for lockfile generation on all necessary packages and services
 ```shell

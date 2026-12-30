@@ -11,6 +11,7 @@ class ToolInstanceKey:
     INPUT = "input"
     OUTPUT = "output"
     TI_COUNT = "tool_instance_count"
+    DEPRECATED = "deprecated"
 
 
 class JsonSchemaKey:

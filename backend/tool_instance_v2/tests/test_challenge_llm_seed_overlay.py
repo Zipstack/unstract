@@ -424,6 +424,11 @@ class TestOverlayIsWiredIntoCreate:
             ),
             patch.object(
                 _ser_mod.ToolProcessor,
+                "is_registry_tool",
+                MagicMock(return_value=False),
+            ),
+            patch.object(
+                _ser_mod.ToolProcessor,
                 "get_default_settings",
                 # `side_effect`, not `return_value`: a single shared dict would
                 # already carry the overlay's mutations, so metadata rebuilt

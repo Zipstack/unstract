@@ -15,16 +15,25 @@ import { ReadOnlyNotice } from "../../widgets/read-only-notice/ReadOnlyNotice";
 import "./ToolSettings.css";
 import { useExceptionHandler } from "../../../hooks/useExceptionHandler.jsx";
 
+const DEPRECATED_TOOL_NOTICE =
+  "Replace this tool with a tool exported from Prompt Studio. It is deprecated, so its settings can no longer be changed.";
+
 function ToolSettings({ spec, isSpecLoading }) {
   const formRef = createRef(null);
   const [formData, setFormData] = useState({});
   const { sessionDetails } = useSessionStore();
   const { setAlertDetails } = useAlertStore();
   const { toolSettings } = useToolSettingsStore();
-  const { updateMetadata, getMetadata, isLoading } = useWorkflowStore();
+  const { updateMetadata, getMetadata, isLoading, details } =
+    useWorkflowStore();
   const axiosPrivate = useAxiosPrivate();
   const handleException = useExceptionHandler();
-  const canEdit = useWorkflowCanEdit();
+  // The backend refuses edits to a deprecated tool's instance; it can only be removed.
+  const isDeprecated = Boolean(
+    details?.tool_instances?.find((tool) => tool?.id === toolSettings?.id)
+      ?.deprecated,
+  );
+  const canEdit = useWorkflowCanEdit() && !isDeprecated;
 
   // Transform adapter names to IDs for validation compatibility
   const transformAdapterNamesToIds = (metadata, schema) => {
@@ -106,11 +115,19 @@ function ToolSettings({ spec, isSpecLoading }) {
       });
   };
 
+  const hasNoSettings =
+    !isSpecLoading && (isObjectEmpty(spec) || isObjectEmpty(spec?.properties));
+
+  if (hasNoSettings && isDeprecated) {
+    return (
+      <div className="tool-settings-layout">
+        <ReadOnlyNotice message={DEPRECATED_TOOL_NOTICE} />
+      </div>
+    );
+  }
+
   // Show empty state for Prompt Studio tools that don't have configurable settings
-  if (
-    !isSpecLoading &&
-    (isObjectEmpty(spec) || isObjectEmpty(spec?.properties))
-  ) {
+  if (hasNoSettings) {
     return (
       <div className="tool-settings-layout">
         <Empty
@@ -133,7 +150,8 @@ function ToolSettings({ spec, isSpecLoading }) {
 
   return (
     <div className="tool-settings-layout">
-      {!canEdit && <ReadOnlyNotice />}
+      {isDeprecated && <ReadOnlyNotice message={DEPRECATED_TOOL_NOTICE} />}
+      {!canEdit && !isDeprecated && <ReadOnlyNotice />}
       <div className={canEdit ? undefined : "uneditable"}>
         <RjsfFormLayout
           schema={spec}

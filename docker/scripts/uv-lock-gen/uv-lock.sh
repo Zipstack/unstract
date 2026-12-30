@@ -55,7 +55,6 @@ directories=(
     "."
     "backend"
     "platform-service"
-    "runner"
     "x2text-service"
     "unstract/filesystem"
     "unstract/core"
@@ -63,9 +62,7 @@ directories=(
     "unstract/connectors"
     "unstract/sdk1"
     "unstract/tool-registry"
-    "unstract/tool-sandbox"
     "unstract/workflow-execution"
-    "tool-sidecar"
     "workers"
 )
 

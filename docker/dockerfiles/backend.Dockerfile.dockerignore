@@ -56,7 +56,5 @@ test*.py
 frontend
 platform-service
 prompt-service
-tools
 !unstract
-runner
 x2text-service

@@ -5,7 +5,6 @@
 #
 # Debug Port Map:
 #   5678 - backend
-#   5679 - runner
 #   5680 - platform-service
 #   5682 - worker-pg-fileproc
 #   5683 - worker-pg-callback
@@ -31,21 +30,6 @@ services:
         --log-level debug
         --timeout 900
         --graceful-timeout 5 backend.wsgi:application"
-    ]
-
-  runner:
-    ports:
-      - "127.0.0.1:5679:5679"
-    command: [
-      "uv run python -Xfrozen_modules=off -m debugpy --listen 0.0.0.0:5679 .venv/bin/gunicorn
-        --bind 0.0.0.0:5002
-        --workers 1
-        --threads 2
-        --worker-class gthread
-        --log-level debug
-        --timeout 900
-        --access-logfile -
-        --graceful-timeout 5 unstract.runner:app"
     ]
 
   platform-service:

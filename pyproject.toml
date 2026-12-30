@@ -45,7 +45,6 @@ test-rig = [
 unstract-agent-kv-schema = { path = "./unstract/agent-kv-schema", editable = true }
 unstract-filesystem = { path = "./unstract/filesystem", editable = true }
 unstract-workflow-execution = { path = "./unstract/workflow-execution", editable = true }
-unstract-tool-sandbox = { path = "./unstract/tool-sandbox", editable = true }
 unstract-tool-registry = { path = "./unstract/tool-registry", editable = true }
 unstract-flags = { path = "./unstract/flags", editable = true }
 unstract-core = { path = "./unstract/core", editable = true }
@@ -210,7 +209,6 @@ omit = [
 # these mappings to fold parallel workdir paths back onto a single
 # repo-relative path, otherwise xml/html show duplicate or orphaned files.
 sdk1 = ["unstract/sdk1/src/unstract/sdk1", "*/unstract/sdk1/src/unstract/sdk1"]
-runner = ["runner/src/unstract/runner", "*/runner/src/unstract/runner"]
 prompt_service = [
     "prompt-service/src/unstract/prompt_service",
     "*/prompt-service/src/unstract/prompt_service",
