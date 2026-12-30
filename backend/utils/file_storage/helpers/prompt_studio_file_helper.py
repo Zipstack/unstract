@@ -35,7 +35,7 @@ class PromptStudioFileHelper:
             str: The absolute path to the directory meant for prompt studio
         """
         base_path = UnstractUtils.get_env(
-            env_key=FileStorageConstants.REMOTE_PROMPT_STUDIO_FILE_PATH
+            env_key=FileStorageConstants.REMOTE_PROMPT_STUDIO_FILE_PATH, raise_err=True
         )
         file_path = str(Path(base_path) / org_id / user_id / tool_id)
         extract_file_path = str(Path(file_path) / "extract")

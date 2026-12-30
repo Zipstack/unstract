@@ -12,7 +12,7 @@ logger = logging.getLogger()
 
 class UnstractUtils:
     @staticmethod
-    def get_env(env_key: str, default: str | None = None, raise_err=False) -> str:
+    def get_env(env_key: str, default: str | None = None, raise_err=False) -> str | None:
         """Returns the value of an env variable.
 
         If its empty or None, raises an error
@@ -28,7 +28,7 @@ class UnstractUtils:
             str: Value of the env
         """
         env_value = os.environ.get(env_key, default)
-        if env_value is None or env_value == "" and raise_err:
+        if (env_value is None or env_value == "") and raise_err:
             raise RuntimeError(f"Env variable {env_key} is required")
         return env_value
 
