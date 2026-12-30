@@ -107,7 +107,7 @@ const JOB_COMMANDS = {
     "node scripts/check-v1-separation.mjs",
   ],
   "guard-fixtures": [
-    "node --test test-fixtures/v1-boundary/boundary.fixtures.mjs test-fixtures/v1-harness/harness.fixtures.mjs test-fixtures/v1-unit-gate/unit-gate.fixtures.mjs",
+    "node --test test-fixtures/v1-boundary/boundary.fixtures.mjs test-fixtures/v1-harness/harness.fixtures.mjs test-fixtures/v1-unit-gate/unit-gate.fixtures.mjs scripts/v1-plugins.fixtures.mjs",
   ],
 };
 
