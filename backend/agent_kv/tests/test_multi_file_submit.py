@@ -749,7 +749,17 @@ def test_every_batch_entry_carries_every_key(
 
     resp = _submit(m_serializer_cls, m_keys, 2)
 
-    expected = {"job_id", "status", "status_url", "created_at", "queued", "error"}
+    # `code` is the refusal's code where it has one (a page-cap refusal), and
+    # null otherwise -- present on every item all the same.
+    expected = {
+        "job_id",
+        "status",
+        "status_url",
+        "created_at",
+        "queued",
+        "error",
+        "code",
+    }
     assert [set(j) for j in resp.data["jobs"]] == [expected, expected]
 
 

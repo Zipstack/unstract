@@ -1,5 +1,8 @@
+import contextlib
 import os
+import types
 import uuid
+from datetime import UTC, datetime
 from unittest import mock
 
 import django
@@ -19,6 +22,7 @@ from rest_framework.request import Request  # noqa: E402
 from rest_framework.test import APIRequestFactory  # noqa: E402
 
 from agent_kv import execution_views as ev  # noqa: E402
+from agent_kv import page_cap, page_ledger  # noqa: E402
 from agent_kv.hitl_config import ResolvedHitl  # noqa: E402
 from agent_kv.models import AgentKVJob, AgentKVKey, JobStatus  # noqa: E402
 from agent_kv.rate_limiter import RateDecision, SlotDecision  # noqa: E402
@@ -204,7 +208,19 @@ def _adapters_owned_by(
             is_available=aid not in unavailable_ids,
         )
 
-    return mock.patch.object(ev, "_lookup_adapter", side_effect=_lookup)
+    # The second lookup an accepted submit makes: which of its adapters are
+    # free-signup ones, paid for by Unstract and so under the page cap. None of
+    # these are; `test_page_cap.py` covers the ones that are. It queries
+    # `AdapterInstance` too, so it is stood in for here for the same reason.
+    @contextlib.contextmanager
+    def _patched():
+        with (
+            mock.patch.object(ev, "_lookup_adapter", side_effect=_lookup),
+            mock.patch.object(ev, "free_trial_adapter_ids", return_value=set()),
+        ):
+            yield
+
+    return _patched()
 
 
 def _stamp_created_at(job, *args, **kwargs):
@@ -1799,16 +1815,44 @@ def _kv_view_submit(
         return ev.SubmitView.as_view()(_real_multipart_post([entry]))
 
 
+#: A page policy that admits everything these tests submit. Most of them run
+#: on platform models, and a platform-funded submit on a deployment with no
+#: policy is refused by design (`test_page_cap.py`); these are about the role
+#: map, so the deployment they run on has one, with a limit nothing reaches.
+_ADMIT_ALL = page_cap.PagePolicy(
+    limit=10**9,
+    since=datetime(1970, 1, 1, tzinfo=UTC),
+    code="platform_page_limit_reached",
+)
+
+
+def _plugin_with_page_policy():
+    plugin = _plugin_with_gate()
+    plugin["page_policy"] = lambda organization: _ADMIT_ALL
+    return plugin
+
+
 # Innermost first, so the stand-ins arrive as the test's positional arguments in
-# this order: keys, plugin, rate, limiter, stage, save, dispatch.
+# this order: keys, plugin, rate, limiter, stage, save, dispatch. The `new=`
+# patches after them pass no argument: the real `admit` runs against the policy
+# above, and only its database reads, the advisory lock and the transaction
+# around them are stood in for (the real ones are `test_page_cap_db.py`'s).
 _KV_VIEW_PATCHES = [
     mock.patch.object(AgentKVKey, "objects"),
-    mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate()),
+    mock.patch.object(ev, "get_plugin", return_value=_plugin_with_page_policy()),
     mock.patch.object(ev, "check_key_rate", return_value=True),
     mock.patch.object(ev, "AgentKVConcurrencyLimiter"),
     mock.patch.object(ev, "stage_input"),
     mock.patch.object(AgentKVJob, "save", autospec=True),
     mock.patch.object(ev, "dispatch_job"),
+    mock.patch.object(page_cap, "org_lock", new=lambda organization_id: None),
+    mock.patch.object(page_cap, "org_page_limit", new=lambda organization_id: None),
+    mock.patch.object(
+        page_ledger, "platform_pages_used", new=lambda organization_id, since: 0
+    ),
+    mock.patch.object(
+        ev, "transaction", new=types.SimpleNamespace(atomic=contextlib.nullcontext)
+    ),
 ]
 
 

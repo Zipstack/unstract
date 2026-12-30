@@ -135,6 +135,51 @@ class SubscriptionGateUnavailable(APIException):
     )
 
 
+class PlatformPagesExhausted(APIException):
+    """The organisation has used the platform-funded pages its page cap allows.
+
+    A job is platform-funded when any part of it runs on Unstract's keys: a
+    ``platform:<role>`` adapter id, or a free-signup adapter, for its models or
+    for its OCR. Only those jobs are capped; a caller on its own models AND its
+    own OCR never reaches this.
+
+    402, as the subscription gate's refusals are: the request is well formed
+    and the organisation's entitlement is what stops it. The deployment's page
+    policy chooses the code, so a caller can tell the two cases apart:
+    ``platform_page_allowance_exhausted`` (a one-off allowance, used up) and
+    ``platform_page_limit_reached`` (a limit per period, which resets).
+    """
+
+    status_code = 402
+    default_detail = "The organisation's platform page limit has been reached"
+    default_code = "platform_page_limit_reached"
+
+    #: The two codes a page policy may refuse with.
+    ALLOWANCE_EXHAUSTED = "platform_page_allowance_exhausted"
+    LIMIT_REACHED = "platform_page_limit_reached"
+
+
+class PlatformModelsUnavailable(APIException):
+    """A platform-funded job could not be checked against the page cap.
+
+    Raised when this deployment has no page policy, when its policy has no
+    limit configured, or when the check itself failed (the policy raised, or
+    the count could not be read). It fails CLOSED for the reason
+    `SubscriptionGateUnavailable` does: admitting work on Unstract's keys that
+    nothing can count is the outcome the cap exists to prevent. A 503, not a
+    402: the organisation's usage was never evaluated, so calling it exhausted
+    would be untrue. A caller on its own models and its own OCR is never
+    checked, so never refused this way.
+    """
+
+    status_code = 503
+    default_detail = (
+        "Platform models and OCR are not available for this request on this "
+        "deployment; submit with your own model and OCR adapters"
+    )
+    default_code = "platform_models_unavailable"
+
+
 class InactiveKey(APIException):
     status_code = 409
     default_detail = "Activate this key before downloading its Postman collection"

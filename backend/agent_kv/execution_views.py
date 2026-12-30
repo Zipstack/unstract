@@ -12,7 +12,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from agent_kv import job_log, multi, presigned, queueing, result_shape
+from agent_kv import job_log, multi, page_cap, presigned, queueing, result_shape
 from agent_kv.constants import (
     KV_SCHEMA_CAPS,
     LLM_WHISPERER_ADAPTER_ID,
@@ -28,6 +28,8 @@ from agent_kv.exceptions import (
     JobNotFound,
     KeyRateLimited,
     LimiterUnavailable,
+    PlatformModelsUnavailable,
+    PlatformPagesExhausted,
     QueueFull,
     SubscriptionGateUnavailable,
 )
@@ -51,6 +53,11 @@ from agent_kv.openapi_schema import (
     RESULT_SCHEMA,
     STATUS_SCHEMA,
     SUBMIT_SCHEMA,
+)
+from agent_kv.page_ledger import (
+    free_trial_adapter_ids,
+    funding_of,
+    is_platform_funded,
 )
 from agent_kv.platform_models import echo_adapters, resolve_kv_adapters
 from agent_kv.queueing import (
@@ -850,6 +857,41 @@ def _refuse_over_depth(job, depth_bound: int) -> str | None:
     return full
 
 
+def _job_funding(adapters: dict, organization_id) -> tuple[str, str]:
+    """``(llm_funding, ocr_funding)`` for one job's resolved role map.
+
+    A ``platform:<role>`` id is Unstract's keys; so is a free-signup adapter,
+    which takes the one query this adds to a submit, and none when the map
+    names no adapter UUID.
+    """
+    return funding_of(adapters, free_trial_adapter_ids(adapters, organization_id))
+
+
+def _page_reservation(pages_total: int | None) -> int:
+    """What a platform-funded job reserves under the page cap.
+
+    The whole document, because every page is OCR'd whatever the page range
+    says; 1 for a document with no page count (not a PDF). Never 0, so every
+    platform-funded job is checked.
+    """
+    return pages_total or 1
+
+
+def _admit_under_page_cap(agent_kv_key, platform_pages: int, plugin) -> None:
+    """Take the organisation's page-cap lock and admit ``platform_pages``.
+
+    Inside the caller's `transaction.atomic()`, which must also save the rows
+    being admitted: the lock is held until that transaction ends, and the
+    count is true only until the next submit's row lands.
+
+    Raises:
+        PlatformPagesExhausted: the pages do not fit.
+        PlatformModelsUnavailable: the cap could not be checked.
+    """
+    page_cap.org_lock(agent_kv_key.organization_id)
+    page_cap.admit(agent_kv_key.organization, platform_pages, plugin)
+
+
 def _accept_one_file(
     *,
     agent_kv_key,
@@ -862,12 +904,14 @@ def _accept_one_file(
     batch_id,
     accepted_any: bool,
     batch_deadline: float | None = None,
+    plugin: dict | None = None,
 ) -> dict:
     """Create, stage, slot and dispatch the job for ONE document.
 
     Returns ``{"job": job, "queued": bool, "error": str | None}``. On a
     non-None ``error`` the job has already been terminalized and its slot
-    released, so the caller only has to report it.
+    released, so the caller only has to report it. A page-cap refusal adds the
+    refusal's ``"code"``.
 
     ``accepted_any`` says whether an earlier file in this request was already
     accepted, and decides what an UNUSABLE limiter does. With nothing accepted
@@ -875,11 +919,19 @@ def _accept_one_file(
     can retry -- the behaviour a single-file submit has always had. Once a job
     IS accepted, raising would hand the caller a 429 and no handle at all for
     work that is already dispatched and already costing money, so the rest of
-    the batch fails per file instead.
+    the batch fails per file instead. A page-cap refusal follows the same rule.
+
+    ``plugin`` is the engine plugin's metadata, which carries the deployment's
+    page policy. None reads as a deployment without one: a platform-funded job
+    is then refused, never admitted unchecked.
 
     Raises:
         LimiterUnavailable: the limiter is unusable and nothing has been
             accepted.
+        PlatformPagesExhausted: the job is platform-funded, does not fit under
+            the organisation's page cap, and nothing has been accepted.
+        PlatformModelsUnavailable: the job is platform-funded, the cap could
+            not be checked, and nothing has been accepted.
     """
     job = AgentKVJob(
         api_key=agent_kv_key,
@@ -984,6 +1036,15 @@ def _accept_one_file(
             _abandon_job(job, org_id, doc_error, job_saved=False)
             return {"job": job, "queued": False, "error": doc_error}
         job.pages_total = spec["pages_total"]
+        # Who pays for this run's models and OCR, fixed now from the adapters
+        # it will be dispatched with, and -- when any of it is Unstract -- what
+        # it reserves under the organisation's page cap.
+        job.llm_funding, job.ocr_funding = _job_funding(job.adapters, job.organization_id)
+        platform_pages = (
+            _page_reservation(job.pages_total)
+            if is_platform_funded(job.llm_funding, job.ocr_funding)
+            else 0
+        )
         job.input_ref = stage_input(org_id, str(job.id), upload)
         # Carried over from the single-file path this loop replaced (main
         # added it there). Per FILE, not per request: each job in a batch
@@ -992,7 +1053,18 @@ def _accept_one_file(
         job.input_name = document_name(upload)
         if queued:
             job.dispatch_payload = queueing.payload_for(entry["keys"], options)
-        job.save()
+        if platform_pages:
+            # The count and the row in ONE transaction, under the
+            # organisation's lock: a concurrent submit counts this row, or
+            # waits for it. The dispatch stays outside, so an organisation's
+            # submits never queue behind a broker send.
+            with transaction.atomic():
+                _admit_under_page_cap(agent_kv_key, platform_pages, plugin)
+                job.save()
+        else:
+            # Own models and own OCR: never capped, so today's save, with no
+            # lock, no transaction and no policy.
+            job.save()
         job_saved = True
     except presigned.PresignedFetchError as refusal:
         # The URL passed validation and the fetch still failed -- an expired
@@ -1002,6 +1074,22 @@ def _accept_one_file(
         logger.warning("agent-kv presigned fetch refused for job %s", job.id)
         _abandon_job(job, org_id, refusal.message, job_saved=False)
         return {"job": job, "queued": False, "error": refusal.message}
+    except (PlatformPagesExhausted, PlatformModelsUnavailable) as refusal:
+        # Refused inside the transaction that would have saved the row, which
+        # rolled back: no row exists, so what is left to give back is the
+        # staged input and the slot. Raised like the other refusals while
+        # nothing in this request is accepted, else reported for this file.
+        _discard_orphaned_input(job)
+        message = str(refusal.detail)
+        _abandon_job(job, org_id, message, job_saved=False)
+        if not accepted_any:
+            raise
+        return {
+            "job": job,
+            "queued": False,
+            "error": message,
+            "code": refusal.detail.code,
+        }
     except Exception:
         logger.exception("agent-kv staging/save failed for job %s", job.id)
         _discard_orphaned_input(job)
@@ -1083,7 +1171,7 @@ def _batch_response(outcomes: list, batch_id) -> Response:
     """
     jobs = [
         (
-            {**_job_handle(o["job"], o["queued"]), "error": None}
+            {**_job_handle(o["job"], o["queued"]), "error": None, "code": None}
             if o["error"] is None
             else {
                 "job_id": str(o["job"].id),
@@ -1092,6 +1180,9 @@ def _batch_response(outcomes: list, batch_id) -> Response:
                 "created_at": None,
                 "queued": False,
                 "error": o["error"],
+                # The refusal's code where it has one -- a page-cap refusal --
+                # so a caller can branch per file without parsing `error`.
+                "code": o.get("code"),
             }
         )
         for o in outcomes
@@ -1257,6 +1348,7 @@ class SubmitView(APIView):
                 # The flags this request parsed, so a multi-extractor sync
                 # submit shapes its body the way a single-extractor one does.
                 shape=shape,
+                plugin=plugin,
             )
 
         # Unpack the single extractor entry into the FROZEN OSS<->cloud
@@ -1299,6 +1391,8 @@ class SubmitView(APIView):
                     batch_id=batch_id,
                     accepted_any=any(o["error"] is None for o in outcomes),
                     batch_deadline=batch_deadline,
+                    # Carries the deployment's page policy.
+                    plugin=plugin,
                 )
             )
 
@@ -1344,7 +1438,14 @@ def _entry_options(entry: dict, v: dict) -> dict:
 
 
 def _accept_multi(
-    *, agent_kv_key, org_id: str, v: dict, hitl, spec: dict, shape=None
+    *,
+    agent_kv_key,
+    org_id: str,
+    v: dict,
+    hitl,
+    spec: dict,
+    shape=None,
+    plugin: dict | None = None,
 ) -> Response:
     """Accept a submit naming several extractors: a parent plus a child each.
 
@@ -1365,9 +1466,22 @@ def _accept_multi(
        copy too only when it will push to review, which is the one thing it
        reads the document for.
     3. Every row in one transaction, so a failure leaves no half-created job.
+       When any child is platform-funded, the same transaction first admits
+       the job under the organisation's page cap: once, for the document's
+       pages times the number of platform-funded children (each child's
+       adapters decide its own funding, so the shared OCR is counted once per
+       such child -- an over-count, never an under-count).
     4. The OCR leader dispatched, unless the job queued. The others wait for
        its OCR pass and are dispatched from its stage report
        (``multi.release_followers``).
+
+    ``plugin`` carries the deployment's page policy; None reads as a
+    deployment without one, which refuses a platform-funded job.
+
+    Raises:
+        PlatformPagesExhausted: a platform-funded child does not fit under the
+            organisation's page cap.
+        PlatformModelsUnavailable: the cap could not be checked.
     """
     # The leader's slot is taken BEFORE the document is resolved, not after.
     # `_accept_one_file` states the rule and `mcp_server/tools/execution.py`
@@ -1468,19 +1582,31 @@ def _accept_multi(
             dispatch_payload=queueing.payload_for(None, {}) if queued else None,
             **common,
         )
-        children = [
-            AgentKVJob(
-                parent=parent,
-                extractor=entry["name"],
-                adapters=entry.get("adapters") or {},
-                dispatch_spec={
-                    "schema": entry["keys"],
-                    "options": _entry_options(entry, v),
-                },
-                **common,
+        children = []
+        for entry in v["extractors"]:
+            adapters = entry.get("adapters") or {}
+            # Each child's own adapters decide who pays for it. The parent runs
+            # nothing and keeps the default, and the page count skips it.
+            llm_funding, ocr_funding = _job_funding(
+                adapters, agent_kv_key.organization_id
             )
-            for entry in v["extractors"]
-        ]
+            children.append(
+                AgentKVJob(
+                    parent=parent,
+                    extractor=entry["name"],
+                    adapters=adapters,
+                    llm_funding=llm_funding,
+                    ocr_funding=ocr_funding,
+                    dispatch_spec={
+                        "schema": entry["keys"],
+                        "options": _entry_options(entry, v),
+                    },
+                    **common,
+                )
+            )
+        platform_pages = _page_reservation(spec["pages_total"]) * sum(
+            1 for c in children if is_platform_funded(c.llm_funding, c.ocr_funding)
+        )
         # ONLY the OCR leader is slotted. Every other child waits for that
         # leader's OCR pass before it can run at all, and `multi.dispatch_child`
         # takes its slot at the moment it is dispatched. Acquiring for all of
@@ -1515,9 +1641,23 @@ def _accept_multi(
             child.input_name = name
             staged.append(child)
         with transaction.atomic():
+            if platform_pages:
+                # Once, before any row, for every platform-funded child: the
+                # rows land in this transaction or none do. Own models and own
+                # OCR on every child take no lock, as before.
+                _admit_under_page_cap(agent_kv_key, platform_pages, plugin)
             parent.save()
             for child in children:
                 child.save()
+    except (PlatformPagesExhausted, PlatformModelsUnavailable):
+        # The transaction rolled back, so no row exists: give back the staged
+        # copies and the leader's slot, and answer with the typed refusal (a
+        # multi-extractor submit is always one document, so nothing else in
+        # this request was accepted).
+        for job in staged:
+            _discard_orphaned_input(job)
+        _hand_on_slot()
+        raise
     except Exception:
         logger.exception("agent-kv staging/save failed for job %s", parent.id)
         for job in staged:
