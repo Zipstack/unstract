@@ -60,6 +60,19 @@ class JobStatus(models.TextChoices):
     CANCELLED = "CANCELLED"
 
 
+class Funding(models.TextChoices):
+    """Who pays for a job's models or OCR.
+
+    ``PLATFORM`` is Unstract's own keys (a ``platform:<role>`` adapter id).
+    ``FREE_TRIAL`` is a free-signup adapter (``AdapterInstance.is_friction_less``),
+    also paid for by Unstract. ``OWN`` is the caller's own adapter.
+    """
+
+    PLATFORM = "platform"
+    FREE_TRIAL = "free_trial"
+    OWN = "own"
+
+
 class JobExtractor(models.TextChoices):
     """The extractor names a job row may record.
 
@@ -131,6 +144,19 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
     stage = models.CharField(max_length=32, blank=True, default="")
     stages = models.JSONField(default=dict, blank=True)
     pages_total = models.IntegerField(null=True, blank=True)
+    #: Who paid for the LLM roles and for the OCR of this run, fixed at submit
+    #: from the adapters it was dispatched with. ``OWN`` (the default) is also
+    #: what a row predating the field reads as: nothing was platform-funded then.
+    llm_funding = models.CharField(
+        max_length=16, choices=Funding.choices, default=Funding.OWN
+    )
+    ocr_funding = models.CharField(
+        max_length=16, choices=Funding.choices, default=Funding.OWN
+    )
+    #: The pages this job is billable for, written in the same guarded UPDATE
+    #: that completes it (or that attaches a kept result to a cancelled row).
+    #: NULL until then, and for FAILED rows, which are recorded and not billed.
+    pages_billable = models.IntegerField(null=True, blank=True)
     #: Which adapters this run was dispatched with, by role -- four roles,
     #: ``{"llm": ..., "lite_llm": ..., "ink_llm": ..., "x2text": ...}``. Each
     #: value is either an org-validated adapter UUID or an exact
@@ -639,6 +665,8 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
         """
         if not result_ref:
             return False
+        from agent_kv.page_ledger import billable_pages_expr
+
         fields = {"result_ref": result_ref}
         if usage_summary is not None:
             fields["usage_summary"] = usage_summary
@@ -655,7 +683,11 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
             return bool(
                 cls.objects.filter(
                     id=job_id, organization_id=organization_id, **cls.ATTACH_GUARD
-                ).update(**fields)
+                ).update(
+                    **fields,
+                    # Same statement as the attach: a kept result is billable.
+                    pages_billable=billable_pages_expr(usage_summary),
+                )
             )
 
     @classmethod
@@ -719,7 +751,11 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
         if usage_summary is not None:
             fields["usage_summary"] = usage_summary
         from agent_kv.notifications import notify_terminal
+        from agent_kv.page_ledger import billable_pages_expr
 
+        if new_status == JobStatus.COMPLETED:
+            # Same statement as the status change; FAILED / CANCELLED are not billed.
+            fields["pages_billable"] = billable_pages_expr(usage_summary)
         rows = cls.objects.filter(id=job_id, organization_id=organization_id)
         if require:
             rows = rows.filter(**require)

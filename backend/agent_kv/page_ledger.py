@@ -1,0 +1,121 @@
+"""The page ledger: who paid for a job's models and OCR, and what it is billable for.
+
+A job is platform-funded when any part of it runs on Unstract's keys: a
+``platform:<role>`` adapter id, or a free-signup adapter. The funding is fixed
+at submit and recorded on the job row, and the pages a completed job is
+billable for are written in the same UPDATE that completes it, so the sum an
+admission check reads is always the sum of what the rows say.
+"""
+
+from collections.abc import Mapping
+from datetime import datetime
+from uuid import UUID
+
+from django.db.models import Case, F, IntegerField, Q, Sum, Value, When
+from django.db.models.functions import Coalesce
+
+from agent_kv import platform_models
+from agent_kv.models import AgentKVJob, Funding, JobExtractor, JobStatus
+
+_LLM_ROLES = ("llm", "lite_llm", "ink_llm")
+_OCR_ROLES = ("x2text",)
+
+
+def _funding_of_roles(
+    adapters: Mapping[str, str], roles: tuple[str, ...], free_trial_ids: set[str]
+) -> str:
+    values = [adapters.get(role) for role in roles]
+    if any(platform_models.is_platform_id(v) for v in values):
+        return Funding.PLATFORM
+    if any(v in free_trial_ids for v in values if v):
+        return Funding.FREE_TRIAL
+    return Funding.OWN
+
+
+def funding_of(adapters: Mapping[str, str], free_trial_ids: set[str]) -> tuple[str, str]:
+    """``(llm_funding, ocr_funding)`` for a job's role map.
+
+    PLATFORM beats FREE_TRIAL beats OWN, per side: the LLM side looks at
+    ``llm``, ``lite_llm`` and ``ink_llm``, the OCR side at ``x2text``.
+    """
+    return (
+        _funding_of_roles(adapters, _LLM_ROLES, free_trial_ids),
+        _funding_of_roles(adapters, _OCR_ROLES, free_trial_ids),
+    )
+
+
+def free_trial_adapter_ids(adapters: Mapping[str, str]) -> set[str]:
+    """The ids among the map's adapter UUIDs that are free-signup adapters (one query)."""
+    from adapter_processor_v2.models import AdapterInstance
+
+    uuids = set()
+    for value in adapters.values():
+        try:
+            uuids.add(UUID(str(value)))
+        except (ValueError, TypeError):
+            continue  # a ``platform:`` id, or not an id at all
+    if not uuids:
+        return set()
+    found = AdapterInstance.objects.filter(id__in=uuids, is_friction_less=True)
+    return {str(pk) for pk in found.values_list("id", flat=True)}
+
+
+def is_platform_funded(llm_funding: str, ocr_funding: str) -> bool:
+    """True when either side runs on Unstract's keys."""
+    return llm_funding != Funding.OWN or ocr_funding != Funding.OWN
+
+
+def _reported_pages(usage_summary: object) -> int | None:
+    pages = usage_summary.get("pages") if isinstance(usage_summary, dict) else None
+    if isinstance(pages, int) and not isinstance(pages, bool) and pages >= 0:
+        return pages
+    return None
+
+
+def billable_pages(usage_summary: dict | None, pages_total: int | None) -> int:
+    """The pages a completed job is billable for.
+
+    What the executor reports it processed (``usage_summary["pages"]``) when that
+    is a non-negative int, else the job's ``pages_total``, else 1.
+    """
+    reported = _reported_pages(usage_summary)
+    if reported is not None:
+        return reported
+    return pages_total if pages_total is not None else 1
+
+
+def billable_pages_expr(usage_summary: dict | None):
+    """``billable_pages`` as a SQL expression, for use inside a guarded UPDATE."""
+    reported = _reported_pages(usage_summary)
+    if reported is not None:
+        return Value(reported, output_field=IntegerField())
+    return Coalesce(F("pages_total"), Value(1), output_field=IntegerField())
+
+
+def platform_pages_used(organization_id, since: datetime) -> int:
+    """Platform-funded pages an organisation has used since ``since``.
+
+    COMPLETED jobs and CANCELLED jobs that kept a result count their
+    ``pages_billable``; PENDING / DISPATCHED / RUNNING jobs count their
+    reservation (``pages_total``, or 1 when unknown). FAILED jobs and CANCELLED
+    jobs without a result count 0. A multi-extractor parent never counts: its
+    children do.
+    """
+    in_flight = (JobStatus.PENDING, JobStatus.DISPATCHED, JobStatus.RUNNING)
+    pages = Case(
+        When(
+            Q(status=JobStatus.COMPLETED)
+            | (Q(status=JobStatus.CANCELLED) & ~Q(result_ref="")),
+            then=Coalesce("pages_billable", "pages_total", Value(1)),
+        ),
+        When(status__in=in_flight, then=Coalesce("pages_total", Value(1))),
+        default=Value(0),
+        output_field=IntegerField(),
+    )
+    total = (
+        AgentKVJob.objects.filter(organization_id=organization_id, created_at__gte=since)
+        .filter(~Q(llm_funding=Funding.OWN) | ~Q(ocr_funding=Funding.OWN))
+        .exclude(extractor=JobExtractor.MULTI)
+        .aggregate(total=Sum(pages))["total"]
+    )
+    return int(total or 0)
