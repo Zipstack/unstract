@@ -36,7 +36,10 @@ def is_platform_id(value: object) -> bool:
 
 
 def resolve_kv_adapters(
-    requested: Mapping[str, str], *, platform_enabled: bool
+    requested: Mapping[str, str],
+    *,
+    platform_enabled: bool,
+    caller_ocr_allowed: bool = True,
 ) -> dict[str, str]:
     """The full role map a `kv` job runs on.
 
@@ -44,6 +47,10 @@ def resolve_kv_adapters(
     always holds exactly the four roles. A caller's own `llm` moves every LLM
     role off platform models, so none of that job's LLM calls is on Unstract's
     keys.
+
+    Where platform models are enabled and `caller_ocr_allowed` is false, the OCR
+    is always the service's own: any `x2text` the caller names is refused. The
+    flag has no effect where platform models are off.
 
     Raises:
         serializers.ValidationError: `{"adapters": ...}` when the request
@@ -63,6 +70,13 @@ def resolve_kv_adapters(
 
     if lite_llm and not llm:
         raise serializers.ValidationError({"adapters": "lite_llm needs llm"})
+    if x2text and not caller_ocr_allowed:
+        raise serializers.ValidationError(
+            {
+                "adapters": "x2text: OCR is provided by this service; "
+                "do not send an x2text adapter"
+            }
+        )
     return {
         "llm": llm or _platform_id("llm"),
         "lite_llm": lite_llm or llm or _platform_id("lite_llm"),

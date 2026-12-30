@@ -58,6 +58,34 @@ def test_lite_llm_without_llm_is_refused():
     assert "lite_llm needs llm" in _message(e)
 
 
+def test_caller_ocr_refused_when_not_allowed():
+    with pytest.raises(serializers.ValidationError) as e:
+        resolve_kv_adapters(
+            {"llm": A, "x2text": X}, platform_enabled=True, caller_ocr_allowed=False
+        )
+    assert "x2text: OCR is provided by this service" in _message(e)
+    assert "adapters" in e.value.detail
+
+
+def test_caller_ocr_allowed_by_default():
+    out = resolve_kv_adapters({"llm": A, "x2text": X}, platform_enabled=True)
+    assert out["x2text"] == X
+
+
+def test_platform_ocr_fills_in_when_not_allowed():
+    out = resolve_kv_adapters({"llm": A}, platform_enabled=True, caller_ocr_allowed=False)
+    assert out["x2text"] == "platform:x2text"
+
+
+def test_ocr_setting_ignored_when_platform_models_off():
+    out = resolve_kv_adapters(
+        {"llm": A, "lite_llm": B, "x2text": X},
+        platform_enabled=False,
+        caller_ocr_allowed=False,
+    )
+    assert out["x2text"] == X
+
+
 def test_off_requires_all_three_roles_and_names_the_missing_ones():
     with pytest.raises(serializers.ValidationError) as e:
         resolve_kv_adapters({"llm": A, "x2text": X}, platform_enabled=False)

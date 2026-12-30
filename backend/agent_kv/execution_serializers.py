@@ -902,7 +902,9 @@ def _validated_adapter_shape(name: str, supplied) -> dict:
     shape = {role: str(value) for role, value in ser.validated_data.items()}
     if name == V1_EXTRACTOR_NAME:
         resolve_kv_adapters(
-            shape, platform_enabled=settings.AGENT_KV_PLATFORM_MODELS_ENABLED
+            shape,
+            platform_enabled=settings.AGENT_KV_PLATFORM_MODELS_ENABLED,
+            caller_ocr_allowed=settings.AGENT_KV_CALLER_OCR_ALLOWED,
         )
     return shape
 

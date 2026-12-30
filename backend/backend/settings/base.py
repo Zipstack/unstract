@@ -658,6 +658,12 @@ AGENT_KV_TABLE_EXTRACTOR_ENABLED = (
 AGENT_KV_PLATFORM_MODELS_ENABLED = (
     os.environ.get("AGENT_KV_PLATFORM_MODELS_ENABLED", "false").lower() == "true"
 )
+#: Whether a caller may name their own `x2text` (OCR) adapter when platform models
+#: are enabled. A deployment that always runs its own OCR sets this to false and
+#: any caller-named `x2text` is refused. Has no effect when platform models are off.
+AGENT_KV_CALLER_OCR_ALLOWED = (
+    os.environ.get("AGENT_KV_CALLER_OCR_ALLOWED", "true").lower() == "true"
+)
 
 
 def _parse_platform_model_labels(raw: str) -> dict[str, str]:

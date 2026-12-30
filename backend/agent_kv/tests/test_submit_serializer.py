@@ -1898,6 +1898,17 @@ def test_lite_llm_without_llm_is_refused():
     assert "lite_llm needs llm" in _errs(s)
 
 
+@override_settings(
+    AGENT_KV_KV_EXTRACTOR_ENABLED=True,
+    AGENT_KV_PLATFORM_MODELS_ENABLED=True,
+    AGENT_KV_CALLER_OCR_ALLOWED=False,
+)
+def test_submit_refuses_caller_ocr():
+    s = _kv_submit({"llm": _OWN_LLM, "x2text": TABLE_ADAPTERS["x2text"]})
+    assert not s.is_valid()
+    assert "x2text: OCR is provided by this service" in _errs(s)
+
+
 @pytest.mark.parametrize("platform_enabled", [False, True])
 @override_settings(AGENT_KV_KV_EXTRACTOR_ENABLED=True)
 def test_a_caller_cannot_name_a_platform_id(platform_enabled):

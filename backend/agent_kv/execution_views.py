@@ -1249,6 +1249,7 @@ class SubmitView(APIView):
                 entry["adapters"] = resolve_kv_adapters(
                     entry["adapters"],
                     platform_enabled=settings.AGENT_KV_PLATFORM_MODELS_ENABLED,
+                    caller_ocr_allowed=settings.AGENT_KV_CALLER_OCR_ALLOWED,
                 )
 
         # The request is only the narrowest of three sources; the key's own
