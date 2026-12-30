@@ -980,7 +980,7 @@ caller with no handle for work that is already running.
 Every item also carries `code`: `null` when the item was accepted, and for a refusal
 that is not a page-cap refusal; otherwise the page-cap code (§3j). A document that does
 not fit the page cap is refused this way only when an earlier document was accepted;
-when the first does not fit, the whole request is the typed `402` (§3j).
+when no earlier document was accepted, the whole request is the typed `402` (§3j).
 
 For such an entry the `error` carries the reason, `status_url` is `null`, and
 **there is no job row to poll** — its `job_id` resolves to a 404, so do not
@@ -1106,8 +1106,9 @@ already have it.
 ### 3j. Page caps — jobs that run on Unstract's models or OCR
 
 A job is **platform-funded** when any part of it is paid for with Unstract's keys: a
-`platform:<role>` adapter id, a free-signup adapter, or Unstract's OCR (the three
-adapter roles, §3a). Only platform-funded jobs are capped. **A caller on its own LLM
+`platform:<role>` adapter id or a free-signup adapter in one of its model roles
+(`llm`, `lite_llm`, `ink_llm`) or in its OCR role (`x2text`, where `platform:x2text`
+is Unstract's OCR); see §3a. Only platform-funded jobs are capped. **A caller on its own LLM
 keys and its own OCR is never capped and never needs a page policy.** A job is capped
 if *any* part of it is platform-funded, so a caller on its own LLM keys that uses
 Unstract's OCR is still capped.
@@ -1166,11 +1167,13 @@ adapters.
 **In a batch (§3f).** Documents are admitted in order, each against the pages already
 admitted before it:
 
-- When the **first** document does not fit, the whole request is the typed `402` (or
-  `503`) and the later documents are not tried.
-- When a **later** document does not fit, the response is still a `202`: that item
-  carries a per-item `error` and a `code` (the same code as the single-document
-  refusal), and the documents before it stay accepted and run.
+- When a document does not fit and **no earlier document of the batch was accepted**
+  (it is the first, or every document before it was refused), the whole request is the
+  typed `402` (or `503`) and the later documents are not tried.
+- When a document does not fit **after an earlier one was accepted**, the response is
+  still a `202`: that item carries a per-item `error` and a `code` (the same code as
+  the single-document refusal), and the accepted documents before it stay accepted and
+  run.
 
 Every batch item carries `code`: `null` when the item was accepted, and `null` for a
 refusal that is not a page-cap refusal (a bad MIME type, a failed presigned fetch).

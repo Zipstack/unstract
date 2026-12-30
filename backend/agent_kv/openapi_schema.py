@@ -113,9 +113,9 @@ class BatchJobHandle(serializers.Serializer):
         help_text="The typed code of a page-cap refusal: "
         "`platform_page_allowance_exhausted`, `platform_page_limit_reached` or "
         "`platform_models_unavailable`. Null when the item was accepted, and for "
-        "a refusal that is not a page-cap refusal. A page-cap refusal of the "
-        "FIRST document is not an item: it is a typed 402/503 for the whole "
-        "request.",
+        "a refusal that is not a page-cap refusal. A page-cap refusal of a "
+        "document when no earlier document of the batch was accepted is not an "
+        "item: it is a typed 402/503 for the whole request.",
     )
 
 
@@ -558,12 +558,13 @@ SUBMIT_SCHEMA = extend_schema_view(
                 "up) or `platform_page_limit_reached` (the limit for the period is "
                 "reached). The pages counted are the whole document's "
                 "(`page_start` / `page_end` do not reduce them), once per extractor "
-                "that runs on Unstract-paid models or OCR. In a batch, a refused "
-                "FIRST document is this 402 for the whole request and the later "
-                "documents are not tried; a later one that does not fit is a "
-                "per-item `error` and `code` on a 202, and earlier documents stay "
-                "accepted. Callers on their own LLM keys and their own OCR are "
-                "never capped.",
+                "that runs on Unstract-paid models or OCR. In a batch, a document "
+                "that does not fit when no earlier document of the batch was "
+                "accepted is this 402 for the whole request and the later "
+                "documents are not tried; one that does not fit after an earlier "
+                "document was accepted is a per-item `error` and `code` on a 202, "
+                "and the accepted documents stay accepted. Callers on their own LLM "
+                "keys and their own OCR are never capped.",
                 examples=[
                     OpenApiExample(
                         "Platform page limit reached",
