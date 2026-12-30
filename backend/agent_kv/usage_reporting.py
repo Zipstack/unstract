@@ -63,12 +63,13 @@ def queue_report(job_id, organization_id) -> bool:
     a task was queued.
     """
     try:
-        if reporter() is None:
-            return False
         from pg_queue.producer import enqueue_task
 
+        # Everything that can touch the database is inside the savepoint,
+        # including the deployment's own check: SQL that fails there would
+        # otherwise abort the caller's transaction and lose the terminal write.
         with transaction.atomic():
-            if not _is_unreported(job_id, organization_id):
+            if reporter() is None or not _is_unreported(job_id, organization_id):
                 return False
             enqueue_task(
                 task_name=REPORT_TASK,
