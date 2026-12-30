@@ -68,7 +68,6 @@ class ToolInstanceSerializer(AuditSerializer):
         return value
 
     def validate_tool_id(self, value: str) -> str:
-        """An update may not switch an instance to a registry tool."""
         if self.instance and self.instance.tool_id != value:
             self.refuse_registry_tool(value)
         return value
@@ -308,8 +307,7 @@ class ToolInstanceSerializer(AuditSerializer):
         if not tool_uid:
             raise ToolDoesNotExist()
 
-        # Checked here, not in validate_tool_id: the view's permission gate
-        # runs after validation for a create.
+        # Runs after the view's permission gate.
         self.refuse_registry_tool(tool_uid)
         tool: Tool = ToolProcessor.get_tool_by_uid(tool_uid=tool_uid)
         # TODO: Handle other fields once tools SDK is out

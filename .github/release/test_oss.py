@@ -1708,7 +1708,6 @@ class SyncArgocdParameters(unittest.TestCase):
         self.assertEqual(
             len(params), len({p["name"] for p in params}), params
         )  # each name once
-        # the runner and its tool sidecar are retired: none of their parameters is ever written
         self.assertEqual([p for p in params if p["name"].startswith("runner.")], [])
         return {p["name"]: p["value"] for p in params}
 

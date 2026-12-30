@@ -115,11 +115,19 @@ function ToolSettings({ spec, isSpecLoading }) {
       });
   };
 
+  const hasNoSettings =
+    !isSpecLoading && (isObjectEmpty(spec) || isObjectEmpty(spec?.properties));
+
+  if (hasNoSettings && isDeprecated) {
+    return (
+      <div className="tool-settings-layout">
+        <ReadOnlyNotice message={DEPRECATED_TOOL_NOTICE} />
+      </div>
+    );
+  }
+
   // Show empty state for Prompt Studio tools that don't have configurable settings
-  if (
-    !isSpecLoading &&
-    (isObjectEmpty(spec) || isObjectEmpty(spec?.properties))
-  ) {
+  if (hasNoSettings) {
     return (
       <div className="tool-settings-layout">
         <Empty
