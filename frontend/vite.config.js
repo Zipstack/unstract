@@ -163,18 +163,10 @@ export function v1PluginMatrix({ dir, distribution = "oss" } = {}) {
 }
 
 /*
- * Preloads every chunk the app needs before its first render.
- *
- * v0 loads optional plugins with a top-level `await import()`. Rollup puts
- * many of those modules in one chunk, where the awaits run one after another,
- * so the browser finds each plugin only after the previous one has run: one
- * network round trip per plugin before anything renders. With a
- * `modulepreload` tag for each, the downloads run together. Nothing runs
- * earlier or in a different order.
- *
- * The list comes from the built chunks, so a new optional plugin needs no
- * entry here. It follows static imports and top-level awaited imports only:
- * route pages behind `lazy()` stay out.
+ * Preloads every chunk the app needs before its first render. v0 loads
+ * optional plugins with a top-level `await import()`, and awaits in one chunk
+ * run in turn, so without this the browser finds the plugins one round trip
+ * at a time.
  */
 export function preloadStartupChunks() {
   let base;
@@ -189,11 +181,9 @@ export function preloadStartupChunks() {
       handler(html, { bundle, chunk: entry }) {
         // The entry renders App through a lazy import as soon as it runs.
         const startup = new Set([entry.fileName, ...entry.dynamicImports]);
-        // The loop also visits the files it adds.
         for (const fileName of startup) {
           const chunk = bundle[fileName];
           if (chunk?.type !== "chunk") {
-            // An external import: nothing of ours to preload.
             startup.delete(fileName);
             continue;
           }
@@ -213,8 +203,7 @@ export function preloadStartupChunks() {
               crossorigin: true,
               href: `${base}${file}`,
             },
-            // Not the head: an HTTP/2 connection takes about 100 requests at once;
-            // these must not hold back the scripts and styles listed there.
+            // In the head, these would compete with the entry script and styles.
             injectTo: "body",
           }));
       },
@@ -222,9 +211,8 @@ export function preloadStartupChunks() {
   };
 }
 
-// Sources of the `import()` calls that run at the top level. Vite wraps each call
-// in an arrow function, so functions are searched only inside an `await`. A
-// source computed at runtime has no value here and is skipped.
+// Vite wraps each `import()` in an arrow function, so a function is searched only
+// inside a top-level `await`; any other function may never run at startup.
 function awaitedImports(code) {
   const sources = [];
   const visit = (node, awaited) => {
