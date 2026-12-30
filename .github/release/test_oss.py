@@ -1667,17 +1667,34 @@ class SyncArgocdParameters(unittest.TestCase):
 
     STABLE = "s-docker.pkg.dev/p/stable"
 
+    PROBE = {
+        True: "exit 0",
+        False: 'echo "gh: Not Found (HTTP 404)" >&2; exit 1',
+        "fail": 'echo "gh: Server Error (HTTP 502)" >&2; exit 1',
+    }
+
     def merge(
-        self, current, tag="", cloud_rc="", revision="main", values="", env_file=""
+        self,
+        current,
+        tag="",
+        cloud_rc="",
+        revision="main",
+        values="",
+        env_file="",
+        runner=False,
     ):
-        """Run the step; a test that passes the values file gh returns runs as staging."""
+        """Run the step; a test that passes the values file gh returns runs as staging. runner is how gh answers the
+        read of the chart's runner templates at the revision: there (True), absent (False) or failing ("fail").
+        """
         env_file = env_file or ("staging" if values else "")
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
         with open(os.path.join(d, "values"), "w") as fh:
             fh.write(values)
         with open(os.path.join(d, "gh"), "w") as fh:
-            fh.write(f"#!/bin/sh\ncat {d}/values\n")
+            fh.write(
+                f'#!/bin/sh\ncase "$*" in *templates/runner*) {self.PROBE[runner]};; esac\ncat {d}/values\n'
+            )
         os.chmod(os.path.join(d, "gh"), 0o755)
         return subprocess.run(
             [
@@ -1708,7 +1725,8 @@ class SyncArgocdParameters(unittest.TestCase):
         self.assertEqual(
             len(params), len({p["name"] for p in params}), params
         )  # each name once
-        self.assertEqual([p for p in params if p["name"].startswith("runner.")], [])
+        if not kwargs.get("runner"):
+            self.assertEqual([p for p in params if p["name"].startswith("runner.")], [])
         return {p["name"]: p["value"] for p in params}
 
     def test_rc_sync_adds_the_registries(self):
@@ -1792,6 +1810,30 @@ class SyncArgocdParameters(unittest.TestCase):
         ):
             got = self.merged([self.OTHER, *retired], **kwargs)
             self.assertEqual(got["postgresql.enabled"], "false", kwargs)
+
+    def test_a_chart_with_the_runner_keeps_its_parameters(self):
+        for runner in (True, "fail"):  # an unreadable chart is taken to have it
+            got = self.merged([self.OTHER], "v2.0.0-rc.1", self.REG, runner=runner)
+            self.assertEqual(got["runner.image.registry"], self.REG, runner)
+            self.assertEqual(
+                got["runner.configMap.TOOL_SIDECAR_IMAGE_NAME"],
+                f"{self.REG}/tool-sidecar",
+                runner,
+            )
+            self.assertEqual(
+                got["runner.configMap.TOOL_SIDECAR_IMAGE_TAG"], "v2.0.0-rc.1", runner
+            )
+        got = self.merged([self.OTHER], "snapshot.7", runner=True)
+        self.assertEqual(got["runner.image.registry"], self.DEV)
+        self.assertEqual(
+            got["runner.configMap.TOOL_SIDECAR_IMAGE_NAME"], f"{self.DEV}/tool-sidecar"
+        )
+        self.assertEqual(got["runner.configMap.TOOL_SIDECAR_IMAGE_TAG"], "snapshot.7")
+        # no registry parameters at all: none for the runner either
+        got = self.merged([self.OTHER], "v2.0.0", runner=True)
+        self.assertEqual(
+            got, {"postgresql.enabled": "false", "global.unstract.image.tag": "v2.0.0"}
+        )
 
     def test_cloud_rc_is_not_taken_without_an_rc_tag(self):
         for tag in ("v2.0.0", "rc.3"):
@@ -2009,6 +2051,7 @@ esac
 """)
         with open(os.path.join(d, "gh"), "w") as fh:
             fh.write(f"""#!/bin/sh
+case "$*" in *templates/runner*) echo "gh: Not Found (HTTP 404)" >&2; exit 1;; esac
 echo "$*" >> {d}/gh.log
 [ -e {d}/values ] || {{ echo "HTTP 404: Not Found" >&2; exit 1; }}
 cat {d}/values
@@ -2536,7 +2579,7 @@ cat {d}/values
             if f.endswith("-docker-build-push.yaml")
             and f != "cloud-multi-doc-service-docker-build-push.yaml"
         ) + ["dev-live-update-image.yaml"]
-        self.assertEqual(len(files), 10)
+        self.assertEqual(len(files), 12)
 
         def block(text):
             a = text.index("      - name: Image kind\n")
@@ -2647,7 +2690,7 @@ cat {d}/values
         self.assertEqual(
             {f: len(j) for f, j in found.items()},
             {
-                "build-push.yaml": 11,
+                "build-push.yaml": 13,
                 "cut.yaml": 1,
                 "dev-deploy.yaml": 2,
                 "take-rc-build.yaml": 1,
@@ -2824,7 +2867,7 @@ cat {d}/values
             if f.endswith("-docker-build-push.yaml")
             and f != "cloud-multi-doc-service-docker-build-push.yaml"
         )
-        self.assertEqual(len(files), 9)
+        self.assertEqual(len(files), 11)
         want = step("cloud-backend-docker-build-push.yaml", "Skip if already pushed")
         for f in files:
             self.assertEqual(step(f, "Skip if already pushed"), want, f)
@@ -2891,7 +2934,7 @@ cat {d}/values
             ]
             return [line.strip() for line in block.split("\n") if "_RC:" in line]
 
-        self.assertEqual(len(files), 9)
+        self.assertEqual(len(files), 11)
         self.assertEqual(len(env("cloud-backend-docker-build-push.yaml")), 2)
         for f in files:
             self.assertEqual(roots(f), roots("cloud-backend-docker-build-push.yaml"), f)
@@ -2940,10 +2983,49 @@ cat {d}/values
         with open(
             os.path.join(HERE, "..", "workflows", "retag-docker-images.yaml")
         ) as fh:
-            matrices = re.findall(r"\n        service:\n +\[([^\]]*)\]", fh.read())
+            matrices = re.findall(
+                r"\n        service: \$\{\{ fromJSON\(inputs\.ships-runner && '(.*)' \|\| '(.*)'\) \}\}\n",
+                fh.read(),
+            )
         self.assertEqual(len(matrices), 2)
-        for m in matrices:
-            self.assertEqual(tuple(re.findall(r"[\w-]+", m)), rs.IMAGES)
+        for with_runner, without in matrices:
+            self.assertEqual(tuple(json.loads(with_runner)), rs.images(True))
+            self.assertEqual(tuple(json.loads(without)), rs.images(False))
+
+    def test_promote_retags_the_runner_images_with_a_chart_that_has_it(self):
+        with open(os.path.join(HERE, "..", "workflows", "promote.yaml")) as fh:
+            text = fh.read()
+        self.assertIn(
+            "      ships-runner: ${{ needs.promote.outputs.cloud-runner == 'true' || "
+            "needs.promote.outputs.on-prem-runner == 'true' }}\n",
+            text,
+        )
+        for t in ("cloud", "on-prem"):
+            self.assertIn(
+                f"      {t}-runner: ${{{{ steps.plan.outputs.{t}-runner }}}}\n", text
+            )
+
+    def test_images_add_the_runner_only_for_a_chart_with_it(self):
+        self.assertEqual(rs.images(False), rs.IMAGES)
+        self.assertEqual(rs.images(True), rs.IMAGES + ("runner", "tool-sidecar"))
+        self.assertFalse(set(rs.RUNNER_IMAGES) & set(rs.IMAGES))
+
+    def test_ships_runner_reads_the_chart_at_the_ref(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        rm.git(d, "init", "-q", "-b", "main")
+        dev_git(d, "commit", "-q", "--allow-empty", "-m", "base")
+        dev_git(d, "tag", "without")
+        os.makedirs(os.path.join(d, rs.RUNNER_TEMPLATES))
+        with open(os.path.join(d, rs.RUNNER_TEMPLATES, "deployment.yaml"), "w") as fh:
+            fh.write("kind: Deployment\n")
+        dev_git(d, "add", ".")
+        dev_git(d, "commit", "-q", "-m", "runner")
+        dev_git(d, "tag", "with")
+        self.assertTrue(rs.ships_runner(d, "with"))
+        self.assertFalse(rs.ships_runner(d, "without"))
+        with self.assertRaisesRegex(RuntimeError, "no commit nope"):
+            rs.ships_runner(d, "nope")
 
     def test_missing_images_reads_the_target_kind(self):
         built = {"on-prem/backend", "on-prem/frontend", "cloud/x2text-service"}
@@ -2954,8 +3036,12 @@ cat {d}/values
             ),
         ):
             self.assertEqual(
-                rs.missing_images("on-prem", "v1.2.0"),
+                rs.missing_images("on-prem", "v1.2.0", False),
                 [f"on-prem/{i}" for i in rs.IMAGES if i not in ("backend", "frontend")],
+            )
+            self.assertEqual(
+                rs.missing_images("on-prem", "v1.2.0", True)[-2:],
+                ["on-prem/runner", "on-prem/tool-sidecar"],
             )
 
     def test_a_failed_product_leaves_the_other_its_retag_and_publish(self):
@@ -3010,6 +3096,82 @@ cat {d}/values
         )
         self.assertIn("RELSTATE_AR_ON_PREM_RC", body(1))
         self.assertIn("crane copy", body(0))
+
+
+@unittest.skipUnless(
+    os.path.exists(os.path.join(HERE, "..", "workflows", "build-push.yaml")),
+    "the cloud repo's workflows",
+)
+class BuildShipsRunner(unittest.TestCase):
+    """build-push builds the runner and tool-sidecar images only from a chart that still deploys the runner."""
+
+    def ships(self, with_runner):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        os.makedirs(os.path.join(d, ".built", "charts", "unstract-platform", "templates"))
+        if with_runner:
+            os.makedirs(os.path.join(d, ".built", rs.RUNNER_TEMPLATES))
+        out = os.path.join(d, "out")
+        r = subprocess.run(
+            [
+                "bash",
+                "-eo",
+                "pipefail",
+                "-c",
+                step("build-push.yaml", "Find whether the chart ships the runner"),
+            ],
+            cwd=d,
+            env={**os.environ, "GITHUB_OUTPUT": out},
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with open(out) as fh:
+            return fh.read()
+
+    def test_the_step_reads_the_chart_the_services_build_from(self):
+        self.assertEqual(self.ships(True), "ships_runner=true\n")
+        self.assertEqual(self.ships(False), "ships_runner=false\n")
+        with open(os.path.join(HERE, "..", "workflows", "build-push.yaml")) as fh:
+            text = fh.read()
+        self.assertIn(f"[ -d .built/{rs.RUNNER_TEMPLATES} ]", text)
+        self.assertIn(
+            "          ref: ${{ inputs.build-from-tag && (github.event.inputs.tag || inputs.tag) || github.sha }}\n"
+            "          sparse-checkout: charts/unstract-platform/templates\n"
+            "          path: .built\n",
+            text,
+        )
+        self.assertIn(
+            "      ships-runner: ${{ steps.runner.outputs.ships_runner }}\n", text
+        )
+
+    def test_only_a_chart_with_the_runner_builds_its_images(self):
+        with open(os.path.join(HERE, "..", "workflows", "build-push.yaml")) as fh:
+            text = fh.read()
+        jobs = {
+            j.split(":")[0].strip(): j
+            for j in re.split(r"\n(?=  [\w-]+:\n)", text.split("\njobs:\n", 1)[1])
+        }
+        gate = "needs.assert_tags.outputs.ships-runner == 'true'"
+        for name, job in jobs.items():
+            built = re.search(r"uses: \./\.github/workflows/(\S+)", job)
+            if not built or not built[1].startswith("cloud-"):
+                continue
+            want = built[1] in (
+                "cloud-runner-docker-build-push.yaml",
+                "cloud-tool-sidecar-docker-build-push.yaml",
+            )
+            self.assertEqual(gate in job, want, name)
+        summary = jobs["cloud_builds_summary"]
+        for status, service in (
+            ("CLOUD_RUNNER_STATUS", "runner"),
+            ("CLOUD_TOOL_SIDECAR_STATUS", "tool-sidecar"),
+        ):
+            self.assertIn(
+                f'          if [[ "$SHIPS_RUNNER" == "true" && "${status}" != "success" ]]; then\n'
+                f'            FAILED_SERVICES="{service},$FAILED_SERVICES"\n',
+                summary,
+            )
 
 
 class PendingPicksWorkflow(Workflow):
@@ -3100,6 +3262,42 @@ class PendingPicksWorkflow(Workflow):
             self.promote(),
             "::error::cloud has no complete RC build of v1.7.0-rc.1: cloud/frontend lack it",
         )
+
+    def runner_chart(self):
+        path = os.path.join(self.cloud, rs.RUNNER_TEMPLATES)
+        os.makedirs(path)
+        with open(os.path.join(path, "deployment.yaml"), "w") as fh:
+            fh.write("kind: Deployment\n")
+        dev_git(self.cloud, "add", ".")
+        dev_git(self.cloud, "commit", "-q", "-m", "runner chart")
+        dev_git(self.cloud, "push", "-q", "origin", "main")
+
+    def test_promote_needs_the_runner_images_while_the_chart_has_the_runner(self):
+        self.write("reg-cloud_runner.jsonl", "")  # no runner RC build
+        self.line("1.7", "v1.7.0-rc.1")
+        self.assertEqual(self.forced(self.promote()), "")
+        self.assertIn("cloud-runner=false\n", self.read("output"))
+        self.runner_chart()
+        dev_git(self.cloud, "tag", "v1.7.0-rc.2")
+        dev_git(
+            self.cloud,
+            "push",
+            "-q",
+            "origin",
+            "main:refs/heads/release/1.7",
+            "v1.7.0-rc.2",
+        )
+        with open(os.path.join(self.d, "reg.jsonl"), "a") as fh:
+            fh.write(
+                '{"id": 99, "digest": "sha256:rc2", "pushed_at": "2026-09-02T00:00:00Z", "tags": ["v1.7.0-rc.2"]}\n'
+            )
+        self.blocked(
+            self.promote("v1.7.0-rc.2"),
+            "::error::cloud has no complete RC build of v1.7.0-rc.2: cloud/runner lack it",
+        )
+        os.remove(os.path.join(self.d, "reg-cloud_runner.jsonl"))
+        self.assertEqual(self.forced(self.promote("v1.7.0-rc.2")), "")
+        self.assertIn("cloud-runner=true\n", self.read("output"))
 
     def test_promote_fails_a_product_with_no_rc_build(self):
         self.line("1.7", "v1.7.0-rc.1")
@@ -5007,6 +5205,28 @@ class PublishWorkflow(Workflow):
         self.assertIn(
             "::error::cloud/x2text-service lack v1.7.0: cloud has not promoted v1.7.0",
             r.stdout,
+        )
+
+    def test_publish_needs_the_runner_images_while_the_chart_has_the_runner(self):
+        self.release("ee-v1.6.0", "v1.6.0")
+        self.write("reg-cloud_runner.jsonl", "")  # never built
+        self.release("ee-v1.7.0-rc.1", "v1.7.0-rc.1", "v1.7.0")
+        self.plan()  # this chart has no runner
+        path = os.path.join(self.cloud, rs.RUNNER_TEMPLATES)
+        os.makedirs(path)
+        with open(os.path.join(path, "deployment.yaml"), "w") as fh:
+            fh.write("kind: Deployment\n")
+        dev_git(self.cloud, "add", ".")
+        self.release("ee-v1.8.0-rc.1", "v1.8.0-rc.1", "v1.8.0")
+        r = self.run_step(
+            inline("publish.yaml", "Plan"),
+            VERSION="v1.8.0",
+            TARGET="cloud",
+            OWNER_REPO="Zipstack/unstract-cloud",
+        )
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(
+            "::error::cloud/runner lack v1.8.0: cloud has not promoted v1.8.0", r.stdout
         )
 
     def test_a_side_with_no_pin_skips_oss(self):

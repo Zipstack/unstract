@@ -72,12 +72,30 @@ IMAGES = (
     "x2text-service",
     "worker-unified",
 )
+# Also built and retagged for a commit whose chart still has the runner templates, as older release lines do.
+RUNNER_IMAGES = ("runner", "tool-sidecar")
+RUNNER_TEMPLATES = "charts/unstract-platform/templates/runner"
 
 
-def missing_images(target, tag):
+def ships_runner(repo, ref):
+    """Whether the chart at ref still deploys the runner, so its images include RUNNER_IMAGES."""
+    sha = rm.resolve(repo, ref)
+    if not sha:
+        raise RuntimeError(f"no commit {ref}")
+    return bool(rm.git(repo, "ls-tree", "-d", "--name-only", sha, "--", RUNNER_TEMPLATES))
+
+
+def images(runner):
+    """The images a commit ships; runner is ships_runner of that commit."""
+    return IMAGES + RUNNER_IMAGES if runner else IMAGES
+
+
+def missing_images(target, tag, runner):
     """The images of a target that lack tag: Promote needs the RC on each, Publish the stable version."""
     kind = TARGETS[target][0].split("/")[0]
-    return [a for a in (f"{kind}/{i}" for i in IMAGES) if tag not in registry_tags(a)]
+    return [
+        a for a in (f"{kind}/{i}" for i in images(runner)) if tag not in registry_tags(a)
+    ]
 
 
 AR_API = "https://artifactregistry.googleapis.com/v1"
