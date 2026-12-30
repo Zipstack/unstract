@@ -28,7 +28,6 @@ from adapter_processor_v2.exceptions import InValidAdapterId
 from adapter_processor_v2.image_output_gating import validate_image_output_allowed
 from backend.constants import FieldLengthConstants as FLC
 from backend.serializers import AuditSerializer
-from unstract.core.network.destination import Mode, current_mode
 from unstract.sdk1.adapters.blank_credentials import check_blank_credentials_by_id
 from unstract.sdk1.adapters.destinations import (
     check_adapter_destinations_by_id,
@@ -136,10 +135,9 @@ class AdapterInstanceSerializer(BaseAdapterSerializer):
         if type_change:
             stored = self._stored_metadata(instance)
             if stored is not None:  # unreadable metadata fails when used
-                # Whatever the guard's mode: a keyless Vertex AI call (UN-4757).
+                # A keyless Vertex AI call (UN-4757).
                 self._check_blank_credentials(adapter_id, stored)
-                if current_mode() is not Mode.OFF:
-                    self._check_destinations(adapter_id, stored)
+                self._check_destinations(adapter_id, stored)
         return attrs
 
     @staticmethod
@@ -219,12 +217,11 @@ class AdapterInstanceSerializer(BaseAdapterSerializer):
                 self._check_blank_credentials(
                     adapter_id, data[AdapterKeys.ADAPTER_METADATA]
                 )
-            # Refuse an internal destination before it is stored.
+            # Refuse a destination the guard does not allow before it is stored.
             # An edit that resubmits the stored metadata unchanged (a rename)
             # is not re-checked, as for connectors; the run-time check applies.
-            # With the guard off nothing is read, so metadata that cannot be
-            # decrypted can still be replaced.
-            if adapter_id and current_mode() is not Mode.OFF:
+            # Stored metadata that cannot be decrypted can still be replaced.
+            if adapter_id:
                 instance = self.instance
                 stored = (
                     self._stored_metadata(instance)

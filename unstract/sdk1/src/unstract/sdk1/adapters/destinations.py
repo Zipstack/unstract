@@ -96,8 +96,9 @@ def check_adapter_destinations(
     :data:`LITELLM_DESTINATIONS` to check a validated LiteLLM config.
 
     Raises:
-        AdapterDestinationError: in enforce mode, when a declared setting names
-            a destination tenants may not point at.
+        AdapterDestinationError: when a declared setting names a link-local or
+            metadata destination or, in enforce mode, any other destination
+            tenants may not point at.
     """
     from unstract.sdk1.platform import PlatformHelper
 

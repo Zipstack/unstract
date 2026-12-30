@@ -32,7 +32,7 @@ jobs:
 
       - name: Summary table
         working-directory: .github/release
-        run: python3 -c 'import json, relstate; print(relstate.summary(json.load(open("../../state.json"))))' >> "$GITHUB_STEP_SUMMARY"
+        run: python3 -c 'import json, relstate; print(relstate.summary(json.load(open("../../state.json")), "."))' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Missed picks on supported lines
         working-directory: .github/release
