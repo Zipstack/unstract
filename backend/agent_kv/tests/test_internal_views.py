@@ -1465,3 +1465,106 @@ def test_finalize_promotes_even_when_the_job_failed(
     assert resp.status_code == 200
     m_release.assert_called_once()
     m_promote.assert_called_once_with("org1")
+
+
+# ---------------------------------------------------------------------------
+# a platform-funded job stores the deployment's price as its cost
+# ---------------------------------------------------------------------------
+
+_PRICER_PLUGIN = "agent_kv.usage_pricing.get_plugin"
+
+
+def _pricer(job, usage):
+    return {"total_cost": 0.5, "pages": 99}
+
+
+def _finalize_body():
+    return {
+        "org_id": "org1",
+        "success": True,
+        "result": {"foo": "bar"},
+        "usage_summary": {"pages": 2, "total_cost": 0.004},
+    }
+
+
+@mock.patch.object(iv.AgentKVConcurrencyLimiter, "release")
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(iv, "write_result", return_value="org/o/agent_kv/j/result.json")
+@mock.patch.object(AgentKVJob, "objects")
+def test_finalize_stores_priced_usage(m_jobs, m_write, m_mark_terminal, m_release):
+    job = AgentKVJob(status=JobStatus.RUNNING, llm_funding="platform", webhook_url="")
+    m_jobs.filter.return_value.first.return_value = job
+    with mock.patch(_PRICER_PLUGIN, return_value={"usage_pricer": _pricer}):
+        resp = iv.FinalizeView.as_view()(
+            _post("/x", _finalize_body()), job_id=uuid.uuid4()
+        )
+    assert resp.status_code == 200
+    # The price replaces the cost only; pages stay the executor's.
+    assert m_mark_terminal.call_args.kwargs["usage_summary"] == {
+        "pages": 2,
+        "total_cost": 0.5,
+    }
+
+
+@mock.patch.object(iv.AgentKVConcurrencyLimiter, "release")
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(iv, "write_result", return_value="org/o/agent_kv/j/result.json")
+@mock.patch.object(AgentKVJob, "objects")
+def test_finalize_without_a_pricer_hides_a_platform_jobs_cost(
+    m_jobs, m_write, m_mark_terminal, m_release
+):
+    job = AgentKVJob(status=JobStatus.RUNNING, llm_funding="platform", webhook_url="")
+    m_jobs.filter.return_value.first.return_value = job
+    with mock.patch(_PRICER_PLUGIN, return_value=None):
+        iv.FinalizeView.as_view()(_post("/x", _finalize_body()), job_id=uuid.uuid4())
+    assert m_mark_terminal.call_args.kwargs["usage_summary"] == {
+        "pages": 2,
+        "total_cost": None,
+    }
+
+
+@mock.patch.object(iv.AgentKVConcurrencyLimiter, "release")
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=True)
+@mock.patch.object(iv, "write_result", return_value="org/o/agent_kv/j/result.json")
+@mock.patch.object(AgentKVJob, "objects")
+def test_finalize_keeps_an_own_model_jobs_engine_cost(
+    m_jobs, m_write, m_mark_terminal, m_release
+):
+    job = AgentKVJob(status=JobStatus.RUNNING, llm_funding="own", webhook_url="")
+    m_jobs.filter.return_value.first.return_value = job
+    with mock.patch(_PRICER_PLUGIN, return_value={"usage_pricer": _pricer}):
+        iv.FinalizeView.as_view()(_post("/x", _finalize_body()), job_id=uuid.uuid4())
+    assert m_mark_terminal.call_args.kwargs["usage_summary"] == {
+        "pages": 2,
+        "total_cost": 0.004,
+    }
+
+
+@mock.patch.object(iv.AgentKVConcurrencyLimiter, "release")
+@mock.patch.object(AgentKVJob, "attach_result_to_cancelled", return_value=True)
+@mock.patch.object(AgentKVJob, "mark_terminal", return_value=False)
+@mock.patch.object(iv, "write_result", return_value="org/o/agent_kv/j/result.json")
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_cancel_race_keeps_the_priced_usage(
+    m_jobs, m_write, m_mark_terminal, m_attach, m_release
+):
+    job = AgentKVJob(status=JobStatus.RUNNING, llm_funding="platform", webhook_url="")
+    m_jobs.filter.return_value.first.return_value = job
+    with mock.patch(_PRICER_PLUGIN, return_value={"usage_pricer": _pricer}):
+        iv.FinalizeView.as_view()(_post("/x", _finalize_body()), job_id=uuid.uuid4())
+    assert m_attach.call_args.kwargs["usage_summary"] == {"pages": 2, "total_cost": 0.5}
+
+
+@mock.patch.object(iv.AgentKVConcurrencyLimiter, "release")
+@mock.patch.object(AgentKVJob, "attach_result_to_cancelled", return_value=True)
+@mock.patch.object(AgentKVJob, "can_attach_result", return_value=True)
+@mock.patch.object(iv, "write_result", return_value="org/o/agent_kv/j/result.json")
+@mock.patch.object(AgentKVJob, "objects")
+def test_a_salvaged_result_keeps_the_priced_usage(
+    m_jobs, m_write, m_can, m_attach, m_release
+):
+    job = AgentKVJob(status=JobStatus.CANCELLED, llm_funding="platform", webhook_url="")
+    m_jobs.filter.return_value.first.return_value = job
+    with mock.patch(_PRICER_PLUGIN, return_value={"usage_pricer": _pricer}):
+        iv.FinalizeView.as_view()(_post("/x", _finalize_body()), job_id=uuid.uuid4())
+    assert m_attach.call_args.kwargs["usage_summary"] == {"pages": 2, "total_cost": 0.5}

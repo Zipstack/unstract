@@ -23,6 +23,7 @@ from agent_kv.maintenance import run_sweep, run_ttl_cleanup
 from agent_kv.models import AgentKVJob, JobStatus
 from agent_kv.rate_limiter import AgentKVConcurrencyLimiter
 from agent_kv.storage import delete_input, delete_result_file, write_result
+from agent_kv.usage_pricing import priced_usage
 
 logger = logging.getLogger(__name__)
 
@@ -349,12 +350,15 @@ class FinalizeView(APIView):
             # and push the record without it. A finalize that then loses the
             # guard leaves text the parent's roll-up or purge removes.
             multi.park_review_text(job, review_text)
+        # Priced once, before it is stored: a platform-model job reports the
+        # deployment's price, not the engine's own cost.
+        usage_summary = priced_usage(job, body.get("usage_summary"))
         finalized = AgentKVJob.mark_terminal(
             job_id,
             org_id,
             JobStatus.COMPLETED,
             result_ref=result_ref,
-            usage_summary=body.get("usage_summary"),
+            usage_summary=usage_summary,
         )
         if finalized:
             job.status = JobStatus.COMPLETED
@@ -372,9 +376,7 @@ class FinalizeView(APIView):
             if job.routes_to_review:
                 push_completed_job(job, result, review_text=review_text)
             return True, False
-        return False, _attach_or_discard(
-            job_id, org_id, result_ref, body.get("usage_summary")
-        )
+        return False, _attach_or_discard(job_id, org_id, result_ref, usage_summary)
 
     @staticmethod
     def _fail(job, job_id, org_id: str, body) -> tuple[bool, bool]:
@@ -456,7 +458,7 @@ class FinalizeView(APIView):
         return finalized, False
 
     @staticmethod
-    def _salvage(job_id, org_id: str, body) -> bool:
+    def _salvage(job, job_id, org_id: str, body) -> bool:
         """Store a finished extraction's result on an ALREADY-cancelled job.
 
         **This is the ordinary shape of the cancelled-after-completion race, and
@@ -526,7 +528,12 @@ class FinalizeView(APIView):
         # A cancelled job gets no review record, so the text is only dropped.
         pop_review_text(result, job_id)
         result_ref = write_result(org_id, str(job_id), result)
-        return _attach_or_discard(job_id, org_id, result_ref, body.get("usage_summary"))
+        return _attach_or_discard(
+            job_id,
+            org_id,
+            result_ref,
+            priced_usage(job, body.get("usage_summary")),
+        )
 
     @staticmethod
     def _report_to_parent(job) -> "multi.RolledUp | None":
@@ -631,7 +638,7 @@ class FinalizeView(APIView):
                 # report. Keeping the result is the whole point of `_salvage`;
                 # see it for why this is the only terminal status that gets a
                 # second look, and why it still reports `finalized: False`.
-                result_attached = self._salvage(job_id, org_id, body)
+                result_attached = self._salvage(job, job_id, org_id, body)
         finally:
             AgentKVConcurrencyLimiter.release(org_id, str(job_id))
             # A freed slot is the moment a queued job can run, so promote here
