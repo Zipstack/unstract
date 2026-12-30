@@ -31,11 +31,9 @@ class ApiRoutesIgnoresAvailabilityTest(SimpleTestCase):
     may ACCEPT is a separate gate, `enabled_extractors()`, driven by a
     per-extractor setting (`AGENT_KV_KV_EXTRACTOR_ENABLED` for `kv`).
 
-    An earlier revision of this module made `available` the API's admission
-    gate too, so an unavailable row vanished from the routes. That stopped
-    being true when the Agent-KV engine merged: `kv` is routed and gated by
-    its setting, while the Studio still withholds `multi_stage`. One flag
-    cannot say both, so `available` now speaks for the Studio door only.
+    `available` speaks for the Studio door only: `kv` is routed and gated by
+    its setting while the Studio can still withhold `multi_stage`, and one
+    flag cannot say both.
     """
 
     def test_the_kv_door_is_routed_while_the_studio_withholds_it(self) -> None:
@@ -221,8 +219,8 @@ class CatalogueShapeTest(SimpleTestCase):
     def test_a_flagged_default_cannot_be_undeployed(self) -> None:
         """The invariant that lets `default_primary_key()` trust the flag.
 
-        Without this the flagged branch would have to re-check `available`,
-        and for four revisions its docstring claimed it did while it did not.
+        A spec flagged `is_default` must be `available`, so the flagged branch
+        never has to re-check `available` itself.
         """
         multi = get_agent(ExtractorAgentKey.MULTI_STAGE)
         self.assertFalse(multi.available, "fixture assumes multi_stage is unavailable")
