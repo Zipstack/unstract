@@ -64,6 +64,7 @@ _NO_EXTRAS = {
     "rolled_up": 0,
     "promoted": 0,
     "queue_expired": 0,
+    "usage_requeued": 0,
 }
 
 
@@ -1425,3 +1426,142 @@ def test_the_sweep_promotes_for_each_queued_organisation(m_objects, m_promote):
         c.kwargs["budget"] == queueing._PROMOTE_PER_ORG_LIMIT
         for c in m_promote.call_args_list
     )
+
+
+class TestSweepRequeuesLostUsageReports(TestCase):
+    """The usage-report phase against real rows: which rows it picks, and what it queues."""
+
+    _PLUGIN = "agent_kv.usage_reporting.get_plugin"
+    _ENQUEUE = "pg_queue.producer.enqueue_task"
+
+    def setUp(self):
+        self.org = Organization.objects.create(
+            display_name="Usage5", organization_id="org_usage5", name="usage5"
+        )
+        UserContext.set_organization_identifier(None)
+
+    def _plugin(self):
+        return {
+            "usage_reporter": lambda job: "sent",
+            "usage_reporting_enabled": lambda: True,
+        }
+
+    def _job(self, *, completed_ago, reported=False, billable=3, **kwargs):
+        job = AgentKVJob(
+            organization_id=self.org.id,
+            status=JobStatus.COMPLETED,
+            extractor="kv",
+            **kwargs,
+        )
+        job.save()
+        fields = {
+            "completed_at": timezone.now() - timedelta(seconds=completed_ago),
+            "pages_billable": billable,
+        }
+        if reported:
+            fields["usage_reported_at"] = timezone.now()
+            fields["usage_report"] = "sent"
+        AgentKVJob.objects.filter(id=job.id).update(**fields)
+        return job
+
+    def _sweep(self, plugin=None):
+        plugin = self._plugin() if plugin is None else plugin
+        with (
+            mock.patch(self._PLUGIN, return_value=plugin),
+            mock.patch(self._ENQUEUE) as enqueue,
+            mock.patch.object(maintenance.AgentKVConcurrencyLimiter, "release"),
+        ):
+            result = maintenance.run_sweep()
+        return result, enqueue
+
+    def test_sweep_requeues_unreported_past_grace(self):
+        job = self._job(completed_ago=2 * 3600)
+
+        result, enqueue = self._sweep()
+
+        enqueue.assert_called_once()
+        kwargs = enqueue.call_args.kwargs
+        assert kwargs["task_name"] == "agent_kv_report_usage"
+        # The sweep-queued task says so; the terminal-step path does not (it is
+        # pinned in test_usage_reporting_db).
+        assert kwargs["kwargs"] == {
+            "callback_kwargs": {
+                "job_id": str(job.id),
+                "org_id": str(self.org.id),
+                "from_sweep": True,
+            }
+        }
+        assert result["usage_requeued"] == 1, result
+
+    def test_sweep_leaves_recent_old_and_reported_rows(self):
+        self._job(completed_ago=600)
+        self._job(completed_ago=40 * 86400)
+        self._job(completed_ago=2 * 3600, reported=True)
+
+        result, enqueue = self._sweep()
+
+        enqueue.assert_not_called()
+        assert result["usage_requeued"] == 0, result
+
+    def test_sweep_requeues_oldest_first_and_counts_only_queued(self):
+        newer = self._job(completed_ago=2 * 3600)
+        older = self._job(completed_ago=5 * 3600)
+
+        with mock.patch.object(
+            maintenance.usage_reporting, "queue_report", side_effect=[True, False]
+        ) as queue:
+            with mock.patch(self._PLUGIN, return_value=self._plugin()):
+                with mock.patch.object(
+                    maintenance.AgentKVConcurrencyLimiter, "release"
+                ):
+                    result = maintenance.run_sweep()
+
+        assert [c.args[0] for c in queue.call_args_list] == [older.id, newer.id]
+        assert all(c.kwargs == {"from_sweep": True} for c in queue.call_args_list)
+        assert result["usage_requeued"] == 1, result
+
+    def test_sweep_requeues_nothing_without_reporter(self):
+        self._job(completed_ago=2 * 3600)
+
+        for plugin in (None, {}, {"usage_reporting_enabled": lambda: False}):
+            result, enqueue = self._sweep(plugin=plugin or {})
+            enqueue.assert_not_called()
+            assert result["usage_requeued"] == 0, result
+
+    def test_sweep_phase_failure_does_not_stop_the_sweep(self):
+        self._job(completed_ago=2 * 3600)
+
+        with mock.patch.object(
+            maintenance.usage_reporting, "queue_report", side_effect=RuntimeError("x")
+        ):
+            with mock.patch(self._PLUGIN, return_value=self._plugin()):
+                with mock.patch.object(
+                    maintenance.AgentKVConcurrencyLimiter, "release"
+                ):
+                    result = maintenance.run_sweep()
+
+        assert result["usage_requeued"] == 0, result
+        for key in ("swept", "timed_out", "released", "promoted", "queue_expired"):
+            assert key in result, result
+
+    def test_an_earlier_phase_failure_does_not_stop_the_new_phase(self):
+        job = self._job(completed_ago=2 * 3600)
+
+        with (
+            mock.patch(self._PLUGIN, return_value=self._plugin()),
+            mock.patch(self._ENQUEUE) as enqueue,
+            mock.patch.object(
+                queueing, "promote_all_organizations", side_effect=RuntimeError("x")
+            ),
+        ):
+            result = maintenance.run_sweep()
+
+        assert result["promoted"] == 0, result
+        assert result["usage_requeued"] == 1, result
+        assert enqueue.call_args.kwargs["kwargs"]["callback_kwargs"]["job_id"] == str(
+            job.id
+        )
+
+    def test_the_grace_and_max_age_are_settings(self):
+        assert settings.AGENT_KV_USAGE_REPORT_GRACE_SECONDS == 3600
+        assert settings.AGENT_KV_USAGE_REPORT_MAX_AGE_DAYS == 30

@@ -525,6 +525,14 @@ AGENT_KV_LIMITER_FAIL_OPEN = (
     os.environ.get("AGENT_KV_LIMITER_FAIL_OPEN", "false").lower() == "true"
 )
 AGENT_KV_SWEEP_GRACE_SECONDS = int(os.environ.get("AGENT_KV_SWEEP_GRACE_SECONDS", 3600))
+#: A finished billable job whose usage report is still unrecorded after this long
+#: is re-queued by the maintenance sweep, until it is older than the max age.
+AGENT_KV_USAGE_REPORT_GRACE_SECONDS = int(
+    os.environ.get("AGENT_KV_USAGE_REPORT_GRACE_SECONDS", 3600)
+)
+AGENT_KV_USAGE_REPORT_MAX_AGE_DAYS = int(
+    os.environ.get("AGENT_KV_USAGE_REPORT_MAX_AGE_DAYS", 30)
+)
 AGENT_KV_STUCK_JOB_GRACE_SECONDS = int(
     os.environ.get("AGENT_KV_STUCK_JOB_GRACE_SECONDS", 21600)
 )

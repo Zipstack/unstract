@@ -14,12 +14,15 @@ there is exactly one implementation shared by both invocation paths:
 
 Both callers get the identical dict shape back (``{"swept": N, "timed_out":
 M, "released": N, "promoted": N, "queue_expired": N, "followers_dispatched":
-N, "rolled_up": N}`` /
+N, "rolled_up": N, "usage_requeued": N}`` /
 ``{"cleaned": N, "retained": N, "cache_deleted": N, "cache_failed": N}``), and
 both entrypoints are equally safe to call
 more often than needed, or concurrently with each other -- everything below
 is either a guarded UPDATE (``AgentKVJob.mark_terminal``) or a targeted
 single-row write, never a queryset-wide one.
+
+The sweep's last phase re-queues usage reports that were lost (see
+``_requeue_lost_usage_reports``).
 """
 
 import logging
@@ -30,7 +33,7 @@ from django.db.models import Exists, OuterRef, Q
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
-from agent_kv import multi, queueing
+from agent_kv import multi, queueing, usage_reporting
 from agent_kv.constants import MULTI_EXTRACTOR_NAME
 from agent_kv.dispatch import dispatch_terminal_webhook
 from agent_kv.models import AgentKVJob, JobStatus
@@ -538,6 +541,28 @@ def run_sweep() -> dict:
         # INFO, not warning: the sweep promoting is normal when a release-path
         # promote was missed, and only becomes interesting in volume.
         logger.info("agent-kv sweep promoted %s queued job(s)", promoted)
+
+    # Phase 5 -- usage reports that were lost. The request that wins a billable
+    # job's terminal step queues one report task; if that enqueue failed, or
+    # every worker attempt failed (the deployment's billing provider down for
+    # hours), the row stays unreported. Queue it again. Each `queue_report` is
+    # its own transaction (the sweep view is not atomic), and the worker skips
+    # the unreported rows' own retry chain for `from_sweep` tasks: this sweep
+    # is their retry. Guarded like the phases above: a failure here must not
+    # cost the tick the counts it already has.
+    try:
+        usage_requeued = _requeue_lost_usage_reports(now)
+    except Exception:
+        logger.exception(
+            "agent-kv sweep: the usage-report phase failed; unreported rows "
+            "stay unreported and the next tick retries this"
+        )
+        usage_requeued = 0
+    if usage_requeued:
+        logger.warning(
+            "agent-kv sweep re-queued %s usage report(s) that were lost",
+            usage_requeued,
+        )
     return {
         "swept": swept,
         "timed_out": timed_out,
@@ -546,7 +571,33 @@ def run_sweep() -> dict:
         "queue_expired": queue_expired,
         "followers_dispatched": followers_dispatched,
         "rolled_up": rolled_up,
+        "usage_requeued": usage_requeued,
     }
+
+
+def _requeue_lost_usage_reports(now) -> int:
+    """Queue the report of each finished, billable, still-unreported job.
+
+    Rows completed longer ago than ``AGENT_KV_USAGE_REPORT_GRACE_SECONDS`` (the
+    normal path has had its chance) and not older than
+    ``AGENT_KV_USAGE_REPORT_MAX_AGE_DAYS``, oldest first, capped at
+    ``_MAINTENANCE_BATCH_LIMIT``. Without a usage reporter nothing is queued and
+    no query is made. Returns how many reports were queued.
+    """
+    if usage_reporting.reporter() is None:
+        return 0
+    rows = AgentKVJob.objects.filter(
+        usage_reporting.UNREPORTED,
+        completed_at__lt=now
+        - timedelta(seconds=settings.AGENT_KV_USAGE_REPORT_GRACE_SECONDS),
+        completed_at__gte=now
+        - timedelta(days=settings.AGENT_KV_USAGE_REPORT_MAX_AGE_DAYS),
+    ).order_by("completed_at")[:_MAINTENANCE_BATCH_LIMIT]
+    queued = 0
+    for job in rows:
+        if usage_reporting.queue_report(job.id, job.organization_id, from_sweep=True):
+            queued += 1
+    return queued
 
 
 def run_ttl_cleanup() -> dict:

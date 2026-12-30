@@ -1755,7 +1755,10 @@ class InternalAPIClient(CachedAPIClientMixin):
         schedule.
 
         Returns:
-            Backend response: ``{"swept": int, "timed_out": int}``.
+            Backend response: ``{"swept": int, "timed_out": int,
+            "released": int, "promoted": int, "queue_expired": int,
+            "followers_dispatched": int, "rolled_up": int,
+            "usage_requeued": int}``.
         """
         return self.post("v1/agent-kv/sweep/", data={})
 

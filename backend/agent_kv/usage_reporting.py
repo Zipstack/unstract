@@ -53,7 +53,7 @@ def _is_unreported(job_id, organization_id) -> bool:
     ).exists()
 
 
-def queue_report(job_id, organization_id) -> bool:
+def queue_report(job_id, organization_id, *, from_sweep: bool = False) -> bool:
     """Queue the usage report for a job this transaction just finished.
 
     Call it inside the transaction that wrote the terminal state, so the row
@@ -61,6 +61,9 @@ def queue_report(job_id, organization_id) -> bool:
     Never raises, and undoes only its own work: a report that cannot be queued
     must not cost the job its result (the sweep re-queues it). Returns whether
     a task was queued.
+
+    ``from_sweep`` marks a task the maintenance sweep queued: the next sweep run
+    is its retry, so the worker need not retry it itself.
     """
     try:
         from pg_queue.producer import enqueue_task
@@ -71,15 +74,13 @@ def queue_report(job_id, organization_id) -> bool:
         with transaction.atomic():
             if reporter() is None or not _is_unreported(job_id, organization_id):
                 return False
+            callback_kwargs = {"job_id": str(job_id), "org_id": str(organization_id)}
+            if from_sweep:
+                callback_kwargs["from_sweep"] = True
             enqueue_task(
                 task_name=REPORT_TASK,
                 queue=CALLBACK_QUEUE,
-                kwargs={
-                    "callback_kwargs": {
-                        "job_id": str(job_id),
-                        "org_id": str(organization_id),
-                    }
-                },
+                kwargs={"callback_kwargs": callback_kwargs},
                 org_id=str(organization_id),
             )
         return True
