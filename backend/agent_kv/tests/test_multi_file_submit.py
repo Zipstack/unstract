@@ -160,17 +160,37 @@ def test_the_matching_cap_is_the_api_deployment_endpoints():
     )
 
 
-def test_a_bad_file_in_a_batch_is_refused_by_its_index():
+def test_a_bad_file_in_a_batch_is_that_files_error():
+    """Wrong type, unreadable or empty: the other documents still run."""
     s = SubmitSerializer(
         data=_form(
-            files=[_pdf("good.pdf"), SimpleUploadedFile("bad.exe", b"MZ\x00\x00")],
+            files=[
+                _pdf("good.pdf"),
+                SimpleUploadedFile("bad.exe", b"MZ\x00\x00"),
+                SimpleUploadedFile("broken.pdf", b"%PDF-1.4 not really"),
+                SimpleUploadedFile("empty.pdf", b""),
+            ],
+            extractors=_EXTRACTORS,
+        )
+    )
+    assert s.is_valid(), s.errors
+    good, bad, broken, empty = s.file_specs
+    assert "error" not in good
+    assert good["pages_total"] == 2
+    assert bad["error"].startswith("bad.exe: Unsupported file type")
+    assert broken["error"].startswith("broken.pdf: ")
+    assert empty["error"] == "empty.pdf: The submitted file is empty."
+
+
+def test_a_batch_with_no_good_file_is_refused_by_index():
+    s = SubmitSerializer(
+        data=_form(
+            files=[SimpleUploadedFile(f"{n}.exe", b"MZ\x00\x00") for n in "ab"],
             extractors=_EXTRACTORS,
         )
     )
     assert not s.is_valid()
-    # Keyed under `files` -> `1`, so the caller is told WHICH of the uploads
-    # was refused rather than being left to guess.
-    assert 1 in s.errors["files"]
+    assert set(s.errors["files"]) == {0, 1}
     assert "Unsupported file type" in _errs(s)
 
 
@@ -198,9 +218,10 @@ def test_the_page_cap_is_applied_per_document_and_names_the_offender():
             extractors=_EXTRACTORS,
         )
     )
-    assert not s.is_valid()
-    assert 1 in s.errors["files"]
-    assert "max is 1" in _errs(s)
+    assert s.is_valid(), s.errors
+    assert "error" not in s.file_specs[0]
+    assert "two.pdf" in s.file_specs[1]["error"]
+    assert "max is 1" in s.file_specs[1]["error"]
 
 
 
@@ -487,6 +508,46 @@ def test_a_batch_beyond_the_ceiling_queues_the_rest_rather_than_refusing_it(
     # keeps a 32-file batch from storing 32 copies of a 256 KiB schema.
     payloads = [c.args[0].dispatch_payload for c in m_save.call_args_list]
     assert [p is not None for p in payloads] == [False, False, True, True, True]
+
+
+@mock.patch.object(ev, "dispatch_job")
+@mock.patch.object(AgentKVJob, "save", autospec=True)
+@mock.patch.object(ev, "stage_input", return_value="org/o/a")
+@mock.patch.object(ev, "AgentKVConcurrencyLimiter")
+@mock.patch.object(ev, "check_key_rate", return_value=True)
+@mock.patch.object(ev, "_resolved_adapters", side_effect=lambda entry, key: {})
+@mock.patch.object(ev, "get_plugin", return_value=_plugin_with_gate())
+@mock.patch.object(AgentKVKey, "objects")
+def test_a_bad_file_takes_no_slot_and_the_rest_of_the_batch_runs(
+    m_keys, m_plugin, m_adapters, m_rate, m_limiter, m_stage, m_save, m_dispatch
+):
+    """The whole request, through the real serializer."""
+    m_keys.get.return_value = kv_key()
+    m_limiter.acquire_slot.return_value = SlotDecision(
+        acquired=True, limit_type=None, limit=5
+    )
+    m_save.side_effect = _stamp_created_at
+    req = APIRequestFactory().post(
+        "/api/v1/agentic-extract/",
+        {
+            "files": [SimpleUploadedFile("bad.exe", b"MZ\x00\x00"), _pdf("good.pdf")],
+            "extractors": _EXTRACTORS,
+        },
+        format="multipart",
+    )
+    req.META["HTTP_AUTHORIZATION"] = "Bearer 123e4567-e89b-12d3-a456-426614174001"
+
+    resp = ev.SubmitView.as_view()(req)
+
+    assert resp.status_code == 202, resp.data
+    assert (resp.data["submitted"], resp.data["accepted"]) == (2, 1)
+    bad, good = resp.data["jobs"]
+    assert "Unsupported file type" in bad["error"]
+    assert bad["status"] == "failed"
+    assert good["error"] is None
+    assert m_limiter.acquire_slot.call_count == 1
+    assert m_save.call_count == 1
+    assert m_dispatch.call_count == 1
 
 
 @mock.patch.object(ev, "dispatch_job")

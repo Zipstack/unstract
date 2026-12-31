@@ -31,7 +31,9 @@ export function TopBar({
   const { user, organization } = useSession();
   const identity = (
     <span className="ui:flex ui:h-10 ui:items-center ui:gap-2.5 ui:pl-2 ui:pr-2.5">
-      <ProductMark product={product.mark} className="ui:size-6.5" />
+      {product.mark && (
+        <ProductMark product={product.mark} className="ui:size-6.5" />
+      )}
       <span className="ui:text-body ui:font-semibold ui:text-sidebar-foreground">
         {product.name}
       </span>
@@ -43,7 +45,6 @@ export function TopBar({
       <div className="ui:flex ui:items-center ui:gap-1.5">
         {(search || notifications) && (
           <>
-            {/* A control that renders nothing leaves the group empty, which hides it and the divider. */}
             <span
               data-slot="top-bar-controls"
               className="ui:peer ui:flex ui:items-center ui:gap-1.5 ui:empty:hidden"

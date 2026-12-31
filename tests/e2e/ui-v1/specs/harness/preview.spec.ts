@@ -25,13 +25,14 @@ import { DIST, expect, test } from "../../fixtures/index.ts";
 import { assertPreviewable, previewValue } from "../../fixtures/preview.ts";
 import { fillPattern, paramNames } from "../../helpers/routes.ts";
 
-/** Every key the registry's format allows (validate.ts's PAGE_KEY), DEMO-… aside. */
+/** Every key the registry's format allows (validate.ts's PAGE_KEY), DEMO-… and PORT-… aside. */
 const TARGET_KEYS: PageKey[] = [
   ...Array.from(
     { length: 20 },
     (_, i) => `UN${String(i + 1).padStart(2, "0")}`,
   ),
   ...Array.from({ length: 7 }, (_, i) => `LW0${i + 1}`),
+  ...Array.from({ length: 7 }, (_, i) => `AH0${i + 1}`),
 ] as PageKey[];
 
 /** A valid page key no page has declared yet, chosen at run time. */

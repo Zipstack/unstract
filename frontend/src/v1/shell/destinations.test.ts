@@ -2,6 +2,8 @@ import { PLATFORM_MENU_ICONS, RAIL_ICONS } from "@v1/lib/icons";
 import { RAIL_DESTINATIONS, type RailDestination } from "@v1/lib/rail";
 import { describe, expect, it, vi } from "vitest";
 import {
+  API_HUB,
+  activeItemId,
   type Destination,
   DOCUMENT_STUDIO,
   destinationHref,
@@ -16,6 +18,7 @@ import {
 const everyone: Viewer = {
   role: "unstract_admin",
   isAdmin: true,
+  isStaff: false,
   pluginDestinations: ["agentic-studio", "human-review"],
 };
 
@@ -150,8 +153,8 @@ describe("DOCUMENT_STUDIO", () => {
     expect(DOCUMENT_STUDIO.mark).toBe("document-studio");
   });
 
-  it("with LLMWhisperer, lists every rail destination once, each with its icon", () => {
-    const items = [DOCUMENT_STUDIO, LLM_WHISPERER].flatMap((p) =>
+  it("with LLMWhisperer and API Hub, lists every rail destination once, each with its icon", () => {
+    const items = [DOCUMENT_STUDIO, LLM_WHISPERER, API_HUB].flatMap((p) =>
       p.groups.flatMap((g) => g.items),
     );
     expect(items.map((i) => i.id)).toEqual([...RAIL_DESTINATIONS]);
@@ -364,6 +367,7 @@ describe("LLM_WHISPERER", () => {
   const viewer = (pluginDestinations: readonly RailDestination[]): Viewer => ({
     role: "user",
     isAdmin: false,
+    isStaff: false,
     pluginDestinations,
   });
 
@@ -418,5 +422,84 @@ describe("LLM_WHISPERER", () => {
     expect(
       isActive(item("Dashboard"), "acme", "/llm-whisperer/acme/dashboard"),
     ).toBe(false);
+  });
+});
+
+describe("API_HUB", () => {
+  const ALL_HUB = [
+    "hub-home",
+    "hub-subscriptions",
+    "hub-administration",
+  ] as const;
+  const viewer = (
+    isStaff: boolean,
+    pluginDestinations: readonly RailDestination[] = ALL_HUB,
+  ): Viewer => ({ role: "user", isAdmin: false, isStaff, pluginDestinations });
+  const labels = (v: Viewer) =>
+    visibleGroups(API_HUB, v).flatMap((g) => g.items.map((i) => i.label));
+
+  it("is API Hub with no mark of its own and no search", () => {
+    expect(API_HUB.key).toBe("verticals");
+    expect(API_HUB.name).toBe("API Hub");
+    expect(API_HUB.mark).toBeNull();
+    expect(API_HUB.search).toBeNull();
+  });
+
+  it("shows a member Home and Subscriptions in one NAVIGATION group", () => {
+    const groups = visibleGroups(API_HUB, viewer(false));
+    expect(groups.map((g) => g.label)).toEqual(["NAVIGATION"]);
+    expect(labels(viewer(false))).toEqual(["Home", "Subscriptions"]);
+  });
+
+  it("adds Administration for staff only", () => {
+    expect(labels(viewer(true))).toEqual([
+      "Home",
+      "Subscriptions",
+      "Administration",
+    ]);
+  });
+
+  it("shows nothing in a build without the API Hub plugin", () => {
+    expect(visibleGroups(API_HUB, viewer(true, []))).toEqual([]);
+  });
+
+  it("links each destination under /verticals, with no organisation", () => {
+    const [group] = visibleGroups(API_HUB, viewer(true));
+    expect(
+      group.items.map((i) => destinationHref(i, "acme", () => null)),
+    ).toEqual([
+      "/verticals",
+      "/verticals/subscriptions",
+      "/verticals/administration",
+    ]);
+  });
+});
+
+describe("activeItemId", () => {
+  const hub = visibleGroups(API_HUB, {
+    role: "user",
+    isAdmin: false,
+    isStaff: true,
+    pluginDestinations: ["hub-home", "hub-subscriptions", "hub-administration"],
+  });
+
+  it.each([
+    ["/verticals", "hub-home"],
+    ["/verticals/invoice-api", "hub-home"],
+    ["/verticals/invoice-api/endpoints", "hub-home"],
+    ["/verticals/subscriptions", "hub-subscriptions"],
+    ["/verticals/administration/apis", "hub-administration"],
+  ])("on %s picks %s, the most specific match", (path, id) => {
+    expect(activeItemId(hub, "acme", path)).toBe(id);
+  });
+
+  it("is null when no item matches", () => {
+    expect(activeItemId(hub, "acme", "/acme/tools")).toBeNull();
+  });
+
+  it("finds Document Studio's items and a flyout's rows as before", () => {
+    const ds = visibleGroups(DOCUMENT_STUDIO, everyone);
+    expect(activeItemId(ds, "acme", "/acme/lookups/1")).toBe("prompt-studio");
+    expect(activeItemId(ds, "acme", "/acme/groups")).toBe("platform");
   });
 });

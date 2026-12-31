@@ -117,6 +117,8 @@ describe("shellProduct", () => {
     ],
     [["/:orgName/workflows"], "document-studio"],
     [["/:orgName/llm-whisperer"], "document-studio"],
+    [["/verticals"], "verticals"],
+    [["/verticals", "/verticals/subscriptions"], "verticals"],
   ])("frames %j in the %s shell", (routes, key) => {
     expect(shellProduct(entry(routes))?.key).toBe(key);
   });
@@ -125,12 +127,20 @@ describe("shellProduct", () => {
     [["/landing"]],
     [["/llm-whisperer/marketplace-landing"]],
     [["/:orgName/a", "/llm-whisperer/:orgName/a"]],
+    [["/verticalsx"]],
+    [["/verticals", "/:orgName/a"]],
   ])("frames %j in no shell", (routes) => {
     expect(shellProduct(entry(routes))).toBeNull();
   });
 
   it("frames a guest page in no shell", () => {
     expect(shellProduct(entry(["/:orgName/a"], "guest"))).toBeNull();
+  });
+
+  it("frames a public page in no shell, even inside a product's organisation", () => {
+    expect(
+      shellProduct(entry(["/llm-whisperer/:orgName/x"], "public")),
+    ).toBeNull();
   });
 
   // Such an entry never renders, as it has no route to match.
