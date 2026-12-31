@@ -53,6 +53,8 @@ prompt_studio_file = PromptStudioCoreView.as_view(
     }
 )
 
+prompt_studio_document_file = PromptStudioCoreView.as_view({"get": "fetch_document_file"})
+
 prompt_studio_export = PromptStudioCoreView.as_view(
     {"post": "export_tool", "get": "export_tool_info"}
 )
@@ -156,6 +158,11 @@ urlpatterns = format_suffix_patterns(
             "prompt-studio/file/<uuid:pk>",
             prompt_studio_file,
             name="prompt_studio_file",
+        ),
+        path(
+            "prompt-studio/<uuid:pk>/document/",
+            prompt_studio_document_file,
+            name="prompt-studio-document-file",
         ),
         path(
             "prompt-studio/export/<uuid:pk>",
