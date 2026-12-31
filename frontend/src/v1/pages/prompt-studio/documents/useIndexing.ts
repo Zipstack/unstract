@@ -22,7 +22,6 @@ import { documentWork } from "./documentWork";
 export const INDEX_POLL_MS = 5000;
 /** A task with no end after this is given up: the backend's own limit for one is an hour. */
 export const INDEX_LIMIT_MS = 60 * 60_000;
-/** A status or list read that has not answered by then is given up. */
 const READ_TIMEOUT_MS = 30_000;
 /**
  * Reads of the list after a task ends. A separate job writes the document's
