@@ -111,6 +111,21 @@ describe("buildRegistry", () => {
     );
   });
 
+  it("offers single pass only to a build whose plugin fills its slot", () => {
+    const singlePass: PluginManifest = {
+      id: "single-pass",
+      distributions: ["cloud"],
+      slots: { "prompt-studio.single-pass": load },
+    };
+    expect(
+      buildRegistry([singlePass], "cloud").slot("prompt-studio.single-pass")
+        ?.owner,
+    ).toBe("single-pass");
+    expect(
+      buildRegistry([singlePass], "oss").slot("prompt-studio.single-pass"),
+    ).toBeUndefined();
+  });
+
   it("fails on a slot id no plugin contract defines, naming the plugin", () => {
     const typo = {
       id: "typo",
