@@ -152,6 +152,10 @@
                 "paths": {
                   "prop-types": "v1 is typed with TypeScript; PropTypes are not used under src/v1.",
                   "antd": "antd is not used under src/v1.",
+                  "moment": "date-fns is the only date library under src/v1; show dates with @v1/lib/datetime and @v1/components/ui/date.",
+                  "moment-timezone": "date-fns is the only date library under src/v1; show dates with @v1/lib/datetime and @v1/components/ui/date.",
+                  "dayjs": "date-fns is the only date library under src/v1; show dates with @v1/lib/datetime and @v1/components/ui/date.",
+                  "luxon": "date-fns is the only date library under src/v1; show dates with @v1/lib/datetime and @v1/components/ui/date.",
                   "react-icons": "Lucide is the only icon library under src/v1; brand marks go through @v1/components/ui/BrandMark.",
                   "@tabler/icons-react": "Lucide is the only icon library under src/v1; brand marks go through @v1/components/ui/BrandMark.",
                   "@remixicon/react": "Lucide is the only icon library under src/v1; brand marks go through @v1/components/ui/BrandMark.",
@@ -172,6 +176,17 @@
                   {
                     "group": ["@ant-design/**", "antd/**"],
                     "message": "antd is not used under src/v1."
+                  },
+                  {
+                    "group": [
+                      "moment/**",
+                      "moment-timezone/**",
+                      "dayjs/**",
+                      "date-fns-tz",
+                      "date-fns-tz/**",
+                      "@js-joda/**"
+                    ],
+                    "message": "date-fns is the only date library under src/v1; show dates with @v1/lib/datetime and @v1/components/ui/date."
                   },
                   {
                     "group": [
@@ -253,6 +268,10 @@
                 "paths": {
                   "prop-types": "v1 is typed with TypeScript; PropTypes are not used under src/v1.",
                   "antd": "antd is not used under src/v1.",
+                  "moment": "date-fns is the only date library under src/v1; show dates with @v1/lib/datetime and @v1/components/ui/date.",
+                  "moment-timezone": "date-fns is the only date library under src/v1; show dates with @v1/lib/datetime and @v1/components/ui/date.",
+                  "dayjs": "date-fns is the only date library under src/v1; show dates with @v1/lib/datetime and @v1/components/ui/date.",
+                  "luxon": "date-fns is the only date library under src/v1; show dates with @v1/lib/datetime and @v1/components/ui/date.",
                   "react-icons": "Lucide is the only icon library under src/v1; brand marks go through @v1/components/ui/BrandMark.",
                   "@tabler/icons-react": "Lucide is the only icon library under src/v1; brand marks go through @v1/components/ui/BrandMark.",
                   "@remixicon/react": "Lucide is the only icon library under src/v1; brand marks go through @v1/components/ui/BrandMark.",
@@ -308,6 +327,17 @@
                   {
                     "group": ["@ant-design/**", "antd/**"],
                     "message": "antd is not used under src/v1."
+                  },
+                  {
+                    "group": [
+                      "moment/**",
+                      "moment-timezone/**",
+                      "dayjs/**",
+                      "date-fns-tz",
+                      "date-fns-tz/**",
+                      "@js-joda/**"
+                    ],
+                    "message": "date-fns is the only date library under src/v1; show dates with @v1/lib/datetime and @v1/components/ui/date."
                   },
                   {
                     "group": [

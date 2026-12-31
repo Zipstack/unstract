@@ -1,3 +1,4 @@
+import { DatePicker } from "@v1/components/ui/date";
 import {
   ErrorText,
   Field,
@@ -77,12 +78,12 @@ const NAMES_REQUIRED: ReadonlySet<FieldSpec["kind"]> = new Set([
   "checkboxes",
   "file",
   "boolean",
+  "date",
 ]);
 
 const INPUT_TYPES: Partial<Record<FieldSpec["kind"], string>> = {
   email: "email",
   url: "url",
-  date: "date",
   time: "time",
   color: "color",
 };
@@ -198,6 +199,20 @@ function Control({
             }
           }}
           placeholder={field.placeholder}
+        />
+      );
+    case "date":
+      return (
+        <DatePicker
+          name={field.name}
+          value={asText(value)}
+          onValueChange={onValue}
+          clearable={!field.required}
+          placeholder={field.placeholder}
+          disabled={disabled}
+          readOnly={field.readOnly}
+          invalid={invalid}
+          aria-describedby={describedBy}
         />
       );
     case "date-time":

@@ -64,6 +64,11 @@ const CASES = parseTable(`
   v1-antd-import                 | lint:v1         | antd is not used under src/v1
   v1-antd-subpath                | lint:v1         | antd is not used under src/v1
   v1-antd-icons                  | lint:v1         | antd is not used under src/v1
+  # date-fns is the only date library.
+  v1-date-library                | lint:v1         | date-fns is the only date library
+  v1-date-library-page           | lint:v1         | date-fns is the only date library
+  v1-date-library-subpath        | lint:v1         | date-fns is the only date library
+  v1-date-library-ok             | typecheck:v1 + lint:v1 | -
   # Lucide is the only icon library (an allowlist), with canonical names only.
   v1-icon-library                | lint:v1         | Lucide is the only icon library under src/v1
   v1-icon-library-subpath        | lint:v1         | Lucide is the only icon library under src/v1

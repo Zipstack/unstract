@@ -10,7 +10,7 @@ import {
 import { Chip } from "@v1/components/ui/select";
 import { Checkbox } from "@v1/components/ui/toggles";
 import { cn } from "@v1/lib/cn";
-import cronstrue from "cronstrue";
+import { describeSchedule } from "@v1/lib/datetime";
 import { type JSX, useId, useState } from "react";
 import type { FieldOption } from "./types";
 
@@ -203,15 +203,6 @@ export function DateTimeInput({
   );
 }
 
-/** What a cron expression means, in words; null when it does not parse. */
-export function describeCron(value: string): string | null {
-  try {
-    return cronstrue.toString(value, { throwExceptionOnParseError: true });
-  } catch {
-    return null;
-  }
-}
-
 /** A cron schedule, with what it means in words under it. */
 export function ScheduleInput({
   value,
@@ -225,7 +216,7 @@ export function ScheduleInput({
     placeholder?: string;
   }>): JSX.Element {
   const meaningId = useId();
-  const meaning = value.trim() === "" ? null : describeCron(value);
+  const meaning = value.trim() === "" ? null : describeSchedule(value);
   return (
     <div className="ui:grid ui:gap-1.5">
       <Input

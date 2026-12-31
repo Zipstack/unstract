@@ -26,6 +26,8 @@ and rules.
 - `components/ui/chart`: line, area, bar, stacked bar, sparkline.
 - `components/ui/code`: code, JSON, diffs, Markdown, copy, code editor.
 - `components/ui/data-table`: the one table for every list.
+- `components/ui/date`: dates, relative times, schedules in words, the date and
+  date-range pickers.
 - `components/ui/dialog`: the dialog shell and `confirm()`.
 - `components/ui/display`: cards, badges, status chips, run history, avatars,
   stat tiles, key-value lists, separators, scroll areas.

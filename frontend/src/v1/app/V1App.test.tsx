@@ -11,7 +11,7 @@ import {
 } from "@v1/test";
 import { sessionHandlers } from "@v1/test/fixtures/session";
 import { MemoryRouter } from "react-router-dom";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { shellProduct, V1App, v1QueryClient } from "./V1App";
 
 vi.mock("posthog-js", () => ({ default: { reset: vi.fn(), __loaded: false } }));
@@ -41,6 +41,11 @@ async function renderDemo(entry = DEMO_PAGES[0], at = `/${ORG}/v1-demo`) {
   await screen.findByTestId("v1-demo");
   return view;
 }
+
+// Loaded up front, so no test's wait has to cover importing the page.
+beforeAll(async () => {
+  await import("@v1/pages/demo");
+});
 
 beforeEach(() => v1QueryClient.clear());
 

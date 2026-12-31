@@ -5,7 +5,7 @@
  * field, keyed by its dotted path, for `errors`.
  */
 
-import cronstrue from "cronstrue";
+import { describeCron } from "@v1/lib/datetime";
 import { z } from "zod";
 import { isBlank, isRecord, toNumber } from "./resolve";
 import type { FieldSpec, FormValues, ResolvedForm } from "./types";
@@ -43,12 +43,7 @@ function isMultiple(value: number, step: number): boolean {
 }
 
 export function isCron(value: string): boolean {
-  try {
-    cronstrue.toString(value, { throwExceptionOnParseError: true });
-    return true;
-  } catch {
-    return false;
-  }
+  return describeCron(value) !== null;
 }
 
 function numberSchema(field: FieldSpec): z.ZodType {

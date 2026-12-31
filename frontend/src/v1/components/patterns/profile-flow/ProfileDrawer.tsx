@@ -7,6 +7,7 @@ import {
 } from "@v1/components/patterns/schema-form";
 import { ProviderLogo } from "@v1/components/ui/BrandMark";
 import { Button } from "@v1/components/ui/button";
+import { DateTime } from "@v1/components/ui/date";
 import {
   InlineAlert,
   Skeleton,
@@ -20,17 +21,6 @@ import { normaliseProviderName } from "./providers";
 import { TestStatus } from "./TestStatus";
 import type { Profile } from "./types";
 import type { ProfilePermissions } from "./usePermissions";
-
-const formatDate = (iso: string) => {
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime())
-    ? iso
-    : date.toLocaleDateString(undefined, {
-        year: "numeric",
-        month: "short",
-        day: "numeric",
-      });
-};
 
 function Row({
   label,
@@ -248,8 +238,14 @@ function ProfileDetails({
       <DrawerSection title="About">
         <dl>
           <Row label="Owner" value={profile.createdByEmail ?? "—"} />
-          <Row label="Created" value={formatDate(profile.createdAt)} />
-          <Row label="Modified" value={formatDate(profile.modifiedAt)} />
+          <Row
+            label="Created"
+            value={<DateTime format="day" value={profile.createdAt} />}
+          />
+          <Row
+            label="Modified"
+            value={<DateTime format="day" value={profile.modifiedAt} />}
+          />
         </dl>
       </DrawerSection>
     </>

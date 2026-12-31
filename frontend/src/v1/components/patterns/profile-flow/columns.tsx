@@ -1,12 +1,8 @@
 import { ProviderLogo } from "@v1/components/ui/BrandMark";
 import type { DataTableColumn } from "@v1/components/ui/data-table";
+import { DateTime } from "@v1/components/ui/date";
 import { TestStatus } from "./TestStatus";
 import type { Profile } from "./types";
-
-const formatDate = (iso: string) => {
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? iso : date.toLocaleDateString();
-};
 
 /** The profile columns; `providerName` resolves a provider id for display. */
 export function profileColumns(
@@ -61,7 +57,7 @@ export function profileColumns(
       align: "end",
       priority: 4,
       sortKey: (p) => new Date(p.modifiedAt),
-      cell: (p) => formatDate(p.modifiedAt),
+      cell: (p) => <DateTime format="day" value={p.modifiedAt} />,
     },
   );
   return columns;
